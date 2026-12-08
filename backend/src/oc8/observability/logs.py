@@ -48,6 +48,10 @@ def redact(text: str) -> str:
     return text
 
 
+def _masked(value: object) -> object:
+    return redact(value) if isinstance(value, str) else value
+
+
 class RedactingFilter(logging.Filter):
     """Masks `_SECRETS` in a record's message and traceback before any
     handler formats it. Attached to root's handlers (a logger's own filter
@@ -60,9 +64,15 @@ class RedactingFilter(logging.Filter):
         # report as it always has.
         try:
             message = record.getMessage()
-            masked = redact(message)
-            if masked != message:
-                record.msg, record.args = masked, None
+            if redact(message) != message:
+                # Mask the parts, never collapse them: a formatter may read
+                # `args` structurally (uvicorn's access formatter unpacks it).
+                if isinstance(record.msg, str):
+                    record.msg = redact(record.msg)
+                if isinstance(record.args, tuple):
+                    record.args = tuple(_masked(a) for a in record.args)
+                elif isinstance(record.args, dict):
+                    record.args = {k: _masked(v) for k, v in record.args.items()}
             if record.exc_info and not record.exc_text:
                 record.exc_text = logging.Formatter().formatException(record.exc_info)
             if record.exc_text:

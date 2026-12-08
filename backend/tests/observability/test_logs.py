@@ -214,3 +214,31 @@ def test_uvicorns_own_handlers_are_redacted_too() -> None:
         assert "SECRET" not in theirs.stream.getvalue()
     finally:
         access.removeHandler(theirs)
+
+
+def test_uvicorns_access_format_still_works_after_redaction() -> None:
+    """uvicorn's access formatter unpacks `record.args`: redaction masks the
+    path inside the args instead of collapsing them, so the line still prints."""
+    from uvicorn.logging import AccessFormatter
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s'))
+    access = logging.getLogger("uvicorn.access")
+    access.addHandler(handler)
+    try:
+        setup_logging(Settings(), root=_target())
+        access.info(
+            '%s - "%s %s HTTP/%s" %d',
+            "127.0.0.1:1",
+            "GET",
+            "/bot123:SECRET/getFile",
+            "1.1",
+            200,
+        )
+        line = stream.getvalue()
+        assert "SECRET" not in line
+        assert "GET /bot***/getFile HTTP/1.1" in line
+        assert "200" in line
+    finally:
+        access.removeHandler(handler)
