@@ -6,7 +6,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { ApiError, transcribeChatAudio } from "@/lib/api";
-import { MAX_DICTATION_BYTES, speechRefusal, useChatAudioCapabilities } from "@/lib/chat-audio";
+import {
+  MAX_DICTATION_BYTES,
+  speechErrorCode,
+  speechRefusal,
+  useChatAudioCapabilities,
+} from "@/lib/chat-audio";
 import { useT } from "@/lib/i18n";
 
 import { MicrophoneDenied, recordingSupported, useRecorder } from "./recorder";
@@ -32,15 +37,15 @@ type Translate = (en: string, de?: string) => string;
 
 /** Why a dictation did not become text, in the person's language. */
 function dictationFailure(error: unknown, t: Translate): string {
+  // One transcription per member at a time; the server's 429 for a used-up
+  // allowance carries its own sentence and is kept below.
+  if (speechErrorCode(error) === "transcription_in_progress") {
+    return t(
+      "A transcription is already running. Try again in a moment.",
+      "Es läuft schon eine Transkription. Versuch es gleich noch einmal.",
+    );
+  }
   if (error instanceof ApiError) {
-    // One transcription per member at a time; the server's 429 for a used-up
-    // allowance carries its own sentence and is kept below.
-    if (error.status === 429 && /already running/i.test(error.message)) {
-      return t(
-        "A transcription is already running. Try again in a moment.",
-        "Es läuft schon eine Transkription. Versuch es gleich noch einmal.",
-      );
-    }
     if (error.status === 503) {
       return t(
         "Transcription isn't available right now. Try again in a moment.",

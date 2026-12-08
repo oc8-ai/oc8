@@ -33,10 +33,25 @@ export function useChatAudioCapabilities(enabled = true): ChatAudioCapabilitiesD
 /** The server's cap on one recording (413 above it); checked before upload. */
 export const MAX_DICTATION_BYTES = 25 * 1024 * 1024;
 
+/** A typed refusal's `detail: {code, message}` from the error's body, else null. */
+function typedDetail(error: ApiError): { code: string; message: string } | null {
+  const detail = (error.body as { detail?: { code?: unknown; message?: unknown } } | undefined)
+    ?.detail;
+  return detail && typeof detail.code === "string" && typeof detail.message === "string"
+    ? { code: detail.code, message: detail.message }
+    : null;
+}
+
+/** The code of a typed speech refusal (`transcription_in_progress`), else null. */
+export function speechErrorCode(error: unknown): string | null {
+  return error instanceof ApiError ? (typedDetail(error)?.code ?? null) : null;
+}
+
 /** The server's own reason, for the refusals where it is the useful one
  *  (too long, too large, allowance used up); null for anything else. */
 export function speechRefusal(error: unknown): string | null {
-  return error instanceof ApiError && [409, 413, 429].includes(error.status) ? error.message : null;
+  if (!(error instanceof ApiError) || ![409, 413, 429].includes(error.status)) return null;
+  return typedDetail(error)?.message ?? error.message;
 }
 
 /** How often an audio file's chip asks whether its transcript is done. */

@@ -54,6 +54,7 @@ from oc8.modelrouter.speech import (
     SpeechAllowanceUsedUp,
     SpeechNotConfigured,
     SpeechUnavailable,
+    TranscriptionInProgress,
     configured_speech_model,
     daily_limit,
     speakable,
@@ -208,7 +209,13 @@ def _audio_type(part: _Part) -> str:
 def _speech_error(exc: Exception) -> HTTPException:
     """The person's answer for a failed speech call. A provider failure names
     at most its status or its exception's class: its message may carry a URL
-    or a key."""
+    or a key. A transcription of the member's that is still running is a 429
+    too, but typed, so the composer can tell it from a used-up allowance."""
+    if isinstance(exc, TranscriptionInProgress):
+        return HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            {"code": "transcription_in_progress", "message": str(exc)},
+        )
     if isinstance(exc, SpeechAllowanceUsedUp):
         return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc))
     if isinstance(exc, AudioRefused):

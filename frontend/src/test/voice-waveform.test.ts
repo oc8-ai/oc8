@@ -93,6 +93,8 @@ describe("drawWaveform", () => {
       colors: { silence: "grey", speech: "black" },
     });
     expect(ctx.clearRect).toHaveBeenCalledWith(0, 0, width, 24);
+    expect(ctx.arc).toHaveBeenCalled();
+    expect(ctx.fill).toHaveBeenCalled();
     // The first shape drawn is the newest column, a speech bar at the right.
     expect(fills[0]).toBe("black");
     expect(fills.slice(1).every((colour) => colour === "grey")).toBe(true);
@@ -118,6 +120,7 @@ describe("drawWaveform", () => {
         offset,
         colors: { silence: "grey", speech: "black" },
       });
+      expect(ctx.fill).toHaveBeenCalled();
       return ctx.arc.mock.calls[0][0] as number;
     };
     expect(at(0.5)).toBeCloseTo(at(0) - COLUMN_STEP_PX / 2);

@@ -152,10 +152,18 @@ export function RecordingBar({
   const transcribing = dictation.phase === "transcribing";
   const level = useLevelSampling(transcribing ? null : dictation.stream, reduced, canvas);
 
-  // Focus moves into the bar, so Esc and Enter reach it at once.
+  // Focus moves into the bar, so Esc and Enter reach it at once; and back
+  // to it when transcribing disables the button that had it, so Esc still
+  // cancels. Focus the person moved elsewhere stays there.
   useEffect(() => {
     group.current?.focus();
   }, []);
+  useEffect(() => {
+    const bar = group.current;
+    if (!transcribing || !bar) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || bar.contains(active)) bar.focus();
+  }, [transcribing]);
 
   const elapsed = useElapsed(transcribing ? null : dictation.startedAt);
   const ending = !transcribing && elapsed >= COUNTDOWN_FROM_MS;
@@ -224,7 +232,7 @@ export function RecordingBar({
           <canvas ref={canvas} aria-hidden className="h-6 min-w-0 flex-1" />
         )}
         {transcribing ? (
-          <span className="text-shimmer shrink-0 text-xs">
+          <span className="text-shimmer shrink-0 text-xs motion-reduce:animate-none">
             {t("Transcribing …", "Wird transkribiert …")}
           </span>
         ) : (

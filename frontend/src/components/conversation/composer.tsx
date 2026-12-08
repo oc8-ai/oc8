@@ -544,6 +544,10 @@ export function Composer(props: ComposerProps) {
     }, 0);
   }
 
+  // A voice send on a touch screen leaves the box unfocused, so the
+  // on-screen keyboard does not open over the answer.
+  const sentByVoice = useRef(false);
+
   /** ↑ in the recording bar: the words join what the box already holds and
    *  go through the same send as the Send button, attachments included. If
    *  that send refuses, they stay in the box. */
@@ -552,6 +556,7 @@ export function Composer(props: ComposerProps) {
     const combined = current.trim() ? `${current.trimEnd()} ${text}` : text;
     props.onDraftChange(combined);
     setCaret(combined.length);
+    sentByVoice.current = true;
     submit(undefined, combined);
   }
 
@@ -570,12 +575,18 @@ export function Composer(props: ComposerProps) {
     const ended = wasRecording.current && !recording;
     wasRecording.current = recording;
     if (!ended) return;
+    const voiceSend = sentByVoice.current;
+    sentByVoice.current = false;
+    if (voiceSend && window.matchMedia?.("(pointer: coarse)").matches) return;
     const active = document.activeElement;
     if (!active || active === document.body) textarea.current?.focus();
   }, [recording]);
   // Sending by voice is offered where a typed send would go somewhere now.
+  // While a file uploads, a send would be refused; ↑ waits for it.
   const canSendByVoice =
-    !props.disabled && !(props.busy && !props.sendWhileBusy && !props.onSendAfter);
+    !props.disabled &&
+    uploading === 0 &&
+    !(props.busy && !props.sendWhileBusy && !props.onSendAfter);
 
   const canSend = !!props.draft.trim() && !props.disabled && uploading === 0;
   const chips = attachments.length > 0 || refs.length > 0 || uploading > 0;

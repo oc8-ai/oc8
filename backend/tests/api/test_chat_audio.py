@@ -1347,3 +1347,32 @@ async def test_a_duration_far_above_the_reservation_is_audited(
     assert event.resource["reserved_seconds"] == 1
     assert event.resource["reported_seconds"] == pytest.approx(50.0)
     assert _SECRET_WORDS not in str(event.resource)
+
+
+async def test_a_busy_dictation_is_refused_with_a_typed_code(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One transcription per member at a time: the composer tells this 429
+    from a used-up allowance by its code, not by its words."""
+    from oc8.api.v1 import chat_audio
+    from oc8.modelrouter.speech import TranscriptionInProgress
+
+    async def busy(*_args: Any, **_kwargs: Any) -> Any:
+        raise TranscriptionInProgress(
+            "a transcription is already running for you; try again when it is done"
+        )
+
+    monkeypatch.setattr(chat_audio, "transcribe_incoming", busy)
+    async with _http() as http:
+        w, *_ = await _speech_world(app_session, http)
+        session_id, _ = await _chat(app_session, w.tenant, w.personal_agent, "owner")
+        r = await http.post(
+            "/api/v1/chat/audio/transcribe",
+            headers=_headers(w.tenant, "owner", "member"),
+            **_upload(session_id=str(session_id)),
+        )
+    assert r.status_code == 429, r.text
+    assert r.json()["detail"] == {
+        "code": "transcription_in_progress",
+        "message": "a transcription is already running for you; try again when it is done",
+    }

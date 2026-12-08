@@ -10,6 +10,7 @@ const audioApi = vi.hoisted(() => ({
   capabilities: { speechToText: true, textToSpeech: true, textToSpeechLocal: false },
   transcribe: vi.fn(),
   speech: vi.fn(),
+  upload: vi.fn(),
 }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
@@ -26,6 +27,7 @@ vi.mock("@/lib/api", async (orig) => {
     },
     transcribeChatAudio: audioApi.transcribe,
     fetchAnswerSpeech: audioApi.speech,
+    uploadChatAttachment: audioApi.upload,
   };
 });
 vi.mock("sonner", () => ({ toast }));
@@ -147,6 +149,8 @@ let getContext: ReturnType<typeof vi.spyOn>;
 
 /** `prefers-reduced-motion: reduce` for the next render. */
 let reducedMotion = false;
+/** `pointer: coarse` (a touch screen) for the next render. */
+let coarsePointer = false;
 
 const track = { stop: vi.fn() };
 const getUserMedia = vi.fn();
@@ -169,8 +173,11 @@ beforeEach(() => {
   FakeAudioContext.level = 0;
   vi.stubGlobal("AudioContext", FakeAudioContext);
   reducedMotion = false;
+  coarsePointer = false;
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: reducedMotion && query.includes("prefers-reduced-motion: reduce"),
+    matches:
+      (reducedMotion && query.includes("prefers-reduced-motion: reduce")) ||
+      (coarsePointer && query.includes("pointer: coarse")),
     media: query,
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
@@ -187,6 +194,14 @@ beforeEach(() => {
   audioApi.capabilities = { speechToText: true, textToSpeech: true, textToSpeechLocal: false };
   audioApi.transcribe.mockReset().mockResolvedValue({ text: "dictated" });
   audioApi.speech.mockReset().mockResolvedValue(new Blob(["mp3"], { type: "audio/mpeg" }));
+  audioApi.upload.mockReset().mockResolvedValue({
+    id: "f1",
+    filename: "notes.txt",
+    contentType: "text/plain",
+    sizeBytes: 5,
+    isImage: false,
+    createdAt: "2026-12-08T09:00:00Z",
+  });
   toast.error.mockReset();
 });
 
@@ -222,10 +237,17 @@ function ComposerHarness(props: Partial<ComposerProps> & { initial?: string }) {
 }
 
 /** A new chat whose `ensureSession` makes "fresh" and shows it, as the page does. */
-function NewChatHarness({ ensure }: { ensure: () => void }) {
+function NewChatHarness({
+  ensure,
+  onSend,
+}: {
+  ensure: () => void;
+  onSend?: ComposerProps["onSend"];
+}) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   return (
     <ComposerHarness
+      {...(onSend ? { onSend } : {})}
       sessionId={sessionId}
       ensureSession={async () => {
         ensure();
@@ -617,10 +639,13 @@ describe("recording bar", () => {
     expect(box().value).toBe("");
   });
 
-  it("says a transcription is already running on a busy 429", async () => {
-    audioApi.transcribe.mockRejectedValue(
-      new ApiError("a transcription is already running for you; try again when it is done", 429),
-    );
+  it("says a transcription is already running on a busy 429, by its code", async () => {
+    // As `toError` builds it from `detail: {code, message}`.
+    const detail = {
+      code: "transcription_in_progress",
+      message: "a transcription is already running for you; try again when it is done",
+    };
+    audioApi.transcribe.mockRejectedValue(new ApiError(JSON.stringify(detail), 429, { detail }));
     render(<ComposerHarness />);
     await startRecording();
     stopRecording();
@@ -629,6 +654,97 @@ describe("recording bar", () => {
         "A transcription is already running. Try again in a moment.",
       ),
     );
+  });
+
+  it("keeps the server's reason for a 429 without the busy code", async () => {
+    audioApi.transcribe.mockRejectedValue(
+      new ApiError("a transcription is already running, says the allowance text", 429),
+    );
+    render(<ComposerHarness />);
+    await startRecording();
+    stopRecording();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "a transcription is already running, says the allowance text",
+      ),
+    );
+  });
+
+  it("keeps focus in the bar while transcribing, so Esc still cancels", async () => {
+    let finish: (value: { text: string }) => void = () => undefined;
+    audioApi.transcribe.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    render(<ComposerHarness />);
+    await startRecording();
+    const stop = screen.getByRole("button", { name: "Stop and insert the text" });
+    stop.focus();
+    fireEvent.click(stop);
+    await waitFor(() => expect(stop).toBeDisabled());
+    expect(document.activeElement).toBe(bar());
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Recording" })).not.toBeInTheDocument();
+    await act(async () => finish({ text: "dictated" }));
+    expect(box().value).toBe("");
+  });
+
+  it("↑ in a new chat makes the chat once and sends once", async () => {
+    const ensure = vi.fn();
+    const onSend = vi.fn();
+    render(<NewChatHarness ensure={ensure} onSend={onSend} />);
+    await startRecording();
+    fireEvent.click(screen.getByRole("button", { name: "Stop and send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(audioApi.transcribe.mock.calls[0][0]).toBe("fresh");
+    expect(onSend.mock.calls[0][0].text).toBe("dictated");
+  });
+
+  it("↑ sends the attachment chips along, and waits while one uploads", async () => {
+    let uploaded: (value: unknown) => void = () => undefined;
+    audioApi.upload.mockReturnValue(new Promise((resolve) => (uploaded = resolve)));
+    const onSend = vi.fn();
+    const view = render(<ComposerHarness onSend={onSend} />);
+    const input = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] },
+    });
+    await screen.findByText("Uploading …");
+    await startRecording();
+    expect(screen.getByRole("button", { name: "Stop and send" })).toBeDisabled();
+    await act(async () =>
+      uploaded({
+        id: "f1",
+        filename: "notes.txt",
+        contentType: "text/plain",
+        sizeBytes: 5,
+        isImage: false,
+        createdAt: "2026-12-08T09:00:00Z",
+      }),
+    );
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    const send = screen.getByRole("button", { name: "Stop and send" });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith({
+        text: "dictated",
+        attachmentIds: ["f1"],
+        contextRefs: [],
+      }),
+    );
+  });
+
+  it("does not bring up the keyboard after a voice send on a touch screen", async () => {
+    coarsePointer = true;
+    const onSend = vi.fn();
+    render(<ComposerHarness onSend={onSend} />);
+    await startRecording();
+    fireEvent.click(screen.getByRole("button", { name: "Stop and send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Recording" })).not.toBeInTheDocument(),
+    );
+    await act(async () => {});
+    expect(document.activeElement).not.toBe(box());
   });
 
   it("says transcription is unavailable on a 503", async () => {
