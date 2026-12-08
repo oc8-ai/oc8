@@ -217,6 +217,8 @@ export const handoffs: Handoff[] = [
 
 export interface FlowStage {
   id: string;
+  /** Absent on the mock flows: a handoff. */
+  kind?: "handoff" | "agent" | "approval";
   label: string;
   handoffType: string;
   sourceDept: string;
@@ -372,6 +374,8 @@ export const statusMeta: Record<HandoffStatus, { label: string; color: string }>
 export function validateFlowContracts(flow: FlowDef) {
   const problems: { stageId: string; message: string }[] = [];
   for (const st of flow.stages) {
+    // Only a handoff needs the receiving department's intake contract.
+    if (st.kind && st.kind !== "handoff") continue;
     const tc = contractsFor(st.targetDept);
     if (!tc.intakes.some((i) => i.type === st.handoffType)) {
       problems.push({
@@ -393,6 +397,11 @@ export function flowToYaml(flow: FlowDef): string {
   for (const s of flow.stages) {
     lines.push(`  - id: ${s.id}`);
     lines.push(`    label: ${s.label}`);
+    if (s.kind && s.kind !== "handoff") {
+      lines.push(`    kind: ${s.kind}`);
+      lines.push(`    ${s.kind === "agent" ? "agent" : "department"}: ${s.targetDept}`);
+      continue;
+    }
     lines.push(`    handoff: ${s.handoffType}`);
     lines.push(`    from: ${s.sourceDept}`);
     lines.push(`    to: ${s.targetDept}`);

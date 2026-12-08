@@ -99,26 +99,42 @@ def _delete_state_after_commit(
     event.listen(session.sync_session, "after_commit", _after_commit, once=True)
 
 
-def _record_batch_row_after_commit(session: AsyncSession, run: AgentRun) -> None:
-    """A batch row's run ended or started waiting for a person: once that is
-    committed, the batch records the row and starts its next one. Best-effort;
-    housekeeping (`batches.driver.sweep_batches`) catches up on a miss."""
+def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) -> None:
+    """Once a run's transition is committed, hand it to whatever waits on it.
+    Best-effort; housekeeping catches up on a miss.
+
+    - A batch row's run, ended or waiting for a person: the batch records the
+      row and starts its next one (`batches.driver.sweep_batches` backs it).
+    - A flow agent stage's run, ended only: the flow settles the stage. A run
+      waiting for a person has not ended the stage
+      (`collab.flow_agent_stage.sweep_flow_agent_stages` backs it).
+    """
     from sqlalchemy import event
 
     from oc8.batches.context import batch_of
+    from oc8.collab.flow_context import flow_stage_of
 
-    if batch_of(run.context) is None:
+    if batch_of(run.context) is not None:
+        target = "batch"
+    elif dst in TERMINAL and flow_stage_of(run.context) is not None:
+        target = "flow"
+    else:
         return
     tenant_id, run_id = run.tenant_id, run.id
 
     def _after_commit(_session: object) -> None:
-        from oc8.batches import driver
-
         try:
-            driver.schedule_record(tenant_id=tenant_id, run_id=run_id)
+            if target == "batch":
+                from oc8.batches import driver
+
+                driver.schedule_record(tenant_id=tenant_id, run_id=run_id)
+            else:
+                from oc8.collab import flow_agent_stage
+
+                flow_agent_stage.schedule_record(tenant_id=tenant_id, run_id=run_id)
         except RuntimeError:
             # No running event loop (a synchronous commit): the sweep records it.
-            logger.warning("run %s: could not schedule recording its batch row", run_id)
+            logger.warning("run %s: could not schedule recording its %s", run_id, target)
 
     event.listen(session.sync_session, "after_commit", _after_commit, once=True)
 
@@ -257,7 +273,7 @@ class RunRepository:
             )
         )
         if dst in TERMINAL or dst in (RunState.WAITING_FOR_APPROVAL, RunState.WAITING_FOR_INPUT):
-            _record_batch_row_after_commit(self._s, run)
+            _record_after_commit(self._s, run, dst)
         if dst in TERMINAL:
             # Whatever records this run was working, it is no longer working
             # them. Released HERE because this is the single funnel every run
@@ -281,14 +297,21 @@ class RunRepository:
             await drop_context_keys(self._s, run, [CARRIED_KEY, PENDING_KEY])
         from oc8.agent.rehearsal import REHEARSAL_SOURCE
         from oc8.batches.context import BATCH_SOURCE
+        from oc8.collab.flow_context import FLOW_SOURCE
 
-        if dst is RunState.FAILED and run.source not in (REHEARSAL_SOURCE, BATCH_SOURCE):
+        if dst is RunState.FAILED and run.source not in (
+            REHEARSAL_SOURCE,
+            BATCH_SOURCE,
+            FLOW_SOURCE,
+        ):
             # Past the already-terminal return above, so once per run that
             # FAILS, whichever of the executor's sites or closers got here,
             # and in the same transaction as the ending itself. A rehearsal
             # (test run) notifies nobody: its result is on the Tests tab. Nor
             # does a batch row: its failure is on its batch, and a thousand
-            # rows must not become a thousand notifications.
+            # rows must not become a thousand notifications. Nor a flow
+            # stage's run: its failure is the stage's, and the flow tells its
+            # starter once when it finishes.
             await on_run_failed(self._s, run)
         from oc8.realtime.bus import get_event_bus
 

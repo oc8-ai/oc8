@@ -56,8 +56,13 @@ SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "oc8"
 #: deriving would file it under the Copilot's department instead of the one
 #: that holds the write (spec §1: person first, then that department). Only
 #: that one function of the funnel is exempt, not the funnel's module.
+#:
+#: A flow's approval stage names the department its spec asks, never None: no
+#: agent raises the card (`agent_id` is NULL), so there is nothing to derive
+#: from, and `raise_approval` refuses an agentless card without a department.
 _MAY_OVERRIDE = {
     "approvals/service.py::_raise_department_stage",
+    "collab/flow_approval_stage.py",
     "metering/budget.py",
     "copilot/builder.py",
     "copilot/direct_access.py",

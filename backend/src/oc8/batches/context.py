@@ -1,7 +1,8 @@
-"""How a batch row's run names its batch (pure; no runtime or agent imports).
+"""How a batch row's run names its batch (pure; no runtime imports).
 
 The run's context carries `batch` (which batch and row it is, and the result
-columns it must fill) and, once the agent has answered, `batch_result`.
+columns it must fill), the matching `result_request` (`agent.result_request`)
+and, once the agent has answered, `batch_result`.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from oc8 import models as m
-from oc8.batches.template import ResultColumn, render
+from oc8.batches.template import ResultColumn, column_from_json, render
 
 #: `AgentRun.source` of a real batch row's run (a trial row's is "rehearsal").
 BATCH_SOURCE = "batch"
@@ -30,24 +31,6 @@ class BatchRef:
     result_columns: list[ResultColumn]
 
 
-def _column(raw: Any) -> ResultColumn | None:
-    if not isinstance(raw, Mapping):
-        return None
-    name, description, ctype, options = (
-        raw.get("name"),
-        raw.get("description", ""),
-        raw.get("type", "string"),
-        raw.get("options", []),
-    )
-    if not isinstance(name, str) or not name:
-        return None
-    if not isinstance(description, str) or not isinstance(ctype, str):
-        return None
-    if not isinstance(options, (list, tuple)) or not all(isinstance(o, str) for o in options):
-        return None
-    return ResultColumn(name, description, ctype, tuple(options))
-
-
 def batch_of(context: Mapping[str, Any] | None) -> BatchRef | None:
     raw = context.get(BATCH_KEY) if isinstance(context, Mapping) else None
     if not isinstance(raw, Mapping):
@@ -56,7 +39,7 @@ def batch_of(context: Mapping[str, Any] | None) -> BatchRef | None:
         columns_raw = raw.get("result_columns")
         if not isinstance(columns_raw, list):
             return None
-        columns = [_column(c) for c in columns_raw]
+        columns = [column_from_json(c) for c in columns_raw]
         label, index = raw.get("label"), raw.get("row_index")
         if (
             any(c is None for c in columns)
@@ -97,14 +80,23 @@ def batch_context(*, batch: m.AgentBatch, row: m.AgentBatchRow) -> dict[str, Any
         }
         for c in batch.result_columns
     ]
+    # Imported here, not at module level: oc8.agent's package import loads
+    # the engine, which imports this module.
+    from oc8.agent.result_request import RESULT_REQUEST_KEY, request_context
+
+    label = row_label(batch.name, row.row_index, rehearsal=row.rehearsal)
+    parsed = [column_from_json(c) for c in columns]
     return {
         BATCH_KEY: {
             "batch_id": str(batch.id),
             "row_id": str(row.id),
             "row_index": row.row_index,
-            "label": row_label(batch.name, row.row_index, rehearsal=row.rehearsal),
+            "label": label,
             "result_columns": columns,
         },
+        RESULT_REQUEST_KEY: request_context(
+            [c for c in parsed if c is not None], label=label, result_key=RESULT_KEY
+        ),
         "task": render(batch.instruction, row.input) + "\n\n" + FINISH_LINE,
     }
 

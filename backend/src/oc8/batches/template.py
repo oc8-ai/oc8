@@ -42,6 +42,35 @@ class ResultColumn:
     options: tuple[str, ...] = ()
 
 
+def column_json(col: ResultColumn) -> dict[str, Any]:
+    """A result column as a run's context stores it (`column_from_json` reads it back)."""
+    return {
+        "name": col.name,
+        "description": col.description,
+        "type": col.type,
+        "options": list(col.options),
+    }
+
+
+def column_from_json(raw: Any) -> ResultColumn | None:
+    """A result column read back from a run's context; None if it is malformed."""
+    if not isinstance(raw, Mapping):
+        return None
+    name, description, ctype, options = (
+        raw.get("name"),
+        raw.get("description", ""),
+        raw.get("type", "string"),
+        raw.get("options", []),
+    )
+    if not isinstance(name, str) or not name:
+        return None
+    if not isinstance(description, str) or not isinstance(ctype, str):
+        return None
+    if not isinstance(options, (list, tuple)) or not all(isinstance(o, str) for o in options):
+        return None
+    return ResultColumn(name, description, ctype, tuple(options))
+
+
 class ResultColumnsInvalid(ValueError):
     pass
 

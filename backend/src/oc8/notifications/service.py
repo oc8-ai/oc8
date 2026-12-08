@@ -31,7 +31,12 @@ from oc8.notifications import delivery
 logger = logging.getLogger(__name__)
 
 NotificationKind = Literal[
-    "board.available", "run.failed", "approval.decided", "agent.message", "batch.finished"
+    "board.available",
+    "run.failed",
+    "approval.decided",
+    "agent.message",
+    "batch.finished",
+    "flow.finished",
 ]
 #: What an agent tells its person itself (`oc8.agent.notify_owner`).
 AGENT_MESSAGE: NotificationKind = "agent.message"

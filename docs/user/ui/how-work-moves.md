@@ -42,6 +42,12 @@ Everything important is visible in Activity (+ Audit for compliance)
   (or agent work inside a department). Flows answer: “What is the whole process?”
   Handoffs answer: “Is this one transfer valid right now?”
 
+A flow stage can also **run an agent** and get a structured answer back, or
+**ask a department's approvers a yes/no question**. The answers travel on, so a
+later stage or condition can use them (for example: only ask finance when the
+agent's `amount` is above 5000). Agent stages run as the person who started the
+flow, so they can never do more than that person could.
+
 You almost always **configure** Flows once, then **live decisions** show up in
 **My work** and **Handoffs**.
 

@@ -19,6 +19,7 @@ const settings = [
   { kind: "approval.decided", pushEnabled: true, messengerEnabled: true },
   { kind: "agent.message", pushEnabled: true, messengerEnabled: true },
   { kind: "batch.finished", pushEnabled: true, messengerEnabled: true },
+  { kind: "flow.finished", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -31,6 +32,17 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("Finished batches: Push")).toBeTruthy();
+  });
+
+  it("lists the flow.finished kind", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("Finished flows: Push")).toBeTruthy();
   });
 
   it("sends a PUT with the changed value", async () => {
@@ -52,6 +64,7 @@ describe("NotificationSettings", () => {
       settings[2],
       settings[3],
       settings[4],
+      settings[5],
     ]);
   });
 

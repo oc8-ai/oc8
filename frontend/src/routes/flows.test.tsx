@@ -1,0 +1,771 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
+import { FlowRunStages, RunStatusBadge } from "@/components/flows/flow-run-stages";
+import { api, ApiError } from "@/lib/api";
+import { flowRunsRefetchInterval, type FlowRunDTO, type FlowStageDTO } from "@/lib/hooks";
+
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-router")>();
+  return {
+    ...actual,
+    createFileRoute: () => (opts: unknown) => opts,
+    // A plain anchor with the href the router would build.
+    Link: ({
+      to,
+      params,
+      search,
+      children,
+      className,
+    }: {
+      to: string;
+      params?: Record<string, string>;
+      search?: Record<string, string>;
+      children: ReactNode;
+      className?: string;
+    }) => {
+      let href = to;
+      for (const [k, v] of Object.entries(params ?? {})) href = href.replace(`$${k}`, v);
+      if (search) href += `?${new URLSearchParams(search)}`;
+      return (
+        <a href={href} className={className}>
+          {children}
+        </a>
+      );
+    },
+  };
+});
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  };
+});
+// The sheet pulls in the whole approvals widget; the run view only opens it.
+vi.mock("@/components/my-work-sheet", () => ({
+  MyWorkSheet: ({ open, selectedId }: { open: boolean; selectedId?: string }) =>
+    open ? <div data-testid="my-work">{selectedId}</div> : null,
+}));
+
+const departments = [
+  { id: "d-sales", name: "Sales" },
+  { id: "d-finance", name: "Finance" },
+];
+
+const agents = [
+  { id: "a-ready", name: "Researcher" },
+  { id: "a-plugin", name: "Plugin bot" },
+];
+
+/** What `GET /flows/startable-agents` says this person may put in a stage. */
+const startable = [
+  { id: "a-ready", name: "Researcher" },
+  { id: "a-writer", name: "Writer" },
+];
+
+/** The search and limit each `GET /flows/startable-agents` asked for. */
+function startableQueries(): { q: string | null; limit: string | null }[] {
+  return vi
+    .mocked(api.get)
+    .mock.calls.map(([p]) => String(p))
+    .filter((p) => p.startsWith("/flows/startable-agents"))
+    .map((p) => {
+      const params = new URL(p, "http://t").searchParams;
+      return { q: params.get("q"), limit: params.get("limit") };
+    });
+}
+
+function wrapper({ children }: { children: ReactNode }) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+}
+
+function openDialog() {
+  const onCreated = vi.fn();
+  render(
+    <CreateFlowDialog
+      open
+      onOpenChange={() => {}}
+      departments={departments}
+      onCreated={onCreated}
+    />,
+    { wrapper },
+  );
+  return { onCreated };
+}
+
+beforeEach(() => {
+  vi.mocked(api.get).mockReset();
+  vi.mocked(api.post).mockReset();
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+    if (path.startsWith("/flows/startable-agents")) {
+      const q = (new URL(path, "http://t").searchParams.get("q") ?? "").toLowerCase();
+      return startable.filter((a) => a.name.toLowerCase().includes(q));
+    }
+    throw new Error(`unexpected GET ${path}`);
+  });
+});
+
+function fillBasics() {
+  fireEvent.change(screen.getByLabelText("Flow name"), { target: { value: "Lead check" } });
+  fireEvent.change(screen.getByLabelText("From department"), { target: { value: "d-sales" } });
+}
+
+function setKind(stage: number, kind: "Handoff" | "Agent" | "Approval") {
+  const select = screen.getByLabelText(`Stage ${stage} kind`);
+  const option = within(select).getByRole("option", { name: kind }) as HTMLOptionElement;
+  fireEvent.change(select, { target: { value: option.value } });
+}
+
+describe("CreateFlowDialog: agent and approval stages", () => {
+  it("offers only the agents the server says a stage may run", async () => {
+    openDialog();
+    // Not asked before there is an agent stage.
+    expect(startableQueries()).toEqual([]);
+    setKind(1, "Agent");
+    const picker = screen.getByLabelText("Stage 1 agent");
+    await waitFor(() => expect(within(picker).getByRole("option", { name: "Researcher" })));
+    const names = within(picker)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(names).toEqual(["Select…", "Researcher", "Writer"]);
+    // The first page only, searched on the server.
+    expect(startableQueries()).toEqual([{ q: "", limit: "50" }]);
+    // One request, no per-agent fan-out.
+    expect(vi.mocked(api.get).mock.calls.every(([p]) => !String(p).includes("/batches"))).toBe(
+      true,
+    );
+    expect(screen.getByLabelText("Stage 1 instruction")).toBeTruthy();
+    expect(screen.getByLabelText("Result field 1 name")).toBeTruthy();
+  });
+
+  it("searches the agents on the server as one types, debounced", async () => {
+    openDialog();
+    setKind(1, "Agent");
+    const picker = screen.getByLabelText("Stage 1 agent");
+    await waitFor(() => within(picker).getByRole("option", { name: "Writer" }));
+    const search = screen.getByLabelText("Stage 1 agent search");
+    fireEvent.change(search, { target: { value: "w" } });
+    fireEvent.change(search, { target: { value: "wri" } });
+    await waitFor(() =>
+      expect(
+        within(picker)
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["Select…", "Writer"]),
+    );
+    // Only the settled text reached the server, never each keystroke.
+    expect(startableQueries()).toEqual([
+      { q: "", limit: "50" },
+      { q: "wri", limit: "50" },
+    ]);
+  });
+
+  it("keeps the chosen agent's name when a search no longer finds it", async () => {
+    openDialog();
+    setKind(1, "Agent");
+    const picker = screen.getByLabelText("Stage 1 agent") as HTMLSelectElement;
+    await waitFor(() => within(picker).getByRole("option", { name: "Researcher" }));
+    fireEvent.change(picker, { target: { value: "a-ready" } });
+    fireEvent.change(screen.getByLabelText("Stage 1 agent search"), {
+      target: { value: "wri" },
+    });
+    await waitFor(() => within(picker).getByRole("option", { name: "Writer" }));
+    expect(picker.value).toBe("a-ready");
+    expect(
+      within(picker)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Select…", "Researcher", "Writer"]);
+  });
+
+  it("asks an approval stage for department, title, detail and expiry", () => {
+    openDialog();
+    setKind(1, "Approval");
+    expect(screen.getByLabelText("Stage 1 department")).toBeTruthy();
+    expect(screen.getByLabelText("Stage 1 title")).toBeTruthy();
+    expect(screen.getByLabelText("Stage 1 detail")).toBeTruthy();
+    expect((screen.getByLabelText("Stage 1 expires after (hours)") as HTMLInputElement).value).toBe(
+      "72",
+    );
+  });
+
+  it("inserts start data and an earlier agent stage's result fields as placeholders", async () => {
+    openDialog();
+    setKind(1, "Agent");
+    fireEvent.change(screen.getByLabelText("Stage 1 id"), { target: { value: "research" } });
+    fireEvent.change(screen.getByLabelText("Result field 1 name"), { target: { value: "score" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
+    setKind(2, "Agent");
+
+    const second = screen.getByTestId("stage-2");
+    // A stage cannot read its own or a later stage's result.
+    expect(
+      within(screen.getByTestId("stage-1")).queryByRole("button", {
+        name: "{{stages.research.result.score}}",
+      }),
+    ).toBeNull();
+    fireEvent.click(
+      within(second).getByRole("button", { name: "{{stages.research.result.score}}" }),
+    );
+    const instruction = screen.getByLabelText("Stage 2 instruction") as HTMLTextAreaElement;
+    expect(instruction.value).toBe("{{stages.research.result.score}}");
+
+    fireEvent.change(within(second).getByLabelText("Stage 2 start data field"), {
+      target: { value: "budget_eur" },
+    });
+    fireEvent.click(within(second).getByRole("button", { name: "Insert" }));
+    expect(instruction.value).toContain("{{budget_eur}}");
+  });
+
+  it("lets a stage wait for any or all of earlier stages' outcomes and publishes that", async () => {
+    vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "Lead check" });
+    const { onCreated } = openDialog();
+    fillBasics();
+    setKind(1, "Agent");
+    fireEvent.change(screen.getByLabelText("Stage 1 id"), { target: { value: "research" } });
+    const picker = screen.getByLabelText("Stage 1 agent");
+    await waitFor(() => within(picker).getByRole("option", { name: "Researcher" }));
+    fireEvent.change(picker, { target: { value: "a-ready" } });
+    fireEvent.change(screen.getByLabelText("Stage 1 instruction"), {
+      target: { value: "Rate {{company}}" },
+    });
+    fireEvent.change(screen.getByLabelText("Result field 1 name"), { target: { value: "score" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
+    setKind(2, "Approval");
+    fireEvent.change(screen.getByLabelText("Stage 2 id"), { target: { value: "ok" } });
+    fireEvent.change(screen.getByLabelText("Stage 2 department"), {
+      target: { value: "d-finance" },
+    });
+    fireEvent.change(screen.getByLabelText("Stage 2 title"), { target: { value: "Go?" } });
+
+    const second = screen.getByTestId("stage-2");
+    const outcomes = within(second)
+      .getAllByRole("checkbox")
+      .map((c) => c.getAttribute("aria-label"));
+    expect(outcomes).toEqual(["research.completed", "research.failed", "research.skipped"]);
+    fireEvent.click(within(second).getByRole("checkbox", { name: "research.completed" }));
+    fireEvent.click(within(second).getByRole("checkbox", { name: "research.failed" }));
+    fireEvent.click(within(second).getByRole("radio", { name: "All of them" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const [path, body] = vi.mocked(api.post).mock.calls[0] as [
+      string,
+      { spec: Record<string, unknown> },
+    ];
+    expect(path).toBe("/flows");
+    expect(body.spec).toMatchObject({
+      id: "lead-check",
+      trigger: { event: "work.requested", from_department_id: "d-sales" },
+      stages: [
+        {
+          id: "research",
+          kind: "agent",
+          agent: {
+            agent_id: "a-ready",
+            instruction: "Rate {{company}}",
+            result_fields: [{ name: "score", description: "", type: "string" }],
+          },
+        },
+        {
+          id: "ok",
+          kind: "approval",
+          after_all: ["research.completed", "research.failed"],
+          approval: {
+            department_id: "d-finance",
+            title: "Go?",
+            detail: "",
+            expires_after_hours: 72,
+          },
+        },
+      ],
+    });
+    const stages = body.spec.stages as Record<string, unknown>[];
+    expect(stages[0]).not.toHaveProperty("after");
+    expect(stages[1]).not.toHaveProperty("after");
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("f1"));
+  });
+
+  it("publishes a single 'any of' outcome as a plain after", async () => {
+    vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "Lead check" });
+    openDialog();
+    fillBasics();
+    fireEvent.change(screen.getByLabelText("Stage 1 to department"), {
+      target: { value: "d-finance" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
+    setKind(2, "Approval");
+    fireEvent.change(screen.getByLabelText("Stage 2 department"), {
+      target: { value: "d-finance" },
+    });
+    fireEvent.change(screen.getByLabelText("Stage 2 title"), { target: { value: "Go?" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "handoff.completed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = vi.mocked(api.post).mock.calls[0][1] as { spec: { stages: unknown[] } };
+    expect(body.spec.stages[0]).toMatchObject({ id: "handoff", kind: "handoff" });
+    expect(body.spec.stages[1]).toMatchObject({ after: "handoff.completed" });
+  });
+
+  it("puts placeholders into an approval's title when the title has the focus", () => {
+    openDialog();
+    setKind(1, "Approval");
+    const title = screen.getByLabelText("Stage 1 title") as HTMLInputElement;
+    fireEvent.focus(title);
+    fireEvent.change(screen.getByLabelText("Stage 1 start data field"), {
+      target: { value: "customer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Insert" }));
+    expect(title.value).toBe("{{customer}}");
+    expect((screen.getByLabelText("Stage 1 detail") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("writes a condition from start data and earlier results and publishes it", async () => {
+    vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "Lead check" });
+    openDialog();
+    fillBasics();
+    setKind(1, "Agent");
+    fireEvent.change(screen.getByLabelText("Stage 1 id"), { target: { value: "research" } });
+    const picker = screen.getByLabelText("Stage 1 agent");
+    await waitFor(() => within(picker).getByRole("option", { name: "Researcher" }));
+    fireEvent.change(picker, { target: { value: "a-ready" } });
+    fireEvent.change(screen.getByLabelText("Stage 1 instruction"), { target: { value: "Rate" } });
+    fireEvent.change(screen.getByLabelText("Result field 1 name"), { target: { value: "score" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
+    setKind(2, "Approval");
+    fireEvent.change(screen.getByLabelText("Stage 2 department"), {
+      target: { value: "d-finance" },
+    });
+    fireEvent.change(screen.getByLabelText("Stage 2 title"), { target: { value: "Go?" } });
+
+    const second = screen.getByTestId("stage-2");
+    const condition = screen.getByLabelText("Stage 2 condition") as HTMLInputElement;
+    fireEvent.click(within(second).getByRole("button", { name: "$.stages.research.result.score" }));
+    expect(condition.value).toBe("$.stages.research.result.score");
+    fireEvent.change(condition, { target: { value: condition.value + " > " } });
+    fireEvent.change(within(second).getByLabelText("Stage 2 condition start data field"), {
+      target: { value: "budget_eur" },
+    });
+    fireEvent.click(within(second).getByRole("button", { name: "Insert into condition" }));
+    expect(condition.value).toBe("$.stages.research.result.score > $.budget_eur");
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = vi.mocked(api.post).mock.calls[0][1] as {
+      spec: { stages: Record<string, unknown>[] };
+    };
+    expect(body.spec.stages[1].condition).toBe("$.stages.research.result.score > $.budget_eur");
+    // An empty condition is left out.
+    expect(body.spec.stages[0]).not.toHaveProperty("condition");
+  });
+
+  it("shows which agents a publish was refused for, by name", async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError("refused", 403, {
+        detail: {
+          error: "agents_not_startable",
+          message: "You may not start every agent this flow runs",
+          agents: [{ agentId: "a-ready", reason: "Researcher belongs to Pia's department" }],
+        },
+      }),
+    );
+    openDialog();
+    fillBasics();
+    setKind(1, "Agent");
+    const picker = screen.getByLabelText("Stage 1 agent");
+    await waitFor(() => within(picker).getByRole("option", { name: "Researcher" }));
+    fireEvent.change(picker, { target: { value: "a-ready" } });
+    fireEvent.change(screen.getByLabelText("Stage 1 instruction"), { target: { value: "Go" } });
+    fireEvent.change(screen.getByLabelText("Result field 1 name"), { target: { value: "x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("You may not start every agent this flow runs");
+    expect(alert.textContent).toContain("Researcher: Researcher belongs to Pia's department");
+  });
+
+  it("shows which approval department was refused", async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError("refused", 400, {
+        detail: {
+          error: "approval_department_unusable",
+          message: "stage 'approval': The department 'Old' was archived",
+          stages: [{ stageId: "approval", reason: "The department 'Old' was archived" }],
+        },
+      }),
+    );
+    openDialog();
+    fillBasics();
+    setKind(1, "Approval");
+    fireEvent.change(screen.getByLabelText("Stage 1 department"), {
+      target: { value: "d-finance" },
+    });
+    fireEvent.change(screen.getByLabelText("Stage 1 title"), { target: { value: "Go?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Stage 'approval': The department 'Old' was archived");
+  });
+});
+
+const stage = (over: Partial<FlowStageDTO>): FlowStageDTO => ({
+  id: "s",
+  kind: "handoff",
+  status: "pending",
+  agentId: null,
+  gate: null,
+  result: null,
+  runId: null,
+  approvalId: null,
+  handoffId: null,
+  error: null,
+  after: null,
+  afterAll: null,
+  condition: null,
+  firedAt: null,
+  decision: null,
+  decidedBy: null,
+  decidedAt: null,
+  decisionNote: null,
+  ...over,
+});
+
+describe("FlowRunStages", () => {
+  function renderStages() {
+    render(
+      <FlowRunStages
+        stages={[
+          stage({
+            id: "research",
+            kind: "agent",
+            agentId: "a-ready",
+            status: "completed",
+            runId: "r1",
+            result: { score: 7, tier: "A" },
+          }),
+          stage({ id: "ok", kind: "approval", status: "waiting", approvalId: "ap1" }),
+          stage({
+            id: "handover",
+            kind: "handoff",
+            gate: "approval",
+            status: "waiting",
+            handoffId: "h1",
+          }),
+          stage({
+            id: "notify",
+            kind: "agent",
+            agentId: "a-ready",
+            status: "failed",
+            runId: "r2",
+            error: "The agent was archived",
+          }),
+        ]}
+        agentName={(id) => (id === "a-ready" ? "Researcher" : id)}
+      />,
+      { wrapper },
+    );
+  }
+
+  it("shows a pending stage as not reached once the run has ended", () => {
+    const stages = [
+      stage({ id: "later", kind: "approval", status: "pending" }),
+      stage({ id: "done", kind: "approval", status: "approved" }),
+    ];
+    const { rerender } = render(
+      <FlowRunStages stages={stages} runStatus="running" agentName={(id) => id} />,
+      { wrapper },
+    );
+    expect(within(screen.getByTestId("run-stage-later")).getByText("Pending")).toBeTruthy();
+    rerender(<FlowRunStages stages={stages} runStatus="failed" agentName={(id) => id} />);
+    const later = screen.getByTestId("run-stage-later");
+    expect(within(later).getByText("Not reached")).toBeTruthy();
+    expect(within(later).queryByText("Pending")).toBeNull();
+    expect(within(screen.getByTestId("run-stage-done")).getByText("Approved")).toBeTruthy();
+  });
+
+  it("shows one row per stage with its kind, status, result and error", () => {
+    renderStages();
+    const rows = screen.getAllByTestId(/^run-stage-/);
+    expect(rows).toHaveLength(4);
+    const research = screen.getByTestId("run-stage-research");
+    expect(within(research).getByText("Agent")).toBeTruthy();
+    expect(within(research).getByText("Completed")).toBeTruthy();
+    expect(within(research).getByRole("cell", { name: "score" })).toBeTruthy();
+    expect(within(research).getByRole("cell", { name: "7" })).toBeTruthy();
+    expect(within(research).getByRole("cell", { name: "A" })).toBeTruthy();
+    const notify = screen.getByTestId("run-stage-notify");
+    expect(within(notify).getByText("Failed")).toBeTruthy();
+    expect(within(notify).getByText("The agent was archived")).toBeTruthy();
+    expect(within(screen.getByTestId("run-stage-ok")).getByText("Waiting")).toBeTruthy();
+  });
+
+  it("links an agent stage to its run's live log", () => {
+    renderStages();
+    const link = within(screen.getByTestId("run-stage-research")).getByRole("link", {
+      name: "Open run",
+    });
+    expect(link.getAttribute("href")).toBe("/agents/a-ready?tab=livelog&runId=r1");
+  });
+
+  it("opens a waiting approval in My work", () => {
+    renderStages();
+    fireEvent.click(
+      within(screen.getByTestId("run-stage-ok")).getByRole("button", { name: "Open in My work" }),
+    );
+    expect(screen.getByTestId("my-work").textContent).toBe("ap1");
+  });
+
+  it("shows who decided an approval stage, when, and their note", () => {
+    const at = "2026-12-07T10:30:00+00:00";
+    render(
+      <FlowRunStages
+        stages={[
+          stage({
+            id: "yes",
+            kind: "approval",
+            status: "approved",
+            approvalId: "ap1",
+            decision: "approved",
+            decidedBy: "Root",
+            decidedAt: at,
+            decisionNote: "Budget is fine",
+          }),
+          stage({
+            id: "no",
+            kind: "approval",
+            status: "rejected",
+            approvalId: "ap2",
+            decision: "rejected",
+            decidedBy: "Anna",
+            decidedAt: at,
+          }),
+          stage({
+            id: "late",
+            kind: "approval",
+            status: "rejected",
+            approvalId: "ap3",
+            decision: "expired",
+            decidedAt: at,
+          }),
+        ]}
+        runStatus="rejected"
+        agentName={(id) => id}
+      />,
+      { wrapper },
+    );
+    const yes = screen.getByTestId("run-stage-yes");
+    expect(within(yes).getByText(/Approved by Root/)).toBeTruthy();
+    expect(within(yes).getByText("“Budget is fine”")).toBeTruthy();
+    const when = yes.querySelector("time");
+    expect(when?.getAttribute("dateTime")).toBe(at);
+    expect(when?.textContent).toBe(new Date(at).toLocaleString());
+    expect(within(screen.getByTestId("run-stage-no")).getByText(/Rejected by Anna/)).toBeTruthy();
+    const late = screen.getByTestId("run-stage-late");
+    expect(within(late).getByText(/Expired: nobody decided in time/)).toBeTruthy();
+    // Read-only: a closed card is not offered in My work.
+    for (const id of ["yes", "no", "late"]) {
+      expect(
+        within(screen.getByTestId(`run-stage-${id}`)).queryByRole("button", {
+          name: "Open in My work",
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("points a handoff waiting for its gate at My work", () => {
+    renderStages();
+    const link = within(screen.getByTestId("run-stage-handover")).getByRole("link", {
+      name: "Waiting for approval →",
+    });
+    expect(link.getAttribute("href")).toBe("/workspace");
+  });
+});
+
+describe("RunStatusBadge", () => {
+  it("names rejected and failed runs", () => {
+    render(
+      <>
+        <RunStatusBadge status="rejected" />
+        <RunStatusBadge status="failed" />
+      </>,
+    );
+    expect(screen.getByText("Rejected")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
+  });
+});
+
+describe("FlowsPage", () => {
+  it("opens the run named in the address bar, stage by stage", async () => {
+    const run = {
+      id: "run-1",
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "rejected",
+      currentStages: [],
+      context: {},
+      startedBy: "m1",
+      stages: [
+        stage({
+          id: "research",
+          kind: "agent",
+          agentId: "a-ready",
+          status: "completed",
+          runId: "r1",
+        }),
+      ],
+    };
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Lead check",
+            semver: "1.0.0",
+            versionId: "v1",
+            spec: {
+              trigger: { from_department_id: "d-sales" },
+              stages: [{ id: "research", kind: "agent", agent: { agent_id: "a-ready" } }],
+            },
+            runCount: 1,
+          },
+        ];
+      if (path === "/flow-runs") return [run];
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows");
+    render(<FlowsPage initialRunId="run-1" />, { wrapper });
+    const row = await screen.findByTestId("run-stage-research");
+    expect(within(row).getByRole("link", { name: "Open run" }).getAttribute("href")).toBe(
+      "/agents/a-ready?tab=livelog&runId=r1",
+    );
+    expect(screen.getAllByText("Rejected").length).toBeGreaterThan(0);
+  });
+});
+
+describe("Starting a run", () => {
+  const flow = {
+    id: "f1",
+    name: "Lead check",
+    semver: "1.0.0",
+    versionId: "v1",
+    spec: {
+      trigger: { from_department_id: "d-sales" },
+      stages: [{ id: "research", kind: "agent", agent: { agent_id: "a-ready" } }],
+    },
+    runCount: 0,
+  };
+  const started: FlowRunDTO = {
+    id: "run-9",
+    flowVersionId: "v1",
+    flowId: "f1",
+    status: "running",
+    currentStages: ["research"],
+    context: { customer: "ACME", budget_eur: 5000 },
+    startedBy: "m1",
+    stages: [
+      stage({ id: "research", kind: "agent", agentId: "a-ready", status: "running", runId: "r9" }),
+    ],
+  };
+
+  /** What `GET /flow-runs` answers: the server lists a run once started. */
+  let runs: FlowRunDTO[] = [];
+
+  function routeGet(permissions: string[]) {
+    runs = [];
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows") return [flow];
+      if (path === "/flow-runs") return runs;
+      if (path === "/governance") return { callerPermissions: permissions };
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+  }
+
+  async function openStart() {
+    const { FlowsPage } = await import("./flows");
+    render(<FlowsPage />, { wrapper });
+    fireEvent.click(await screen.findByText("Lead check"));
+    fireEvent.click(await screen.findByRole("button", { name: "Start run" }));
+  }
+
+  it("starts the current version with typed start data and opens the run", async () => {
+    routeGet(["flow:view", "run:start"]);
+    vi.mocked(api.post).mockImplementation(async () => {
+      runs = [started];
+      return started;
+    });
+    await openStart();
+    fireEvent.change(screen.getByLabelText("Start data 1 key"), { target: { value: "customer" } });
+    fireEvent.change(screen.getByLabelText("Start data 1 value"), { target: { value: "ACME" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+    fireEvent.change(screen.getByLabelText("Start data 2 key"), {
+      target: { value: "budget_eur" },
+    });
+    fireEvent.change(screen.getByLabelText("Start data 2 value"), { target: { value: "5000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith("/flow-versions/v1/start", {
+        context: { customer: "ACME", budget_eur: 5000 },
+      }),
+    );
+    // The new run opens right away, stage by stage.
+    expect(await screen.findByTestId("run-stage-research")).toBeTruthy();
+  });
+
+  it("refuses a start data key with a dot instead of starting", async () => {
+    routeGet(["flow:view", "run:start"]);
+    vi.mocked(api.post).mockResolvedValue(started);
+    await openStart();
+    fireEvent.change(screen.getByLabelText("Start data 1 key"), {
+      target: { value: "customer.name" },
+    });
+    fireEvent.change(screen.getByLabelText("Start data 1 value"), { target: { value: "ACME" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("customer.name");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("shows a start refusal by agent name", async () => {
+    routeGet(["flow:view", "run:start"]);
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError("refused", 403, {
+        detail: {
+          error: "agents_not_startable",
+          message: "You may not start every agent this flow runs",
+          agents: [{ agentId: "a-ready", reason: "out of your reach" }],
+        },
+      }),
+    );
+    await openStart();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Researcher: out of your reach");
+  });
+
+  it("offers no start without run:start", async () => {
+    routeGet(["flow:view"]);
+    const { FlowsPage } = await import("./flows");
+    render(<FlowsPage />, { wrapper });
+    fireEvent.click(await screen.findByText("Lead check"));
+    expect(screen.queryByRole("button", { name: "Start run" })).toBeNull();
+  });
+});
+
+describe("flowRunsRefetchInterval", () => {
+  it("polls every 5 seconds while a run is running, otherwise not", () => {
+    const run = (status: FlowRunDTO["status"]) => ({ status }) as FlowRunDTO;
+    expect(flowRunsRefetchInterval([run("completed"), run("running")])).toBe(5000);
+    expect(flowRunsRefetchInterval([run("completed"), run("rejected")])).toBe(false);
+    expect(flowRunsRefetchInterval(undefined)).toBe(false);
+  });
+});

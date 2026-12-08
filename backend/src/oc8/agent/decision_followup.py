@@ -135,6 +135,12 @@ async def carry_out_decision(
     commits nothing, when the organisation may not run: the decision is still
     recorded by the caller, but no run carries it out.
     """
+    agent_id = approval.agent_id
+    if agent_id is None:
+        # Only an agent asks a "decision"; a card without one has nobody to
+        # carry it out.
+        logger.warning("decision %s not carried out: no agent raised it", approval.id)
+        return None
     options = option_labels(approval)
     if option is not None:
         if option not in options:
@@ -151,7 +157,7 @@ async def carry_out_decision(
         run, _published = await enqueue_run(
             db,
             tenant_id=approval.tenant_id,
-            agent_id=approval.agent_id,
+            agent_id=agent_id,
             context=context,
             source="decision",
             # One run per decision, forever: a double-click on approve must not

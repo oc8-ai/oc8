@@ -39,6 +39,7 @@ from oc8.agent.components import (
 from oc8.agent.harness.retrieval import ToolCard, rank_tools
 from oc8.agent.harness.stages.b_direct_access import OFFER_DIRECT_ACCESS_TOOL
 from oc8.agent.harness.state import HarnessState, ProcedureMark
+from oc8.agent.result_request import ResultRequest, result_request_of
 from oc8.agents.repo import visible_agent, visible_agents
 from oc8.agents.versioning import pinned_model_config_id
 from oc8.approvals import (
@@ -57,7 +58,7 @@ from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.pdp import NOT_THIS_CONNECTION, Decision, Effect
 from oc8.authz.permissions import AGENT, APPROVAL, BUDGET, DEPARTMENT, STATISTICS, VIEW, perm
 from oc8.authz.scope import AgentActor, scope_for_member
-from oc8.batches.context import RESULT_KEY, BatchRef, batch_of
+from oc8.batches.context import RESULT_KEY, BatchRef
 from oc8.batches.template import result_schema, validate_result
 from oc8.capas.discovery import find_plugin
 from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
@@ -145,19 +146,24 @@ SUGGEST_REPLIES = NeutralTool(
 
 SUBMIT_RESULT = NeutralTool(
     name="submit_result",
-    description="Record the result of this batch row. Call it once, when you are done.",
+    description="Record the result of this run. Call it once, when you are done.",
     parameters={"type": "object"},
 )
 
 
-def submit_result_tool(ref: BatchRef | None) -> NeutralTool | None:
-    """submit_result with the batch's own result columns as its schema."""
-    if ref is None:
+def submit_result_tool(req: ResultRequest | BatchRef | None) -> NeutralTool | None:
+    """submit_result with the requested result fields as its schema. A
+    `BatchRef` (`batch_of(...)`) stands for its row's request."""
+    if isinstance(req, BatchRef):
+        req = ResultRequest(columns=req.result_columns, label=req.label, result_key=RESULT_KEY)
+    if req is None:
         return None
     return NeutralTool(
         name=SUBMIT_RESULT.name,
-        description=SUBMIT_RESULT.description,
-        parameters=result_schema(ref.result_columns),
+        description=(
+            f"Record the result of this run ({req.label}). Call it once, when you are done."
+        ),
+        parameters=result_schema(req.columns),
     )
 
 
@@ -1921,9 +1927,10 @@ def offered_tools(
     (`oc8.edition.tools.edition_offer`); a writing one is dropped in a
     read-only mode like a writing core tool.
 
-    `submit_result` is `submit_result_tool(batch_of(run.context))`: only a run
-    whose context names a batch row is offered it, and such a run is never
-    offered delegate_task.
+    `submit_result` is `submit_result_tool(result_request_of(run.context))`:
+    only a run whose context requests a structured result (a batch row, a flow
+    stage) is offered it, and such a run is never offered delegate_task or
+    notify_owner.
 
     `chat_mode` withholds what the mode would deny anyway (`oc8.chat.modes`):
     nothing at all for /ask and /summarise, and the writing core tools for
@@ -2002,14 +2009,15 @@ def offered_tools(
         # Every other agent has someone to tell (`agent.notify_owner`): its
         # person, else its department's agent managers; the dispatch refuses
         # the rare one with nobody. Never the Assistant: it answers its person
-        # in the chat and follows up through its responsibilities. Nor a
-        # batch row (`submit_result` offered): its batch notifies once, when
-        # it ends, and a row of hundreds must not tell the person per row.
+        # in the chat and follows up through its responsibilities. Nor a run
+        # that owes a result (`submit_result` offered: a batch row, a flow
+        # stage): its batch or flow notifies once, when it ends, and a row of
+        # hundreds must not tell the person per row.
         if submit_result is None:
             offered.append(NOTIFY_OWNER)
-    # Never in a batch row (`submit_result` offered): a sub-task's outcome
-    # reaches the lead in another run, not the row's, and a retried row would
-    # hand the same work out again.
+    # Never in a run that owes a result (`submit_result` offered): a
+    # sub-task's outcome reaches the lead in another run, not this one, and a
+    # retried row would hand the same work out again.
     if is_team_lead and submit_result is None:
         offered.append(DELEGATE_TASK)
     if agent.is_tenant_assistant:
@@ -4234,16 +4242,19 @@ async def _web_search(
     )
 
 
-#: Why a batch row may not call a tool its offer leaves out.
-_NOT_IN_A_BATCH = "is not available in a batch run"
-
-
-async def _in_batch_run(db: AsyncSession, run_id: uuid.UUID | None) -> bool:
-    """Whether the run names a batch row: the run `submit_result` is offered in."""
+async def _has_result_request(db: AsyncSession, run_id: uuid.UUID | None) -> ResultRequest | None:
+    """The structured result the run must submit, if any: the run
+    `submit_result` is offered in."""
     if run_id is None:
-        return False
+        return None
     run = await db.get(m.AgentRun, run_id)
-    return run is not None and batch_of(run.context) is not None
+    return result_request_of(run.context) if run is not None else None
+
+
+def _not_available(tool: str, req: ResultRequest) -> str:
+    """Why a run that owes a result may not call a tool its offer leaves out."""
+    where = "a batch run" if req.result_key == RESULT_KEY else "a run that owes a result"
+    return f"ERROR: {tool} is not available in {where}"
 
 
 async def execute_control_tool(
@@ -5126,10 +5137,10 @@ async def execute_control_tool(
     if tc.name == NOTIFY_OWNER.name:
         from oc8.agent import notify_owner
 
-        if await _in_batch_run(db, run_id):
-            # Withheld from a row's offer (`offered_tools`); refused here too, for
-            # a call made anyway: a batch notifies once, when it ends.
-            return ControlOutcome(output=f"ERROR: {NOTIFY_OWNER.name} {_NOT_IN_A_BATCH}")
+        if (req := await _has_result_request(db, run_id)) is not None:
+            # Withheld from the offer (`offered_tools`); refused here too, for a
+            # call made anyway: a batch or flow notifies once, when it ends.
+            return ControlOutcome(output=_not_available(NOTIFY_OWNER.name, req))
         if decision.effect is not Effect.ALLOW:
             return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
         notifying = await db.get(m.AgentRun, run_id) if run_id is not None else None
@@ -5204,15 +5215,15 @@ async def execute_control_tool(
 
     if tc.name == SUBMIT_RESULT.name:
         run_row = await db.get(m.AgentRun, run_id) if run_id is not None else None
-        ref = batch_of(run_row.context if run_row is not None else None)
-        if run_row is None or ref is None:
+        req = result_request_of(run_row.context if run_row is not None else None)
+        if run_row is None or req is None:
             return ControlOutcome(output="ERROR: submit_result is only available in a batch run")
-        values, errors = validate_result(ref.result_columns, tc.arguments)
+        values, errors = validate_result(req.columns, tc.arguments)
         if values is None:
             return ControlOutcome(output="ERROR: " + "; ".join(errors))
         from oc8.runtime.run_context import merge_context
 
-        await merge_context(db, run_row, {RESULT_KEY: values})
+        await merge_context(db, run_row, {req.result_key: values})
         return ControlOutcome(output="Result recorded.")
 
     if tc.name == TODO_WRITE.name:
@@ -5329,10 +5340,10 @@ async def execute_control_tool(
         return ControlOutcome(output=f"memory recorded ({record.id})")
 
     if tc.name == DELEGATE_TASK.name:
-        if await _in_batch_run(db, run_id):
-            # Withheld from a row's offer (`offered_tools`); refused here too, for
-            # a call made anyway: a row's work ends in its own run.
-            return ControlOutcome(output=f"ERROR: {DELEGATE_TASK.name} {_NOT_IN_A_BATCH}")
+        if (req := await _has_result_request(db, run_id)) is not None:
+            # Withheld from the offer (`offered_tools`); refused here too, for a
+            # call made anyway: the result must come from this run itself.
+            return ControlOutcome(output=_not_available(DELEGATE_TASK.name, req))
         if decision.effect is Effect.DENY:
             if decision.reason == DEPTH_LIMIT_REASON:
                 # Gate on the ACTUAL deny reason, not a re-derived depth check: an

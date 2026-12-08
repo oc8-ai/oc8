@@ -1,0 +1,560 @@
+"""Agent stages: a flow stage that runs a named agent and records its
+structured result on the flow run.
+
+Firing happens in two steps. `fire_agent_stage` runs inside the flow engine's
+locked transaction and never commits: it leaves the stage `running` and asks
+for the stage's run to be started once that transaction commits
+(`schedule_start`). The start, in a session of its own, re-checks the agent
+and the starter's reach, renders the instruction, enqueues the run (which
+commits) and stamps the run's id on the stage under the flow run's lock. Any
+refusal fails the stage with a readable reason.
+
+The run repository asks for a stage run's end to be recorded once it is
+committed (`schedule_record`); only a terminal state settles the stage, a run
+waiting for an approval or an answer records nothing. Housekeeping
+(`sweep_all_flow_agent_stages`) restarts a stage whose start was lost and
+records a run end nobody recorded. Starting is idempotent: the run's key is
+`flow:<flow run>:<stage>`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+import uuid
+from typing import Any
+
+from sqlalchemy import event, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.batches.template import ResultColumnsInvalid, parse_result_columns
+from oc8.collab.flow_context import (
+    FLOW_SOURCE,
+    FLOW_STAGE_KEY,
+    MAX_INSTRUCTION_CHARS,
+    STARTER_TOKEN_ROLE_KEY,
+    flow_stage_of,
+    render,
+    set_stage,
+    stage_state,
+)
+from oc8.collab.flow_engine import (
+    FLOW_CANCELLED_KIND,
+    FlowError,
+    end_run_without_spec,
+    record_outcome,
+)
+from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
+from oc8.runtime.states import TERMINAL, RunState
+
+logger = logging.getLogger(__name__)
+
+#: The context key `submit_result` stores a stage run's result under.
+RESULT_KEY = "result"
+FINISH_LINE = "When you are done, call submit_result once with the result for this stage."
+NO_RESULT = "No result submitted"
+NO_STARTER = "The flow run has no member who started it"
+STARTER_GONE = "The member who started the flow is no longer a member"
+RUN_VANISHED = "The stage's run no longer exists"
+RUN_STOPPED = "The stage's run was stopped"
+RUN_FAILED = "The stage's run failed"
+VERSION_GONE = "The flow's version no longer exists"
+STAGE_GONE = "The stage is no longer part of the flow"
+#: A stage `running` without a run this long after firing lost its start;
+#: housekeeping starts it again.
+START_GRACE = dt.timedelta(minutes=2)
+
+_TERMINAL_STATES = frozenset(state.value for state in TERMINAL)
+
+
+def run_key(flow_run_id: uuid.UUID, stage_id: str) -> str:
+    """The idempotency key of a stage's run: one run per stage per flow run."""
+    return f"flow:{flow_run_id}:{stage_id}"
+
+
+async def _rebind(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """The tenant binding is transaction-local; a commit ends it."""
+    await db.execute(
+        text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+    )
+
+
+# ------------------------------------------------------------------ checks
+
+
+async def _agent_refusal(
+    db: AsyncSession, agent: m.Agent | None, agent_id: uuid.UUID
+) -> str | None:
+    """Why `agent` cannot run a stage, or None. Cheap: no reach involved."""
+    from oc8.runtime.registry import runtime_supports_rehearsal
+
+    if agent is None:
+        return f"The agent {agent_id} does not exist"
+    if agent.deleted_at is not None:
+        return f"The agent '{agent.name}' was archived"
+    if agent.is_tenant_assistant:
+        # Checked here, not in `in_start_reach`, which lets every-agent reach
+        # start the assistant for the run route and the Copilot.
+        return "The assistant cannot run as a flow stage"
+    if agent.status == "pending_approval":
+        return f"The agent '{agent.name}' is awaiting hire approval"
+    if agent.current_version_id is None:
+        return f"The agent '{agent.name}' has no published version"
+    if not await runtime_supports_rehearsal(db, agent):
+        return f"The agent '{agent.name}' does not run on a built-in runtime"
+    return None
+
+
+async def check_start_reach(
+    db: AsyncSession,
+    *,
+    member_id: uuid.UUID,
+    agent_ids: list[uuid.UUID],
+    token_role: str | None = None,
+) -> list[str]:
+    """Why the member `member_id` may not start each of `agent_ids`; empty
+    when they may start them all.
+
+    The member's authority and departments are rebuilt from their stored row,
+    then asked the question the run route asks: `agents.repo.agent_runnable_in`
+    on their `run:start` reach. `token_role` is the one term storage cannot
+    answer (a member with no assigned role holds what their token's role
+    grants); pass it only when it is THIS member's token, captured when they
+    started the flow. Without it the row terms alone apply -- fail closed.
+    """
+    from oc8.agents.repo import agent_runnable_in, start_reach
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.scope import scope_for_member
+
+    member = await db.get(m.OrgMember, member_id, populate_existing=True)
+    if member is None or member.deleted_at is not None:
+        return [STARTER_GONE]
+    authority = await authority_for_member(db, member, token_role=token_role)
+    scope = await scope_for_member(db, member, token_role=token_role)
+    reach = await start_reach(db, authority=authority, scope=scope)
+    reasons: list[str] = []
+    for agent_id in agent_ids:
+        agent = await db.get(m.Agent, agent_id, populate_existing=True)
+        refusal = await _agent_refusal(db, agent, agent_id)
+        if refusal is not None:
+            reasons.append(refusal)
+        elif not agent_runnable_in(reach, agent):
+            assert agent is not None  # _agent_refusal
+            reasons.append(
+                f"The member who started the flow may not start the agent '{agent.name}'"
+            )
+    return reasons
+
+
+# ------------------------------------------------------------------ firing
+
+
+def _after_commit_start(
+    db: AsyncSession, *, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
+) -> None:
+    def _after_commit(_session: object) -> None:
+        try:
+            schedule_start(tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
+        except RuntimeError:
+            # No running event loop (a synchronous commit): the sweep starts it.
+            logger.warning("flow run %s: could not schedule stage %s", flow_run_id, stage_id)
+
+    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+
+
+async def fire_agent_stage(db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage) -> None:
+    """The `agent` firer. Runs under the flow run's lock and never commits:
+    the stage stays `running` (settle marked it) and its run is started once
+    the caller's transaction commits. If that transaction rolls back, nothing
+    was fired and the start finds no running stage."""
+    if stage.agent is None:
+        raise FlowError(f"stage {stage.id!r} has no agent")
+    set_stage(run, stage.id, fired_at=dt.datetime.now(dt.UTC).isoformat())
+    _after_commit_start(db, tenant_id=run.tenant_id, flow_run_id=run.id, stage_id=stage.id)
+
+
+async def _fail(
+    db: AsyncSession, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str, error: str
+) -> None:
+    try:
+        await record_outcome(
+            db, flow_run_id=flow_run_id, stage_id=stage_id, outcome="failed", error=error
+        )
+    except FlowSpecError:
+        # The stored spec no longer parses: the engine cannot settle by it,
+        # so the spec-less path below ends the run.
+        pass
+    locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
+    if (
+        locked is not None
+        and locked.status == "running"
+        and stage_state(locked, stage_id).get("status") == "running"
+    ):
+        # The engine could not settle it: without its version, or with the
+        # stage gone from it, there is no spec to settle by. Nothing can
+        # advance the run any more, so it ends as failed rather than hang,
+        # and the work its other stages still have open is withdrawn.
+        set_stage(locked, stage_id, status="failed", error=error)
+        await end_run_without_spec(db, locked, "failed")
+    await db.commit()
+    await _rebind(db, tenant_id)
+
+
+async def _flow_name(db: AsyncSession, version: m.FlowVersion, spec: FlowSpec) -> str:
+    name = await db.scalar(select(m.Flow.name).where(m.Flow.id == version.flow_id))
+    return name or spec.id
+
+
+async def _run_context(
+    db: AsyncSession, run: m.FlowRun, version: m.FlowVersion, spec: FlowSpec, stage: Stage
+) -> dict[str, Any] | str:
+    """The stage run's context, or why the stage cannot run."""
+    from oc8.agent.result_request import RESULT_REQUEST_KEY, request_context
+
+    assert stage.agent is not None
+    agent = await db.get(m.Agent, stage.agent.agent_id, populate_existing=True)
+    refusal = await _agent_refusal(db, agent, stage.agent.agent_id)
+    if refusal is not None:
+        return refusal
+    if run.started_by is None:
+        return NO_STARTER
+    token_role = run.context.get(STARTER_TOKEN_ROLE_KEY)
+    reasons = await check_start_reach(
+        db,
+        member_id=run.started_by,
+        agent_ids=[stage.agent.agent_id],
+        token_role=token_role if isinstance(token_role, str) else None,
+    )
+    if reasons:
+        return reasons[0]
+    member = await db.get(m.OrgMember, run.started_by)
+    assert member is not None  # check_start_reach
+    instruction = render(stage.agent.instruction, run.context)
+    if len(instruction) > MAX_INSTRUCTION_CHARS:
+        return (
+            f"The instruction is {len(instruction)} characters long; "
+            f"at most {MAX_INSTRUCTION_CHARS} are allowed"
+        )
+    try:
+        columns = parse_result_columns(stage.agent.result_fields, source_columns=[])
+    except ResultColumnsInvalid as exc:
+        return str(exc)
+    label = f"Flow '{await _flow_name(db, version, spec)}', stage {stage.id}"
+    return {
+        "task": instruction + "\n\n" + FINISH_LINE,
+        "originating_operator": member.subject,
+        "on_behalf_of": str(member.id),
+        RESULT_REQUEST_KEY: request_context(columns, label=label, result_key=RESULT_KEY),
+        FLOW_STAGE_KEY: {"flow_run_id": str(run.id), "stage_id": stage.id},
+    }
+
+
+async def _start_stage(
+    db: AsyncSession, *, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
+) -> None:
+    """Start the run of a stage that is `running` without one. COMMITS
+    (`enqueue_run` does) and re-binds the tenant afterwards. A stage no longer
+    running, or one that already has its run, is left alone."""
+    from oc8.runtime.intake import enqueue_run
+    from oc8.tenants.activity import TenantInactive
+
+    run = await db.get(m.FlowRun, flow_run_id, populate_existing=True)
+    if run is None or run.status != "running":
+        return
+    state = stage_state(run, stage_id)
+    if state.get("status") != "running" or state.get("run_id"):
+        return
+    version = await db.get(m.FlowVersion, run.flow_version_id)
+    if version is None:
+        await _fail(db, tenant_id, flow_run_id, stage_id, VERSION_GONE)
+        return
+    try:
+        spec = parse_flow_spec(version.spec)
+    except FlowSpecError as exc:
+        await _fail(db, tenant_id, flow_run_id, stage_id, f"The flow's spec is invalid: {exc}")
+        return
+    stage = next((s for s in spec.stages if s.id == stage_id), None)
+    if stage is None or stage.agent is None:
+        await _fail(db, tenant_id, flow_run_id, stage_id, STAGE_GONE)
+        return
+    context = await _run_context(db, run, version, spec, stage)
+    if isinstance(context, str):
+        await _fail(db, tenant_id, flow_run_id, stage_id, context)
+        return
+    agent = await db.get(m.Agent, stage.agent.agent_id)
+    assert agent is not None  # _run_context
+    # Pinned to the version published now: a version published while the
+    # run waits in the queue must not change what this stage runs.
+    agent_id, version_id = agent.id, agent.current_version_id
+    key = run_key(flow_run_id, stage_id)
+    try:
+        agent_run, _published = await enqueue_run(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            context=context,
+            source=FLOW_SOURCE,
+            idempotency_key=key,
+            agent_version_id=version_id,
+        )
+        agent_run_id = agent_run.id
+    except TenantInactive:
+        # The organisation may not run work now; the sweep, which only visits
+        # organisations that may, starts the stage later.
+        return
+    except Exception as exc:
+        logger.warning("flow run %s: could not start stage %s", flow_run_id, stage_id)
+        await db.rollback()
+        await _rebind(db, tenant_id)
+        # The run may exist all the same (committed, not yet on the queue: the
+        # reconciler re-publishes it).
+        found = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
+        if found is None:
+            await _fail(
+                db,
+                tenant_id,
+                flow_run_id,
+                stage_id,
+                f"Could not start the stage's run: {type(exc).__name__}",
+            )
+            return
+        agent_run_id = found
+    await _rebind(db, tenant_id)
+    await _stamp(db, flow_run_id=flow_run_id, stage_id=stage_id, agent_run_id=agent_run_id)
+    await db.commit()
+    await _rebind(db, tenant_id)
+
+
+async def _stamp(
+    db: AsyncSession, *, flow_run_id: uuid.UUID, stage_id: str, agent_run_id: uuid.UUID
+) -> None:
+    """Note the stage's run on the stage, under the flow run's lock. A flow
+    run that stopped while the run was being created found no run to stop:
+    it is cancelled here."""
+    locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
+    if locked is None:
+        return
+    if stage_state(locked, stage_id).get("run_id") is None:
+        set_stage(locked, stage_id, run_id=str(agent_run_id))
+    if locked.status != "running":
+        from oc8.runtime.cancellation import record_operator_cancel
+
+        agent_run = await db.get(m.AgentRun, agent_run_id, populate_existing=True)
+        if agent_run is not None and agent_run.state not in _TERMINAL_STATES:
+            await record_operator_cancel(
+                db,
+                run=agent_run,
+                principal=None,
+                actor_id=None,
+                actor_type="system",
+                resource_extra={"flow_run_id": str(flow_run_id)},
+                cancellation_kind=FLOW_CANCELLED_KIND,
+            )
+    await db.flush()
+
+
+# ---------------------------------------------------------------- recording
+
+
+def _outcome_of(run: m.AgentRun) -> tuple[str, dict[str, Any] | None, str | None]:
+    ctx = run.context or {}
+    if run.state == RunState.DONE.value:
+        result = ctx.get(RESULT_KEY)
+        if isinstance(result, dict):
+            return "completed", result, None
+        return "failed", None, NO_RESULT
+    if run.state == RunState.FAILED.value:
+        error = ctx.get("error")
+        return "failed", None, (str(error)[:500] if error else RUN_FAILED)
+    return "failed", None, RUN_STOPPED
+
+
+async def record_agent_run(db: AsyncSession, run: m.AgentRun) -> None:
+    """Settle the stage `run` works for from how it ended: DONE with a
+    submitted result is `completed` with it, anything else `failed` with a
+    readable error. A run not yet ended, or not a flow stage's run, is left
+    alone; a stage already settled stays as it is. Flushes only."""
+    ref = flow_stage_of(run.context)
+    if ref is None or run.source != FLOW_SOURCE:
+        return
+    if run.idempotency_key != run_key(ref.flow_run_id, ref.stage_id):
+        return
+    fresh = await db.get(m.AgentRun, run.id, populate_existing=True)
+    if fresh is None or fresh.state not in _TERMINAL_STATES:
+        return
+    outcome, result, error = _outcome_of(fresh)
+    await record_outcome(
+        db,
+        flow_run_id=ref.flow_run_id,
+        stage_id=ref.stage_id,
+        outcome=outcome,
+        result=result,
+        error=error,
+    )
+    flow_run = await db.get(m.FlowRun, ref.flow_run_id)
+    if flow_run is not None and stage_state(flow_run, ref.stage_id).get("run_id") is None:
+        # The run ended before its start noted it on the stage.
+        set_stage(flow_run, ref.stage_id, run_id=str(fresh.id))
+        await db.flush()
+
+
+# ------------------------------------------------------------- background
+
+#: Start and record tasks in flight. The event loop holds tasks only weakly;
+#: this set keeps them alive until they finish.
+_pending: set[asyncio.Task[None]] = set()
+
+
+def _spawn(coro: Any) -> None:
+    task = asyncio.get_running_loop().create_task(coro)
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
+
+
+async def _start_in_own_session(
+    tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
+) -> None:
+    from oc8.db.session import tenant_session
+
+    try:
+        async with tenant_session(tenant_id) as db:
+            await _start_stage(db, tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
+    except Exception:
+        # Housekeeping starts it on a later pass.
+        logger.warning(
+            "flow run %s: starting stage %s failed", flow_run_id, stage_id, exc_info=True
+        )
+
+
+async def _record_in_own_session(tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+    from oc8.db.session import tenant_session
+
+    try:
+        async with tenant_session(tenant_id) as db:
+            run = await db.get(m.AgentRun, run_id)
+            if run is not None:
+                await record_agent_run(db, run)
+    except Exception:
+        # Housekeeping records it on its next pass.
+        logger.warning("flow: recording run %s failed", run_id, exc_info=True)
+
+
+def schedule_start(*, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str) -> None:
+    """Start a fired stage's run in the background, in a session of its own:
+    enqueueing commits, and the flow engine's transaction must not."""
+    _spawn(_start_in_own_session(tenant_id, flow_run_id, stage_id))
+
+
+def schedule_record(*, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+    """Record a stage run's end in the background, in a session of its own:
+    settling the flow must not wait on, or roll back with, the worker's
+    transaction."""
+    _spawn(_record_in_own_session(tenant_id, run_id))
+
+
+async def wait_idle() -> None:
+    """Wait until every start and record in flight, and every one they
+    scheduled in turn, has finished. For tests and orderly shutdown."""
+    while _pending:
+        await asyncio.gather(*list(_pending), return_exceptions=True)
+
+
+# ------------------------------------------------------------ housekeeping
+
+
+def _start_due(fired_at: Any, now: dt.datetime) -> bool:
+    if not isinstance(fired_at, str):
+        return True
+    try:
+        fired = dt.datetime.fromisoformat(fired_at)
+    except ValueError:
+        return True
+    return now - fired >= START_GRACE
+
+
+async def sweep_flow_agent_stages(db: AsyncSession) -> None:
+    """Catch up on agent stages of this tenant's running flows: start a stage
+    whose start was lost (running, no run, fired over `START_GRACE` ago),
+    record a run that ended with nobody recording it, and fail a stage whose
+    run vanished. Commits after each stage; one stage's failure does not stop
+    the others."""
+    rows = (
+        await db.execute(
+            select(m.FlowRun.id, m.FlowRun.tenant_id, m.FlowRun.context).where(
+                m.FlowRun.status == "running"
+            )
+        )
+    ).all()
+    now = dt.datetime.now(dt.UTC)
+    due: list[tuple[uuid.UUID, uuid.UUID, str, Any]] = []
+    for flow_run_id, tenant_id, context in rows:
+        stages = (context or {}).get("stages") or {}
+        for stage_id, state in stages.items():
+            if not isinstance(state, dict) or state.get("kind") != "agent":
+                continue
+            if state.get("status") != "running":
+                continue
+            run_id = state.get("run_id")
+            if run_id is None and not _start_due(state.get("fired_at"), now):
+                continue
+            due.append((flow_run_id, tenant_id, stage_id, run_id))
+    for flow_run_id, tenant_id, stage_id, run_id in due:
+        try:
+            if run_id is None:
+                await _start_stage(
+                    db, tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id
+                )
+                continue
+            agent_run = await db.get(m.AgentRun, uuid.UUID(str(run_id)), populate_existing=True)
+            if agent_run is None:
+                await record_outcome(
+                    db,
+                    flow_run_id=flow_run_id,
+                    stage_id=stage_id,
+                    outcome="failed",
+                    error=RUN_VANISHED,
+                )
+            elif agent_run.state in _TERMINAL_STATES:
+                await record_agent_run(db, agent_run)
+            else:
+                continue
+            await db.commit()
+            await _rebind(db, tenant_id)
+        except Exception:
+            logger.exception("flow run %s: sweeping stage %s failed", flow_run_id, stage_id)
+            await db.rollback()
+            await _rebind(db, tenant_id)
+
+
+async def sweep_all_flow_agent_stages() -> None:
+    """`sweep_flow_agent_stages` in every tenant that may run; one tenant's
+    failure does not stop the others. One tick of the run worker's
+    housekeeping."""
+    from oc8.db.session import tenant_session
+    from oc8.triggers.scheduler import list_runnable_tenant_ids
+
+    for tenant_id in await list_runnable_tenant_ids():
+        try:
+            async with tenant_session(tenant_id) as db:
+                await sweep_flow_agent_stages(db)
+        except Exception:
+            logger.warning("flow: agent stage sweep failed for tenant %s", tenant_id, exc_info=True)
+
+
+__all__ = [
+    "FINISH_LINE",
+    "NO_RESULT",
+    "RESULT_KEY",
+    "START_GRACE",
+    "check_start_reach",
+    "fire_agent_stage",
+    "record_agent_run",
+    "run_key",
+    "schedule_record",
+    "schedule_start",
+    "sweep_all_flow_agent_stages",
+    "sweep_flow_agent_stages",
+    "wait_idle",
+]

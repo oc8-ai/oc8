@@ -41,7 +41,6 @@ from oc8.audit import append_event
 from oc8.authz.authority import granted_for_member
 from oc8.authz.permissions import AGENT, APPROVAL_DECIDE_ANY, BUDGET, MANAGE, perm
 from oc8.authz.scope import AgentActor, DecisionActor, HumanActor
-from oc8.batches.context import batch_label
 from oc8.db.session import tenant_session
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.notifications.events import on_approval_decided
@@ -209,7 +208,16 @@ EFFECT_PERMISSIONS: Final[dict[str, str | None]] = {
     # re-checked when the grant is written). Who may decide is narrower than a
     # seat: only that conversation's member (`direct_access_owner`).
     "direct_access": None,
+    # Settles one stage of a flow run (`collab.flow_approval_stage`): the flow
+    # asked this department's approvers yes or no, so the seat that answers
+    # every other question there answers this one. Whatever the flow does
+    # next runs with the rights the flow's own stages carry.
+    "flow_approval": None,
 }
+
+#: The one kind of card no agent raises: a flow stage asks it, so its
+#: `agent_id` is NULL (ck_approval_request_agent).
+AGENTLESS_ACTIONS: Final = frozenset({"flow_approval"})
 
 
 async def _may_apply_the_effect(
@@ -305,9 +313,14 @@ class DecisionResult:
     started_run_id: uuid.UUID | None = None
 
 
-async def _batch_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -> str | None:
-    """The batch row label (`batches.context.batch_label`) of this
-    organisation's run `run_id` names, or None for any other run, or none."""
+async def _run_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -> str | None:
+    """The label of the work this organisation's run `run_id` owes a result
+    for (`agent.result_request`): a batch row's or a flow stage's. None for
+    any other run, or none."""
+    # Imported here: oc8.agent's package import loads the engine, which
+    # raises approvals through this module.
+    from oc8.agent.result_request import result_request_of
+
     try:
         rid = uuid.UUID(str(run_id)) if run_id else None
     except ValueError:
@@ -317,14 +330,15 @@ async def _batch_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -
     context = await db.scalar(
         select(m.AgentRun.context).where(m.AgentRun.id == rid, m.AgentRun.tenant_id == tenant_id)
     )
-    return batch_label(context)
+    request = result_request_of(context)
+    return request.label if request is not None and request.label else None
 
 
 async def raise_approval(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
-    agent_id: uuid.UUID,
+    agent_id: uuid.UUID | None,
     action_type: str,
     title: str,
     detail: str = "",
@@ -381,13 +395,24 @@ async def raise_approval(
     arrive in -- somebody is looking at the old queue right now. `Task` is
     deliberately never consulted: `task_id` is nullable (a held tool call raised
     outside a task would land nowhere) while `Agent.department_id` is NOT NULL.
+
+    `agent_id` is None only for a card no agent raises (`AGENTLESS_ACTIONS`, a
+    flow stage's question), which then names its department itself: there is
+    no agent to derive it from.
     """
+    if agent_id is None:
+        if action_type not in AGENTLESS_ACTIONS:
+            raise ValueError(f"a {action_type!r} approval needs the agent that raised it")
+        if isinstance(department_id, _Derive) or department_id is None:
+            raise ValueError("an approval without an agent needs its department")
     if isinstance(department_id, _Derive):
+        assert agent_id is not None  # checked above
         department_id = await _department_of(db, tenant_id=tenant_id, agent_id=agent_id)
-    label = await _batch_label_of(db, tenant_id, (payload or {}).get("run_id"))
+    label = await _run_label_of(db, tenant_id, (payload or {}).get("run_id"))
     if label is not None:
-        # A batch row's card says which row asks: a hundred "Send mail" cards
-        # from one batch are otherwise indistinguishable.
+        # A batch row's or flow stage's card says which row or stage asks: a
+        # hundred "Send mail" cards from one batch are otherwise
+        # indistinguishable.
         title = f"{label}: {title}"
     approval = m.ApprovalRequest(
         tenant_id=tenant_id,
@@ -444,7 +469,7 @@ async def raise_approval(
             owner_too = owner_member_id
     member_event = {
         "approval_id": str(approval.id),
-        "agent_id": str(agent_id),
+        "agent_id": str(agent_id) if agent_id is not None else None,
         "title": approval.title,
         "detail": approval.detail,
     }
@@ -750,13 +775,14 @@ async def expire_approval(db: AsyncSession, approval: m.ApprovalRequest) -> None
     await append_event(
         db,
         tenant_id=approval.tenant_id,
-        actor_type="agent",
+        # A card no agent raised (a flow stage's) expires on the system's clock.
+        actor_type="agent" if approval.agent_id is not None else "system",
         actor_id=approval.agent_id,
         category="approval",
         action="approval.expire",
         resource={
             "approval_id": str(approval.id),
-            "agent_id": str(approval.agent_id),
+            "agent_id": str(approval.agent_id) if approval.agent_id else None,
             "department_id": str(approval.department_id) if approval.department_id else None,
             "action_type": approval.action_type,
             **await _run_keys(db, approval),
@@ -780,6 +806,12 @@ async def expire_approval(db: AsyncSession, approval: m.ApprovalRequest) -> None
 
     publish_after_commit(db, _publish)
     await _close_out(db, approval)
+    if approval.action_type == "flow_approval":
+        from oc8.collab.flow_approval_stage import after_commit_record
+
+        # An expired flow question counts as `rejected`, recorded once the
+        # expiry commits.
+        after_commit_record(db, approval)
 
 
 async def _abandon_unresumable(db: AsyncSession, *, approval: m.ApprovalRequest) -> None:
@@ -814,7 +846,7 @@ async def _abandon_unresumable(db: AsyncSession, *, approval: m.ApprovalRequest)
         return
 
     task.state = "failed"
-    agent = await db.get(m.Agent, approval.agent_id)
+    agent = await db.get(m.Agent, approval.agent_id) if approval.agent_id else None
     await record_activity(
         db,
         tenant_id=approval.tenant_id,
@@ -1120,6 +1152,13 @@ async def decide_approval(
         chosen = ((approval.payload or {}).get("direct_access") or {}).get("chosen_agent")
         if decision == "approve" and agent_id is not None and isinstance(chosen, dict):
             started_run_id = uuid.UUID(str(chosen["run_id"]))
+    elif approval.action_type == "flow_approval":
+        from oc8.collab.flow_approval_stage import after_commit_record
+
+        # The flow is settled once this decision commits, in a session of its
+        # own: settling takes the flow run's lock, and this transaction must
+        # neither wait on it nor settle a flow it may still roll back.
+        after_commit_record(db, approval)
 
     await _close_out(db, approval)
     await append_event(
@@ -1133,7 +1172,7 @@ async def decide_approval(
         action=f"approval.{decision}",
         resource={
             "approval_id": str(approval.id),
-            "agent_id": str(approval.agent_id),
+            "agent_id": str(approval.agent_id) if approval.agent_id else None,
             # What kind of card: the audit reader keeps the reason of an
             # admin-kept one (`ADMIN_KEPT_ACTIONS`) visible to admins.
             "action_type": approval.action_type,

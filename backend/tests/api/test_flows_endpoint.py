@@ -70,6 +70,8 @@ async def test_publish_start_and_advance_on_handoff_complete(
             assert started.status_code == 201
             run_id = started.json()["id"]
             assert started.json()["currentStages"] == ["kickoff"]
+            # A handoff stage says its gate: a gated one waits in My work.
+            assert [st["gate"] for st in started.json()["stages"]] == ["auto", "auto"]
 
             # find the kickoff handoff the flow created
             async with app_session(tenant) as db:
@@ -88,3 +90,19 @@ async def test_publish_start_and_advance_on_handoff_complete(
             assert run.status_code == 200
             assert run.json()["currentStages"] == ["build"]
             assert run.json()["status"] == "running"
+
+
+async def test_publish_refuses_a_malformed_condition() -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    spec = _spec(uuid.uuid4(), uuid.uuid4())
+    spec["id"] = f"flow-cond-{uuid.uuid4().hex[:6]}"
+    spec["stages"][1]["condition"] = "$.budget_eur > $.limit"  # type: ignore[index]
+    app = create_app()
+    headers = {"Authorization": f"Bearer {_token(tenant)}"}
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            refused = await client.post("/api/v1/flows", json={"spec": spec}, headers=headers)
+    assert refused.status_code == 400
+    assert "condition '$.budget_eur > $.limit'" in refused.json()["detail"]
+    assert "literal" in refused.json()["detail"]

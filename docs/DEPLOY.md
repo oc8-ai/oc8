@@ -983,6 +983,23 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.57.0:** flows run agent and approval stages and pass
+  results on. Migration 0160 changes the schema, and the backend and worker
+  must both be rebuilt. See [Flows](user/ui/flows.md).
+  - **Migration 0160:** the run source `flow` is allowed on `agent_run`;
+    `flow_run.started_by` records the member who started a run (agent stages
+    act as that member; runs started before stay without one, and their agent
+    stages fail readably); `approval_request.agent_id` becomes nullable,
+    guarded by a CHECK that only `flow_approval` cards may omit it.
+  - **New notification kind `flow.finished`:** one per run, sent to the
+    starter when the run ends `completed`, `failed` or `rejected`. Agent
+    stages never send `run.failed`.
+  - **New endpoint `GET /flows/startable-agents`:** the agents the caller may
+    use in an agent stage.
+  - **Behaviour change:** a rejected handoff stage now ends the run or
+    advances the stages listening to `<stage>.rejected`; before, the run
+    stayed open. `POST /flows/{id}/start` with a handoff type that has since
+    been deleted now answers 201 with a failed run, not 400.
 - **Upgrading to 0.56.0:** decision-model follow-ups. No migration, no new
   settings, and the Helm chart's values are unchanged (chart 0.15.0,
   `appVersion` 0.56.0). See [Decision models](#decision-models).

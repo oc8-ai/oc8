@@ -8,7 +8,8 @@ export type NotificationKind =
   | "run.failed"
   | "approval.decided"
   | "agent.message"
-  | "batch.finished";
+  | "batch.finished"
+  | "flow.finished";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   "board.available",
@@ -16,6 +17,7 @@ export const NOTIFICATION_KINDS: NotificationKind[] = [
   "approval.decided",
   "agent.message",
   "batch.finished",
+  "flow.finished",
 ];
 
 interface LocalizedText {

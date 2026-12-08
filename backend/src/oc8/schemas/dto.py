@@ -208,7 +208,8 @@ class HeldFileDTO(CamelModel):
 
 class ApprovalDTO(CamelModel):
     id: str
-    agent_id: str
+    #: None for a card no agent raised: a flow stage's question (`flow_approval`).
+    agent_id: str | None
     title: str
     detail: str
     amount: str | None = None
@@ -2876,7 +2877,12 @@ class UnreadCountDTO(CamelModel):
 
 class NotificationSettingDTO(CamelModel):
     kind: Literal[
-        "board.available", "run.failed", "approval.decided", "agent.message", "batch.finished"
+        "board.available",
+        "run.failed",
+        "approval.decided",
+        "agent.message",
+        "batch.finished",
+        "flow.finished",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

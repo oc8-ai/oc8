@@ -12,6 +12,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Workflow,
   XCircle,
 } from "lucide-react";
 import {
@@ -61,7 +62,8 @@ interface Row {
   kind: Kind;
   id: string;
   title: string;
-  agentId: string;
+  /** `null` for a flow's question, which no agent asked. */
+  agentId: string | null;
   agentName: string;
   departmentId: string | null;
   departmentName: string;
@@ -84,7 +86,7 @@ function approvalRow(a: Approval): Row {
     id: a.id,
     title: a.title,
     agentId: a.agentId,
-    agentName: a.agentName || a.agentId,
+    agentName: a.agentName || a.agentId || "",
     departmentId: a.departmentId ?? null,
     departmentName: a.departmentName ?? "",
     amount: a.amount ?? null,
@@ -104,6 +106,38 @@ function clarificationRow(c: Clarification): Row {
     amount: null,
     createdAt: c.createdAt,
   };
+}
+
+/** Who asks: the agent's picture, or a flow's mark for a flow's question,
+ *  which no agent asked (`agentId` null) and so has no picture to seed. */
+function AskerAvatar({
+  agentId,
+  size,
+  squircle = false,
+}: {
+  agentId: string | null;
+  size: number;
+  squircle?: boolean;
+}) {
+  if (agentId) {
+    return (
+      <AgentAvatar
+        seed={agentId}
+        size={size}
+        background={squircle ? "squircle" : "circle"}
+        ariaHidden
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden
+      className="flex shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+      style={{ width: `${size / 16}rem`, height: `${size / 16}rem` }}
+    >
+      <Workflow style={{ width: `${size / 32}rem`, height: `${size / 32}rem` }} />
+    </span>
+  );
 }
 
 /** Relative age from an ISO timestamp. Empty for an empty or unparseable one —
@@ -575,7 +609,7 @@ function QueueRow({
         active ? "bg-primary/5" : "hover:bg-muted/30",
       )}
     >
-      <AgentAvatar seed={row.agentId} size={36} background="squircle" ariaHidden />
+      <AskerAvatar agentId={row.agentId} size={36} squircle />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           {row.kind === "clarification" ? (
@@ -591,7 +625,7 @@ function QueueRow({
           )}
         </span>
         <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-          <span className="truncate">{row.agentName}</span>
+          <span className="truncate">{row.agentId ? row.agentName : t("Flow", "Flow")}</span>
           {showDepartment && (
             <>
               <span>·</span>
@@ -758,9 +792,9 @@ export function ApprovalPane({
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 pb-8 pt-5">
         <section>
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <AgentAvatar seed={approval.agentId} size={20} ariaHidden />
+            <AskerAvatar agentId={approval.agentId} size={20} />
             <span className="font-medium text-foreground">
-              {approval.agentName || approval.agentId}
+              {approval.agentId ? approval.agentName || approval.agentId : t("Flow", "Flow")}
             </span>
             {approval.departmentName && (
               <>

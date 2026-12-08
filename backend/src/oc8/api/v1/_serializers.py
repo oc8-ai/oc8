@@ -270,7 +270,8 @@ async def resolve_approval_names(
         return _NO_NAMES
 
     department_ids = {a.department_id for a in rows if a.department_id is not None}
-    agent_ids = {a.agent_id for a in rows}
+    # A flow stage's card has no agent (`agent_id` NULL).
+    agent_ids = {a.agent_id for a in rows if a.agent_id is not None}
     task_ids = {a.task_id for a in rows if a.task_id is not None}
     member_ids = {a.decided_by for a in rows if a.decided_by is not None}
 
@@ -417,7 +418,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
     tool_name = payload.get("tool")
     return ApprovalDTO(
         id=str(a.id),
-        agent_id=str(a.agent_id),
+        agent_id=str(a.agent_id) if a.agent_id is not None else None,
         title=a.title,
         detail=a.detail,
         amount=a.amount_text,
@@ -438,7 +439,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         reason=a.reason,
         department_id=str(a.department_id) if a.department_id else None,
         department_name=(resolved.departments.get(a.department_id, "") if a.department_id else ""),
-        agent_name=resolved.agents.get(a.agent_id, ""),
+        agent_name=resolved.agents.get(a.agent_id, "") if a.agent_id is not None else "",
         task_id=str(a.task_id) if a.task_id else None,
         task_title=resolved.turns.get(str(payload.get("run_id") or ""))
         or (resolved.tasks.get(a.task_id, "") if a.task_id else ""),
@@ -552,7 +553,7 @@ def clarification_to_dto(row: ClarificationRow) -> ClarificationDTO:
         status=row.status,
         created_at=row.created_at.isoformat() if row.created_at else "",
         questions=question_dtos(row.pending_questions),
-        context_label=row.batch_label,
+        context_label=row.run_label,
     )
 
 

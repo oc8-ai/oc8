@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -246,6 +246,16 @@ async def runtime_supports_rehearsal(
     del db
     ref = agent.runtime_ref if isinstance(runtime_ref, _LiveRow) else runtime_ref
     return not ref or ref in _BUILTIN_RUNTIME_REFS
+
+
+def rehearsal_runtime_clause() -> ColumnElement[bool]:
+    """`runtime_supports_rehearsal` on the live row, as an `Agent` predicate:
+    no runtime set (NULL or empty) or one of the two built-ins."""
+    return or_(
+        m.Agent.runtime_ref.is_(None),
+        m.Agent.runtime_ref == "",
+        m.Agent.runtime_ref.in_(_BUILTIN_RUNTIME_REFS),
+    )
 
 
 def runs_shell_work(agent: m.Agent, *, runtime_ref: _LiveRow | str | None = LIVE_ROW) -> bool:

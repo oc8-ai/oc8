@@ -119,7 +119,9 @@ export interface DirectAccessInfo {
 
 export interface Approval {
   id: string;
-  agentId: string;
+  // `null` for a card no agent raised: a flow stage's question
+  // (`actionType` "flow_approval").
+  agentId: string | null;
   title: string;
   detail: string;
   amount: string | null;
@@ -2769,20 +2771,72 @@ export function useEmitEvent() {
   });
 }
 
+export type FlowStageKind = "handoff" | "agent" | "approval";
+export type FlowStageStatus =
+  | "pending"
+  | "running"
+  | "waiting"
+  | "completed"
+  | "failed"
+  | "approved"
+  | "rejected"
+  | "skipped";
+export type FlowRunStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "cancelled"
+  | "suspended";
+
+/** One stage of a run (backend `FlowStageDTO`): what the spec says of it and
+ *  how far it got. */
+export interface FlowStageDTO {
+  id: string;
+  kind: FlowStageKind;
+  status: FlowStageStatus;
+  /** An agent stage's agent: its run's live log lives under it. */
+  agentId: string | null;
+  /** A handoff stage's gate: `approval` holds it for a decision in My work. */
+  gate: "auto" | "approval" | null;
+  /** An agent stage's result fields, once its run handed them back. */
+  result: Record<string, unknown> | null;
+  runId: string | null;
+  approvalId: string | null;
+  handoffId: string | null;
+  error: string | null;
+  after: string | string[] | null;
+  afterAll: string[] | null;
+  condition: string | null;
+  firedAt: string | null;
+  /** An approval stage's closed card: how it closed, who decided (a display
+   *  name; null for an expiry), when, and the decider's note. */
+  decision: "approved" | "rejected" | "expired" | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+}
+
 export interface FlowRunDTO {
   id: string;
   flowVersionId: string;
   flowId: string;
-  status: string;
+  status: FlowRunStatus;
   currentStages: unknown[];
+  /** The start data and what the stages wrote; reserved `__` keys hidden. */
   context: Record<string, unknown>;
   triggerEvent?: string | null;
+  startedBy?: string | null;
+  /** Every stage of the run's spec, in spec order. */
+  stages: FlowStageDTO[];
 }
 
 export interface FlowListDTO {
   id: string;
   name: string;
   semver: string;
+  /** The current version: what starting a run starts. */
+  versionId: string;
   spec: Record<string, unknown>;
   runCount: number;
 }
@@ -2791,10 +2845,17 @@ export function useFlows() {
   return useQuery({ queryKey: ["flows"], queryFn: () => api.get<FlowListDTO[]>("/flows") });
 }
 
+/** Poll every 5 s while a run is still going, so its stages move on the
+ *  page; nothing to poll once every run has ended. */
+export function flowRunsRefetchInterval(runs: FlowRunDTO[] | undefined): number | false {
+  return runs?.some((r) => r.status === "running") ? 5000 : false;
+}
+
 export function useFlowRuns() {
   return useQuery({
     queryKey: ["flow-runs"],
     queryFn: () => api.get<FlowRunDTO[]>("/flow-runs"),
+    refetchInterval: (q) => flowRunsRefetchInterval(q.state.data),
   });
 }
 
@@ -3016,9 +3077,19 @@ export function usePublishFlow() {
 }
 
 export function useStartFlow() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ versionId, context }: { versionId: string; context: Record<string, unknown> }) =>
       api.post<FlowRunDTO>(`/flow-versions/${versionId}/start`, { context }),
+    onSuccess: (run) => {
+      // Show the new run at once; the refetch then brings the list up to date.
+      qc.setQueryData<FlowRunDTO[]>(["flow-runs"], (runs) => [
+        run,
+        ...(runs ?? []).filter((r) => r.id !== run.id),
+      ]);
+      qc.invalidateQueries({ queryKey: ["flow-runs"] });
+      qc.invalidateQueries({ queryKey: ["flows"] });
+    },
   });
 }
 

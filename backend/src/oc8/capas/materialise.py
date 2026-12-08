@@ -190,6 +190,15 @@ async def _materialise_flow(db: AsyncSession, *, tenant_id: uuid.UUID, manifest:
     spec = manifest.flow_template
     if spec is None:
         return
+    # A plugin ships no agents or departments of its own to point a stage at, so
+    # its template may hold handoff stages only.
+    if any(stage.get("kind", "handoff") != "handoff" for stage in spec.spec.get("stages", [])):
+        logger.warning(
+            "plugin %s ships a flow template with a non-handoff stage; "
+            "plugin flow templates hold handoff stages only, skipped",
+            manifest.name,
+        )
+        return
     existing = (
         await db.execute(
             select(m.Flow).where(m.Flow.tenant_id == tenant_id, m.Flow.name == spec.name)
