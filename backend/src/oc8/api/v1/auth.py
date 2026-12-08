@@ -1349,11 +1349,16 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
     minted as a password sign-in mints it: `password_login_role()` (never a
     role stored at sign-in; an assigned `role_id` still overrides), the current
     password fingerprint, and the same second-factor gate -- a member who was
-    removed, changed their password since, or now owes a second factor
-    enrolment is signed out on this device (its family revoked) and answered
-    401. A member who owes a code at sign-in passed it then: that is this
-    device's session, as for `renew`. 404 where another identity provider
-    keeps sessions, or when `remember_session_days` is 0.
+    removed, changed their password since, now owes a second factor
+    enrolment, or now owes a code this device's sign-in never gave is signed
+    out on this device (its family revoked) and answered 401. 404 where
+    another identity provider keeps sessions, or when `remember_session_days`
+    is 0.
+
+    The new token's `auth_time` is now: a refresh restarts the
+    `session_max_seconds` renew chain. So `auth_time` means "when this
+    session chain last started", NOT "when the password was last proved" --
+    a future step-up check must not rely on it.
     """
     if not remember.enabled():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "sessions are not remembered here")
@@ -1378,7 +1383,16 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
             or not secrets.compare_digest(
                 session.password_fp, password_fingerprint(member.password_hash)
             )
-            or (await second_factor_gate(db, member_id=member.id)).requires_totp_enrollment
+        ):
+            await remember.revoke_family(db, session.family_id)
+            return _no_remembered_session(request)
+        outcome = await second_factor_gate(db, member_id=member.id)
+        # The second-factor rules of a sign-in: never past an enrolment now
+        # due, and never past a code now owed unless this device's sign-in
+        # gave one (a password-only device after the member enrolled a
+        # factor, or after the policy was switched on, signs in again).
+        if outcome.requires_totp_enrollment or (
+            outcome.requires_totp_code and session.second_factor_at is None
         ):
             await remember.revoke_family(db, session.family_id)
             return _no_remembered_session(request)

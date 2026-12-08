@@ -9,6 +9,7 @@ pending."""
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -45,6 +46,7 @@ from oc8.secrets.service import resolve_secret, store_secret
 SECRET_KIND = "totp"
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 #: Neither route below names an operator permission: both are reached by
 #: nothing but the bearer token itself being valid, which is deliberate --
@@ -210,9 +212,9 @@ async def mint_full_session(
     the same remember cookie a password-only sign-in gets (`oc8.auth.remember`)."""
     provider = get_identity_provider()
     # role=principal.role, NOT re-resolved from anywhere else: the challenge
-    # token already carries whatever role `password_login` (Task 7) originally
-    # resolved -- MEMBER_ROLE per that function's own fail-closed doctrine,
-    # or "org_admin" from the bootstrap `/auth/setup` case. This endpoint's
+    # token already carries the role `password_login` resolved --
+    # `password_login_role()`, MEMBER_ROLE, its fail-closed floor. (`/auth/setup`
+    # never mints a challenge: nothing can be enrolled yet.) This endpoint's
     # only job is converting the token's SCOPE from challenge-pending to a
     # real session; it must not also upgrade the caller's role. Re-minting
     # with the challenge token's own role claim preserves that --
@@ -227,9 +229,19 @@ async def mint_full_session(
     )
     new_principal = provider.verify(token)
     # Its own transaction: the verify routes commit `db` before calling this,
-    # which ends the tenant binding that transaction carried.
-    async with tenant_session(principal.tenant_id) as tx:
-        await remember.remember_device(tx, request, response, member_id=member_id)
+    # which ends the tenant binding that transaction carried. The code is
+    # already spent, so a failure here must not fail the sign-in: it only
+    # costs this device its remember cookie.
+    try:
+        async with tenant_session(principal.tenant_id) as tx:
+            await remember.remember_device(
+                tx, request, response, member_id=member_id, second_factor=True
+            )
+    except Exception:
+        # Never the token: only that it failed, and why.
+        logger.exception("could not remember the device after a second-factor sign-in")
+        # A cookie set before the failed commit names no stored session.
+        remember.clear_cookie(response, request)
     return PasswordSessionResponse(token=token, principal=new_principal, member_id=str(member_id))
 
 

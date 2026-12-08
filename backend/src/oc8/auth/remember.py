@@ -35,7 +35,7 @@ from ipaddress import IPv6Address, ip_address
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response, status
-from sqlalchemy import delete, select, update
+from sqlalchemy import ColumnElement, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -46,7 +46,10 @@ from oc8.db.base import uuid7
 
 COOKIE_NAME = "oc8_remember"
 #: The session routes (`/session/refresh`, `/session/sign-out`): the cookie
-#: is sent to nothing else. Sign-out needs it to revoke this device.
+#: is sent to nothing else. Deliberately the parent of the refresh route, not
+#: the refresh route itself (as the design first said): a cookie scoped to
+#: `/session/refresh` never reaches sign-out, which must revoke this device.
+#: `/session/renew` is under it too and ignores it.
 COOKIE_PATH = "/api/v1/auth/session"
 #: The header a refresh or sign-out must carry, with a same-origin `Origin`.
 #: A cross-site page cannot set it without a CORS preflight; the same name
@@ -99,11 +102,15 @@ async def _prune(db: AsyncSession, member_id: uuid.UUID, now: dt.datetime) -> No
     )
 
 
-async def issue(db: AsyncSession, member_id: uuid.UUID, user_agent: str | None) -> str:
+async def issue(
+    db: AsyncSession, member_id: uuid.UUID, user_agent: str | None, *, second_factor: bool = False
+) -> str:
     """Start a new device sign-in for the member; returns the raw token.
 
-    No role is stored: a refresh mints the role claim a password sign-in
-    gets today (`password_login_role`), never one a sign-in once carried."""
+    `second_factor` says the sign-in proved one (a TOTP, passkey, mailed or
+    recovery code): a refresh refuses a family without it once the member
+    owes a code. No role is stored: a refresh mints the role claim a password
+    sign-in gets today (`password_login_role`), never one a sign-in carried."""
     member = await db.get(m.OrgMember, member_id)
     if member is None or member.deleted_at is not None or member.password_hash is None:
         raise RememberRefused()
@@ -117,6 +124,7 @@ async def issue(db: AsyncSession, member_id: uuid.UUID, user_agent: str | None) 
             family_id=uuid7(),
             token_hash=_hash(raw),
             password_fp=password_fingerprint(member.password_hash),
+            second_factor_at=now if second_factor else None,
             user_agent=device_label(user_agent),
             expires_at=now + _lifetime(),
             last_used_at=now,
@@ -165,6 +173,7 @@ async def rotate(db: AsyncSession, raw: str) -> tuple[m.MemberSession, str]:
         family_id=row.family_id,
         token_hash=_hash(successor_raw),
         password_fp=row.password_fp,
+        second_factor_at=row.second_factor_at,
         user_agent=row.user_agent,
         expires_at=now + _lifetime(),
         last_used_at=now,
@@ -178,12 +187,28 @@ async def rotate(db: AsyncSession, raw: str) -> tuple[m.MemberSession, str]:
     return successor, successor_raw
 
 
-async def revoke_family(db: AsyncSession, family_id: uuid.UUID) -> None:
+async def _revoke(db: AsyncSession, *where: ColumnElement[bool]) -> None:
+    """Revoke the live rows matching `where`, racing no refresh.
+
+    Lock first, update second, as two statements. A refresh holds `FOR
+    UPDATE` on the token it spends until it commits its successor, so the
+    lock below waits for it; the UPDATE then runs on a fresh READ COMMITTED
+    snapshot that sees that successor and revokes it too. The other way
+    round, a refresh that arrives second waits on this lock and re-reads its
+    row revoked. Either way no successor outlives a revocation."""
+    live = (*where, m.MemberSession.revoked_at.is_(None))
+    # Ascending id, the order a refresh locks in (a token, then its newer
+    # successor -- ids are uuid7), so the two never deadlock.
     await db.execute(
-        update(m.MemberSession)
-        .where(m.MemberSession.family_id == family_id, m.MemberSession.revoked_at.is_(None))
-        .values(revoked_at=dt.datetime.now(tz=dt.UTC))
+        select(m.MemberSession.id).where(*live).order_by(m.MemberSession.id).with_for_update()
     )
+    await db.execute(
+        update(m.MemberSession).where(*live).values(revoked_at=dt.datetime.now(tz=dt.UTC))
+    )
+
+
+async def revoke_family(db: AsyncSession, family_id: uuid.UUID) -> None:
+    await _revoke(db, m.MemberSession.family_id == family_id)
 
 
 async def revoke_current(db: AsyncSession, raw: str) -> None:
@@ -197,11 +222,7 @@ async def revoke_current(db: AsyncSession, raw: str) -> None:
 
 async def revoke_all(db: AsyncSession, member_id: uuid.UUID) -> None:
     """Sign the member out on every device."""
-    await db.execute(
-        update(m.MemberSession)
-        .where(m.MemberSession.member_id == member_id, m.MemberSession.revoked_at.is_(None))
-        .values(revoked_at=dt.datetime.now(tz=dt.UTC))
-    )
+    await _revoke(db, m.MemberSession.member_id == member_id)
 
 
 # --- HTTP ---------------------------------------------------------------------
@@ -209,7 +230,10 @@ async def revoke_all(db: AsyncSession, member_id: uuid.UUID) -> None:
 
 def _forwarded_proto(request: Request) -> str | None:
     """`X-Forwarded-Proto`, believed only from a trusted proxy (the same
-    `trusted_proxies` the rate limits use)."""
+    `trusted_proxies` the rate limits use), and read like `X-Forwarded-For`
+    in `oc8.api.deps.client_address`: from the right, past the entries the
+    other `trusted_proxy_hops - 1` proxies appended, so the value is the one
+    the outermost trusted proxy wrote for the client's own connection."""
     try:
         peer = ip_address(request.client.host) if request.client is not None else None
     except ValueError:
@@ -219,7 +243,13 @@ def _forwarded_proto(request: Request) -> str | None:
     trusted = get_settings().trusted_proxy_networks
     if peer is None or not any(peer in network for network in trusted):
         return None
-    value = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    lines = request.headers.getlist("x-forwarded-proto")
+    entries = [e.strip().lower() for line in lines for e in line.split(",") if e.strip()]
+    if not entries:
+        return None
+    skip = max(get_settings().trusted_proxy_hops, 1) - 1
+    chain = entries[: len(entries) - skip] if skip < len(entries) else entries[:1]
+    value = chain[-1]
     return value if value in ("http", "https") else None
 
 
@@ -286,14 +316,18 @@ async def remember_device(
     response: Response,
     *,
     member_id: uuid.UUID,
+    second_factor: bool = False,
 ) -> None:
     """At a full sign-in: start a device session and set its cookie. Does
     nothing when the feature is off or another identity provider signs in.
+    `second_factor` when the sign-in answered a second-factor challenge.
     The caller commits."""
     if not enabled():
         return
     try:
-        raw = await issue(db, member_id, request.headers.get("user-agent"))
+        raw = await issue(
+            db, member_id, request.headers.get("user-agent"), second_factor=second_factor
+        )
     except RememberRefused:
         return  # no member with a password: nothing a refresh could ever accept
     set_cookie(response, request, raw, dt.datetime.now(tz=dt.UTC) + _lifetime())

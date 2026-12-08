@@ -47,6 +47,7 @@ async def test_the_table_exists() -> None:
         "family_id",
         "token_hash",
         "password_fp",
+        "second_factor_at",
         "user_agent",
         "expires_at",
         "last_used_at",

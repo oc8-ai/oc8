@@ -267,6 +267,23 @@ async def test_a_forwarded_https_counts_only_from_a_trusted_proxy(
     assert "secure" in _attrs(_remember_header(trusted) or "")
 
 
+@pytest.mark.parametrize(("hops", "secure"), [(1, False), (2, True)])
+async def test_the_forwarded_scheme_is_read_past_the_trusted_hops(
+    client: AsyncClient,
+    org_in_db: m.Organization,
+    monkeypatch: pytest.MonkeyPatch,
+    hops: int,
+    secure: bool,
+) -> None:
+    """Read like X-Forwarded-For: the client spoke https to the outer proxy,
+    which spoke http to Caddy; Caddy appended its own entry."""
+    await _setup_admin(client)
+    monkeypatch.setattr(get_settings(), "trusted_proxies", "127.0.0.1/32")
+    monkeypatch.setattr(get_settings(), "trusted_proxy_hops", hops)
+    r = await _login(client, "admin@example.com", headers={"X-Forwarded-Proto": "https, http"})
+    assert ("secure" in _attrs(_remember_header(r) or "")) is secure
+
+
 async def test_only_the_hash_and_a_short_device_label_are_stored(
     client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
 ) -> None:
@@ -635,6 +652,107 @@ async def test_a_member_with_a_second_factor_still_refreshes_without_a_code(
     r = await _refresh(client, _remember(verified))
     assert r.status_code == 200, r.text
     assert _claims(r.json()["token"])["scopes"] == []
+
+
+async def _set_policy(app_session: AppSessionFactory, policy: dict[str, Any] | None) -> None:
+    async with app_session(ACME_TENANT_ID) as db:
+        org = await db.get(m.Organization, ACME_TENANT_ID)
+        assert org is not None
+        settings = {k: v for k, v in org.settings.items() if k != "two_factor"}
+        if policy is not None:
+            settings["two_factor"] = policy
+        org.settings = settings
+
+
+async def test_a_password_only_device_signs_in_again_once_the_member_enrols_a_factor(
+    client: AsyncClient,
+    org_in_db: m.Organization,
+    db_session: AsyncSession,
+    app_session: AppSessionFactory,
+) -> None:
+    await _setup_admin(client)
+    await _add_member(db_session, "bea@example.com")
+    login = await _login(client, "bea@example.com")
+    raw = _remember(login)
+    assert all(x.second_factor_at is None for x in await _rows(app_session, "bea@example.com"))
+    await _enrol_totp(client, login.json()["token"])
+    r = await _refresh(client, raw)
+    assert r.status_code == 401
+    assert _cleared(r)
+    assert all(x.revoked_at is not None for x in await _rows(app_session, "bea@example.com"))
+
+
+async def test_a_password_only_device_signs_in_again_once_the_policy_demands_a_code(
+    client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
+) -> None:
+    setup = await _setup_admin(client)
+    await _enrol_totp(client, setup.json()["token"])
+    await _set_policy(app_session, {"requirement": "off", "methods": ["totp"], "grace_days": 7})
+    login = await _login(client, "admin@example.com")
+    assert login.json()["principal"]["scopes"] == []  # policy off: no challenge
+    still_off = await _refresh(client, _remember(login))
+    assert still_off.status_code == 200, still_off.text
+    await _set_policy(app_session, None)  # back to the default: an enrolled member owes a code
+    r = await _refresh(client, _remember(still_off))
+    assert r.status_code == 401
+
+
+async def test_the_setup_cookie_signs_in_again_once_a_factor_is_enrolled(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    setup = await _setup_admin(client)
+    raw = _remember(setup)
+    await _enrol_totp(client, setup.json()["token"])
+    assert (await _refresh(client, raw)).status_code == 401
+
+
+async def test_a_device_that_gave_the_code_is_marked_and_keeps_refreshing(
+    client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
+) -> None:
+    setup = await _setup_admin(client)
+    secret = await _enrol_totp(client, setup.json()["token"])
+    challenge = await _login(client, "admin@example.com")
+    verified = await client.post(
+        "/api/v1/auth/totp/verify",
+        json={"code": pyotp.TOTP(secret).now()},
+        headers=_auth(challenge.json()["token"]),
+    )
+    raw = _remember(verified)
+    first = await _refresh(client, raw)
+    assert first.status_code == 200, first.text
+    again = await _refresh(client, _remember(first))
+    assert again.status_code == 200, again.text
+    rows = await _rows(app_session)
+    family = next(
+        x.family_id for x in rows if x.token_hash == hashlib.sha256(raw.encode()).hexdigest()
+    )
+    chain = [x for x in rows if x.family_id == family]
+    assert len(chain) == 3 and all(x.second_factor_at is not None for x in chain)
+
+
+async def test_a_failed_cookie_issue_does_not_fail_a_second_factor_sign_in(
+    client: AsyncClient, org_in_db: m.Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.auth import remember
+
+    setup = await _setup_admin(client)
+    secret = await _enrol_totp(client, setup.json()["token"])
+    challenge = await _login(client, "admin@example.com")
+
+    async def broken(*args: Any, **kwargs: Any) -> str:
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(remember, "issue", broken)
+    client.cookies.clear()
+    verified = await client.post(
+        "/api/v1/auth/totp/verify",
+        json={"code": pyotp.TOTP(secret).now()},
+        headers=_auth(challenge.json()["token"]),
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["principal"]["scopes"] == []
+    header = _remember_header(verified)
+    assert header is None or _cleared(verified)
 
 
 # --- refresh: CSRF ---------------------------------------------------------------

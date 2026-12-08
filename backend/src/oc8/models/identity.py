@@ -360,6 +360,11 @@ class MemberSession(Base, PkMixin, TenantMixin, TimestampMixin):
     family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     token_hash: Mapped[str] = mapped_column(Text, nullable=False)
     password_fp: Mapped[str | None] = mapped_column(Text)
+    #: When the family's sign-in proved a second factor; NULL for a password
+    #: alone (or `/auth/setup`). A refresh refuses a NULL family once the
+    #: member owes a code, so enrolling a factor or switching the policy on
+    #: does not leave a password-only device signed in.
+    second_factor_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     #: A short label of the browser that signed in (at most 120 characters).
     user_agent: Mapped[str] = mapped_column(
         Text, nullable=False, default="", server_default=text("''")
