@@ -5,8 +5,10 @@ read the result of earlier ones."""
 
 from __future__ import annotations
 
+import operator
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -14,6 +16,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from oc8.batches.template import PLACEHOLDER, ResultColumnsInvalid, parse_result_columns
 
 _STAGE_ID = re.compile(r"[\w-]+")
+
+#: The comparisons a stage condition may use: `<path> <op> <literal>`.
+CONDITION_OPS: dict[str, Callable[[Any, Any], bool]] = {
+    ">": operator.gt,
+    "<": operator.lt,
+    ">=": operator.ge,
+    "<=": operator.le,
+    "==": operator.eq,
+    "!=": operator.ne,
+}
+CONDITION_FORM = "'$.<path> <operator> <value>'"
 
 
 class FlowSpecError(ValueError):
@@ -158,6 +171,8 @@ class FlowSpec(BaseModel):
             for text in _stage_texts(stage):
                 for path in template_paths(text):
                     _check_template_path(stage.id, path, by_id, fields)
+            if stage.condition is not None:
+                _check_condition(stage.id, stage.condition, by_id, fields)
         return self
 
 
@@ -187,23 +202,76 @@ def _stage_texts(stage: Stage) -> list[str]:
 
 
 def _check_template_path(
-    stage_id: str, path: str, by_id: dict[str, Stage], fields: dict[str, set[str]]
+    stage_id: str,
+    path: str,
+    by_id: dict[str, Stage],
+    fields: dict[str, set[str]],
+    *,
+    where: str | None = None,
+    form: str = "'{{stages.<stage>.result.<field>}}'",
 ) -> None:
+    """A `stages.` path must name an agent stage's result field. `where` is
+    how the message shows the path (a placeholder by default)."""
     if not path.startswith("stages."):
         return  # start data is free-form
+    shown = where if where is not None else f"'{{{{{path}}}}}'"
     parts = path.split(".")
     if len(parts) != 4 or parts[2] != "result":
-        raise ValueError(
-            f"stage '{stage_id}': '{{{{{path}}}}}' must look like "
-            "'{{stages.<stage>.result.<field>}}'"
-        )
+        raise ValueError(f"stage '{stage_id}': {shown} must look like {form}")
     ref, field = parts[1], parts[3]
     if ref not in by_id:
-        raise ValueError(f"stage '{stage_id}': '{{{{{path}}}}}' names unknown stage '{ref}'")
+        raise ValueError(f"stage '{stage_id}': {shown} names unknown stage '{ref}'")
     if ref not in fields:
-        raise ValueError(f"stage '{stage_id}': '{{{{{path}}}}}' names '{ref}', not an agent stage")
+        raise ValueError(f"stage '{stage_id}': {shown} names '{ref}', not an agent stage")
     if field not in fields[ref]:
-        raise ValueError(f"stage '{stage_id}': stage '{ref}' has no result field '{field}'")
+        raise ValueError(
+            f"stage '{stage_id}': {shown} names stage '{ref}', which has no result field '{field}'"
+        )
+
+
+def _is_literal(raw: str) -> bool:
+    """A number, a quoted text, or a single bare word (compared as text)."""
+    try:
+        float(raw)
+        return True
+    except ValueError:
+        pass
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+        return raw[0] not in raw[1:-1]
+    return not raw.startswith("$") and not any(ch in raw for ch in " \t'\"")
+
+
+def _check_condition(
+    stage_id: str, condition: str, by_id: dict[str, Stage], fields: dict[str, set[str]]
+) -> None:
+    """A condition is `<path> <operator> <literal>`, its path starts with
+    `$.`, and a stage result it reads exists: anything else would only fail
+    once the run reaches the stage."""
+    where = f"condition '{condition}'"
+    parts = condition.split(maxsplit=2)
+    if len(parts) != 3:
+        raise ValueError(f"stage '{stage_id}': {where} must look like {CONDITION_FORM}")
+    path, op, raw = parts
+    if op not in CONDITION_OPS:
+        raise ValueError(
+            f"stage '{stage_id}': {where} uses an unknown operator '{op}'; "
+            f"use one of {', '.join(CONDITION_OPS)}"
+        )
+    if not path.startswith("$.") or len(path) == 2:
+        raise ValueError(f"stage '{stage_id}': {where}: the path must start with '$.'")
+    if not _is_literal(raw):
+        raise ValueError(
+            f"stage '{stage_id}': {where}: the value must be a literal "
+            "(a number, a quoted text or a single word), not a path or several words"
+        )
+    _check_template_path(
+        stage_id,
+        path[2:],
+        by_id,
+        fields,
+        where=where,
+        form="'$.stages.<stage>.result.<field>'",
+    )
 
 
 def template_paths(template: str) -> list[str]:

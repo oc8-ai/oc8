@@ -197,3 +197,47 @@ def test_stage_id_may_be_non_ascii_word() -> None:
     assert spec.stages[0].id == "prüfung"
     with pytest.raises(FlowSpecError, match="stage id"):
         parse_flow_spec(_spec(_handoff("a.b")))
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "$.budget_eur > 0",
+        "$.budget_eur >= 1000.5",
+        "$.stage == 'won'",
+        '$.owner != "Ann Lee"',
+        "$.stage == won",
+        "$.stages.a.result.risk < 5",
+    ],
+)
+def test_well_formed_conditions_parse(condition: str) -> None:
+    parse_flow_spec(_spec(_agent("a"), _agent("b", after="a.completed", condition=condition)))
+
+
+@pytest.mark.parametrize(
+    ("condition", "message"),
+    [
+        ("$.budget_eur", "must look like"),
+        ("$.budget_eur >", "must look like"),
+        ("$.budget_eur ~ 5", "operator"),
+        ("$.budget_eur => 5", "operator"),
+        ("budget_eur > 5", "must start with '$.'"),
+        ("$.budget > $.limit", "literal"),
+        ("$.owner == Ann Lee", "literal"),
+        ("$.owner == 'Ann", "literal"),
+        ("$.stages.a.status == 'completed'", "result"),
+        ("$.stages.nope.result.risk > 1", "unknown stage"),
+        ("$.stages.h.result.risk > 1", "not an agent stage"),
+        ("$.stages.a.result.missing > 1", "no result field"),
+    ],
+)
+def test_malformed_condition_is_refused_at_publish(condition: str, message: str) -> None:
+    with pytest.raises(FlowSpecError, match="condition") as info:
+        parse_flow_spec(
+            _spec(
+                _agent("a"),
+                _handoff("h"),
+                _agent("b", after="a.completed", condition=condition),
+            )
+        )
+    assert message in str(info.value)
