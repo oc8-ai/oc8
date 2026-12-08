@@ -174,7 +174,7 @@ describe("audio attachment chip", () => {
     expect(status).not.toHaveBeenCalled();
   });
 
-  it("says a recording with a secret was not stored", () => {
+  it("says a recording with a secret had its transcript not kept", () => {
     render(
       wrap(
         <TranscriptionStatus
@@ -186,7 +186,9 @@ describe("audio attachment chip", () => {
         />,
       ),
     );
-    expect(screen.getByText(/contains a secret and was not stored/)).toBeVisible();
+    expect(
+      screen.getByText("This recording contains a secret, so its transcript was not kept."),
+    ).toBeVisible();
   });
 
   it("falls back to the server's sentence for a reason it does not know", () => {

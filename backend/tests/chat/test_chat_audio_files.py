@@ -822,7 +822,10 @@ async def test_a_late_transcript_with_a_secret_is_never_stored(
         row = await _row(app_session, tenant, str(rid))
         assert row.index_status == "failed"
         assert row.extracted_text is not None and _SECRET not in row.extracted_text
-        assert row.extracted_text.startswith(f"{STATUS_NOTE_PREFIX}secret]")
+        assert row.extracted_text == (
+            f"{STATUS_NOTE_PREFIX}secret] "
+            "This recording contains a secret, so its transcript was not kept."
+        )
         # What read_chat_file and a regenerated turn read.
         assert await load_chat_file_text(row) is None
         turn = attachment_turn_text(row)

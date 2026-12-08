@@ -173,7 +173,7 @@ TOO_LARGE = ("too_large", "This file is too large to transcribe.")
 NOT_AUDIO = ("not_audio", "This file isn't in an audio format that can be transcribed.")
 FAILED = ("failed", "Transcribing this file failed.")
 NOT_QUEUED = ("not_queued", "This file couldn't be queued for transcription.")
-SECRET = ("secret", "This recording contains a secret and was not stored.")
+SECRET = ("secret", "This recording contains a secret, so its transcript was not kept.")
 _BINARY_EXTRACT_TYPES = {
     "application/pdf",
     DOCX_CONTENT_TYPE,

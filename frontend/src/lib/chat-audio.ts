@@ -165,8 +165,8 @@ export function transcriptionNoteText(
       );
     case "secret":
       return t(
-        "This recording contains a secret and was not stored.",
-        "Diese Aufnahme enthält ein Geheimnis und wurde nicht gespeichert.",
+        "This recording contains a secret, so its transcript was not kept.",
+        "Diese Aufnahme enthält ein Geheimnis, deshalb wurde ihre Abschrift nicht behalten.",
       );
     case "failed":
       return t(

@@ -129,8 +129,8 @@ reads its transcript like the text of any other file.
   that can be transcribed.
 - A recording in which you **speak a password or other credential value** is
   treated like a typed one: the transcript is not stored, the chip says
-  "This recording contains a secret and was not stored", and a message
-  sending it is refused.
+  "This recording contains a secret, so its transcript was not kept", and a
+  message sending it is refused.
 - The transcription counts against your daily dictation minutes, by the
   recording's real length.
 
