@@ -18,7 +18,7 @@ import datetime as dt
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import Field, StringConstraints
 from sqlalchemy import select, update
 
@@ -26,7 +26,7 @@ from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.api.v1.auth import PasswordSessionResponse
 from oc8.api.v1.totp import mint_full_session, refuse_enrol_token_once_enrolled
-from oc8.auth import Principal
+from oc8.auth import Principal, remember
 from oc8.auth.email_otp import (
     Capped,
     CheckResult,
@@ -226,7 +226,7 @@ async def email_enroll(principal: CurrentPrincipal, db: DbSession) -> EmailCodeS
     dependencies=[Depends(unguarded(_ENROL_REASON))],
 )
 async def email_confirm(
-    body: EmailCodeRequest, principal: CurrentPrincipal, db: DbSession
+    body: EmailCodeRequest, request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> EmailConfirmResponse:
     """Enrol the email method with the code from `enroll`, and hand out
     backup codes if the member has none yet."""
@@ -280,6 +280,8 @@ async def email_confirm(
             method="email",
             principal=principal,
         )
+    # This device proved a second factor by enrolling one.
+    await remember.mark_second_factor(request, tenant_id, member_id)
     return EmailConfirmResponse(backup_codes=codes)
 
 
@@ -322,7 +324,11 @@ async def email_send(principal: CurrentPrincipal, db: DbSession) -> EmailCodeSen
     dependencies=[Depends(unguarded(_CHALLENGE_REASON))],
 )
 async def email_verify(
-    body: EmailCodeRequest, principal: CurrentPrincipal, db: DbSession
+    body: EmailCodeRequest,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    request: Request,
+    response: Response,
 ) -> PasswordSessionResponse:
     """Answer the login challenge with the mailed code; mints the full
     session exactly as TOTP verify does."""
@@ -337,7 +343,7 @@ async def email_verify(
             .where(m.SecondFactor.member_id == member_id, m.SecondFactor.method == "email")
             .values(last_used_at=dt.datetime.now(tz=dt.UTC))
         )
-    return await mint_full_session(db, principal, member_id)
+    return await mint_full_session(db, principal, member_id, request=request, response=response)
 
 
 class SecondFactorItem(CamelModel):
@@ -554,7 +560,7 @@ async def passkey_register_options(
     dependencies=[Depends(unguarded(_ENROL_REASON))],
 )
 async def passkey_register_verify(
-    body: PasskeyRegisterRequest, principal: CurrentPrincipal, db: DbSession
+    body: PasskeyRegisterRequest, request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> PasskeyRegisterResponse:
     """Register the passkey the browser created for the challenge from
     `options`, and hand out backup codes if the member has none yet."""
@@ -611,6 +617,8 @@ async def passkey_register_verify(
             principal=principal,
         )
         factor_id = factor.id
+    # This device proved a second factor by enrolling one.
+    await remember.mark_second_factor(request, tenant_id, member_id)
     return PasskeyRegisterResponse(id=str(factor_id), backup_codes=codes)
 
 
@@ -644,7 +652,11 @@ async def passkey_authenticate_options(
     dependencies=[Depends(unguarded(_CHALLENGE_REASON))],
 )
 async def passkey_authenticate_verify(
-    body: PasskeyAssertRequest, principal: CurrentPrincipal, db: DbSession
+    body: PasskeyAssertRequest,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    request: Request,
+    response: Response,
 ) -> PasswordSessionResponse:
     """Answer the login challenge with a passkey; mints the full session
     exactly as TOTP verify does."""
@@ -690,7 +702,7 @@ async def passkey_authenticate_verify(
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, _PASSKEY_REFUSED)
         factor.data = {**factor.data, "sign_count": new_count}
         factor.last_used_at = dt.datetime.now(tz=dt.UTC)
-    return await mint_full_session(db, principal, member_id)
+    return await mint_full_session(db, principal, member_id, request=request, response=response)
 
 
 async def _last_required_passkey(db: DbSession, member: m.OrgMember) -> bool:

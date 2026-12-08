@@ -31,7 +31,17 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, Integer, Text, Uuid, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -110,6 +120,13 @@ class OrgMember(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     #: org_admin without ever enrolling. NULL for anyone who has enrolled,
     #: was never mandatory, or has never held org_admin.
     totp_grace_started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    #: The member's revocation epoch (migration 0162): a Community password
+    #: session whose `auth_time` is not later than this is refused by
+    #: `POST /auth/session/renew` and by a remembered-device refresh. Set by
+    #: `oc8.auth.remember.revoke_all` (sign out everywhere, a new password, a
+    #: second-factor reset, removal). NULL: never revoked.
+    sessions_revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: The person's own first-run welcome, shown by an edition that has one:
     #: 'pending' for a member created after migration 0106, 'completed' or
@@ -326,6 +343,46 @@ class PasskeyChallenge(Base, PkMixin, TenantMixin, TimestampMixin):
     __table_args__ = (
         CheckConstraint("purpose IN ('register','login')", name="ck_passkey_challenge_purpose"),
     )
+
+
+class MemberSession(Base, PkMixin, TenantMixin, TimestampMixin):
+    """One link of a device's "stay signed in" chain (`oc8.auth.remember`).
+
+    The browser holds the raw remember token in an httpOnly cookie; only its
+    SHA-256 is stored here. A refresh rotates it: this row is marked
+    `rotated_at` and names its successor (`replaced_by`), a new row in the same
+    `family_id` holds the next token. A family is one device's sign-in, so
+    revoking it signs that device out, and a rotated token coming back after
+    the grace means it was copied: the whole family is revoked.
+
+    `password_fp` names the password the sign-in proved, so a refresh refuses
+    once it changed. No role is stored: a refresh mints the role claim a
+    password sign-in gets (`oc8.api.v1.auth.password_login_role`), so a
+    privileged claim of one sign-in is never kept alive for weeks.
+    """
+
+    __tablename__ = "member_session"
+
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    password_fp: Mapped[str | None] = mapped_column(Text)
+    #: When the family's sign-in proved a second factor; NULL for a password
+    #: alone (or `/auth/setup`). A refresh refuses a NULL family once the
+    #: member owes a code, so enrolling a factor or switching the policy on
+    #: does not leave a password-only device signed in.
+    second_factor_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: A short label of the browser that signed in (at most 120 characters).
+    user_agent: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    rotated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    replaced_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (UniqueConstraint("token_hash", name="uq_member_session_token_hash"),)
 
 
 class MemberDashboardLayout(Base, PkMixin, TenantMixin, TimestampMixin):

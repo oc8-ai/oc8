@@ -74,34 +74,11 @@ import { useAgents, useApprovals, useClarifications, useStanding } from "@/lib/h
 import { useAssignedRoleName, useCallerCapabilities, useCan, useMay } from "@/lib/governance-hooks";
 import { syncThemeColor } from "@/lib/theme-color";
 import { useLang, useT } from "@/lib/i18n";
-import { hasCommunitySession, logoutCommunity, logoutDev } from "@/lib/api";
-import {
-  getPushSubscriptionStatus,
-  listenForPushSubscriptionChanges,
-  unsubscribeFromPush,
-} from "@/lib/push-notifications";
+import { signOutLocally } from "@/lib/sign-out";
+import { listenForPushSubscriptionChanges } from "@/lib/push-notifications";
 import { isPathBlocked, useFrontendEdition, visibleEditionNavigation } from "@/edition/composition";
 import type { EditionNavigationItem } from "@/edition/contracts";
 import { EditionSidebarFooter, EditionSidebarHeader } from "@/edition/slots";
-
-/** Hand this device's push subscription back before the session ends.
- *
- *  A `pushManager` subscription belongs to the DEVICE, not to whoever happens
- *  to be signed in -- on a shared browser the next person's sign-in produces
- *  the very same subscription. Left behind, it keeps delivering the previous
- *  operator's approval titles to a machine they may have walked away from.
- *
- *  Never allowed to fail loudly, and awaited only via `.finally()` at the call
- *  site: an offline device, a stopped server, or a browser that refuses must
- *  not be able to trap someone in a session they asked to leave. */
-async function revokePushOnSignOut(): Promise<void> {
-  try {
-    const subscription = await getPushSubscriptionStatus();
-    if (subscription) await unsubscribeFromPush(subscription);
-  } catch {
-    // Signing out wins -- see above.
-  }
-}
 
 /** Up to two letters from whatever name we actually have. "?" rather than a
  *  plausible-looking placeholder: a wrong pair of initials in the corner of a
@@ -1002,24 +979,7 @@ export function AppShell() {
     theme === "dark"
       ? t("Switch to light mode", "Zu hellem Modus wechseln")
       : t("Switch to dark mode", "Zu dunklem Modus wechseln");
-  const signOut = () => {
-    void revokePushOnSignOut().finally(async () => {
-      // Community mode is checked first, mirroring api.ts's own
-      // 401-handling precedence: clearing the wrong key here
-      // left the community token in place, so "Sign out"
-      // reloaded straight back into the same authenticated
-      // session instead of actually signing out.
-      if (hasCommunitySession()) {
-        // Owns its own reload/SSO-redirect -- see its doc
-        // comment in api.ts. A reload here would race a pending
-        // SSO redirect and silently cancel it.
-        await logoutCommunity();
-      } else {
-        logoutDev();
-        window.location.reload();
-      }
-    });
-  };
+  const signOut = () => void signOutLocally(t);
   const languageMenu = (triggerClassName: string, align: "end" | "start" = "end") => (
     <DropdownMenu>
       <DropdownMenuTrigger

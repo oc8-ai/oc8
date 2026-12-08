@@ -16,7 +16,8 @@ import secrets
 import uuid
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +27,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.api.v1._serializers import member_to_dto, seat_to_dto
 from oc8.api.v1.members import _member_dto
 from oc8.audit import append_event
-from oc8.auth import DevIdentityProvider, Principal, get_identity_provider
+from oc8.auth import DevIdentityProvider, Principal, get_identity_provider, remember
 from oc8.auth.password import (
     PasswordHashingError,
     hash_password,
@@ -508,6 +509,9 @@ async def change_own_password(
     """
     member = await _own_member_or_404(db, principal)
     _verified_or_401(member, body.current_password)
+    # A new password signs every remembered device out, this one included.
+    # First: the family locks come before any write to the member row.
+    await remember.revoke_all(db, member.id)
     try:
         member.password_hash = hash_password(body.new_password)
     except PasswordHashingError as exc:
@@ -796,6 +800,7 @@ async def auth_config() -> AuthConfig:
             sso_logout_url=sso_logout_url,
             member_invites=_member_invites(),
             account_management_url=s.account_management_url or None,
+            remember_sessions=remember.enabled(),
         )
     return AuthConfig(
         mode="community",
@@ -807,6 +812,7 @@ async def auth_config() -> AuthConfig:
         sso_logout_url=sso_logout_url,
         member_invites=_member_invites(),
         account_management_url=s.account_management_url or None,
+        remember_sessions=remember.enabled(),
     )
 
 
@@ -940,7 +946,9 @@ async def _bootstrap_community_organization_if_empty() -> None:
         Depends(unguarded("setup is callable before any token exists; checked by endpoint"))
     ],
 )
-async def password_setup(body: PasswordSetupRequest) -> PasswordSessionResponse:
+async def password_setup(
+    body: PasswordSetupRequest, request: Request, response: Response
+) -> PasswordSessionResponse:
     """Initialize a Community/Enterprise instance with a local admin.
 
     POST /auth/setup is idempotent per-subject but fails if:
@@ -1060,6 +1068,8 @@ async def password_setup(body: PasswordSetupRequest) -> PasswordSessionResponse:
         role="org_admin",  # Initial admin
         password_hash=password_hash,
     )
+    async with tenant_session(org.id) as db:
+        await remember.remember_device(db, request, response, member_id=member_id)
 
     # Verify the token to return principal info
     principal = provider.verify(token)
@@ -1076,12 +1086,32 @@ async def password_setup(body: PasswordSetupRequest) -> PasswordSessionResponse:
     )
 
 
+def password_login_role() -> str:
+    """The role claim of a session a password proves: at sign-in and at every
+    remembered-device refresh, one definition so the two cannot drift apart.
+
+    The token's `role` claim only matters when `org_member.role_id IS NULL`
+    (see authz/authority.py's module docstring: an assigned role_id is an
+    OVERRIDE that makes this claim irrelevant). It used to be hardcoded to
+    "org_admin" -- meaning EVERY password-authenticated member with no
+    explicitly assigned role silently held all 52 permissions, not just the
+    ones an admin actually granted them. MEMBER_ROLE resolves to the empty
+    permission set (see permissions.py's BUILTIN_ROLE_PERMISSIONS), the
+    correct fail-closed floor: a member who should have real access gets an
+    explicit role_id via PUT /members/{id}/role, same as any other role
+    assignment in this system.
+    """
+    return MEMBER_ROLE
+
+
 @router.post(
     "/auth/login",
     response_model=PasswordSessionResponse,
     dependencies=[Depends(unguarded("login is pre-auth; all checking is inside the endpoint"))],
 )
-async def password_login(body: PasswordLoginRequest) -> PasswordSessionResponse:
+async def password_login(
+    body: PasswordLoginRequest, request: Request, response: Response
+) -> PasswordSessionResponse:
     """Authenticate a member via email + password.
 
     POST /auth/login verifies the email and password against the stored
@@ -1140,17 +1170,7 @@ async def password_login(body: PasswordLoginRequest) -> PasswordSessionResponse:
             detail="Invalid email or password.",
         )
 
-    # The token's `role` claim only matters when `org_member.role_id IS NULL`
-    # (see authz/authority.py's module docstring: an assigned role_id is an
-    # OVERRIDE that makes this claim irrelevant). It used to be hardcoded to
-    # "org_admin" -- meaning EVERY password-authenticated member with no
-    # explicitly assigned role silently held all 52 permissions, not just the
-    # ones an admin actually granted them. MEMBER_ROLE resolves to the empty
-    # permission set (see permissions.py's BUILTIN_ROLE_PERMISSIONS), the
-    # correct fail-closed floor: a member who should have real access gets an
-    # explicit role_id via PUT /members/{id}/role, same as any other role
-    # assignment in this system.
-    token_role = MEMBER_ROLE
+    token_role = password_login_role()
 
     # Standalone 2FA design: does this member need TOTP before a full
     # session? Checked AFTER password verification succeeds (never before --
@@ -1211,6 +1231,10 @@ async def password_login(body: PasswordLoginRequest) -> PasswordSessionResponse:
     token = mint_password_session(
         tenant_id=org.id, subject=subject, role=token_role, password_hash=password_hash
     )
+    # Only here, at a full session: never for the challenge or enrolment
+    # tokens above, which have proven the password alone.
+    async with tenant_session(org.id) as db:
+        await remember.remember_device(db, request, response, member_id=member_id)
     principal = provider.verify(token)
     return PasswordSessionResponse(
         token=token,
@@ -1277,6 +1301,10 @@ async def renew_session(
         or claims.get("pwd") != password_fingerprint(member.password_hash)
     ):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "sign in again")
+    # "Sign out on all devices", a new password, a second-factor reset: a
+    # session that started before the member's revocation epoch ends here.
+    if remember.session_predates_revocation(member.sessions_revoked_at, signed_in):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "signed out; sign in again")
     # The same 2FA decision as a sign-in: once it would demand enrolling a
     # second factor, a renewal no longer hands out a session that skips it. (A
     # member who owes a code at sign-in passed it then: that is this session.)
@@ -1296,24 +1324,185 @@ async def renew_session(
     )
 
 
+def _no_remembered_session(request: Request) -> JSONResponse:
+    """The one refusal of a refresh: 401, and the dead cookie cleared."""
+    refused = JSONResponse({"detail": "sign in again"}, status_code=status.HTTP_401_UNAUTHORIZED)
+    remember.clear_cookie(refused, request)
+    return refused
+
+
+def _community_sessions_only() -> None:
+    if not isinstance(get_identity_provider(), DevIdentityProvider):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "sessions are kept by the identity provider")
+
+
+@router.post(
+    "/auth/session/refresh",
+    response_model=SessionRenewResponse,
+    dependencies=[
+        Depends(
+            unguarded(
+                "cookie-authenticated: the httpOnly remember cookie is the credential; "
+                "the CSRF header and same-origin Origin are checked by the endpoint"
+            )
+        )
+    ],
+)
+async def refresh_session(request: Request, response: Response) -> SessionRenewResponse | Response:
+    """Swap the device's remember cookie for a fresh access token (stay signed in).
+
+    No bearer: this is what a browser calls when its access token is gone or
+    expired. The cookie is rotated (`oc8.auth.remember`), and the token is
+    minted as a password sign-in mints it: `password_login_role()` (never a
+    role stored at sign-in; an assigned `role_id` still overrides), the current
+    password fingerprint, and the same second-factor gate -- a member who was
+    removed, signed out everywhere since (the member's revocation epoch),
+    changed their password since, now owes a second factor
+    enrolment, or now owes a code this device's sign-in never gave is signed
+    out on this device (its family revoked) and answered 401. 404 where
+    another identity provider keeps sessions, or when `remember_session_days`
+    is 0.
+
+    The new token's `auth_time` is now: a refresh restarts the
+    `session_max_seconds` renew chain. So `auth_time` means "when this
+    session chain last started", NOT "when the password was last proved" --
+    a future step-up check must not rely on it.
+    """
+    if not remember.enabled():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "sessions are not remembered here")
+    remember.require_same_origin(request)
+    raw = request.cookies.get(remember.COOKIE_NAME)
+    if not raw:
+        return _no_remembered_session(request)
+    async with tenant_session(None) as unbound_db:
+        org = await _get_singleton_organization(unbound_db)
+    # Every return inside commits: a revoked family stays revoked.
+    async with tenant_session(org.id) as db:
+        try:
+            session, new_raw = await remember.rotate(db, raw)
+        except remember.RememberRefused:
+            return _no_remembered_session(request)
+        member = await db.get(m.OrgMember, session.member_id)
+        if (
+            member is None
+            or member.deleted_at is not None
+            or member.password_hash is None
+            or session.password_fp is None
+            or not secrets.compare_digest(
+                session.password_fp, password_fingerprint(member.password_hash)
+            )
+        ):
+            await remember.revoke_family(db, session.family_id)
+            return _no_remembered_session(request)
+        # The device's sign-in predates the member's revocation epoch (a
+        # revocation that missed this family): signed out here too.
+        if await remember.family_predates_revocation(
+            db, session.family_id, member.sessions_revoked_at
+        ):
+            await remember.revoke_family(db, session.family_id)
+            return _no_remembered_session(request)
+        outcome = await second_factor_gate(db, member_id=member.id)
+        # The second-factor rules of a sign-in: never past an enrolment now
+        # due, and never past a code now owed unless this device's sign-in
+        # gave one (a password-only device after the member enrolled a
+        # factor, or after the policy was switched on, signs in again).
+        if outcome.requires_totp_enrollment or (
+            outcome.requires_totp_code and session.second_factor_at is None
+        ):
+            await remember.revoke_family(db, session.family_id)
+            return _no_remembered_session(request)
+        token = mint_password_session(
+            tenant_id=org.id,
+            subject=member.subject,
+            role=password_login_role(),
+            password_hash=member.password_hash,
+        )
+        remember.set_cookie(response, request, new_raw, session.expires_at)
+    return SessionRenewResponse(token=token)
+
+
+@router.post(
+    "/auth/session/sign-out",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    dependencies=[
+        Depends(
+            unguarded(
+                "cookie-authenticated: revokes only the device session of the cookie it "
+                "carries; the CSRF header and same-origin Origin are checked by the endpoint"
+            )
+        )
+    ],
+)
+async def sign_out_device(request: Request) -> Response:
+    """Sign this device out: revoke its remember session and clear the cookie.
+
+    `POST /auth/logout` is the legacy sign-out: it also clears the cookie and
+    revokes a device session when one arrives, but the cookie is scoped to
+    `/auth`, so a browser reaches this route with it too. Answers 204
+    with or without a cookie."""
+    _community_sessions_only()
+    remember.require_same_origin(request)
+    raw = request.cookies.get(remember.COOKIE_NAME)
+    if raw:
+        async with tenant_session(None) as unbound_db:
+            org = await _get_singleton_organization(unbound_db)
+        async with tenant_session(org.id) as db:
+            await remember.revoke_current(db, raw)
+    signed_out = Response(status_code=status.HTTP_204_NO_CONTENT)
+    remember.clear_cookie(signed_out, request)
+    return signed_out
+
+
+@router.post(
+    "/auth/sessions/revoke-all",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    dependencies=[Depends(unguarded("self-service: signs out only the caller's own devices"))],
+)
+async def revoke_all_sessions(
+    request: Request, db: DbSession, principal: CurrentPrincipal
+) -> Response:
+    """Sign out on every device ("Auf allen Geräten abmelden"): revoke every
+    remember session of the caller and clear this browser's cookie. A full
+    session only -- never a challenge or enrolment token (refused before
+    this runs, and again here) nor an agent's."""
+    _community_sessions_only()
+    if principal.kind != "operator" or principal.scopes:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only a full session can sign out")
+    member = await _own_member_or_404(db, principal)
+    await remember.revoke_all(db, member.id)
+    await db.commit()
+    signed_out = Response(status_code=status.HTTP_204_NO_CONTENT)
+    remember.clear_cookie(signed_out, request)
+    return signed_out
+
+
 @router.post(
     "/auth/logout",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(unguarded("logout is always available and is a no-op"))],
+    response_class=Response,
+    dependencies=[Depends(unguarded("logout is always available; a remember cookie, when sent, is CSRF-checked"))],
 )
-async def password_logout() -> None:
-    """Logout endpoint (no-op with stateless JWT).
+async def password_logout(request: Request) -> Response:
+    """Logout endpoint.
 
-    With JWT tokens, logout is handled client-side: the frontend simply discards
-    the token. This endpoint exists for symmetry and client convenience.
-
-    Raises: Nothing (always succeeds).
-    """
-    # Stateless JWT: no server-side session to revoke.
-    # Client discards the token; subsequent requests without a token fail at
-    # the authorization layer. Future work could implement token revocation via
-    # a blacklist (see spec §8 rate limits + audit events).
-    pass
+    The access token is stateless, so the client discards it. When a remember
+    cookie does arrive (the browser scopes it to `/auth`, so it does reach
+    this route), this also revokes that device's session. The cookie is always cleared.
+    A cookie without the CSRF header and a same-origin `Origin` is refused
+    with 403; without a cookie it answers 204, the stateless no-op it always
+    was. `POST /auth/session/sign-out` stays the route a browser calls."""
+    raw = request.cookies.get(remember.COOKIE_NAME)
+    if raw and remember.enabled():
+        remember.require_same_origin(request)
+        async with tenant_session(None) as unbound_db:
+            org = await _get_singleton_organization(unbound_db)
+        async with tenant_session(org.id) as db:
+            await remember.revoke_current(db, raw)
+    signed_out = Response(status_code=status.HTTP_204_NO_CONTENT)
+    remember.clear_cookie(signed_out, request)
+    return signed_out
 
 
 # =============================================================================
@@ -1732,6 +1921,8 @@ async def reset_password(body: ResetPasswordRequest) -> None:
             db, tenant_id=org.id, token=body.token, purpose=("password_reset", "invite")
         )
         member = await _member_for_token(db, row)
+        # Before the member row is written (family locks first).
+        await remember.revoke_all(db, member.id)
         try:
             member.password_hash = hash_password(body.new_password)
         except PasswordHashingError as exc:

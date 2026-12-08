@@ -55,6 +55,9 @@ export interface EmailCodeSent {
 async function send(method: string, path: string, token: string, body?: unknown) {
   const res = await fetch(`${API_URL}${path}`, {
     method,
+    // The session-issuing calls (a second factor completing a sign-in) set the
+    // remember cookie, which a cross-origin API only lets through with this.
+    credentials: "include",
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${token}`,

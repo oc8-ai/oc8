@@ -655,6 +655,9 @@ export const useAuthConfig = () =>
         /** The identity provider's self-service account page
          *  (`OC8_ACCOUNT_MANAGEMENT_URL`); `null` when not configured. */
         accountManagementUrl?: string | null;
+        /** True when this instance keeps people signed in on a device; the
+         *  profile's "Signed-in devices" panel shows only then. */
+        rememberSessions?: boolean;
       }>("/auth/config"),
     staleTime: Infinity,
   });

@@ -27,7 +27,7 @@ from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1._serializers import member_to_dto
 from oc8.audit import append_event
-from oc8.auth import Principal
+from oc8.auth import Principal, remember
 from oc8.auth.password import PasswordHashingError, hash_password
 from oc8.auth.second_factors import audit as audit_two_factor
 from oc8.auth.second_factors import lock_member, sign_in_address_changed
@@ -321,6 +321,8 @@ async def create_member(
     invite_smtp: SmtpConfig | None = None
     invite_recipient: str | None = None
     if body.password is not None:
+        # Before the member row is written (family locks first).
+        await remember.revoke_all(db, member.id)
         try:
             member.password_hash = hash_password(body.password)
         except PasswordHashingError as exc:
@@ -443,6 +445,8 @@ async def set_member_password(
     member = await get_member(db, tenant_id=principal.tenant_id, member_id=member_id)
     if member is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "member not found")
+    # Before the member row is written (family locks first).
+    await remember.revoke_all(db, member.id)
     try:
         member.password_hash = hash_password(body.password)
     except PasswordHashingError as exc:
@@ -489,6 +493,9 @@ async def reset_member_two_factor(
             "You cannot reset your own two-factor authentication. Remove a method from "
             "your profile instead.",
         )
+    # A remembered device must sign in again with whatever they set up next.
+    # First: the family locks come before the member-row lock and writes.
+    await remember.revoke_all(db, member.id)
     await lock_member(db, member.id)
     await remove_all_second_factors(db, tenant_id=principal.tenant_id, member=member)
     await audit_two_factor(
@@ -803,6 +810,8 @@ async def delete_member_route(
             "You cannot delete yourself — that would lock the only door back.",
         )
 
+    # Before the soft delete writes the member row (family locks first).
+    await remember.revoke_all(db, member.id)
     gone = await delete_member(db, tenant_id=principal.tenant_id, member_id=member.id)
     if gone is None:  # pragma: no cover - get_member already 404'd
         raise HTTPException(status.HTTP_404_NOT_FOUND, "member not found")

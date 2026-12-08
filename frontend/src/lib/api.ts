@@ -14,6 +14,15 @@ const API_URL =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8099/api/v1";
 const TOKEN_KEY = "oc8-dev-token";
 export const COMMUNITY_TOKEN_KEY = "oc8-community-token";
+/** Set by every local sign-out, cleared by the next explicit sign-in. While it
+ *  is set the remember cookie is never used to sign back in: a sign-out the
+ *  server could not be told about (offline, a timeout) must not be undone at
+ *  the next start. Not the same as the token, which a refresh also writes. */
+export const SIGNED_OUT_KEY = "oc8-signed-out";
+
+function isMarkedSignedOut(): boolean {
+  return typeof window !== "undefined" && window.localStorage.getItem(SIGNED_OUT_KEY) === "1";
+}
 
 /** Where the access token is read, written and cleared. */
 export interface TokenStore {
@@ -45,6 +54,9 @@ export function setTokenStore(store: TokenStore | null): void {
 
 /** Keeps a freshly issued access token in the current token store. */
 export function setCommunityToken(token: string): void {
+  // Only a sign-in stores a token this way (the password login, a second
+  // factor, setup) -- a refresh writes through `tokenStore` directly.
+  if (typeof window !== "undefined") window.localStorage.removeItem(SIGNED_OUT_KEY);
   tokenStore.set(token);
 }
 
@@ -62,6 +74,21 @@ export function hasCommunitySession(): boolean {
   return tokenStore.get() !== null;
 }
 
+/** The local half of a community sign-out, without the reload: marks this
+ *  device signed out (so the remember cookie is not used to sign back in, even
+ *  if the tab closes right now or the server was never told) and drops the
+ *  token and everything the session held. Idempotent. A FORCED sign-out (a 401
+ *  nothing could renew) runs it too, also when the refresh failed only because
+ *  the server was unreachable: failing closed, the person signs in again. */
+export function endLocalSession(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SIGNED_OUT_KEY, "1");
+  tokenStore.clear();
+  resetPython();
+  stopSpeech();
+  purgeAppCaches();
+}
+
 /** Clears the local session and, if the identity provider has an external SSO
  *  session (e.g. Keycloak in oc8-saas), redirects to its logout endpoint --
  *  otherwise reloads in place, same as before this existed. Owns its own
@@ -69,10 +96,7 @@ export function hasCommunitySession(): boolean {
  *  SSO redirect and win, silently cancelling it. */
 export async function logoutCommunity(): Promise<void> {
   if (typeof window === "undefined") return;
-  tokenStore.clear();
-  resetPython();
-  stopSpeech();
-  purgeAppCaches();
+  endLocalSession();
   // /auth/config is unguarded, so this works with the token already gone.
   try {
     const res = await fetch(`${API_URL}/auth/config`);
@@ -182,8 +206,10 @@ export async function createDevTenant(
 
 /** Asked on a 401 before the session is dropped. Resolves `true` once a fresh
  *  token is in place for `getToken()` to read, `false` (or rejects) when the
- *  session cannot be renewed. Unset by default: a deployment that can renew
- *  the session registers one; without it a 401 signs out at once. */
+ *  session cannot be renewed. Unset by default: an edition that renews the
+ *  session itself registers one, and it takes precedence. Without one, the
+ *  core default swaps the remember cookie for a token (see `refreshFromCookie`);
+ *  when that is unavailable too, a 401 signs out at once. */
 export type SessionRenewer = () => Promise<boolean>;
 
 let sessionRenewer: SessionRenewer | null = null;
@@ -198,7 +224,48 @@ export function setSessionRenewer(fn: SessionRenewer | null): void {
   signingOut = null;
   aheadRenewal = null;
   aheadRenewalUnsupported = false;
+  cookieRefreshUnsupported = false;
 }
+
+// The core default renewer, used only while no edition registered its own: the
+// httpOnly remember cookie (path `/api/v1/auth`, never readable here)
+// is swapped for a fresh access token. A 404 means the feature is off or
+// another identity provider keeps the sessions; it is not asked again.
+let cookieRefreshUnsupported = false;
+
+type RestoreOutcome = "restored" | "refused" | "unreachable";
+// How the last cookie refresh ended: `unreachable` (a network error or a 5xx)
+// is a failure to ASK, not an answer, so the boot does not take it for a
+// sign-out.
+let lastCookieOutcome: RestoreOutcome = "refused";
+
+const refreshFromCookie: SessionRenewer = async () => {
+  lastCookieOutcome = "refused";
+  try {
+    const res = await fetch(`${API_URL}/auth/session/refresh`, {
+      method: "POST",
+      headers: { "x-oc8-auth": "1" },
+      credentials: "include",
+    });
+    if (res.status === 404) {
+      cookieRefreshUnsupported = true;
+      return false;
+    }
+    if (res.status >= 500) {
+      lastCookieOutcome = "unreachable";
+      return false;
+    }
+    if (!res.ok) return false;
+    const body = (await res.json()) as { token?: unknown };
+    if (typeof body.token !== "string") return false;
+    tokenStore.set(body.token);
+    lastCookieOutcome = "restored";
+    return true;
+  } catch {
+    lastCookieOutcome = "unreachable";
+    return false;
+  }
+};
 
 // Renewing AHEAD of expiry. A token lives an hour and a 401 has nothing left to
 // renew it with, so whoever was still at work an hour after signing in -- in the
@@ -257,7 +324,8 @@ function renewAheadIfAging(token: string): void {
 }
 
 function renewSession(): Promise<boolean> {
-  const renewer = sessionRenewer;
+  const renewer =
+    sessionRenewer ?? (cookieRefreshUnsupported || isMarkedSignedOut() ? null : refreshFromCookie);
   if (!renewer) return Promise.resolve(false);
   if (!renewal) {
     const attempt: Promise<boolean> = (async () => {
@@ -279,6 +347,79 @@ function renewSession(): Promise<boolean> {
 // and awaits `/auth/config`, and the rest see no community session, take the
 // dev branch and reload -- cancelling the SSO logout redirect.
 let signingOut: Promise<never> | null = null;
+
+/** Whether the app starts without a usable access token: none stored (and no
+ *  dev session), or one whose `exp` has passed. A token it cannot read is left
+ *  to the server. False on the server, which has no storage, and after a
+ *  sign-out on this device (`SIGNED_OUT_KEY`). */
+export function needsSessionRestore(): boolean {
+  if (typeof window === "undefined" || isMarkedSignedOut()) return false;
+  const token = tokenStore.get();
+  if (!token) return !hasDevSession();
+  return tokenExpired(token);
+}
+
+function tokenExpired(token: string): boolean {
+  const times = tokenTimes(token);
+  return times !== null && times.exp <= Date.now() / 1000;
+}
+
+/** Tries once to get an access token back through the remember cookie before
+ *  the sign-in is shown. `restored`: the token is stored. `refused`: a 401,
+ *  403 or 404, or nothing to ask (an edition renews sessions itself, or this
+ *  device signed out) -- an expired stored token is dropped, and the sign-in is
+ *  right. `unreachable`: a network error or a 5xx; the answer is unknown.
+ *  Shares one attempt with any 401 renewing at once. */
+export async function restoreSession(): Promise<RestoreOutcome> {
+  if (sessionRenewer) return "refused";
+  let outcome: RestoreOutcome = "refused";
+  if (!cookieRefreshUnsupported && !isMarkedSignedOut()) {
+    outcome = (await renewSession()) ? "restored" : lastCookieOutcome;
+  }
+  if (outcome === "refused") {
+    const token = tokenStore.get();
+    if (token && tokenExpired(token)) tokenStore.clear();
+  }
+  return outcome;
+}
+
+/** Ends this device's remembered session on the server and clears its cookie.
+ *  Waits at most 3 seconds and never throws. Resolves `true` when the server
+ *  confirmed it, or when there is nothing to tell (an edition or identity
+ *  provider that keeps sessions itself), `false` when it could not be reached
+ *  or refused: the caller still signs out locally, and says so. */
+export async function signOutOnServer(): Promise<boolean> {
+  if (sessionRenewer || cookieRefreshUnsupported) return true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${API_URL}/auth/session/sign-out`, {
+      method: "POST",
+      headers: { "x-oc8-auth": "1" },
+      credentials: "include",
+      signal: controller.signal,
+    });
+    if (res.status === 404) {
+      cookieRefreshUnsupported = true;
+      return true;
+    }
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** "Sign out on all devices": revokes every remembered session of the caller.
+ *  Throws an `ApiError` (a 404 where another identity provider keeps the
+ *  sessions); the caller signs out locally afterwards. */
+export async function revokeAllSessions(): Promise<void> {
+  await request<void>("POST", "/auth/sessions/revoke-all", undefined, {
+    headers: { "x-oc8-auth": "1" },
+    credentials: "include",
+  });
+}
 
 function signOutExpired(): Promise<never> {
   signingOut ??= (async (): Promise<never> => {
@@ -302,20 +443,29 @@ function signOutExpired(): Promise<never> {
   return signingOut;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  extra?: { headers?: Record<string, string>; credentials?: RequestCredentials },
+): Promise<T> {
   const send = (token: string) =>
     fetch(`${API_URL}${path}`, {
       method,
+      credentials: extra?.credentials,
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${token}`,
+        ...extra?.headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   const token = await getToken();
   let res = await send(token);
   if (res.status === 401) {
-    if (!sessionRenewer) return signOutExpired();
+    if (!sessionRenewer && (cookieRefreshUnsupported || isMarkedSignedOut())) {
+      return signOutExpired();
+    }
     // One retry at most, and only with a token that differs from the one just
     // refused: either another request already renewed the session while this
     // one was in flight, or the renewer just did. A second 401 signs out --
@@ -323,12 +473,26 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     // still refuses cannot loop. A truly revoked token therefore costs one
     // renewal before the sign-out.
     let current = await getToken().catch(() => null);
-    if (current === token && (await renewSession())) {
-      current = await getToken().catch(() => null);
+    let renewalFailed = false;
+    if (current === token) {
+      if (await renewSession()) current = await getToken().catch(() => null);
+      else renewalFailed = true;
+    }
+    // The renewal could not ASK (a network error or a 5xx on the refresh): that
+    // is no answer, so the person is not signed out for it. The request fails
+    // like any other and works again when the server does.
+    if (renewalFailed && !sessionRenewer && lastCookieOutcome === "unreachable") {
+      throw await toError(res);
     }
     if (current === null || current === token) return signOutExpired();
     res = await send(current);
-    if (res.status === 401) return signOutExpired();
+    if (res.status === 401) {
+      // A renewed token the API still refuses. The sign-out marker keeps the
+      // next start from restoring it; ending the device session on the server
+      // too (best effort) closes that for every other tab and device.
+      await signOutOnServer();
+      return signOutExpired();
+    }
   }
   if (!res.ok) throw await toError(res);
   renewAheadIfAging(await getToken().catch(() => token));

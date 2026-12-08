@@ -415,6 +415,11 @@ class Settings(BaseSettings):
     # still lives `jwt_ttl_seconds`; this caps the chain, so a stolen token
     # cannot be kept alive forever and everyone signs in again once a day.
     session_max_seconds: int = 43200
+    # How long a device stays signed in without being used (sliding): every
+    # full Community password sign-in also sets an httpOnly remember cookie
+    # that `POST /auth/session/refresh` swaps for a fresh access token and a
+    # rotated cookie (oc8.auth.remember). 0 turns the feature off.
+    remember_session_days: int = 30
 
     # Web Push (VAPID key pair). One pair per instance, not a tenant secret.
     # Empty keys disable push sending (checked at send time, not startup).

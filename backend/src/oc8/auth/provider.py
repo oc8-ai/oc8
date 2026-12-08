@@ -76,8 +76,12 @@ class DevIdentityProvider:
         auth_time: int | None = None,
         password_fp: str | None = None,
     ) -> str:
-        """`auth_time` is when the person signed in: now for a fresh sign-in,
-        carried over unchanged by a renewal, which is what caps the chain."""
+        """`auth_time` is when this session chain started: now for a fresh
+        sign-in, carried over unchanged by a renewal, which is what caps the
+        chain. A remembered-device refresh (`POST /auth/session/refresh`)
+        also starts a new chain, without the password being typed again --
+        so `auth_time` is NOT "when the password was last proved", and a
+        future step-up check must not rely on it."""
         settings = get_settings()
         now = dt.datetime.now(tz=dt.UTC)
         payload = {

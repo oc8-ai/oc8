@@ -78,12 +78,16 @@ afterEach(() => {
 });
 
 describe("request() on a 401", () => {
-  it("signs out at once when no renewer is set", async () => {
+  it("signs out when no renewer is set and the cookie refresh is refused", async () => {
     const fetchMock = stubFetch(() => json(401, { detail: "expired" }));
 
     await expect(api.get("/me")).rejects.toThrow("session expired");
 
-    expect(apiCalls(fetchMock)).toHaveLength(1);
+    // The request, then the core default's cookie refresh (see session-restore.test.ts).
+    expect(apiCalls(fetchMock).map((c) => String(c[0]))).toEqual([
+      `${API_URL}/me`,
+      `${API_URL}/auth/session/refresh`,
+    ]);
     expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBeNull();
     expect(reloadMock).toHaveBeenCalledTimes(1);
   });

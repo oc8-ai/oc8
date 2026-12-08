@@ -2087,6 +2087,9 @@ msgstr ""
 msgid "Could not set password."
 msgstr ""
 
+msgid "Could not sign you out on all devices."
+msgstr ""
+
 msgid "Could not skip setup"
 msgstr ""
 
@@ -2697,6 +2700,9 @@ msgid "Development only. Production instances are set up once through POST /auth
 msgstr ""
 
 msgid "Deviations"
+msgstr ""
+
+msgid "Devices you stay signed in on remember you. Signing out on all devices ends this one now and every other one within an hour at most."
 msgstr ""
 
 msgid "Diagram"
@@ -3432,6 +3438,9 @@ msgid "Give this tool a name."
 msgstr ""
 
 msgid "Go to my work"
+msgstr ""
+
+msgid "Go to sign-in"
 msgstr ""
 
 msgid "Goal"
@@ -4593,6 +4602,9 @@ msgid "No comparison"
 msgstr ""
 
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
+msgstr ""
+
+msgid "No connection – try again"
 msgstr ""
 
 msgid "No connection matches your search."
@@ -6770,6 +6782,15 @@ msgstr ""
 msgid "Sign out"
 msgstr ""
 
+msgid "Sign out everywhere"
+msgstr ""
+
+msgid "Sign out on all devices"
+msgstr ""
+
+msgid "Sign out on all devices?"
+msgstr ""
+
 msgid "Sign-in email"
 msgstr ""
 
@@ -6777,6 +6798,9 @@ msgid "Sign-in failed. Try again."
 msgstr ""
 
 msgid "Sign-in identity updated"
+msgstr ""
+
+msgid "Signed-in devices"
 msgstr ""
 
 msgid "Signing in…"
@@ -8696,6 +8720,9 @@ msgstr ""
 msgid "We could not tell which account you signed in with. Please try again."
 msgstr ""
 
+msgid "We couldn't confirm the sign-out with the server – you're signed out on this device."
+msgstr ""
+
 msgid "We recommend an API key instead of a password."
 msgstr ""
 
@@ -9045,6 +9072,9 @@ msgid "You may not write to this agent."
 msgstr ""
 
 msgid "You need access to knowledge to browse sources."
+msgstr ""
+
+msgid "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again."
 msgstr ""
 
 msgid "You're all caught up."

@@ -9,9 +9,10 @@ pending."""
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.api.v1.auth import PasswordSessionResponse
-from oc8.auth import Principal, get_identity_provider
+from oc8.auth import Principal, get_identity_provider, remember
 from oc8.auth.provider import mint_password_session
 from oc8.auth.second_factors import audit, lock_member
 from oc8.auth.totp import (
@@ -32,6 +33,7 @@ from oc8.auth.totp import (
 )
 from oc8.auth.totp_gate import member_id_for_principal
 from oc8.auth.two_factor_policy import enrolled_methods, load_policy, member_methods
+from oc8.db.session import tenant_session
 from oc8.schemas.base import CamelModel
 from oc8.secrets.service import resolve_secret, store_secret
 
@@ -44,6 +46,7 @@ from oc8.secrets.service import resolve_secret, store_secret
 SECRET_KIND = "totp"
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 #: Neither route below names an operator permission: both are reached by
 #: nothing but the bearer token itself being valid, which is deliberate --
@@ -197,15 +200,21 @@ async def refuse_enrol_token_once_enrolled(
 
 
 async def mint_full_session(
-    db: AsyncSession, principal: Principal, member_id: uuid.UUID
+    db: AsyncSession,
+    principal: Principal,
+    member_id: uuid.UUID,
+    *,
+    request: Request,
+    response: Response,
 ) -> PasswordSessionResponse:
     """Exchange a passed challenge for the real session. Every second-factor
-    verify route ends here, so they mint exactly the same token."""
+    verify route ends here, so they mint exactly the same token -- and set
+    the same remember cookie a password-only sign-in gets (`oc8.auth.remember`)."""
     provider = get_identity_provider()
     # role=principal.role, NOT re-resolved from anywhere else: the challenge
-    # token already carries whatever role `password_login` (Task 7) originally
-    # resolved -- MEMBER_ROLE per that function's own fail-closed doctrine,
-    # or "org_admin" from the bootstrap `/auth/setup` case. This endpoint's
+    # token already carries the role `password_login` resolved --
+    # `password_login_role()`, MEMBER_ROLE, its fail-closed floor. (`/auth/setup`
+    # never mints a challenge: nothing can be enrolled yet.) This endpoint's
     # only job is converting the token's SCOPE from challenge-pending to a
     # real session; it must not also upgrade the caller's role. Re-minting
     # with the challenge token's own role claim preserves that --
@@ -219,6 +228,20 @@ async def mint_full_session(
         password_hash=member.password_hash if member is not None else None,
     )
     new_principal = provider.verify(token)
+    # Its own transaction: the verify routes commit `db` before calling this,
+    # which ends the tenant binding that transaction carried. The code is
+    # already spent, so a failure here must not fail the sign-in: it only
+    # costs this device its remember cookie.
+    try:
+        async with tenant_session(principal.tenant_id) as tx:
+            await remember.remember_device(
+                tx, request, response, member_id=member_id, second_factor=True
+            )
+    except Exception:
+        # Never the token: only that it failed, and why.
+        logger.exception("could not remember the device after a second-factor sign-in")
+        # A cookie set before the failed commit names no stored session.
+        remember.clear_cookie(response, request)
     return PasswordSessionResponse(token=token, principal=new_principal, member_id=str(member_id))
 
 
@@ -248,7 +271,7 @@ async def totp_enroll(principal: CurrentPrincipal, db: DbSession) -> TotpEnrollR
     dependencies=[Depends(unguarded(_CONFIRM_UNGUARDED_REASON))],
 )
 async def totp_confirm(
-    body: TotpConfirmRequest, principal: CurrentPrincipal, db: DbSession
+    body: TotpConfirmRequest, request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> TotpConfirmResponse:
     """Verifies the first real code against the secret the client is holding
     (proof of control -- an arbitrary secret the client wasn't given would
@@ -329,6 +352,8 @@ async def totp_confirm(
         principal=principal,
     )
     await db.commit()
+    # This device proved a second factor by enrolling one.
+    await remember.mark_second_factor(request, principal.tenant_id, member_id)
     return TotpConfirmResponse(backup_codes=codes)
 
 
@@ -338,7 +363,11 @@ async def totp_confirm(
     dependencies=[Depends(unguarded(_VERIFY_UNGUARDED_REASON))],
 )
 async def totp_verify(
-    body: TotpVerifyRequest, principal: CurrentPrincipal, db: DbSession
+    body: TotpVerifyRequest,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    request: Request,
+    response: Response,
 ) -> PasswordSessionResponse:
     """Exchanges a totp:challenge-scoped token plus a valid TOTP code (or an
     unused backup code) for a REAL session token -- the login-time challenge
@@ -421,7 +450,7 @@ async def totp_verify(
 
     await db.commit()
 
-    return await mint_full_session(db, principal, member_id)
+    return await mint_full_session(db, principal, member_id, request=request, response=response)
 
 
 class TotpStatusResponse(CamelModel):

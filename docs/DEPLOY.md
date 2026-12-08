@@ -1058,6 +1058,30 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.61.0:** people stay signed in on a device. **Migration
+  0162** adds the `member_session` table (a rotating, hashed record per
+  device) and `org_member.sessions_revoked_at` (the member's revocation
+  epoch). The Helm chart's values are unchanged (chart 0.17.0, `appVersion`
+  0.61.0).
+  - **Behaviour:** after a sign-in the browser keeps an httpOnly cookie
+    (`oc8_remember`, path `/api/v1/auth`), and a person stays signed in on
+    that device for 30 days of inactivity. Signing out, a password change,
+    removing a member and a second-factor reset revoke it, and "Sign out on
+    all devices" in the profile ends every device: the cookie of each stops
+    working at once, and a device that is open right now can no longer renew,
+    so it is signed out within an hour at most (the lifetime of an access
+    token already issued; the epoch is checked when a session is renewed or
+    refreshed, not on every request).
+  - **`OC8_REMEMBER_SESSION_DAYS`** (default `30`; `0` turns the feature off
+    and people sign in as before; the profile then hides "Signed-in devices").
+    Helm: pass it through `oc8.extraEnv`.
+  - **Use HTTPS:** the cookie is `Secure` on https, so serve oc8 over TLS.
+  - **Behind a TLS-terminating proxy,** set `OC8_TRUSTED_PROXIES` (preferred:
+    it also makes the cookie `Secure`). `OC8_FRONTEND_BASE_URL` alone only
+    avoids the 403: without either, the refresh's same-origin check refuses
+    with 403 and people sign in as before.
+  - The frontend must call the API same-origin (`VITE_API_URL=/api/v1`, the
+    default in the shipped images). See [Profile](user/ui/profile.md).
 - **Upgrading to 0.60.0:** voice input everywhere. Migration 0161; the
   Helm chart gains an optional Whisper deployment (chart 0.16.0,
   `appVersion` 0.60.0, off by default). Rebuild the backend and the worker.

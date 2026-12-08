@@ -27,6 +27,8 @@ const {
   hasCommunitySessionMock,
   logoutCommunityMock,
   logoutDevMock,
+  revokeAllSessionsMock,
+  signOutOnServerMock,
 } = vi.hoisted(() => ({
   apiGetMock: vi.fn(),
   apiPostMock: vi.fn(),
@@ -34,6 +36,8 @@ const {
   hasCommunitySessionMock: vi.fn().mockReturnValue(false),
   logoutCommunityMock: vi.fn(),
   logoutDevMock: vi.fn(),
+  revokeAllSessionsMock: vi.fn(),
+  signOutOnServerMock: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -45,6 +49,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
     hasCommunitySession: hasCommunitySessionMock,
     logoutCommunity: logoutCommunityMock,
     logoutDev: logoutDevMock,
+    revokeAllSessions: revokeAllSessionsMock,
+    signOutOnServer: signOutOnServerMock,
   };
 });
 vi.mock("@/lib/push-notifications", () => ({
@@ -628,5 +634,88 @@ describe("Profile page — always-allowed tools", () => {
     const panel = screen.getByText("Always-allowed tools").closest("div")!;
     expect(within(panel).getByText("fetch_url · example.com")).toBeInTheDocument();
     expect(within(panel).getByText("web_search · web search")).toBeInTheDocument();
+  });
+});
+
+describe("Profile page — sign out on all devices", () => {
+  function config(body: unknown) {
+    apiGetMock.mockImplementation((path: string) =>
+      path === "/auth/config" ? Promise.resolve(body) : Promise.resolve({}),
+    );
+  }
+
+  beforeEach(() => {
+    apiGetMock.mockReset();
+    revokeAllSessionsMock.mockReset();
+    logoutCommunityMock.mockReset();
+    signOutOnServerMock.mockReset();
+    signOutOnServerMock.mockResolvedValue(true);
+    toastErrorMock.mockReset();
+    hasCommunitySessionMock.mockReturnValue(true);
+  });
+
+  it("revokes every session after a confirmation, then signs out locally", async () => {
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
+    revokeAllSessionsMock.mockResolvedValue(undefined);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /sign out on all devices/i }));
+    expect(revokeAllSessionsMock).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /sign out everywhere/i }));
+
+    await waitFor(() => expect(logoutCommunityMock).toHaveBeenCalledTimes(1));
+    expect(revokeAllSessionsMock).toHaveBeenCalledTimes(1);
+    expect(revokeAllSessionsMock.mock.invocationCallOrder[0]).toBeLessThan(
+      logoutCommunityMock.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("does nothing when the dialog is cancelled", async () => {
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /sign out on all devices/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /cancel/i }));
+    expect(revokeAllSessionsMock).not.toHaveBeenCalled();
+    expect(logoutCommunityMock).not.toHaveBeenCalled();
+  });
+
+  it("stays signed in and hides the button when the endpoint answers 404", async () => {
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
+    const { ApiError } = await import("@/lib/api");
+    revokeAllSessionsMock.mockRejectedValue(new ApiError("kept elsewhere", 404));
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /sign out on all devices/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /sign out everywhere/i }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /sign out on all devices/i })).toBeNull(),
+    );
+    expect(logoutCommunityMock).not.toHaveBeenCalled();
+  });
+
+  it("is not offered when this instance does not remember sessions", async () => {
+    config({ mode: "community", memberInvites: "local", rememberSessions: false });
+    renderPage();
+    await waitFor(() => expect(apiGetMock).toHaveBeenCalledWith("/auth/config"));
+    expect(screen.queryByRole("button", { name: /sign out on all devices/i })).toBeNull();
+    expect(screen.queryByText(/signed-in devices/i)).toBeNull();
+  });
+
+  it("says other devices end within an hour at most", async () => {
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /sign out on all devices/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/within an hour at most/i)).toBeInTheDocument();
+  });
+
+  it("is not offered when another identity provider owns sign-in", async () => {
+    config({ mode: "community", memberInvites: "external" });
+    renderPage();
+    await waitFor(() => expect(apiGetMock).toHaveBeenCalledWith("/auth/config"));
+    expect(screen.queryByRole("button", { name: /sign out on all devices/i })).toBeNull();
   });
 });
