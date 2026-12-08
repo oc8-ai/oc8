@@ -9,6 +9,7 @@ test reaches Telegram.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import sys
@@ -355,3 +356,85 @@ async def test_a_failed_poll_names_the_method_not_the_token(
 
     assert "getUpdates" in str(raised.value) and "409" in str(raised.value)
     assert TOKEN not in _told(raised.value)
+
+
+# ------------------------------------------------------ the process's own log
+
+
+@pytest.fixture
+def _process_logging() -> Iterator[io.StringIO]:
+    """The worker's logging as `oc8 worker` sets it up (`setup_logging` on the
+    real root, at INFO), with a stream of our own on root to read. Everything
+    it changes is put back afterwards."""
+    from oc8.config import Settings
+    from oc8.observability.logs import setup_logging
+
+    root = logging.getLogger()
+    noisy = {name: logging.getLogger(name).level for name in ("httpx", "httpcore")}
+    level = root.level
+    stream = io.StringIO()
+    ours = logging.StreamHandler(stream)
+    ours.setLevel(logging.DEBUG)
+    root.addHandler(ours)
+    before = {h: list(h.filters) for h in root.handlers}
+    setup_logging(Settings(log_level="INFO"))
+    try:
+        yield stream
+    finally:
+        root.removeHandler(ours)
+        for handler, filters in before.items():
+            handler.filters[:] = filters
+        root.setLevel(level)
+        for name, was in noisy.items():
+            logging.getLogger(name).setLevel(was)
+
+
+def _serve_telegram(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
+    """Answers at the TRANSPORT, below `AsyncClient.send`, so httpx's own
+    `HTTP Request: ...` log line is written exactly as in production."""
+
+    async def handle(transport: Any, request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path.endswith("/getFile"):
+            result = {"file_id": "x", "file_path": "voice/file_42.oga", "file_size": 1004}
+            return httpx.Response(200, json={"ok": True, "result": result})
+        if request.url.path.startswith("/file/bot"):
+            return httpx.Response(200, content=b"OggS" + b"\0" * 1000)
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+
+
+async def test_the_process_log_never_shows_the_token(
+    monkeypatch: pytest.MonkeyPatch, _process_logging: io.StringIO
+) -> None:
+    """httpx logs every request at INFO with its URL -- which holds the bot
+    token -- and the worker's root logs INFO: the token went to the process
+    log on every voice message (`getFile`, the download) and every reply."""
+    seen: list[str] = []
+    _serve_telegram(monkeypatch, seen)
+    channel = _channel()
+
+    await channel.fetch_audio(_ref(), config=_CORE)
+    await channel._post("sendMessage", {"chat_id": "42", "text": "Hallo"})
+
+    assert len(seen) == 3 and all(TOKEN in url for url in seen)
+    assert TOKEN not in _process_logging.getvalue()
+
+
+async def test_a_token_is_masked_even_with_httpx_turned_up(
+    monkeypatch: pytest.MonkeyPatch, _process_logging: io.StringIO
+) -> None:
+    """Defence in depth: an operator who turns httpx back up to debug a
+    connection still never sees the token, only `/bot***/`."""
+    seen: list[str] = []
+    _serve_telegram(monkeypatch, seen)
+    logging.getLogger("httpx").setLevel(logging.INFO)
+    channel = _channel()
+
+    await channel.fetch_audio(_ref(), config=_CORE)
+    await channel._post("sendMessage", {"chat_id": "42", "text": "Hallo"})
+
+    logged = _process_logging.getvalue()
+    assert TOKEN not in logged
+    assert "/bot***/getFile" in logged and "/file/bot***/voice/file_42.oga" in logged

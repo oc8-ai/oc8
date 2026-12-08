@@ -102,3 +102,75 @@ def test_an_unknown_level_name_does_not_silence_the_process() -> None:
     logging.getLogger(f"{root.name}.somewhere").info("still audible")
 
     assert "still audible" in stream.getvalue()
+
+
+# ----------------------------------------------------- secrets in log lines
+#
+# httpx logs every request at INFO with its full URL, and Telegram's Bot API
+# puts the bot token in the path (`/bot<TOKEN>/getFile`). With the worker's
+# root at INFO that wrote the token into `docker compose logs` on every voice
+# message. The fix is central: httpx/httpcore are quieted, and every line is
+# redacted on its way out as defence in depth for anything else that logs URLs.
+
+
+def test_httpx_and_httpcore_are_quieted_to_warning() -> None:
+    root = _target()
+    setup_logging(Settings(log_level="DEBUG"), root=root)
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+
+
+def test_a_bot_token_in_a_url_is_masked() -> None:
+    root = _target()
+    setup_logging(Settings(log_level="INFO"), root=root)
+    stream = _captured(root)
+
+    logging.getLogger(f"{root.name}.x").info(
+        "HTTP Request: GET %s", "https://api.telegram.org/file/bot123:SECRET-tok/voice/a.oga"
+    )
+
+    assert "SECRET-tok" not in stream.getvalue()
+    assert "https://api.telegram.org/file/bot***/voice/a.oga" in stream.getvalue()
+
+
+def test_a_bearer_token_is_masked() -> None:
+    root = _target()
+    setup_logging(Settings(log_level="INFO"), root=root)
+    stream = _captured(root)
+
+    logging.getLogger(f"{root.name}.x").warning("sent Authorization: Bearer sk-live-abc123 there")
+
+    assert "sk-live-abc123" not in stream.getvalue()
+    assert "Bearer ***" in stream.getvalue()
+
+
+def test_a_traceback_is_masked_too() -> None:
+    root = _target()
+    setup_logging(Settings(log_level="INFO"), root=root)
+    stream = _captured(root)
+
+    try:
+        raise RuntimeError("GET https://api.telegram.org/bot123:SECRET-tok/getFile failed")
+    except RuntimeError:
+        logging.getLogger(f"{root.name}.x").exception("boom")
+
+    assert "SECRET-tok" not in stream.getvalue()
+    assert "/bot***/getFile" in stream.getvalue()
+
+
+def test_an_existing_handler_gets_the_redaction_once() -> None:
+    """A host's own handler is kept (no second handler), but it still must not
+    print a token; calling twice adds the filter once."""
+    root = _target()
+    stream = io.StringIO()
+    theirs = logging.StreamHandler(stream)
+    root.addHandler(theirs)
+
+    setup_logging(Settings(), root=root)
+    setup_logging(Settings(), root=root)
+    logging.getLogger(f"{root.name}.x").warning("https://api.telegram.org/botSECRET/x")
+
+    assert root.handlers == [theirs]
+    assert len(theirs.filters) == 1
+    assert "SECRET" not in stream.getvalue()
