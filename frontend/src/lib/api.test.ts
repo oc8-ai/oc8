@@ -488,4 +488,12 @@ describe("chat attachment types", () => {
     expect(ATTACHMENT_ACCEPT).toContain(".m4a");
     expect(ATTACHMENT_ACCEPT).toContain("audio/mpeg");
   });
+
+  it("accepts the other names of audio types and a generic type by extension", () => {
+    expect(isAllowedAttachment({ name: "voice", type: "audio/opus" })).toBe(true);
+    expect(isAllowedAttachment({ name: "song", type: "audio/x-aac" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take", type: "audio/vnd.wave" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.wav", type: "binary/octet-stream" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.exe", type: "binary/octet-stream" })).toBe(false);
+  });
 });

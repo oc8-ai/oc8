@@ -722,6 +722,10 @@ export const ATTACHMENT_CONTENT_TYPES = [
   "audio/x-flac",
   "audio/aac",
   "audio/amr",
+  // Other names for the same types; the server stores the canonical one.
+  "audio/opus",
+  "audio/x-aac",
+  "audio/vnd.wave",
 ] as const;
 
 export const ATTACHMENT_EXTENSIONS = [
@@ -754,10 +758,13 @@ export const ATTACHMENT_ACCEPT = [...ATTACHMENT_EXTENSIONS, ...ATTACHMENT_CONTEN
 /** Whether `file` is a type the chat accepts. A declared MIME type decides
  * when there is one the browser knows; otherwise the extension does (some
  * systems report `.md` or `.csv` with an empty or generic type). */
+/** Types a browser sends when it does not know: the extension decides. */
+const GENERIC_TYPES = ["application/octet-stream", "binary/octet-stream"];
+
 export function isAllowedAttachment(file: { name: string; type: string }): boolean {
   const type = file.type.toLowerCase();
   if ((ATTACHMENT_CONTENT_TYPES as readonly string[]).includes(type)) return true;
-  if (type && type !== "application/octet-stream") return false;
+  if (type && !GENERIC_TYPES.includes(type)) return false;
   const dot = file.name.lastIndexOf(".");
   const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
   return (ATTACHMENT_EXTENSIONS as readonly string[]).includes(ext);

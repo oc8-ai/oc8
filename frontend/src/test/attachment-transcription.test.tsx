@@ -32,7 +32,7 @@ vi.mock("@/lib/conversation-api", async (orig) => ({
 import { Composer, type ComposerProps } from "@/components/conversation/composer";
 import { TranscriptionStatus } from "@/components/conversation/transcription-status";
 import type { FileAttachmentDTO } from "@/lib/api";
-import { TRANSCRIPTION_POLL_MS } from "@/lib/chat-audio";
+import { TRANSCRIPTION_POLL_MS, transcriptionRefetchInterval } from "@/lib/chat-audio";
 
 function audio(over: Partial<FileAttachmentDTO> = {}): FileAttachmentDTO {
   return {
@@ -98,6 +98,29 @@ describe("audio attachment chip", () => {
 
   it("polls at most every two seconds", () => {
     expect(TRANSCRIPTION_POLL_MS).toBeGreaterThanOrEqual(2_000);
+  });
+
+  it("stops polling on an error and once the file is done", () => {
+    expect(transcriptionRefetchInterval({ status: "pending", data: undefined })).toBe(
+      TRANSCRIPTION_POLL_MS,
+    );
+    expect(transcriptionRefetchInterval({ status: "success", data: audio() })).toBe(
+      TRANSCRIPTION_POLL_MS,
+    );
+    expect(
+      transcriptionRefetchInterval({ status: "success", data: audio({ transcription: "done" }) }),
+    ).toBe(false);
+    expect(transcriptionRefetchInterval({ status: "error", data: undefined })).toBe(false);
+    expect(transcriptionRefetchInterval({ status: "error", data: audio() })).toBe(false);
+  });
+
+  it("asks no more after the status cannot be fetched", async () => {
+    status.mockRejectedValue(new Error("offline"));
+    render(wrap(<TranscriptionStatus attachment={audio()} />));
+    await waitFor(() => expect(status).toHaveBeenCalled());
+    const calls = status.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(status.mock.calls.length).toBe(calls);
   });
 
   it("shows why a file has no transcript", () => {

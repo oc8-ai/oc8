@@ -42,6 +42,17 @@ export function speechRefusal(error: unknown): string | null {
 /** How often an audio file's chip asks whether its transcript is done. */
 export const TRANSCRIPTION_POLL_MS = 2_000;
 
+/** When to ask again: every `TRANSCRIPTION_POLL_MS` while the file is (or
+ *  may still be) transcribing; never after an error, so a file that is gone
+ *  or a server that refuses is not asked for ever. */
+export function transcriptionRefetchInterval(state: {
+  status: "pending" | "error" | "success";
+  data: FileAttachmentDTO | undefined;
+}): number | false {
+  if (state.status === "error") return false;
+  return !state.data || state.data.transcription === "transcribing" ? TRANSCRIPTION_POLL_MS : false;
+}
+
 /** The attachment as it is now: while its audio is being transcribed, its
  *  status is polled (the ingest pushes nothing over the realtime bus) until
  *  it is done or failed. Any other file is returned as it is. */
@@ -50,10 +61,7 @@ export function useAttachmentTranscription(attachment: FileAttachmentDTO): FileA
     queryKey: ["files", attachment.id, "status"] as const,
     queryFn: () => fetchAttachmentStatus(attachment.id),
     enabled: attachment.transcription === "transcribing",
-    refetchInterval: (query) =>
-      !query.state.data || query.state.data.transcription === "transcribing"
-        ? TRANSCRIPTION_POLL_MS
-        : false,
+    refetchInterval: (query) => transcriptionRefetchInterval(query.state),
   });
   return data ?? attachment;
 }
