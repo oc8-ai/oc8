@@ -32,12 +32,7 @@ import {
 import { useCan } from "@/lib/governance-hooks";
 import { EditionProfileSections } from "@/edition/slots";
 import { cn } from "@/lib/utils";
-import {
-  getPushSubscriptionStatus,
-  isPushSupported,
-  subscribeToPush,
-  unsubscribeFromPush,
-} from "@/lib/push-notifications";
+import { PushDeviceSection } from "@/components/push-device-section";
 
 const CHANNEL_LABELS: Record<string, string> = {
   telegram: "Telegram",
@@ -337,55 +332,6 @@ export function AccountPanel({ initialDisplayName }: { initialDisplayName: strin
 export function ProfilePage() {
   const t = useT();
   const { data: currentUser } = useAuth();
-  const [subscription, setSubscription] = useState<PushSubscription | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    getPushSubscriptionStatus()
-      .then(setSubscription)
-      .finally(() => setLoading(false));
-  }, []);
-
-  async function handleToggle() {
-    setError(null);
-    setBusy(true);
-    try {
-      if (subscription) {
-        await unsubscribeFromPush(subscription);
-        setSubscription(null);
-      } else {
-        await subscribeToPush();
-        const status = await getPushSubscriptionStatus();
-        setSubscription(status);
-        toast.success(t("Notifications enabled", "Benachrichtigungen aktiviert"));
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message === "permission-denied") {
-        setError(
-          t(
-            "Notifications were blocked in the browser.",
-            "Benachrichtigungen wurden im Browser blockiert.",
-          ),
-        );
-      } else if (err instanceof Error && err.message === "push-not-configured") {
-        // Distinct from a browser refusal on purpose: nothing the operator can
-        // do in their browser fixes a server without VAPID keys.
-        setError(
-          t(
-            "Push notifications aren't configured on this server yet.",
-            "Push-Benachrichtigungen sind auf diesem Server noch nicht eingerichtet.",
-          ),
-        );
-      } else {
-        setError(t("Something went wrong.", "Etwas ist schiefgelaufen."));
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <AccountPanel initialDisplayName={currentUser?.displayName ?? ""} />
@@ -393,42 +339,14 @@ export function ProfilePage() {
         <h2 className="mb-3 text-sm font-semibold text-foreground">
           {t("Notifications", "Benachrichtigungen")}
         </h2>
-        {!isPushSupported() ? (
-          <p className="text-sm text-muted-foreground">
-            {t(
-              "This browser does not support push notifications.",
-              "Dieser Browser unterstützt keine Push-Benachrichtigungen.",
-            )}
-          </p>
-        ) : (
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-medium text-foreground">
-                {t(
-                  "Push notifications for new approvals",
-                  "Push-Benachrichtigungen für neue Freigaben",
-                )}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                {t(
-                  "Get notified even when this tab isn't open.",
-                  "Werde benachrichtigt, auch wenn dieser Tab nicht offen ist.",
-                )}
-              </div>
-              {error && <div className="mt-1 text-xs text-destructive">{error}</div>}
-            </div>
-            <button
-              type="button"
-              disabled={loading || busy}
-              onClick={handleToggle}
-              aria-pressed={!!subscription}
-              className="h-8 shrink-0 rounded-md border border-border bg-panel px-3 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
-            >
-              {subscription ? t("Turn off", "Ausschalten") : t("Turn on", "Einschalten")}
-            </button>
-          </div>
-        )}
+        <PushDeviceSection />
         <div className="mt-4 border-t border-border pt-4">
+          <h3 className="mb-2 text-sm font-medium text-foreground">
+            {t(
+              "What do you want to be notified about?",
+              "Worüber willst du benachrichtigt werden?",
+            )}
+          </h3>
           <NotificationSettings />
         </div>
       </Panel>

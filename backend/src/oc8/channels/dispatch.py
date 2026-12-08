@@ -18,6 +18,7 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
 
+from sqlalchemy import select
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -162,6 +163,26 @@ def _audience(approval: m.ApprovalRequest) -> tuple[bool, uuid.UUID | None]:
     return True, owner
 
 
+async def _messenger_muted(
+    db: AsyncSession, tenant_id: uuid.UUID, member_ids: list[uuid.UUID | None]
+) -> set[uuid.UUID]:
+    """The members who turned messenger off for new approvals
+    (`approval.created` in their notification settings)."""
+    ids = [mid for mid in member_ids if mid is not None]
+    if not ids:
+        return set()
+    s = m.MemberNotificationSetting
+    rows = await db.execute(
+        select(s.member_id).where(
+            s.tenant_id == tenant_id,
+            s.member_id.in_(ids),
+            s.kind == "approval.created",
+            s.messenger_enabled.is_(False),
+        )
+    )
+    return set(rows.scalars())
+
+
 async def announce(
     db: AsyncSession,
     approval: m.ApprovalRequest,
@@ -212,9 +233,10 @@ async def announce(
                 # A person's own web card: their phone, nobody else's.
                 only_member=only_member,
             )
+            muted = await _messenger_muted(db, approval.tenant_id, [p.member_id for p in people])
             sent: dict[str, str] = {}
             for person in people:
-                if person.external_id is None:
+                if person.external_id is None or person.member_id in muted:
                     continue
                 try:
                     handle = await channel.deliver(outgoing, external_id=person.external_id)

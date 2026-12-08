@@ -14,6 +14,8 @@ vi.mock("@/lib/api", () => ({
 }));
 
 const settings = [
+  { kind: "approval.created", pushEnabled: true, messengerEnabled: true },
+  { kind: "clarification.created", pushEnabled: true, messengerEnabled: true },
   { kind: "board.available", pushEnabled: true, messengerEnabled: true },
   { kind: "run.failed", pushEnabled: true, messengerEnabled: true },
   { kind: "approval.decided", pushEnabled: true, messengerEnabled: true },
@@ -23,6 +25,20 @@ const settings = [
 ];
 
 describe("NotificationSettings", () => {
+  it("lists new approvals and questions, each with push and messenger", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("New approvals: Push")).toBeTruthy();
+    expect(screen.getByLabelText("New approvals: Messenger")).toBeTruthy();
+    expect(screen.getByLabelText("Questions for you: Push")).toBeTruthy();
+    expect(screen.getByLabelText("Questions for you: Messenger")).toBeTruthy();
+  });
+
   it("lists the batch.finished kind", async () => {
     vi.mocked(api.get).mockResolvedValue(settings);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -60,11 +76,13 @@ describe("NotificationSettings", () => {
     await waitFor(() => expect(api.put).toHaveBeenCalled());
     expect(api.put).toHaveBeenCalledWith("/notifications/settings", [
       settings[0],
-      { kind: "run.failed", pushEnabled: false, messengerEnabled: true },
+      settings[1],
       settings[2],
-      settings[3],
+      { kind: "run.failed", pushEnabled: false, messengerEnabled: true },
       settings[4],
       settings[5],
+      settings[6],
+      settings[7],
     ]);
   });
 

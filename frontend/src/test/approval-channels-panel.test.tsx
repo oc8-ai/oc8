@@ -29,6 +29,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 vi.mock("@/lib/push-notifications", () => ({
   isPushSupported: () => false,
   getPushSubscriptionStatus: vi.fn().mockResolvedValue(null),
+  prefetchVapidKey: () => Promise.resolve(),
   subscribeToPush: vi.fn(),
   unsubscribeFromPush: vi.fn(),
 }));

@@ -2,7 +2,7 @@
 // as a drawer from a menu button in the header. The drawer and the desktop
 // `<aside>` render the same `SidebarNavigation`, edition slots included.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Puzzle } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -82,10 +82,12 @@ vi.mock("@/components/copilot-dock", () => ({
   CopilotDock: () => <div data-testid="copilot-dock" />,
 }));
 vi.mock("@/components/inbox-sheets", () => ({
-  NotificationsSheet: () => null,
+  NotificationsSheet: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="notifications-sheet" /> : null,
   OPEN_NOTIFICATIONS_EVENT: "oc8:open-notifications",
 }));
 
+import { api } from "@/lib/api";
 import { AppShell } from "@/components/app-shell";
 import { EditionCompositionProvider } from "@/edition/composition";
 import { LanguageProvider } from "@/lib/i18n";
@@ -292,9 +294,12 @@ describe("AppShell tab bar on phones", () => {
     expect(within(tab).getByText("3")).toBeInTheDocument();
   });
 
-  it("opens the navigation drawer from the Menu tab", async () => {
+  it("has three tabs and no Menu tab; the drawer opens from the header button", async () => {
     renderShell();
-    fireEvent.click(within(tabBar()!).getByRole("button", { name: "Menu" }));
+    const bar = within(tabBar()!);
+    expect(bar.getAllByRole("link")).toHaveLength(3);
+    expect(bar.queryByRole("button", { name: "Menu" })).not.toBeInTheDocument();
+    fireEvent.click(menuButton()!);
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
@@ -304,7 +309,7 @@ describe("AppShell tab bar on phones", () => {
     const bar = tabBar()!;
     expect(within(bar).queryByRole("link", { name: "Copilot" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Runs" })).toBeInTheDocument();
-    expect(bar).toHaveClass("grid-cols-3");
+    expect(bar).toHaveClass("grid-cols-2");
   });
 
   it("has no Runs tab for a member without run:view", () => {
@@ -314,21 +319,38 @@ describe("AppShell tab bar on phones", () => {
     expect(within(bar).queryByRole("link", { name: "Runs" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Copilot" })).toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: /Approvals/ })).toBeInTheDocument();
-    expect(bar).toHaveClass("grid-cols-3");
+    expect(bar).toHaveClass("grid-cols-2");
   });
 
-  it("marks the Menu tab expanded while the drawer is open", async () => {
+  it("drops the tab bar and its room while the keyboard is open, then restores them", async () => {
+    const listeners = new Set<() => void>();
+    const vv = {
+      width: 390,
+      height: 844,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: (_t: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_t: string, fn: () => void) => listeners.delete(fn),
+    };
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(844);
+    Object.defineProperty(window, "visualViewport", { value: vv, configurable: true });
+    m.pathname = "/copilot";
     renderShell();
-    const menuTab = within(tabBar()!).getByRole("button", { name: "Menu" });
-    expect(menuTab).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(menuTab);
-    await screen.findByRole("dialog");
-    expect(
-      within(screen.getByRole("navigation", { name: "Tabs", hidden: true })).getByRole("button", {
-        name: "Menu",
-        hidden: true,
-      }),
-    ).toHaveAttribute("aria-expanded", "true");
+    const room = "pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]";
+    expect(screen.getByRole("main").parentElement).toHaveClass(room);
+    vv.height = 508;
+    act(() => listeners.forEach((fn) => fn()));
+    await waitFor(() => expect(tabBar()).not.toBeInTheDocument());
+    const column = screen.getByRole("main").parentElement!;
+    expect(column).not.toHaveClass(room);
+    expect(column.className).not.toContain("--bottom-inset");
+    // The floating Copilot does not come back for the keyboard's sake.
+    expect(dock()).not.toBeInTheDocument();
+    vv.height = 844;
+    act(() => listeners.forEach((fn) => fn()));
+    await waitFor(() => expect(tabBar()).toBeInTheDocument());
+    expect(screen.getByRole("main").parentElement).toHaveClass(room);
+    Reflect.deleteProperty(window, "visualViewport");
   });
 
   it("has no tab bar inside a frame, where the floating Copilot stays", () => {
@@ -348,5 +370,124 @@ describe("AppShell tab bar on phones", () => {
     expect(tabBar()).not.toBeInTheDocument();
     expect(dock()).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveClass("pb-[calc(7rem+env(safe-area-inset-bottom,0px))]");
+  });
+});
+
+describe("AppShell header on phones", () => {
+  beforeEach(() => {
+    m.mobile = true;
+    m.pathname = "/agents";
+    m.approvals = [];
+    m.clarifications = [];
+    m.denied = new Set();
+    m.navigated = [];
+  });
+
+  const header = () => screen.getByRole("banner");
+  const bells = () =>
+    within(header()).queryAllByRole("button", { name: /alerts|notifications|benachrichtigungen/i });
+
+  it("shows the menu, a compact title and one bell elsewhere", () => {
+    renderShell();
+    const h = within(header());
+    expect(h.getByRole("button", { name: "Open menu" })).toBeInTheDocument();
+    const title = h.getByRole("heading", { level: 1 });
+    expect(title).toHaveTextContent("Agents");
+    expect(title).toHaveClass("text-lg", "truncate");
+    expect(header().querySelector("p")).toBeNull();
+    expect(bells()).toHaveLength(1);
+    expect(h.queryByRole("button", { name: /my work/i })).not.toBeInTheDocument();
+    expect(h.queryByRole("button", { name: /light mode|dark mode/i })).not.toBeInTheDocument();
+    expect(h.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
+    expect(h.queryByRole("button", { name: "Change language" })).not.toBeInTheDocument();
+    expect(header().querySelector('a[href="/profile"]')).toBeNull();
+    // One line, clear of the notch.
+    expect(header()).not.toHaveClass("flex-wrap");
+    expect(header().className).toContain("env(safe-area-inset-top");
+  });
+
+  it("shows the menu, the Copilot with its octopus and New chat on /copilot", () => {
+    m.pathname = "/copilot";
+    renderShell();
+    const h = within(header());
+    expect(h.getByRole("button", { name: "Open menu" })).toBeInTheDocument();
+    expect(h.getByText("Copilot")).toBeInTheDocument();
+    expect(
+      header().querySelector('[data-avatar-state] img[src="/octopus_oc8.svg"]'),
+    ).not.toBeNull();
+    expect(h.getByRole("button", { name: "New chat" })).toBeInTheDocument();
+    expect(h.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
+    expect(bells()).toHaveLength(0);
+  });
+
+  it("keeps theme, language, profile and sign-out in the drawer footer", async () => {
+    renderShell();
+    fireEvent.click(menuButton()!);
+    const drawer = await screen.findByRole("dialog");
+    const footer = within(within(drawer).getByTestId("drawer-footer"));
+    expect(footer.getByText("Test User").closest("a")).toHaveAttribute("href", "/profile");
+    expect(footer.getByText("Test User")).toBeInTheDocument();
+    expect(footer.getByRole("button", { name: /light mode|dark mode/i })).toBeInTheDocument();
+    expect(footer.getByRole("button", { name: "Change language" })).toBeInTheDocument();
+    expect(footer.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  });
+
+  it("opens the notifications sheet from the drawer footer, with the unread count", async () => {
+    vi.spyOn(api, "get").mockImplementation(async (path: string) =>
+      path.startsWith("/notifications/unread-count")
+        ? ({ count: 4 } as never)
+        : ({ items: [] } as never),
+    );
+    m.pathname = "/copilot";
+    renderShell();
+    expect(screen.queryByTestId("notifications-sheet")).not.toBeInTheDocument();
+    fireEvent.click(menuButton()!);
+    const drawer = await screen.findByRole("dialog");
+    const entry = within(within(drawer).getByTestId("drawer-footer")).getByRole("button", {
+      name: /Notifications/,
+    });
+    await waitFor(() => expect(entry).toHaveTextContent("4"));
+    fireEvent.click(entry);
+    expect(await screen.findByTestId("notifications-sheet")).toBeInTheDocument();
+  });
+
+  it("opens the same sheet from the one header bell, badged with the unread count", async () => {
+    vi.spyOn(api, "get").mockImplementation(async (path: string) =>
+      path.startsWith("/notifications/unread-count")
+        ? ({ count: 3 } as never)
+        : ({ items: [] } as never),
+    );
+    renderShell();
+    const [bell] = bells();
+    await waitFor(() => expect(bell).toHaveTextContent("3"));
+    fireEvent.click(bell);
+    expect(await screen.findByTestId("notifications-sheet")).toBeInTheDocument();
+  });
+
+  it("toggles the theme from the drawer footer", async () => {
+    renderShell();
+    fireEvent.click(menuButton()!);
+    const drawer = await screen.findByRole("dialog");
+    const toggle = within(within(drawer).getByTestId("drawer-footer")).getByRole("button", {
+      name: /light mode|dark mode/i,
+    });
+    const before = toggle.getAttribute("aria-label");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-label")).not.toBe(before);
+  });
+
+  it("keeps the desktop header as it was", () => {
+    m.mobile = false;
+    renderShell();
+    const h = within(header());
+    expect(header()).toHaveClass("flex-wrap", "py-4", "md:px-8");
+    expect(h.getByRole("heading", { level: 1 })).toHaveClass("text-2xl", "md:text-3xl");
+    expect(header().querySelector("p")).not.toBeNull();
+    expect(h.getAllByRole("button", { name: /my work/i }).length).toBeGreaterThan(0);
+    expect(h.getByRole("button", { name: /light mode|dark mode/i })).toBeInTheDocument();
+    expect(h.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(h.getByRole("button", { name: "Change language" })).toBeInTheDocument();
+    expect(header().querySelector('a[href="/profile"]')).not.toBeNull();
+    expect(screen.queryByTestId("drawer-footer")).not.toBeInTheDocument();
   });
 });

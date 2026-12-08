@@ -16,6 +16,8 @@ export function NotificationSettings() {
   const save = useSaveNotificationSettings();
 
   const labels: Record<NotificationKind, string> = {
+    "approval.created": t("New approvals", "Neue Freigaben"),
+    "clarification.created": t("Questions for you", "Rückfragen an dich"),
     "board.available": t("New dashboards", "Neue Dashboards"),
     "run.failed": t("Failed agents", "Fehlgeschlagene Agents"),
     "approval.decided": t("Decided approvals", "Entschiedene Freigaben"),

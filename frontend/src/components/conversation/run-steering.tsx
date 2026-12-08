@@ -196,7 +196,7 @@ function QueuedInputs({ runId, inputs }: { runId: string; inputs: RunInputDTO[] 
                 value={editing.text}
                 rows={2}
                 onChange={(e) => setEditing({ id: input.id, text: e.target.value })}
-                className="w-full resize-none rounded-md border border-border bg-background px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="w-full resize-none rounded-md border border-border bg-background px-2 py-1 text-base md:text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             ) : (
               <p className="whitespace-pre-wrap break-words">{input.text}</p>

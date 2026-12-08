@@ -62,6 +62,10 @@ x-backend-env: &backend-env
   OC8_WEB_SEARCH_PROVIDER: ${OC8_WEB_SEARCH_PROVIDER:-searxng}
   OC8_WEB_SEARCH_BASE_URL: ${OC8_WEB_SEARCH_BASE_URL:-http://searxng:8080}
   OC8_WEB_SEARCH_API_KEY: ${OC8_WEB_SEARCH_API_KEY:-}
+  # Web push (VAPID, see .env.example and DEPLOY.md). Empty: no push is sent.
+  OC8_VAPID_PUBLIC_KEY: ${OC8_VAPID_PUBLIC_KEY:-}
+  OC8_VAPID_PRIVATE_KEY: ${OC8_VAPID_PRIVATE_KEY:-}
+  OC8_VAPID_SUBJECT: ${OC8_VAPID_SUBJECT:-mailto:admin@example.com}
   # Seconds between checks of polled event triggers ("On new email").
   OC8_EVENT_POLL_SECONDS: ${OC8_EVENT_POLL_SECONDS:-60}
   # Bundled S3-compatible object storage (file attachments). Bundled-by-default,

@@ -44,15 +44,19 @@ import {
 } from "@/lib/chat-commands";
 import { useContextSearch, type ContextItem } from "@/lib/conversation-api";
 import { useCan } from "@/lib/governance-hooks";
+import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
 import type { ReasoningLevel } from "@/lib/reasoning-levels";
 import { cn } from "@/lib/utils";
 
 import { kindIcon, kindLabel } from "./context-icons";
+import { sendSlotControl } from "./composer-send-slot";
+import { SendMenu } from "./send-menu";
 import { ModelPicker } from "./model-picker";
 import { EffortPicker } from "./effort-picker";
 import { PlusMenu, type PlusMenuItem } from "./plus-menu";
 import { WebToggle } from "./web-toggle";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { TranscriptionStatus } from "./transcription-status";
 import { DictationButton, DictationStatus } from "./voice/dictation-button";
 import { useDictation } from "./voice/use-dictation";
@@ -142,9 +146,17 @@ function maxMb(): number {
 const ICON_BUTTON =
   "grid size-11 place-items-center sm:size-9 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
-// The two labelled sends while an answer runs: 44 px tall on touch screens.
-const TEXT_BUTTON =
-  "inline-flex h-11 shrink-0 items-center rounded-md px-3 text-xs font-medium sm:h-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
+// One control of the send/stop slot: all sit on the same spot, the active one
+// is shown and the rest fade out (no fade for people who ask for none).
+function slotLayer(active: boolean): string {
+  return cn(
+    "absolute inset-0 transition-opacity duration-150 motion-reduce:transition-none",
+    active ? "opacity-100" : "pointer-events-none opacity-0",
+  );
+}
+function layerState(active: boolean) {
+  return { inert: !active, "aria-hidden": !active || undefined };
+}
 
 export function Composer(props: ComposerProps) {
   const t = useT();
@@ -167,6 +179,16 @@ export function Composer(props: ComposerProps) {
   const pickers = readOnly ? [] : editionPickers;
   const pickerCommands = pickers.filter((p) => p.command);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const isMobile = useIsMobile();
+  // Phones keep the composer to one calm line until it is used: "active" is
+  // focus anywhere in it, in the menus its pickers open included (React
+  // events bubble out of portals), or a press on it.
+  const [active, setActive] = useState(false);
+  const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pressing = useRef(false);
+  const pressTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pressEvent = useRef<Event | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [caret, setCaret] = useState(0);
   const [pickerIndex, setPickerIndex] = useState(0);
@@ -435,6 +457,7 @@ export function Composer(props: ComposerProps) {
     const sent = { text, attachmentIds: attachments.map((a) => a.id), contextRefs: refs };
     if (queueing) props.onSendAfter?.(sent);
     else props.onSend(sent);
+    haptic("tap");
     setAttachments([]);
     setRefs([]);
     setError(null);
@@ -577,9 +600,14 @@ export function Composer(props: ComposerProps) {
     if (!ended) return;
     const voiceSend = sentByVoice.current;
     sentByVoice.current = false;
-    if (voiceSend && window.matchMedia?.("(pointer: coarse)").matches) return;
-    const active = document.activeElement;
-    if (!active || active === document.body) textarea.current?.focus();
+    if (voiceSend && window.matchMedia?.("(pointer: coarse)").matches) {
+      // Nothing in the composer holds focus now: fold a phone's composer
+      // back to its one calm line.
+      setActive(false);
+      return;
+    }
+    const focused = document.activeElement;
+    if (!focused || focused === document.body) textarea.current?.focus();
   }, [recording]);
   // Sending by voice is offered where a typed send would go somewhere now.
   // While a file uploads, a send would be refused; ↑ waits for it.
@@ -588,8 +616,44 @@ export function Composer(props: ComposerProps) {
     uploading === 0 &&
     !(props.busy && !props.sendWhileBusy && !props.onSendAfter);
 
+  // A press outside the composer and its menus (the page, a bar) ends "active"
+  // even where nothing takes focus (iOS buttons do not).
+  useEffect(() => {
+    if (!active) return;
+    const onDown = (e: Event) => {
+      if (e === pressEvent.current) return;
+      // An earlier press inside must not shield the blur this one causes.
+      pressing.current = false;
+      // A scroll or a tap on something that takes no focus leaves the field
+      // focused, keyboard up: still in use.
+      if (card.current?.contains(document.activeElement)) return;
+      clearTimeout(leaving.current);
+      setActive(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [active]);
+  useEffect(
+    () => () => {
+      clearTimeout(leaving.current);
+      clearTimeout(pressTimer.current);
+    },
+    [],
+  );
+
   const canSend = !!props.draft.trim() && !props.disabled && uploading === 0;
+  const slot = sendSlotControl({
+    busy: props.busy,
+    disabled: readOnly,
+    canSend,
+    canQueue: !!props.onSendAfter,
+    sendWhileBusy: !!props.sendWhileBusy,
+  });
   const chips = attachments.length > 0 || refs.length > 0 || uploading > 0;
+  // Everything shows on desktop, while used, and while there is anything to
+  // see in it; a phone's idle, empty composer is the one line.
+  // While recording the bar needs the full box and row to cover.
+  const expanded = !isMobile || active || recording || !!props.draft || chips || !!props.target;
 
   return (
     <div className="space-y-2" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
@@ -611,10 +675,35 @@ export function Composer(props: ComposerProps) {
         />
       )}
       <div
+        ref={card}
         className={cn(
-          "rounded-lg border border-border bg-card p-2 focus-within:ring-2 focus-within:ring-ring",
+          "relative rounded-lg border border-border bg-card p-2 focus-within:ring-2 focus-within:ring-ring",
           dragging && "ring-2 ring-ring",
         )}
+        onPointerDownCapture={(e) => {
+          // A press inside (its menus too) is not leaving, whatever it blurs.
+          pressEvent.current = e.nativeEvent;
+          pressing.current = true;
+          clearTimeout(pressTimer.current);
+          pressTimer.current = setTimeout(() => (pressing.current = false), 500);
+        }}
+        onFocus={() => {
+          clearTimeout(leaving.current);
+          setActive(true);
+        }}
+        onBlur={(e) => {
+          if (pressing.current) return;
+          if (e.relatedTarget instanceof Node && card.current?.contains(e.relatedTarget)) return;
+          // Focus may land in a menu a moment later (onFocus cancels this).
+          leaving.current = setTimeout(() => setActive(false), 0);
+        }}
+        onClick={(e) => {
+          // The idle line is one big field: a tap anywhere on it types.
+          if (expanded || (e.target as HTMLElement).closest("button")) return;
+          // Also where the field is focused already but the line folded.
+          setActive(true);
+          textarea.current?.focus();
+        }}
       >
         {props.target && (
           <div className="px-1 pb-1 text-xs text-muted-foreground">{props.target}</div>
@@ -706,115 +795,150 @@ export function Composer(props: ComposerProps) {
               onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
-              className="edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground"
+              className={cn(
+                "edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-base outline-none md:text-sm placeholder:text-muted-foreground",
+                // Room for the dictation and send buttons beside the line.
+                // The same line height in both states, so the text stays put.
+                isMobile && "py-2",
+                !expanded && "pr-24",
+              )}
             />
-            <div className="flex min-w-0 items-center gap-1">
-              <PlusMenu items={plusItems} disabled={props.disabled || textOnly} />
-              {props.showModelPicker && (
-                <>
-                  <ModelPicker
-                    sessionId={props.sessionId}
-                    value={props.modelValue}
-                    disabled={props.disabled}
-                    agentId={props.agentId}
-                    onPick={props.onModelPick}
-                  />
-                  <EffortPicker
-                    sessionId={props.sessionId}
-                    agentId={props.agentId}
-                    modelValue={props.modelValue}
-                    value={props.effortValue ?? null}
-                    disabled={props.disabled}
-                    onPick={props.onEffortPick}
-                  />
-                </>
+            <div
+              className={cn(
+                "flex min-w-0 items-center gap-1",
+                !expanded && "composer-reveal absolute bottom-0 right-0",
               )}
-              {props.web && (
-                <WebToggle
-                  on={props.web.on}
-                  onChange={props.web.onChange}
-                  disabled={props.disabled}
-                />
+            >
+              {expanded && (
+                <div
+                  className={cn(
+                    "flex min-w-0 flex-1 items-center gap-1",
+                    isMobile && "composer-reveal",
+                  )}
+                >
+                  <PlusMenu items={plusItems} disabled={props.disabled || textOnly} />
+                  {props.showModelPicker && (
+                    <>
+                      <ModelPicker
+                        sessionId={props.sessionId}
+                        value={props.modelValue}
+                        disabled={props.disabled}
+                        agentId={props.agentId}
+                        onPick={props.onModelPick}
+                      />
+                      <EffortPicker
+                        sessionId={props.sessionId}
+                        agentId={props.agentId}
+                        modelValue={props.modelValue}
+                        value={props.effortValue ?? null}
+                        disabled={props.disabled}
+                        onPick={props.onEffortPick}
+                      />
+                    </>
+                  )}
+                  {props.web && (
+                    <WebToggle
+                      on={props.web.on}
+                      onChange={props.web.onChange}
+                      disabled={props.disabled}
+                    />
+                  )}
+                </div>
               )}
-              <div className="flex-1" />
               {!readOnly && <DictationButton dictation={dictation} className={ICON_BUTTON} />}
-              {props.trailing}
-              {!readOnly &&
+              {expanded && props.trailing}
+              {expanded &&
+                !readOnly &&
                 composerActions.map(({ id, component: Action }) => (
                   <SlotBoundary key={id} id={id} resetKey={props.sessionId}>
                     <Action {...slotProps} />
                   </SlotBoundary>
                 ))}
-              {props.busy && !props.disabled && (
-                // Never the default action: Enter sends (or does nothing), and
-                // only a click or Esc stops.
-                <button
-                  type="button"
-                  onClick={props.onStop}
-                  aria-label={t("Stop the answer", "Antwort stoppen")}
-                  className={cn(ICON_BUTTON, "bg-foreground text-background")}
-                >
-                  <Square className="size-3.5" aria-hidden />
-                </button>
-              )}
-              {props.busy && props.onSendAfter && !props.disabled ? (
-                // Two sends while the answer runs (spec §5.5): never a plain one.
-                <>
-                  {props.sendWhileBusy && (
-                    <button
-                      type="button"
-                      onClick={() => submit(false)}
-                      disabled={!canSend}
-                      title={t(
-                        "Goes to the running answer before its next step",
-                        "Geht vor dem nächsten Schritt an die laufende Antwort",
-                      )}
-                      className={cn(
-                        TEXT_BUTTON,
-                        canSend
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      {t("Steer now", "Jetzt einlenken")}
-                    </button>
-                  )}
+              {/* One fixed-size slot for Stop and the send, so the buttons before
+                  it never move when an answer starts or ends; what is not
+                  offered fades out in place (inert: no focus, no taps). */}
+              <div className="relative size-11 shrink-0 sm:size-9" data-testid="composer-send-slot">
+                <div className={slotLayer(slot === "stop")} {...layerState(slot === "stop")}>
+                  {/* Never the default action: Enter sends (or does nothing), and
+                      only a click or Esc stops. */}
                   <button
                     type="button"
-                    onClick={() => submit(true)}
+                    onClick={props.onStop}
+                    aria-label={t("Stop the answer", "Antwort stoppen")}
+                    className={cn(ICON_BUTTON, "bg-foreground text-background")}
+                  >
+                    <Square className="size-3.5" aria-hidden />
+                  </button>
+                </div>
+                <div className={slotLayer(slot === "send")} {...layerState(slot === "send")}>
+                  <button
+                    type="button"
+                    onClick={() => submit()}
                     disabled={!canSend}
-                    title={t(
-                      "Becomes the next message when the answer is done",
-                      "Wird die nächste Nachricht, wenn die Antwort fertig ist",
-                    )}
+                    aria-label={props.sendLabel ?? t("Send", "Senden")}
                     className={cn(
-                      TEXT_BUTTON,
-                      !canSend
-                        ? "bg-muted text-muted-foreground"
-                        : props.sendWhileBusy
-                          ? "border border-border text-foreground hover:bg-muted"
-                          : "bg-primary text-primary-foreground",
+                      ICON_BUTTON,
+                      canSend
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-muted text-muted-foreground",
                     )}
                   >
-                    {t("Send after", "Danach senden")}
+                    <ArrowUp className="size-4" aria-hidden />
                   </button>
-                </>
-              ) : props.busy && !props.sendWhileBusy ? null : (
-                <button
-                  type="button"
-                  onClick={() => submit()}
-                  disabled={!canSend}
-                  aria-label={props.sendLabel ?? t("Send", "Senden")}
-                  className={cn(
-                    ICON_BUTTON,
-                    canSend
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-muted text-muted-foreground",
-                  )}
-                >
-                  <ArrowUp className="size-4" aria-hidden />
-                </button>
-              )}
+                </div>
+                <div className={slotLayer(slot === "menu")} {...layerState(slot === "menu")}>
+                  <SendMenu
+                    shown={slot === "menu"}
+                    returnFocus={() => textarea.current?.focus()}
+                    label={t("Send while it answers", "Senden, während es antwortet")}
+                    menuLabel={t("Send", "Senden")}
+                    className={cn(ICON_BUTTON, "bg-primary text-primary-foreground")}
+                    items={[
+                      ...(props.sendWhileBusy && props.onSendAfter
+                        ? [
+                            {
+                              id: "steer",
+                              label: t("Steer now", "Jetzt einlenken"),
+                              hint: t(
+                                "Goes to the running answer before its next step",
+                                "Geht vor dem nächsten Schritt an die laufende Antwort",
+                              ),
+                              onSelect: () => submit(false),
+                            },
+                          ]
+                        : props.sendWhileBusy
+                          ? [
+                              {
+                                id: "send",
+                                label: props.sendLabel ?? t("Send", "Senden"),
+                                onSelect: () => submit(),
+                              },
+                            ]
+                          : []),
+                      ...(props.onSendAfter
+                        ? [
+                            {
+                              id: "after",
+                              label: t("Send after", "Danach senden"),
+                              hint: t(
+                                "Becomes the next message when the answer is done",
+                                "Wird die nächste Nachricht, wenn die Antwort fertig ist",
+                              ),
+                              onSelect: () => submit(true),
+                            },
+                          ]
+                        : []),
+                      {
+                        id: "stop",
+                        label: t("Stop the answer", "Antwort stoppen"),
+                        onSelect: props.onStop,
+                      },
+                    ]}
+                  >
+                    <ArrowUp className="size-4" aria-hidden />
+                  </SendMenu>
+                </div>
+              </div>
             </div>
           </div>
           {recording && (

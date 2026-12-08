@@ -398,6 +398,9 @@ msgstr ""
 msgid "Add model provider"
 msgstr ""
 
+msgid "Add oc8 to your Home Screen first (Share → Add to Home Screen)."
+msgstr ""
+
 msgid "Add parameter"
 msgstr ""
 
@@ -594,6 +597,9 @@ msgid "All time"
 msgstr ""
 
 msgid "Allow"
+msgstr ""
+
+msgid "Allow oc8 again in the browser or in the system settings."
 msgstr ""
 
 msgid "Allow scripts in previews"
@@ -3026,6 +3032,9 @@ msgstr ""
 msgid "Error at {time}: {error}"
 msgstr ""
 
+msgid "Errors"
+msgstr ""
+
 msgid "Est. cost / 1k req"
 msgstr ""
 
@@ -3392,9 +3401,6 @@ msgstr ""
 msgid "Get codes by email"
 msgstr ""
 
-msgid "Get notified even when this tab isn't open."
-msgstr ""
-
 msgid "Git repository or archive"
 msgstr ""
 
@@ -3581,9 +3587,6 @@ msgstr ""
 msgid "I check it and tell you when it matters"
 msgstr ""
 
-msgid "I'm {name}. Tell me what to keep an eye on and I'll take it from there."
-msgstr ""
-
 msgid "I've saved it"
 msgstr ""
 
@@ -3641,6 +3644,9 @@ msgstr ""
 msgid "info"
 msgstr ""
 
+msgid "Info"
+msgstr ""
+
 msgid "Ingest sources into oc8"
 msgstr ""
 
@@ -3681,6 +3687,9 @@ msgid "Install"
 msgstr ""
 
 msgid "Install oc8"
+msgstr ""
+
+msgid "Install oc8 as an app: its own window, quick to reach from your dock or taskbar"
 msgstr ""
 
 msgid "Install oc8 on your phone to get notifications."
@@ -4127,6 +4136,9 @@ msgstr ""
 msgid "Mark all as read"
 msgstr ""
 
+msgid "Mark all read"
+msgstr ""
+
 msgid "Max output tokens (optional)"
 msgstr ""
 
@@ -4173,9 +4185,6 @@ msgid "Memory"
 msgstr ""
 
 msgid "Memory deleted"
-msgstr ""
-
-msgid "Menu"
 msgstr ""
 
 msgid "Message"
@@ -4251,6 +4260,9 @@ msgid "Month"
 msgstr ""
 
 msgid "Monthly"
+msgstr ""
+
+msgid "More"
 msgstr ""
 
 msgid "More entries exist – search more specifically"
@@ -4389,6 +4401,9 @@ msgid "New agent schedules run in this timezone unless they name another."
 msgstr ""
 
 msgid "New approval requested"
+msgstr ""
+
+msgid "New approvals"
 msgstr ""
 
 msgid "New batch"
@@ -4712,6 +4727,9 @@ msgstr ""
 msgid "No notifications"
 msgstr ""
 
+msgid "No notifications match this filter."
+msgstr ""
+
 msgid "No organisation connection yet. Add one with “New connection”."
 msgstr ""
 
@@ -4952,6 +4970,9 @@ msgstr ""
 msgid "Nothing has changed since the running version."
 msgstr ""
 
+msgid "Nothing here"
+msgstr ""
+
 msgid "Nothing here."
 msgstr ""
 
@@ -4998,9 +5019,6 @@ msgid "Notifications"
 msgstr ""
 
 msgid "Notifications enabled"
-msgstr ""
-
-msgid "Notifications were blocked in the browser."
 msgstr ""
 
 msgid "Notify"
@@ -5178,6 +5196,9 @@ msgid "Open guardrails →"
 msgstr ""
 
 msgid "Open in a larger editor"
+msgstr ""
+
+msgid "Open in approvals"
 msgstr ""
 
 msgid "Open in My work"
@@ -5669,7 +5690,7 @@ msgstr ""
 msgid "Push notifications aren't configured on this server yet."
 msgstr ""
 
-msgid "Push notifications for new approvals"
+msgid "Push on this device"
 msgstr ""
 
 msgid "Python can run once the answer is saved."
@@ -5697,6 +5718,9 @@ msgid "Query string"
 msgstr ""
 
 msgid "Questions"
+msgstr ""
+
+msgid "Questions for you"
 msgstr ""
 
 msgid "queued"
@@ -6509,6 +6533,9 @@ msgstr ""
 msgid "Send this message?"
 msgstr ""
 
+msgid "Send while it answers"
+msgstr ""
+
 msgid "Sending…"
 msgstr ""
 
@@ -6807,6 +6834,9 @@ msgid "Skipped: the responsibility is not active"
 msgstr ""
 
 msgid "Skipped: you were mid-conversation"
+msgstr ""
+
+msgid "So you see approvals and questions right away."
 msgstr ""
 
 msgid "soft"
@@ -7742,7 +7772,7 @@ msgstr ""
 msgid "This browser cannot use passkeys. Try another browser or method."
 msgstr ""
 
-msgid "This browser does not support push notifications."
+msgid "This browser does not support notifications."
 msgstr ""
 
 msgid "This call can change data in the API."
@@ -7899,6 +7929,9 @@ msgid "This provider needs a completion key before its agents can run."
 msgstr ""
 
 msgid "This provider needs an API key."
+msgstr ""
+
+msgid "This question has already been handled."
 msgstr ""
 
 msgid "This question needs an answer."
@@ -8198,6 +8231,9 @@ msgstr ""
 msgid "Turn on for this agent"
 msgstr ""
 
+msgid "Turn on notifications"
+msgstr ""
+
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr ""
 
@@ -8343,6 +8379,9 @@ msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."
 msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
@@ -8654,6 +8693,9 @@ msgstr ""
 msgid "What came back"
 msgstr ""
 
+msgid "What do you want to be notified about?"
+msgstr ""
+
 msgid "What does it do?"
 msgstr ""
 
@@ -8936,6 +8978,9 @@ msgstr ""
 msgid "You need access to knowledge to browse sources."
 msgstr ""
 
+msgid "You're all caught up."
+msgstr ""
+
 msgid "You've reached the maximum number of personal assistants"
 msgstr ""
 
@@ -9006,6 +9051,9 @@ msgid "Your model providers. Add more via the wizard — cloud accounts or local
 msgstr ""
 
 msgid "Your name"
+msgstr ""
+
+msgid "Your notifications and the latest agent activity"
 msgstr ""
 
 msgid "Your office is open!"

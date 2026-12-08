@@ -472,3 +472,66 @@ describe("ApprovalsWidget", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("ApprovalsWidget decision feedback", () => {
+  it("draws a check on the decided row and buzzes, once the decision is recorded", async () => {
+    const vibrate = vi.fn(() => true);
+    vi.stubGlobal("navigator", { ...navigator, vibrate });
+    const approval = {
+      id: "a-check",
+      title: "Pay the invoice",
+      agentId: "agent-1",
+      agentName: "Agent One",
+      departmentId: "dept-1",
+      departmentName: "Sales",
+      amount: null,
+      createdAt: new Date().toISOString(),
+      toolArguments: {},
+      options: [],
+      recommendation: null,
+      actionType: "note",
+      detail: null,
+      taskTitle: null,
+      toolName: null,
+    };
+    const newer = {
+      ...approval,
+      id: "a-new",
+      title: "Newer item",
+      createdAt: new Date(Date.now() + 60000).toISOString(),
+    };
+    const mutateAsync = vi.fn().mockResolvedValue({ resumed: true });
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [newer, approval],
+      isPending: false,
+    } as never);
+    vi.spyOn(hooks, "useClarifications").mockReturnValue({ data: [], isPending: false } as never);
+    vi.spyOn(hooks, "useStanding").mockReturnValue({
+      seats: [],
+      decidesEverywhere: true,
+      unrestricted: false,
+      unassigned: false,
+      pending: false,
+    } as never);
+    vi.spyOn(hooks, "useDecideApproval").mockReturnValue({
+      isPending: false,
+      mutateAsync,
+    } as never);
+    vi.spyOn(hooks, "useAnswerClarification").mockReturnValue({ isPending: false } as never);
+
+    render(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />, { wrapper });
+    fireEvent.click(screen.getByText("Pay the invoice"));
+    const approve = await screen.findByRole("button", { name: /^approve$/i });
+    expect(screen.queryByTestId("decision-mark")).not.toBeInTheDocument();
+    fireEvent.click(approve);
+    // The mutation went out at once; the check shows on the row afterwards.
+    expect(mutateAsync).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId("decision-mark")).toBeInTheDocument();
+    expect(vibrate).toHaveBeenCalledWith([12, 40, 12]);
+    // The check sits on the decided row, in its original second place.
+    const row = screen.getByTestId("decision-mark").closest("button")!;
+    expect(row).toHaveTextContent("Pay the invoice");
+    expect(row.previousElementSibling).toHaveTextContent("Newer item");
+    vi.unstubAllGlobals();
+  });
+});

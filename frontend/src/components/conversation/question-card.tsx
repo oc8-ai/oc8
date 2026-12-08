@@ -227,7 +227,7 @@ export function QuestionCard({
         setFree((p) => ({ ...p, [q.id]: e.target.value }));
       }}
       className={cn(
-        "h-9 w-full rounded-md border border-border bg-background px-2 text-sm",
+        "h-9 w-full rounded-md border border-border bg-background px-2 text-base md:text-sm",
         FOCUS_RING,
       )}
     />

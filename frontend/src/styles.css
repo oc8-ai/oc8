@@ -427,6 +427,39 @@
   color: var(--muted-foreground);
 }
 
+/* Spring motion. `--ease-spring` overshoots a few percent (about 450 ms);
+   `--ease-spring-soft` settles without overshoot (about 300 ms). Sampled
+   from a damped spring; browsers without `linear()` get a bezier close to
+   the same shape. Never used on anything that waits for input. */
+:root {
+  --ease-spring: linear(0, 0.319, 0.771, 1.023, 1.084, 1.057, 1.019, 0.998, 0.993, 0.995, 0.998, 1);
+  --ease-spring-soft: linear(
+    0,
+    0.119,
+    0.331,
+    0.529,
+    0.684,
+    0.794,
+    0.869,
+    0.918,
+    0.949,
+    0.969,
+    0.981,
+    0.989,
+    0.993,
+    0.996,
+    0.998,
+    1
+  );
+}
+
+@supports not (animation-timing-function: linear(0, 1)) {
+  :root {
+    --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+    --ease-spring-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
 @keyframes oc8-turn-in {
   from {
     opacity: 0;
@@ -441,6 +474,135 @@
 /* doc: a new chat turn fades and rises over 150 ms (spec §2.2). */
 @utility turn-in {
   animation: oc8-turn-in 150ms ease-out both;
+}
+
+/* A message you just sent rises out of the composer: 16 px lower, a little
+   smaller, settling on a soft spring. Set once, on first appearance. */
+@keyframes oc8-own-rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@utility own-rise {
+  animation: oc8-own-rise 350ms var(--ease-spring) both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/* The Copilot octopus while it works or thinks: a slow breath. */
+@keyframes oc8-octopus-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+@utility octopus-breathe {
+  animation: oc8-octopus-breathe 2.4s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/* The Approvals badge when its count rises; a tab icon when it becomes the
+   current tab. */
+@keyframes oc8-badge-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.25);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@utility badge-pop {
+  animation: oc8-badge-pop 400ms ease-out both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes oc8-tab-spring {
+  from {
+    transform: scale(0.82);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@utility tab-spring {
+  animation: oc8-tab-spring 400ms var(--ease-spring) both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/* A decided queue row: its check (or cross) draws in, then the row fades out
+   over 600 ms. The decision itself is already sent. */
+@keyframes oc8-decision-leave {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes oc8-decision-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes oc8-decision-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@utility decision-leave {
+  animation: oc8-decision-leave 600ms ease-in both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@utility decision-pop {
+  animation: oc8-decision-pop 260ms var(--ease-spring) both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@utility decision-draw {
+  stroke-dasharray: 24;
+  animation: oc8-decision-draw 320ms ease-out 120ms both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
 }
 
 @keyframes oc8-shimmer {
@@ -539,9 +701,11 @@
 @keyframes oc8-fresh-in {
   from {
     opacity: 0;
+    filter: blur(4px);
   }
   to {
     opacity: 1;
+    filter: blur(0);
   }
 }
 
@@ -550,8 +714,8 @@
    last block (inside the last item of a trailing list), so it sits inline
    right after the last word and owns no box that could jump when it goes
    away. The words revealed last (`.stream-fresh`, one span per reveal, see
-   stream-words.ts) fade in over 120 ms: opacity only, never layout, no blur
-   (a filter repaints the whole run each frame). Reduced motion: a still
+   stream-words.ts) fade in from a soft 4 px blur over 180 ms. Only those few spans
+   animate (never the settled text), and never layout. Reduced motion: a still
    dot and words that simply appear. */
 @utility stream-tail {
   & > :last-child:not(ul, ol, pre, table, hr)::after,
@@ -571,7 +735,7 @@
     }
   }
   & .stream-fresh {
-    animation: oc8-fresh-in 120ms ease-out both;
+    animation: oc8-fresh-in 180ms ease-out both;
     @media (prefers-reduced-motion: reduce) {
       animation: none;
     }
@@ -865,4 +1029,46 @@
 .dark .shiki,
 .dark .shiki span {
   color: var(--shiki-dark);
+}
+
+/* iOS Safari zooms the whole page into a focused field whose font-size is
+   under 16px. Fields carry `text-sm` all over the app, so on a phone lift
+   every text-entry control to 16px (never smaller than it already is).
+   Unlayered on purpose: it must beat the Tailwind `text-sm` utilities, which
+   live in `@layer utilities`. Desktop (>= 768px) is untouched. */
+@media (max-width: 767.98px) {
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"],
+    [type="file"],
+    [type="button"],
+    [type="submit"],
+    [type="reset"],
+    [type="image"],
+    [type="hidden"]
+  ),
+  textarea,
+  select,
+  [contenteditable="true"] {
+    font-size: max(16px, 1em);
+  }
+}
+
+/* The phone composer's controls when it opens from its one idle line. */
+@keyframes oc8-composer-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@utility composer-reveal {
+  animation: oc8-composer-reveal 200ms ease-out both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
 }

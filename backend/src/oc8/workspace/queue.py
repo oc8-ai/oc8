@@ -39,7 +39,7 @@ from oc8.runtime.states import RunState
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from oc8.authz.scope import DecisionActor
+    from oc8.authz.scope import DecisionActor, DepartmentScope
 
 #: Same ceiling as `approvals.repo`, and for the same reason: a list endpoint
 #: with no ceiling is a denial of service with a friendly name.
@@ -176,6 +176,48 @@ async def open_clarifications(
     ]
 
 
+async def answerable_department(
+    db: AsyncSession, *, agent_id: uuid.UUID, scope: DepartmentScope
+) -> uuid.UUID | None:
+    """The department a question the agent `agent_id` asked is answered in,
+    or None when someone standing at `scope` may not answer it: the rule
+    `answer_clarification` applies, and the one the question's notification is
+    addressed by. Reads no row's state."""
+    located = (
+        await db.execute(
+            select(Agent.department_id, Department.kind)
+            .join(Department, Department.id == Agent.department_id, isouter=True)
+            .where(Agent.id == agent_id)
+        )
+    ).one_or_none()
+    department_id, kind = located if located is not None else (None, None)
+    # Only the owner acts on a personal agent: answering its question resumes
+    # its work, so anybody else gets the same None as a question that is not
+    # there.
+    if personal_content_hidden(kind=kind, department_id=department_id, scope=scope):
+        return None
+    # `may_decide`, not `may_view`: `clarification:answer` is the decide-level
+    # half of the seat vocabulary (`SEAT_PERMISSIONS`), so a `dept_viewer` reads
+    # this queue and cannot empty it.
+    #
+    # And `department_id is None` is refused outright rather than handed to
+    # `may_decide`, which reads NULL as TENANT-WIDE and would let an unrestricted
+    # caller through. There is no tenant-wide clarification: `Agent.department_id`
+    # is NOT NULL, so NULL here can only mean the agent row is not readable in
+    # this tenant -- and `open_clarifications`' inner join has already left that
+    # question out of every queue in the system. A row nothing lists and somebody
+    # can still answer is the two doors disagreeing about which rows exist.
+    if department_id is None or not scope.may_decide(department_id):
+        return None
+    return uuid.UUID(str(department_id))
+
+
+async def may_answer_clarification(
+    db: AsyncSession, *, agent_id: uuid.UUID, scope: DepartmentScope
+) -> bool:
+    return await answerable_department(db, agent_id=agent_id, scope=scope) is not None
+
+
 async def answer_clarification(
     db: AsyncSession,
     *,
@@ -221,31 +263,8 @@ async def answer_clarification(
     if row is None:
         return None
 
-    located = (
-        await db.execute(
-            select(Agent.department_id, Department.kind)
-            .join(Department, Department.id == Agent.department_id, isouter=True)
-            .where(Agent.id == row.agent_id)
-        )
-    ).one_or_none()
-    department_id, kind = located if located is not None else (None, None)
-    # Only the owner acts on a personal agent: answering its question resumes
-    # its work, so anybody else gets the same None as a question that is not
-    # there.
-    if personal_content_hidden(kind=kind, department_id=department_id, scope=actor.scope):
-        return None
-    # `may_decide`, not `may_view`: `clarification:answer` is the decide-level
-    # half of the seat vocabulary (`SEAT_PERMISSIONS`), so a `dept_viewer` reads
-    # this queue and cannot empty it.
-    #
-    # And `department_id is None` is refused outright rather than handed to
-    # `may_decide`, which reads NULL as TENANT-WIDE and would let an unrestricted
-    # caller through. There is no tenant-wide clarification: `Agent.department_id`
-    # is NOT NULL, so NULL here can only mean the agent row is not readable in
-    # this tenant -- and `open_clarifications`' inner join has already left that
-    # question out of every queue in the system. A row nothing lists and somebody
-    # can still answer is the two doors disagreeing about which rows exist.
-    if department_id is None or not actor.scope.may_decide(department_id):
+    department_id = await answerable_department(db, agent_id=row.agent_id, scope=actor.scope)
+    if department_id is None:
         return None
 
     if row.status != "open":

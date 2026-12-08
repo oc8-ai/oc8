@@ -1,6 +1,7 @@
+import { useKeyboardOpen } from "@/hooks/use-keyboard-open";
 import { useIsMobile } from "@/hooks/use-mobile";
 
-/** The tabs of the phone tab bar that lead to a page (the menu tab does not). */
+/** The tabs of the phone tab bar. */
 export type MobileTab = "copilot" | "approvals" | "runs";
 
 /** The tab a path belongs to; `null` on every other page, where none is lit. */
@@ -22,6 +23,16 @@ export function isFramed(): boolean {
 export function useShowsMobileTabBar(): boolean {
   const isMobile = useIsMobile();
   return isMobile && !isFramed();
+}
+
+/** Whether the bar is on screen right now: it shows (`useShowsMobileTabBar`)
+ *  and the on-screen keyboard is closed. While the keyboard is open the bar
+ *  steps aside, and the shell releases its padding and inset with it, so the
+ *  composer sits right on the keyboard. */
+export function useMobileTabBarVisible(): boolean {
+  const shows = useShowsMobileTabBar();
+  const keyboardOpen = useKeyboardOpen();
+  return shows && !keyboardOpen;
 }
 
 /** The bar's height (3.5rem) above the bottom safe area; the shell pads the

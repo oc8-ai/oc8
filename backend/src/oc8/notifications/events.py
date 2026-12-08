@@ -13,11 +13,18 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Literal
+from urllib.parse import quote
 
-from sqlalchemy import desc, select
+from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.authz.permissions import (
+    APPROVAL_DECIDE_ANY,
+    BUILTIN_ROLE_PERMISSIONS,
+    DELEGATABLE_PERMISSIONS,
+    permissions_for,
+)
 from oc8.connections.acting import resolve_acting_person
 from oc8.notifications.service import Localized, notify
 from oc8.runtime.ended import (
@@ -300,3 +307,282 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)
+
+
+#: What push and an uncleared messenger carry about a new approval or question
+#: when its text is above what they may (`delivery.PUSH_CEILING`).
+_NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
+_NEUTRAL_QUESTION = "Neue Rückfrage an dich"
+_BODY_CHARS = 200
+
+
+def _short(text: str | None) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= _BODY_CHARS else text[: _BODY_CHARS - 1] + "\u2026"
+
+
+async def _candidates(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    department_id: uuid.UUID | None,
+    only: uuid.UUID | None = None,
+) -> list[m.OrgMember]:
+    """Live members who could possibly act on something filed in
+    `department_id`: `only` alone when the card is one person's; otherwise
+    those who decide everywhere (`all_departments`, or `approval:decide_any`
+    through the assigned role -- else through the last token role seen), or
+    who hold a live seat there. A
+    coarse pre-filter so the full predicate runs on a few, never on a whole
+    tenant: it only ever leaves people out who could not pass that predicate."""
+    member = m.OrgMember
+    stmt = select(member).where(member.tenant_id == tenant_id, member.deleted_at.is_(None))
+    if only is not None:
+        stmt = stmt.where(member.id == only)
+    else:
+        seat = m.OrgMemberDepartment
+        # Deciding everywhere comes from `all_departments`, or from
+        # `approval:decide_any` -- resolved as `scope_for_member` does: an
+        # assigned role replaces the token's role, which counts only for a
+        # member with no assigned role.
+        token_roles = [
+            r for r in BUILTIN_ROLE_PERMISSIONS if APPROVAL_DECIDE_ANY in permissions_for(r)
+        ]
+        role = m.Role
+        grants = (
+            select(role.id)
+            .outerjoin(
+                m.RolePermission,
+                (m.RolePermission.role_id == role.id)
+                & (m.RolePermission.tenant_id == role.tenant_id),
+            )
+            .where(
+                role.id == member.role_id,
+                role.deleted_at.is_(None),
+                or_(
+                    and_(role.builtin.is_(True), role.name.in_(token_roles)),
+                    # A tenant-defined role's grant counts only if the permission
+                    # is delegable (`authority._role_and_permissions`).
+                    and_(
+                        role.builtin.is_(False),
+                        m.RolePermission.permission == APPROVAL_DECIDE_ANY,
+                        literal(APPROVAL_DECIDE_ANY in DELEGATABLE_PERMISSIONS),
+                    ),
+                ),
+            )
+            .exists()
+        )
+        reach: list[ColumnElement[bool]] = [
+            member.all_departments.is_(True),
+            and_(member.role_id.is_not(None), grants),
+            and_(member.role_id.is_(None), member.last_token_role.in_(token_roles)),
+        ]
+        if department_id is not None:
+            reach.append(
+                select(seat.id)
+                .where(
+                    seat.member_id == member.id,
+                    seat.department_id == department_id,
+                    seat.revoked_at.is_(None),
+                )
+                .exists()
+            )
+        stmt = stmt.where(or_(*reach))
+    return list((await db.execute(stmt.order_by(member.id))).scalars())
+
+
+async def approval_deciders(db: AsyncSession, approval: m.ApprovalRequest) -> list[uuid.UUID]:
+    """The live members who may decide `approval`: the very rule
+    `decide_approval` applies (`approvals.service.decision_refusal`), asked of
+    each member standing where their stored row and last token put them.
+    Nobody whose standing cannot be resolved is included."""
+    from oc8.approvals.service import may_decide_approval
+    from oc8.auth.principal import Principal
+    from oc8.authz.scope import HumanActor, scope_for_member
+
+    found: list[uuid.UUID] = []
+    from oc8.approvals.repo import direct_access_owner, is_member_owned
+
+    only = direct_access_owner(approval) if is_member_owned(approval) else None
+    if is_member_owned(approval) and only is None:
+        return []  # nobody decides it: nobody is told
+    for member in await _candidates(
+        db, approval.tenant_id, department_id=approval.department_id, only=only
+    ):
+        role = member.last_token_role
+        scope = await scope_for_member(db, member, token_role=role)
+        actor = HumanActor(
+            principal=Principal(
+                subject=member.subject, tenant_id=approval.tenant_id, role=role or ""
+            ),
+            member=member,
+            scope=scope,
+            via="notification",
+        )
+        if await may_decide_approval(db, approval, actor=actor):
+            found.append(member.id)
+    return found
+
+
+async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> None:
+    """Tell the members who may decide a new approval -- nobody else. Their
+    `approval.created` settings decide push and messenger; the bell row is
+    always written. This is the only push a new approval produces."""
+
+    async def _hook() -> None:
+        from oc8.channels.dispatch import _classification_of
+
+        if approval.status != "pending":
+            return
+        members = await approval_deciders(db, approval)
+        title = approval.title or "Approval requested"
+        body = _short(approval.detail)
+        await notify(
+            db,
+            tenant_id=approval.tenant_id,
+            member_ids=members,
+            kind="approval.created",
+            subject_id=approval.id,
+            title=(f"New approval: {title}", f"Neue Freigabe: {title}"),
+            body=(body, body),
+            link=f"/approvals?approval={quote(str(approval.id), safe='')}",
+            classification=_classification_of(approval),
+            neutral_text=_NEUTRAL_APPROVAL,
+            # `channels.dispatch.announce` already tells each decider's
+            # messenger, with buttons, and reads this kind's messenger setting.
+            messenger=False,
+        )
+
+    await _guarded(db, f"approval {approval.id}", _hook)
+
+
+async def clarification_addressees(
+    db: AsyncSession, run: m.AgentRun, agent_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """Who a question an agent asked is addressed to: the person the run acts
+    for, else everybody who may answer for the agent's department -- and in
+    both cases only those the answer rule admits (`workspace.queue.
+    may_answer_clarification`, the one `answer_clarification` applies)."""
+    from oc8.authz.scope import scope_for_member
+    from oc8.workspace.queue import may_answer_clarification
+
+    person = (await resolve_acting_person(db, run)).member_id
+    department_id = await db.scalar(select(m.Agent.department_id).where(m.Agent.id == agent_id))
+    answerers: list[uuid.UUID] = []
+    for member in await _candidates(db, run.tenant_id, department_id=department_id):
+        scope = await scope_for_member(db, member, token_role=member.last_token_role)
+        if await may_answer_clarification(db, agent_id=agent_id, scope=scope):
+            answerers.append(member.id)
+    # The person the run acts for, when they may answer; otherwise everybody
+    # who may, so a question is never left undelivered.
+    return [person] if person in answerers else answerers
+
+
+async def _chat_asker(db: AsyncSession, run: m.AgentRun) -> tuple[str, list[uuid.UUID]] | None:
+    """For a chat turn (`source="chat"` with a `chat_session_id`, the test
+    `chat.service.record_answer_turn` applies): the chat's link and the one
+    member it belongs to -- nobody when that member, or the chat, is gone.
+    None for any other run."""
+    raw = (run.context or {}).get("chat_session_id")
+    if run.source != "chat" or not raw:
+        return None
+    try:
+        session_id = uuid.UUID(str(raw))
+    except ValueError:
+        return None
+    # A chat lives in the Copilot page (`frontend/src/routes/copilot.tsx`).
+    link = f"/copilot?session={quote(str(session_id), safe='')}"
+    member_id = await db.scalar(
+        select(m.ChatSession.member_id)
+        .join(
+            m.OrgMember,
+            (m.OrgMember.id == m.ChatSession.member_id)
+            & (m.OrgMember.tenant_id == m.ChatSession.tenant_id),
+        )
+        .where(
+            m.ChatSession.id == session_id,
+            m.ChatSession.tenant_id == run.tenant_id,
+            m.OrgMember.deleted_at.is_(None),
+        )
+    )
+    return link, ([member_id] if member_id is not None else [])
+
+
+async def on_clarification_created(
+    db: AsyncSession, run: m.AgentRun, clarification: m.Clarification
+) -> None:
+    """Tell the people an agent's new question is addressed to. A question the
+    Copilot asks inside a chat is that chat's member's alone: it is answered
+    there (`chat.service.answer_parked_question`), so it is never offered to
+    anyone else, links to the chat, and skips the messenger -- the chat's own
+    door (the app, or the executor's reply on Telegram) already carries it."""
+
+    async def _hook() -> None:
+        chat = await _chat_asker(db, run)
+        if chat is not None:
+            link, members = chat
+        else:
+            members = await clarification_addressees(db, run, clarification.agent_id)
+            link = f"/approvals?question={quote(str(clarification.id), safe='')}"
+        agent = await db.get(m.Agent, clarification.agent_id)
+        name = agent.name if agent is not None else ""
+        question = _short(clarification.question)
+        await notify(
+            db,
+            tenant_id=clarification.tenant_id,
+            member_ids=members,
+            kind="clarification.created",
+            subject_id=clarification.id,
+            title=(
+                f"Question from '{name}'" if name else "A question for you",
+                f"Rückfrage von ‚{name}‘" if name else "Rückfrage an dich",  # noqa: RUF001
+            ),
+            body=(question, question),
+            link=link,
+            # What an agent asks can quote anything it has read; the push
+            # carries neutral words only, like a restricted notice.
+            classification="confidential",
+            neutral_text=_NEUTRAL_QUESTION,
+            messenger=chat is None,
+        )
+
+    await _guarded(db, f"question {clarification.id}", _hook)
+
+
+async def _mark_read(
+    db: AsyncSession, tenant_id: uuid.UUID, kind: str, subject_ids: list[uuid.UUID]
+) -> None:
+    """Whoever was told about these is no longer waiting on them: their unread
+    rows of `kind` about them are read, for every member."""
+    n = m.MemberNotification
+    await db.execute(
+        update(n)
+        .where(
+            n.tenant_id == tenant_id,
+            n.kind == kind,
+            n.subject_id.in_(subject_ids),
+            n.read_at.is_(None),
+        )
+        .values(read_at=func.now())
+    )
+
+
+async def on_approval_closed(db: AsyncSession, approval: m.ApprovalRequest) -> None:
+    """Decided, expired or withdrawn: the "new approval" rows are stale."""
+
+    async def _hook() -> None:
+        await _mark_read(db, approval.tenant_id, "approval.created", [approval.id])
+
+    await _guarded(db, f"closing approval {approval.id}", _hook)
+
+
+async def on_clarifications_answered(
+    db: AsyncSession, tenant_id: uuid.UUID, clarification_ids: list[uuid.UUID]
+) -> None:
+    if not clarification_ids:
+        return
+
+    async def _hook() -> None:
+        await _mark_read(db, tenant_id, "clarification.created", clarification_ids)
+
+    await _guarded(db, "answered questions", _hook)
