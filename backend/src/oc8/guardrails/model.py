@@ -6,11 +6,19 @@ says `auto`, `approval` or `never` -- unconditionally, under conditions on
 the call's fields, or as a usage limit.
 
 Two parsing modes. `strict=True` is for writes: anything invalid raises
-`ValueError`, and a Stage 2 slot (`scope.own_action`, `field.check_path`)
-raises `StageNotAvailable`. `strict=False` is for reading what is stored and
-never raises: a set that does not validate comes back empty, `vorsichtig`
-and `broken=True`, so it fails closed; Stage 2 slots are kept, and the
-evaluator treats such a rule as doubt.
+`ValueError` -- including a field locator or a value that does not fit its
+source, op and type -- and a Stage 2 slot (`scope.own_action`,
+`field.check_path`) raises `StageNotAvailable`.
+
+`strict=False` is for reading what is stored and never raises. Rules are
+validated one at a time, so an invalid rule never loosens the others: every
+rule that validates is kept, an invalid rule that says `never` anywhere is
+kept as an unconditional `never` on its scope (when the scope itself is
+valid), any other invalid rule is dropped, and the set is marked
+`broken=True`. Only an invalid envelope (`rules` not a list, an unknown
+`basic` or `schema_version`, an unknown key) fails the whole set: it comes
+back empty, `vorsichtig` and `broken`. Locator/value mismatches and Stage 2
+slots are kept; the evaluator treats such a rule as doubt.
 
 `rule_hash` covers only what a rule DOES, so editing its text or accepting
 it does not invalidate a check status keyed by it.
@@ -18,10 +26,11 @@ it does not invalidate a check status keyed by it.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -58,6 +67,19 @@ OPS_BY_TYPE: dict[FieldType, frozenset[Op]] = {
     "choice": frozenset({"eq", "neq", "one_of", "not_one_of"}),
     "date": frozenset({"before", "after", "between", "within_days"}),
     "boolean": frozenset({"eq", "neq"}),
+}
+
+#: The comparisons the spec offers in the rule form ("über, unter, zwischen",
+#: "ist, endet auf, enthält", "ist einer von", "vor, nach, innerhalb von …
+#: Tagen"). The spec has no boolean row; "ist" is the one comparison a yes/no
+#: field needs. `OPS_BY_TYPE` is the superset the parser and the legacy
+#: migration accept.
+UI_OPS_BY_TYPE: dict[FieldType, frozenset[Op]] = {
+    "number": frozenset({"gt", "lt", "between"}),
+    "text": frozenset({"eq", "ends_with", "contains"}),
+    "choice": frozenset({"one_of"}),
+    "date": frozenset({"before", "after", "within_days"}),
+    "boolean": frozenset({"eq"}),
 }
 
 #: Strictness order: when rules disagree, the higher rank is stricter.
@@ -127,6 +149,8 @@ class RuleScope(_Strict):
             raise ValueError("a tool scope needs its connection")
         if self.except_tools and self.tool is not None:
             raise ValueError("except_tools only applies to a scope wider than one tool")
+        if self.except_tools and self.connection is None:
+            raise ValueError("except_tools needs the connection its tools belong to")
         return self
 
 
@@ -196,43 +220,163 @@ def _stage2_slots(parsed: GuardrailSet) -> list[str]:
     return found
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _is_date(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        dt.datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_scalar_choice(value: Any) -> bool:
+    return isinstance(value, str) or _is_number(value)
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+#: What one comparison value must look like, per field type.
+_SCALAR_FITS: dict[FieldType, Callable[[Any], bool]] = {
+    "number": _is_number,
+    "text": _is_text,
+    "choice": _is_scalar_choice,
+    "date": _is_date,
+    "boolean": _is_bool,
+}
+
+
+def _value_fits(cond: RuleCondition) -> bool:
+    if cond.op == "within_days":
+        return isinstance(cond.value, int) and not isinstance(cond.value, bool) and cond.value >= 0
+    fits = _SCALAR_FITS[cond.type]
+    if cond.op in _LIST_OPS or cond.op == "between":
+        return isinstance(cond.value, list) and all(fits(v) for v in cond.value)
+    return fits(cond.value)
+
+
+def _misfits(parsed: GuardrailSet) -> list[str]:
+    """Locators and values that do not fit; refused on write only."""
+    found: list[str] = []
+    for rule in parsed.rules:
+        for i, cond in enumerate(rule.conditions):
+            ref = cond.field
+            if ref.source == "arg" and not ref.path:
+                found.append(f"rule {rule.id} condition {i}: an arg field needs a path")
+            if ref.source == "capa" and not ref.key:
+                found.append(f"rule {rule.id} condition {i}: a capa field needs a key")
+            if not _value_fits(cond):
+                found.append(
+                    f"rule {rule.id} condition {i}: {cond.value!r} does not fit "
+                    f"{cond.op} on a {cond.type} field"
+                )
+    return found
+
+
+def _says_never(item: Mapping[str, Any]) -> bool:
+    if item.get("state") == "never":
+        return True
+    conditions = item.get("conditions")
+    return isinstance(conditions, list) and any(
+        isinstance(c, Mapping) and c.get("then") == "never" for c in conditions
+    )
+
+
+def _salvage(item: Any, index: int) -> GuardrailRule | None:
+    """An invalid stored rule that says `never` anywhere, as an
+    unconditional `never` on its scope; None when it cannot be kept."""
+    if not isinstance(item, Mapping) or not _says_never(item):
+        return None
+    try:
+        scope = RuleScope.model_validate(item.get("scope"))
+    except ValidationError:
+        return None
+    rule_id = item.get("id")
+    return GuardrailRule(
+        id=rule_id if isinstance(rule_id, str) else f"invalid-{index}",
+        scope=scope,
+        state="never",
+    )
+
+
+def _parse_lenient(raw: Any) -> GuardrailSet:
+    if not isinstance(raw, Mapping):
+        _log_broken_once(raw, ValueError("a guardrail set is an object"))
+        return GuardrailSet(basic="vorsichtig", broken=True)
+    envelope = {k: v for k, v in raw.items() if k != "rules"}
+    items = raw.get("rules", [])
+    try:
+        if not isinstance(items, list):
+            raise ValueError("rules is a list")
+        parsed = GuardrailSet.model_validate(envelope)
+        if parsed.broken:
+            raise ValueError("broken is not a stored property")
+    except (ValidationError, ValueError) as exc:
+        _log_broken_once(raw, exc)
+        return GuardrailSet(basic="vorsichtig", broken=True)
+
+    rules: list[GuardrailRule] = []
+    broken = False
+    for index, item in enumerate(items):
+        try:
+            rules.append(GuardrailRule.model_validate(item))
+            continue
+        except ValidationError as exc:
+            broken = True
+            _log_broken_once(item, exc)
+        salvaged = _salvage(item, index)
+        if salvaged is not None:
+            rules.append(salvaged)
+    return parsed.model_copy(update={"rules": rules, "broken": broken})
+
+
 def parse_guardrails(raw: Mapping[str, Any] | None, *, strict: bool) -> GuardrailSet:
     """Validate a stored or submitted guardrail set; see the module docstring
     for what `strict` changes. `None` and `{}` are the default set."""
     if raw is None:
         return GuardrailSet()
-    try:
-        if not isinstance(raw, Mapping):
-            raise ValueError("a guardrail set is an object")
-        parsed = GuardrailSet.model_validate(dict(raw))
-        if parsed.broken:
-            raise ValueError("broken is not a stored property")
-    except (ValidationError, ValueError) as exc:
-        if strict:
-            raise
-        _log_broken_once(raw, exc)
-        return GuardrailSet(basic="vorsichtig", broken=True)
-    if strict:
-        reserved = _stage2_slots(parsed)
-        if reserved:
-            raise StageNotAvailable("not available yet: " + ", ".join(reserved))
+    if not strict:
+        return _parse_lenient(raw)
+    if not isinstance(raw, Mapping):
+        raise ValueError("a guardrail set is an object")
+    parsed = GuardrailSet.model_validate(dict(raw))
+    if parsed.broken:
+        raise ValueError("broken is not a stored property")
+    misfits = _misfits(parsed)
+    if misfits:
+        raise ValueError("; ".join(misfits))
+    reserved = _stage2_slots(parsed)
+    if reserved:
+        raise StageNotAvailable("not available yet: " + ", ".join(reserved))
     return parsed
+
+
+#: The hash inputs. Pinned: `agent_guardrail_rule_status` rows are keyed by
+#: the hash, so changing these fields, or how they are dumped, orphans every
+#: stored status. Defaults are left out (`exclude_defaults`), so a field added
+#: later with a default does not change the hash of any existing rule.
+_HASHED_FIELDS = frozenset(
+    {"scope", "state", "conditions", "limit", "risk_acknowledged", "yields_to_conditions"}
+)
+
+
+def _hash_input(rule: GuardrailRule) -> dict[str, Any]:
+    return rule.model_dump(mode="json", include=set(_HASHED_FIELDS), exclude_defaults=True)
 
 
 def rule_hash(rule: GuardrailRule) -> str:
     """sha256 hex over what the rule does: scope, state, conditions, limit and
     the two behaviour flags. Text, interpretation, acceptance, origin and id
     are left out."""
-    body = rule.model_dump(
-        mode="json",
-        include={
-            "scope",
-            "state",
-            "conditions",
-            "limit",
-            "risk_acknowledged",
-            "yields_to_conditions",
-        },
-    )
-    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    canonical = json.dumps(_hash_input(rule), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
