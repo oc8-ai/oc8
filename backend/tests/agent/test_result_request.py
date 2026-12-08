@@ -102,6 +102,25 @@ def test_a_batch_row_started_before_the_request_key_still_has_one() -> None:
     )
 
 
+@pytest.mark.parametrize("key", ["task", "context", "error", "batch", "x"])
+def test_a_result_key_outside_the_known_ones_is_no_request(key: str) -> None:
+    """`submit_result` writes under the request's key: only the two keys a
+    result belongs under may be named, never one the run's context uses for
+    something else."""
+    ctx = {RESULT_REQUEST_KEY: request_context(COLUMNS, label="x", result_key=key)}
+    assert result_request_of(ctx) is None
+
+
+def test_result_request_wins_over_the_batch_ref() -> None:
+    ctx = _batch_ctx()
+    ctx[RESULT_REQUEST_KEY] = request_context(
+        COLUMNS[:1], label="Flow 'Leads', stage rate", result_key="result"
+    )
+    assert result_request_of(ctx) == ResultRequest(
+        columns=COLUMNS[:1], label="Flow 'Leads', stage rate", result_key="result"
+    )
+
+
 def test_the_tool_names_the_request_not_a_row() -> None:
     req = result_request_of(_flow_ctx())
     tool = submit_result_tool(req)

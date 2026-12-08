@@ -16,6 +16,9 @@ from typing import Any
 from oc8.batches.template import ResultColumn, column_from_json, column_json
 
 RESULT_REQUEST_KEY = "result_request"
+#: The context keys a result may be stored under: a batch row's and a flow
+#: stage's. Any other key could overwrite context the run relies on.
+RESULT_KEYS: frozenset[str] = frozenset({"batch_result", "result"})
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,7 @@ def _parse(raw: Any) -> ResultRequest | None:
     columns = [column_from_json(c) for c in columns_raw]
     if any(c is None for c in columns):
         return None
-    if not isinstance(label, str) or not isinstance(result_key, str) or not result_key:
+    if not isinstance(label, str) or result_key not in RESULT_KEYS:
         return None
     return ResultRequest(
         columns=[c for c in columns if c is not None], label=label, result_key=result_key
@@ -72,6 +75,7 @@ def result_request_of(context: Mapping[str, Any] | None) -> ResultRequest | None
 
 
 __all__ = [
+    "RESULT_KEYS",
     "RESULT_REQUEST_KEY",
     "ResultRequest",
     "request_context",
