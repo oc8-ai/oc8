@@ -74,10 +74,12 @@ export function describeFlowRefusal(
   return { message: err instanceof Error ? err.message : String(err), lines: [] };
 }
 
-const NUMBER = /^-?\d+(\.\d+)?$/;
+// A plain number only: "007", "01067" or "+49..." stay text (an id, a postcode,
+// a phone number would lose their leading zero or plus as a number).
+const NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?$/;
 
 /** Start data from key/value rows: blank keys dropped, keys trimmed, a value
- *  that reads as a number stored as one (a condition compares it). */
+ *  that reads as a plain number stored as one (a condition compares it). */
 export function startData(rows: { key: string; value: string }[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const { key, value } of rows) {
@@ -87,6 +89,18 @@ export function startData(rows: { key: string; value: string }[]): Record<string
     out[k] = NUMBER.test(v) ? Number(v) : value;
   }
   return out;
+}
+
+/** Why the rows cannot be started with, or null. A key with a "." would
+ *  never be read: `{{a.b}}` and `$.a.b` look for `b` inside `a`. */
+export function startDataKeyProblem(rows: { key: string; value: string }[], t: Tr): string | null {
+  const dotted = rows.map((r) => r.key.trim()).filter((k) => k.includes("."));
+  if (dotted.length === 0) return null;
+  const names = dotted.map((k) => `"${k}"`).join(", ");
+  return t(
+    `A start data field may not contain a dot, as no stage could read it: ${names}`,
+    `Ein Startdaten-Feld darf keinen Punkt enthalten, sonst kann keine Stufe es lesen: ${names}`,
+  );
 }
 
 /** The start-data fields a spec reads: `{{field}}` in a stage's texts and

@@ -583,6 +583,20 @@ describe("Starting a run", () => {
     expect(await screen.findByTestId("run-stage-research")).toBeTruthy();
   });
 
+  it("refuses a start data key with a dot instead of starting", async () => {
+    routeGet(["flow:view", "run:start"]);
+    vi.mocked(api.post).mockResolvedValue(started);
+    await openStart();
+    fireEvent.change(screen.getByLabelText("Start data 1 key"), {
+      target: { value: "customer.name" },
+    });
+    fireEvent.change(screen.getByLabelText("Start data 1 value"), { target: { value: "ACME" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("customer.name");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it("shows a start refusal by agent name", async () => {
     routeGet(["flow:view", "run:start"]);
     vi.mocked(api.post).mockRejectedValue(

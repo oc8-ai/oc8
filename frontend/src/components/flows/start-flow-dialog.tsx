@@ -11,7 +11,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { describeFlowRefusal, startData, startDataKeys, type FlowRefusal } from "@/lib/flows";
+import {
+  describeFlowRefusal,
+  startData,
+  startDataKeyProblem,
+  startDataKeys,
+  type FlowRefusal,
+} from "@/lib/flows";
 import { useStartFlow, type FlowRunDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { RefusalAlert } from "@/components/flows/refusal-alert";
@@ -49,6 +55,11 @@ export function StartFlowDialog({
     setRows((all) => all.map((r, j) => (j === i ? { ...r, ...over } : r)));
 
   const submit = () => {
+    const problem = startDataKeyProblem(rows, t);
+    if (problem) {
+      setRefusal({ message: problem, lines: [] });
+      return;
+    }
     setRefusal(null);
     start.mutate(
       { versionId, context: startData(rows) },
