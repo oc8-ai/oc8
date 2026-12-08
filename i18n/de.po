@@ -4659,9 +4659,6 @@ msgstr "Gedächtnis"
 msgid "Memory deleted"
 msgstr "Erinnerung gelöscht"
 
-msgid "Menu"
-msgstr ""
-
 msgid "Message"
 msgstr "Nachricht"
 

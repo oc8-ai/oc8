@@ -5399,9 +5399,6 @@ msgstr "Mémoire"
 msgid "Memory deleted"
 msgstr "Mémoire supprimée"
 
-msgid "Menu"
-msgstr ""
-
 #, fuzzy
 msgid "Message"
 msgstr "Message"

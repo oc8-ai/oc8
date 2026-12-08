@@ -4283,9 +4283,6 @@ msgstr "Geheugen"
 msgid "Memory deleted"
 msgstr "Herinnering verwijderd"
 
-msgid "Menu"
-msgstr ""
-
 msgid "Message"
 msgstr "Bericht"
 
