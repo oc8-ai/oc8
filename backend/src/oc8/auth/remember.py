@@ -11,12 +11,18 @@ another `remember_session_days` (sliding).
 
 Rotation and reuse. The next token is derived from the presented one
 (`HMAC(key, token)`), so two tabs that refresh with the same cookie at once
-both get the SAME successor: the refreshes take the row lock in turn
-(`SELECT ... FOR UPDATE`), and the later one, finding the token rotated less
+both get the SAME successor: the refreshes take the family lock in turn
+(`_lock_family`), and the later one, finding the token rotated less
 than `REUSE_GRACE` ago, answers with that successor instead of treating the
 race as theft. A rotated token presented after the grace was copied: the
 whole family (the device's sign-in) is revoked, so the real device is signed
 out too and the thief's copy is worthless.
+
+Locking. One lock per family -- a transaction-scoped advisory lock on a hash
+of `family_id` -- is the only lock anything takes before touching a family:
+rotate, sign-out, a refused refresh, reuse, and `revoke_all` (which takes
+the member's family locks in ascending key order). A family with any revoked
+link refuses to rotate, so a successor written beside a revocation dies too.
 
 Design: docs/superpowers/specs/2026-12-08-stay-signed-in-design.md (saas repo).
 No token is ever logged here.
@@ -35,7 +41,7 @@ from ipaddress import IPv6Address, ip_address
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response, status
-from sqlalchemy import ColumnElement, delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -90,16 +96,48 @@ def _successor_of(raw: str) -> str:
 
 def device_label(user_agent: str | None) -> str:
     """A short, printable label of the browser, never more."""
-    text = "".join(ch for ch in (user_agent or "") if ch.isprintable())
-    return text.strip()[:DEVICE_LABEL_MAX]
+    label = "".join(ch for ch in (user_agent or "") if ch.isprintable())
+    return label.strip()[:DEVICE_LABEL_MAX]
 
 
 async def _prune(db: AsyncSession, member_id: uuid.UUID, now: dt.datetime) -> None:
-    await db.execute(
-        delete(m.MemberSession).where(
-            m.MemberSession.member_id == member_id, m.MemberSession.expires_at < now
-        )
+    """Delete the member's expired rows, best effort: rows another
+    transaction holds are skipped (`SKIP LOCKED`), so pruning never waits
+    and can never be part of a deadlock. The next sign-in prunes them."""
+    expired = (
+        select(m.MemberSession.id)
+        .where(m.MemberSession.member_id == member_id, m.MemberSession.expires_at < now)
+        .with_for_update(skip_locked=True)
     )
+    await db.execute(delete(m.MemberSession).where(m.MemberSession.id.in_(expired)))
+
+
+def _family_lock_key(family_id: uuid.UUID) -> int:
+    """A signed 64-bit advisory-lock key for one family, namespaced so it
+    meets no other user of advisory locks."""
+    digest = hashlib.sha256(b"oc8-member-session-family\0" + family_id.bytes).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+async def _lock_family(db: AsyncSession, family_id: uuid.UUID) -> None:
+    """THE lock of a family, held to the end of the transaction. Every
+    operation on a family takes it first -- rotate, revoke_family (sign-out,
+    a refused refresh, reuse) and revoke_all -- so they are serialised per
+    family and no other lock is taken before it. Re-entrant: a refresh that
+    revokes its own family takes it again for free."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))"),
+        {"key": _family_lock_key(family_id)},
+    )
+
+
+async def _family_revoked(db: AsyncSession, family_id: uuid.UUID) -> bool:
+    found = await db.execute(
+        select(m.MemberSession.id)
+        .where(m.MemberSession.family_id == family_id, m.MemberSession.revoked_at.is_not(None))
+        .limit(1)
+    )
+    return found.first() is not None
 
 
 async def issue(
@@ -134,8 +172,9 @@ async def issue(
     return raw
 
 
-async def _locked(db: AsyncSession, **where: object) -> m.MemberSession | None:
-    query = select(m.MemberSession).filter_by(**where).with_for_update()
+async def _fresh(db: AsyncSession, **where: object) -> m.MemberSession | None:
+    """The row as committed now (read after the family lock is held)."""
+    query = select(m.MemberSession).filter_by(**where).execution_options(populate_existing=True)
     return (await db.execute(query)).scalar_one_or_none()
 
 
@@ -146,13 +185,24 @@ async def rotate(db: AsyncSession, raw: str) -> tuple[m.MemberSession, str]:
     an unknown, expired or revoked token, and for a reused one -- after
     revoking its family, which the caller commits."""
     now = dt.datetime.now(tz=dt.UTC)
-    row = await _locked(db, token_hash=_hash(raw))
-    if row is None or row.revoked_at is not None:
+    token_hash = _hash(raw)
+    family_id = (
+        await db.execute(
+            select(m.MemberSession.family_id).where(m.MemberSession.token_hash == token_hash)
+        )
+    ).scalar_one_or_none()
+    if family_id is None:
+        raise RememberRefused()
+    await _lock_family(db, family_id)
+    row = await _fresh(db, token_hash=token_hash)
+    # Any revoked link revokes the family: a successor minted while a
+    # revocation ran must not keep it alive.
+    if row is None or row.revoked_at is not None or await _family_revoked(db, family_id):
         raise RememberRefused()
     successor_raw = _successor_of(raw)
     if row.rotated_at is not None:
         if now - row.rotated_at <= REUSE_GRACE and row.replaced_by is not None:
-            successor = await _locked(db, id=row.replaced_by)
+            successor = await _fresh(db, id=row.replaced_by)
             if (
                 successor is not None
                 and successor.revoked_at is None
@@ -187,28 +237,14 @@ async def rotate(db: AsyncSession, raw: str) -> tuple[m.MemberSession, str]:
     return successor, successor_raw
 
 
-async def _revoke(db: AsyncSession, *where: ColumnElement[bool]) -> None:
-    """Revoke the live rows matching `where`, racing no refresh.
-
-    Lock first, update second, as two statements. A refresh holds `FOR
-    UPDATE` on the token it spends until it commits its successor, so the
-    lock below waits for it; the UPDATE then runs on a fresh READ COMMITTED
-    snapshot that sees that successor and revokes it too. The other way
-    round, a refresh that arrives second waits on this lock and re-reads its
-    row revoked. Either way no successor outlives a revocation."""
-    live = (*where, m.MemberSession.revoked_at.is_(None))
-    # Ascending id, the order a refresh locks in (a token, then its newer
-    # successor -- ids are uuid7), so the two never deadlock.
-    await db.execute(
-        select(m.MemberSession.id).where(*live).order_by(m.MemberSession.id).with_for_update()
-    )
-    await db.execute(
-        update(m.MemberSession).where(*live).values(revoked_at=dt.datetime.now(tz=dt.UTC))
-    )
-
-
 async def revoke_family(db: AsyncSession, family_id: uuid.UUID) -> None:
-    await _revoke(db, m.MemberSession.family_id == family_id)
+    """Revoke every link of one device's sign-in, under the family lock."""
+    await _lock_family(db, family_id)
+    await db.execute(
+        update(m.MemberSession)
+        .where(m.MemberSession.family_id == family_id, m.MemberSession.revoked_at.is_(None))
+        .values(revoked_at=dt.datetime.now(tz=dt.UTC))
+    )
 
 
 async def revoke_current(db: AsyncSession, raw: str) -> None:
@@ -221,8 +257,28 @@ async def revoke_current(db: AsyncSession, raw: str) -> None:
 
 
 async def revoke_all(db: AsyncSession, member_id: uuid.UUID) -> None:
-    """Sign the member out on every device."""
-    await _revoke(db, m.MemberSession.member_id == member_id)
+    """Sign the member out on every device.
+
+    Takes each family's lock, in one stable order (ascending lock key), then
+    revokes in one UPDATE. A refresh holds exactly one family lock and takes
+    nothing before it, so it cannot deadlock with this. A family this missed
+    (signed in after the first SELECT) is caught by the UPDATE, which runs on
+    a fresh snapshot; a successor written after the UPDATE is refused anyway,
+    because `rotate` refuses a family with any revoked link."""
+    families = (
+        await db.execute(
+            select(m.MemberSession.family_id)
+            .where(m.MemberSession.member_id == member_id, m.MemberSession.revoked_at.is_(None))
+            .distinct()
+        )
+    ).scalars()
+    for family_id in sorted(families, key=_family_lock_key):
+        await _lock_family(db, family_id)
+    await db.execute(
+        update(m.MemberSession)
+        .where(m.MemberSession.member_id == member_id, m.MemberSession.revoked_at.is_(None))
+        .values(revoked_at=dt.datetime.now(tz=dt.UTC))
+    )
 
 
 # --- HTTP ---------------------------------------------------------------------

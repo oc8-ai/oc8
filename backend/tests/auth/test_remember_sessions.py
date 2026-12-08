@@ -587,6 +587,61 @@ async def test_the_predecessor_inside_the_grace_gets_the_same_successor(
     assert (await _refresh(client, _remember(first))).status_code == 200
 
 
+async def test_a_family_with_any_revoked_link_is_refused(
+    client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
+) -> None:
+    """A successor minted beside a revocation must not keep the family alive:
+    the presented token is live, but an older link was revoked."""
+    raw = _remember(await _setup_admin(client))
+    successor = _remember(await _refresh(client, raw))
+    async with app_session(ACME_TENANT_ID) as db:
+        await db.execute(
+            update(m.MemberSession)
+            .where(m.MemberSession.token_hash == hashlib.sha256(raw.encode()).hexdigest())
+            .values(revoked_at=dt.datetime.now(tz=dt.UTC))
+        )
+    r = await _refresh(client, successor)
+    assert r.status_code == 401
+    assert _cleared(r)
+
+
+async def test_refused_refreshes_and_sign_out_everywhere_at_once_do_not_deadlock(
+    client: AsyncClient, org_in_db: m.Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each refresh is refused by the gate and revokes its own family while
+    `revoke_all` revokes them all: every family has older (rotated) links,
+    which is what deadlocked row-by-row locking."""
+    import oc8.api.v1.auth as auth_api
+    from oc8.auth.totp_gate import TotpGateOutcome
+    from oc8.auth.totp_gate import second_factor_gate as real_gate
+
+    await _setup_admin(client)
+    for _ in range(3):
+        cookies = []
+        for _ in range(3):
+            raw = _remember(await _login(client, "admin@example.com"))
+            for _ in range(2):  # older links in every family
+                raw = _remember(await _refresh(client, raw))
+            cookies.append(raw)
+        bearer = (await _login(client, "admin@example.com")).json()["token"]
+
+        async def enrolment_due(db: object, *, member_id: uuid.UUID) -> TotpGateOutcome:
+            return TotpGateOutcome(full_session_ok=False, requires_totp_enrollment=True)
+
+        monkeypatch.setattr(auth_api, "second_factor_gate", enrolment_due)
+
+        results = await asyncio.gather(
+            *(_refresh(client, raw) for raw in cookies),
+            client.post(REVOKE_ALL, headers=_auth(bearer)),
+            client.post(REVOKE_ALL, headers=_auth(bearer)),
+        )
+        monkeypatch.setattr(auth_api, "second_factor_gate", real_gate)
+        *refreshes, everywhere, again = results
+        assert [r.status_code for r in refreshes] == [401, 401, 401]
+        assert everywhere.status_code == 204, everywhere.text
+        assert again.status_code == 204, again.text
+
+
 async def test_an_expired_cookie_is_refused(
     client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
 ) -> None:
