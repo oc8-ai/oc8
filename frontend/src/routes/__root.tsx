@@ -157,6 +157,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
         >
           {t("Try again", "Erneut versuchen")}
         </button>
+        <a href="/login" className="text-xs underline">
+          {t("Go to sign-in", "Zur Anmeldung")}
+        </a>
       </div>
     );
   }

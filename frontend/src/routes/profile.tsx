@@ -29,16 +29,7 @@ import { useT } from "@/lib/i18n";
 import { signOutLocally } from "@/lib/sign-out";
 import { removePasskey, removeSecondFactor, renamePasskey, type TwoFactorMethod } from "@/lib/totp";
 import { methodLabel } from "@/lib/two-factor";
-import {
-  API_URL,
-  ApiError,
-  api,
-  getToken,
-  hasCommunitySession,
-  logoutCommunity,
-  logoutDev,
-  revokeAllSessions,
-} from "@/lib/api";
+import { API_URL, ApiError, api, getToken, revokeAllSessions } from "@/lib/api";
 import {
   useAuth,
   useAuthConfig,

@@ -1422,8 +1422,9 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
 async def sign_out_device(request: Request) -> Response:
     """Sign this device out: revoke its remember session and clear the cookie.
 
-    `POST /auth/logout` stays the stateless no-op it always was: the cookie is
-    scoped to `/auth/session/*`, so it never reaches that route. Answers 204
+    `POST /auth/logout` is the legacy sign-out: it also clears the cookie and
+    revokes a device session when one arrives, but the cookie is scoped to
+    `/auth/session/*`, so a browser reaches this route without it. Answers 204
     with or without a cookie."""
     _community_sessions_only()
     remember.require_same_origin(request)
@@ -1466,7 +1467,7 @@ async def revoke_all_sessions(
     "/auth/logout",
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
-    dependencies=[Depends(unguarded("logout is always available and is a no-op"))],
+    dependencies=[Depends(unguarded("logout is always available; a remember cookie, when sent, is CSRF-checked"))],
 )
 async def password_logout(request: Request) -> Response:
     """Logout endpoint.
@@ -1475,8 +1476,9 @@ async def password_logout(request: Request) -> Response:
     cookie does arrive (the browser scopes it to `/auth/session`, so only a
     client that sends it by hand, or a deployment that widens its path), this
     also revokes that device's session. The cookie is always cleared.
-    Answers 204 either way. `POST /auth/session/sign-out` stays the route a
-    browser calls."""
+    A cookie without the CSRF header and a same-origin `Origin` is refused
+    with 403; without a cookie it answers 204, the stateless no-op it always
+    was. `POST /auth/session/sign-out` stays the route a browser calls."""
     raw = request.cookies.get(remember.COOKIE_NAME)
     if raw and remember.enabled():
         remember.require_same_origin(request)

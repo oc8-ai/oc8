@@ -5,6 +5,7 @@ import {
   COMMUNITY_TOKEN_KEY,
   SIGNED_OUT_KEY,
   api,
+  endLocalSession,
   logoutCommunity,
   needsSessionRestore,
   restoreSession,
@@ -138,6 +139,14 @@ describe("restoreSession", () => {
 });
 
 describe("the signed-out marker", () => {
+  it("endLocalSession marks the device and drops the token at once, without a reload", () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
+    endLocalSession();
+    expect(window.localStorage.getItem(SIGNED_OUT_KEY)).toBe("1");
+    expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBeNull();
+    expect(reloadMock).not.toHaveBeenCalled();
+  });
+
   it("is set by a local sign-out, and then no refresh is made at start or on a 401", async () => {
     window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
     const fetchMock = stubFetch(() => json(200, { token: "fresh" }));

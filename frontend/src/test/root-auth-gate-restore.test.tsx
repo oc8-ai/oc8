@@ -134,6 +134,7 @@ describe("AuthGate: refresh before the sign-in", () => {
     await renderAt("/welcome");
 
     expect(await screen.findByText("No connection – try again")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to sign-in" })).toHaveAttribute("href", "/login");
     expect(screen.queryByText("Redirecting…")).not.toBeInTheDocument();
     expect(hrefSets).toEqual([]);
 

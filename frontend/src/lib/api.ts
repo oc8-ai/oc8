@@ -74,6 +74,21 @@ export function hasCommunitySession(): boolean {
   return tokenStore.get() !== null;
 }
 
+/** The local half of a community sign-out, without the reload: marks this
+ *  device signed out (so the remember cookie is not used to sign back in, even
+ *  if the tab closes right now or the server was never told) and drops the
+ *  token and everything the session held. Idempotent. A FORCED sign-out (a 401
+ *  nothing could renew) runs it too, also when the refresh failed only because
+ *  the server was unreachable: failing closed, the person signs in again. */
+export function endLocalSession(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SIGNED_OUT_KEY, "1");
+  tokenStore.clear();
+  resetPython();
+  stopSpeech();
+  purgeAppCaches();
+}
+
 /** Clears the local session and, if the identity provider has an external SSO
  *  session (e.g. Keycloak in oc8-saas), redirects to its logout endpoint --
  *  otherwise reloads in place, same as before this existed. Owns its own
@@ -81,11 +96,7 @@ export function hasCommunitySession(): boolean {
  *  SSO redirect and win, silently cancelling it. */
 export async function logoutCommunity(): Promise<void> {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(SIGNED_OUT_KEY, "1");
-  tokenStore.clear();
-  resetPython();
-  stopSpeech();
-  purgeAppCaches();
+  endLocalSession();
   // /auth/config is unguarded, so this works with the token already gone.
   try {
     const res = await fetch(`${API_URL}/auth/config`);

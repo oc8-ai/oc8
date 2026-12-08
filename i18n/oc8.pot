@@ -3440,6 +3440,9 @@ msgstr ""
 msgid "Go to my work"
 msgstr ""
 
+msgid "Go to sign-in"
+msgstr ""
+
 msgid "Goal"
 msgstr ""
 

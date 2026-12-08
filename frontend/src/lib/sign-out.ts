@@ -1,6 +1,12 @@
 import { toast } from "sonner";
 
-import { hasCommunitySession, logoutCommunity, logoutDev, signOutOnServer } from "./api";
+import {
+  endLocalSession,
+  hasCommunitySession,
+  logoutCommunity,
+  logoutDev,
+  signOutOnServer,
+} from "./api";
 import { getPushSubscriptionStatus, unsubscribeFromPush } from "./push-notifications";
 
 /** Hand this device's push subscription back before the session ends.
@@ -33,12 +39,15 @@ async function run(t: (en: string, de: string) => string): Promise<void> {
   // precedence: clearing the wrong key left the community token in place, so
   // "Sign out" reloaded straight back into the same authenticated session.
   if (hasCommunitySession()) {
-    // End this device's remembered session first: `/auth/logout` is a no-op,
-    // and with the cookie left behind the next start would sign in again. This
-    // waits for the server for at most 3 seconds; the local sign-out follows
-    // whatever it answers, and `logoutCommunity` marks the device signed out,
-    // so an unconfirmed server sign-out is not undone by the cookie.
-    if (!(await signOutOnServer())) {
+    // End this device's remembered session on the server first: it only needs
+    // the cookie, and the cookie would otherwise sign the next start in again.
+    // Waits for the server for at most 3 seconds.
+    const confirmed = await signOutOnServer();
+    // Whatever it answered, the device is signed out from this moment: the
+    // marker is set and the token gone BEFORE any notice or wait, so a tab
+    // closed now is not signed back in, and no query runs under the old token.
+    endLocalSession();
+    if (!confirmed) {
       toast.warning(
         t(
           "We couldn't confirm the sign-out with the server – you're signed out on this device.",
