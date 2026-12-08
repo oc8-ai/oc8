@@ -120,6 +120,10 @@ x-backend-env: &backend-env
   # local transcription. The model name must be the one the server loads.
   OC8_SPEECH_LOCAL_URL: ${OC8_SPEECH_LOCAL_URL:-}
   OC8_SPEECH_LOCAL_MODEL: ${OC8_WHISPER_MODEL:-Systran/faster-whisper-small}
+  # How many voice messages (stream oc8:channel-voice:stream) and, as many
+  # again, chat audio files (oc8:attachment-audio:stream) one worker process
+  # transcribes at once; each can take up to five minutes.
+  OC8_VOICE_WORKER_CONCURRENCY: ${OC8_VOICE_WORKER_CONCURRENCY:-1}
   OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
   # Plugin folders (§13). WORKDIR is /app, so this matches the ./capas
   # bind mount on the backend and worker services below.
