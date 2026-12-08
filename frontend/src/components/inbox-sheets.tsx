@@ -217,6 +217,7 @@ function DesktopActivitySheet({ open, onOpenChange, onOpenApprovals }: SheetProp
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
+        hideClose
         className="w-full sm:max-w-[min(92vw,520px)] border-border bg-background p-0"
       >
         <SheetHeader className="border-b border-border px-6 py-4 text-left">
@@ -244,6 +245,12 @@ function DesktopActivitySheet({ open, onOpenChange, onOpenApprovals }: SheetProp
             >
               {t("Mark all read", "Alle als gelesen markieren")}
             </button>
+            <SheetClose
+              aria-label={t("Close", "Schließen")}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <X className="h-4 w-4" />
+            </SheetClose>
           </div>
           <div className="mt-3">
             <FilterChips filter={filter} onChange={setFilter} />

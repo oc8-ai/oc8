@@ -128,13 +128,19 @@ describe("NotificationsSheet on a phone", () => {
 });
 
 describe("NotificationsSheet on a desktop", () => {
-  it("stays the activity sheet with the built-in close button", async () => {
+  it("stays the activity sheet, with its close button in the header row", async () => {
     m.mobile = false;
     renderSheet();
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Waiting for approval")).toBeInTheDocument();
     expect(within(dialog).queryByRole("tab")).not.toBeInTheDocument();
     expect(within(dialog).queryByText("Title n1")).not.toBeInTheDocument();
-    expect(within(dialog).getAllByRole("button", { name: "Close" })).toHaveLength(1);
+    // One close control, in the header row beside "Mark all read" (so it cannot
+    // sit on top of it), not the sheet's absolute corner button.
+    const close = within(dialog).getAllByRole("button", { name: "Close" });
+    expect(close).toHaveLength(1);
+    const markAll = within(dialog).getByRole("button", { name: "Mark all read" });
+    expect(close[0].parentElement).toBe(markAll.parentElement);
+    expect(close[0].className).not.toContain("absolute");
   });
 });
