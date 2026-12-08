@@ -62,6 +62,10 @@ async def test_fresh_community_install_bootstraps_and_reauthenticates_locally(
                     "realm": "",
                     "clientId": "",
                     "initialized": False,
+                    "demo": False,
+                    "memberInvites": "local",
+                    "ssoLogoutUrl": None,
+                    "accountManagementUrl": None,
                 }
 
                 # Dev helpers stay unavailable; neither request body below has

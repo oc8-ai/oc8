@@ -20,9 +20,11 @@ def _service_block(compose: str, service: str) -> str:
 def test_runtime_provisioner_is_the_only_community_socket_mount_owner() -> None:
     compose = COMPOSE.read_text(encoding="utf-8")
 
-    assert compose.count("/var/run/docker.sock:/var/run/docker.sock") == 1
+    # The host side is overridable for Podman (OC8_CONTAINER_SOCKET); the
+    # container side is fixed, so count mounts by their target.
+    assert compose.count(":/var/run/docker.sock") == 1
     provisioner = _service_block(compose, "runtime-provisioner")
-    assert "/var/run/docker.sock:/var/run/docker.sock:ro" in provisioner
+    assert "${OC8_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro" in provisioner
     session_mount = (
         "${OC8_RUNTIME_SESSION_ROOT:-/var/lib/oc8/sessions}:"
         "${OC8_RUNTIME_SESSION_ROOT:-/var/lib/oc8/sessions}:ro"
