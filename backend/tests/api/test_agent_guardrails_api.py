@@ -546,3 +546,55 @@ async def test_autonomy_route_is_gone(app_session: AppSessionFactory) -> None:
         assert resp.status_code in (404, 405)
         detail = await c.get(f"/api/v1/agents/{agent_id}", headers=_h(tenant))
     assert "autonomy" not in detail.json() and "autonomyGrants" not in detail.json()
+
+
+async def test_a_new_agent_starts_from_its_departments_settings(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    """Migration 0162 copied each department's restrictions into its
+    agents' rules; a new agent starts from the same, never looser than its
+    colleagues. The person hiring may still change them deliberately."""
+    tenant, dept_id, _agent = await _seed(app_session)
+    async with app_session(tenant) as db:
+        dept = await db.get(m.Department, dept_id)
+        assert dept is not None
+        dept.frame = {
+            "tools": {
+                "email": {**MAIL, "approval_actions": ["modify"]},
+                "odoo": {"enabled": False, "read": True, "modify": True},
+            }
+        }
+    own = _rule("mine", {"connection": "email", "tool": "mail_get"}, "never")
+    async with _http() as c:
+        plain = await _hire(c, tenant, dept_id, narrowing={"tools": {"email": MAIL}})
+        assert plain.status_code == 201, plain.text
+        merged = await _hire(
+            c,
+            tenant,
+            dept_id,
+            name="Max",
+            narrowing={"tools": {"email": MAIL}},
+            guardrails=_set(own),
+        )
+        assert merged.status_code == 201, merged.text
+    async with app_session(tenant) as db:
+        for body, extra in ((plain, set()), (merged, {("email", "mail_get", None, "never")})):
+            agent = await db.get(m.Agent, uuid.UUID(body.json()["id"]))
+            assert agent is not None
+            shapes = {
+                (
+                    r["scope"].get("connection"),
+                    r["scope"].get("tool"),
+                    r["scope"].get("kind"),
+                    r["state"],
+                )
+                for r in agent.guardrails["rules"]
+            }
+            assert (
+                shapes
+                == {
+                    ("email", None, "change", "approval"),  # mail: with approval
+                    ("odoo", None, None, "never"),  # the department's "off"
+                }
+                | extra
+            )

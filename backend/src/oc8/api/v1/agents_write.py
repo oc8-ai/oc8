@@ -15,6 +15,7 @@ calls without re-reading it.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import replace
 from typing import Annotated, Any
@@ -83,7 +84,7 @@ from oc8.departments.personal import (
 )
 from oc8.guardrails.assignment import assignment_entry, guardrail_fields
 from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
-from oc8.guardrails.model import GuardrailSet, rule_hash
+from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope, rule_hash
 from oc8.guardrails.status import upsert_statuses
 from oc8.guardrails.validate import RuleRefused, parse_for_save, validate_for_agent
 from oc8.modelrouter.speech import not_a_chat_model
@@ -364,26 +365,62 @@ def refuse_rule(exc: RuleRefused) -> HTTPException:
     )
 
 
+def _department_off(frame: dict[str, Any], converted: GuardrailSet) -> list[GuardrailRule]:
+    """A `never` rule for every connection the department switched off that
+    the conversion has none for: off stays off for every agent of it."""
+    have = {
+        rule.scope.connection
+        for rule in converted.rules
+        if rule.state == "never" and rule.scope.tool is None and rule.scope.kind is None
+    }
+    out: list[GuardrailRule] = []
+    tools = frame.get("tools") if isinstance(frame.get("tools"), dict) else {}
+    for key, raw in sorted((tools or {}).items()):
+        if key in have or ToolPolicy.from_json(raw if isinstance(raw, dict) else None).enabled:
+            continue
+        seed = f"{key}|||off"
+        out.append(
+            GuardrailRule(
+                id="m-" + hashlib.sha1(seed.encode()).hexdigest()[:12],
+                scope=RuleScope(connection=key),
+                state="never",
+                accepted=True,
+                origin="migrated",
+            )
+        )
+    return out
+
+
 async def _hire_guardrails(
     db: DbSession,
     agent: m.Agent,
     body: CreateAgentRequest,
-    frame: dict[str, Any],
+    dept: m.Department,
     narrowing: dict[str, Any],
 ) -> tuple[GuardrailSet, GuardrailSet]:
     """The new agent's rules and its narrowing as assignment only, written
-    onto `agent`: the submitted rules (or the default set), plus what the
-    hire narrowing's own guardrail fields say, as migration 0162 would
-    convert them (never looser). Returns (submitted, converted). Refuses a
-    submitted set with 422 (`validate.RuleRefused`)."""
+    onto `agent`. The agent starts from its department's settings, converted
+    exactly as migration 0162 converted every existing agent's
+    (`legacy.rules_from_legacy` over the department frame and the hire
+    narrowing; a connection the department switched off is `never`), so a
+    new agent is never looser than its colleagues. Submitted rules are
+    merged over that default: one with the id of a default rule replaces it
+    (a deliberate edit, which may loosen: Stage 1 has no department
+    ceiling), any other is added, and where both apply the evaluator takes
+    the stricter. Returns (submitted, converted). Refuses a submitted set
+    with 422 (`validate.RuleRefused`)."""
+    frame = dict(dept.frame or {})
     closed = _closed_frame_tools(frame)
     raw_tools = narrowing.get("tools", {}) if isinstance(narrowing.get("tools"), dict) else {}
     converted = rules_from_legacy(
-        frame={},
+        frame=frame,
         narrowing={"tools": raw_tools},
         definition={},
-        agent_threshold_eur=None,
-        admin_frame=False,
+        agent_threshold_eur=(body.presentation or {}).get("approval_value_eur"),
+        admin_frame=dept.kind == DEPARTMENT_KIND_PERSONAL,
+    )
+    converted = converted.model_copy(
+        update={"rules": converted.rules + _department_off(frame, converted)}
     )
     agent.narrowing = (
         {
@@ -519,7 +556,7 @@ async def create_agent(
             narrowing=narrowing,
             frame=dept.frame or {},
         )
-    hired = await _hire_guardrails(db, agent, body, dept.frame or {}, narrowing)
+    hired = await _hire_guardrails(db, agent, body, dept, narrowing)
     db.add(agent)
     db.add(m.MemoryStore(tenant_id=principal.tenant_id, tier="agent", owner_id=agent.id))
     await db.flush()
