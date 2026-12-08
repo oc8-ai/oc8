@@ -983,6 +983,9 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.59.1:** the phone composer rests on the keyboard. No
+  migration, and the Helm chart's values are unchanged (chart 0.15.0,
+  `appVersion` 0.59.1).
 - **Upgrading to 0.59.0:** a calmer phone composer. No migration, and the
   Helm chart's values are unchanged (chart 0.15.0, `appVersion` 0.59.0). Web
   is on by default in the Copilot's composer for people who never chose; the
