@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.publish_hooks import run_publish_hooks
 from oc8.audit import append_event
-from oc8.guardrails.legacy import assignment_only, guardrails_json, rules_from_legacy
+from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
 from oc8.guardrails.model import rule_hash
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.models.knowledge import KB_KIND_SHARED
@@ -649,13 +649,14 @@ async def apply_payload(db: AsyncSession, agent: m.Agent, payload: dict[str, Any
     running with, whereas clearing it would, for the two collections, silently
     strip every skill and grant the agent holds.
 
-    One exception to "absent is left alone": a payload without `guardrails`
-    is from before rules (migration 0162 converted every version it found),
-    so its guardrail settings are converted the way 0162 converts them --
-    `agent.guardrails` from its narrowing and definition under the current
-    department frame, the narrowing reduced to the assignment, and a
-    `checkable` status for each migrated rule. Never for the tenant Assistant,
-    which 0162 skips too.
+    One exception to "absent is left alone": a payload with a `narrowing`
+    but no `guardrails` is from before rules (migration 0162 converted every
+    version it found), so its guardrail settings are converted the way 0162
+    converts them -- `agent.guardrails` from its narrowing and definition
+    under the current department frame, plus a `checkable` status for each
+    migrated rule. The narrowing itself is restored as it is. A payload with
+    neither says nothing about the rules: the working copy's stay. Never for
+    the tenant Assistant, which 0162 skips too.
 
     Does NOT publish, validate against the department frame or any other live
     constraint, check `missing_references`, or audit. The caller owns all of
@@ -679,7 +680,7 @@ async def apply_payload(db: AsyncSession, agent: m.Agent, payload: dict[str, Any
             # and aliasing it onto the agent would let a later in-place edit of
             # the working copy reach into an immutable version.
             setattr(agent, col, copy.deepcopy(value))
-    if "guardrails" not in payload and not agent.is_tenant_assistant:
+    if "guardrails" not in payload and "narrowing" in payload and not agent.is_tenant_assistant:
         await _convert_legacy_guardrails(db, agent)
 
     if "skill_assignments" in payload:
@@ -691,19 +692,19 @@ async def apply_payload(db: AsyncSession, agent: m.Agent, payload: dict[str, Any
 async def _convert_legacy_guardrails(db: AsyncSession, agent: m.Agent) -> None:
     """`apply_payload` of a payload from before rules: the narrowing and
     definition it just restored become rules, as migration 0162 does it."""
-    department = await db.get(m.Department, agent.department_id)
+    department = (
+        await db.get(m.Department, agent.department_id) if agent.department_id is not None else None
+    )
     frame = (department.frame if department is not None else None) or {}
     admin_frame = department is not None and department.kind == DEPARTMENT_KIND_PERSONAL
-    narrowing = agent.narrowing or {}
     gs = rules_from_legacy(
         frame=frame,
-        narrowing=narrowing,
+        narrowing=agent.narrowing or {},
         definition=agent.definition or {},
         agent_threshold_eur=(agent.presentation or {}).get("approval_value_eur"),
         admin_frame=admin_frame,
     )
     agent.guardrails = guardrails_json(gs)
-    agent.narrowing = assignment_only(frame, narrowing, admin_frame=admin_frame)
     known = set(
         (
             await db.execute(

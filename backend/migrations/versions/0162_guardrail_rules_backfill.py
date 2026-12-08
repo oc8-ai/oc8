@@ -7,28 +7,31 @@ connection calls go through Copilot direct access, which is unchanged):
    autonomy and its own `approval_value_eur`
    (`oc8.guardrails.legacy.rules_from_legacy`; a personal department's
    closed frame stays the admin floor). Never looser than before.
-2. `agent.narrowing` keeps only which connections the agent has
-   (`assignment_only`).
-3. Every migrated rule gets a `checkable` status row.
-4. Every `agent_version` payload without rules -- the versions runs are
+2. Every `agent_version` payload without rules -- the versions runs are
    pinned to -- gets the rules its OWN narrowing and definition convert to
-   under the current frame, and the reduced narrowing; `payload_hash` is
-   recomputed (`oc8.agents.versioning.payload_hash`, `_meta` left out and
-   kept). So the working copy and its current version still agree, and no
-   agent shows an unpublished change.
+   under the current frame; `payload_hash` is recomputed
+   (`oc8.agents.versioning.payload_hash`, over the payload without `_meta`).
+3. Every `agent_test_suite_run` payload without rules gets them the same
+   way. A suite is matched to a configuration by `payload_hash`
+   (`agent_tests.gate._draft_suite`, `suites.draft_suite`): a suite that
+   carried a version's hash gets that version's new hash, any other the
+   hash of its new payload -- so an agent tested before is tested after.
+4. Every migrated rule gets a `checkable` status row.
 
-`definition.autonomy` and `b5_grants` stay where they are, dormant. An agent
-or version that already has rules is left alone, so the upgrade can run
-twice. Writes are made per tenant with `app.tenant_id` set, so row-level
-security passes for a role that does not bypass it.
+Nothing is taken away: the narrowing's guardrail fields, `definition.
+autonomy` and `b5_grants` stay where they are, read by the runtimes until
+they read rules. Removing them is a later revision. So the working copy and
+its current version still agree, and no agent shows an unpublished change.
 
-Downgrade is a no-op: the legacy columns were never dropped, so there is
-nothing to restore them into -- but the guardrail fields the upgrade removed
-from each narrowing and version payload (`approval_eur`, `approval_actions`,
-`conditions`, `only`, `limits`, the `read`/`modify` switches) are NOT
-restored. Code from before this revision reading a migrated narrowing sees
-every assigned connection fully open. Downgrade past 0161 then also drops
-the rules themselves.
+What a payload was before is kept in its `_meta` (`guardrails_backfill`:
+whether `guardrails` was absent or `{}`, the old hash, the old `_meta`),
+which no hash covers. Downgrade puts every payload and hash back exactly,
+resets the rules of agents whose rules are all migrated to `{}`, and drops
+the migrated status rows (`rule_id` `m-...`). An agent or payload that
+already has rules is left alone, so the upgrade can run twice.
+
+The migration role owns the tables and bypasses row-level security; the
+writes still set `app.tenant_id` per tenant.
 
 Revision ID: 0162
 Revises: 0161
@@ -46,11 +49,7 @@ import sqlalchemy as sa
 from alembic import op
 
 from oc8.agents.versioning import payload_hash
-from oc8.guardrails.legacy import (
-    assignment_only,
-    guardrails_json,
-    rules_from_legacy,
-)
+from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
 from oc8.guardrails.model import GuardrailSet, rule_hash
 
 revision: str = "0162"
@@ -61,11 +60,9 @@ depends_on: str | Sequence[str] | None = None
 logger = logging.getLogger("alembic.runtime.migration")
 
 _META_KEY = "_meta"
+_MARKER = "guardrails_backfill"
 
-_TENANTS = sa.text(
-    "SELECT DISTINCT tenant_id FROM agent "
-    "WHERE deleted_at IS NULL AND NOT is_tenant_assistant ORDER BY tenant_id"
-)
+_TENANTS = sa.text("SELECT DISTINCT tenant_id FROM agent ORDER BY tenant_id")
 _AGENTS = sa.text("""
     SELECT a.id, a.narrowing, a.definition, a.presentation, a.guardrails,
            d.frame, d.kind
@@ -74,14 +71,22 @@ _AGENTS = sa.text("""
     ORDER BY a.id
 """)
 _VERSIONS = sa.text(
-    "SELECT id, payload FROM agent_version WHERE tenant_id = :t AND agent_id = :a ORDER BY id"
+    "SELECT id, payload, payload_hash FROM agent_version "
+    "WHERE tenant_id = :t AND agent_id = :a ORDER BY id"
 )
-_UPDATE_AGENT = sa.text(
-    "UPDATE agent SET guardrails = CAST(:g AS jsonb), narrowing = CAST(:n AS jsonb) WHERE id = :i"
+_SUITES = sa.text(
+    "SELECT id, payload, payload_hash FROM agent_test_suite_run "
+    "WHERE tenant_id = :t AND agent_id = :a ORDER BY id"
 )
-_UPDATE_VERSION = sa.text(
-    "UPDATE agent_version SET payload = CAST(:p AS jsonb), payload_hash = :h WHERE id = :i"
-)
+_UPDATE = {
+    "agent_version": sa.text(
+        "UPDATE agent_version SET payload = CAST(:p AS jsonb), payload_hash = :h WHERE id = :i"
+    ),
+    "agent_test_suite_run": sa.text(
+        "UPDATE agent_test_suite_run SET payload = CAST(:p AS jsonb), payload_hash = :h "
+        "WHERE id = :i"
+    ),
+}
 _INSERT_STATUS = sa.text("""
     INSERT INTO agent_guardrail_rule_status
         (id, tenant_id, agent_id, rule_id, rule_hash, "check", detail, effective_since)
@@ -94,85 +99,153 @@ def _mapping(raw: Any) -> Mapping[str, Any]:
     return raw if isinstance(raw, Mapping) else {}
 
 
-def _threshold(presentation: Any) -> Any:
-    return _mapping(presentation).get("approval_value_eur")
+def _set_tenant(conn: sa.Connection, tenant: uuid.UUID) -> None:
+    conn.execute(sa.text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant)})
 
 
-def _convert(
-    narrowing: Mapping[str, Any],
-    definition: Mapping[str, Any],
-    *,
-    frame: Mapping[str, Any],
-    admin_frame: bool,
-    threshold: Any,
-) -> tuple[GuardrailSet, dict[str, Any]]:
-    gs = rules_from_legacy(
-        frame=frame,
-        narrowing=narrowing,
-        definition=definition,
-        agent_threshold_eur=threshold,
-        admin_frame=admin_frame,
+def _hash_of(payload: Mapping[str, Any]) -> bytes:
+    return payload_hash({k: v for k, v in payload.items() if k != _META_KEY})
+
+
+class _Agent:
+    def __init__(self, row: Any) -> None:
+        self.id: uuid.UUID = row.id
+        self.frame = _mapping(row.frame)
+        self.admin_frame = row.kind == "personal"
+        self.threshold = _mapping(row.presentation).get("approval_value_eur")
+        self.narrowing = _mapping(row.narrowing)
+        self.definition = _mapping(row.definition)
+        self.guardrails = row.guardrails
+
+    def rules(self, narrowing: Any, definition: Any) -> GuardrailSet:
+        return rules_from_legacy(
+            frame=self.frame,
+            narrowing=_mapping(narrowing),
+            definition=_mapping(definition),
+            agent_threshold_eur=self.threshold,
+            admin_frame=self.admin_frame,
+        )
+
+
+def _backfill_payload(
+    conn: sa.Connection,
+    table: str,
+    agent: _Agent,
+    row: Any,
+    rehashed: dict[bytes, bytes],
+) -> GuardrailSet | None:
+    payload = dict(_mapping(row.payload))
+    if payload.get("guardrails"):
+        return None
+    marker: dict[str, Any] = {
+        "was": "empty" if "guardrails" in payload else "absent",
+        "hash": bytes(row.payload_hash).hex(),
+    }
+    if _META_KEY in payload:
+        marker["meta"] = payload[_META_KEY]
+    # A payload from before a field was versioned ran with the row's value
+    # (`versioning.resolved_payload`).
+    gs = agent.rules(
+        payload.get("narrowing", agent.narrowing), payload.get("definition", agent.definition)
     )
-    return gs, assignment_only(frame, narrowing, admin_frame=admin_frame)
+    payload["guardrails"] = guardrails_json(gs)
+    old_meta = payload.get(_META_KEY)
+    payload[_META_KEY] = {**(old_meta if isinstance(old_meta, dict) else {}), _MARKER: marker}
+    new_hash = rehashed.get(bytes(row.payload_hash)) or _hash_of(payload)
+    conn.execute(_UPDATE[table], {"p": json.dumps(payload), "h": new_hash, "i": row.id})
+    if table == "agent_version":
+        rehashed[bytes(row.payload_hash)] = new_hash
+    return gs
 
 
-def _backfill_agent(conn: sa.Connection, tenant: uuid.UUID, row: Any) -> None:
-    frame = _mapping(row.frame)
-    admin_frame = row.kind == "personal"
-    threshold = _threshold(row.presentation)
-    narrowing = _mapping(row.narrowing)
-    definition = _mapping(row.definition)
+def _backfill_agent(conn: sa.Connection, tenant: uuid.UUID, agent: _Agent) -> None:
     migrated: dict[tuple[str, str], None] = {}
 
-    if not row.guardrails:
-        gs, reduced = _convert(
-            narrowing, definition, frame=frame, admin_frame=admin_frame, threshold=threshold
-        )
-        conn.execute(
-            _UPDATE_AGENT,
-            {"g": json.dumps(guardrails_json(gs)), "n": json.dumps(reduced), "i": row.id},
-        )
-        migrated.update(((r.id, rule_hash(r)), None) for r in gs.rules)
+    def keep(gs: GuardrailSet | None) -> None:
+        if gs is not None:
+            migrated.update(((r.id, rule_hash(r)), None) for r in gs.rules)
 
-    for version in conn.execute(_VERSIONS, {"t": tenant, "a": row.id}).all():
-        payload = dict(_mapping(version.payload))
-        if payload.get("guardrails"):
-            continue
-        # A version from before a field was versioned ran with the row's
-        # value (`versioning.resolved_payload`): the row as it was.
-        gs, reduced = _convert(
-            _mapping(payload.get("narrowing", narrowing)),
-            _mapping(payload.get("definition", definition)),
-            frame=frame,
-            admin_frame=admin_frame,
-            threshold=threshold,
-        )
-        payload["guardrails"] = guardrails_json(gs)
-        payload["narrowing"] = reduced
-        hashed = {k: v for k, v in payload.items() if k != _META_KEY}
+    if not agent.guardrails:
+        gs = agent.rules(agent.narrowing, agent.definition)
         conn.execute(
-            _UPDATE_VERSION,
-            {"p": json.dumps(payload), "h": payload_hash(hashed), "i": version.id},
+            sa.text("UPDATE agent SET guardrails = CAST(:g AS jsonb) WHERE id = :i"),
+            {"g": json.dumps(guardrails_json(gs)), "i": agent.id},
         )
-        migrated.update(((r.id, rule_hash(r)), None) for r in gs.rules)
-
+        keep(gs)
+    # Versions first: a suite of a version takes that version's new hash.
+    rehashed: dict[bytes, bytes] = {}
+    for row in conn.execute(_VERSIONS, {"t": tenant, "a": agent.id}).all():
+        keep(_backfill_payload(conn, "agent_version", agent, row, rehashed))
+    for row in conn.execute(_SUITES, {"t": tenant, "a": agent.id}).all():
+        keep(_backfill_payload(conn, "agent_test_suite_run", agent, row, rehashed))
     for rule_id, hashed_rule in migrated:
         conn.execute(
             _INSERT_STATUS,
-            {"id": uuid.uuid4(), "t": tenant, "a": row.id, "r": rule_id, "h": hashed_rule},
+            {"id": uuid.uuid4(), "t": tenant, "a": agent.id, "r": rule_id, "h": hashed_rule},
         )
 
 
 def upgrade() -> None:
     conn = op.get_bind()
     for tenant in conn.execute(_TENANTS).scalars().all():
-        conn.execute(sa.text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant)})
+        _set_tenant(conn, tenant)
         for row in conn.execute(_AGENTS, {"t": tenant}).all():
-            _backfill_agent(conn, tenant, row)
+            _backfill_agent(conn, tenant, _Agent(row))
+
+
+def _restore(conn: sa.Connection, table: str, tenant: uuid.UUID) -> None:
+    rows = conn.execute(
+        sa.text(
+            f"SELECT id, payload FROM {table} WHERE tenant_id = :t "
+            f"AND (payload -> '{_META_KEY}') ? '{_MARKER}'"
+        ),
+        {"t": tenant},
+    ).all()
+    for row in rows:
+        payload = dict(row.payload)
+        marker = payload[_META_KEY][_MARKER]
+        if marker.get("was") == "empty":
+            payload["guardrails"] = {}
+        else:
+            payload.pop("guardrails", None)
+        if "meta" in marker:
+            payload[_META_KEY] = marker["meta"]
+        else:
+            payload.pop(_META_KEY, None)
+        conn.execute(
+            _UPDATE[table],
+            {"p": json.dumps(payload), "h": bytes.fromhex(marker["hash"]), "i": row.id},
+        )
+
+
+def _only_migrated(guardrails: Any) -> bool:
+    rules = _mapping(guardrails).get("rules")
+    return isinstance(rules, list) and all(
+        isinstance(r, Mapping) and r.get("origin") == "migrated" for r in rules
+    )
 
 
 def downgrade() -> None:
-    logger.warning(
-        "0162 downgrade: agent rules stay and the legacy guardrail fields of each "
-        "narrowing are not restored (see the revision docstring)"
-    )
+    conn = op.get_bind()
+    for tenant in conn.execute(_TENANTS).scalars().all():
+        _set_tenant(conn, tenant)
+        _restore(conn, "agent_version", tenant)
+        _restore(conn, "agent_test_suite_run", tenant)
+        agents = conn.execute(
+            sa.text("SELECT id, guardrails FROM agent WHERE tenant_id = :t AND guardrails <> '{}'"),
+            {"t": tenant},
+        ).all()
+        for row in agents:
+            if _only_migrated(row.guardrails):
+                conn.execute(
+                    sa.text("UPDATE agent SET guardrails = '{}'::jsonb WHERE id = :i"),
+                    {"i": row.id},
+                )
+        conn.execute(
+            sa.text(
+                "DELETE FROM agent_guardrail_rule_status "
+                "WHERE tenant_id = :t AND rule_id LIKE 'm-%'"
+            ),
+            {"t": tenant},
+        )
+    logger.info("0162 downgrade: migrated guardrail rules removed, payloads restored")
