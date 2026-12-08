@@ -39,6 +39,13 @@ node address inside those ranges and could choose their own rate-limit
 bucket. Narrow oc8.trustedProxies to the CIDR of the Caddy/ingress pods.
 {{- end }}
 
+{{- if .Values.whisper.enabled }}
+
+Local transcription: the Whisper server downloads {{ .Values.whisper.model }}
+on its first start; until it is ready, dictation with it fails. Watch it with
+  kubectl get pods --namespace {{ .Release.Namespace }} -l app.kubernetes.io/component=whisper -w
+{{- end }}
+
 Next steps:
   1. Open the UI and complete the welcome wizard (model, agent, tools).
   2. Mount capas if not already: set backend.capas.hostPath or backend.capas.existingClaim.

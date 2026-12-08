@@ -21,7 +21,12 @@ import httpx
 from oc8.config import Settings, get_settings
 from oc8.decide.types import DecisionRequest, DecisionUnavailable
 from oc8.modelrouter.adapters.ollama import OllamaAdapter
-from oc8.modelrouter.registry import build_adapter, canonical_provider, decision_provider_entry
+from oc8.modelrouter.registry import (
+    build_adapter,
+    canonical_provider,
+    decision_provider_entry,
+    needs_tenant_key,
+)
 from oc8.modelrouter.streaming import stream_with_fallback
 from oc8.modelrouter.trim import overflow_tokens, trim_for_overflow
 from oc8.modelrouter.types import (
@@ -183,7 +188,11 @@ class ModelRouter:
         # availability downgrade can silently route it to ollama or the platform
         # key. Checked on the REQUESTED provider, not the resolved one.
         requested = canonical_provider(req.provider) or "ollama"
-        if self._settings.require_tenant_model_key and requested != "ollama" and not req.api_key:
+        if (
+            self._settings.require_tenant_model_key
+            and needs_tenant_key(requested)
+            and not req.api_key
+        ):
             raise TenantKeyRequired(
                 f"provider '{requested}' requires a per-tenant API key "
                 f"(credential type '{requested}_api_key'); none is configured for this tenant"

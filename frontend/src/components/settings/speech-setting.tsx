@@ -1,8 +1,9 @@
 // Settings: voice in the chat (spec 2026-11-27 §5.4, §9). One model for
 // dictation and one for reading answers aloud, each optional (the chat hides
 // the button without one), and the per-member daily allowance for each.
+// When the platform runs its own Whisper server, it is offered for dictation.
 import { useState } from "react";
-import { AudioLines, Loader2, Save } from "lucide-react";
+import { AudioLines, Loader2, Mic, Save } from "lucide-react";
 import { toast } from "sonner";
 
 import { Panel } from "@/components/app-shell";
@@ -11,6 +12,8 @@ import { useMay } from "@/lib/governance-hooks";
 import { useModels, type ModelCapability, type ModelDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import {
+  useChooseLocalTranscription,
+  useLocalTranscription,
   useSpeechSettings,
   useUpdateSpeechSettings,
   type SpeechSettingsDTO,
@@ -62,6 +65,8 @@ export function SpeechSetting() {
   const { data } = useSpeechSettings(canView);
   const { data: models = [] } = useModels();
   const update = useUpdateSpeechSettings();
+  const { data: local } = useLocalTranscription(canView);
+  const chooseLocal = useChooseLocalTranscription();
   const [form, setForm] = useState<Form>({
     speechToTextModelId: "",
     textToSpeechModelId: "",
@@ -98,6 +103,25 @@ export function SpeechSetting() {
         error instanceof ApiError && error.status === 422
           ? error.message
           : t("Could not save speech.", "Sprache konnte nicht gespeichert werden."),
+      );
+    }
+  }
+
+  async function pickLocal() {
+    try {
+      const saved = await chooseLocal.mutateAsync();
+      setSeen(saved);
+      // Only dictation changes; an edit in progress elsewhere is kept.
+      set({ speechToTextModelId: saved.speechToTextModelId ?? "" });
+      toast.success(
+        t("Dictation uses local transcription", "Diktat nutzt die lokale Transkription"),
+      );
+    } catch {
+      toast.error(
+        t(
+          "Could not switch to local transcription.",
+          "Lokale Transkription konnte nicht eingestellt werden.",
+        ),
       );
     }
   }
@@ -166,6 +190,29 @@ export function SpeechSetting() {
           form.speechToTextModelId,
           "speech_to_text",
           (id) => set({ speechToTextModelId: id }),
+        )}
+        {local?.available && canManage && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void pickLocal()}
+              disabled={disabled || chooseLocal.isPending}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground disabled:opacity-40"
+            >
+              {chooseLocal.isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+              ) : (
+                <Mic className="h-3 w-3" aria-hidden />
+              )}
+              {t("Use local transcription (Whisper)", "Lokale Transkription (Whisper) nutzen")}
+            </button>
+            <span className="text-xs text-muted-foreground">
+              {t(
+                "Runs on this server, no API key needed.",
+                "Läuft auf diesem Server, ohne API-Schlüssel.",
+              )}
+            </span>
+          </div>
         )}
         {picker(
           t("Read-aloud model", "Vorlesemodell"),

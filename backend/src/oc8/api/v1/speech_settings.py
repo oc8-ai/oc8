@@ -11,6 +11,11 @@ omitted allowance goes back to its default.
 Kept in `Organization.settings["speech"]` (no migration), as the preview
 setting is. Only a settings manager reads or changes it here; the chat learns
 what it may show from `GET /chat/audio/capabilities`.
+
+When the platform runs its own Whisper server (`OC8_SPEECH_LOCAL_URL`), it is
+offered here as "Local transcription": choosing it creates the tenant's
+speech-to-text model for the keyless `local_whisper` provider (once) and
+picks it for dictation.
 """
 
 from __future__ import annotations
@@ -19,12 +24,16 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import Field
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.audit import append_event
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
+from oc8.config import get_settings
+from oc8.modelrouter.registry import resolve_provider
 from oc8.modelrouter.speech import (
+    CAPABILITY_KEY,
     DAILY_LIMIT_FOR,
     DEFAULT_DAILY_LIMIT,
     SETTING_FOR,
@@ -37,6 +46,9 @@ from oc8.modelrouter.speech import (
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
+
+#: The provider the platform's own Whisper server is offered as.
+LOCAL_WHISPER = "local_whisper"
 
 
 class SpeechSettings(CamelModel):
@@ -105,7 +117,7 @@ async def put_speech_settings(
     body: SpeechSettings, db: DbSession, principal: CurrentPrincipal
 ) -> SpeechSettings:
     organization = await _organization(db, principal)
-    picks = {
+    picks: dict[str, object] = {
         SETTING_FOR[SPEECH_TO_TEXT]: await _checked(
             db, principal.tenant_id, body.speech_to_text_model_id, SPEECH_TO_TEXT
         ),
@@ -115,6 +127,15 @@ async def put_speech_settings(
         DAILY_LIMIT_FOR[SPEECH_TO_TEXT]: body.daily_transcription_minutes,
         DAILY_LIMIT_FOR[TEXT_TO_SPEECH]: body.daily_read_aloud_characters,
     }
+    return await _save(db, principal, organization, picks)
+
+
+async def _save(
+    db: DbSession,
+    principal: CurrentPrincipal,
+    organization: m.Organization,
+    picks: dict[str, object],
+) -> SpeechSettings:
     organization.settings = {**(organization.settings or {}), SETTINGS_KEY: picks}
     await append_event(
         db,
@@ -128,3 +149,68 @@ async def put_speech_settings(
     )
     await db.commit()
     return _stored(organization)
+
+
+class LocalTranscription(CamelModel):
+    available: bool
+
+
+async def _local_whisper_offered(db: DbSession, tenant_id: uuid.UUID) -> bool:
+    return await resolve_provider(db, tenant_id=tenant_id, name=LOCAL_WHISPER) is not None
+
+
+@router.get(
+    "/settings/speech/local-whisper",
+    response_model=LocalTranscription,
+    dependencies=[Depends(require_permission(perm(SETTINGS, VIEW)))],
+)
+async def get_local_transcription(db: DbSession, principal: CurrentPrincipal) -> LocalTranscription:
+    return LocalTranscription(available=await _local_whisper_offered(db, principal.tenant_id))
+
+
+@router.post(
+    "/settings/speech/local-whisper",
+    response_model=SpeechSettings,
+    dependencies=[Depends(require_permission(perm(SETTINGS, MANAGE)))],
+)
+async def choose_local_transcription(db: DbSession, principal: CurrentPrincipal) -> SpeechSettings:
+    """Dictate with the platform's Whisper server: its speech-to-text model
+    of this tenant (created on first choice, reused after) becomes the
+    dictation model. The other speech settings stay as they are."""
+    if not await _local_whisper_offered(db, principal.tenant_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "local transcription is not available")
+    organization = await _organization(db, principal)
+    model = get_settings().speech_local_model
+    cfg = (
+        await db.execute(
+            select(m.ModelConfig)
+            .where(
+                m.ModelConfig.tenant_id == principal.tenant_id,
+                m.ModelConfig.provider == LOCAL_WHISPER,
+                m.ModelConfig.model == model,
+                m.ModelConfig.params[CAPABILITY_KEY].astext == SPEECH_TO_TEXT,
+            )
+            .order_by(m.ModelConfig.created_at)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if cfg is None:
+        cfg = m.ModelConfig(
+            tenant_id=principal.tenant_id,
+            provider=LOCAL_WHISPER,
+            model=model,
+            locality="local",
+            display_name="Local transcription (Whisper)",
+            chat_enabled=False,
+            params={CAPABILITY_KEY: SPEECH_TO_TEXT},
+        )
+        db.add(cfg)
+        await db.flush()
+    stored = _stored(organization)
+    picks: dict[str, object] = {
+        SETTING_FOR[SPEECH_TO_TEXT]: str(cfg.id),
+        SETTING_FOR[TEXT_TO_SPEECH]: stored.text_to_speech_model_id,
+        DAILY_LIMIT_FOR[SPEECH_TO_TEXT]: stored.daily_transcription_minutes,
+        DAILY_LIMIT_FOR[TEXT_TO_SPEECH]: stored.daily_read_aloud_characters,
+    }
+    return await _save(db, principal, organization, picks)

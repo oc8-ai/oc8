@@ -23,7 +23,7 @@ from sqlalchemy import select
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-from oc8.config import Settings
+from oc8.config import Settings, get_settings
 from oc8.decide.types import DecisionAdapter
 from oc8.modelrouter.adapters.anthropic import AnthropicAdapter
 from oc8.modelrouter.adapters.chatgpt_subscription import ChatGptSubscriptionAdapter
@@ -62,6 +62,11 @@ class ProviderEntry:
     #: provider or per model name (spec §6). Prefills a new model config's
     #: `supports_reasoning`; the admin can change it.
     supports_reasoning: bool | Callable[[str], bool] = False
+    #: A service the platform operator runs for everyone (the bundled Whisper
+    #: server): offered to every tenant while `available` without a capa
+    #: install, and needing no tenant key even under strict BYOK, like ollama.
+    #: Only a first-party capa may declare it (`oc8.capas.loader`).
+    platform_hosted: bool = False
 
 
 _PROVIDERS: tuple[ProviderEntry, ...] = (
@@ -345,7 +350,28 @@ async def available_provider_entries(
         if discovered is None or not load_plugin(discovered):
             continue
         out.extend(providers_for(name).values())
+    seen = {e.canonical for e in out}
+    out.extend(e for e in _platform_hosted_entries() if e.canonical not in seen)
     return out
+
+
+def _platform_hosted_entries() -> list[ProviderEntry]:
+    """The platform's own services, offered to every tenant while available.
+    The loader refuses a `platform_hosted` provider from any capa but a
+    first-party one, so no tenant's install can widen this list."""
+    settings = get_settings()
+    return [
+        e for e in _plugin_entries().values() if e.platform_hosted and e.available(settings, None)
+    ]
+
+
+def needs_tenant_key(canonical: str) -> bool:
+    """Whether strict BYOK asks this provider for a tenant key: not ollama,
+    not a platform-hosted service."""
+    if canonical == "ollama":
+        return False
+    entry = _BY_CANONICAL.get(canonical) or _plugin_entries().get(canonical)
+    return not (entry is not None and entry.platform_hosted)
 
 
 #: The smallest context window a model may be recorded with. A chat

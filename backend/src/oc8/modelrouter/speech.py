@@ -374,7 +374,8 @@ async def _admit(
     api_key = await resolve_model_key(
         db, tenant_id=tenant_id, provider=canonical, credential_id=cfg.credential_id
     )
-    if settings.require_tenant_model_key and not api_key:
+    # The platform's own server (`platform_hosted`) needs no tenant key.
+    if settings.require_tenant_model_key and not api_key and not entry.platform_hosted:
         raise SpeechUnavailable(
             f"speech model {label!r} requires a per-tenant API key "
             f"(credential type '{canonical}_api_key'); none is configured"

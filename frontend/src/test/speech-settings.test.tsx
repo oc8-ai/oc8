@@ -7,7 +7,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelDTO, ModelProviderDTO } from "@/lib/hooks";
 
-const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
+const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));
+const local = vi.hoisted(() => ({ available: false }));
 const may = vi.hoisted(() => ({ manage: true, view: true }));
 const modelsMock = vi.hoisted(() => vi.fn());
 const providersMock = vi.hoisted(() => vi.fn());
@@ -87,7 +88,9 @@ beforeEach(() => {
   });
   createModel.mockReset().mockResolvedValue({});
   updateModel.mockReset().mockResolvedValue({});
+  local.available = false;
   api.get.mockReset().mockImplementation(async (path: string) => {
+    if (path === "/settings/speech/local-whisper") return { available: local.available };
     if (path === "/settings/speech")
       return {
         speechToTextModelId: "stt",
@@ -98,6 +101,7 @@ beforeEach(() => {
     throw new Error(`unexpected GET ${path}`);
   });
   api.put.mockReset().mockImplementation(async (_path: string, body: unknown) => body);
+  api.post.mockReset();
 });
 
 describe("SpeechSetting", () => {
@@ -147,6 +151,60 @@ describe("SpeechSetting", () => {
     await waitFor(() => expect(api.get).toHaveBeenCalled());
     expect(dictation).toBeDisabled();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+});
+
+describe("SpeechSetting local transcription", () => {
+  it("is not offered while the platform runs no Whisper server", async () => {
+    wrap(<SpeechSetting />);
+    await screen.findByRole("combobox", { name: "Dictation model" });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/settings/speech/local-whisper"));
+    expect(
+      screen.queryByRole("button", { name: "Use local transcription (Whisper)" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("is offered when available and picks the model the server created", async () => {
+    local.available = true;
+    api.post.mockResolvedValue({
+      speechToTextModelId: "local-stt",
+      textToSpeechModelId: null,
+      dailyTranscriptionMinutes: 60,
+      dailyReadAloudCharacters: 200000,
+    });
+    modelsMock.mockReturnValue({
+      data: [
+        ...MODELS,
+        model({
+          id: "local-stt",
+          provider: "local_whisper",
+          model: "Systran/faster-whisper-small",
+          displayName: "Local transcription (Whisper)",
+          capability: "speech_to_text",
+          chatEnabled: false,
+        }),
+      ],
+    });
+    wrap(<SpeechSetting />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Use local transcription (Whisper)" }),
+    );
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/settings/speech/local-whisper"));
+    const dictation = screen.getByRole("combobox", {
+      name: "Dictation model",
+    }) as HTMLSelectElement;
+    await waitFor(() => expect(dictation.value).toBe("local-stt"));
+  });
+
+  it("is not offered without settings:manage", async () => {
+    local.available = true;
+    may.manage = false;
+    wrap(<SpeechSetting />);
+    await screen.findByRole("combobox", { name: "Dictation model" });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/settings/speech/local-whisper"));
+    expect(
+      screen.queryByRole("button", { name: "Use local transcription (Whisper)" }),
+    ).not.toBeInTheDocument();
   });
 });
 
