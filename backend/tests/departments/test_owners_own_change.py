@@ -134,3 +134,134 @@ async def test_a_change_beside_the_owners_is_not_confirmed_with_it(
         await db.commit()
 
     assert await _reason(app_session, w, "a") == "agent_changed"
+
+
+async def test_the_owners_always_allow_rule_keeps_their_confirmation(
+    app_session: AppSessionFactory,
+) -> None:
+    """ "Immer erlauben" on their own agent's card adds a rule and publishes it:
+    a change by the owner, so their confirmation still holds."""
+    from oc8.agents.versioning import publish_version
+    from oc8.connections.access_write import write_tool_access
+    from oc8.guardrails.card_rule import rule_from_approval, rule_published
+
+    w = await owned_world(app_session, tools={"a": _RW}, tool_key="a")
+    assert w.agent_id is not None and w.credential_id is not None
+    async with app_session(w.tenant) as db:
+        agent = await db.get(m.Agent, w.agent_id)
+        assert agent is not None
+        agent.guardrails = {"schema_version": 1, "basic": "vorsichtig", "rules": []}
+        await db.flush()
+        await publish_version(db, agent, origin="system")
+        # Confirmed again, on the agent as it now is.
+        await write_tool_access(
+            db,
+            agent=agent,
+            tool_key="a",
+            mode="fixed",
+            oauth_connection_id=None,
+            credential_id=w.credential_id,
+            set_by_member_id=w.member_id,
+            set_with_manage=False,
+            actor_type="operator",
+            actor_id=w.member_id,
+        )
+        conn = m.McpConnection(tenant_id=w.tenant, name="a", server_url="", transport="stdio")
+        db.add(conn)
+        await db.flush()
+        card = m.ApprovalRequest(
+            tenant_id=w.tenant,
+            agent_id=w.agent_id,
+            department_id=w.department_id,
+            action_type="tool_send",
+            title="Helper wants to call write",
+            status="approved",
+            decided_by=w.member_id,
+            payload={
+                "tool": "write",
+                "arguments": {},
+                "risk_tier": "write",
+                "connection_id": str(conn.id),
+                "guardrail": {"source": "basic", "connection": "a", "tool": "write"},
+            },
+        )
+        db.add(card)
+        await db.flush()
+    assert await _reason(app_session, w, "a") is None
+
+    async with app_session(w.tenant) as db:
+        live = await db.get(m.ApprovalRequest, card.id)
+        assert live is not None
+        rule = await rule_from_approval(db, approval=live, member_id=w.member_id, may_publish=True)
+        assert await rule_published(db, w.agent_id, rule)
+
+    assert await _reason(app_session, w, "a") is None
+
+
+async def test_the_owners_own_rule_publish_keeps_their_confirmation(
+    app_session: AppSessionFactory,
+) -> None:
+    """The owner saves a rule on their agent and publishes it themselves."""
+    from oc8.connections.access_write import write_tool_access
+
+    w = await owned_world(app_session, tools={"a": _RW}, tool_key="a")
+    assert w.agent_id is not None and w.credential_id is not None
+    async with app_session(w.tenant) as db:
+        agent = await db.get(m.Agent, w.agent_id)
+        assert agent is not None
+        current = await db.get(m.AgentVersion, agent.current_version_id)
+        assert current is not None
+        current_no = current.version_no
+    owner = await _owner(app_session, w)
+    rule = {
+        "id": "r1",
+        "scope": {"connection": "a"},
+        "state": "never",
+        "accepted": True,
+    }
+    async with _http() as c:
+        r = await c.put(
+            f"/api/v1/agents/{w.agent_id}/guardrails",
+            json={"schemaVersion": 1, "basic": "vorsichtig", "rules": []},
+            headers=owner,
+        )
+        assert r.status_code == 200, r.text
+        r = await c.post(
+            f"/api/v1/agents/{w.agent_id}/versions",
+            json={"expectedCurrentVersionNo": current_no},
+            headers=owner,
+        )
+        assert r.status_code in (200, 201), r.text
+        current_no += 1
+    async with app_session(w.tenant) as db:
+        agent = await db.get(m.Agent, w.agent_id)
+        assert agent is not None
+        await write_tool_access(
+            db,
+            agent=agent,
+            tool_key="a",
+            mode="fixed",
+            oauth_connection_id=None,
+            credential_id=w.credential_id,
+            set_by_member_id=w.member_id,
+            set_with_manage=False,
+            actor_type="operator",
+            actor_id=w.member_id,
+        )
+    assert await _reason(app_session, w, "a") is None
+
+    async with _http() as c:
+        r = await c.put(
+            f"/api/v1/agents/{w.agent_id}/guardrails",
+            json={"schemaVersion": 1, "basic": "ausgewogen", "rules": [rule]},
+            headers=owner,
+        )
+        assert r.status_code == 200, r.text
+        r = await c.post(
+            f"/api/v1/agents/{w.agent_id}/versions",
+            json={"expectedCurrentVersionNo": current_no},
+            headers=owner,
+        )
+        assert r.status_code in (200, 201), r.text
+
+    assert await _reason(app_session, w, "a") is None

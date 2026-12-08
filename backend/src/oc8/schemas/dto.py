@@ -301,6 +301,16 @@ class ApprovalDTO(CamelModel):
     #: The person's own write-tier card: it may offer "always allow for me"
     #: (`approvals.allow_rules.rule_eligible`).
     always_allow_offered: bool = False
+    #: "Immer erlauben" here adds a rule to the agent, visible in its list
+    #: (`guardrails.card_rule`): a plain hold of a connection's write, and
+    #: the caller may edit the agent. False: it stays the caller's own
+    #: standing approval (`always_allow_offered`), or is not offered.
+    always_allow_as_rule: bool = False
+    #: On a decision with "Immer erlauben" that added the agent rule: True
+    #: while the rule waits in the working copy for "publish this version"
+    #: (other unpublished changes, or no right to publish), False once it is
+    #: published. None on every other response.
+    rule_pending: bool | None = None
     #: What the held call is scoped to (a web host, or "search:web"): the
     #: "always allow" offer then covers only that.
     scope: str | None = None

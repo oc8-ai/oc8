@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.repo import resolve_run_reach, restrict_to_run_reach
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
+from oc8.api.v1._always_allow import rule_offers
 from oc8.api.v1._export_utils import csv_safe as _csv_safe
 from oc8.api.v1._export_utils import parse_date_bound as _parse_bound
 from oc8.api.v1._serializers import activity_to_dto, approval_to_dto, resolve_approval_names
@@ -97,6 +98,7 @@ async def list_activity(
 @router.get("/approvals", response_model=list[ApprovalDTO])
 async def list_approvals(
     db: DbSession,
+    request: Request,
     # A ROUTE PARAMETER and not `dependencies=[...]`: the body needs the actor,
     # and a dependency in the decorator list is resolved and then thrown away.
     actor: Annotated[HumanActor, Depends(require_departmental(APPROVAL_VIEW))],
@@ -129,7 +131,15 @@ async def list_approvals(
     # names the agent, the department and the task, and resolving those while
     # rendering is how a queue of a hundred becomes four hundred and one requests.
     names = await resolve_approval_names(db, rows)
-    return [approval_to_dto(a, names) for a in rows]
+    # "Immer erlauben" adds the agent's rule where the caller may edit it.
+    as_rule = await rule_offers(request, db, actor, rows)
+    out: list[ApprovalDTO] = []
+    for a in rows:
+        dto = approval_to_dto(a, names)
+        if a.id in as_rule:
+            dto.always_allow_offered = dto.always_allow_as_rule = True
+        out.append(dto)
+    return out
 
 
 @router.get(

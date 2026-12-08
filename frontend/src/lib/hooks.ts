@@ -184,6 +184,12 @@ export interface Approval {
   directAccess?: DirectAccessInfo | null;
   // The person's own pending write-tier card: it may offer "Always allow for me".
   alwaysAllowOffered?: boolean;
+  // "Immer erlauben" adds a visible rule to the agent (the caller may edit
+  // it, and a plain hold raised the card); false: a personal approval only.
+  alwaysAllowAsRule?: boolean;
+  // On a decision with "Immer erlauben" that added the agent's rule: true
+  // while it waits in the working copy for "publish this version".
+  rulePending?: boolean | null;
   // What a held web call is about: a host ("example.com") or "search:web".
   // The "always allow" offer then covers only that.
   scope?: string | null;

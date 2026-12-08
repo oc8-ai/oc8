@@ -207,6 +207,7 @@ from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.edition.tools import edition_offer
 from oc8.guardrails import runtime as guardrail_runtime
+from oc8.guardrails.card_rule import card_guardrail
 from oc8.hooks.bus import dispatch_filter
 from oc8.hooks.executor import InProcessExecutor
 from oc8.hooks.types import HookCtx
@@ -3956,6 +3957,15 @@ async def run_agent(
                                         direct=direct_call,
                                     )
                                     read_ok_at_hold = probe.effect != "deny"
+                                # Why the call is held, for "Immer erlauben"
+                                # (`guardrails.card_rule`): only a plain hold
+                                # offers it.
+                                held_by = card_guardrail(
+                                    decision.context,
+                                    connection=call_key,
+                                    tool=auth_tc.name,
+                                    gate=gate_verdict,
+                                )
                                 ar = await raise_approval(
                                     db,
                                     tenant_id=tenant_id,
@@ -4036,6 +4046,7 @@ async def run_agent(
                                                 auth_tc.name, routed=auth_tc.name != tc.name
                                             ),
                                         ),
+                                        **({"guardrail": held_by} if held_by else {}),
                                         **({"record_url": link} if link else {}),
                                         **(hold_terms[1] if hold_terms is not None else {}),
                                         **(await _held_file_terms(tc.name, tc.arguments)),

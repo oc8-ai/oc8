@@ -189,6 +189,7 @@ from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.copilot.door import chat_door, door_of
 from oc8.edition.tools import edition_offer, registered_edition_tool
 from oc8.guardrails import runtime as guardrail_runtime
+from oc8.guardrails.card_rule import card_guardrail
 from oc8.guardrails.runtime import GuardrailContext
 from oc8.metering import record_usage
 from oc8.metering.usage import usage_member_id
@@ -4160,6 +4161,20 @@ async def _dispatch_one_tool(
                         ),
                     }
                     if gate_verdict is not None and gate_verdict.scope is not None
+                    else {}
+                ),
+                # Why the call is held, for "Immer erlauben"
+                # (`guardrails.card_rule`), as the in-process engine stores it.
+                **(
+                    {"guardrail": held_by}
+                    if (
+                        held_by := card_guardrail(
+                            decision.context,
+                            connection=conn.name if conn is not None else None,
+                            tool=tc.name,
+                            gate=gate_verdict,
+                        )
+                    )
                     else {}
                 ),
                 **({"record_url": link} if link else {}),

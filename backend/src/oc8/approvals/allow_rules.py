@@ -9,6 +9,10 @@ hold, re-checked every time it is used:
 * the card is the member's own (`is_member_owned`, owner == rule's member);
 * the held call is `write` tier, read off the card's stored `risk_tier` --
   destructive, irreversible and outward calls never are, whatever a rule says;
+* a plain hold raised it, read off the card's stored `guardrail`
+  (`guardrails.card_rule.ELIGIBLE_SOURCES`, or the gate's per-host web ask) --
+  never a condition, doubt, a rule not yet in effect, an admin limit or a
+  skill threshold, whose approval a standing one must not skip;
 * the member may still decide the card now: the same checks the chat's
   decision door (`api/v1/chat_direct_access.py`) and `decide_approval` apply.
 
@@ -16,6 +20,9 @@ The answer goes through `decide_approval` like any person's, so the audit
 line, the resume and the department's stage after the person
 (`department_after_person`) are the ordinary ones: a rule decides the
 person's card and never the department's.
+
+Whoever may edit the agent gets one of the agent's rules instead
+(`guardrails.card_rule`); a rule row here stays a personal approval.
 
 Rule rows are read and written here only. Approval rows are loaded through
 `approvals/repo.py`.
@@ -42,6 +49,7 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member
 from oc8.db.base import uuid7
+from oc8.guardrails.card_rule import ELIGIBLE_SOURCES, WEB_SOURCE, card_source
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +93,11 @@ def rule_eligible(approval: m.ApprovalRequest) -> bool:
     without `connection_id`: the engine stores None for a core tool and the
     connection's id otherwise, and leaves it out for a connection tool whose
     connection it could not resolve -- which must not share a core tool's
-    rule key."""
+    rule key. And only a plain hold: a card whose stored `guardrail` names
+    a source in `ELIGIBLE_SOURCES`, or the gate's ask for a web host (which
+    names its host); a card that names no source is never eligible."""
     payload = approval.payload or {}
+    source = card_source(approval)
     return (
         approval.action_type == "tool_send"
         # A rule is keyed by the agent; a card no agent raised (a flow
@@ -97,6 +108,9 @@ def rule_eligible(approval: m.ApprovalRequest) -> bool:
         and isinstance(payload.get("tool"), str)
         and bool(payload.get("tool"))
         and "connection_id" in payload
+        and (
+            source in ELIGIBLE_SOURCES or (source == WEB_SOURCE and _scope_of(approval) is not None)
+        )
     )
 
 
