@@ -14,6 +14,12 @@ from oc8.modelrouter.audio_duration import stated_seconds
 
 # ----------------------------------------------------------------- builders
 
+_GUID_TAIL = b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
+PCM_GUID = b"\x01\x00" + _GUID_TAIL
+FLOAT_GUID = b"\x03\x00" + _GUID_TAIL
+#: KSDATAFORMAT_SUBTYPE_MPEG: a compressed codec in a WAV wrapper.
+MPEG_GUID = b"\x50\x00" + _GUID_TAIL
+
 
 def wav(
     seconds: float,
@@ -23,12 +29,16 @@ def wav(
     bits: int = 16,
     tag: int = 1,
     byte_rate: int | None = None,
+    block_align: int | None = None,
+    subformat: bytes = PCM_GUID,
     pad_to: int | None = None,
 ) -> bytes:
-    block_align = channels * bits // 8
-    rate = byte_rate if byte_rate is not None else sample_rate * block_align
-    data_size = int(seconds * sample_rate * block_align)
-    fmt = struct.pack("<HHIIHH", tag, channels, sample_rate, rate, block_align, bits)
+    align = block_align if block_align is not None else channels * bits // 8
+    rate = byte_rate if byte_rate is not None else sample_rate * align
+    data_size = int(seconds * sample_rate * align)
+    fmt = struct.pack("<HHIIHH", tag, channels, sample_rate, rate, align, bits)
+    if tag == 0xFFFE:
+        fmt += struct.pack("<HHI", 22, bits, 0) + subformat
     body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt
     body += b"data" + struct.pack("<I", data_size) + b"\0" * data_size
     out = b"RIFF" + struct.pack("<I", len(body)) + body
@@ -111,6 +121,9 @@ def test_wav_states_its_data_size_over_its_byte_rate() -> None:
     # Float and extensible PCM are believed too.
     assert stated_seconds("audio/wav", wav(3, tag=3, bits=32)) == pytest.approx(3.0)
     assert stated_seconds("audio/wav", wav(3, tag=0xFFFE)) == pytest.approx(3.0)
+    assert stated_seconds("audio/wav", wav(3, tag=0xFFFE, bits=32, subformat=FLOAT_GUID)) == (
+        pytest.approx(3.0)
+    )
 
 
 def test_a_wav_whose_header_does_not_hold_together_states_nothing() -> None:
@@ -119,6 +132,10 @@ def test_a_wav_whose_header_does_not_hold_together_states_nothing() -> None:
     # PCM, but the byte rate is not sample rate x block align.
     assert stated_seconds("audio/wav", wav(30, byte_rate=10**9)) is None
     assert stated_seconds("audio/wav", wav(30, byte_rate=100)) is None
+    # Extensible, but the SubFormat is not PCM or float.
+    assert stated_seconds("audio/wav", wav(30, tag=0xFFFE, subformat=MPEG_GUID)) is None
+    # A block align that is not channels x bits / 8, the byte rate made to match it.
+    assert stated_seconds("audio/wav", wav(30, block_align=64)) is None
     assert stated_seconds("audio/wav", b"RIFF") is None
     assert stated_seconds("audio/wav", b"") is None
 

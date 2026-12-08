@@ -9,7 +9,8 @@ only and never lets it lower a charge below the conservative size estimate.
 
 Readers by media type (parameters already stripped):
 
-- WAV: PCM or float `fmt ` (tags 1, 3, 0xFFFE) whose byte rate is
+- WAV: PCM or float `fmt ` (tags 1, 3, or 0xFFFE with a PCM/float
+  SubFormat) whose block align is `channels * bits / 8` and byte rate
   `sample_rate * block_align`; the `data` chunk's size / byte rate.
 - MP4 / M4A: the `moov/mvhd` box's duration / timescale.
 - FLAC: STREAMINFO total samples / sample rate.
@@ -60,7 +61,13 @@ def _u64be(data: Data, at: int) -> int:
 
 # ------------------------------------------------------------------ WAV
 
-_WAV_TAGS: Final = frozenset({1, 3, 0xFFFE})
+_WAVE_FORMAT_EXTENSIBLE: Final = 0xFFFE
+_WAV_TAGS: Final = frozenset({1, 3, _WAVE_FORMAT_EXTENSIBLE})
+#: The KSDATAFORMAT_SUBTYPE GUIDs (as stored) an extensible WAV may carry:
+#: PCM and IEEE float. Anything else is a compressed codec in a WAV wrapper.
+#: Data1's high half, Data2 and Data3 (little-endian), then Data4.
+_GUID_TAIL: Final = b"\x00\x00" + b"\x00\x00" + b"\x10\x00" + b"\x80\x00\x00\xaa\x00\x38\x9b\x71"
+_WAV_SUBFORMATS: Final = frozenset({b"\x01\x00" + _GUID_TAIL, b"\x03\x00" + _GUID_TAIL})
 
 
 def _wav(data: Data) -> float | None:
@@ -69,11 +76,6 @@ def _wav(data: Data) -> float | None:
         return None
     byte_rate, data_size = found
     return data_size / byte_rate
-
-
-def _wav_byte_rate(data: Data) -> int | None:
-    found = _wav_parts(data)
-    return found[0] if found else None
 
 
 def _wav_parts(data: Data) -> tuple[int, int] | None:
@@ -90,10 +92,20 @@ def _wav_parts(data: Data) -> tuple[int, int] | None:
             if size < 16 or body + 16 > len(data):
                 return None
             tag = _u16le(data, body)
+            channels = _u16le(data, body + 2)
             sample_rate = _u32le(data, body + 4)
             rate = _u32le(data, body + 8)
             block_align = _u16le(data, body + 12)
+            bits = _u16le(data, body + 14)
             if tag not in _WAV_TAGS or rate == 0 or rate != sample_rate * block_align:
+                return None
+            if bits % 8 or block_align != channels * bits // 8:
+                return None
+            if tag == _WAVE_FORMAT_EXTENSIBLE and (
+                size < 40
+                or body + 40 > len(data)
+                or bytes(data[body + 24 : body + 40]) not in _WAV_SUBFORMATS
+            ):
                 return None
             byte_rate = rate
         elif chunk == b"data":
@@ -323,8 +335,9 @@ _READERS: Final[dict[str, Callable[[Data], float | None]]] = {
 
 
 #: The most bytes per second a real recording of each format holds: Opus
-#: 256 kbit/s, MP3/AAC 320 kbit/s, FLAC 1.6 Mbit/s. A stated duration is never
-#: believed below `size / this` (`plausible_floor_seconds`).
+#: 256 kbit/s, MP3/AAC 320 kbit/s, FLAC 1.6 Mbit/s, WAV 768 000 B/s (48 kHz
+#: 32-bit 4 channels; fixed, never the file's own byte rate). A stated
+#: duration is never believed below `size / this` (`plausible_floor_seconds`).
 _MAX_BYTES_PER_SECOND: Final = {
     "audio/ogg": 32_000,
     "audio/webm": 32_000,
@@ -335,18 +348,18 @@ _MAX_BYTES_PER_SECOND: Final = {
     "audio/m4a": 40_000,
     "audio/flac": 200_000,
     "audio/x-flac": 200_000,
+    "audio/wav": 768_000,
+    "audio/x-wav": 768_000,
+    "audio/wave": 768_000,
 }
-_WAV_KINDS: Final = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
 
 
 def plausible_floor_seconds(kind: str, size: int, data: Data) -> float | None:
     """The shortest `size` bytes of `kind` can really play: the size at the
-    format's highest plausible bitrate (a PCM WAV at its own validated byte
-    rate). None for a format without a ceiling."""
-    if kind in _WAV_KINDS:
-        rate = _wav_byte_rate(data) if data else None
-    else:
-        rate = _MAX_BYTES_PER_SECOND.get(kind)
+    format's highest plausible bitrate. None for a format without a ceiling.
+    `data` is unused: the ceiling is the format's, never the file's claim."""
+    del data
+    rate = _MAX_BYTES_PER_SECOND.get(kind)
     return size / rate if rate else None
 
 

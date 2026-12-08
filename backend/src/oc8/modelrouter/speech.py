@@ -44,6 +44,7 @@ speech settings (0 switches the feature off for members).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime as dt
 import io
@@ -57,6 +58,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from zoneinfo import ZoneInfo
 
+import httpx
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -596,6 +598,11 @@ def _view(audio: bytes | io.BytesIO) -> Iterator[bytes | memoryview]:
 #: never locks the member out for longer.
 INFLIGHT_TTL_S: Final = 330
 _INFLIGHT_PREFIX: Final = "speech:inflight"
+#: The hard limit on one provider call, the format retry included: well
+#: inside the slot's TTL, so the slot never expires while a call runs.
+PROVIDER_DEADLINE_S: Final = INFLIGHT_TTL_S - 30
+#: A hung Redis refuses the transcription instead of stalling it.
+_REDIS_TIMEOUT_S: Final = 5.0
 #: Deletes the key only if it still holds this call's token, so a call that
 #: outlived its TTL never frees a slot another call has since taken.
 _RELEASE: Final = (
@@ -623,7 +630,12 @@ async def _one_at_a_time(tenant_id: uuid.UUID, member_id: uuid.UUID | None) -> A
 
     key = inflight_key(tenant_id, member_id)
     token = secrets.token_hex(16)
-    client = redis.from_url(get_settings().redis_url, decode_responses=True)
+    client = redis.from_url(
+        get_settings().redis_url,
+        decode_responses=True,
+        socket_timeout=_REDIS_TIMEOUT_S,
+        socket_connect_timeout=_REDIS_TIMEOUT_S,
+    )
     try:
         try:
             got = await client.set(key, token, nx=True, ex=INFLIGHT_TTL_S)
@@ -686,9 +698,17 @@ async def transcribe(
             agent_id=agent_id,
             department_id=department_id,
         )
-        result = await adapter.transcribe(
-            audio, model=cfg.model, content_type=content_type, language=language
-        )
+        # A timeout or a cancellation keeps the reservation as the charge: the
+        # provider may have done the work, so nothing is settled or refunded.
+        try:
+            async with asyncio.timeout(PROVIDER_DEADLINE_S):
+                result = await adapter.transcribe(
+                    audio, model=cfg.model, content_type=content_type, language=language
+                )
+        except TimeoutError as exc:
+            raise httpx.ReadTimeout(
+                f"the speech provider took longer than {PROVIDER_DEADLINE_S} seconds"
+            ) from exc
         reported = _valid_seconds(result.seconds) or 0.0
         charged = max(1, math.ceil(reported)) if reported else fallback
         await _settle(

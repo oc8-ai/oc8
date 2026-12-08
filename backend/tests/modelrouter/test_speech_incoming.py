@@ -21,6 +21,7 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.modelrouter.adapters.openai import OpenAIAdapter
 from oc8.modelrouter.adapters.openai_compatible import OpenAICompatibleAdapter
+from oc8.modelrouter.audio_duration import stated_seconds
 from oc8.modelrouter.speech import (
     AUDIO_TYPES,
     MAX_AUDIO_BYTES,
@@ -33,7 +34,15 @@ from oc8.modelrouter.speech import (
     unreported_charge,
 )
 from tests.conftest import AppSessionFactory
-from tests.modelrouter.test_audio_duration import flac, mp3_xing, mp4, ogg_opus, wav, webm
+from tests.modelrouter.test_audio_duration import (
+    MPEG_GUID,
+    flac,
+    mp3_xing,
+    mp4,
+    ogg_opus,
+    wav,
+    webm,
+)
 from tests.modelrouter.test_speech import (  # noqa: F401  (autouse key and Redis fixtures)
     _AUDIO,
     _FakeAudioServer,
@@ -95,13 +104,37 @@ async def test_a_stated_duration_never_falls_below_the_formats_highest_bitrate()
         ("audio/mp4", mp4(1, pad=400_000), 40_000),
         ("audio/mpeg", mp3_xing(38, pad=400_000), 40_000),
         ("audio/flac", flac(1, pad=2_000_000), 200_000),
-        # A PCM WAV at its own validated byte rate (16 kHz mono: 32 000 B/s).
-        ("audio/wav", wav(1, pad_to=320_000), 32_000),
+        # WAV at a fixed 768 000 B/s, never the file's own byte rate.
+        ("audio/wav", wav(1, pad_to=7_680_000), 768_000),
     ]
     for mime, data, ceiling in cases:
         assert estimate_seconds(len(data), mime, None, data=data) == pytest.approx(
             len(data) / ceiling
         ), mime
+
+
+async def test_an_extensible_wav_with_a_codec_and_a_forged_rate_is_not_believed() -> None:
+    """WAVE_FORMAT_EXTENSIBLE carrying a compressed SubFormat, whose byte
+    rate is forged huge to state a tiny length: the header is refused, so the
+    estimate is the size at 16 kbit/s -- and even a believed WAV header is
+    floored at the fixed 768 000 B/s, not at the file's own rate."""
+    huge = 48_000 * 4_000
+    forged = wav(
+        0.001,
+        tag=0xFFFE,
+        sample_rate=48_000,
+        subformat=MPEG_GUID,
+        byte_rate=huge,
+        block_align=4_000,
+        pad_to=600_000,
+    )
+    assert stated_seconds("audio/wav", forged) is None
+    assert estimate_seconds(len(forged), "audio/wav", None, data=forged) == pytest.approx(
+        len(forged) / 2_000
+    )
+    # Even PCM with a large, self-consistent byte rate is floored at 768 000 B/s.
+    loud = wav(0.01, sample_rate=96_000, channels=8, bits=32, pad_to=7_680_000)
+    assert estimate_seconds(len(loud), "audio/wav", None, data=loud) >= len(loud) / 768_000
 
 
 async def test_the_reported_duration_cap_sits_at_the_lowest_plausible_bitrate() -> None:
@@ -373,6 +406,97 @@ async def _redis_client(url: str) -> Any:
     return redis.from_url(url, decode_responses=True)
 
 
+async def test_a_provider_past_the_deadline_is_a_timeout_and_keeps_the_reservation(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """The whole call, format retry included, ends well inside the slot's
+    TTL; a timeout is a provider error and charges the reservation."""
+    import asyncio
+
+    import httpx
+
+    from oc8.modelrouter import speech
+    from oc8.modelrouter.speech import inflight_key
+
+    async def hangs(self: Any, *_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(speech, "PROVIDER_DEADLINE_S", 0.2)
+    monkeypatch.setattr(OpenAICompatibleAdapter, "transcribe", hangs)
+    assert speech.INFLIGHT_TTL_S - 30 > 0
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    await _limited_tenant(app_session, tenant)
+    async with app_session(tenant) as db:
+        with pytest.raises(httpx.TimeoutException):
+            await transcribe_incoming(
+                db,
+                tenant_id=tenant,
+                member_id=member,
+                audio=_audio(_OGG, 2_000 * 30),
+                mime="audio/ogg",
+                origin="channel",
+            )
+    async with app_session(tenant) as db:
+        rows = await _usage(db, tenant)
+    assert [r.platform_units for r in rows] == [30]
+    client = await _redis_client(redis_url)
+    try:
+        assert await client.exists(inflight_key(tenant, member)) == 0
+    finally:
+        await client.aclose()
+
+
+async def test_the_deadline_sits_inside_the_slot() -> None:
+    from oc8.modelrouter.speech import INFLIGHT_TTL_S, PROVIDER_DEADLINE_S
+
+    assert PROVIDER_DEADLINE_S == INFLIGHT_TTL_S - 30
+
+
+async def test_a_cancelled_call_keeps_its_reservation_and_frees_the_slot(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """The caller went away mid-call: the provider may have done the work,
+    so the reservation is the charge -- nothing settled, nothing refunded."""
+    import asyncio
+
+    from oc8.modelrouter.speech import inflight_key
+
+    started = asyncio.Event()
+
+    async def slow(self: Any, *_a: Any, **_k: Any) -> Any:
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "transcribe", slow)
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    await _limited_tenant(app_session, tenant)
+
+    async def go() -> None:
+        async with app_session(tenant) as db:
+            await transcribe_incoming(
+                db,
+                tenant_id=tenant,
+                member_id=member,
+                audio=_audio(_OGG, 2_000 * 30),
+                mime="audio/ogg",
+                origin="channel",
+            )
+
+    task = asyncio.ensure_future(go())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    async with app_session(tenant) as db:
+        rows = await _usage(db, tenant)
+    assert [r.platform_units for r in rows] == [30]
+    client = await _redis_client(redis_url)
+    try:
+        assert await client.exists(inflight_key(tenant, member)) == 0
+    finally:
+        await client.aclose()
+
+
 async def test_an_expired_slot_does_not_block(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, redis_url: str
 ) -> None:
@@ -386,7 +510,7 @@ async def test_an_expired_slot_does_not_block(
     await _limited_tenant(app_session, tenant)
     client = await _redis_client(redis_url)
     try:
-        await client.set(inflight_key(tenant, member), "crashed-call", px=100)
+        await client.set(inflight_key(tenant, member), "crashed-call")
 
         async def go() -> None:
             async with app_session(tenant) as db:
@@ -401,6 +525,8 @@ async def test_an_expired_slot_does_not_block(
 
         with pytest.raises(TranscriptionInProgress):
             await go()
+        # The crashed call's slot then runs out (its TTL, shortened here).
+        await client.pexpire(inflight_key(tenant, member), 50)
         await asyncio.sleep(0.2)
         await go()
         assert await client.exists(inflight_key(tenant, member)) == 0
