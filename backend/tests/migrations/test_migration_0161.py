@@ -26,7 +26,6 @@ def _row(tenant: uuid.UUID, token_hash: str) -> m.MemberSession:
         member_id=uuid.uuid4(),
         family_id=uuid.uuid4(),
         token_hash=token_hash,
-        role="member",
         expires_at=dt.datetime.now(tz=dt.UTC) + dt.timedelta(days=30),
     )
 
@@ -47,7 +46,6 @@ async def test_the_table_exists() -> None:
         "member_id",
         "family_id",
         "token_hash",
-        "role",
         "password_fp",
         "user_agent",
         "expires_at",

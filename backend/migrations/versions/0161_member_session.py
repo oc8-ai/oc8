@@ -29,7 +29,6 @@ def upgrade() -> None:
             member_id uuid NOT NULL,
             family_id uuid NOT NULL,
             token_hash text NOT NULL,
-            role text NOT NULL,
             password_fp text,
             user_agent text NOT NULL DEFAULT '',
             expires_at timestamptz NOT NULL,

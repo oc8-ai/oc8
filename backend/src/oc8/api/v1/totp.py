@@ -207,8 +207,7 @@ async def mint_full_session(
 ) -> PasswordSessionResponse:
     """Exchange a passed challenge for the real session. Every second-factor
     verify route ends here, so they mint exactly the same token -- and set
-    the same remember cookie a password-only sign-in gets (`oc8.auth.remember`),
-    with the same role claim."""
+    the same remember cookie a password-only sign-in gets (`oc8.auth.remember`)."""
     provider = get_identity_provider()
     # role=principal.role, NOT re-resolved from anywhere else: the challenge
     # token already carries whatever role `password_login` (Task 7) originally
@@ -230,9 +229,7 @@ async def mint_full_session(
     # Its own transaction: the verify routes commit `db` before calling this,
     # which ends the tenant binding that transaction carried.
     async with tenant_session(principal.tenant_id) as tx:
-        await remember.remember_device(
-            tx, request, response, member_id=member_id, role=principal.role
-        )
+        await remember.remember_device(tx, request, response, member_id=member_id)
     return PasswordSessionResponse(token=token, principal=new_principal, member_id=str(member_id))
 
 

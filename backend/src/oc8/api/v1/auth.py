@@ -1066,7 +1066,7 @@ async def password_setup(
         password_hash=password_hash,
     )
     async with tenant_session(org.id) as db:
-        await remember.remember_device(db, request, response, member_id=member_id, role="org_admin")
+        await remember.remember_device(db, request, response, member_id=member_id)
 
     # Verify the token to return principal info
     principal = provider.verify(token)
@@ -1081,6 +1081,24 @@ async def password_setup(
             else None
         ),
     )
+
+
+def password_login_role() -> str:
+    """The role claim of a session a password proves: at sign-in and at every
+    remembered-device refresh, one definition so the two cannot drift apart.
+
+    The token's `role` claim only matters when `org_member.role_id IS NULL`
+    (see authz/authority.py's module docstring: an assigned role_id is an
+    OVERRIDE that makes this claim irrelevant). It used to be hardcoded to
+    "org_admin" -- meaning EVERY password-authenticated member with no
+    explicitly assigned role silently held all 52 permissions, not just the
+    ones an admin actually granted them. MEMBER_ROLE resolves to the empty
+    permission set (see permissions.py's BUILTIN_ROLE_PERMISSIONS), the
+    correct fail-closed floor: a member who should have real access gets an
+    explicit role_id via PUT /members/{id}/role, same as any other role
+    assignment in this system.
+    """
+    return MEMBER_ROLE
 
 
 @router.post(
@@ -1149,17 +1167,7 @@ async def password_login(
             detail="Invalid email or password.",
         )
 
-    # The token's `role` claim only matters when `org_member.role_id IS NULL`
-    # (see authz/authority.py's module docstring: an assigned role_id is an
-    # OVERRIDE that makes this claim irrelevant). It used to be hardcoded to
-    # "org_admin" -- meaning EVERY password-authenticated member with no
-    # explicitly assigned role silently held all 52 permissions, not just the
-    # ones an admin actually granted them. MEMBER_ROLE resolves to the empty
-    # permission set (see permissions.py's BUILTIN_ROLE_PERMISSIONS), the
-    # correct fail-closed floor: a member who should have real access gets an
-    # explicit role_id via PUT /members/{id}/role, same as any other role
-    # assignment in this system.
-    token_role = MEMBER_ROLE
+    token_role = password_login_role()
 
     # Standalone 2FA design: does this member need TOTP before a full
     # session? Checked AFTER password verification succeeds (never before --
@@ -1223,7 +1231,7 @@ async def password_login(
     # Only here, at a full session: never for the challenge or enrolment
     # tokens above, which have proven the password alone.
     async with tenant_session(org.id) as db:
-        await remember.remember_device(db, request, response, member_id=member_id, role=token_role)
+        await remember.remember_device(db, request, response, member_id=member_id)
     principal = provider.verify(token)
     return PasswordSessionResponse(
         token=token,
@@ -1338,7 +1346,8 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
 
     No bearer: this is what a browser calls when its access token is gone or
     expired. The cookie is rotated (`oc8.auth.remember`), and the token is
-    minted as a sign-in mints it: the role claim of that sign-in, the current
+    minted as a password sign-in mints it: `password_login_role()` (never a
+    role stored at sign-in; an assigned `role_id` still overrides), the current
     password fingerprint, and the same second-factor gate -- a member who was
     removed, changed their password since, or now owes a second factor
     enrolment is signed out on this device (its family revoked) and answered
@@ -1376,7 +1385,7 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
         token = mint_password_session(
             tenant_id=org.id,
             subject=member.subject,
-            role=session.role,
+            role=password_login_role(),
             password_hash=member.password_hash,
         )
         remember.set_cookie(response, request, new_raw, session.expires_at)

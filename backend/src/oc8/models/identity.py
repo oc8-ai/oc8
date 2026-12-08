@@ -348,8 +348,10 @@ class MemberSession(Base, PkMixin, TenantMixin, TimestampMixin):
     revoking it signs that device out, and a rotated token coming back after
     the grace means it was copied: the whole family is revoked.
 
-    `role` and `password_fp` are what the sign-in minted the session with, so a
-    refresh carries the same role claim and refuses once the password changed.
+    `password_fp` names the password the sign-in proved, so a refresh refuses
+    once it changed. No role is stored: a refresh mints the role claim a
+    password sign-in gets (`oc8.api.v1.auth.password_login_role`), so a
+    privileged claim of one sign-in is never kept alive for weeks.
     """
 
     __tablename__ = "member_session"
@@ -357,7 +359,6 @@ class MemberSession(Base, PkMixin, TenantMixin, TimestampMixin):
     member_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     token_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    role: Mapped[str] = mapped_column(Text, nullable=False)
     password_fp: Mapped[str | None] = mapped_column(Text)
     #: A short label of the browser that signed in (at most 120 characters).
     user_agent: Mapped[str] = mapped_column(

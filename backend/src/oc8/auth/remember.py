@@ -99,13 +99,11 @@ async def _prune(db: AsyncSession, member_id: uuid.UUID, now: dt.datetime) -> No
     )
 
 
-async def issue(
-    db: AsyncSession, member_id: uuid.UUID, user_agent: str | None, *, role: str
-) -> str:
+async def issue(db: AsyncSession, member_id: uuid.UUID, user_agent: str | None) -> str:
     """Start a new device sign-in for the member; returns the raw token.
 
-    `role` is the role claim the sign-in minted, carried over by every
-    refresh exactly as a second-factor answer carries it over."""
+    No role is stored: a refresh mints the role claim a password sign-in
+    gets today (`password_login_role`), never one a sign-in once carried."""
     member = await db.get(m.OrgMember, member_id)
     if member is None or member.deleted_at is not None or member.password_hash is None:
         raise RememberRefused()
@@ -118,7 +116,6 @@ async def issue(
             member_id=member_id,
             family_id=uuid7(),
             token_hash=_hash(raw),
-            role=role,
             password_fp=password_fingerprint(member.password_hash),
             user_agent=device_label(user_agent),
             expires_at=now + _lifetime(),
@@ -167,7 +164,6 @@ async def rotate(db: AsyncSession, raw: str) -> tuple[m.MemberSession, str]:
         member_id=row.member_id,
         family_id=row.family_id,
         token_hash=_hash(successor_raw),
-        role=row.role,
         password_fp=row.password_fp,
         user_agent=row.user_agent,
         expires_at=now + _lifetime(),
@@ -290,7 +286,6 @@ async def remember_device(
     response: Response,
     *,
     member_id: uuid.UUID,
-    role: str,
 ) -> None:
     """At a full sign-in: start a device session and set its cookie. Does
     nothing when the feature is off or another identity provider signs in.
@@ -298,7 +293,7 @@ async def remember_device(
     if not enabled():
         return
     try:
-        raw = await issue(db, member_id, request.headers.get("user-agent"), role=role)
+        raw = await issue(db, member_id, request.headers.get("user-agent"))
     except RememberRefused:
         return  # no member with a password: nothing a refresh could ever accept
     set_cookie(response, request, raw, dt.datetime.now(tz=dt.UTC) + _lifetime())

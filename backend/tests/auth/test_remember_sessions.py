@@ -438,8 +438,8 @@ async def test_refresh_rotates_and_mints_a_session_like_a_sign_in(
     claims = _claims(token)
     assert claims["sub"] == "admin@example.com"
     assert claims["tenant_id"] == str(ACME_TENANT_ID)
-    # The role claim carries over from the sign-in, as a 2FA answer does.
-    assert claims["role"] == _claims(setup.json()["token"])["role"]
+    # The role claim is what a password login gets today, never one stored.
+    assert claims["role"] == MEMBER_ROLE
     assert claims["kind"] == "operator" and claims["scopes"] == []
     async with app_session(ACME_TENANT_ID) as db:
         member = (
@@ -457,6 +457,50 @@ async def test_refresh_rotates_and_mints_a_session_like_a_sign_in(
     # And the rotated cookie refreshes again (sliding).
     again = await _refresh(client, rotated)
     assert again.status_code == 200, again.text
+
+
+async def test_a_setup_session_refreshes_to_the_member_floor_not_org_admin(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    """Setup mints its one token with `org_admin`; a remembered device must
+    not keep that claim alive for weeks. It refreshes to MEMBER_ROLE."""
+    setup = await _setup_admin(client)
+    assert _claims(setup.json()["token"])["role"] == "org_admin"
+    r = await _refresh(client, _remember(setup))
+    assert r.status_code == 200, r.text
+    assert _claims(r.json()["token"])["role"] == MEMBER_ROLE
+
+
+async def test_an_admin_by_role_id_keeps_admin_rights_after_a_refresh(
+    client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
+) -> None:
+    """Admin rights come from the assigned `role_id`, which overrides the
+    claim on every request -- so the floor claim costs the admin nothing."""
+    setup = await _setup_admin(client)
+    async with app_session(ACME_TENANT_ID) as db:
+        role_id = (
+            await db.execute(
+                select(m.OrgMember.role_id).where(m.OrgMember.subject == "admin@example.com")
+            )
+        ).scalar_one()
+    assert role_id is not None  # setup persists the admin's role
+    r = await _refresh(client, _remember(setup))
+    token = r.json()["token"]
+    assert _claims(token)["role"] == MEMBER_ROLE
+    client.cookies.clear()
+    members = await client.get("/api/v1/members", headers=_auth(token))
+    assert members.status_code == 200, members.text
+
+
+async def test_a_member_without_a_role_id_refreshes_to_no_permissions(
+    client: AsyncClient, org_in_db: m.Organization, db_session: AsyncSession
+) -> None:
+    await _setup_admin(client)
+    await _add_member(db_session, "bea@example.com")
+    r = await _refresh(client, _remember(await _login(client, "bea@example.com")))
+    token = r.json()["token"]
+    client.cookies.clear()
+    assert (await client.get("/api/v1/members", headers=_auth(token))).status_code == 403
 
 
 async def test_refresh_without_a_cookie_is_refused(
