@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from oc8 import models as m
-from oc8.agent.harness.procedures import checklist
 from oc8.config import get_settings
 from oc8.modelrouter import NeutralTool
 from oc8.skills.schema import SkillDefinition, SkillDefinitionError, parse_definition
@@ -561,6 +560,10 @@ def instruction_block(
         rules = "\n".join(f"- {g}" for g in skill.definition.prose_guardrails)
         parts.append(f"Rules you must follow:\n{rules}")
     if skill.definition.steps:
+        # Imported here: `oc8.agent` loads the engine, whose control tools
+        # import this module, so a top-level import is circular.
+        from oc8.agent.harness.procedures import checklist
+
         parts.append(checklist(skill.definition.steps, satisfied or frozenset()))
     block = localize_paths("\n\n".join(parts), skill, files_path)
     if files_path:
