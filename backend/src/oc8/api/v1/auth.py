@@ -16,7 +16,8 @@ import secrets
 import uuid
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +27,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.api.v1._serializers import member_to_dto, seat_to_dto
 from oc8.api.v1.members import _member_dto
 from oc8.audit import append_event
-from oc8.auth import DevIdentityProvider, Principal, get_identity_provider
+from oc8.auth import DevIdentityProvider, Principal, get_identity_provider, remember
 from oc8.auth.password import (
     PasswordHashingError,
     hash_password,
@@ -525,6 +526,8 @@ async def change_own_password(
         reason="changed by the member themselves",
         principal=principal,
     )
+    # A new password signs every remembered device out, this one included.
+    await remember.revoke_all(db, member.id)
     await db.commit()
 
 
@@ -940,7 +943,9 @@ async def _bootstrap_community_organization_if_empty() -> None:
         Depends(unguarded("setup is callable before any token exists; checked by endpoint"))
     ],
 )
-async def password_setup(body: PasswordSetupRequest) -> PasswordSessionResponse:
+async def password_setup(
+    body: PasswordSetupRequest, request: Request, response: Response
+) -> PasswordSessionResponse:
     """Initialize a Community/Enterprise instance with a local admin.
 
     POST /auth/setup is idempotent per-subject but fails if:
@@ -1060,6 +1065,8 @@ async def password_setup(body: PasswordSetupRequest) -> PasswordSessionResponse:
         role="org_admin",  # Initial admin
         password_hash=password_hash,
     )
+    async with tenant_session(org.id) as db:
+        await remember.remember_device(db, request, response, member_id=member_id, role="org_admin")
 
     # Verify the token to return principal info
     principal = provider.verify(token)
@@ -1081,7 +1088,9 @@ async def password_setup(body: PasswordSetupRequest) -> PasswordSessionResponse:
     response_model=PasswordSessionResponse,
     dependencies=[Depends(unguarded("login is pre-auth; all checking is inside the endpoint"))],
 )
-async def password_login(body: PasswordLoginRequest) -> PasswordSessionResponse:
+async def password_login(
+    body: PasswordLoginRequest, request: Request, response: Response
+) -> PasswordSessionResponse:
     """Authenticate a member via email + password.
 
     POST /auth/login verifies the email and password against the stored
@@ -1211,6 +1220,10 @@ async def password_login(body: PasswordLoginRequest) -> PasswordSessionResponse:
     token = mint_password_session(
         tenant_id=org.id, subject=subject, role=token_role, password_hash=password_hash
     )
+    # Only here, at a full session: never for the challenge or enrolment
+    # tokens above, which have proven the password alone.
+    async with tenant_session(org.id) as db:
+        await remember.remember_device(db, request, response, member_id=member_id, role=token_role)
     principal = provider.verify(token)
     return PasswordSessionResponse(
         token=token,
@@ -1294,6 +1307,136 @@ async def renew_session(
             auth_time=signed_in,
         )
     )
+
+
+def _no_remembered_session(request: Request) -> JSONResponse:
+    """The one refusal of a refresh: 401, and the dead cookie cleared."""
+    refused = JSONResponse({"detail": "sign in again"}, status_code=status.HTTP_401_UNAUTHORIZED)
+    remember.clear_cookie(refused, request)
+    return refused
+
+
+def _community_sessions_only() -> None:
+    if not isinstance(get_identity_provider(), DevIdentityProvider):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "sessions are kept by the identity provider")
+
+
+@router.post(
+    "/auth/session/refresh",
+    response_model=SessionRenewResponse,
+    dependencies=[
+        Depends(
+            unguarded(
+                "cookie-authenticated: the httpOnly remember cookie is the credential; "
+                "the CSRF header and same-origin Origin are checked by the endpoint"
+            )
+        )
+    ],
+)
+async def refresh_session(request: Request, response: Response) -> SessionRenewResponse | Response:
+    """Swap the device's remember cookie for a fresh access token (stay signed in).
+
+    No bearer: this is what a browser calls when its access token is gone or
+    expired. The cookie is rotated (`oc8.auth.remember`), and the token is
+    minted as a sign-in mints it: the role claim of that sign-in, the current
+    password fingerprint, and the same second-factor gate -- a member who was
+    removed, changed their password since, or now owes a second factor
+    enrolment is signed out on this device (its family revoked) and answered
+    401. A member who owes a code at sign-in passed it then: that is this
+    device's session, as for `renew`. 404 where another identity provider
+    keeps sessions, or when `remember_session_days` is 0.
+    """
+    if not remember.enabled():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "sessions are not remembered here")
+    remember.require_same_origin(request)
+    raw = request.cookies.get(remember.COOKIE_NAME)
+    if not raw:
+        return _no_remembered_session(request)
+    async with tenant_session(None) as unbound_db:
+        org = await _get_singleton_organization(unbound_db)
+    # Every return inside commits: a revoked family stays revoked.
+    async with tenant_session(org.id) as db:
+        try:
+            session, new_raw = await remember.rotate(db, raw)
+        except remember.RememberRefused:
+            return _no_remembered_session(request)
+        member = await db.get(m.OrgMember, session.member_id)
+        if (
+            member is None
+            or member.deleted_at is not None
+            or member.password_hash is None
+            or session.password_fp is None
+            or not secrets.compare_digest(
+                session.password_fp, password_fingerprint(member.password_hash)
+            )
+            or (await second_factor_gate(db, member_id=member.id)).requires_totp_enrollment
+        ):
+            await remember.revoke_family(db, session.family_id)
+            return _no_remembered_session(request)
+        token = mint_password_session(
+            tenant_id=org.id,
+            subject=member.subject,
+            role=session.role,
+            password_hash=member.password_hash,
+        )
+        remember.set_cookie(response, request, new_raw, session.expires_at)
+    return SessionRenewResponse(token=token)
+
+
+@router.post(
+    "/auth/session/sign-out",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    dependencies=[
+        Depends(
+            unguarded(
+                "cookie-authenticated: revokes only the device session of the cookie it "
+                "carries; the CSRF header and same-origin Origin are checked by the endpoint"
+            )
+        )
+    ],
+)
+async def sign_out_device(request: Request) -> Response:
+    """Sign this device out: revoke its remember session and clear the cookie.
+
+    `POST /auth/logout` stays the stateless no-op it always was: the cookie is
+    scoped to `/auth/session/*`, so it never reaches that route. Answers 204
+    with or without a cookie."""
+    _community_sessions_only()
+    remember.require_same_origin(request)
+    raw = request.cookies.get(remember.COOKIE_NAME)
+    if raw:
+        async with tenant_session(None) as unbound_db:
+            org = await _get_singleton_organization(unbound_db)
+        async with tenant_session(org.id) as db:
+            await remember.revoke_current(db, raw)
+    signed_out = Response(status_code=status.HTTP_204_NO_CONTENT)
+    remember.clear_cookie(signed_out, request)
+    return signed_out
+
+
+@router.post(
+    "/auth/sessions/revoke-all",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    dependencies=[Depends(unguarded("self-service: signs out only the caller's own devices"))],
+)
+async def revoke_all_sessions(
+    request: Request, db: DbSession, principal: CurrentPrincipal
+) -> Response:
+    """Sign out on every device ("Auf allen Geräten abmelden"): revoke every
+    remember session of the caller and clear this browser's cookie. A full
+    session only -- never a challenge or enrolment token (refused before
+    this runs, and again here) nor an agent's."""
+    _community_sessions_only()
+    if principal.kind != "operator" or principal.scopes:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only a full session can sign out")
+    member = await _own_member_or_404(db, principal)
+    await remember.revoke_all(db, member.id)
+    await db.commit()
+    signed_out = Response(status_code=status.HTTP_204_NO_CONTENT)
+    remember.clear_cookie(signed_out, request)
+    return signed_out
 
 
 @router.post(
@@ -1748,3 +1891,4 @@ async def reset_password(body: ResetPasswordRequest) -> None:
             resource={"member_id": str(member.id)},
             reason="reset by the member via an emailed link; no session was involved",
         )
+        await remember.revoke_all(db, member.id)

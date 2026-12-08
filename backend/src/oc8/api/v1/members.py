@@ -27,7 +27,7 @@ from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1._serializers import member_to_dto
 from oc8.audit import append_event
-from oc8.auth import Principal
+from oc8.auth import Principal, remember
 from oc8.auth.password import PasswordHashingError, hash_password
 from oc8.auth.second_factors import audit as audit_two_factor
 from oc8.auth.second_factors import lock_member, sign_in_address_changed
@@ -338,6 +338,7 @@ async def create_member(
             reason="password set through POST /members",
             principal=principal,
         )
+        await remember.revoke_all(db, member.id)
     elif inviter is None and not get_settings().is_dev and member.password_hash is None:
         # A re-invite (this same branch, reached again for a subject whose
         # first link leaked, went to the wrong inbox, or simply expired
@@ -460,6 +461,7 @@ async def set_member_password(
         reason="password reset by an administrator",
         principal=principal,
     )
+    await remember.revoke_all(db, member.id)
     await db.commit()
 
 
@@ -491,6 +493,8 @@ async def reset_member_two_factor(
         )
     await lock_member(db, member.id)
     await remove_all_second_factors(db, tenant_id=principal.tenant_id, member=member)
+    # A remembered device must sign in again with whatever they set up next.
+    await remember.revoke_all(db, member.id)
     await audit_two_factor(
         db,
         tenant_id=principal.tenant_id,
@@ -822,6 +826,7 @@ async def delete_member_route(
     # themselves (provider revoke best-effort, tokens and secrets deleted).
     await purge_member_connections(db, tenant_id=principal.tenant_id, member_id=member.id)
     await _spend_unused_tokens(db, tenant_id=principal.tenant_id, member_id=member.id)
+    await remember.revoke_all(db, member.id)
     await append_event(
         db,
         tenant_id=principal.tenant_id,

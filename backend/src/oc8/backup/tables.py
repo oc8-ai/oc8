@@ -59,6 +59,9 @@ EXCLUDED_TABLES: frozenset[str] = frozenset(
         "email_otp_challenge",
         # passkey challenges: single-use and five minutes long, likewise
         "passkey_challenge",
+        # remember-cookie hashes: a device's sign-in, bound to this instance;
+        # a restored one would sign a browser back in that was signed out
+        "member_session",
         # where a polled trigger's poller left off: a restored trigger takes a
         # fresh baseline instead of catching up, and the poll errors are stale
         "event_source_cursor",

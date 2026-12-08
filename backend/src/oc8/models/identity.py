@@ -31,7 +31,17 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, Integer, Text, Uuid, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -326,6 +336,40 @@ class PasskeyChallenge(Base, PkMixin, TenantMixin, TimestampMixin):
     __table_args__ = (
         CheckConstraint("purpose IN ('register','login')", name="ck_passkey_challenge_purpose"),
     )
+
+
+class MemberSession(Base, PkMixin, TenantMixin, TimestampMixin):
+    """One link of a device's "stay signed in" chain (`oc8.auth.remember`).
+
+    The browser holds the raw remember token in an httpOnly cookie; only its
+    SHA-256 is stored here. A refresh rotates it: this row is marked
+    `rotated_at` and names its successor (`replaced_by`), a new row in the same
+    `family_id` holds the next token. A family is one device's sign-in, so
+    revoking it signs that device out, and a rotated token coming back after
+    the grace means it was copied: the whole family is revoked.
+
+    `role` and `password_fp` are what the sign-in minted the session with, so a
+    refresh carries the same role claim and refuses once the password changed.
+    """
+
+    __tablename__ = "member_session"
+
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    password_fp: Mapped[str | None] = mapped_column(Text)
+    #: A short label of the browser that signed in (at most 120 characters).
+    user_agent: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    rotated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    replaced_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (UniqueConstraint("token_hash", name="uq_member_session_token_hash"),)
 
 
 class MemberDashboardLayout(Base, PkMixin, TenantMixin, TimestampMixin):
