@@ -19,7 +19,8 @@ model, with the audio seconds (rounded up) or the characters as platform units
 counts them. Rows are append-only: a call first reserves its estimate as a
 usage row (`_reserve`). Reading aloud is never refunded. Dictation is the one
 exception: it is settled to the duration the provider reports (`_settle`), by
-appending the difference -- a charge when longer, a credit when shorter.
+appending the difference -- a charge when longer, a credit when shorter -- and
+credited back in full when the provider refuses the audio with a 4xx.
 Audio is never stored.
 
 Every audio source -- chat dictation, a channel's voice message, an uploaded
@@ -351,7 +352,8 @@ async def _reserve(
     the lock, so neither the lock nor a transaction spans the provider call,
     and a parallel request sees this reservation. A failed call keeps its
     reservation; reading aloud is never refunded. The one exception is
-    dictation, settled to the provider's reported duration (`_settle`). A
+    dictation, settled to the provider's reported duration (`_settle`), or
+    credited back in full when the provider refuses the audio (a 4xx). A
     call made for nobody has no member allowance; its usage row is still
     written."""
     from oc8.db.session import tenant_session
@@ -758,8 +760,11 @@ async def _call(
             agent_id=agent_id,
             department_id=department_id,
         )
-        # A timeout or a cancellation keeps the reservation as the charge: the
-        # provider may have done the work, so nothing is settled or refunded.
+        # A timeout, a cancellation or a 5xx keeps the reservation as the
+        # charge: the provider may have done the work, so nothing is settled
+        # or refunded. A 4xx is the provider refusing the audio (a format it
+        # does not take): no work was done, so the reservation is credited
+        # back in full, at its own timestamp like any credit.
         try:
             async with asyncio.timeout(PROVIDER_DEADLINE_S):
                 result = await adapter.transcribe(
@@ -769,6 +774,20 @@ async def _call(
             raise httpx.ReadTimeout(
                 f"the speech provider took longer than {PROVIDER_DEADLINE_S} seconds"
             ) from exc
+        except httpx.HTTPStatusError as exc:
+            if 400 <= exc.response.status_code < 500:
+                await _settle(
+                    tenant_id=tenant_id,
+                    provider=provider,
+                    model=model,
+                    usage=None,
+                    units=-reserved,
+                    reserved_at=reserved_at,
+                    member_id=member_id,
+                    agent_id=agent_id,
+                    department_id=department_id,
+                )
+            raise
         reported = _valid_seconds(result.seconds) or 0.0
         charged = max(1, math.ceil(reported)) if reported else fallback
         await _settle(

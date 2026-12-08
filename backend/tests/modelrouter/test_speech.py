@@ -930,3 +930,54 @@ async def test_speakable_is_linear_on_adversarial_markdown() -> None:
         start = time.perf_counter()
         speakable(text)
         assert time.perf_counter() - start < 0.2, text[:20]
+
+
+# ------------------------------------------------ a refusal by the provider
+
+
+def _refusing(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    async def send(client: Any, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        await request.aread()
+        return httpx.Response(
+            status, json={"error": {"message": "Invalid file format."}}, request=request
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+
+async def test_a_provider_refusal_credits_the_reservation_back(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 4xx (an unsupported format: aac or amr on OpenAI's Whisper) means the
+    provider did no work: the member does not pay for audio it rejected. The
+    credit is booked at the reservation's timestamp, like any credit."""
+    _refusing(monkeypatch, 400)
+    tenant = uuid.uuid4()
+    audio = b"x" * (2_000 * 10)
+    async with app_session(tenant) as db:
+        await _tenant(db, tenant)
+        with pytest.raises(httpx.HTTPStatusError):
+            await transcribe(
+                db, tenant_id=tenant, audio=audio, content_type="audio/aac", language=None
+            )
+        rows = await _usage(db, tenant)
+    assert sorted(r.platform_units for r in rows) == [-10, 10]
+    assert len({r.ts for r in rows}) == 1
+
+
+@pytest.mark.parametrize("status", [500, 503])
+async def test_a_provider_failure_keeps_the_reservation(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """A 5xx may come after the work was done: the reservation stands."""
+    _refusing(monkeypatch, status)
+    tenant = uuid.uuid4()
+    audio = b"x" * (2_000 * 10)
+    async with app_session(tenant) as db:
+        await _tenant(db, tenant)
+        with pytest.raises(httpx.HTTPStatusError):
+            await transcribe(
+                db, tenant_id=tenant, audio=audio, content_type="audio/webm", language=None
+            )
+        rows = await _usage(db, tenant)
+    assert [r.platform_units for r in rows] == [10]
