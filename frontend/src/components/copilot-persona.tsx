@@ -20,7 +20,7 @@ export function CopilotAvatar({ state, size = 32 }: { state: MascotState; size?:
       data-avatar-state={state}
       className={cn(
         "relative inline-block shrink-0",
-        state === "working" && "motion-safe:animate-pulse",
+        state === "working" && "octopus-breathe",
         state === "paused" && "opacity-50 grayscale",
       )}
       style={{ width: size, height: size }}

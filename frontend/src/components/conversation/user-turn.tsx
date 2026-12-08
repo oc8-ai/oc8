@@ -5,6 +5,7 @@ import { ChatMarkdown } from "@/components/chat-markdown";
 import { downloadFileAttachment } from "@/lib/api";
 import { answersOf } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 import { kindIcon } from "./context-icons";
 import { QuestionSummary } from "./question-card";
@@ -44,6 +45,7 @@ export function UserTurn({
   onEdit,
   onSave,
   onSwitch,
+  fresh = false,
 }: {
   turn: UserTurnModel;
   viewerMemberId: string | null;
@@ -54,8 +56,13 @@ export function UserTurn({
   onSave?: (text: string) => Promise<unknown>;
   /** In a message tree: show the sibling with this id (PUT …/leaf). */
   onSwitch?: (messageId: string) => void;
+  /** Just sent from the composer, not loaded from history: it rises into
+   *  place once, on first appearance. Read at mount, so a re-render or the
+   *  send landing never replays it. */
+  fresh?: boolean;
 }) {
   const t = useT();
+  const [rises] = useState(fresh);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -90,7 +97,7 @@ export function UserTurn({
 
   return (
     <article
-      className="turn-in group flex flex-col items-end gap-1"
+      className={cn(rises ? "own-rise" : "turn-in", "group flex flex-col items-end gap-1")}
       aria-label={
         answered
           ? t("Answers to the questions", "Antworten auf die Fragen")

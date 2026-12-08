@@ -91,6 +91,26 @@ describe("UserTurn", () => {
     expect(screen.queryByText("Ada")).toBeNull();
   });
 
+  it("rises once for a message just sent, and not for history or on re-render", () => {
+    const message = { ...base, id: "u9", role: "user" as const, content: "hello there" };
+    const turn = { kind: "user" as const, key: "u9", message };
+    const props = { viewerMemberId: null, canEdit: false, onEdit: vi.fn() };
+    const history = wrap(<UserTurn turn={turn} {...props} />);
+    expect(screen.getByRole("article")).not.toHaveClass("own-rise");
+    expect(screen.getByRole("article")).toHaveClass("turn-in");
+    history.unmount();
+
+    const { rerender } = wrap(<UserTurn turn={turn} fresh {...props} />);
+    expect(screen.getByRole("article")).toHaveClass("own-rise");
+    // The send landing flips `fresh` off; the element must not lose or replay it.
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <UserTurn turn={turn} {...props} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("article")).toHaveClass("own-rise");
+  });
+
   it("offers Edit and resend only when allowed", () => {
     const onEdit = vi.fn();
     const message = { ...base, id: "u1", role: "user" as const, content: "typo here" };

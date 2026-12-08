@@ -1125,6 +1125,7 @@ function ConversationBody(props: ConversationProps) {
       <UserTurn
         turn={turn}
         viewerMemberId={viewerId}
+        fresh={sending?.id === turn.key}
         canEdit={
           inTree
             ? !readOnly &&

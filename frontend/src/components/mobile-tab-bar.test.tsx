@@ -139,6 +139,46 @@ describe("MobileTabBar", () => {
     expect(within(tab).getByText("3")).toBeInTheDocument();
   });
 
+  it("pops the badge when the count rises, not when it falls or stays", () => {
+    const view = render(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={2} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    const again = (n: number) =>
+      view.rerender(
+        <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+          <MobileTabBar workCount={n} showsCopilot showsRuns />
+        </MobileNavContext.Provider>,
+      );
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+    again(3);
+    expect(screen.getByTestId("tab-badge")).toHaveClass("badge-pop");
+    again(1);
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+    again(1);
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+  });
+
+  it("springs the icon of a tab that becomes current, not on first load", () => {
+    m.pathname = "/copilot";
+    const view = render(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    expect(view.container.querySelector(".tab-spring")).toBeNull();
+    m.pathname = "/activity";
+    view.rerender(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    const runs = screen.getByRole("link", { name: "Runs" });
+    expect(runs.querySelector(".tab-spring")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Copilot" }).querySelector(".tab-spring")).toBeNull();
+  });
+
   it("shows no badge when nothing waits", () => {
     renderBar(0);
     const tab = screen.getByRole("link", { name: "Approvals" });

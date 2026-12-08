@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -42,6 +42,7 @@ import {
 } from "@/lib/hooks";
 import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { scopedAlwaysAllow } from "@/lib/always-allow";
+import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
@@ -196,6 +197,14 @@ export function ApprovalsWidgetBody({
   const [kindFilter, setKindFilter] = useState<"all" | Kind>("all");
   const [deptFilter, setDeptFilter] = useState<string | null>(null);
   const [decided, setDecided] = useState<DecidedRow[]>([]);
+  // A just-decided item stays in the queue for ~600 ms with its check (or
+  // cross) before it leaves. The decision is already sent by then.
+  const [leaving, setLeaving] = useState<{ row: Row; outcome: DecidedRow["outcome"] }[]>([]);
+  const timers = useRef<number[]>([]);
+  useEffect(() => {
+    const pending = timers.current;
+    return () => pending.forEach((id) => window.clearTimeout(id));
+  }, []);
 
   const decide = useDecideApproval();
   const answer = useAnswerClarification();
@@ -299,15 +308,16 @@ export function ApprovalsWidgetBody({
           decision === "approve" ? t("Approved", "Zugestimmt") : t("Rejected", "Abgelehnt"),
         );
       }
-      setDecided((prev) => [
-        {
-          id: a.id,
-          kind: "approval",
-          title: a.title,
-          outcome: decision === "approve" ? "approved" : "rejected",
-        },
-        ...prev,
-      ]);
+      const outcome = decision === "approve" ? "approved" : "rejected";
+      haptic(decision === "approve" ? "success" : "warning");
+      const leavingRow = rows.find((r) => r.id === a.id);
+      if (leavingRow) {
+        setLeaving((prev) => [{ row: leavingRow, outcome }, ...prev]);
+        timers.current.push(
+          window.setTimeout(() => setLeaving((prev) => prev.filter((l) => l.row.id !== a.id)), 600),
+        );
+      }
+      setDecided((prev) => [{ id: a.id, kind: "approval", title: a.title, outcome }, ...prev]);
       setSelectedId(null);
     } catch (e) {
       const code = builderRefusalCode(e);
@@ -485,7 +495,7 @@ export function ApprovalsWidgetBody({
 
       <div className="flex-1 overflow-y-auto">
         <div className="divide-y divide-border">
-          {filtered.length === 0 && !loadError && (
+          {filtered.length === 0 && leaving.length === 0 && !loadError && (
             <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
               <Sparkles className="h-5 w-5 text-primary" />
               <div className="text-sm">
@@ -500,6 +510,16 @@ export function ApprovalsWidgetBody({
               </div>
             </div>
           )}
+          {leaving.map((l) => (
+            <QueueRow
+              key={l.row.id}
+              row={l.row}
+              active={false}
+              showDepartment={departmentOptions.length > 1}
+              outcome={l.outcome}
+              onOpen={() => undefined}
+            />
+          ))}
           {filtered.map((r) => (
             <QueueRow
               key={r.id}
@@ -587,15 +607,55 @@ function Pill({
 // row below it -- never `sticky` inside an unbounded box, where it floated
 // over the middle of the content.
 
+/** The check (approved) or cross (rejected) drawn over a row that was just decided. */
+function DecisionMark({ outcome }: { outcome: DecidedRow["outcome"] }) {
+  const rejected = outcome === "rejected";
+  return (
+    <span
+      data-testid="decision-mark"
+      aria-hidden
+      className="absolute inset-0 z-10 grid place-items-center bg-background/80"
+    >
+      <span
+        className={cn(
+          "decision-pop grid size-9 place-items-center rounded-full",
+          rejected
+            ? "bg-[color:var(--status-error)]/15 text-[color:var(--status-error)]"
+            : "bg-[color:var(--status-running)]/15 text-[color:var(--status-running)]",
+        )}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          className="size-5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          {rejected ? (
+            <path className="decision-draw" d="M7 7l10 10M17 7L7 17" pathLength="24" />
+          ) : (
+            <path className="decision-draw" d="M5 12.5l4.5 4.5L19 7.5" pathLength="24" />
+          )}
+        </svg>
+      </span>
+    </span>
+  );
+}
+
 function QueueRow({
   row,
   active,
   showDepartment,
+  outcome,
   onOpen,
 }: {
   row: Row;
   active: boolean;
   showDepartment: boolean;
+  /** Set while a decided row is on its way out: shows the check or cross. */
+  outcome?: DecidedRow["outcome"];
   onOpen: () => void;
 }) {
   const t = useT();
@@ -604,11 +664,15 @@ function QueueRow({
     <button
       type="button"
       onClick={onOpen}
+      disabled={!!outcome}
+      data-outcome={outcome}
       className={cn(
-        "flex w-full items-start gap-3 px-4 py-3 text-left transition",
+        "relative flex w-full items-start gap-3 px-4 py-3 text-left transition",
         active ? "bg-primary/5" : "hover:bg-muted/30",
+        outcome && "decision-leave",
       )}
     >
+      {outcome && <DecisionMark outcome={outcome} />}
       <AskerAvatar agentId={row.agentId} size={36} squircle />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">

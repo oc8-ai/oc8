@@ -44,6 +44,7 @@ import {
 } from "@/lib/chat-commands";
 import { useContextSearch, type ContextItem } from "@/lib/conversation-api";
 import { useCan } from "@/lib/governance-hooks";
+import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
 import type { ReasoningLevel } from "@/lib/reasoning-levels";
 import { cn } from "@/lib/utils";
@@ -437,6 +438,7 @@ export function Composer(props: ComposerProps) {
     const sent = { text, attachmentIds: attachments.map((a) => a.id), contextRefs: refs };
     if (queueing) props.onSendAfter?.(sent);
     else props.onSend(sent);
+    haptic("tap");
     setAttachments([]);
     setRefs([]);
     setError(null);
