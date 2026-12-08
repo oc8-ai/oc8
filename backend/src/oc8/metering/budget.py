@@ -391,8 +391,7 @@ async def trigger_budget_hard_stop(
             "action_type": incident.action_type,
             "status": incident.status,
             # Carried in the envelope on purpose: the caller commits, not us,
-            # so a fresh session reading this row would see nothing (see
-            # EventBus._push_payload).
+            # so a fresh session reading this row would see nothing.
             "title": incident.title,
             "detail": incident.detail,
         },

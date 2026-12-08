@@ -42,6 +42,7 @@ async def deliver(
     messenger_text: str | None = None,
     neutral_text: str | None = None,
     push_body: str | None = None,
+    messenger: bool = True,
 ) -> None:
     members = list(member_ids)
     title_de, body_de = title[1], body[1]
@@ -79,6 +80,8 @@ async def deliver(
         message_to = [
             mid for mid in members if mid not in settings or settings[mid].messenger_enabled
         ]
+        if not messenger:
+            message_to = []
     except Exception:
         logger.warning("could not read notification settings (kind=%s)", kind, exc_info=True)
     if push_to:

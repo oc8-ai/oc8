@@ -1,11 +1,14 @@
 import { createFileRoute, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChatHeaderActions, SidePanelHost, SidePanelProvider } from "@/edition/slots";
 import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
 import { CopilotSidebar } from "@/components/conversation/copilot-sidebar";
-import { CopilotAvatar, CopilotPersonaHeader } from "@/components/copilot-persona";
+import { CopilotPersonaHeader, CopilotPhoneMenu } from "@/components/copilot-persona";
+import { useCopilotPhoneHeader } from "@/components/copilot-phone-header";
+import { CopilotGreeting } from "@/components/copilot-greeting";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
 import { useWorkRail } from "@/components/copilot-work-rail";
 import { isPlainClick } from "@/components/conversation/object-links";
@@ -252,15 +255,29 @@ export function CopilotPage({
     openSession(null);
     setTemporaryNew(true);
   };
+  // On a phone the shell's header is this page's header: it draws the face,
+  // the name and "New chat", and this page fills its slot (see
+  // CopilotPhoneHeader).
+  const phoneHeader = useCopilotPhoneHeader();
+  const inShellHeader = phoneHeader.claimed;
+  const newChatRef = phoneHeader.newChat;
+  const [workSheetOpen, setWorkSheetOpen] = useState(false);
+  useEffect(() => {
+    if (!inShellHeader) return;
+    newChatRef.current = () => openSession(null);
+    return () => {
+      newChatRef.current = null;
+    };
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const { data: current } = useChatSession(sessionId);
   const mobile = useIsMobile();
   // Agent ideas for this tenant's systems first (Copilot Agent Builder §3.6),
   // then the Copilot's own ways in.
+  const { data: me, isPending: authPending } = useAuth();
   const { lang } = useLang();
   const { data: ideas = [] } = useAgentIdeas(may("copilot:use"));
   if (!may("copilot:use")) return null; // nav is the main gate; defense in depth
-  const name = profile?.displayName ?? "Copilot";
   const pick = (text: { en: string; de: string }) => (lang === "de" ? text.de : text.en);
   const starters = [
     ...ideas.map((idea) => ({
@@ -280,15 +297,11 @@ export function CopilotPage({
       agentMode
       promptStarters={starters}
       emptyState={
-        <div className="flex flex-col items-center gap-3 pt-12 pb-6 text-center">
-          <CopilotAvatar state={mascotState(profile?.status ?? "ready")} size={64} />
-          <p className="text-sm text-foreground">
-            {t(
-              "I'm {name}. Tell me what to keep an eye on and I'll take it from there.",
-              "Ich bin {name}. Sag mir, was ich im Blick behalten soll, den Rest übernehme ich.",
-            ).replace("{name}", name)}
-          </p>
-        </div>
+        <CopilotGreeting
+          displayName={me?.displayName}
+          ready={!authPending}
+          avatarState={mascotState(profile?.status ?? "ready")}
+        />
       }
     />
   ) : (
@@ -368,21 +381,41 @@ export function CopilotPage({
       )}
     </CopilotPersonaHeader>
   );
+  const phoneTools = (
+    <>
+      {sidebar}
+      <ChatHeaderActions sessionId={sessionId} readOnly={!!current?.readOnly} />
+      <CopilotPhoneMenu
+        onOpenWork={() => setWorkSheetOpen(true)}
+        waiting={profile?.status === "waiting" ? profile.activeCount : 0}
+      />
+      <Sheet open={workSheetOpen} onOpenChange={setWorkSheetOpen}>
+        <SheetContent side="bottom" className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]">
+          <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
+          <CopilotWorkPanel />
+        </SheetContent>
+      </Sheet>
+    </>
+  );
   return (
     <SidePanelProvider>
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         {!mobile && sidebar}
         <section className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-border">
-          <div data-testid="copilot-chat-header" className="border-b border-border px-4 py-3">
-            {mobile ? (
-              <div className="flex items-center gap-1">
-                {sidebar}
-                <div className="min-w-0 flex-1">{persona}</div>
-              </div>
-            ) : (
-              persona
-            )}
-          </div>
+          {inShellHeader ? (
+            phoneHeader.slot && createPortal(phoneTools, phoneHeader.slot)
+          ) : (
+            <div data-testid="copilot-chat-header" className="border-b border-border px-4 py-3">
+              {mobile ? (
+                <div className="flex items-center gap-1">
+                  {sidebar}
+                  <div className="min-w-0 flex-1">{persona}</div>
+                </div>
+              ) : (
+                persona
+              )}
+            </div>
+          )}
           {foreignOwner && <ForeignSessionNotice agentId={foreignOwner} />}
           {linkedGone && !pinNote && (
             <p

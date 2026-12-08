@@ -218,7 +218,7 @@ describe("Composer", () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
-  it("sends to the running run while busy, keeps Stop, and Enter never stops (Ruling 52)", () => {
+  it("sends to the running run while busy, gives the slot back to Stop when the draft is empty, and Enter never stops (Ruling 52)", () => {
     const onSend = vi.fn();
     const onStop = vi.fn();
     render(<Harness busy sendWhileBusy onSend={onSend} onStop={onStop} />);
@@ -231,7 +231,14 @@ describe("Composer", () => {
       contextRefs: [],
     });
     expect(onStop).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    // The send and Stop share one slot: the menu (with Stop in it) while
+    // there is text ...
+    expect(screen.queryByRole("button", { name: "Stop the answer" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    expect(screen.getByRole("menuitem", { name: "Stop the answer" })).toBeInTheDocument();
+    // ... Stop itself when there is none.
+    fireEvent.change(box, { target: { value: "" } });
+    expect(screen.queryByRole("button", { name: "Send while it answers" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Stop the answer" }));
     expect(onStop).toHaveBeenCalledTimes(1);
   });

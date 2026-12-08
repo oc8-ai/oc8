@@ -25,6 +25,7 @@ import { useAgent } from "@/lib/hooks-agent-detail";
 import { useGovernance, useMayManageAgent } from "@/lib/governance-hooks";
 import { sourcesOf, useChatMessages, type RunActivityDTO } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 import { ActionButton } from "./action-button";
 import { liveArtifactsId } from "./artifacts/context";
@@ -152,6 +153,13 @@ export function AssistantTurn({
   const { data: fetchedRun } = useTurnRun(suppliedRun ? null : sessionId, runId);
   const run = suppliedRun ?? fetchedRun;
   const live = showingLive && !!run && !TERMINAL.has(run.state);
+  // The buttons under the answer exist once the run is over and there is an
+  // answer (or other answers to page to); the row fades in with them.
+  const hasActions = !live && (!!message || total > 1);
+  // Room is kept for the row while an answer is still to come: the run is
+  // writing, not loaded yet, or done and its message is on its way. A run
+  // that failed or was interrupted brings none, so it gives the room back.
+  const answerExpected = !run || !TERMINAL.has(run.state) || run.state === "done";
   // A run that is not a chat turn (a timeline run) has no answer message:
   // once it has ended, its output is the answer.
   const answer = message
@@ -284,9 +292,18 @@ export function AssistantTurn({
       {message && <MessageParts message={message} renderers={partRenderers} />}
       {!editionSources && <Sources sources={sources} highlighted={highlighted} />}
       {footer}
-      {!live && (message || total > 1) && (
-        <div className="flex items-center gap-1">
-          {total > 1 && (
+      {/* Here from the first word, at its final height and unseen, so the
+          buttons fading in when the answer ends move nothing under it. */}
+      {(hasActions || (showingLive && answerExpected)) && (
+        <div
+          data-testid="turn-actions"
+          aria-hidden={!hasActions || undefined}
+          className={cn(
+            "flex min-h-9 flex-wrap items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none",
+            hasActions ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
+        >
+          {!live && total > 1 && (
             <span className="inline-flex items-center gap-0.5 text-xs text-muted-foreground">
               <ActionButton
                 label={t("Previous answer", "Vorherige Antwort")}
@@ -305,7 +322,7 @@ export function AssistantTurn({
               </ActionButton>
             </span>
           )}
-          {message && (
+          {!live && message && (
             <>
               <ActionButton
                 label={copied ? t("Copied", "Kopiert") : t("Copy answer", "Antwort kopieren")}
@@ -357,7 +374,7 @@ export function AssistantTurn({
               )}
             </>
           )}
-          {message && (
+          {!live && message && (
             <MessageActions message={message} sessionId={sessionId} readOnly={readOnly} />
           )}
         </div>

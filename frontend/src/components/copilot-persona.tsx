@@ -1,5 +1,11 @@
-import { Pause, Play, UserRound } from "lucide-react";
+import { Briefcase, MoreHorizontal, Pause, Play, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { mascotState, statusLabel } from "@/lib/copilot-status";
@@ -14,7 +20,7 @@ export function CopilotAvatar({ state, size = 32 }: { state: MascotState; size?:
       data-avatar-state={state}
       className={cn(
         "relative inline-block shrink-0",
-        state === "working" && "motion-safe:animate-pulse",
+        state === "working" && "octopus-breathe",
         state === "paused" && "opacity-50 grayscale",
       )}
       style={{ width: size, height: size }}
@@ -98,5 +104,67 @@ export function CopilotPersonaHeader({
       )}
       {children}
     </div>
+  );
+}
+
+/** The Copilot page's controls that do not fit a phone's one-line header:
+ *  Pause/Resume, the profile and the work panel, behind one "..." button. */
+export function CopilotPhoneMenu({
+  onOpenProfile,
+  onOpenWork,
+  waiting,
+}: {
+  onOpenProfile?: () => void;
+  onOpenWork: () => void;
+  /** Items waiting on the member: shown on the button and on "Work". */
+  waiting: number;
+}) {
+  const t = useT();
+  const { data: profile } = useCopilotProfile();
+  const pause = usePauseCopilot();
+  const resume = useResumeCopilot();
+  const paused = profile?.pausedAt != null;
+  const busy = pause.isPending || resume.isPending;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={t("More", "Mehr")}
+        className="relative grid h-10 w-10 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:text-foreground focus:outline-none"
+      >
+        <MoreHorizontal className="h-4 w-4" aria-hidden />
+        {waiting > 0 && (
+          // Waiting on you: the orange dot (DESIGN.md).
+          <span
+            aria-hidden
+            className="absolute right-2 top-2 size-2 rounded-full bg-status-warning"
+          />
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuItem onSelect={onOpenWork} className="gap-2">
+          <Briefcase className="h-4 w-4" aria-hidden />
+          <span className="flex-1">{t("Work", "Arbeit")}</span>
+          {waiting > 0 && <span className="text-xs tabular-nums">{waiting}</span>}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={busy}
+          onSelect={() => (paused ? resume.mutate() : pause.mutate())}
+          className="gap-2"
+        >
+          {paused ? (
+            <Play className="h-4 w-4" aria-hidden />
+          ) : (
+            <Pause className="h-4 w-4" aria-hidden />
+          )}
+          {paused ? t("Resume", "Fortsetzen") : t("Pause", "Pausieren")}
+        </DropdownMenuItem>
+        {onOpenProfile && (
+          <DropdownMenuItem onSelect={onOpenProfile} className="gap-2">
+            <UserRound className="h-4 w-4" aria-hidden />
+            {t("Profile", "Profil")}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

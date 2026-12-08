@@ -5117,8 +5117,7 @@ async def execute_control_tool(
                 "approval_id": str(approval.id),
                 "agent_id": str(agent.id),
                 # Carried in the envelope on purpose: the executor commits, not
-                # us, so a fresh session reading this row would see nothing
-                # (see EventBus._push_payload).
+                # us, so a fresh session reading this row would see nothing.
                 "title": approval.title,
                 "detail": approval.detail,
             },

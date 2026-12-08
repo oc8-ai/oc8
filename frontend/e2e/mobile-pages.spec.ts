@@ -281,6 +281,17 @@ for (const [path, title] of PAGES) {
   });
 }
 
+test("a plain text-sm field on another page is 16px, so iOS does not zoom", async ({
+  page: tab,
+}) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto("/audit");
+  const field = tab.getByPlaceholder("Category");
+  await expect(field).toBeVisible();
+  const size = await field.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(size).toBeGreaterThanOrEqual(16);
+});
+
 test("an approval holding a mail wraps its tool name and body", async ({ page: tab }) => {
   await signedInWithMockApi(tab, pageFixtures());
   await tab.goto(`/approvals?approval=${APPROVAL_ID}`);
@@ -328,6 +339,36 @@ test("the install hint shows once, at the top, clear of the tab bar", async ({ p
   await expect(hint).toHaveCount(0);
   await tab.reload();
   await expect(tab.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  await expect(hint).toHaveCount(0);
+});
+
+test("on a desktop-sized window the install hint is one slim row with an install button", async ({
+  page: tab,
+}) => {
+  await tab.setViewportSize({ width: 1280, height: 800 });
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto("/agents");
+  await expect(tab.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  const hint = tab.getByRole("complementary", { name: "Install oc8" });
+  // Chromium offers its install prompt: the hint takes it over. Offered
+  // until the page has hydrated and caught it (the server-rendered page is
+  // visible a moment before the app listens).
+  await expect(async () => {
+    await tab.evaluate(() => {
+      window.dispatchEvent(
+        Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
+          prompt: () => Promise.resolve(),
+          userChoice: Promise.resolve({ outcome: "dismissed" }),
+        }),
+      );
+    });
+    await expect(hint).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  await expect(hint).toContainText("Install oc8 as an app");
+  await expect(hint.getByRole("button", { name: "Install" })).toBeVisible();
+  expect((await hint.boundingBox())!.height).toBeLessThan(64);
+  expect(await overflowing(tab)).toEqual([]);
+  await hint.getByRole("button", { name: "Dismiss" }).click();
   await expect(hint).toHaveCount(0);
 });
 

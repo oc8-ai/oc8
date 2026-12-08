@@ -2883,6 +2883,8 @@ class NotificationSettingDTO(CamelModel):
         "agent.message",
         "batch.finished",
         "flow.finished",
+        "approval.created",
+        "clarification.created",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

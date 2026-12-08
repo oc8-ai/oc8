@@ -16,14 +16,16 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
       children,
       to,
       className,
+      onClick,
       ...rest
     }: {
       children?: ReactNode;
       to?: string;
       className?: string;
+      onClick?: () => void;
       "aria-current"?: "page";
     }) => (
-      <a href={to} className={className} aria-current={rest["aria-current"]}>
+      <a href={to} className={className} onClick={onClick} aria-current={rest["aria-current"]}>
         {children}
       </a>
     ),
@@ -137,6 +139,84 @@ describe("MobileTabBar", () => {
     renderBar(3);
     const tab = screen.getByRole("link", { name: /Approvals/ });
     expect(within(tab).getByText("3")).toBeInTheDocument();
+  });
+
+  it("pops the badge when the count rises, not when it falls or stays", () => {
+    const view = render(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={2} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    const again = (n: number) =>
+      view.rerender(
+        <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+          <MobileTabBar workCount={n} showsCopilot showsRuns />
+        </MobileNavContext.Provider>,
+      );
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+    again(3);
+    expect(screen.getByTestId("tab-badge")).toHaveClass("badge-pop");
+    again(1);
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+    again(1);
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+  });
+
+  it("springs the icon of a tab that becomes current, not on first load", () => {
+    m.pathname = "/copilot";
+    const view = render(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    expect(view.container.querySelector(".tab-spring")).toBeNull();
+    m.pathname = "/activity";
+    view.rerender(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    const runs = screen.getByRole("link", { name: "Runs" });
+    expect(runs.querySelector(".tab-spring")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Copilot" }).querySelector(".tab-spring")).toBeNull();
+  });
+
+  it("does not pop the badge for the first count after load", () => {
+    renderBar(4);
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+  });
+
+  it("takes the badge baseline from the first loaded count", () => {
+    const bar = (n: number, ready: boolean) => (
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={n} workCountReady={ready} showsCopilot showsRuns />
+      </MobileNavContext.Provider>
+    );
+    const view = render(bar(0, false));
+    view.rerender(bar(4, true));
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+    view.rerender(bar(5, true));
+    expect(screen.getByTestId("tab-badge")).toHaveClass("badge-pop");
+  });
+
+  it("buzzes on a press of a tab, not when the current tab changes by itself", () => {
+    const vibrate = vi.fn(() => true);
+    vi.stubGlobal("navigator", { vibrate });
+    m.pathname = "/copilot";
+    const view = render(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    m.pathname = "/activity";
+    view.rerender(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    expect(vibrate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("link", { name: "Copilot" }));
+    expect(vibrate).toHaveBeenCalledWith(10);
   });
 
   it("shows no badge when nothing waits", () => {

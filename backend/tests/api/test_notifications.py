@@ -163,6 +163,8 @@ async def test_settings_defaults_and_round_trip(client: AsyncClient) -> None:
         "agent.message": (True, True),
         "batch.finished": (True, True),
         "flow.finished": (True, True),
+        "approval.created": (True, True),
+        "clarification.created": (True, True),
     }
     put = [{"kind": "run.failed", "pushEnabled": False, "messengerEnabled": True}]
     assert (await client.put(f"{BASE}/settings", json=put, headers=h)).status_code == 200
@@ -175,12 +177,41 @@ async def test_settings_defaults_and_round_trip(client: AsyncClient) -> None:
     assert {s["kind"]: s["pushEnabled"] for s in r.json()}["run.failed"] is False
 
 
+async def test_settings_accept_and_return_the_approval_and_question_kinds(
+    client: AsyncClient,
+) -> None:
+    h = _headers("inbox-new-kinds")
+    put = [
+        {"kind": "approval.created", "pushEnabled": False, "messengerEnabled": True},
+        {"kind": "clarification.created", "pushEnabled": True, "messengerEnabled": False},
+    ]
+    r = await client.put(f"{BASE}/settings", json=put, headers=h)
+    assert r.status_code == 200
+    got = {s["kind"]: (s["pushEnabled"], s["messengerEnabled"]) for s in r.json()}
+    assert got["approval.created"] == (False, True)
+    assert got["clarification.created"] == (True, False)
+    assert got["run.failed"] == (True, True)
+    r = await client.get(f"{BASE}/settings", headers=h)
+    got = {s["kind"]: (s["pushEnabled"], s["messengerEnabled"]) for s in r.json()}
+    assert got["approval.created"] == (False, True)
+    assert got["clarification.created"] == (True, False)
+
+
 async def test_settings_put_rejects_more_than_every_kind_or_duplicate_kinds(
     client: AsyncClient,
 ) -> None:
     h = _headers("inbox-cap")
     one = {"kind": "run.failed", "pushEnabled": False, "messengerEnabled": False}
-    kinds = ("board.available", "run.failed", "approval.decided", "batch.finished", "flow.finished")
+    kinds = (
+        "board.available",
+        "run.failed",
+        "approval.decided",
+        "agent.message",
+        "batch.finished",
+        "approval.created",
+        "clarification.created",
+        "flow.finished",
+    )
     every = [{**one, "kind": k} for k in kinds]
     assert (await client.put(f"{BASE}/settings", json=every, headers=h)).status_code == 200
     r = await client.put(f"{BASE}/settings", json=[*every, one], headers=h)

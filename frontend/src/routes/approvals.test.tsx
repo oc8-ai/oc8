@@ -82,6 +82,16 @@ describe("/approvals", () => {
     expect(screen.getByText("Refund a customer")).toBeInTheDocument();
   });
 
+  it("says the question was handled when a linked question is already gone", async () => {
+    mockQueue();
+    const { ApprovalsPage } = await import("./approvals");
+    render(<ApprovalsPage approval="0a0a0a0a-0000-4000-8000-000000000000" isQuestion />, {
+      wrapper,
+    });
+    expect(screen.getByText(/this question has already been handled/i)).toBeInTheDocument();
+    expect(screen.queryByText(HANDLED)).not.toBeInTheDocument();
+  });
+
   it("says nothing about the linked approval while the queue is loading", async () => {
     mockQueue({ pending: true });
     const { ApprovalsPage } = await import("./approvals");
@@ -108,5 +118,15 @@ describe("/approvals", () => {
     expect(validate({ approval: "../../members/x" })).toEqual({});
     expect(validate({ approval: ["a"] })).toEqual({});
     expect(validate({})).toEqual({});
+  });
+
+  it("keeps a question search param the same way", async () => {
+    const { Route } = await import("./approvals");
+    const validate = (
+      Route as unknown as { validateSearch: (s: Record<string, unknown>) => unknown }
+    ).validateSearch;
+    expect(validate({ question: PENDING_ID })).toEqual({ question: PENDING_ID });
+    expect(validate({ question: "../../members/x" })).toEqual({});
+    expect(validate({ question: 42 })).toEqual({});
   });
 });

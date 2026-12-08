@@ -319,7 +319,8 @@ describe("a message queued behind a running answer", () => {
     await screen.findByRole("button", { name: "Web" });
     const box = screen.getByRole("textbox", { name: /Message/ });
     fireEvent.change(box, { target: { value: "then April" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send after" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Send after/ }));
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith("/runs/r1/inputs", {
         text: "then April",
@@ -328,7 +329,8 @@ describe("a message queued behind a running answer", () => {
       }),
     );
     fireEvent.change(box, { target: { value: "only March" } });
-    fireEvent.click(screen.getByRole("button", { name: "Steer now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Steer now/ }));
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith("/runs/r1/inputs", {
         text: "only March",

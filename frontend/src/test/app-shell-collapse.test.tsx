@@ -17,7 +17,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const routerState = vi.hoisted(() => ({ pathname: "/agents" }));
 
@@ -78,6 +78,16 @@ vi.mock("@/components/copilot-dock", () => ({ CopilotDock: () => null }));
 vi.mock("@/components/inbox-sheets", () => ({
   NotificationsSheet: () => null,
   OPEN_NOTIFICATIONS_EVENT: "oc8:open-notifications",
+}));
+
+// Stubbed to markers: what is asserted is where the shell mounts them.
+vi.mock("@/components/install-hint", () => ({
+  InstallHint: () => <div data-testid="install-hint" />,
+}));
+vi.mock("@/components/push-enable-card", () => ({
+  PushEnableCard: ({ compact }: { compact?: boolean }) => (
+    <div data-testid="push-card" data-compact={String(!!compact)} />
+  ),
 }));
 
 import { AppShell } from "@/components/app-shell";
@@ -243,5 +253,43 @@ describe("AppShell browser chrome colour", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /switch to dark mode/i }));
     expect(colours()).toEqual(["#060b14", "#060b14"]);
+  });
+});
+
+describe("AppShell install hint and push card slot", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const atWidth = (phone: boolean) =>
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: phone && query.includes("max-width: 767px"),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+
+  it("shows both on other pages", () => {
+    atWidth(true);
+    routerState.pathname = "/agents";
+    renderShell();
+    expect(screen.getByTestId("install-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("push-card")).toHaveAttribute("data-compact", "false");
+  });
+
+  it("on the phone Copilot: only the compact push card, no install hint", () => {
+    atWidth(true);
+    routerState.pathname = "/copilot";
+    renderShell();
+    expect(screen.queryByTestId("install-hint")).not.toBeInTheDocument();
+    expect(screen.getByTestId("push-card")).toHaveAttribute("data-compact", "true");
+  });
+
+  it("on the desktop Copilot: the install hint too", () => {
+    atWidth(false);
+    routerState.pathname = "/copilot";
+    renderShell();
+    expect(screen.getByTestId("install-hint")).toBeInTheDocument();
   });
 });

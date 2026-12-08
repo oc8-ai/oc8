@@ -37,13 +37,6 @@ ALLOWED: dict[str, str] = {
     "workspace/queue.py": "the clarification half of the same door",
     "runtime/approval_resume.py": "resumes a run from an ALREADY-decided approval; no human here",
     "runtime/clarification.py": "resolves the run's own open question; no human here",
-    # `_push_payload`'s DB fallback reads the row to build a push notification's
-    # title/body -- not to show it to any one actor. The Web Push feature's own
-    # Global Constraint is that delivery is tenant-wide, matching the existing
-    # WebSocket broadcast's own scope: EXPLICITLY no per-department filtering of
-    # who receives it. Routing this through the actor-scoped repository would be
-    # wrong here, not just extra ceremony -- there is no actor to scope it to.
-    "realtime/bus.py": "builds a tenant-wide push payload; no human viewer to scope it to",
     # Not in §8's list, and admitted deliberately: `executor.py` re-reads the
     # tool_send approval for the run it is executing, to see whether the call it
     # is about to retry was already answered. There is no person in that path and

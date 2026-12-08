@@ -267,6 +267,9 @@ async def wake_input_wait(db: AsyncSession, run: m.AgentRun) -> bool:
                 for clar in open_rows:
                     clar.answer = INPUT_WAIT_CANCELLED_ANSWER
                     clar.status = "answered"
+                from oc8.notifications.events import on_clarifications_answered
+
+                await on_clarifications_answered(db, fresh.tenant_id, [c.id for c in open_rows])
                 ctx = dict(fresh.context or {})
                 ctx.pop("pending_question", None)
                 ctx.pop("pending_questions", None)

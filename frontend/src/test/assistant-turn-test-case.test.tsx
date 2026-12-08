@@ -166,3 +166,88 @@ describe("Use as test case", () => {
     expect(document.body.contains(dialog)).toBe(true);
   });
 });
+
+describe("The row of buttons under an answer", () => {
+  it("is there while the answer is written, unseen and at its final height, and shown after", () => {
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AssistantTurn
+          sessionId="s"
+          turn={{ kind: "assistant", key: "a", replyToId: "u1", variants: [], liveRunId: "r2" }}
+          run={{ id: "r2", agentId: "ag-1", state: "running", steps: 0, toolCalls: [] } as never}
+        />
+      </QueryClientProvider>,
+    );
+    const live = screen.getByTestId("turn-actions");
+    expect(live).toHaveAttribute("aria-hidden", "true");
+    expect(live.className).toMatch(/\bopacity-0\b/);
+    expect(live.className).toMatch(/\bmin-h-9\b/);
+    expect(live.className).toMatch(/\bflex-wrap\b/);
+    expect(screen.queryByRole("button", { name: "Copy answer" })).toBeNull();
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <AssistantTurn
+          sessionId="s"
+          turn={{
+            kind: "assistant",
+            key: "a",
+            replyToId: "u1",
+            variants: [message],
+            liveRunId: null,
+          }}
+        />
+      </QueryClientProvider>,
+    );
+    const done = screen.getByTestId("turn-actions");
+    expect(done).not.toHaveAttribute("aria-hidden");
+    expect(done.className).toMatch(/\bopacity-100\b/);
+    expect(done.className).toMatch(/motion-reduce:transition-none/);
+    expect(screen.getByRole("button", { name: "Copy answer" })).toBeInTheDocument();
+  });
+
+  const runOf = (state: string) =>
+    ({ id: "r2", agentId: "ag-1", state, steps: 0, toolCalls: [] }) as never;
+  function turnAt(state: string, answered: boolean) {
+    return (
+      <QueryClientProvider client={new QueryClient()}>
+        <AssistantTurn
+          sessionId="s"
+          turn={{
+            kind: "assistant",
+            key: "a",
+            replyToId: "u1",
+            variants: answered ? [message] : [],
+            liveRunId: answered ? null : "r2",
+          }}
+          run={answered ? undefined : runOf(state)}
+        />
+      </QueryClientProvider>
+    );
+  }
+
+  it("is visible only once its buttons are there: the run ends before the answer arrives", () => {
+    const { rerender } = render(turnAt("running", false));
+    expect(screen.getByTestId("turn-actions").className).toMatch(/\bopacity-0\b/);
+    // The run succeeded, the message list has not been refetched yet: the
+    // room stays, still unseen and empty.
+    rerender(turnAt("done", false));
+    const waiting = screen.getByTestId("turn-actions");
+    expect(waiting.className).toMatch(/\bopacity-0\b/);
+    expect(waiting).toHaveAttribute("aria-hidden", "true");
+    expect(waiting).toBeEmptyDOMElement();
+    // The answer lands: the row comes with its buttons.
+    rerender(turnAt("done", true));
+    const row = screen.getByTestId("turn-actions");
+    expect(row.className).toMatch(/\bopacity-100\b/);
+    expect(row).toContainElement(screen.getByRole("button", { name: "Copy answer" }));
+  });
+
+  it("gives its height back when the run ends without an answer", () => {
+    const { rerender } = render(turnAt("running", false));
+    expect(screen.getByTestId("turn-actions")).toBeInTheDocument();
+    rerender(turnAt("failed", false));
+    expect(screen.queryByTestId("turn-actions")).toBeNull();
+    rerender(turnAt("interrupted", false));
+    expect(screen.queryByTestId("turn-actions")).toBeNull();
+  });
+});

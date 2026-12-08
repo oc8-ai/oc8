@@ -1,4 +1,5 @@
 import { NotificationBell } from "@/components/notification-bell";
+import { useUnreadCount } from "@/lib/notifications-api";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
@@ -19,6 +20,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  SquarePen,
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
@@ -31,7 +33,7 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   DropdownMenu,
@@ -43,7 +45,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { NotificationsSheet, OPEN_NOTIFICATIONS_EVENT } from "@/components/inbox-sheets";
 import { MobileNavContext } from "@/components/mobile-nav-context";
+import {
+  CopilotPhoneHeaderContext,
+  type CopilotPhoneHeader,
+} from "@/components/copilot-phone-header";
 import { InstallHint } from "@/components/install-hint";
+import { PushEnableCard } from "@/components/push-enable-card";
 import { MobileTabBar } from "@/components/mobile-tab-bar";
 import {
   MOBILE_TAB_BAR_BOTTOM_INSET,
@@ -58,7 +65,7 @@ import { CopilotDock } from "@/components/copilot-dock";
 import { CopilotAvatar } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
-import { mascotState } from "@/lib/copilot-status";
+import { mascotState, statusLabel } from "@/lib/copilot-status";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/app-version";
 import { useAgents, useApprovals, useClarifications, useStanding } from "@/lib/hooks";
@@ -634,8 +641,8 @@ export function AppShell() {
     else setUserCollapsed(false);
   }, [onWorkspace, setUserCollapsed]);
 
-  const { data: approvals = [] } = useApprovals("pending");
-  const { data: clarifications = [] } = useClarifications();
+  const { data: approvals = [], isSuccess: approvalsLoaded } = useApprovals("pending");
+  const { data: clarifications = [], isSuccess: clarificationsLoaded } = useClarifications();
   // Sidebar notification badge over every agent, not a paginated list view.
   const { data: agentsPage } = useAgents({ pageSize: 200 });
   const agents = agentsPage?.items ?? [];
@@ -643,6 +650,7 @@ export function AppShell() {
   // a count that only knew about approvals would send somebody past a question
   // an agent has been parked on for two hours.
   const workCount = approvals.length + clarifications.length;
+  const workCountReady = approvalsLoaded && clarificationsLoaded;
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
@@ -971,7 +979,81 @@ export function AppShell() {
   const fillsHeight = pathname === "/copilot" || pathname === "/approvals";
 
   const [notifOpen, setNotifOpen] = useState(false);
+  const { data: unreadNotifications = 0 } = useUnreadCount();
   const [workOpen, setWorkOpen] = useState(false);
+
+  // The phone header on /copilot is this header (see CopilotPhoneHeader).
+  const { data: phoneCopilot } = useCopilotProfile(isMobile && can("copilot:use"));
+  const copilotName = phoneCopilot?.displayName ?? "Copilot";
+  const [copilotSlot, setCopilotSlot] = useState<HTMLElement | null>(null);
+  const newCopilotChat = useRef<(() => void) | null>(null);
+  const onCopilotPhone = isMobile && pathname === "/copilot";
+  const copilotHeader = useMemo<CopilotPhoneHeader>(
+    () => ({ claimed: onCopilotPhone, slot: copilotSlot, newChat: newCopilotChat }),
+    [onCopilotPhone, copilotSlot],
+  );
+
+  const toggleTheme = () => setTheme((mode) => (mode === "dark" ? "light" : "dark"));
+  const themeLabel =
+    theme === "dark"
+      ? t("Switch to light mode", "Zu hellem Modus wechseln")
+      : t("Switch to dark mode", "Zu dunklem Modus wechseln");
+  const signOut = () => {
+    void revokePushOnSignOut().finally(async () => {
+      // Community mode is checked first, mirroring api.ts's own
+      // 401-handling precedence: clearing the wrong key here
+      // left the community token in place, so "Sign out"
+      // reloaded straight back into the same authenticated
+      // session instead of actually signing out.
+      if (hasCommunitySession()) {
+        // Owns its own reload/SSO-redirect -- see its doc
+        // comment in api.ts. A reload here would race a pending
+        // SSO redirect and silently cancel it.
+        await logoutCommunity();
+      } else {
+        logoutDev();
+        window.location.reload();
+      }
+    });
+  };
+  const languageMenu = (triggerClassName: string, align: "end" | "start" = "end") => (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={t("Change language", "Sprache ändern")}
+        className={triggerClassName}
+      >
+        <span className="text-sm leading-none">{locales.find((l) => l.code === lang)?.flag}</span>
+        <span className="uppercase tracking-wider">{lang}</span>
+        <ChevronDown className="h-3 w-3" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align={align} className="w-48">
+        <DropdownMenuLabel className="text-[10px] uppercase tracking-widest text-muted-foreground">
+          Sprache · Language
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {locales.map((l) => (
+          <DropdownMenuItem
+            key={l.code}
+            onSelect={() => {
+              if (l.code === lang) return;
+              setLang(l.code);
+              toast.success(
+                `${t("Language switched to", "Sprache umgestellt auf")} ${l.nativeName}`,
+              );
+            }}
+            className="flex items-center gap-2 text-sm"
+          >
+            <span className="text-base leading-none">{l.flag}</span>
+            <span className="flex-1">{l.nativeName}</span>
+            <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+              {l.code}
+            </span>
+            {lang === l.code && <Check className="h-3.5 w-3.5 text-primary" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
   useEffect(() => {
     const n = () => setNotifOpen(true);
     window.addEventListener(OPEN_NOTIFICATIONS_EVENT, n);
@@ -982,328 +1064,420 @@ export function AppShell() {
 
   return (
     <MobileNavContext.Provider value={mobileNav}>
-      {/* viewport-fit=cover: header, sidebar and page keep clear of a landscape notch. */}
-      <div className="flex min-h-dvh w-full bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] text-foreground">
-        <aside
-          className={cn(
-            // Pinned to the viewport: a long menu scrolls inside the nav, and
-            // the status line with the version stays in view below it.
-            "hidden md:sticky md:top-0 md:flex md:h-dvh shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200",
-            collapsed ? "md:w-[4.25rem]" : "md:w-64",
-          )}
-        >
-          <div
+      <CopilotPhoneHeaderContext.Provider value={copilotHeader}>
+        {/* viewport-fit=cover: header, sidebar and page keep clear of a landscape notch. */}
+        <div className="flex min-h-dvh w-full bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] text-foreground">
+          <aside
             className={cn(
-              "flex items-center justify-between gap-2 py-5 pr-3 pl-6",
-              collapsed && "justify-center px-0",
+              // Pinned to the viewport: a long menu scrolls inside the nav, and
+              // the status line with the version stays in view below it.
+              "hidden md:sticky md:top-0 md:flex md:h-dvh shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200",
+              collapsed ? "md:w-[4.25rem]" : "md:w-64",
             )}
           >
-            {/* The lockup SVG already draws "oc8" as artwork (brand sheet:
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2 py-5 pr-3 pl-6",
+                collapsed && "justify-center px-0",
+              )}
+            >
+              {/* The lockup SVG already draws "oc8" as artwork (brand sheet:
               "Wordmark -- drawn artwork, not type -- never reset in a
               font") -- a second, separately-typeset "oc8" beside it was a
               duplicate wordmark, not a second brand element. Collapsed to the
               rail, there is no room for the wordmark -- rather than inventing
               a second, square mark, the toggle takes its place, so the way
               back out sits where the collapse happened. */}
-            {!collapsed && (
-              <img
-                src={theme === "dark" ? "/oc8_Logo_white.svg" : "/oc8_Logo.svg"}
-                alt="oc8"
-                className="h-9 w-auto shrink-0 select-none"
-                draggable={false}
-              />
-            )}
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              aria-expanded={!collapsed}
-              aria-label={
-                collapsed
-                  ? t("Expand sidebar", "Seitenleiste ausklappen")
-                  : t("Collapse sidebar", "Seitenleiste einklappen")
-              }
-              title={
-                collapsed
-                  ? t("Expand sidebar", "Seitenleiste ausklappen")
-                  : t("Collapse sidebar", "Seitenleiste einklappen")
-              }
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-            >
-              {collapsed ? (
-                <PanelLeftOpen className="h-4 w-4" />
-              ) : (
-                <PanelLeftClose className="h-4 w-4" />
-              )}
-            </button>
-          </div>
-          <SidebarNavigation {...navigationProps} collapsed={collapsed} />
-
-          <div
-            className={cn(
-              "border-t border-sidebar-border px-4 py-4 text-xs text-muted-foreground",
-              collapsed && "flex justify-center px-0",
-            )}
-          >
-            {collapsed ? (
-              <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
-            ) : (
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-2">
-                  <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
-                  {t("All systems operational", "Alle Systeme betriebsbereit")}
-                </span>
-                {APP_VERSION && <span className="font-mono text-xs">v{APP_VERSION}</span>}
-              </div>
-            )}
-          </div>
-        </aside>
-
-        <div
-          className={cn(
-            "flex min-w-0 flex-1 flex-col",
-            fillsHeight && "h-dvh",
-            // Room for the fixed tab bar, so no page ends under it; a page that
-            // fills the height ends above it, and its composer counts only the
-            // keyboard beyond that.
-            showsTabBar && [MOBILE_TAB_BAR_PADDING, MOBILE_TAB_BAR_BOTTOM_INSET],
-          )}
-        >
-          <header className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-border bg-background/85 px-4 py-4 backdrop-blur md:px-8">
-            {/* `min-w-[12rem]` (not `min-w-0`) on purpose: `flex-1` alone lets this
-              shrink to nothing before the fixed-width controls to its right ever
-              wrap, which crushed the title into a one-word-per-line column at a
-              few hundred px of window width rather than the row wrapping like it
-              was meant to. A real minimum forces the WHOLE block onto its own
-              line once the row is actually too narrow for both. */}
-            {isMobile && (
-              <button
-                type="button"
-                onClick={mobileNav.openNav}
-                aria-label={t("Open menu", "Menü öffnen")}
-                aria-expanded={navOpen}
-                className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground md:hidden"
-              >
-                <Menu className="h-4 w-4" />
-              </button>
-            )}
-            <div className="min-w-[12rem] flex-1">
-              <h1 className="font-serif text-2xl leading-none md:text-3xl">
-                {pageTitle(pathname)}
-              </h1>
-              <p className="mt-1 text-sm text-muted-foreground">{pageSubtitle(pathname)}</p>
-            </div>
-            <GlobalSearch />
-            <button
-              type="button"
-              aria-label={
-                theme === "dark"
-                  ? t("Switch to light mode", "Zu hellem Modus wechseln")
-                  : t("Switch to dark mode", "Zu dunklem Modus wechseln")
-              }
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-              className="grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
-            >
-              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-            {/* A panel on the right, so the person keeps their page; the panel
-              links to the full page, and the sidebar's "My work" opens it. */}
-            <button
-              type="button"
-              onClick={() => setWorkOpen(true)}
-              aria-label={t("Open my work", "Meine Arbeit öffnen")}
-              className="relative hidden h-10 items-center gap-2 rounded-md border border-border bg-panel px-3 text-sm text-muted-foreground transition hover:text-foreground sm:inline-flex"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              <span>{t("My work", "Meine Arbeit")}</span>
-              {workCount > 0 && (
-                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
-                  {workCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkOpen(true)}
-              aria-label={t("Open my work", "Meine Arbeit öffnen")}
-              className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground sm:hidden"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              {workCount > 0 && (
-                <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
-                  {workCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setNotifOpen(true)}
-              aria-label={t("Alerts", "Benachrichtigungen")}
-              className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
-            >
-              <Bell className="h-4 w-4" />
-              {notifCount > 0 && (
-                <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
-                  {notifCount}
-                </span>
-              )}
-            </button>
-            {/* Was "LK" / "Lena Krüger" / "Administrator" for every caller, on
-              every deployment. A workspace that narrows what you see by who you
-              are cannot have somebody else's name in its corner. */}
-            <div className="flex items-center gap-3 rounded-md border border-border bg-panel py-1.5 pl-1.5 pr-3">
-              <Link
-                to="/profile"
-                aria-label={t("Profile", "Profil")}
-                title={t("Profile", "Profil")}
-                className="flex items-center gap-2 rounded-md transition hover:opacity-80"
-              >
-                <span className="grid h-7 w-7 place-items-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
-                  {initials(standing.displayName)}
-                </span>
-                <div className="hidden text-xs leading-tight sm:block">
-                  <div className="font-medium">{standing.displayName || "—"}</div>
-                  <div className="text-muted-foreground">
-                    {assignedRole ?? roleLabel(standing.role, t)}
-                  </div>
-                </div>
-              </Link>
-              <button
-                type="button"
-                onClick={() => {
-                  void revokePushOnSignOut().finally(async () => {
-                    // Community mode is checked first, mirroring api.ts's own
-                    // 401-handling precedence: clearing the wrong key here
-                    // left the community token in place, so "Sign out"
-                    // reloaded straight back into the same authenticated
-                    // session instead of actually signing out.
-                    if (hasCommunitySession()) {
-                      // Owns its own reload/SSO-redirect -- see its doc
-                      // comment in api.ts. A reload here would race a pending
-                      // SSO redirect and silently cancel it.
-                      await logoutCommunity();
-                    } else {
-                      logoutDev();
-                      window.location.reload();
-                    }
-                  });
-                }}
-                aria-label={t("Sign out", "Abmelden")}
-                title={t("Sign out", "Abmelden")}
-                className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background/40 text-muted-foreground transition hover:text-foreground focus:outline-none"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
-              <NotificationBell />
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  aria-label={t("Change language", "Sprache ändern")}
-                  className="ml-1 inline-flex items-center gap-1 rounded-md border border-border bg-background/40 px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:text-foreground focus:outline-none"
-                >
-                  <span className="text-sm leading-none">
-                    {locales.find((l) => l.code === lang)?.flag}
-                  </span>
-                  <span className="uppercase tracking-wider">{lang}</span>
-                  <ChevronDown className="h-3 w-3" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-48">
-                  <DropdownMenuLabel className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                    Sprache · Language
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  {locales.map((l) => (
-                    <DropdownMenuItem
-                      key={l.code}
-                      onSelect={() => {
-                        if (l.code === lang) return;
-                        setLang(l.code);
-                        toast.success(
-                          `${t("Language switched to", "Sprache umgestellt auf")} ${l.nativeName}`,
-                        );
-                      }}
-                      className="flex items-center gap-2 text-sm"
-                    >
-                      <span className="text-base leading-none">{l.flag}</span>
-                      <span className="flex-1">{l.nativeName}</span>
-                      <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                        {l.code}
-                      </span>
-                      {lang === l.code && <Check className="h-3.5 w-3.5 text-primary" />}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </header>
-
-          <main
-            className={cn(
-              "min-w-0 flex-1",
-              // These pages own their scrolling: a bounded flex column lets them
-              // fill the height under the header.
-              fillsHeight ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
-              // Room to scroll the last rows and table columns out from under
-              // the floating Copilot button (56 px at 20 px from the bottom).
-              showsDock &&
-                "pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(7rem+env(safe-area-inset-bottom,0px))]",
-            )}
-          >
-            {/* At the top of the page, in its flow: it covers neither the tab
-              bar nor anything on the page. Not on the Copilot, whose chat
-              needs the phone's whole height for the conversation. */}
-            {pathname !== "/copilot" && (
-              <InstallHint className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"} />
-            )}
-            <EditionBanners />
-            <EditionCapabilityGate path={pathname}>
-              <Outlet />
-            </EditionCapabilityGate>
-          </main>
-        </div>
-        <MyWorkSheet open={workOpen} onOpenChange={setWorkOpen} />
-        <NotificationsSheet
-          open={notifOpen}
-          onOpenChange={setNotifOpen}
-          onOpenApprovals={() => navigate({ to: "/workspace" })}
-        />
-        {/*
-        The app-wide <Toaster/> lives in `routes/__root.tsx`, not here: mounting
-        it inside the shell meant it was created fresh on every /login -> / swap,
-        and `sonner` does not replay toasts raised before a Toaster mounted. It
-        still follows this theme -- root reads the same persisted "bf-theme".
-      */}
-        {showsDock && <CopilotDock />}
-        {showsTabBar && (
-          <MobileTabBar
-            workCount={workCount}
-            showsCopilot={showsNavTo("/copilot")}
-            showsRuns={showsNavTo("/activity")}
-          />
-        )}
-        {isMobile && (
-          <Sheet open={navOpen} onOpenChange={setNavOpen}>
-            <SheetContent
-              side="left"
-              aria-describedby={undefined}
-              className="flex w-72 max-w-[85vw] flex-col gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
-              // A tapped link closes the drawer even when it leads to the page
-              // already open, which the route-change effect would not notice.
-              onClick={(e) => {
-                if ((e.target as Element).closest("a")) setNavOpen(false);
-              }}
-            >
-              <SheetTitle className="flex items-center py-5 pr-12 pl-6">
+              {!collapsed && (
                 <img
                   src={theme === "dark" ? "/oc8_Logo_white.svg" : "/oc8_Logo.svg"}
                   alt="oc8"
                   className="h-9 w-auto shrink-0 select-none"
                   draggable={false}
                 />
-              </SheetTitle>
-              <SidebarNavigation {...navigationProps} collapsed={false} panelIdPrefix="drawer-" />
-            </SheetContent>
-          </Sheet>
-        )}
-      </div>
+              )}
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-expanded={!collapsed}
+                aria-label={
+                  collapsed
+                    ? t("Expand sidebar", "Seitenleiste ausklappen")
+                    : t("Collapse sidebar", "Seitenleiste einklappen")
+                }
+                title={
+                  collapsed
+                    ? t("Expand sidebar", "Seitenleiste ausklappen")
+                    : t("Collapse sidebar", "Seitenleiste einklappen")
+                }
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+              >
+                {collapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+            <SidebarNavigation {...navigationProps} collapsed={collapsed} />
+
+            <div
+              className={cn(
+                "border-t border-sidebar-border px-4 py-4 text-xs text-muted-foreground",
+                collapsed && "flex justify-center px-0",
+              )}
+            >
+              {collapsed ? (
+                <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-2">
+                    <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
+                    {t("All systems operational", "Alle Systeme betriebsbereit")}
+                  </span>
+                  {APP_VERSION && <span className="font-mono text-xs">v{APP_VERSION}</span>}
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <div
+            className={cn(
+              "flex min-w-0 flex-1 flex-col",
+              fillsHeight && "h-dvh",
+              // Room for the fixed tab bar, so no page ends under it; a page that
+              // fills the height ends above it, and its composer counts only the
+              // keyboard beyond that.
+              showsTabBar && [MOBILE_TAB_BAR_PADDING, MOBILE_TAB_BAR_BOTTOM_INSET],
+            )}
+          >
+            <header
+              className={cn(
+                "sticky top-0 z-20 flex items-center border-b border-border bg-background/85 backdrop-blur",
+                // A phone keeps the header on one line, clear of the notch when
+                // installed; the focus is the page, not its chrome.
+                isMobile
+                  ? "gap-2 px-4 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top,0px))]"
+                  : "flex-wrap gap-x-4 gap-y-3 px-4 py-4 md:px-8",
+              )}
+            >
+              {isMobile ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={mobileNav.openNav}
+                    aria-label={t("Open menu", "Menü öffnen")}
+                    aria-expanded={navOpen}
+                    className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+                  >
+                    <Menu className="h-4 w-4" />
+                  </button>
+                  {onCopilotPhone ? (
+                    <>
+                      {/* The Copilot's face and name stand for the page; the page
+                  adds its chat list and menu into the slot after them. */}
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <CopilotAvatar
+                          state={mascotState(phoneCopilot?.status ?? "ready")}
+                          size={28}
+                        />
+                        <div className="min-w-0 leading-tight">
+                          <div className="truncate font-serif text-base">{copilotName}</div>
+                          <div className="truncate text-[11px] text-muted-foreground">
+                            {statusLabel(
+                              t,
+                              phoneCopilot?.status ?? "ready",
+                              phoneCopilot?.activeCount ?? 0,
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        ref={setCopilotSlot}
+                        data-testid="copilot-chat-header"
+                        className="flex shrink-0 items-center gap-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (newCopilotChat.current) newCopilotChat.current();
+                          else void navigate({ to: "/copilot", search: {} });
+                        }}
+                        aria-label={t("New chat", "Neuer Chat")}
+                        className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+                      >
+                        <SquarePen className="h-4 w-4" />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <h1 className="min-w-0 flex-1 truncate font-serif text-lg leading-none">
+                        {pageTitle(pathname)}
+                      </h1>
+                      <GlobalSearch />
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(true)}
+                        aria-label={t("Notifications", "Benachrichtigungen")}
+                        className="relative grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+                      >
+                        <Bell className="h-4 w-4" />
+                        {unreadNotifications > 0 && (
+                          <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                            {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                          </span>
+                        )}
+                      </button>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  {/* `min-w-[12rem]` (not `min-w-0`) on purpose: `flex-1` alone lets this
+              shrink to nothing before the fixed-width controls to its right ever
+              wrap, which crushed the title into a one-word-per-line column at a
+              few hundred px of window width rather than the row wrapping like it
+              was meant to. A real minimum forces the WHOLE block onto its own
+              line once the row is actually too narrow for both. */}
+                  <div className="min-w-[12rem] flex-1">
+                    <h1 className="font-serif text-2xl leading-none md:text-3xl">
+                      {pageTitle(pathname)}
+                    </h1>
+                    <p className="mt-1 text-sm text-muted-foreground">{pageSubtitle(pathname)}</p>
+                  </div>
+                  <GlobalSearch />
+                  <button
+                    type="button"
+                    aria-label={themeLabel}
+                    onClick={toggleTheme}
+                    className="grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+                  >
+                    {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                  </button>
+                  {/* A panel on the right, so the person keeps their page; the panel
+              links to the full page, and the sidebar's "My work" opens it. */}
+                  <button
+                    type="button"
+                    onClick={() => setWorkOpen(true)}
+                    aria-label={t("Open my work", "Meine Arbeit öffnen")}
+                    className="relative hidden h-10 items-center gap-2 rounded-md border border-border bg-panel px-3 text-sm text-muted-foreground transition hover:text-foreground sm:inline-flex"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>{t("My work", "Meine Arbeit")}</span>
+                    {workCount > 0 && (
+                      <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
+                        {workCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkOpen(true)}
+                    aria-label={t("Open my work", "Meine Arbeit öffnen")}
+                    className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground sm:hidden"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    {workCount > 0 && (
+                      <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
+                        {workCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifOpen(true)}
+                    aria-label={t("Alerts", "Benachrichtigungen")}
+                    className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+                  >
+                    <Bell className="h-4 w-4" />
+                    {notifCount > 0 && (
+                      <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
+                        {notifCount}
+                      </span>
+                    )}
+                  </button>
+                  {/* Was "LK" / "Lena Krüger" / "Administrator" for every caller, on
+              every deployment. A workspace that narrows what you see by who you
+              are cannot have somebody else's name in its corner. */}
+                  <div className="flex items-center gap-3 rounded-md border border-border bg-panel py-1.5 pl-1.5 pr-3">
+                    <Link
+                      to="/profile"
+                      aria-label={t("Profile", "Profil")}
+                      title={t("Profile", "Profil")}
+                      className="flex items-center gap-2 rounded-md transition hover:opacity-80"
+                    >
+                      <span className="grid h-7 w-7 place-items-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
+                        {initials(standing.displayName)}
+                      </span>
+                      <div className="hidden text-xs leading-tight sm:block">
+                        <div className="font-medium">{standing.displayName || "—"}</div>
+                        <div className="text-muted-foreground">
+                          {assignedRole ?? roleLabel(standing.role, t)}
+                        </div>
+                      </div>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={signOut}
+                      aria-label={t("Sign out", "Abmelden")}
+                      title={t("Sign out", "Abmelden")}
+                      className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background/40 text-muted-foreground transition hover:text-foreground focus:outline-none"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </button>
+                    <NotificationBell />
+                    {languageMenu(
+                      "ml-1 inline-flex items-center gap-1 rounded-md border border-border bg-background/40 px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:text-foreground focus:outline-none",
+                    )}
+                  </div>
+                </>
+              )}
+            </header>
+
+            <main
+              className={cn(
+                "min-w-0 flex-1",
+                // These pages own their scrolling: a bounded flex column lets them
+                // fill the height under the header.
+                fillsHeight ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
+                // Room to scroll the last rows and table columns out from under
+                // the floating Copilot button (56 px at 20 px from the bottom).
+                showsDock &&
+                  "pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(7rem+env(safe-area-inset-bottom,0px))]",
+              )}
+            >
+              {/* At the top of the page, in its flow: it covers neither the tab
+              bar nor anything on the page. Not on the Copilot on a phone, whose
+              chat needs the whole height for the conversation. */}
+              {(pathname !== "/copilot" || !isMobile) && (
+                <InstallHint className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"} />
+              )}
+              {/* Only in the installed app (the install hint covers the rest),
+              and on the Copilot too: the installed app starts there. */}
+              <PushEnableCard
+                compact={pathname === "/copilot"}
+                className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"}
+              />
+              <EditionBanners />
+              <EditionCapabilityGate path={pathname}>
+                <Outlet />
+              </EditionCapabilityGate>
+            </main>
+          </div>
+          <MyWorkSheet open={workOpen} onOpenChange={setWorkOpen} />
+          <NotificationsSheet
+            open={notifOpen}
+            onOpenChange={setNotifOpen}
+            onOpenApprovals={() => navigate({ to: "/workspace" })}
+          />
+          {/*
+        The app-wide <Toaster/> lives in `routes/__root.tsx`, not here: mounting
+        it inside the shell meant it was created fresh on every /login -> / swap,
+        and `sonner` does not replay toasts raised before a Toaster mounted. It
+        still follows this theme -- root reads the same persisted "bf-theme".
+      */}
+          {showsDock && <CopilotDock />}
+          {showsTabBar && (
+            <MobileTabBar
+              workCount={workCount}
+              workCountReady={workCountReady}
+              showsCopilot={showsNavTo("/copilot")}
+              showsRuns={showsNavTo("/activity")}
+            />
+          )}
+          {isMobile && (
+            <Sheet open={navOpen} onOpenChange={setNavOpen}>
+              <SheetContent
+                side="left"
+                aria-describedby={undefined}
+                className="flex w-72 max-w-[85vw] flex-col gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+                // A tapped link closes the drawer even when it leads to the page
+                // already open, which the route-change effect would not notice.
+                onClick={(e) => {
+                  if ((e.target as Element).closest("a")) setNavOpen(false);
+                }}
+              >
+                <SheetTitle className="flex items-center py-5 pr-12 pl-6">
+                  <img
+                    src={theme === "dark" ? "/oc8_Logo_white.svg" : "/oc8_Logo.svg"}
+                    alt="oc8"
+                    className="h-9 w-auto shrink-0 select-none"
+                    draggable={false}
+                  />
+                </SheetTitle>
+                <SidebarNavigation {...navigationProps} collapsed={false} panelIdPrefix="drawer-" />
+                {/* What the phone header gave up, one tap from the menu. */}
+                <div
+                  data-testid="drawer-footer"
+                  className="flex shrink-0 flex-col gap-3 border-t border-sidebar-border px-4 py-3"
+                >
+                  <Link
+                    to="/profile"
+                    aria-label={t("Profile", "Profil")}
+                    className="flex min-w-0 items-center gap-2 rounded-md transition hover:opacity-80"
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
+                      {initials(standing.displayName)}
+                    </span>
+                    <span className="min-w-0 text-xs leading-tight">
+                      <span className="block truncate font-medium">
+                        {standing.displayName || "—"}
+                      </span>
+                      <span className="block truncate text-muted-foreground">
+                        {assignedRole ?? roleLabel(standing.role, t)}
+                      </span>
+                    </span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNavOpen(false);
+                      setNotifOpen(true);
+                    }}
+                    className="flex h-10 items-center gap-2 rounded-md border border-border bg-panel px-3 text-sm text-muted-foreground transition hover:text-foreground"
+                  >
+                    <Bell className="h-4 w-4 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {t("Notifications", "Benachrichtigungen")}
+                    </span>
+                    {unreadNotifications > 0 && (
+                      <span className="grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                        {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                      </span>
+                    )}
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={toggleTheme}
+                      aria-label={themeLabel}
+                      className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+                    >
+                      {theme === "dark" ? (
+                        <Sun className="h-4 w-4" />
+                      ) : (
+                        <Moon className="h-4 w-4" />
+                      )}
+                    </button>
+                    {languageMenu(
+                      "inline-flex h-10 shrink-0 items-center gap-1 rounded-md border border-border bg-panel px-2 text-[11px] font-medium text-muted-foreground transition hover:text-foreground focus:outline-none",
+                      "start",
+                    )}
+                    <button
+                      type="button"
+                      onClick={signOut}
+                      aria-label={t("Sign out", "Abmelden")}
+                      className="ml-auto grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+                    >
+                      <LogOut className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </SheetContent>
+            </Sheet>
+          )}
+        </div>
+      </CopilotPhoneHeaderContext.Provider>
     </MobileNavContext.Provider>
   );
 }

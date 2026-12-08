@@ -111,7 +111,7 @@ function BrowserPanel({ onPick }: { onPick: (item: ContextItem) => void }) {
           maxLength={100}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t("Search sources …", "Quellen suchen …")}
-          className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="h-9 w-full rounded-md border border-border bg-background px-3 text-base md:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
         {sourcesLoading ? (
           <div className="space-y-2" aria-busy="true" aria-label={t("Loading", "Lädt")}>

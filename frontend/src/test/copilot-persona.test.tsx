@@ -95,8 +95,9 @@ describe("CopilotAvatar", () => {
   it("shows the working, paused and waiting states", () => {
     const { container, rerender } = render(<CopilotAvatar state="working" />);
     const root = () => container.querySelector("[data-avatar-state]")!;
-    expect(root().className).toContain("motion-safe:animate-pulse");
+    expect(root().className).toContain("octopus-breathe");
     rerender(<CopilotAvatar state="paused" />);
+    expect(root().className).not.toContain("octopus-breathe");
     expect(root().className).toContain("opacity-50");
     expect(root().className).toContain("grayscale");
     expect(screen.queryByTestId("avatar-waiting-dot")).not.toBeInTheDocument();

@@ -120,6 +120,11 @@ async def request_clarification(
         await merge_context(db, run, {"pending_questions": questions_to_json(questions)})
     await RunRepository(db).transition(run, RunState.WAITING_FOR_INPUT)
     await db.flush()
+    # Imported here: the notification hooks reach back into the approval and
+    # workspace modules, which import this one.
+    from oc8.notifications.events import on_clarification_created
+
+    await on_clarification_created(db, run, clar)
     return clar
 
 
@@ -162,6 +167,9 @@ async def resolve_clarification(
         .all()
     )
     entries = list(run.context.get("clarifications", []))
+    from oc8.notifications.events import on_clarifications_answered
+
+    await on_clarifications_answered(db, run.tenant_id, [c.id for c in rows])
     for clar in rows:
         clar.answer = answer
         clar.status = "answered"

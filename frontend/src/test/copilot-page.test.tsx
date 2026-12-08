@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
@@ -101,6 +101,7 @@ vi.mock("@/components/copilot-work-panel", () => ({
   CopilotWorkPanel: () => <div data-testid="work-panel" />,
 }));
 
+import { CopilotPhoneHeaderContext } from "@/components/copilot-phone-header";
 import { leavesCopilotForHome } from "@/lib/mobile-shell";
 import { CopilotPage } from "@/routes/copilot";
 
@@ -212,6 +213,48 @@ describe("CopilotPage", () => {
     const panel = screen.getByTestId("work-panel");
     expect(panel.closest("aside")).toBeNull();
     expect(panel.closest('[role="dialog"]')).not.toBeNull();
+  });
+
+  describe("in the shell's phone header", () => {
+    function inShell() {
+      m.mobile = true;
+      m.sessions = [{ id: "s-7", agentId: "agent-1" }];
+      const slot = document.createElement("div");
+      document.body.appendChild(slot);
+      const newChat = { current: null as (() => void) | null };
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <CopilotPhoneHeaderContext.Provider value={{ claimed: true, slot, newChat }}>
+            <CopilotPage initialSessionId="s-7" />
+          </CopilotPhoneHeaderContext.Provider>
+        </QueryClientProvider>,
+      );
+      return { slot, newChat };
+    }
+
+    it("draws no header of its own and fills the shell's slot instead", () => {
+      const { slot } = inShell();
+      expect(screen.queryByTestId("copilot-chat-header")).toBeNull();
+      expect(slot.querySelector('nav[aria-label="Chats"]')).not.toBeNull();
+      expect(screen.queryByText("Pip")).toBeNull();
+      expect(slot.querySelector('button[aria-label="More"]')).not.toBeNull();
+    });
+
+    it("lets the header's New chat reset the open chat", () => {
+      const { newChat } = inShell();
+      expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s-7");
+      act(() => newChat.current?.());
+      expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "");
+    });
+
+    it("keeps Pause and Work behind the menu", async () => {
+      const { slot } = inShell();
+      const more = slot.querySelector('button[aria-label="More"]') as HTMLElement;
+      fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+      expect(await screen.findByRole("menuitem", { name: "Pause" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("menuitem", { name: /Work/ }));
+      expect(await screen.findByTestId("work-panel")).toBeInTheDocument();
+    });
   });
 
   it("replaces the Chats picker with the sidebar and selects from it", () => {
