@@ -19,6 +19,7 @@ from typing import Any
 from oc8.agent.usage_limits import prune_all_usage_counters
 from oc8.agent_tests.suites import sweep_all_suites
 from oc8.batches.driver import sweep_all_batches
+from oc8.chat.audio_files import fail_all_stale_transcriptions
 from oc8.chat.temporary import purge_all_temporary_chats
 from oc8.collab.flow_agent_stage import sweep_all_flow_agent_stages
 from oc8.collab.flow_approval_stage import (
@@ -90,6 +91,8 @@ async def run_worker_housekeeping() -> None:
     10. delete usage-limit counts of windows that are long over;
     11. delete temporary chats idle for a day (a tab closed without leaving
         them); their runs, approvals, audit events and usage records stay;
+        then fail chat audio files transcribing for over an hour, whose job
+        was lost (`chat.audio_files`), so no chip says "Transcribing" for ever;
     12. grade test runs that ended ungraded and fail test suites running for
         more than 30 minutes -- after 1, so a test run closed this tick is
         graded now;
@@ -119,6 +122,7 @@ async def run_worker_housekeeping() -> None:
     await _run("prune_read_notifications", prune_read_notifications)
     await _run("prune_usage_counters", prune_all_usage_counters)
     await _run("purge_temporary_chats", purge_all_temporary_chats)
+    await _run("fail_stale_transcriptions", fail_all_stale_transcriptions)
     await _run("sweep_agent_test_suites", sweep_all_suites)
     await _run("sweep_agent_batches", sweep_all_batches)
     await _run("sweep_flow_agent_stages", sweep_all_flow_agent_stages)

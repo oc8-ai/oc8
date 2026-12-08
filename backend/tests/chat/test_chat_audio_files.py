@@ -888,3 +888,110 @@ async def test_a_busy_member_retry_does_not_block_another_job(
         await client.aclose()
         await _run_jobs()
         assert (await _status(c, tenant, first["id"]))["transcription"] == "done"
+
+
+# ------------------------------------------------- never stuck transcribing
+
+
+async def test_a_job_whose_record_expired_fails_the_file(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    """The job's Redis record is gone (its TTL ran out, or Redis lost it):
+    the claim finds nothing. The file must not show "Transcribing" for ever,
+    and nothing is transcribed without a record to charge."""
+    from oc8.chat.audio_files import _job_key, run_audio_transcription
+    from oc8.runtime.job_record import redis_client
+
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        [message] = await _queued()
+        client = redis_client()
+        try:
+            await client.delete(_job_key(message["run_id"]))
+        finally:
+            await client.aclose()
+
+        await run_audio_transcription(message)
+        status = await _status(c, tenant, uploaded["id"])
+    assert provider.requests == []
+    assert status["transcription"] == "failed"
+    assert status["transcriptionNoteCode"] == "failed"
+
+
+async def test_a_job_already_taken_leaves_the_file_alone(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    """A second delivery of a job another worker is running is not an expiry:
+    the file stays transcribing for that worker to finish."""
+    from oc8.chat.audio_files import _job_key, run_audio_transcription
+    from oc8.runtime.job_record import claim
+
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        [message] = await _queued()
+        assert await claim(_job_key(message["run_id"])) is not None
+
+        await run_audio_transcription(message)
+    assert (await _row(app_session, tenant, uploaded["id"])).index_status == "transcribing"
+
+
+async def _backdate(
+    app_session: AppSessionFactory, tenant: uuid.UUID, aid: Any, **age: int
+) -> None:
+    import datetime as dt
+
+    from sqlalchemy import update
+
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.FileAttachment)
+            .where(m.FileAttachment.id == uuid.UUID(str(aid)))
+            .values(created_at=m.FileAttachment.created_at - dt.timedelta(**age))
+        )
+
+
+async def test_the_sweep_fails_files_transcribing_for_over_an_hour(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    """A crash between commit and enqueue, or a lost stream entry, leaves a
+    file transcribing with no job at all: housekeeping fails it, and every
+    copy sharing it, after an hour. A recent upload is left to its job."""
+    from oc8.chat.audio_files import fail_all_stale_transcriptions
+
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        stale = await _upload_audio(c, tenant, sid)
+        fresh = await _upload_audio(c, tenant, sid, name="new.m4a")
+        await _queued()
+    await _backdate(app_session, tenant, stale["id"], hours=1, minutes=5)
+    async with app_session(tenant) as db:
+        original = await db.get(m.FileAttachment, uuid.UUID(stale["id"]))
+        assert original is not None
+        copy_id = (await copy_attachment(db, original, owner_id=uuid.uuid4())).id
+
+    assert await fail_all_stale_transcriptions() >= 2
+
+    for aid in (stale["id"], str(copy_id)):
+        row = await _row(app_session, tenant, aid)
+        assert row.index_status == "failed"
+        assert row.extracted_text == f"{STATUS_NOTE_PREFIX}failed] Transcribing this file failed."
+    assert (await _row(app_session, tenant, fresh["id"])).index_status == "transcribing"
+
+
+async def test_the_sweep_leaves_finished_files_alone(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    from oc8.chat.audio_files import fail_all_stale_transcriptions
+
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        await _run_jobs()
+    await _backdate(app_session, tenant, uploaded["id"], hours=3)
+
+    await fail_all_stale_transcriptions()
+
+    row = await _row(app_session, tenant, uploaded["id"])
+    assert (row.index_status, row.extracted_text) == ("done", _WORDS)

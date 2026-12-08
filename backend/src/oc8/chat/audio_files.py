@@ -29,6 +29,11 @@ tries, then the file is failed. No worker sleeps the delay: a consumer that
 takes the job before `not_before` queues it again after a short back-off
 (`_BOUNCE_S`) and takes the next one, so other files go on meanwhile.
 
+**Never stuck.** An entry whose record is gone (TTL, Redis data loss) fails
+its file; a file with no entry at all (a crash between the upload's commit
+and its enqueue) is failed by the worker's housekeeping once it has been
+transcribing for `STALE_AFTER` (`fail_all_stale_transcriptions`).
+
 **Secrets.** The tenant Assistant is secret-blind, as for typed text: a
 transcript in its chat that carries a credential value is never stored
 (`finish_transcription` stores the `SECRET` note instead), so no later reader
@@ -47,6 +52,7 @@ own), then goes with a note that the transcript is not ready.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 import time
 import uuid
@@ -240,10 +246,12 @@ async def run_audio_transcription(message: RunMessage) -> None:
         return
     record = await job_record.claim(_job_key(job_id))
     if record is None:
-        if message.get("redelivered"):
+        if "tenant_id" not in await job_record.read(_job_key(job_id)):
+            await _fail_expired(message)
+        elif message.get("redelivered"):
             await _fail_abandoned(job_id)
         else:
-            logger.info("audio file job %s was already taken or has expired", job_id)
+            logger.info("audio file job %s was already taken", job_id)
         return
     tenant_id = uuid.UUID(record["tenant_id"])
     attachment_id = uuid.UUID(record["attachment_id"])
@@ -333,6 +341,72 @@ async def _fail_abandoned(job_id: str) -> None:
         await _fail(uuid.UUID(record["tenant_id"]), uuid.UUID(record["attachment_id"]), FAILED)
     finally:
         await _mark_done(job_id)
+
+
+async def _fail_expired(message: RunMessage) -> None:
+    """The job's record is gone (its TTL ran out, or Redis lost it): nothing
+    is left to charge or claim, so the file is failed rather than left
+    transcribing for ever. A file that already has its result is untouched
+    (`finish_transcription` only sets a file still transcribing). The entry
+    names the file (`run_id`) and its organisation."""
+    job_id = message["run_id"]
+    logger.warning("audio file job %s has no record left; the file is failed", job_id)
+    await _fail(uuid.UUID(message["tenant_id"]), uuid.UUID(job_id), FAILED)
+
+
+#: A file transcribing for longer than this has no job left that will finish
+#: it: the retries of a busy member take minutes, a transcription far less.
+STALE_AFTER: Final = dt.timedelta(hours=1)
+
+
+async def fail_stale_transcriptions(db: AsyncSession, *, tenant_id: uuid.UUID) -> int:
+    """Fail this organisation's files transcribing for over `STALE_AFTER`,
+    and every copy sharing one (a copy is younger than its original). Covers
+    what no job can: a crash between the upload's commit and its enqueue, a
+    stream entry Redis lost. Returns the rows failed. Flush-only."""
+    cutoff = dt.datetime.now(dt.UTC) - STALE_AFTER
+    stale = select(m.FileAttachment.id).where(
+        m.FileAttachment.tenant_id == tenant_id,
+        m.FileAttachment.index_status == TRANSCRIBING,
+        m.FileAttachment.created_at < cutoff,
+    )
+    result = await db.execute(
+        update(m.FileAttachment)
+        .where(
+            m.FileAttachment.tenant_id == tenant_id,
+            m.FileAttachment.index_status == TRANSCRIBING,
+            or_(
+                m.FileAttachment.created_at < cutoff,
+                m.FileAttachment.indexed_from_id.in_(stale.scalar_subquery()),
+            ),
+        )
+        .values(index_status=TRANSCRIPTION_FAILED, extracted_text=_note(FAILED))
+        .execution_options(synchronize_session=False)
+    )
+    await db.flush()
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+async def fail_all_stale_transcriptions() -> int:
+    """`fail_stale_transcriptions` in every organisation: one tick of the
+    worker's housekeeping timer. Never raises."""
+    from oc8.triggers.scheduler import list_active_tenant_ids
+
+    try:
+        tenants = await list_active_tenant_ids()
+    except Exception:
+        logger.warning("audio files: could not list tenants; skipping the sweep", exc_info=True)
+        return 0
+    failed = 0
+    for tenant_id in tenants:
+        try:
+            async with tenant_session(tenant_id) as db:
+                failed += await fail_stale_transcriptions(db, tenant_id=tenant_id)
+        except Exception:
+            logger.warning("audio files: sweep failed for tenant %s", tenant_id, exc_info=True)
+    if failed:
+        logger.warning("audio files: %d file(s) stuck transcribing were failed", failed)
+    return failed
 
 
 async def _fail(tenant_id: uuid.UUID, attachment_id: uuid.UUID, reason: tuple[str, str]) -> None:
