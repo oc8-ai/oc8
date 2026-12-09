@@ -76,3 +76,29 @@ class AgentGuardrailLegacy(Base, PkMixin, TenantMixin, TimestampMixin):
     payload_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
 
     __table_args__ = (UniqueConstraint("source", "row_id", name="uq_agent_guardrail_legacy_row"),)
+
+
+class GuardrailModifyLegacy(Base, PkMixin, TenantMixin, TimestampMixin):
+    """What migration 0166 changed when it turned old template `write`/
+    `send` into `modify` and lifted the migrated `never` rules they caused,
+    per row: a department (`source` `department`: `frame`,
+    `frame_capa_defaults`), an agent's working copy (`agent`: `narrowing`,
+    `guardrails`), a version (`agent_version`) or a test suite's payload
+    (`agent_test_suite_run`). `before` holds the changed keys as they were,
+    `after` as the migration wrote them.
+
+    Kept so the downgrade restores every row (a payload's old
+    `payload_hash` included), and so a person's confirmation stamped before
+    0166 is fingerprinted over the department frame and narrowing as they
+    were (`guardrails.legacy_view`). Never prune this table."""
+
+    __tablename__ = "guardrail_modify_legacy"
+
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    row_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    before: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    after: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    payload_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+    __table_args__ = (UniqueConstraint("source", "row_id", name="uq_guardrail_modify_legacy_row"),)

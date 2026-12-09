@@ -311,12 +311,13 @@ def test_restore_inverts_strip_and_keeps_later_changes() -> None:
     }
 
 
-async def test_the_chain_ends_at_0165() -> None:
+async def test_0166_follows_0165() -> None:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(Config(str(_VERSIONS.parents[1] / "alembic.ini")))
-    assert script.get_heads() == ["0165"]
+    revision = script.get_revision("0166")
+    assert revision is not None and revision.down_revision == "0165"
 
 
 async def test_a_null_narrowing_is_backed_up_and_restored_as_null(conn: AsyncConnection) -> None:

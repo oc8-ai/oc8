@@ -235,6 +235,17 @@ narrow sends the text to the interpreter instead of being dropped.
   to every confirmation stamp. **Never prune `agent_guardrail_legacy`**:
   confirmation fingerprints read old rows through `legacy_view`, and the
   downgrade needs it.
+- **0166** (`0166_guardrail_write_send_modify.py`) types the old template
+  `write`/`send` (CRM and helpdesk departments instantiated before the
+  frame was typed) into `modify` wherever `modify` is absent, on department
+  frames, `frame_capa_defaults` and narrowings, and lifts the migrated
+  `never` change rules that the old reading alone caused, where they are
+  still exactly what 0164 wrote. It backs up every changed row into
+  `guardrail_modify_legacy` (**never prune it** either):
+  `legacy_view.department_view` and `modify_legacy_view` let confirmation
+  fingerprints read the frame and narrowing as they were, while the
+  grant's `rules` part reads the lifted rules, so a lift breaks the
+  confirmation and the person confirms the loosening.
 
 `legacy.py` is **frozen**: 0164 imports it. Change it only together with a
 new migration. `tests/guardrails/test_legacy_at_least_as_strict.py` proves

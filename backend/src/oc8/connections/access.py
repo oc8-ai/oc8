@@ -423,12 +423,15 @@ async def binding_fingerprint(
         ]
         for a in assignments
     )
+    from oc8.guardrails.legacy_view import department_view
+
     dept = await db.get(m.Department, agent.department_id)
     setup, shared = await _setup_parts(db, agent, dept, tool_key, with_shared=not legacy)
     payload: dict[str, Any] = {
         "version": str(version_id) if version_id else await _confirmed_snapshot(db, agent),
         "skills": skills,
-        "department": None if dept is None else [dept.goal, dept.frame, dept.frame_capa_defaults],
+        # As they read before migration 0166 (`legacy_view.department_view`).
+        "department": None if dept is None else [dept.goal, *await department_view(db, dept)],
         "setup": setup,
     }
     if shared:

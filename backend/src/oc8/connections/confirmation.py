@@ -66,7 +66,7 @@ from oc8.agents.versioning import META_KEY, payload_hash, resolved_payload, snap
 from oc8.authz.pdp import ToolPolicy, effective_tool_policies
 from oc8.authz.tightening import grant_loosenings, grant_tool_entry
 from oc8.connections.access import _setup_parts, binding_fingerprint
-from oc8.guardrails.legacy_view import legacy_view
+from oc8.guardrails.legacy_view import department_view, legacy_view
 
 SPLIT_VERSION: Final = 1
 
@@ -386,6 +386,10 @@ async def split_fingerprint(
     card, which alone takes the raw set: that is how the owner confirms
     what waited (Ruling FR-C1)."""
     dept = await db.get(m.Department, agent.department_id)
+    # As they read before migration 0166 typed old `write`/`send`
+    # (`guardrails.legacy_view.department_view`); the rules part below
+    # reads the real frame, as the runtime does.
+    seen_frame, seen_defaults = await department_view(db, dept)
     payload, which = await _version_view(db, agent, version_id)
     narrowing = _dict(payload.get("narrowing"))
     version = {k: v for k, v in payload.items() if k not in _OUT_OF_CORE}
@@ -398,12 +402,12 @@ async def split_fingerprint(
             **which,
             "version": version,
             "department_id": str(agent.department_id),
-            "department": None if dept is None else [dept.goal, dept.frame_capa_defaults],
+            "department": None if dept is None else [dept.goal, seen_defaults],
             "setup": setup,
             "shared": shared,
         }
     ).hex()
-    frame = _dict(dept.frame) if dept is not None else {}
+    frame = _dict(seen_frame)
     skills = await _grant_skills(
         db, agent, owned=dept is not None and dept.owner_member_id is not None
     )
@@ -418,7 +422,10 @@ async def split_fingerprint(
         "frame": {k: v for k, v in frame.items() if k != "tools"},
         "skills": skills,
         # Read from the payload as it runs, never the legacy view.
-        "rules": _grant_rules(await _actual_payload(db, agent, version_id), frame),
+        "rules": _grant_rules(
+            await _actual_payload(db, agent, version_id),
+            _dict(dept.frame) if dept is not None else {},
+        ),
     }
     if logins:
         grant["logins"] = logins
@@ -485,8 +492,8 @@ async def grant_tools_at(
     caller can tell a loosening of the policies from one of the threshold."""
     dept = await db.get(m.Department, agent.department_id)
     payload, _which = await _version_view(db, agent, version_id)
-    frame = _dict(dept.frame) if dept is not None else {}
-    return _grant_tools(frame, _dict(payload.get("narrowing")), threshold)
+    frame, _defaults = await department_view(db, dept)
+    return _grant_tools(_dict(frame), _dict(payload.get("narrowing")), threshold)
 
 
 def stored_split(split: Mapping[str, Any] | None) -> SplitFingerprint | None:

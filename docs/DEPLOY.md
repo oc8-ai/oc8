@@ -1063,7 +1063,7 @@ connections themselves.
   approval or never, with a basic setting (Vorsichtig / Ausgewogen /
   Selbstständig) and rules in plain words. They replace autonomy levels,
   presets, the agent's narrowing rights and the shared department ceiling
-  in the UI. Migrations 0163–0165 change the schema and rewrite stored
+  in the UI. Migrations 0163–0166 change the schema and rewrite stored
   settings, and the backend and worker must both be rebuilt. The Helm
   chart's values are unchanged (chart 0.17.0, `appVersion` 0.62.0). See
   [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)
@@ -1093,6 +1093,23 @@ connections themselves.
     **Never prune `agent_guardrail_legacy`**: confirmation fingerprints read
     it for as long as a confirmation from before this upgrade exists, and the
     downgrade needs it.
+  - **Migration 0166** (`guardrail_write_send_modify`) gives CRM and
+    helpdesk template departments instantiated before their change rights
+    back. Their frames carried the template's old `write`/`send`, which
+    oc8 has read as "modify off" since those fields were merged, so 0164
+    copied a **Nie** for change actions into their agents' rules. 0166
+    sets `modify` from `write`/`send` wherever `modify` is not set (an
+    explicit `modify: false` stays), drops the two fields on department
+    frames, `frame_capa_defaults` and narrowings, and removes exactly
+    those migrated **Nie** rules from the agents' working copies, versions
+    and test suites (hashes recomputed, tested agents stay tested). A rule
+    a person edited stays. Those agents then follow their basic setting
+    for changes; Ausgewogen still asks before outward, delete and
+    irreversible actions. Every changed row is copied into
+    `guardrail_modify_legacy` first; **never prune it** either.
+    **Connection confirmations of those agents stop holding** where a
+    **Nie** was removed: that is a loosening, so the person confirms the
+    agent again. Every other confirmation keeps holding.
   - **Expect more approvals right after the upgrade.** Migrated amount
     limits now also ask when a call carries no amount: a value oc8 cannot
     read is doubt, and doubt means approval. The tool gateway now applies
@@ -1121,14 +1138,9 @@ connections themselves.
     - "Immer erlauben" on an approval card adds a visible rule to the agent
       when the person may edit it; everybody else keeps a personal standing
       approval. Standing approvals from before stay.
-    - Not a change of this release, but visible now: CRM and helpdesk
-      template departments instantiated before carry the old `write`/`send`
-      fields, which oc8 has read as "modify off" since that merge, so their
-      agents cannot change data. Admins can switch modify on in the
-      department (in the UI: **Alte Grenzen entfernen** on its tools tab,
-      which also drops the department's other old limits) and set the
-      affected agents' change actions from **Nie** back in their "Was darf
-      er?", where 0164 copied the limit.
+    - Agents of CRM and helpdesk template departments instantiated before
+      may change data again (migration 0166); a person re-confirms their
+      connections.
     - Known limits: a never on one exact address catches its `+tag`
       subaddresses only (block the domain or allow-list recipients for the
       robust form); migrated text and address conditions ignore case,
