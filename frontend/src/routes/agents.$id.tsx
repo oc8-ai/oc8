@@ -91,8 +91,7 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/
 import { CredentialPicker } from "@/components/credential-picker";
 import { LoginSelect } from "@/components/login-select";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
-import type { GuardrailValue } from "@/components/guardrail-preset-picker";
-import { ToolGuardrailTable, describeGuardrailSaveError } from "@/components/tool-guardrail-table";
+import { describeGuardrailSaveError } from "@/components/tool-guardrail-table";
 import {
   AutoRouterBadge,
   isAutoProvider,
@@ -158,10 +157,11 @@ import { cn } from "@/lib/utils";
 import { useLang, useT } from "@/lib/i18n";
 import { formatTokens } from "@/lib/run-model-steps";
 import { useMay, useMayInDepartment, useMayManageAgent } from "@/lib/governance-hooks";
-import { thresholdField, valueSpecByName } from "@/lib/value-spec";
 import { useConfirm } from "@/hooks/use-confirm";
 import { chatModels } from "@/lib/model-capability";
-import { AgentAutonomyPanel } from "@/components/agent-autonomy-panel";
+import { AgentRulesPanel } from "@/components/guardrails/agent-rules-panel";
+import { AddToolPicker } from "@/components/add-tool-picker";
+import { Switch } from "@/components/ui/switch";
 import { AgentWebSearchPanel } from "@/components/agent-web-search-panel";
 
 // One empty list for a reader who may not list knowledge bases (403): a
@@ -615,9 +615,6 @@ function AgentDetail() {
             />
           </Panel>
           <div className="md:col-span-2">
-            <AgentAutonomyPanel agent={agent} mayManage={mayManage} />
-          </div>
-          <div className="md:col-span-2">
             <AgentWebSearchPanel agent={agent} mayManage={mayManage} />
           </div>
           <AssignedModelPanel agent={agent} models={models} mayManage={mayManage} />
@@ -653,7 +650,8 @@ function AgentDetail() {
       {tab === "guardrails" && agent.departmentId && (
         <>
           {agent.contentHidden && <PrivateContentNotice />}
-          <AgentGuardrailsPanel agent={agent} mayManage={mayManage} />
+          <AgentRulesPanel agentId={agent.id} mayManage={mayManage} />
+          <AgentConnectionsPanel agent={agent} mayManage={mayManage} />
           <AgentToolAccessPanel
             agentId={agent.id}
             toolKeys={Object.entries(agent.effectiveTools)
@@ -849,7 +847,7 @@ export function DeleteAgentButton({
 // Overview tab: real KPI cards (Task 6's useAgentKpis) plus a 30-day run-count
 // trend line. Its own component (rather than inline in AgentDetail) so it's
 // reachable from a test without standing up the whole routed page -- same
-// shape as AssignedModelPanel/AgentGuardrailsPanel/SupervisorPanel below.
+// shape as AssignedModelPanel/AgentConnectionsPanel/SupervisorPanel below.
 //
 // The trend graph calls useTenantKpis({ agentId, groupBy: "day" }) rather than
 // extending useAgentKpis with a groupBy param: Task 6's agent-scoped hook
@@ -1433,7 +1431,7 @@ function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
 
 // The agent's Assigned-LLM panel. Its own component (rather than inline in
 // AgentDetail) so the subscription risk badge below is reachable from a test
-// without standing up the whole routed page -- same shape as AgentGuardrailsPanel
+// without standing up the whole routed page -- same shape as AgentConnectionsPanel
 // and AgentRuntimePanel next door.
 export function AssignedModelPanel({
   agent,
@@ -1752,15 +1750,13 @@ export function AssignedModelPanel({
 }
 
 // The agent's tool-access + guardrails panel, merged into one table on
-// Task 12: enable/disable, login pin, and fine-grained permissions
-// (read/modify/approval-€/presets) all live here now, one row per tool,
-// via the shared ToolGuardrailTable (Task 11). Persists via PUT
-// /agents/{id}/narrowing (useUpdateNarrowing) as
-// { narrowing: { tools: { <key>: {...} } } }, rebuilding the full tools
-// payload from agent.effectiveTools/narrowingTools so a field a given save
-// doesn't itself edit survives untouched -- same REPLACE semantics the two
-// deleted panels (AgentToolAccessPanel/NarrowingEditor) relied on.
-export function AgentGuardrailsPanel({
+// The agent's connections: which it has (on/off) and through which login.
+// Assignment only -- what it may do on them is its rules ("Was darf er?",
+// `AgentRulesPanel`). Persists via PUT /agents/{id}/narrowing with one
+// `{enabled, connection_id}` entry per connection (the backend refuses any
+// guardrail field there, `guardrails_moved`), rebuilt from the agent's
+// effective tools so a save never drops a connection it does not edit.
+export function AgentConnectionsPanel({
   agent,
   mayManage,
 }: {
@@ -1771,8 +1767,9 @@ export function AgentGuardrailsPanel({
   const update = useUpdateNarrowing(agent.id);
   const logins = useMcpLogins();
   const { data: connections = [] } = useMcpConnections();
+  const [pickerOpen, setPickerOpen] = useState(false);
   // The login an agent uses for a tool is its fixed access (the same row
-  // the Tools tab's access setting writes), never a pinned connection.
+  // the access setting writes), never a pinned connection.
   const access = useAgentToolAccess(agent.id);
   const setAccess = useSetAgentToolAccess(agent.id);
   const resetAccess = useResetAgentToolAccess(agent.id);
@@ -1791,250 +1788,192 @@ export function AgentGuardrailsPanel({
   const agentOnlyKeys = Object.keys(effective).filter((k) => !(k in frame));
   const allKeys = [...frameKeys, ...agentOnlyKeys];
   const connectionByName = new Map(connections.map((c) => [c.name, c] as const));
-  const valueSpecs = valueSpecByName(connections);
   // Only logins this agent's own department could use: tenant-wide
-  // (departmentId === null) plus ones scoped to this agent's department --
-  // never another department's login sharing this tool key (agent tool
-  // login selection design's department-scoping extension).
+  // (departmentId === null) plus ones scoped to this agent's department.
   const loginsByKey: Record<string, McpLoginDTO[]> = {};
   for (const login of logins.data ?? []) {
     if (login.departmentId !== null && login.departmentId !== agent.departmentId) continue;
     (loginsByKey[login.name] ??= []).push(login);
   }
-  const frameToolKeys = Object.keys(frame);
   const addableNames = Array.from(new Set(connections.map((c) => c.name))).filter(
-    (name) => !allKeys.includes(name) && !frameToolKeys.includes(name),
+    (name) => !allKeys.includes(name) && !(name in frame),
   );
 
-  function toGuardrailValue(key: string): GuardrailValue {
-    const src = narrowing[key] ?? frame[key];
-    return {
-      read: !!src?.read,
-      modify: !!src?.modify,
-      approvalActions: src?.approvalActions ?? [],
-      approvalEur: src?.approvalEur ?? null,
-      only: src?.only ?? [],
-      conditions: src?.conditions ?? [],
-      limits: src?.limits ?? [],
-    };
-  }
+  const isOn = (key: string) => !!effective[key]?.enabled;
 
-  // `connectionIdOverride` lets the login-picker onChange below (which
-  // sets a NEW connection_id, not a GuardrailValue field) share this same
-  // save path instead of needing a second, parallel save function --
-  // `undefined` means "leave whatever connection_id this tool already
-  // has," `null` means "clear it," a string means "set it to this."
-  function persistOne(
-    key: string,
-    next: GuardrailValue,
-    connectionIdOverride?: string | null,
-  ): Promise<boolean> {
-    const keys = new Set(allKeys);
-    keys.add(key);
+  function persist(key: string, enabled: boolean) {
+    const keys = new Set([...allKeys, key]);
     const tools: Record<string, unknown> = {};
     for (const k of keys) {
-      const isEdited = k === key;
-      const src = narrowing[k] ?? frame[k];
-      const val = isEdited ? next : toGuardrailValue(k);
+      const src = narrowing[k] ?? effective[k];
       tools[k] = {
-        enabled: isEdited ? true : !!src?.enabled,
-        read: val.read,
-        modify: val.modify,
-        ...thresholdField(k, val.approvalEur, valueSpecs),
-        approval_actions: val.approvalActions,
-        only: val.only,
-        conditions: val.conditions,
-        limits: val.limits,
-        connection_id:
-          isEdited && connectionIdOverride !== undefined
-            ? connectionIdOverride
-            : (src?.connectionId ?? null),
+        enabled: k === key ? enabled : isOn(k),
+        connection_id: src?.connectionId ?? null,
       };
     }
-    return new Promise((resolve) => {
-      update.mutate(
-        { narrowing: { tools } },
-        {
-          onSuccess: () => {
-            toast.success(t("Guardrails saved", "Guardrails gespeichert"), {
-              description: agent.name,
-            });
-            resolve(true);
-          },
-          onError: (error) => {
-            toast.error(describeGuardrailSaveError(error, t));
-            resolve(false);
-          },
-        },
-      );
-    });
-  }
-
-  function addTool(name: string, policy: GuardrailValue | null, connectionId?: string | null) {
-    persistOne(
-      name,
-      policy ?? {
-        read: true,
-        modify: false,
-        approvalActions: [],
-        approvalEur: null,
-        only: [],
-        conditions: [],
-        limits: [],
+    update.mutate(
+      { narrowing: { tools } },
+      {
+        onSuccess: () =>
+          toast.success(t("Connections saved", "Verbindungen gespeichert"), {
+            description: agent.name,
+          }),
+        onError: (error) => toast.error(describeGuardrailSaveError(error, t)),
       },
-      connectionId,
     );
   }
 
-  const rows = allKeys.map((key) => {
-    const isAgentOnly = agentOnlyKeys.includes(key);
-    const own = toGuardrailValue(key);
-    const ceiling: GuardrailValue | null = isAgentOnly
-      ? null
-      : {
-          read: !!frame[key]?.read,
-          modify: !!frame[key]?.modify,
-          approvalActions: frame[key]?.approvalActions ?? [],
-          approvalEur: frame[key]?.approvalEur ?? null,
-          only: frame[key]?.only ?? [],
-          conditions: frame[key]?.conditions ?? [],
-          limits: frame[key]?.limits ?? [],
-        };
-    // Mere presence in `narrowing` is NOT the signal -- every save rewrites
-    // every currently-relevant key whether or not it was the one edited, so
-    // a key can appear there without the agent ever having deliberately
-    // diverged. `narrowingOverriddenKeys` is the one place that's tracked
-    // explicitly (see its own doc comment on AgentDetail).
-    const hasOverride = agent.narrowingOverriddenKeys?.includes(key) ?? false;
-    const status: "inherited" | "narrowed" | "agent-only" = isAgentOnly
-      ? "agent-only"
-      : hasOverride
-        ? "narrowed"
-        : "inherited";
-    const connection = connectionByName.get(key);
-    const integration = integrationByKey.get(key);
-    const fixed = (access.data ?? []).find((a) => a.toolKey === key && a.mode === "fixed");
-    const pickedCredentialId =
-      fixed?.credentialId ??
-      (loginsByKey[key] ?? []).find((l) => l.id === effective[key]?.connectionId)?.credentialId ??
-      "";
-    return {
-      toolKey: key,
-      connection,
-      ceilingPolicy: ceiling,
-      ownValue: own,
-      status,
-      loginPicker:
-        integration && mayManage ? (
-          <LoginSelect
-            service={{
-              integration: integration.name,
-              kind: integration.kind,
-              credentialType: integration.credentialType,
-              provider: integration.provider,
-            }}
-            departmentId={agent.departmentId ?? ""}
-            personal={inMyPersonal}
-            value={fixed?.credentialId ?? fixed?.oauthConnectionId ?? pickedCredentialId}
-            fallback={
-              fixed?.targetLabel
-                ? {
-                    label: fixed.targetOwnerName
-                      ? `${fixed.targetLabel} (${fixed.targetOwnerName})`
-                      : fixed.targetLabel,
-                    // Another member's own account carries their name, no tag.
-                    owner: fixed.targetOwnerName ? undefined : ("organisation" as const),
-                  }
-                : null
-            }
-            ariaLabel={t(`Login for ${integration.label}`, `Zugang für ${integration.label}`)}
-            onClear={fixed ? () => void resetAccess.mutateAsync(key) : undefined}
-            onChange={async (id, owner) => {
-              try {
-                await setAccess.mutateAsync({
-                  toolKey: key,
-                  body: {
-                    mode: "fixed",
-                    ...(integration.kind === "oauth"
-                      ? { oauthConnectionId: id }
-                      : { credentialId: id }),
-                    // The person picks their own account for this agent.
-                    ...(owner === "me" ? { confirmShare: true } : {}),
-                  },
-                });
-              } catch (err) {
-                toast.error(
-                  t(
-                    "Could not link this credential",
-                    "Anmeldedaten konnten nicht verknüpft werden",
-                  ),
-                  { description: err instanceof Error ? err.message : String(err) },
-                );
-              }
-            }}
-          />
-        ) : connection?.credentialType && mayManage ? (
-          <CredentialPicker
-            credentialType={connection.credentialType}
-            value={pickedCredentialId}
-            onChange={async (credentialId) => {
-              try {
-                if (!credentialId) {
-                  if (fixed) await resetAccess.mutateAsync(key);
-                  return;
-                }
-                await setAccess.mutateAsync({
-                  toolKey: key,
-                  body: { mode: "fixed", credentialId },
-                });
-              } catch (err) {
-                toast.error(
-                  t(
-                    "Could not link this credential",
-                    "Anmeldedaten konnten nicht verknüpft werden",
-                  ),
-                  { description: err instanceof Error ? err.message : String(err) },
-                );
-              }
-            }}
-          />
-        ) : undefined,
-    };
-  });
-
+  const heading = t("Connections", "Verbindungen");
   return (
-    <Panel className="p-5">
-      <ConfigSectionHeader
-        hint={t("access and tools", "Zugriff und Tools")}
-        title={t("Tools", "Tools")}
-      />
-      {allKeys.length === 0 && (
-        <p className="mt-3 rounded-md border border-dashed border-border/70 bg-background/30 p-3 text-center text-xs text-muted-foreground">
+    <section aria-label={heading}>
+      <Panel className="p-5">
+        <ConfigSectionHeader
+          hint={t("which systems it uses", "welche Systeme er nutzt")}
+          title={heading}
+        />
+        <p className="mt-1 text-sm text-muted-foreground">
           {t(
-            "No tools yet — add one directly for this agent, or grant it to the whole department first.",
-            "Noch keine Tools — direkt für diesen Agenten hinzufügen oder zuerst der ganzen Abteilung gewähren.",
+            'What it may do there is set under "What may it do?".',
+            "Was er dort darf, legst du unter „Was darf er?“ fest.",
           )}
         </p>
-      )}
-      {/* Always rendered, even with zero rows: its own "Add tool" button
-          (bottom of the table) is otherwise the only way to grant this agent
-          its very first tool, and hiding the whole table for that case hid
-          the button along with it. */}
-      <div className="mt-3">
-        <ToolGuardrailTable
-          level="agent"
-          rows={rows}
-          addableNames={addableNames}
-          connections={connections}
-          onSave={persistOne}
-          onAdd={addTool}
-          saving={update.isPending}
-          departmentId={agent.departmentId}
-          agentId={agent.id}
-          agentAutonomy={agent}
-        />
-      </div>
-    </Panel>
+        {allKeys.length === 0 && (
+          <p className="mt-3 rounded-md border border-dashed border-border/70 bg-background/30 p-3 text-center text-xs text-muted-foreground">
+            {t(
+              "No connections yet — add one directly for this agent, or grant it to the whole department first.",
+              "Noch keine Verbindungen — direkt für diesen Agenten hinzufügen oder zuerst der ganzen Abteilung gewähren.",
+            )}
+          </p>
+        )}
+        <div className="mt-3 divide-y divide-border/60 rounded-md border border-border">
+          {allKeys.map((key) => {
+            const integration = integrationByKey.get(key);
+            const connection = connectionByName.get(key);
+            const fixed = (access.data ?? []).find((a) => a.toolKey === key && a.mode === "fixed");
+            const pickedCredentialId =
+              fixed?.credentialId ??
+              (loginsByKey[key] ?? []).find((l) => l.id === effective[key]?.connectionId)
+                ?.credentialId ??
+              "";
+            const loginPicker =
+              integration && mayManage ? (
+                <LoginSelect
+                  service={{
+                    integration: integration.name,
+                    kind: integration.kind,
+                    credentialType: integration.credentialType,
+                    provider: integration.provider,
+                  }}
+                  departmentId={agent.departmentId ?? ""}
+                  personal={inMyPersonal}
+                  value={fixed?.credentialId ?? fixed?.oauthConnectionId ?? pickedCredentialId}
+                  fallback={
+                    fixed?.targetLabel
+                      ? {
+                          label: fixed.targetOwnerName
+                            ? `${fixed.targetLabel} (${fixed.targetOwnerName})`
+                            : fixed.targetLabel,
+                          // Another member's own account carries their name, no tag.
+                          owner: fixed.targetOwnerName ? undefined : ("organisation" as const),
+                        }
+                      : null
+                  }
+                  ariaLabel={t(`Login for ${integration.label}`, `Zugang für ${integration.label}`)}
+                  onClear={fixed ? () => void resetAccess.mutateAsync(key) : undefined}
+                  onChange={async (id, owner) => {
+                    try {
+                      await setAccess.mutateAsync({
+                        toolKey: key,
+                        body: {
+                          mode: "fixed",
+                          ...(integration.kind === "oauth"
+                            ? { oauthConnectionId: id }
+                            : { credentialId: id }),
+                          // The person picks their own account for this agent.
+                          ...(owner === "me" ? { confirmShare: true } : {}),
+                        },
+                      });
+                    } catch (err) {
+                      toast.error(
+                        t(
+                          "Could not link this credential",
+                          "Anmeldedaten konnten nicht verknüpft werden",
+                        ),
+                        { description: err instanceof Error ? err.message : String(err) },
+                      );
+                    }
+                  }}
+                />
+              ) : connection?.credentialType && mayManage ? (
+                <CredentialPicker
+                  credentialType={connection.credentialType}
+                  value={pickedCredentialId}
+                  onChange={async (credentialId) => {
+                    try {
+                      if (!credentialId) {
+                        if (fixed) await resetAccess.mutateAsync(key);
+                        return;
+                      }
+                      await setAccess.mutateAsync({
+                        toolKey: key,
+                        body: { mode: "fixed", credentialId },
+                      });
+                    } catch (err) {
+                      toast.error(
+                        t(
+                          "Could not link this credential",
+                          "Anmeldedaten konnten nicht verknüpft werden",
+                        ),
+                        { description: err instanceof Error ? err.message : String(err) },
+                      );
+                    }
+                  }}
+                />
+              ) : undefined;
+            return (
+              <div key={key} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                <Switch
+                  checked={isOn(key)}
+                  disabled={!mayManage || update.isPending}
+                  onCheckedChange={(next) => persist(key, next)}
+                  aria-label={key}
+                />
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{key}</span>
+                {agentOnlyKeys.includes(key) && (
+                  <span className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                    {t("This agent only", "Nur dieser Agent")}
+                  </span>
+                )}
+                {isOn(key) && loginPicker && <div className="min-w-[12rem]">{loginPicker}</div>}
+              </div>
+            );
+          })}
+        </div>
+        {mayManage && (
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            disabled={addableNames.length === 0}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-background/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-background/70 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5" /> {t("Add tool", "Tool hinzufügen")}
+          </button>
+        )}
+        {pickerOpen && (
+          <AddToolPicker
+            addableNames={addableNames}
+            connections={connections}
+            departmentId={agent.departmentId}
+            agentId={agent.id}
+            onAdd={(name) => {
+              persist(name, true);
+              setPickerOpen(false);
+            }}
+            onClose={() => setPickerOpen(false)}
+          />
+        )}
+      </Panel>
+    </section>
   );
 }
 

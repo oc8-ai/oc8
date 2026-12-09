@@ -139,6 +139,7 @@ export function OnboardingWizard({
         <GuardrailsStep
           departmentId={createdAgent?.departmentId ?? department?.id ?? ""}
           connectionId={connectionId}
+          agent={createdAgent}
           onDone={() => setStep("done")}
         />
       )}

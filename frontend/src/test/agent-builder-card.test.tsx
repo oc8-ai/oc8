@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
@@ -187,6 +187,15 @@ describe("AgentBuilderCard", () => {
     expect(screen.getByRole("img", { name: "Still being checked" })).toHaveTextContent("⏳");
     // Nothing is accepted until the person creates the agent.
     expect(m.apply).not.toHaveBeenCalled();
+  });
+
+  it("shows a read rule's state with the same pill as 'Was darf er?'", () => {
+    m.card = draft;
+    render(<AgentBuilderCard proposalId="p1" />);
+    const list = screen.getByRole("list", { name: "Proposed rules" });
+    // r1 reads as "with approval"; the unread and limit-only ones carry none.
+    expect(within(list).getAllByText("With approval")).toHaveLength(1);
+    expect(within(list).queryByText("Never")).toBeNull();
   });
 
   it("says what an unread rule on a system really does", () => {

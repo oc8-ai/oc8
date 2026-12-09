@@ -3,7 +3,9 @@
 // not checkable -- and "Verstanden als …", worded by the server from the rule
 // itself (never the model's prose). Confirming the card is the person's
 // acceptance; nothing here accepts a rule on its own.
+import { StatePill } from "@/components/guardrails/state-meta";
 import type { BuilderRuleDTO } from "@/lib/agent-builder-api";
+import type { State } from "@/lib/guardrail-rules";
 import { useLang, useT } from "@/lib/i18n";
 
 const ICON: Record<string, string> = { pending: "⏳", checkable: "✅", uncheckable: "⚠️" };
@@ -44,6 +46,14 @@ function statusLabel(rule: BuilderRuleDTO, t: T): string {
   if (rule.check === "checkable") return t("oc8 checks this", "oc8 prüft das");
   if (rule.check === "uncheckable") return t("oc8 cannot check this", "oc8 kann das nicht prüfen");
   return t("Still being checked", "Wird noch geprüft");
+}
+
+const STATES: ReadonlySet<string> = new Set(["auto", "approval", "never"]);
+
+/** The state a read rule sets, as "Was darf er?" shows it; none for an
+ *  unread rule or one that only limits. */
+function stateOf(rule: BuilderRuleDTO): State | null {
+  return rule.understoodAs && rule.state && STATES.has(rule.state) ? (rule.state as State) : null;
 }
 
 type Said = { de: string; en: string } | null | undefined;
@@ -89,6 +99,7 @@ export function ProposedRules({
           const old = rule.replaces
             ? (said(rule.replaces.understoodAs, lang) ?? rule.replaces.text ?? rule.id)
             : null;
+          const state = stateOf(rule);
           return (
             <li key={rule.id} className="flex gap-1.5">
               <span role="img" aria-label={statusLabel(rule, t)} title={statusLabel(rule, t)}>
@@ -100,7 +111,10 @@ export function ProposedRules({
                     {t("Replaces: {text}", "Ersetzt: {text}").replace("{text}", () => old)}
                   </span>
                 )}
-                {rule.text && <span className="block">{rule.text}</span>}
+                <span className="flex flex-wrap items-center gap-1.5">
+                  {rule.text && <span>{rule.text}</span>}
+                  {state && <StatePill state={state} />}
+                </span>
                 {read && (
                   <span className="block text-xs text-muted-foreground">
                     {t("Understood as {text}", "Verstanden als {text}").replace(

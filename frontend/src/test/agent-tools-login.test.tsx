@@ -61,7 +61,7 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
   };
 });
 
-import { AgentGuardrailsPanel } from "@/routes/agents.$id";
+import { AgentConnectionsPanel } from "@/routes/agents.$id";
 
 const TOOL = {
   enabled: true,
@@ -114,7 +114,7 @@ function renderPanel() {
   return render(
     <QueryClientProvider client={qc}>
       <LanguageProvider>
-        <AgentGuardrailsPanel agent={AGENT as AgentDetail} mayManage />
+        <AgentConnectionsPanel agent={AGENT as AgentDetail} mayManage />
       </LanguageProvider>
     </QueryClientProvider>,
   );

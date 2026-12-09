@@ -1,5 +1,5 @@
 import { fill } from "@/components/connections/texts";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -11,6 +11,7 @@ import {
   Clock,
   Plug,
   Shield,
+  ShieldCheck,
   Sparkles,
   Trash2,
   User,
@@ -28,7 +29,6 @@ import {
 } from "@/components/agent-identity-fields";
 import { AgentAvatar, hueFromOklch } from "@/components/agent-avatar";
 import { AddToolPicker } from "@/components/add-tool-picker";
-import { preferredPreset } from "@/lib/preferred-preset";
 import { ModelPicker } from "@/components/model-picker";
 import { chatModels } from "@/lib/model-capability";
 import { CronBuilder } from "@/components/cron-builder";
@@ -79,7 +79,20 @@ import { hireErrorText } from "@/lib/personal-hire";
 import { useSetAgentNarrowing } from "@/lib/hooks-agent-detail";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
 import { useLang, useT } from "@/lib/i18n";
-import type { GuardrailValue } from "@/components/guardrail-preset-picker";
+import { WasDarfErSection } from "@/components/guardrails/was-darf-er-section";
+import {
+  ruleForSave,
+  type AgentGuardrails,
+  type GuardrailRule,
+  type GuardrailSet,
+  type RuleStatus,
+} from "@/lib/guardrail-rules";
+import {
+  setForSave,
+  useCheckRules,
+  useGuardrailCatalog,
+  useInterpretRule,
+} from "@/lib/guardrails-api";
 import { mcpToolsFromConnections, type McpTool } from "@/lib/permissions";
 import { thresholdField, valueSpecByName } from "@/lib/value-spec";
 import { useOrgTimezone } from "@/lib/timezones";
@@ -101,6 +114,9 @@ interface TemplateOption {
    *  logins it needs. */
   connections?: TemplateLoginSource;
 }
+
+/** A new agent's rules before the person sets any: the Ausgewogen tile. */
+const NO_RULES: GuardrailSet = { schemaVersion: 1, basic: "ausgewogen", rules: [] };
 
 /** No template picked: `useTemplateLogins` needs one to hold state for. */
 const NO_TEMPLATE: PersonalTemplateDTO = {
@@ -140,6 +156,12 @@ function wizardSteps(t: (en: string, de?: string) => string) {
       title: t("Tools (MCP)", "Tools (MCP)"),
       subtitle: t("What should it work with?", "Womit soll er arbeiten?"),
       icon: Wrench,
+    },
+    {
+      key: "rules",
+      title: t("What may it do?", "Was darf er?"),
+      subtitle: t("On its own, with approval or never.", "Selbstständig, mit Freigabe oder nie."),
+      icon: ShieldCheck,
     },
     {
       key: "launch",
@@ -197,7 +219,6 @@ export function NewAgentDialog({
   const publishHire = usePublishHireFollowUps();
   const navigate = useNavigate();
   const t = useT();
-  const steps = wizardSteps(t);
 
   const [step, setStep] = useState(0);
   const [identity, setIdentity] = useState<AgentIdentity>({
@@ -248,6 +269,9 @@ export function NewAgentDialog({
     [personalTemplates, deptTemplates],
   );
   const template = templateOptions.find((o) => o.capaId === templateId) ?? null;
+  // A template brings its own settings and its hire takes no rules: its
+  // rules are set on the agent's page once it is hired.
+  const steps = wizardSteps(t).filter((s) => s.key !== "rules" || !template);
   const personalTemplate = template?.personal ?? null;
   // A personal template is hired into the personal department, a
   // department template into any other one; from scratch, anywhere.
@@ -272,9 +296,9 @@ export function NewAgentDialog({
   const instantiate = useInstantiateAgentTemplate();
   const [llm, setLlm] = useState<string>("");
   const [tools, setTools] = useState<string[]>([]);
-  // The guardrails "Add tool" picked for a tool (the capa's recommendation,
-  // or none): what a tool the department doesn't offer is granted with.
-  const [toolPolicies, setToolPolicies] = useState<Record<string, GuardrailValue | null>>({});
+  // "Was darf er?": the new agent's rules, sent with the hire. Starts at the
+  // Ausgewogen tile; the server adds the department's own on top.
+  const [rulesSet, setRulesSet] = useState<GuardrailSet>(NO_RULES);
   const [pickerOpen, setPickerOpen] = useState(false);
   const { lang } = useLang();
   const [trigger, setTrigger] = useState("on-demand");
@@ -320,6 +344,54 @@ export function NewAgentDialog({
   // asking for raw tool-call names "das bekommt doch kein mitarbeiter hin").
   const createLogin = useCreateMcpLogin();
 
+  // The rules step: before the agent exists, the department is the context
+  // of every catalog, check and interpret call. Each check result is paired
+  // with the rule that was sent, so a status only ever counts for that
+  // content (`currentStatus`).
+  const rulesIndex = steps.findIndex((s) => s.key === "rules");
+  const onRules = open && rulesIndex >= 0 && step >= rulesIndex && !!identity.departmentId;
+  const rulesTarget = useMemo(
+    () => (onRules ? { departmentId: identity.departmentId } : null),
+    [onRules, identity.departmentId],
+  );
+  // A tool the department switched off is not granted (`frameState`), so
+  // no rule can name it.
+  const grantable = useMemo(
+    () => tools.filter((key) => frameTools[key]?.enabled !== false || (isPersonalDept && isAdmin)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tools, deptTools, isPersonalDept, isAdmin],
+  );
+  const catalog = useGuardrailCatalog(grantable, rulesTarget);
+  const interpretRule = useInterpretRule();
+  const checkRules = useCheckRules();
+  const checkRulesRef = useRef(checkRules);
+  checkRulesRef.current = checkRules;
+  const checkSeq = useRef(0);
+  const [checked, setChecked] = useState<Record<string, RuleStatus>>({});
+  useEffect(() => {
+    if (!rulesTarget || rulesSet.rules.length === 0) return;
+    const seq = ++checkSeq.current;
+    const sent = rulesSet.rules.map(ruleForSave);
+    const timer = setTimeout(() => {
+      checkRulesRef.current
+        .mutateAsync({ rules: sent, connections: grantable, target: rulesTarget })
+        .then((results) => {
+          if (seq !== checkSeq.current) return;
+          const byId = new Map(sent.map((rule) => [rule.id, rule] as const));
+          const next: Record<string, RuleStatus> = {};
+          for (const result of results) {
+            const rule = byId.get(result.id);
+            if (rule) next[result.id] = { check: result.check, detail: result.detail, rule };
+          }
+          setChecked(next);
+        })
+        .catch(() => {
+          /* no answer: the rules stay "being checked"; the server checks on hire */
+        });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [rulesSet.rules, grantable, rulesTarget]);
+
   // Default the model / department selection once the lists load.
   useEffect(() => {
     if (!llm && models.length > 0) setLlm(models[0].id);
@@ -343,17 +415,22 @@ export function NewAgentDialog({
 
   if (!open) return null;
 
+  /** Drops the rules on a tool no longer picked: the hire would refuse them. */
+  function dropRulesOn(id: string) {
+    setRulesSet((prev) => ({
+      ...prev,
+      rules: prev.rules.filter((r) => r.scope.connection !== id),
+    }));
+  }
+
   function toggleTool(id: string) {
+    if (tools.includes(id)) dropRulesOn(id);
     setTools((t) => (t.includes(id) ? t.filter((x) => x !== id) : [...t, id]));
   }
 
   function removeTool(id: string) {
     setTools((t) => t.filter((x) => x !== id));
-    setToolPolicies((s) => {
-      const next = { ...s };
-      delete next[id];
-      return next;
-    });
+    dropRulesOn(id);
     setCredentialId((s) => {
       const next = { ...s };
       delete next[id];
@@ -366,7 +443,8 @@ export function NewAgentDialog({
     setTemplateId("");
     setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     setTools([]);
-    setToolPolicies({});
+    setRulesSet(NO_RULES);
+    setChecked({});
     setLlm(models[0]?.id ?? "");
     setTrigger("on-demand");
     setEventSettings({});
@@ -442,28 +520,25 @@ export function NewAgentDialog({
   }
 
   // Adds tools to the personal department's frame (an administrator hiring
-  // into their own one), so the hire stays within it. `policies` maps a tool
-  // key to the guardrail chosen for it, or null for the capa's recommended
-  // one. The owner's own write applies at once.
-  async function widenPersonalFrame(policies: Record<string, GuardrailValue | null>) {
-    const keys = Object.keys(policies);
+  // into their own one), so the hire stays within it. The frame grants the
+  // tool; what the agent may do on it is its rules (the "Was darf er?"
+  // step). The owner's own write applies at once.
+  async function widenPersonalFrame(keys: string[]) {
     if (keys.length === 0) return;
     const path = `/departments/${encodeURIComponent(identity.departmentId)}/tools`;
     const current = (await api.get<{ tools: Record<string, Record<string, unknown>> }>(path)).tools;
     const next = { ...current };
     for (const key of keys) {
-      const conn = connections.find((c) => c.name === key);
-      const policy = policies[key] ?? (conn ? preferredPreset(conn) : null);
       next[key] = {
         ...(next[key] ?? {}),
         enabled: true,
-        read: policy ? policy.read : true,
-        modify: policy ? policy.modify : false,
-        approval_eur: policy?.approvalEur ?? null,
-        approval_actions: policy?.approvalActions ?? [],
-        only: policy?.only ?? [],
-        conditions: policy?.conditions ?? [],
-        limits: policy?.limits ?? [],
+        read: true,
+        modify: true,
+        approval_eur: null,
+        approval_actions: [],
+        only: [],
+        conditions: [],
+        limits: [],
       };
     }
     await api.put(path, { tools: next });
@@ -490,22 +565,14 @@ export function NewAgentDialog({
     return toolsPayload;
   }
 
+  // The tools granted to this agent alone, after the hire: assignment only
+  // (`PUT /agents/{id}/narrowing` refuses guardrail fields) -- what the agent
+  // may do on them is its rules.
   function agentOnlyNarrowing(widened: string[] = []): Record<string, unknown> {
     const toolsPayload: Record<string, unknown> = {};
     for (const key of tools) {
       if (frameState(key) !== "absent" && !widened.includes(key)) continue;
-      const policy = toolPolicies[key] ?? null;
-      toolsPayload[key] = {
-        enabled: true,
-        read: policy ? policy.read : true,
-        modify: policy ? policy.modify : false,
-        ...thresholdField(key, policy?.approvalEur ?? null, valueSpecs),
-        approval_actions: policy?.approvalActions ?? [],
-        only: policy?.only ?? [],
-        conditions: policy?.conditions ?? [],
-        limits: policy?.limits ?? [],
-        connection_id: null,
-      };
+      toolsPayload[key] = { enabled: true, connection_id: null };
     }
     return toolsPayload;
   }
@@ -515,7 +582,8 @@ export function NewAgentDialog({
     setTemplateSettings({});
     setShowTemplateProblems(false);
     setTools([]);
-    setToolPolicies({});
+    setRulesSet(NO_RULES);
+    setChecked({});
     setCredentialId({});
     setCredentialOwner({});
     const picked = templateOptions.find((o) => o.capaId === capaId);
@@ -591,7 +659,7 @@ export function NewAgentDialog({
         let hireToken = picked.personal.hireToken;
         const missing = logins.frameToolKeys();
         if (missing.length > 0) {
-          await widenPersonalFrame(Object.fromEntries(missing.map((k) => [k, null])));
+          await widenPersonalFrame(missing);
           // The offer names the frame's tools: take the fresh one.
           const fresh = await api.get<PersonalTemplateDTO[]>("/personal-department/templates");
           hireToken = fresh.find((tpl) => tpl.capaId === picked.capaId)?.hireToken ?? hireToken;
@@ -672,6 +740,27 @@ export function NewAgentDialog({
     navigate({ to: "/agents/$id", params: { id: agentId } });
   }
 
+  // The rules on tools granted after the hire, added to the new agent's
+  // rules (its department's and the hire's) before the hire is published.
+  async function addRules(agentId: string, rules: GuardrailRule[]) {
+    const path = `/agents/${encodeURIComponent(agentId)}/guardrails`;
+    try {
+      const current = await api.get<AgentGuardrails>(path);
+      await api.put(
+        path,
+        setForSave({ basic: current.basic, rules: [...current.rules, ...rules] }),
+      );
+    } catch (err) {
+      toast.error(
+        t(
+          "Agent hired, but some of its rules could not be saved",
+          "Agent eingestellt, aber einige seiner Regeln konnten nicht gespeichert werden",
+        ),
+        { description: err instanceof Error ? err.message : String(err) },
+      );
+    }
+  }
+
   async function finish() {
     if (template) {
       await finishFromTemplate(template);
@@ -705,9 +794,7 @@ export function NewAgentDialog({
       isPersonalDept && isAdmin ? tools.filter((key) => frameState(key) !== "enabled") : [];
     if (widened.length > 0) {
       try {
-        await widenPersonalFrame(
-          Object.fromEntries(widened.map((key) => [key, toolPolicies[key] ?? null])),
-        );
+        await widenPersonalFrame(widened);
       } catch (err) {
         toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
           description: err instanceof Error ? err.message : String(err),
@@ -720,6 +807,16 @@ export function NewAgentDialog({
     );
     const inherited = inheritedNarrowing();
     const agentOnly = agentOnlyNarrowing(widened);
+    // A rule on a tool granted only after the hire is saved once it is
+    // granted (the hire would refuse it as `unknown_connection`); one on a
+    // tool that is not granted at all is dropped.
+    const granted = new Set([...Object.keys(inherited), ...Object.keys(agentOnly)]);
+    const later = new Set(Object.keys(agentOnly));
+    const onGranted = rulesSet.rules.filter(
+      (r) => !r.scope.connection || granted.has(r.scope.connection),
+    );
+    const laterRules = onGranted.filter((r) => later.has(r.scope.connection ?? ""));
+    const hireRules = onGranted.filter((r) => !later.has(r.scope.connection ?? ""));
 
     try {
       const agent = await createAgent.mutateAsync({
@@ -729,6 +826,7 @@ export function NewAgentDialog({
         mission: identity.description,
         modelConfigId: llm || null,
         narrowing: Object.keys(inherited).length > 0 ? { tools: inherited } : undefined,
+        guardrails: setForSave({ ...rulesSet, rules: hireRules }),
         presentation: {
           provider: model?.provider ?? "Ollama",
           llm: model?.name ?? "",
@@ -742,10 +840,15 @@ export function NewAgentDialog({
       // agent's login for it is fixed.
       if (Object.keys(agentOnly).length > 0) {
         try {
+          // Assignment only, the inherited tools included.
+          const assigned = Object.fromEntries(
+            Object.keys(inherited).map((key) => [key, { enabled: true, connection_id: null }]),
+          );
           await setNarrowing.mutateAsync({
             agentId: agent.id,
-            narrowing: { tools: { ...inherited, ...agentOnly } },
+            narrowing: { tools: { ...assigned, ...agentOnly } },
           });
+          if (laterRules.length > 0) await addRules(agent.id, laterRules);
         } catch (err) {
           toast.error(
             t(
@@ -961,7 +1064,9 @@ export function NewAgentDialog({
                 }}
               />
             </div>
-            <ol className="mt-3 grid grid-cols-5 gap-2">
+            <ol
+              className={cn("mt-3 grid gap-2", steps.length === 6 ? "grid-cols-6" : "grid-cols-5")}
+            >
               {steps.map((s, i) => (
                 <li key={s.key} className="flex min-w-0 items-center gap-2">
                   <span
@@ -1190,12 +1295,32 @@ export function NewAgentDialog({
                 .filter((c) => !tools.includes(c.name) && mayPick(c.name))
                 .map((c) => c.name)}
               connections={connections}
-              onAdd={(name, policy) => {
+              onAdd={(name) => {
                 toggleTool(name);
-                setToolPolicies((prev) => ({ ...prev, [name]: policy }));
                 setPickerOpen(false);
               }}
               onClose={() => setPickerOpen(false)}
+            />
+          )}
+
+          {stepKey === "rules" && rulesTarget && (
+            <WasDarfErSection
+              value={rulesSet}
+              onChange={setRulesSet}
+              catalog={catalog.data?.actions ?? []}
+              statuses={checked}
+              adminRows={[]}
+              mode="edit"
+              mayEdit
+              onInterpret={(text, scopeHint) =>
+                interpretRule.mutateAsync({
+                  text,
+                  scopeHint,
+                  connections: grantable,
+                  target: rulesTarget,
+                })
+              }
+              internalDomains={catalog.data?.internalDomains ?? []}
             />
           )}
 

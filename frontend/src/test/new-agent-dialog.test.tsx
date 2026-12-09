@@ -167,7 +167,7 @@ describe("NewAgentDialog: hiring wording + department pre-selection", () => {
     fireEvent.change(screen.getByPlaceholderText(/Customer service/i), {
       target: { value: "Sales" },
     });
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     }
     expect(screen.getByRole("button", { name: /Hire agent/i })).toBeInTheDocument();
@@ -231,6 +231,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     expect(screen.queryByText(/not yet enabled for this department/i)).not.toBeInTheDocument();
     pickLogin(/oc8-local/);
 
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(setNarrowingMock).toHaveBeenCalled());
@@ -238,7 +239,8 @@ describe("NewAgentDialog: inline credential picker", () => {
       agentId: "new-agent-id",
       narrowing: {
         tools: {
-          Odoo: expect.objectContaining({ enabled: true, read: true, modify: false }),
+          // Assignment only: what it may do there is its rules.
+          Odoo: { enabled: true, connection_id: null },
         },
       },
     });
@@ -272,6 +274,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(screen.getByText(/turned off for this department/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createAgentMock).toHaveBeenCalled());
@@ -288,7 +291,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     fillIdentityAndGoToTools();
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Guardrails & Trigger
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createAgentMock).toHaveBeenCalled());
     expect(createAgentMock.mock.calls[0][0].narrowing.tools.Odoo.connection_id).toBeNull();
@@ -314,7 +318,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     // Nothing is created before the agent exists.
     expect(createLoginMock).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Guardrails & Trigger
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createAgentMock).toHaveBeenCalled());
     const body = createAgentMock.mock.calls[0][0];
@@ -360,6 +365,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     pickLogin(/oc8-local/);
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createLoginMock).toHaveBeenCalled());
@@ -419,7 +425,8 @@ describe("NewAgentDialog: inline credential picker", () => {
         fieldValues: { password: "secret1" },
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Guardrails & Trigger
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createAgentMock).toHaveBeenCalled());
     const body = createAgentMock.mock.calls[0][0];
@@ -441,7 +448,8 @@ describe("NewAgentDialog: real schedule + webhook triggers", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Guardrails & Trigger
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
     expect(screen.getByText(/Frequency/i)).toBeInTheDocument();
 
@@ -459,7 +467,8 @@ describe("NewAgentDialog: real schedule + webhook triggers", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Guardrails & Trigger
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
     const zone = screen.getByLabelText("Timezone") as HTMLInputElement;
     expect(zone.value).toBe("Europe/Berlin");
@@ -475,7 +484,8 @@ describe("NewAgentDialog: real schedule + webhook triggers", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Guardrails & Trigger
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     const webhookButton = screen.getByRole("button", { name: /^Webhook/i });
     expect(webhookButton).not.toBeDisabled();
     fireEvent.click(webhookButton);
@@ -507,7 +517,8 @@ describe("NewAgentDialog: the department's threshold on an inherited tool", () =
     fillIdentityAndGoToTools();
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Guardrails & Trigger
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createAgentMock).toHaveBeenCalled());
     return createAgentMock.mock.calls[0][0].narrowing.tools.Odoo;
@@ -524,11 +535,10 @@ describe("NewAgentDialog: the department's threshold on an inherited tool", () =
   });
 });
 
-describe("NewAgentDialog: an agent-only grant from a preset with a threshold", () => {
-  it("leaves a positive threshold out on a connection without a value spec", async () => {
-    // The backend refuses a NEW positive threshold there (it never fires: the
-    // connection reports no amount), so sending the preset's €100 would turn
-    // a plain hire into a 422.
+describe("NewAgentDialog: an agent-only grant whose capa recommends a preset", () => {
+  it("grants the tool as assignment only: the preset is not a guardrail any more", async () => {
+    // `PUT /agents/{id}/narrowing` refuses any guardrail field
+    // (`guardrails_moved`): what the agent may do there is its rules.
     connectionsMock.mockReturnValue({
       data: [
         {
@@ -556,11 +566,13 @@ describe("NewAgentDialog: an agent-only grant from a preset with a threshold", (
     fillIdentityAndGoToTools();
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(setNarrowingMock).toHaveBeenCalled());
-    const granted = setNarrowingMock.mock.calls[0][0].narrowing.tools.Odoo;
-    expect(granted).toMatchObject({ enabled: true, modify: true });
-    expect(granted).not.toHaveProperty("approval_eur");
+    expect(setNarrowingMock.mock.calls[0][0].narrowing.tools.Odoo).toEqual({
+      enabled: true,
+      connection_id: null,
+    });
   });
 });

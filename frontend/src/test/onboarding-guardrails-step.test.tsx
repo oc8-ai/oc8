@@ -1,27 +1,60 @@
+// The onboarding's guardrails step: the just-connected tool is switched on
+// for the department (assignment only -- a shared frame takes no limits),
+// and the agent just hired gets its basic setting ("Was darf er?" tiles),
+// published with the hire.
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { GuardrailsStep } from "@/components/onboarding/guardrails-step";
 
-const { getTools, putTools, getConnections } = vi.hoisted(() => ({
+const { getTools, putTools, getConnections, getRules, putRules, post } = vi.hoisted(() => ({
   getTools: vi.fn(),
   putTools: vi.fn(),
   getConnections: vi.fn(),
+  getRules: vi.fn(),
+  putRules: vi.fn(),
+  post: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
-  api: {
-    get: (path: string) => (path.endsWith("/tools") ? getTools() : getConnections()),
-    put: putTools,
-  },
-}));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    api: {
+      get: (path: string) =>
+        path.endsWith("/tools")
+          ? getTools()
+          : path.endsWith("/guardrails")
+            ? getRules(path)
+            : getConnections(),
+      put: (path: string, body: unknown) =>
+        path.endsWith("/guardrails") ? putRules(path, body) : putTools(path, body),
+      post,
+    },
+  };
+});
+
+const AGENT_RULES = {
+  basic: "ausgewogen",
+  rules: [
+    {
+      id: "dept-off",
+      scope: { connection: "Mail" },
+      state: "never",
+      conditions: [],
+      accepted: true,
+      origin: "migrated",
+      status: { check: "checkable", detail: {} },
+    },
+  ],
+  actions: [],
+  adminRows: [],
+  mayEdit: true,
+  internalDomains: [],
+};
 
 function renderWithClient(ui: React.ReactElement) {
-  // `retry: false` -- without it, a rejected `getTools()` in the error-path
-  // test below would go through react-query's default 3 retries with
-  // exponential backoff before `isError` ever flips true, making that test
-  // slow and flaky under `waitFor`'s default timeout. Matches the pattern
-  // already established in `src/lib/governance-hooks.test.ts`.
+  // `retry: false` -- a rejected `getTools()` must flip `isError` at once.
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
 }
@@ -31,212 +64,130 @@ describe("GuardrailsStep", () => {
     getTools.mockReset();
     putTools.mockReset();
     getConnections.mockReset();
+    getRules.mockReset();
+    putRules.mockReset();
+    post.mockReset();
+    getTools.mockResolvedValue({ tools: {} });
+    getConnections.mockResolvedValue([{ id: "new-connection-id", name: "Odoo CRM" }]);
+    putTools.mockResolvedValue({ tools: {} });
+    getRules.mockResolvedValue(AGENT_RULES);
+    putRules.mockResolvedValue(AGENT_RULES);
+    post.mockResolvedValue({});
   });
 
-  it("merges into the existing frame instead of replacing it", async () => {
-    // A pre-existing, unrelated tool already granted to this department --
-    // this must still be present in the PUT body after saving guardrails
-    // for the newly connected one.
+  it("merges into the existing frame instead of replacing it, as assignment only", async () => {
     getTools.mockResolvedValue({
       tools: {
         "existing-connection-id": {
           enabled: true,
           read: true,
-          modify: true,
-          approval_eur: null,
+          modify: false,
+          approval_eur: 100,
+          default_connection_id: null,
         },
       },
     });
-    getConnections.mockResolvedValue([{ id: "new-connection-id", name: "Odoo CRM" }]);
-    putTools.mockResolvedValue({ tools: {} });
     const onDone = vi.fn();
-
     renderWithClient(
       <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={onDone} />,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: /continue|save/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /continue/i }));
 
     await waitFor(() => expect(putTools).toHaveBeenCalled());
     const [, body] = putTools.mock.calls[0];
-    expect(body.tools).toHaveProperty("existing-connection-id");
-    // Keyed by the connection's name ("Odoo CRM"), the key the runtime
-    // actually reads -- not its database id ("new-connection-id").
-    expect(body.tools).toHaveProperty("Odoo CRM");
+    // The other tool stays, without the limit a shared frame no longer takes.
+    expect(body.tools["existing-connection-id"]).toEqual({
+      enabled: true,
+      read: true,
+      modify: true,
+      default_connection_id: null,
+    });
+    // Keyed by the connection's name, the key the runtime reads.
+    expect(body.tools["Odoo CRM"]).toEqual({
+      enabled: true,
+      read: true,
+      modify: true,
+      default_connection_id: null,
+    });
     expect(body.tools).not.toHaveProperty("new-connection-id");
     await waitFor(() => expect(onDone).toHaveBeenCalled());
   });
 
-  it("renders the shared preset picker for a connection whose plugin ships presets", async () => {
-    getTools.mockResolvedValue({ tools: {} });
-    getConnections.mockResolvedValue([
-      {
-        id: "new-connection-id",
-        name: "Odoo CRM",
-        guardrailPresets: [
-          {
-            key: "assist_with_approval",
-            label: "Assist with approval",
-            labelTranslations: { de: "Unterstützen" },
-            summary: "Every send needs approval.",
-            summaryTranslations: { de: "s" },
-            recommended: true,
-            read: true,
-            modify: true,
-            approvalActions: ["modify"],
-            approvalEur: null,
-            only: [],
-          },
-        ],
-        hasValueSpec: true,
-      },
-    ]);
-
+  it("offers the basic setting tiles, Ausgewogen first", async () => {
     renderWithClient(
-      <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={vi.fn()} />,
+      <GuardrailsStep
+        departmentId="dept-1"
+        connectionId="new-connection-id"
+        agent={{ id: "a1", currentVersionNo: 1 }}
+        onDone={vi.fn()}
+      />,
     );
-
-    expect(await screen.findByText(/Assist with approval/i)).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: /Balanced/ })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByRole("radio", { name: /Careful/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Independent/ })).toBeInTheDocument();
   });
 
-  it("saves the selected preset's policy -- including `only`, its tool allowlist -- spread over the existing tools", async () => {
-    // The property this whole feature hinges on: `autonomous_with_limit` is
-    // safe ONLY because it withholds `delete_record`. If this step ever
-    // wrote read/modify/approval into the department frame but dropped
-    // `only`, that preset would silently permit unattended deletion under a
-    // name promising a limit.
-    getTools.mockResolvedValue({
-      tools: {
-        "existing-connection-id": {
-          enabled: true,
-          read: true,
-          modify: true,
-          approval_eur: null,
+  it("saves the picked basic setting on the agent's rules and publishes it", async () => {
+    const onDone = vi.fn();
+    renderWithClient(
+      <GuardrailsStep
+        departmentId="dept-1"
+        connectionId="new-connection-id"
+        agent={{ id: "a1", currentVersionNo: 1 }}
+        onDone={onDone}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("radio", { name: /Careful/ }));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(putRules).toHaveBeenCalledWith("/agents/a1/guardrails", {
+      schemaVersion: 1,
+      basic: "vorsichtig",
+      rules: [
+        {
+          id: "dept-off",
+          scope: { connection: "Mail" },
+          state: "never",
+          conditions: [],
+          accepted: true,
+          origin: "migrated",
         },
-      },
+      ],
     });
-    getConnections.mockResolvedValue([
-      {
-        id: "new-connection-id",
-        name: "Odoo CRM",
-        guardrailPresets: [
-          {
-            key: "autonomous_with_limit",
-            label: "Autonomous with a limit",
-            labelTranslations: { de: "Autonom mit Limit" },
-            summary: "Acts on its own below the threshold.",
-            summaryTranslations: { de: "s" },
-            recommended: false,
-            read: true,
-            modify: true,
-            approvalActions: [],
-            approvalEur: 1000,
-            only: ["search_records", "update_record"],
-          },
-        ],
-        hasValueSpec: true,
-      },
-    ]);
-    putTools.mockResolvedValue({ tools: {} });
-    const onDone = vi.fn();
-
-    renderWithClient(
-      <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={onDone} />,
+    expect(post).toHaveBeenCalledWith(
+      "/agents/a1/versions",
+      expect.objectContaining({ expectedCurrentVersionNo: 1 }),
     );
-
-    fireEvent.click(await screen.findByText(/Autonomous with a limit/i));
-    fireEvent.click(screen.getByRole("button", { name: /continue|save/i }));
-
-    await waitFor(() => expect(putTools).toHaveBeenCalled());
-    const [, body] = putTools.mock.calls[0];
-    // Pre-existing tool must survive the REPLACE-not-merge PUT.
-    expect(body.tools).toHaveProperty("existing-connection-id");
-    // Keyed by name ("Odoo CRM"), not the database id ("new-connection-id").
-    expect(body.tools["Odoo CRM"]).toMatchObject({
-      enabled: true,
-      read: true,
-      modify: true,
-      approval_eur: 1000,
-      approval_actions: [],
-      only: ["search_records", "update_record"],
-    });
-    expect(body.tools["Odoo CRM"].only).not.toContain("delete_record");
-    expect(body.tools).not.toHaveProperty("new-connection-id");
+    // The tool is switched on first, so the rules see it.
+    expect(putTools.mock.invocationCallOrder[0]).toBeLessThan(putRules.mock.invocationCallOrder[0]);
   });
 
-  it("still offers the free modify/approval controls for a connection whose plugin ships no presets", async () => {
-    getTools.mockResolvedValue({ tools: {} });
-    getConnections.mockResolvedValue([
-      { id: "new-connection-id", name: "Odoo CRM", guardrailPresets: [], hasValueSpec: false },
-    ]);
-    putTools.mockResolvedValue({ tools: {} });
+  it("without an agent, switches the tool on and leaves the rules alone", async () => {
     const onDone = vi.fn();
-
     renderWithClient(
       <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={onDone} />,
     );
-
-    expect(await screen.findByRole("button", { name: "Modify" })).toBeInTheDocument();
-    // No preset chooser and no euro field, since this plugin declares no
-    // `value_spec` and ships no presets.
-    expect(screen.queryByLabelText(/€/i)).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Modify" }));
-    fireEvent.click(screen.getByRole("button", { name: /continue|save/i }));
-
-    await waitFor(() => expect(putTools).toHaveBeenCalled());
-    const [, body] = putTools.mock.calls[0];
-    // Keyed by name ("Odoo CRM"), not the database id ("new-connection-id").
-    expect(body.tools["Odoo CRM"]).toMatchObject({
-      enabled: true,
-      read: true,
-      modify: true,
-      only: [],
-    });
-    expect(body.tools).not.toHaveProperty("new-connection-id");
-  });
-
-  it("saves the guardrail selection keyed by the connection's name, not its database id", async () => {
-    // The frame the runtime actually reads is keyed by the connection's
-    // `name` (see backend/src/oc8/agent/engine.py:341 and
-    // api/mcp_gateway.py:275), never by the freshly-created connection's
-    // database-row UUID that `connectionId` carries.
-    getTools.mockResolvedValue({ tools: {} });
-    getConnections.mockResolvedValue([
-      { id: "new-connection-id", name: "Odoo CRM", guardrailPresets: [], hasValueSpec: false },
-    ]);
-    putTools.mockResolvedValue({ tools: {} });
-    const onDone = vi.fn();
-
-    renderWithClient(
-      <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={onDone} />,
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: /continue|save/i }));
-
-    await waitFor(() => expect(putTools).toHaveBeenCalled());
-    const [, body] = putTools.mock.calls[0];
-    expect(body.tools).toHaveProperty("Odoo CRM");
-    expect(body.tools).not.toHaveProperty("new-connection-id");
+    fireEvent.click(await screen.findByRole("button", { name: /continue/i }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(putTools).toHaveBeenCalled();
+    expect(putRules).not.toHaveBeenCalled();
+    expect(screen.queryByRole("radio")).toBeNull();
   });
 
   it("never exposes a clickable Continue button when the connection cannot be resolved from the connections list", async () => {
-    // `connectionId` is a UUID that must resolve to a real connection (via
-    // `connections.find`) so `save` can key the frame write by its `name`.
-    // If connections haven't loaded yet, or the id matches nothing, `save`
-    // must never run -- writing the UUID back (the original bug) or an
-    // empty-string key would both be worse than refusing to save.
-    getTools.mockResolvedValue({ tools: {} });
+    // `connectionId` must resolve to a real connection so the frame write is
+    // keyed by its `name`; writing the id (the original bug) or an empty key
+    // would both be worse than refusing to save.
     getConnections.mockResolvedValue([{ id: "some-other-connection-id", name: "Odoo CRM" }]);
     const onDone = vi.fn();
-
     renderWithClient(
       <GuardrailsStep departmentId="dept-1" connectionId="unresolvable-id" onDone={onDone} />,
     );
-
-    // Wait for the guard's own message, so the assertion below runs against
-    // the settled (post-load) render rather than possibly the transient
-    // loading state, where "no Continue button" would be trivially true.
     await screen.findByText(/could not resolve this connection/i);
     expect(screen.queryByRole("button", { name: /continue|save/i })).not.toBeInTheDocument();
     expect(putTools).not.toHaveBeenCalled();
@@ -244,21 +195,13 @@ describe("GuardrailsStep", () => {
   });
 
   it("never exposes a clickable Continue button when the existing-tools fetch fails", async () => {
-    // If the GET fails, `existing` stays `undefined` forever (react-query's
-    // `isLoading` flips to `false` once retries are exhausted, same as a
-    // successful load). A Continue button rendered in that state would call
-    // `save()` with `existing?.tools ?? {}` -- i.e. `{}` -- and PUT a body
-    // containing only the newly connected tool, silently wiping every other
-    // tool already granted to this department. So no such button may ever
-    // appear while the fetch is in its error state.
+    // A save without the existing tools would PUT only the new one and wipe
+    // every other tool already granted to this department.
     getTools.mockRejectedValue(new Error("network down"));
-    getConnections.mockResolvedValue([{ id: "new-connection-id", name: "Odoo CRM" }]);
     const onDone = vi.fn();
-
     renderWithClient(
       <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={onDone} />,
     );
-
     await screen.findByText(/could not load/i);
     expect(screen.getByText("network down")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /continue|save/i })).not.toBeInTheDocument();
