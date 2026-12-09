@@ -418,6 +418,7 @@ function StageEditor({
           </p>
           <ResultFieldsEditor
             noun="field"
+            allowList
             value={stage.agent.fields}
             onChange={(fields) => set("agent", { fields })}
           />

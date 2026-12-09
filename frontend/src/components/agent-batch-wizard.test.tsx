@@ -117,6 +117,16 @@ describe("AgentBatchWizard", () => {
     );
   });
 
+  it("offers no list type for a result column", () => {
+    setup(batch());
+    fillInstruction();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const types = Array.from(
+      (screen.getByLabelText("Result column 1 type") as HTMLSelectElement).options,
+    ).map((o) => o.value);
+    expect(types).not.toContain("list");
+  });
+
   it("saves the draft and rehearses on 'Try on 3 rows'", async () => {
     setup(batch());
     toTokenStep();

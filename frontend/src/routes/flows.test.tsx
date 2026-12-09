@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
@@ -292,6 +293,52 @@ describe("CreateFlowDialog: agent and approval stages", () => {
     expect(stages[0]).not.toHaveProperty("after");
     expect(stages[1]).not.toHaveProperty("after");
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("f1"));
+  });
+
+  it("lets an agent stage return a list and publishes its item fields", async () => {
+    vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "Lead check" });
+    openDialog();
+    fillBasics();
+    setKind(1, "Agent");
+    fireEvent.change(screen.getByLabelText("Stage 1 id"), { target: { value: "assess" } });
+    const picker = screen.getByLabelText("Stage 1 agent");
+    await waitFor(() => within(picker).getByRole("option", { name: "Researcher" }));
+    fireEvent.change(picker, { target: { value: "a-ready" } });
+    fireEvent.change(screen.getByLabelText("Stage 1 instruction"), {
+      target: { value: "List the lines" },
+    });
+    fireEvent.change(screen.getByLabelText("Result field 1 name"), {
+      target: { value: "positions" },
+    });
+    fireEvent.change(screen.getByLabelText("Result field 1 type"), { target: { value: "list" } });
+    fireEvent.change(screen.getByLabelText("Result field 1, item field 1 name"), {
+      target: { value: "a.b" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    expect(api.post).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.error).mock.calls.at(-1)?.[0]).toContain("'.'");
+
+    fireEvent.change(screen.getByLabelText("Result field 1, item field 1 name"), {
+      target: { value: "article" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = vi.mocked(api.post).mock.calls[0][1] as { spec: Record<string, unknown> };
+    expect(body.spec).toMatchObject({
+      stages: [
+        {
+          agent: {
+            result_fields: [
+              {
+                name: "positions",
+                type: "list",
+                item_fields: [{ name: "article", description: "", type: "string" }],
+              },
+            ],
+          },
+        },
+      ],
+    });
   });
 
   it("publishes a single 'any of' outcome as a plain after", async () => {

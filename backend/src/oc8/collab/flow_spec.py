@@ -164,7 +164,9 @@ class FlowSpec(BaseModel):
         for stage in self.stages:
             if stage.agent is not None:
                 try:
-                    cols = parse_result_columns(stage.agent.result_fields, source_columns=[])
+                    cols = parse_result_columns(
+                        stage.agent.result_fields, source_columns=[], allow_list=True
+                    )
                 except ResultColumnsInvalid as exc:
                     raise ValueError(f"stage '{stage.id}': {exc}") from exc
                 for col in cols:

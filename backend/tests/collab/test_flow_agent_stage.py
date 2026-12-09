@@ -231,6 +231,41 @@ async def test_agent_stage_result_travels_to_next_stage_condition(
     assert "does not exist" in stage_state(run, "review")["error"]
 
 
+async def test_agent_stage_returns_a_list_result(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    positions = [{"article": "Bolt", "quantity": 12}, {"article": "Nut", "quantity": 3}]
+    router = _Scripted([_submits({"positions": positions}), _says("Listed.")])
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: router)
+    monkeypatch.setattr(get_settings(), "agent_isolation", False, raising=False)
+    agent = await _make_agent(app_session, status="idle")
+    stage = _agent_stage("assess", agent.id)
+    stage["agent"]["result_fields"] = [
+        {
+            "name": "positions",
+            "type": "list",
+            "item_fields": [
+                {"name": "article", "type": "string"},
+                {"name": "quantity", "type": "number"},
+            ],
+        }
+    ]
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        run = await _flow_run(
+            db, agent, _spec(agent.department_id, stage), started_by=member.id, customer="ACME"
+        )
+    await flow_agent_stage.wait_idle()
+    run = await _reload(app_session, run)
+    await _execute(await _stage_run(app_session, run, "assess"))
+
+    (tool,) = [t for t in router.requests[0].tools if t.name == "submit_result"]
+    assert tool.parameters["properties"]["positions"]["type"] == "array"
+    run = await _reload(app_session, run)
+    assert stage_state(run, "assess")["status"] == "completed"
+    assert stage_state(run, "assess")["result"] == {"positions": positions}
+
+
 async def test_agent_stage_without_result_fails_after_one_reminder(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

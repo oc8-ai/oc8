@@ -238,7 +238,9 @@ async def _run_context(
             f"at most {MAX_INSTRUCTION_CHARS} are allowed"
         )
     try:
-        columns = parse_result_columns(stage.agent.result_fields, source_columns=[])
+        columns = parse_result_columns(
+            stage.agent.result_fields, source_columns=[], allow_list=True
+        )
     except ResultColumnsInvalid as exc:
         return str(exc)
     label = f"Flow '{await _flow_name(db, version, spec)}', stage {stage.id}"

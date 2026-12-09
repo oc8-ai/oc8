@@ -143,7 +143,9 @@ export function flowProblems(
             "benenne jedes Ergebnisfeld und gib einer Auswahl ihre Optionen.",
           ),
         );
-      } else if (fields.some((f) => /[.{}]/.test(f.name))) {
+      } else if (
+        fields.some((f) => [f, ...(f.item_fields ?? [])].some((g) => /[.{}]/.test(g.name)))
+      ) {
         problems.push(
           at(
             "a result field name may not contain '.', '{' or '}'.",

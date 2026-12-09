@@ -38,6 +38,11 @@ def read_path(context: Mapping[str, Any], path: str) -> Any:
 def _text(value: Any) -> str:
     if value is None:
         return ""
+    if isinstance(value, list) and value and all(isinstance(v, Mapping) for v in value):
+        # A list result: one line per item, compact enough for an instruction.
+        return "\n".join(
+            "; ".join(f"{key}: {_text(field)}" for key, field in item.items()) for item in value
+        )
     if isinstance(value, (dict, list)):
         return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
     return str(value)

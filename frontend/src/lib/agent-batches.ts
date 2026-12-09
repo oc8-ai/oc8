@@ -16,7 +16,9 @@ export type BatchStatus =
   | "cancelled"
   | "failed";
 export type BatchRowStatus = "queued" | "running" | "waiting" | "done" | "failed" | "skipped";
-export type ResultColumnType = "string" | "number" | "boolean" | "date" | "choice";
+export type ScalarResultType = "string" | "number" | "boolean" | "date" | "choice";
+/** `list`: a list of objects with scalar `item_fields`; a flow's agent stage only. */
+export type ResultColumnType = ScalarResultType | "list";
 export type BatchPauseReason = "manual" | "token_cap" | "tenant_inactive" | "agent_paused";
 
 /** Mirrors the backend limits (batches/template.py, schemas/requests.py). The
@@ -32,6 +34,8 @@ export interface ResultColumn {
   description: string;
   type: ResultColumnType;
   options?: string[];
+  /** A list's fields per item. snake_case: it travels inside a flow spec as is. */
+  item_fields?: ResultColumn[];
 }
 
 export interface BatchCounts {
