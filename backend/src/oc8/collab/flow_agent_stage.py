@@ -43,7 +43,6 @@ from oc8.batches.template import ResultColumnsInvalid, parse_result_columns
 from oc8.collab.flow_context import (
     FLOW_SOURCE,
     FLOW_STAGE_KEY,
-    MAX_INSTRUCTION_CHARS,
     STARTER_TOKEN_ROLE_KEY,
     attempt_of,
     flow_stage_of,
@@ -58,7 +57,13 @@ from oc8.collab.flow_engine import (
     end_run_without_spec,
     record_outcome,
 )
-from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
+from oc8.collab.flow_spec import (
+    FlowSpec,
+    FlowSpecError,
+    Stage,
+    instruction_limit,
+    parse_flow_spec,
+)
 from oc8.runtime.states import TERMINAL, RunState
 
 logger = logging.getLogger(__name__)
@@ -262,11 +267,9 @@ async def _run_context(
     member = await db.get(m.OrgMember, run.started_by)
     assert member is not None  # check_start_reach
     instruction = render(stage.agent.instruction, run.context)
-    if len(instruction) > MAX_INSTRUCTION_CHARS:
-        return (
-            f"The instruction is {len(instruction)} characters long; "
-            f"at most {MAX_INSTRUCTION_CHARS} are allowed"
-        )
+    limit = instruction_limit(spec, stage)
+    if len(instruction) > limit:
+        return f"The instruction is {len(instruction)} characters long; at most {limit} are allowed"
     try:
         columns = parse_result_columns(
             stage.agent.result_fields, source_columns=[], allow_list=True

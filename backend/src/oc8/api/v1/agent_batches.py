@@ -756,6 +756,23 @@ async def download_agent_batch(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
+    data = await batch_results(request, db, batch, fmt=format, link_runs=True)
+    await _audit(db, actor, "agent_batch.download", agent, batch, format=format)
+    filename = _safe_filename(batch.name, "batch")
+    return results_response(data, format, f"{filename}-results.{format}")
+
+
+async def batch_results(
+    request: Request,
+    db: AsyncSession,
+    batch: m.AgentBatch,
+    *,
+    fmt: Literal["xlsx", "csv"],
+    link_runs: bool,
+) -> bytes:
+    """Every (non-rehearsal) row of `batch` with its result, as a file
+    (`export_rows`: no live formulas). `link_runs`: each row's run as a link
+    into the agent's live log, for a reader who may open it."""
     # The configured public URL, as every other link oc8 hands out: never the
     # request's Origin, which the client chooses.
     base = (get_settings().frontend_base_url.strip() or str(request.base_url)).rstrip("/")
@@ -777,26 +794,28 @@ async def download_agent_batch(
             status=r.status,
             error=r.error,
             run_url=(
-                f"{base}/agents/{agent.id}?tab=livelog&runId={r.agent_run_id}"
-                if r.agent_run_id
+                f"{base}/agents/{batch.agent_id}?tab=livelog&runId={r.agent_run_id}"
+                if link_runs and r.agent_run_id
                 else None
             ),
         )
         for r in rows
     ]
-    data = await asyncio.to_thread(
+    return await asyncio.to_thread(
         export_rows,
         columns=list(batch.columns),
         result_columns=[str(c["name"]) for c in batch.result_columns],
         rows=export,
-        fmt=format,
+        fmt=fmt,
     )
-    await _audit(db, actor, "agent_batch.download", agent, batch, format=format)
-    filename = _safe_filename(batch.name, "batch")
+
+
+def results_response(data: bytes, fmt: Literal["xlsx", "csv"], filename: str) -> Response:
+    """An export as a download named `filename` (any name; `_attachment`)."""
     return Response(
         content=data,
-        media_type=_XLSX_TYPE if format == "xlsx" else _CSV_TYPE,
-        headers=_attachment(f"{filename}-results.{format}"),
+        media_type=_XLSX_TYPE if fmt == "xlsx" else _CSV_TYPE,
+        headers=_attachment(filename),
     )
 
 

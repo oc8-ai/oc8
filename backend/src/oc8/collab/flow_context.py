@@ -21,6 +21,9 @@ STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
 
 #: The longest rendered instruction; callers fail the stage past it.
 MAX_INSTRUCTION_CHARS = 2000
+#: The longest rendered instruction of an agent stage that runs after a
+#: for-each stage: room for the table it reads (`flow_spec.instruction_limit`).
+MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH = 12_000
 
 
 def read_path(context: Mapping[str, Any], path: str) -> Any:
@@ -51,7 +54,7 @@ def _text(value: Any) -> str:
 def render(template: str, context: Mapping[str, Any]) -> str:
     """Fill `{{path}}` placeholders from the context; missing values become "".
 
-    The result is not truncated: callers enforce `MAX_INSTRUCTION_CHARS`.
+    The result is not truncated: callers enforce `flow_spec.instruction_limit`.
     """
     return PLACEHOLDER.sub(lambda m: _text(read_path(context, m.group(1).strip())), template)
 

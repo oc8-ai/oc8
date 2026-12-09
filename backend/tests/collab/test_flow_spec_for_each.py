@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from oc8.collab.flow_spec import OUTCOMES, FlowSpecError, parse_flow_spec
+from oc8.collab.flow_spec import OUTCOMES, FlowSpecError, instruction_limit, parse_flow_spec
 
 DEPT = str(uuid.uuid4())
 AGENT = str(uuid.uuid4())
@@ -302,3 +302,32 @@ def test_for_each_result_field_named_like_an_item_field_is_refused() -> None:
         _spec(_agent("assess"), stage),
         "result field 'Article' is also a field of the items of 'stages.assess.result.positions'",
     )
+
+
+def test_instruction_limit_rises_only_for_agent_stages_after_a_for_each() -> None:
+    spec = parse_flow_spec(
+        _spec(
+            _agent("assess"),
+            _for_each("check"),
+            _agent("summary", after="check.completed"),
+            _agent("rescue", after="check.failed"),
+            _agent("later", after_all=["summary.completed", "assess.completed"]),
+            _agent("either", after=["assess.failed", "rescue.completed"]),
+            _agent("side", after="assess.completed"),
+            _for_each("again", after="summary.completed"),
+        ),
+        publishing=True,
+    )
+    limits = {stage.id: instruction_limit(spec, stage) for stage in spec.stages}
+    assert limits == {
+        "assess": 2000,
+        "check": 2000,
+        # After a for-each, directly or through stages in between.
+        "summary": 12000,
+        "rescue": 12000,
+        "later": 12000,
+        "either": 12000,
+        "side": 2000,
+        # A for-each item's instruction keeps the small limit.
+        "again": 2000,
+    }

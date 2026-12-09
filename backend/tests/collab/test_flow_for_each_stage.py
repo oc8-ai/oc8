@@ -760,3 +760,25 @@ async def test_the_sweep_fails_a_stage_whose_batch_is_gone(app_session: AppSessi
     await _idle()
     check = stage_state(await _reload(app_session, run), "check")
     assert (check["status"], check["error"]) == ("failed", flow_for_each_stage.BATCH_GONE)
+
+
+@pytest.mark.parametrize(("length", "status"), [(5000, "running"), (12_001, "failed")])
+async def test_a_stage_after_a_for_each_may_render_a_longer_instruction(
+    app_session: AppSessionFactory, length: int, status: str
+) -> None:
+    def summary(agent_id: uuid.UUID) -> dict[str, Any]:
+        stage = _agent_stage("summary", agent_id, after="check.completed")
+        stage["agent"]["instruction"] = "{{notes}}"
+        return stage
+
+    agent, _member, run = await _start(
+        app_session, _check(), summary, leads=["a"], notes="x" * length
+    )
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end_and_settle(app_session, first, result={"price": 1})
+    state = stage_state(await _reload(app_session, run), "summary")
+    assert state["status"] == status, state
+    if status == "failed":
+        assert state["error"] == (
+            f"The instruction is {length} characters long; at most 12000 are allowed"
+        )

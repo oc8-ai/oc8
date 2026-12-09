@@ -27,6 +27,7 @@ from oc8.batches.template import (
     ResultColumnsInvalid,
     parse_result_columns,
 )
+from oc8.collab.flow_context import MAX_INSTRUCTION_CHARS, MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH
 
 _STAGE_ID = re.compile(r"[\w-]+")
 
@@ -280,6 +281,18 @@ def _runs_before(stage: Stage, by_id: dict[str, Stage]) -> set[str]:
         seen.add(ref)
         todo.extend(trigger.rpartition(".")[0] for trigger in by_id[ref].triggers())
     return seen
+
+
+def instruction_limit(spec: FlowSpec, stage: Stage) -> int:
+    """The longest rendered instruction `stage` may run with: more for an
+    agent stage that runs after a for-each stage (one it waits for, directly
+    or through the stages in between), so it can read the table; every other
+    instruction, a for-each item's included, keeps the usual limit."""
+    if stage.kind == "agent":
+        by_id = {s.id: s for s in spec.stages}
+        if any(by_id[ref].kind == "for_each" for ref in _runs_before(stage, by_id)):
+            return MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH
+    return MAX_INSTRUCTION_CHARS
 
 
 def _check_items(
