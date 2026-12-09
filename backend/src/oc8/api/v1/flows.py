@@ -80,6 +80,16 @@ class FlowStageDTO(CamelModel):
     attempt: int | None = None
     #: Why the previous attempt failed, once a retry started.
     last_attempt_error: str | None = None
+    #: A for-each stage's batch once created, and its counts: `total` from
+    #: the start, `done` and `failed` once the stage has settled.
+    batch_id: str | None = None
+    done: int | None = None
+    failed: int | None = None
+    total: int | None = None
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 class FlowRunDTO(CamelModel):
@@ -499,6 +509,7 @@ def _stage_dto(run: m.FlowRun, stage_id: str, kind: str, **spec_fields: Any) -> 
     state = stage_state(run, stage_id)
     result = state.get("result")
     kind = str(state.get("kind") or kind)
+    table = result if kind == "for_each" and isinstance(result, dict) else {}
     return FlowStageDTO(
         id=stage_id,
         kind=kind,
@@ -511,6 +522,10 @@ def _stage_dto(run: m.FlowRun, stage_id: str, kind: str, **spec_fields: Any) -> 
         last_attempt_error=_text(state.get("last_attempt_error")),
         fired_at=_text(state.get("fired_at")),
         attempt=attempt_of(state) if kind == "agent" and state.get("fired_at") else None,
+        batch_id=_text(state.get("batch_id")),
+        done=_count(table.get("done")),
+        failed=_count(table.get("failed")),
+        total=_count(table.get("total", state.get("items_count"))),
         **spec_fields,
     )
 

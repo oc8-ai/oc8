@@ -347,6 +347,9 @@ async def _run_action(db: DbSession, call: Any) -> Any:
     except driver.BatchStateError as exc:
         if exc.status == driver.TOKEN_CAP:
             raise _fail(status.HTTP_409_CONFLICT, "token_cap") from exc
+        if exc.status == driver.FLOW_BATCH:
+            # A flow's batch runs by itself and can only be cancelled.
+            raise _fail(status.HTTP_409_CONFLICT, "flow_batch") from exc
         raise _fail(status.HTTP_409_CONFLICT, "invalid_state", status=exc.status) from exc
 
 

@@ -60,6 +60,9 @@ FOR_EACH_RESULT = frozenset({"rows", "done", "failed", "total"})
 FOR_EACH_COUNTS = frozenset({"done", "failed", "total"})
 #: The placeholder a for-each instruction reads the current item from.
 ITEM = "item"
+#: The column of a for-each stage's batch that holds each item's rendered
+#: instruction; no result field of the stage may take its name.
+TASK_COLUMN = "task"
 MAX_RETRIES = 3
 MAX_TIMEOUT_MINUTES = 1440
 
@@ -216,7 +219,12 @@ class FlowSpec(BaseModel):
             elif stage.for_each is not None:
                 # Its own result fields are the columns of its table; later
                 # stages read the table and its counts.
-                _result_columns(stage.id, stage.for_each.result_fields, allow_list=False)
+                cols = _result_columns(stage.id, stage.for_each.result_fields, allow_list=False)
+                if any(c.name.casefold() == TASK_COLUMN for c in cols):
+                    raise ValueError(
+                        f"stage '{stage.id}': result field '{TASK_COLUMN}' is reserved "
+                        "(it holds each item's instruction); choose another name"
+                    )
                 fields[stage.id] = set(FOR_EACH_RESULT)
         for stage in self.stages:
             item_fields: set[str] | None = None  # None: any field (start data)

@@ -287,3 +287,9 @@ def test_agent_stage_without_retries_keeps_defaults() -> None:
     assert spec.stages[0].agent is not None
     assert spec.stages[0].agent.retries == 0
     assert spec.stages[0].agent.timeout_minutes is None
+
+
+def test_for_each_result_field_named_task_is_refused() -> None:
+    stage = _for_each("check")
+    stage["for_each"]["result_fields"] = [{"name": "Task"}]
+    _refused(_spec(_agent("assess"), stage), "result field 'task' is reserved")

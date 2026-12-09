@@ -113,12 +113,25 @@ async def _fire_approval_stage(
     await fire_approval_stage(db, run, spec, stage)
 
 
+async def _fire_for_each_stage(
+    db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage
+) -> None:
+    # Imported here: flow_for_each_stage records outcomes through this module.
+    from oc8.collab.flow_for_each_stage import fire_for_each_stage
+
+    await fire_for_each_stage(db, run, spec, stage)
+
+
 #: How each stage kind is fired.
 FIRERS: dict[str, Firer] = {
     "handoff": fire_handoff_stage,
     "agent": _fire_agent_stage,
     "approval": _fire_approval_stage,
+    "for_each": _fire_for_each_stage,
 }
+#: Stage kinds that run (agent work) rather than wait for a person or a
+#: department once fired.
+RUNNING_KINDS: frozenset[str] = frozenset({"agent", "for_each"})
 
 
 def stages_by_outcome(run: m.FlowRun) -> set[str]:
@@ -322,7 +335,7 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
                     changed = True
                     continue
             if holds:
-                status = "running" if stage.kind == "agent" else "waiting"
+                status = "running" if stage.kind in RUNNING_KINDS else "waiting"
                 set_stage(run, stage.id, kind=stage.kind, status=status)
                 to_fire.append(stage)
                 changed = True
@@ -523,8 +536,10 @@ async def _withdraw_open_work(
     agent run working an accepted handoff's task is cancelled through the
     operator cancel the run screen uses. Every agent-stage run not ended yet
     is cancelled, and one waiting for an answer is woken so the cancel ends
-    it, its questions closed: nobody will answer them now. Every pending
-    approval card of the run is expired.
+    it, its questions closed: nobody will answer them now. Every for-each
+    stage's batch not ended yet is stopped as the system (`stop_flow_batches`:
+    its runs cancelled the same way, its open rows skipped, no notification).
+    Every pending approval card of the run is expired.
 
     Whatever is withdrawn here reports its end after commit, and
     `record_outcome` ignores it: by then the run is no longer running."""
@@ -591,6 +606,9 @@ async def _withdraw_open_work(
         )
         await wake_input_wait(db, agent_run)
 
+    from oc8.batches.driver import stop_flow_batches
+
+    await stop_flow_batches(db, flow_run_id=run.id)
     await withdraw_run_cards(db, run.id)
 
 

@@ -1,0 +1,609 @@
+"""For-each stages: a flow stage that runs a named agent once per item of a
+list, as a batch the flow creates and owns.
+
+Firing happens in two steps, as for agent stages. `fire_for_each_stage` runs
+inside the flow engine's locked transaction and never commits: it leaves the
+stage `running` and asks for its batch to be created once that transaction
+commits. The start, in a session of its own and under the flow run's lock,
+re-checks the agent and the starter's reach, resolves the items (an earlier
+stage's list result, or start data -- a start value that is a string starting
+with `[` is read as JSON), renders each item's instruction into its row's
+`task`, creates the batch (`batches.service.create_batch`, batch instruction
+`{{task}}`), notes its id on the stage and starts it without a rehearsal.
+Any refusal fails the stage with a readable reason. Starting is idempotent:
+a stage that has its batch, or whose batch exists, gets no second one.
+
+The batch driver runs the rows (one at a time, each retried up to the
+stage's `retries`, each stopped at its `timeout_minutes`) and, whichever way
+the batch ends, asks for the stage to be settled once that is committed
+(`schedule_batch_end`): `completed` when every item is done, `failed`
+otherwise, with the result table (`result_table`) either way. Housekeeping
+(`sweep_all_flow_for_each_stages`) restarts a lost start and settles a
+stage whose batch ended with nobody settling it.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import uuid
+from collections.abc import Mapping
+from typing import Any
+
+from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.batches.template import ResultColumnsInvalid, parse_result_columns
+from oc8.collab.flow_agent_stage import (
+    NO_STARTER,
+    STAGE_GONE,
+    VERSION_GONE,
+    _agent_refusal,
+    _fail,
+    _flow_name,
+    _rebind,
+    _spawn,
+    _spec_of,
+    _start_due,
+    check_start_reach,
+)
+from oc8.collab.flow_context import (
+    MAX_INSTRUCTION_CHARS,
+    STARTER_TOKEN_ROLE_KEY,
+    read_path,
+    render,
+    set_stage,
+    stage_state,
+)
+from oc8.collab.flow_engine import FlowError, record_outcome
+from oc8.collab.flow_spec import ITEM, TASK_COLUMN, FlowSpec, FlowSpecError, Stage, parse_flow_spec
+
+logger = logging.getLogger(__name__)
+
+#: The most items one for-each stage runs.
+MAX_ITEMS = 1000
+#: Tokens per item a for-each stage's batch may spend (as the batch route).
+TOKENS_PER_ITEM = 50_000
+#: The first rows of the table the flow context keeps; the batch holds all.
+TABLE_ROWS = 50
+#: The longest text a kept row carries per value.
+TABLE_TEXT_CHARS = 500
+#: The batch column of a list of texts: the item itself, for the export.
+TEXT_ITEM_COLUMN = "item"
+BATCH_GONE = "The stage's batch no longer exists"
+BATCH_CANCELLED = "The batch was cancelled"
+#: Stage-state key: how many items the stage runs.
+ITEMS_COUNT_KEY = "items_count"
+#: Stage-state key: whether the items are texts or flat objects.
+ITEM_KIND_KEY = "item_kind"
+
+_ENDED = ("completed", "cancelled", "failed")
+_SCALARS = (str, int, float, bool, type(None))
+
+
+# ------------------------------------------------------------------- items
+
+
+def _start_key(path: str) -> bool:
+    return not path.startswith("stages.")
+
+
+def resolve_items(run: m.FlowRun, path: str) -> list[Any] | str:
+    """The items at `path` in the flow run's context, or why there are none
+    to run: a list of 1..`MAX_ITEMS` texts or flat objects (values that are
+    texts, numbers, booleans or empty), not both mixed."""
+    shown = f"'{path}'"
+    if not _start_key(path):
+        source = path.split(".")[1]
+        status = stage_state(run, source).get("status")
+        if status != "completed":
+            ended = f"ended as {status}" if status else "has not run"
+            return f"The items come from stage '{source}', which {ended}"
+    value = read_path(run.context or {}, path)
+    if isinstance(value, str) and _start_key(path) and value.lstrip().startswith("["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return f"The start value {shown} is not a valid JSON list"
+    if value is None:
+        return f"There are no items at {shown}"
+    if not isinstance(value, list):
+        return f"The items at {shown} are not a list"
+    if not value:
+        return f"The list at {shown} has no items"
+    if len(value) > MAX_ITEMS:
+        return f"The list at {shown} has {len(value)} items; at most {MAX_ITEMS} are allowed"
+    texts = all(isinstance(item, str) for item in value)
+    if not texts:
+        if any(isinstance(item, str) for item in value):
+            return f"The items at {shown} mix texts and objects"
+        for number, item in enumerate(value, start=1):
+            if not isinstance(item, Mapping):
+                return f"Item {number} of {shown} is neither a text nor an object"
+            for key, field in item.items():
+                if not isinstance(key, str) or not isinstance(field, _SCALARS):
+                    return (
+                        f"Item {number} of {shown} is not flat: "
+                        f"field '{key}' holds a list or an object"
+                    )
+    return list(value)
+
+
+def _cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _declared_fields(spec: FlowSpec, path: str) -> list[str]:
+    """The item fields an earlier stage's list result declares, in their
+    order (the stored items do not keep it); none for start data."""
+    parts = path.split(".")
+    if len(parts) != 4 or parts[0] != "stages":
+        return []
+    source = next((s for s in spec.stages if s.id == parts[1]), None)
+    if source is None or source.agent is None:
+        return []
+    for field in source.agent.result_fields:
+        if str(field.get("name") or "").strip() == parts[3]:
+            raw = field.get("item_fields") or []
+            return [str(f.get("name") or "").strip() for f in raw if isinstance(f, Mapping)]
+    return []
+
+
+def _rows(
+    stage: Stage, run: m.FlowRun, items: list[Any], declared: list[str]
+) -> tuple[list[str], list[dict[str, str]]] | str:
+    """The batch's columns and one row per item: `task`, the item's rendered
+    instruction, then the item itself (its fields -- `declared` ones first,
+    in their order -- or the text) for the export. Or why an item's
+    instruction cannot run."""
+    assert stage.for_each is not None
+    columns = [TASK_COLUMN]
+    rows: list[dict[str, str]] = []
+    for number, item in enumerate(items, start=1):
+        task = render(stage.for_each.instruction, {**(run.context or {}), ITEM: item})
+        if len(task) > MAX_INSTRUCTION_CHARS:
+            return (
+                f"The instruction for item {number} is {len(task)} characters long; "
+                f"at most {MAX_INSTRUCTION_CHARS} are allowed"
+            )
+        if isinstance(item, str):
+            fields = {TEXT_ITEM_COLUMN: item}
+        else:
+            fields = {k: _cell(v) for k, v in item.items() if k != TASK_COLUMN}
+        for key in fields:
+            if key not in columns:
+                columns.append(key)
+        rows.append({TASK_COLUMN: task, **fields})
+    rank = {name: i for i, name in enumerate(declared)}
+    columns[1:] = sorted(columns[1:], key=lambda c: rank.get(c, len(rank)))
+    return columns, rows
+
+
+# ------------------------------------------------------------------ firing
+
+
+async def fire_for_each_stage(
+    db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage
+) -> None:
+    """The `for_each` firer. Runs under the flow run's lock and never
+    commits: the stage stays `running` (settle marked it) and its batch is
+    created and started once the caller's transaction commits. If that
+    transaction rolls back, nothing was fired and the start finds no running
+    stage."""
+    if stage.for_each is None:
+        raise FlowError(f"stage {stage.id!r} has no for_each")
+    set_stage(run, stage.id, fired_at=dt.datetime.now(dt.UTC).isoformat())
+    tenant_id, flow_run_id, stage_id = run.tenant_id, run.id, stage.id
+
+    def _after_commit(_session: object) -> None:
+        try:
+            schedule_start(tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
+        except RuntimeError:
+            # No running event loop (a synchronous commit): the sweep starts it.
+            logger.warning("flow run %s: could not schedule stage %s", flow_run_id, stage_id)
+
+    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+
+
+async def _existing_batch(
+    db: AsyncSession, flow_run_id: uuid.UUID, stage_id: str
+) -> uuid.UUID | None:
+    found: uuid.UUID | None = await db.scalar(
+        select(m.AgentBatch.id)
+        .where(m.AgentBatch.flow_run_id == flow_run_id, m.AgentBatch.flow_stage_id == stage_id)
+        .order_by(m.AgentBatch.created_at)
+        .limit(1)
+    )
+    return found
+
+
+async def start_for_each_stage(
+    db: AsyncSession, *, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
+) -> None:
+    """Create and start the batch of a for-each stage that is `running`
+    without one. Holds the flow run's lock until the batch, with the stage
+    naming it, is committed (starting it commits); a stage no longer running,
+    one that has its batch, or one whose batch exists already is left
+    alone. Any refusal fails the stage. COMMITS and re-binds the tenant."""
+    from oc8.batches import driver
+    from oc8.batches.service import create_batch
+
+    run = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
+    if run is None or run.status != "running":
+        return
+    state = stage_state(run, stage_id)
+    if state.get("status") != "running" or state.get("batch_id"):
+        return
+    existing = await _existing_batch(db, flow_run_id, stage_id)
+    if existing is not None:
+        set_stage(run, stage_id, batch_id=str(existing))
+        await db.commit()
+        await _rebind(db, tenant_id)
+        return
+    version = await db.get(m.FlowVersion, run.flow_version_id)
+    if version is None:
+        await _fail(db, tenant_id, flow_run_id, stage_id, VERSION_GONE)
+        return
+    try:
+        spec = parse_flow_spec(version.spec)
+    except FlowSpecError as exc:
+        await _fail(db, tenant_id, flow_run_id, stage_id, f"The flow's spec is invalid: {exc}")
+        return
+    stage = next((s for s in spec.stages if s.id == stage_id), None)
+    if stage is None or stage.for_each is None:
+        await _fail(db, tenant_id, flow_run_id, stage_id, STAGE_GONE)
+        return
+    body = stage.for_each
+    agent = await db.get(m.Agent, body.agent_id, populate_existing=True)
+    refusal = await _agent_refusal(db, agent, body.agent_id)
+    if refusal is None and run.started_by is None:
+        refusal = NO_STARTER
+    if refusal is None:
+        assert run.started_by is not None
+        token_role = run.context.get(STARTER_TOKEN_ROLE_KEY)
+        reasons = await check_start_reach(
+            db,
+            member_id=run.started_by,
+            agent_ids=[body.agent_id],
+            token_role=token_role if isinstance(token_role, str) else None,
+        )
+        refusal = reasons[0] if reasons else None
+    if refusal is not None:
+        await _fail(db, tenant_id, flow_run_id, stage_id, refusal)
+        return
+    assert agent is not None and run.started_by is not None
+    items = resolve_items(run, body.items)
+    if isinstance(items, str):
+        await _fail(db, tenant_id, flow_run_id, stage_id, items)
+        return
+    built = _rows(stage, run, items, _declared_fields(spec, body.items))
+    if isinstance(built, str):
+        await _fail(db, tenant_id, flow_run_id, stage_id, built)
+        return
+    columns, rows = built
+    try:
+        result_columns = parse_result_columns(body.result_fields, source_columns=[])
+    except ResultColumnsInvalid as exc:
+        await _fail(db, tenant_id, flow_run_id, stage_id, str(exc))
+        return
+    try:
+        batch = await create_batch(
+            db,
+            agent=agent,
+            created_by=run.started_by,
+            name=f"Flow '{await _flow_name(db, version, spec)}', stage {stage.id}",
+            instruction="{{" + TASK_COLUMN + "}}",
+            columns=columns,
+            rows=rows,
+            result_columns=result_columns,
+            token_cap=TOKENS_PER_ITEM * len(rows),
+            flow_run_id=flow_run_id,
+            flow_stage_id=stage_id,
+        )
+        set_stage(
+            run,
+            stage_id,
+            batch_id=str(batch.id),
+            **{
+                ITEMS_COUNT_KEY: len(rows),
+                ITEM_KIND_KEY: "text" if isinstance(items[0], str) else "object",
+            },
+        )
+        await db.flush()
+        # Commits: the batch, the stage naming it, and its first row.
+        await driver.start(db, batch=batch, agent=agent)
+    except (
+        driver.BatchUnavailable,
+        driver.BatchIncomplete,
+        driver.BatchStateError,
+        driver.VersionChanged,
+    ) as exc:
+        await db.rollback()
+        await _rebind(db, tenant_id)
+        await _fail(db, tenant_id, flow_run_id, stage_id, _start_refusal(exc))
+        return
+    await _rebind(db, tenant_id)
+
+
+def _start_refusal(exc: Exception) -> str:
+    from oc8.batches import driver
+
+    if isinstance(exc, driver.BatchUnavailable):
+        if exc.reason == "unpublished":
+            return "The agent has no published version"
+        return "The agent does not run on a built-in runtime"
+    if isinstance(exc, driver.BatchIncomplete):
+        return "The batch could not start: " + "; ".join(exc.errors)
+    return f"The batch could not start: {exc}"
+
+
+# ---------------------------------------------------------------- settling
+
+
+async def item_limits(db: AsyncSession, batch: m.AgentBatch) -> tuple[int, int | None]:
+    """A flow batch's `(retries, timeout_minutes)` per item, from its
+    stage's spec; `(0, None)` when that cannot be read."""
+    if batch.flow_run_id is None or batch.flow_stage_id is None:
+        return 0, None
+    run = await db.get(m.FlowRun, batch.flow_run_id)
+    spec = await _spec_of(db, run.flow_version_id) if run is not None else None
+    stage = (
+        next((s for s in spec.stages if s.id == batch.flow_stage_id), None)
+        if spec is not None
+        else None
+    )
+    if stage is None or stage.for_each is None:
+        return 0, None
+    return stage.for_each.retries, stage.for_each.timeout_minutes
+
+
+def _short(value: Any) -> tuple[Any, bool]:
+    """`value` with every text cut to `TABLE_TEXT_CHARS`; whether it cut."""
+    if isinstance(value, str):
+        if len(value) > TABLE_TEXT_CHARS:
+            return value[:TABLE_TEXT_CHARS], True
+        return value, False
+    if isinstance(value, Mapping):
+        cut = False
+        out: dict[str, Any] = {}
+        for key, field in value.items():
+            out[str(key)], was_cut = _short(field)
+            cut = cut or was_cut
+        return out, cut
+    if isinstance(value, list):
+        shortened = [_short(v) for v in value]
+        return [v for v, _ in shortened], any(c for _, c in shortened)
+    return value, False
+
+
+def _item_of(row: m.AgentBatchRow, columns: list[str], kind: str | None) -> Any:
+    data = row.input or {}
+    if kind == "text":
+        return data.get(TEXT_ITEM_COLUMN, "")
+    return {c: data[c] for c in columns if c != TASK_COLUMN and c in data}
+
+
+async def result_table(
+    db: AsyncSession, batch: m.AgentBatch, item_kind: str | None = None
+) -> dict[str, Any]:
+    """What a for-each stage hands later stages: `{done, failed, total,
+    batch_id, rows, truncated}`. `rows` keeps the first `TABLE_ROWS` rows
+    (`{item, result, status, error}`) with each text cut to
+    `TABLE_TEXT_CHARS`; `truncated` says something was left out. The batch
+    keeps every row (its export has them all)."""
+    from oc8.batches.driver import _counts
+
+    counts = await _counts(db, batch.id, rehearsal=False)
+    total = sum(counts.values())
+    first = (
+        (
+            await db.execute(
+                select(m.AgentBatchRow)
+                .where(m.AgentBatchRow.batch_id == batch.id, m.AgentBatchRow.rehearsal.is_(False))
+                .order_by(m.AgentBatchRow.row_index)
+                .limit(TABLE_ROWS)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    truncated = total > TABLE_ROWS
+    rows: list[dict[str, Any]] = []
+    columns = list(batch.columns)
+    for row in first:
+        entry, cut = _short(
+            {
+                "item": _item_of(row, columns, item_kind),
+                "result": row.result,
+                "status": row.status,
+                "error": row.error,
+            }
+        )
+        truncated = truncated or cut
+        rows.append(entry)
+    return {
+        "done": counts.get("done", 0),
+        "failed": counts.get("failed", 0),
+        "total": total,
+        "batch_id": str(batch.id),
+        "rows": rows,
+        "truncated": truncated,
+    }
+
+
+def _outcome(batch: m.AgentBatch, table: Mapping[str, Any]) -> tuple[str, str | None]:
+    if batch.status == "completed" and table["done"] == table["total"]:
+        return "completed", None
+    if batch.status == "failed":
+        return "failed", batch.error or "The batch failed"
+    if batch.status == "cancelled":
+        return "failed", BATCH_CANCELLED
+    return "failed", f"{table['total'] - table['done']} of {table['total']} items failed"
+
+
+async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
+    """Settle the for-each stage whose batch `batch_id` has ended: completed
+    when every item is done, failed otherwise -- with the table either way,
+    so a `failed` listener can read what was done. A batch not ended, not a
+    flow's, or no longer its stage's, and a stage already settled, are left
+    alone. Flushes only."""
+    batch = await db.get(m.AgentBatch, batch_id, populate_existing=True)
+    if batch is None or batch.flow_run_id is None or batch.flow_stage_id is None:
+        return
+    if batch.status not in _ENDED:
+        return
+    run = await db.get(m.FlowRun, batch.flow_run_id, with_for_update=True, populate_existing=True)
+    if run is None or run.status != "running":
+        return
+    state = stage_state(run, batch.flow_stage_id)
+    if state.get("status") != "running" or state.get("batch_id") != str(batch.id):
+        return
+    kind = state.get(ITEM_KIND_KEY)
+    table = await result_table(db, batch, kind if isinstance(kind, str) else None)
+    outcome, error = _outcome(batch, table)
+    await record_outcome(
+        db,
+        flow_run_id=run.id,
+        stage_id=batch.flow_stage_id,
+        outcome=outcome,
+        result=table,
+        error=error,
+    )
+
+
+# ------------------------------------------------------------- background
+
+
+async def _start_in_own_session(
+    tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
+) -> None:
+    from oc8.db.session import tenant_session
+
+    try:
+        async with tenant_session(tenant_id) as db:
+            await start_for_each_stage(
+                db, tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id
+            )
+    except Exception:
+        # Housekeeping starts it on a later pass.
+        logger.warning(
+            "flow run %s: starting for-each stage %s failed", flow_run_id, stage_id, exc_info=True
+        )
+
+
+async def _batch_end_in_own_session(tenant_id: uuid.UUID, batch_id: uuid.UUID) -> None:
+    from oc8.db.session import tenant_session
+
+    try:
+        async with tenant_session(tenant_id) as db:
+            await record_batch_end(db, batch_id)
+    except Exception:
+        # Housekeeping settles it on its next pass.
+        logger.warning("flow: settling batch %s's stage failed", batch_id, exc_info=True)
+
+
+def schedule_start(*, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str) -> None:
+    """Create and start a fired for-each stage's batch in the background, in
+    a session of its own: starting commits, and the flow engine's
+    transaction must not. Awaited by `flow_agent_stage.wait_idle`."""
+    _spawn(_start_in_own_session(tenant_id, flow_run_id, stage_id))
+
+
+def schedule_batch_end(*, tenant_id: uuid.UUID, batch_id: uuid.UUID) -> None:
+    """Settle the stage of a flow batch that ended, in the background, in a
+    session of its own: the batch driver's transaction must not wait on the
+    flow. Awaited by `flow_agent_stage.wait_idle`."""
+    _spawn(_batch_end_in_own_session(tenant_id, batch_id))
+
+
+# ------------------------------------------------------------ housekeeping
+
+
+async def sweep_flow_for_each_stages(db: AsyncSession) -> None:
+    """Catch up on for-each stages of this tenant's running flows: start a
+    stage whose start was lost (running, no batch, fired over `START_GRACE`
+    ago), settle a stage whose batch ended with nobody settling it, and fail
+    one whose batch is gone. Commits after each stage; one stage's failure
+    does not stop the others."""
+    rows = (
+        await db.execute(
+            select(m.FlowRun.id, m.FlowRun.tenant_id, m.FlowRun.context).where(
+                m.FlowRun.status == "running"
+            )
+        )
+    ).all()
+    now = dt.datetime.now(dt.UTC)
+    for flow_run_id, tenant_id, context in rows:
+        stages = (context or {}).get("stages") or {}
+        for stage_id, state in stages.items():
+            if not isinstance(state, dict) or state.get("kind") != "for_each":
+                continue
+            if state.get("status") != "running":
+                continue
+            try:
+                raw = state.get("batch_id")
+                if raw is None:
+                    if _start_due(state.get("fired_at"), now):
+                        await start_for_each_stage(
+                            db, tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id
+                        )
+                        # A start that changed nothing still holds the lock.
+                        await db.rollback()
+                        await _rebind(db, tenant_id)
+                    continue
+                batch = await db.get(m.AgentBatch, uuid.UUID(str(raw)), populate_existing=True)
+                if batch is None:
+                    await _fail(db, tenant_id, flow_run_id, stage_id, BATCH_GONE)
+                    continue
+                if batch.status not in _ENDED:
+                    continue
+                await record_batch_end(db, batch.id)
+                await db.commit()
+                await _rebind(db, tenant_id)
+            except Exception:
+                logger.exception(
+                    "flow run %s: sweeping for-each stage %s failed", flow_run_id, stage_id
+                )
+                await db.rollback()
+                await _rebind(db, tenant_id)
+
+
+async def sweep_all_flow_for_each_stages() -> None:
+    """`sweep_flow_for_each_stages` in every tenant that may run; one
+    tenant's failure does not stop the others. One tick of the run worker's
+    housekeeping."""
+    from oc8.db.session import tenant_session
+    from oc8.triggers.scheduler import list_runnable_tenant_ids
+
+    for tenant_id in await list_runnable_tenant_ids():
+        try:
+            async with tenant_session(tenant_id) as db:
+                await sweep_flow_for_each_stages(db)
+        except Exception:
+            logger.warning(
+                "flow: for-each stage sweep failed for tenant %s", tenant_id, exc_info=True
+            )
+
+
+__all__ = [
+    "MAX_ITEMS",
+    "TABLE_ROWS",
+    "TABLE_TEXT_CHARS",
+    "TOKENS_PER_ITEM",
+    "fire_for_each_stage",
+    "item_limits",
+    "record_batch_end",
+    "resolve_items",
+    "result_table",
+    "schedule_batch_end",
+    "schedule_start",
+    "start_for_each_stage",
+    "sweep_all_flow_for_each_stages",
+    "sweep_flow_for_each_stages",
+]

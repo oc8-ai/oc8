@@ -25,7 +25,7 @@ import logging
 import uuid
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, event, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -68,6 +68,14 @@ BUDGET_STOPPED = "The agent's budget is used up"
 #: The cancellation kind of a queued run a hard budget stop cancelled
 #: (`oc8.metering.budget.trigger_budget_hard_stop`).
 BUDGET_HARD_STOP = "budget_hard_stop"
+#: Why a flow's batch failed on its token cap: a flow batch is never left
+#: paused for a person to raise the cap.
+TOKEN_CAP_REACHED = "token cap reached"
+#: `BatchStateError` status of an action a flow's batch does not take: it
+#: cannot be paused, resumed or retried by hand (cancel only).
+FLOW_BATCH = "flow_batch"
+#: Pause reasons a flow's batch resumes from by itself once the cause is gone.
+_SELF_RESUMING = (AGENT_PAUSED, TENANT_INACTIVE)
 
 _TERMINAL_STATES = tuple(state.value for state in TERMINAL)
 _WAITING_STATES = (RunState.WAITING_FOR_APPROVAL.value, RunState.WAITING_FOR_INPUT.value)
@@ -141,6 +149,11 @@ async def _lock_row(db: AsyncSession, row_id: uuid.UUID) -> m.AgentBatchRow | No
     return await db.get(m.AgentBatchRow, row_id, with_for_update=True, populate_existing=True)
 
 
+def is_flow_batch(batch: m.AgentBatch) -> bool:
+    """A batch a flow's for-each stage created and owns."""
+    return batch.flow_run_id is not None
+
+
 def _run_key(batch: m.AgentBatch, row: m.AgentBatchRow) -> str:
     """One run per start of a row: a second start of the same one (two
     recorders racing) reuses the first run. Counted by `runs_started`, not
@@ -190,7 +203,10 @@ def _check_complete(batch: m.AgentBatch) -> None:
 
 async def _notify_end(db: AsyncSession, batch: m.AgentBatch) -> None:
     """The one notification a batch sends its creator, as it ends -- not when
-    its creator cancelled it, who knows already."""
+    its creator cancelled it, who knows already. A flow's batch sends none:
+    its flow tells the starter (`flow.finished`)."""
+    if is_flow_batch(batch):
+        return
     if batch.status == "cancelled" and batch.cancelled_by == batch.created_by:
         return
     counts = await _counts(db, batch.id, rehearsal=False)
@@ -253,11 +269,64 @@ async def _end_batch(
     *,
     error: str | None = None,
 ) -> None:
+    """Every way a batch ends goes through here. A flow's batch tells its
+    stage once the transaction commits (`_tell_flow_after_commit`)."""
     batch.status = status
     batch.error = error
     batch.finished_at = dt.datetime.now(dt.UTC)
     await db.flush()
     await _notify_end(db, batch)
+    if is_flow_batch(batch):
+        _tell_flow_after_commit(db, batch)
+
+
+def _tell_flow_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
+    """Settle the for-each stage that owns `batch` once the caller's
+    transaction commits, in a session of its own. A commit that never comes
+    (or a lost task) leaves it to the flow's sweep, which settles a stage
+    whose batch has ended; settling twice is harmless."""
+    tenant_id, batch_id = batch.tenant_id, batch.id
+
+    def _after_commit(_session: object) -> None:
+        from oc8.collab.flow_for_each_stage import schedule_batch_end
+
+        try:
+            schedule_batch_end(tenant_id=tenant_id, batch_id=batch_id)
+        except RuntimeError:
+            # No running event loop (a synchronous commit): the sweep settles it.
+            logger.warning("batch %s: could not tell its flow it ended", batch_id)
+
+    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+
+
+async def _end_flow_batch_failed(db: AsyncSession, batch: m.AgentBatch, error: str) -> None:
+    """End a flow's batch as failed where a manual one would pause and wait
+    for a person: every run still going is stopped (a waiting one woken),
+    every row not ended skipped. Flushes only."""
+    from oc8.collab.flow_engine import FLOW_CANCELLED_KIND
+
+    await _cancel_runs(
+        db, batch, await _live_runs(db, batch), kind=FLOW_CANCELLED_KIND, actor_type="system"
+    )
+    await _skip_open_rows(db, batch)
+    batch.pause_reason = None
+    await _end_batch(db, batch, "failed", error=error)
+
+
+async def _retry_flow_row(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) -> None:
+    """A flow's batch starts a failed row again while it has attempts left
+    (1 + its stage's `retries`; their own limit, not `MAX_ATTEMPTS`). The
+    row is queued with its last failure kept as its error; its next run gets
+    a key of its own (`runs_started`). A manual batch's rows never retry by
+    themselves."""
+    if not is_flow_batch(batch) or row.rehearsal or row.status != "failed":
+        return
+    from oc8.collab.flow_for_each_stage import item_limits
+
+    retries, _timeout = await item_limits(db, batch)
+    if row.attempts < 1 + retries:
+        row.status = "queued"
+        row.result = None
 
 
 # ------------------------------------------------------------- advancing
@@ -488,6 +557,9 @@ async def _advance(db: AsyncSession, batch: m.AgentBatch) -> bool:
             return changed
         if counts.get("queued"):
             if await tokens_used(db, batch.id) >= batch.token_cap:
+                if is_flow_batch(batch):
+                    await _end_flow_batch_failed(db, batch, TOKEN_CAP_REACHED)
+                    return True
                 batch.status = "paused"
                 batch.pause_reason = TOKEN_CAP
                 await db.flush()
@@ -669,6 +741,7 @@ async def record_run(db: AsyncSession, run_id: uuid.UUID) -> None:
         # Resumed already (queued or running again): its end records it.
         await db.flush()
         return
+    await _retry_flow_row(db, batch, row)
     await db.flush()
     await _advance(db, batch)
     await _commit(db, batch)
@@ -679,6 +752,8 @@ async def pause(db: AsyncSession, batch: m.AgentBatch) -> None:
     are recorded. Commits."""
     locked = await _lock_batch(db, batch.id)
     assert locked is not None
+    if is_flow_batch(locked):
+        raise BatchStateError(FLOW_BATCH)
     if locked.status != "running":
         raise BatchStateError(locked.status)
     locked.status = "paused"
@@ -692,6 +767,8 @@ async def resume(db: AsyncSession, batch: m.AgentBatch) -> None:
     (`BatchStateError("token_cap")`): raise the cap first. Commits."""
     locked = await _lock_batch(db, batch.id)
     assert locked is not None
+    if is_flow_batch(locked):
+        raise BatchStateError(FLOW_BATCH)
     if locked.status != "paused":
         raise BatchStateError(locked.status)
     if await tokens_used(db, locked.id) >= locked.token_cap:
@@ -777,12 +854,20 @@ async def _stop(
     db: AsyncSession,
     batch: m.AgentBatch,
     *,
-    member_id: uuid.UUID,
+    member_id: uuid.UUID | None,
     principal: Principal | None,
+    kind: str = "operator_interrupted",
 ) -> None:
-    """`cancel` on a batch locked and not ended yet. Flushes only."""
+    """`cancel` on a batch locked and not ended yet. Without `member_id` it
+    is the system's stop (a flow stopping its own batch). Flushes only."""
     await _cancel_runs(
-        db, batch, await _live_runs(db, batch), principal=principal, member_id=member_id
+        db,
+        batch,
+        await _live_runs(db, batch),
+        principal=principal,
+        member_id=member_id,
+        kind=kind,
+        actor_type="operator" if member_id is not None else "system",
     )
     await _skip_open_rows(db, batch)
     batch.cancelled_by = member_id
@@ -803,6 +888,37 @@ def _publish_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
         )
 
     publish_after_commit(db, _publish)
+
+
+async def stop_flow_batches(db: AsyncSession, *, flow_run_id: uuid.UUID) -> None:
+    """The flow run `flow_run_id` stops (cancelled, archived, or ended with
+    stages open): cancel each of its batches not ended yet, as the system,
+    with no notification -- every run still going is stopped (one waiting
+    for a person woken) and every row not ended skipped. In the caller's
+    transaction (the flow's): flushes only; the Batch tab hears of it once
+    that commits."""
+    from oc8.collab.flow_engine import FLOW_CANCELLED_KIND
+
+    ids = (
+        (
+            await db.execute(
+                select(m.AgentBatch.id)
+                .where(
+                    m.AgentBatch.flow_run_id == flow_run_id,
+                    m.AgentBatch.status.notin_(_ENDED_BATCHES),
+                )
+                .order_by(m.AgentBatch.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for batch_id in ids:
+        batch = await _lock_batch(db, batch_id)
+        if batch is None or batch.status in _ENDED_BATCHES:
+            continue
+        await _stop(db, batch, member_id=None, principal=None, kind=FLOW_CANCELLED_KIND)
+        _publish_after_commit(db, batch)
 
 
 async def end_archived_agent_batches(db: AsyncSession, *, agent_id: uuid.UUID) -> None:
@@ -869,6 +985,8 @@ async def retry_failed(db: AsyncSession, batch: m.AgentBatch) -> int:
     locked = await _lock_batch(db, batch.id)
     assert locked is not None
     batch = locked
+    if is_flow_batch(batch):
+        raise BatchStateError(FLOW_BATCH)
     if batch.status not in ("running", "paused", "completed"):
         raise BatchStateError(batch.status)
     rows = (
@@ -933,10 +1051,156 @@ async def _fail_stalled(db: AsyncSession, row_id: uuid.UUID, cutoff: dt.datetime
     row.error = STALLED
     if run is not None:
         row.tokens += run_tokens((run.context or {}).get("stepTimings") or [])
+    await _retry_flow_row(db, batch, row)
     await db.flush()
     logger.warning("batch %s: row %s failed, its run never finished", batch.id, row.row_index)
     await _advance(db, batch)
     await _commit(db, batch)
+
+
+async def _time_out_row(
+    db: AsyncSession, *, row_id: uuid.UUID, run_id: uuid.UUID, minutes: int
+) -> bool:
+    """Stop a flow batch row's run at its item time limit and count the
+    attempt as failed (retried while attempts are left), re-checked under
+    the batch's and the row's locks: a run that ended, or left `running`,
+    right at the deadline keeps its own outcome. The run stops at its next
+    step boundary; its own end, later, belongs to a start the row has moved
+    past and is ignored. Flushes and moves the batch on; True when it timed
+    the run out (the caller commits)."""
+    from oc8.collab.flow_agent_stage import _past_limit, _running_since, timed_out_error
+    from oc8.collab.flow_engine import FLOW_TIMEOUT_KIND
+    from oc8.runtime.cancellation import record_operator_cancel
+
+    row = await db.get(m.AgentBatchRow, row_id)
+    if row is None:
+        return False
+    batch = await _lock_batch(db, row.batch_id)
+    row = await _lock_row(db, row_id)
+    if batch is None or row is None or not is_flow_batch(batch):
+        return False
+    if row.status != "running" or row.agent_run_id != run_id:
+        return False
+    run = await db.get(m.AgentRun, run_id, populate_existing=True)
+    if run is None or run.state != RunState.RUNNING.value:
+        return False
+    since = (await _running_since(db, [run_id])).get(run_id)
+    if not _past_limit(since, minutes, dt.datetime.now(dt.UTC)):
+        return False
+    await record_operator_cancel(
+        db,
+        run=run,
+        principal=None,
+        actor_id=None,
+        actor_type="system",
+        resource_extra={"batch_id": str(batch.id), "row_id": str(row.id)},
+        cancellation_kind=FLOW_TIMEOUT_KIND,
+    )
+    row.status = "failed"
+    row.error = timed_out_error(minutes)
+    row.tokens += run_tokens((run.context or {}).get("stepTimings") or [])
+    await _retry_flow_row(db, batch, row)
+    await db.flush()
+    logger.info("batch %s: row %s timed out after %s minutes", batch.id, row.row_index, minutes)
+    await _advance(db, batch)
+    return True
+
+
+async def _time_out_flow_rows(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """Stop each flow batch row whose run spent longer than its stage's
+    `timeout_minutes` in state `running` since it last entered it (waiting
+    for a person does not count)."""
+    from oc8.collab.flow_agent_stage import _past_limit, _running_since
+    from oc8.collab.flow_for_each_stage import item_limits
+
+    candidates = (
+        await db.execute(
+            select(m.AgentBatchRow.id, m.AgentBatchRow.agent_run_id, m.AgentBatch.id)
+            .join(m.AgentBatch, m.AgentBatch.id == m.AgentBatchRow.batch_id)
+            .join(m.AgentRun, m.AgentRun.id == m.AgentBatchRow.agent_run_id)
+            .where(
+                m.AgentBatch.flow_run_id.is_not(None),
+                m.AgentBatchRow.status == "running",
+                m.AgentBatchRow.rehearsal.is_(False),
+                m.AgentRun.state == RunState.RUNNING.value,
+            )
+        )
+    ).all()
+    if not candidates:
+        return
+    # Each batch's limit is read from its flow's spec once per sweep, and
+    # when the rows' runs last entered `running` in one query.
+    limits: dict[uuid.UUID, int | None] = {}
+    for _row_id, _run_id, batch_id in candidates:
+        if batch_id not in limits:
+            batch = await db.get(m.AgentBatch, batch_id)
+            limits[batch_id] = (await item_limits(db, batch))[1] if batch is not None else None
+    timed = [(r, run, b) for r, run, b in candidates if limits.get(b) is not None]
+    since = await _running_since(db, [run for _r, run, _b in timed if run is not None])
+    now = dt.datetime.now(dt.UTC)
+    for row_id, run_id, batch_id in timed:
+        minutes = limits[batch_id]
+        assert minutes is not None and run_id is not None
+        if not _past_limit(since.get(run_id), minutes, now):
+            continue
+        try:
+            if await _time_out_row(db, row_id=row_id, run_id=run_id, minutes=minutes):
+                batch = await db.get(m.AgentBatch, batch_id)
+                assert batch is not None
+                await _commit(db, batch)
+            else:
+                await db.rollback()
+                await _rebind(db, tenant_id)
+        except Exception:
+            logger.exception("batches: timing out row %s failed", row_id)
+            await db.rollback()
+            await _rebind(db, tenant_id)
+
+
+async def _resume_flow_batches(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """A flow's batch paused because its agent was paused for its budget, or
+    its organisation could not run work, runs on by itself once the cause is
+    gone: nobody resumes a flow's batch by hand. The sweep only visits
+    organisations that may run."""
+    ids = (
+        (
+            await db.execute(
+                select(m.AgentBatch.id)
+                .where(
+                    m.AgentBatch.flow_run_id.is_not(None),
+                    m.AgentBatch.status == "paused",
+                    m.AgentBatch.pause_reason.in_(_SELF_RESUMING),
+                )
+                .order_by(m.AgentBatch.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for batch_id in ids:
+        try:
+            batch = await _lock_batch(db, batch_id)
+            if (
+                batch is None
+                or batch.status != "paused"
+                or batch.pause_reason not in _SELF_RESUMING
+            ):
+                continue
+            agent = await db.get(m.Agent, batch.agent_id, populate_existing=True)
+            if agent is None or agent.deleted_at is not None or _budget_paused(agent):
+                # Still paused (an archived agent's batch is ended below).
+                await db.rollback()
+                await _rebind(db, tenant_id)
+                continue
+            batch.status = "running"
+            batch.pause_reason = None
+            await db.flush()
+            await _advance(db, batch)
+            await _commit(db, batch)
+        except Exception:
+            logger.exception("batches: resuming flow batch %s failed", batch_id)
+            await db.rollback()
+            await _rebind(db, tenant_id)
 
 
 async def sweep_batches(db: AsyncSession) -> None:
@@ -945,7 +1209,9 @@ async def sweep_batches(db: AsyncSession) -> None:
     running row whose run is gone once its batch made no progress for
     `STALL_AFTER`, and move on every open batch with no running row. A row
     waiting for a person is never stalled: its approval or question bounds
-    it. One failure is logged and skipped. Commits."""
+    it. A flow's batch also has its rows stopped at their item time limit
+    and resumes by itself from a pause whose cause is gone. One failure is
+    logged and skipped. Commits."""
     tenant_id = uuid.UUID(str(await db.scalar(text("SELECT current_setting('app.tenant_id')"))))
 
     missed = (
@@ -1020,6 +1286,9 @@ async def sweep_batches(db: AsyncSession) -> None:
             logger.exception("batches: failing stalled row %s failed", row_id)
             await db.rollback()
             await _rebind(db, tenant_id)
+
+    await _time_out_flow_rows(db, tenant_id)
+    await _resume_flow_batches(db, tenant_id)
 
     running_row = (
         select(m.AgentBatchRow.id)
@@ -1127,6 +1396,7 @@ __all__ = [
     "AGENT_PAUSED",
     "BATCH_EVENT",
     "BUDGET_STOPPED",
+    "FLOW_BATCH",
     "MAX_ATTEMPTS",
     "NO_RESULT",
     "REHEARSAL_ROWS",
@@ -1134,6 +1404,7 @@ __all__ = [
     "STALL_AFTER",
     "TENANT_INACTIVE",
     "TOKEN_CAP",
+    "TOKEN_CAP_REACHED",
     "BatchIncomplete",
     "BatchStateError",
     "BatchUnavailable",
@@ -1141,6 +1412,7 @@ __all__ = [
     "cancel",
     "cancel_member_batches",
     "end_archived_agent_batches",
+    "is_flow_batch",
     "pause",
     "record_run",
     "rehearse",
@@ -1148,6 +1420,7 @@ __all__ = [
     "retry_failed",
     "schedule_record",
     "start",
+    "stop_flow_batches",
     "sweep_all_batches",
     "sweep_batches",
 ]
