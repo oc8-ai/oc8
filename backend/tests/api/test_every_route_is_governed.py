@@ -383,6 +383,7 @@ _AGENT_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/guardrails/check"),
         ("PUT", "/api/v1/agents/{}/web-search"),
         ("PUT", "/api/v1/agents/{}/template-sharing"),
+        ("POST", "/api/v1/agents/{}/hire-copy"),
         ("PUT", "/api/v1/agents/{}/runtime"),
         ("PATCH", "/api/v1/agents/{}/model-config"),
         ("POST", "/api/v1/agents/{}/skills"),

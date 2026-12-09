@@ -22,6 +22,8 @@ add/flush only -- the caller owns the commit.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -53,7 +55,15 @@ if TYPE_CHECKING:
     from oc8.auth import Principal
     from oc8.departments.personal_hire import HireBinding
 
-__all__ = ["CopyPlan", "SourceNotCopyable", "copy_plan", "hire_copy", "is_copyable"]
+__all__ = [
+    "CopyPlan",
+    "SourceNotCopyable",
+    "copy_plan",
+    "copy_plans",
+    "hire_copy",
+    "is_copyable",
+    "trigger_token",
+]
 
 #: The trigger kinds a copy carries. `once` (a Copilot follow-up of the
 #: source's chat) never is.
@@ -109,16 +119,22 @@ async def _published(db: AsyncSession, source: m.Agent) -> dict[str, Any]:
     return version_payload(version)
 
 
-async def _systems(db: AsyncSession, source: m.Agent) -> list[str]:
-    keys = (
-        await db.execute(
-            select(m.AgentToolAccess.tool_key).where(
-                m.AgentToolAccess.agent_id == source.id,
+async def _systems_of(
+    db: AsyncSession, agent_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[str]]:
+    """Per agent: the systems its tools are bound for (`AgentToolAccess`,
+    modes user and fixed), sorted."""
+    found: dict[uuid.UUID, set[str]] = {}
+    if agent_ids:
+        rows = await db.execute(
+            select(m.AgentToolAccess.agent_id, m.AgentToolAccess.tool_key).where(
+                m.AgentToolAccess.agent_id.in_(agent_ids),
                 m.AgentToolAccess.mode.in_(("user", "fixed")),
             )
         )
-    ).scalars()
-    return sorted({key.split(".", 1)[0] for key in keys})
+        for agent_id, key in rows.tuples():
+            found.setdefault(agent_id, set()).add(key.split(".", 1)[0])
+    return {agent_id: sorted(found.get(agent_id, ())) for agent_id in agent_ids}
 
 
 def _trigger_prefill(trigger: m.Trigger) -> dict[str, Any]:
@@ -140,22 +156,32 @@ def _trigger_prefill(trigger: m.Trigger) -> dict[str, Any]:
     return out
 
 
-async def _triggers(db: AsyncSession, source: m.Agent) -> list[dict[str, Any]]:
-    """The source's switched-on cron, event and webhook triggers, oldest
+async def _triggers_of(
+    db: AsyncSession, agent_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[dict[str, Any]]]:
+    """Per agent: its switched-on cron, event and webhook triggers, oldest
     first. A switched-off one was switched off for a reason the copy would
     not know."""
-    rows = (
-        await db.execute(
-            select(m.Trigger)
-            .where(
-                m.Trigger.agent_id == source.id,
-                m.Trigger.kind.in_(_COPIED_TRIGGER_KINDS),
-                m.Trigger.enabled.is_(True),
+    found: dict[uuid.UUID, list[dict[str, Any]]] = {agent_id: [] for agent_id in agent_ids}
+    if agent_ids:
+        rows = (
+            await db.execute(
+                select(m.Trigger)
+                .where(
+                    m.Trigger.agent_id.in_(agent_ids),
+                    m.Trigger.kind.in_(_COPIED_TRIGGER_KINDS),
+                    m.Trigger.enabled.is_(True),
+                )
+                .order_by(m.Trigger.created_at, m.Trigger.id)
             )
-            .order_by(m.Trigger.created_at, m.Trigger.id)
-        )
-    ).scalars()
-    return [_trigger_prefill(t) for t in rows]
+        ).scalars()
+        for trigger in rows:
+            found[trigger.agent_id].append(_trigger_prefill(trigger))
+    return found
+
+
+async def _triggers(db: AsyncSession, source: m.Agent) -> list[dict[str, Any]]:
+    return (await _triggers_of(db, [source.id]))[source.id]
 
 
 def _token_role(hirer: m.OrgMember, principal: Principal | None) -> str | None:
@@ -168,40 +194,57 @@ def _token_role(hirer: m.OrgMember, principal: Principal | None) -> str | None:
     return principal.role
 
 
-async def _knowledge(
-    db: AsyncSession, source: m.Agent, hirer: m.OrgMember, principal: Principal | None
-) -> tuple[list[m.KnowledgeGrant], int]:
-    """The source's own knowledge grants the hirer may read, and how many it
-    has. A person reads a base the way every `/knowledge/*` read route and a
-    chat's context let them (`chat.context.sources`): holding `knowledge:view`,
-    for a live shared base. A chat's own base is no one's knowledge."""
-    grants = list(
-        (
+async def _knowledge_of(
+    db: AsyncSession,
+    agent_ids: Sequence[uuid.UUID],
+    hirer: m.OrgMember,
+    principal: Principal | None,
+) -> dict[uuid.UUID, tuple[list[m.KnowledgeGrant], int]]:
+    """Per agent: its own knowledge grants the hirer may read, and how many
+    it has. A person reads a base the way every `/knowledge/*` read route and
+    a chat's context let them (`chat.context.sources`): holding
+    `knowledge:view`, for a live shared base. A chat's own base is no one's
+    knowledge."""
+    grants: dict[uuid.UUID, list[m.KnowledgeGrant]] = {agent_id: [] for agent_id in agent_ids}
+    if agent_ids:
+        rows = (
             await db.execute(
                 select(m.KnowledgeGrant)
                 .where(
                     m.KnowledgeGrant.grantee_type == "agent",
-                    m.KnowledgeGrant.grantee_id == source.id,
+                    m.KnowledgeGrant.grantee_id.in_(agent_ids),
                 )
                 .order_by(m.KnowledgeGrant.created_at, m.KnowledgeGrant.id)
             )
         ).scalars()
-    )
-    authority = await authority_for_member(db, hirer, token_role=_token_role(hirer, principal))
-    if not grants or perm(KNOWLEDGE, VIEW) not in authority.tenant_wide:
-        return [], len(grants)
-    readable = set(
-        (
-            await db.execute(
-                select(m.KnowledgeBase.id).where(
-                    m.KnowledgeBase.id.in_([g.kb_id for g in grants]),
-                    m.KnowledgeBase.deleted_at.is_(None),
-                    m.KnowledgeBase.kind == KB_KIND_SHARED,
-                )
+        for grant in rows:
+            grants[grant.grantee_id].append(grant)
+    every = [g for found in grants.values() for g in found]
+    readable: set[uuid.UUID] = set()
+    if every:
+        authority = await authority_for_member(db, hirer, token_role=_token_role(hirer, principal))
+        if perm(KNOWLEDGE, VIEW) in authority.tenant_wide:
+            readable = set(
+                (
+                    await db.execute(
+                        select(m.KnowledgeBase.id).where(
+                            m.KnowledgeBase.id.in_({g.kb_id for g in every}),
+                            m.KnowledgeBase.deleted_at.is_(None),
+                            m.KnowledgeBase.kind == KB_KIND_SHARED,
+                        )
+                    )
+                ).scalars()
             )
-        ).scalars()
-    )
-    return [g for g in grants if g.kb_id in readable], len(grants)
+    return {
+        agent_id: ([g for g in found if g.kb_id in readable], len(found))
+        for agent_id, found in grants.items()
+    }
+
+
+async def _knowledge(
+    db: AsyncSession, source: m.Agent, hirer: m.OrgMember, principal: Principal | None
+) -> tuple[list[m.KnowledgeGrant], int]:
+    return (await _knowledge_of(db, [source.id], hirer, principal))[source.id]
 
 
 def _own_ids(member: m.OrgMember) -> tuple[uuid.UUID, ...]:
@@ -215,37 +258,78 @@ def _own_ids(member: m.OrgMember) -> tuple[uuid.UUID, ...]:
     return (member.id, member.subject_uuid)
 
 
-async def _skills(
-    db: AsyncSession, source: m.Agent, hirer: m.OrgMember
-) -> tuple[list[m.SkillAssignment], int]:
-    """The source's own enabled skill assignments the hirer may use, and how
-    many it has: a live skill with a published version, of the organisation
-    or the hirer's own -- another person's personal skill is theirs."""
+async def _skills_of(
+    db: AsyncSession, agent_ids: Sequence[uuid.UUID], hirer: m.OrgMember
+) -> dict[uuid.UUID, tuple[list[m.SkillAssignment], int]]:
+    """Per agent: its own enabled skill assignments the hirer may use, and
+    how many it has: a live skill with a published version, of the
+    organisation or the hirer's own -- another person's personal skill is
+    theirs."""
+    totals: dict[uuid.UUID, int] = {agent_id: 0 for agent_id in agent_ids}
+    kept: dict[uuid.UUID, list[m.SkillAssignment]] = {agent_id: [] for agent_id in agent_ids}
+    if not agent_ids:
+        return {}
     rows = (
         await db.execute(
             select(m.SkillAssignment, m.Skill)
             .outerjoin(m.SkillVersion, m.SkillVersion.id == m.SkillAssignment.skill_version_id)
             .outerjoin(m.Skill, m.Skill.id == m.SkillVersion.skill_id)
             .where(
-                m.SkillAssignment.agent_id == source.id,
+                m.SkillAssignment.agent_id.in_(agent_ids),
                 m.SkillAssignment.deleted_at.is_(None),
                 m.SkillAssignment.enabled.is_(True),
             )
             .order_by(m.SkillAssignment.created_at, m.SkillAssignment.id)
         )
     ).tuples()
-    total = 0
-    kept: list[m.SkillAssignment] = []
+    own = (None, *_own_ids(hirer))
     for assignment, skill in rows:
-        total += 1
+        if assignment.agent_id is None:  # pragma: no cover - filtered by the query
+            continue
+        totals[assignment.agent_id] += 1
         if (
             skill is not None
             and skill.deleted_at is None
             and skill.current_version_id is not None
-            and skill.owner_user_id in (None, *_own_ids(hirer))
+            and skill.owner_user_id in own
         ):
-            kept.append(assignment)
-    return kept, total
+            kept[assignment.agent_id].append(assignment)
+    return {agent_id: (kept[agent_id], totals[agent_id]) for agent_id in agent_ids}
+
+
+async def _skills(
+    db: AsyncSession, source: m.Agent, hirer: m.OrgMember
+) -> tuple[list[m.SkillAssignment], int]:
+    return (await _skills_of(db, [source.id], hirer))[source.id]
+
+
+async def copy_plans(
+    db: AsyncSession,
+    *,
+    sources: Sequence[m.Agent],
+    hirer: m.OrgMember,
+    principal: Principal | None = None,
+) -> dict[uuid.UUID, CopyPlan]:
+    """`copy_plan` for many sources at once, in a fixed number of statements
+    (the template catalog lists a tenant's agents). A source that cannot be
+    copied (`is_copyable`) has no plan."""
+    copyable = [s for s in sources if is_copyable(s)]
+    ids = [s.id for s in copyable]
+    knowledge = await _knowledge_of(db, ids, hirer, principal)
+    skills = await _skills_of(db, ids, hirer)
+    systems = await _systems_of(db, ids)
+    triggers = await _triggers_of(db, ids)
+    return {
+        agent_id: CopyPlan(
+            systems=systems[agent_id],
+            triggers=triggers[agent_id],
+            knowledge_total=knowledge[agent_id][1],
+            knowledge_kept=len(knowledge[agent_id][0]),
+            skills_total=skills[agent_id][1],
+            skills_kept=len(skills[agent_id][0]),
+        )
+        for agent_id in ids
+    }
 
 
 async def copy_plan(
@@ -260,16 +344,15 @@ async def copy_plan(
     what they may read; without it only their assigned role does (fails
     closed)."""
     _require_copyable(source)
-    grants, knowledge_total = await _knowledge(db, source, hirer, principal)
-    skills, skills_total = await _skills(db, source, hirer)
-    return CopyPlan(
-        systems=await _systems(db, source),
-        triggers=await _triggers(db, source),
-        knowledge_total=knowledge_total,
-        knowledge_kept=len(grants),
-        skills_total=skills_total,
-        skills_kept=len(skills),
-    )
+    return (await copy_plans(db, sources=[source], hirer=hirer, principal=principal))[source.id]
+
+
+def trigger_token(plan: CopyPlan) -> str:
+    """What pins the plan's trigger list: `trigger_settings` name triggers by
+    position, so a hire that names any confirms it was shown this list
+    (`POST /agents/{id}/hire-copy`, 409 `source_changed` otherwise)."""
+    raw = json.dumps(plan.triggers, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 async def _usable_model(db: AsyncSession, model_config_id: Any) -> uuid.UUID | None:
