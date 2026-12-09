@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { startData, startDataKeyProblem } from "@/lib/flows";
+import { downloadFlowStageTable } from "@/lib/api";
+import { startData, startDataKeyProblem, startDataKeys, startDataListProblem } from "@/lib/flows";
 
 describe("startData", () => {
   it("stores a plain number as a number", () => {
@@ -46,5 +47,64 @@ describe("startDataKeyProblem", () => {
         t,
       ),
     ).toBeNull();
+  });
+});
+
+describe("startDataListProblem", () => {
+  const t = (en: string) => en;
+
+  it("refuses a value that starts with '[' but is no JSON list", () => {
+    expect(startDataListProblem([{ key: "lines", value: ' ["a", ' }], t)).toMatch(/lines/);
+    expect(startDataListProblem([{ key: "lines", value: "[1] x" }], t)).toMatch(/lines/);
+  });
+
+  it("accepts a JSON list and leaves other values alone", () => {
+    expect(
+      startDataListProblem(
+        [
+          { key: "lines", value: '[{"article": "A-1"}, {"article": "B-2"}]' },
+          { key: "note", value: "a [b] c" },
+        ],
+        t,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("startDataKeys", () => {
+  it("reads a for-each stage's start key and instruction, never the item", () => {
+    expect(
+      startDataKeys({
+        stages: [
+          {
+            id: "fe",
+            kind: "for_each",
+            for_each: { items: "lines", instruction: "{{item.a}} {{item}} for {{customer}}" },
+          },
+          {
+            id: "fe2",
+            kind: "for_each",
+            for_each: { items: "stages.x.result.list", instruction: "{{item.b}}" },
+          },
+        ],
+      }),
+    ).toEqual(["lines", "customer"]);
+  });
+});
+
+describe("downloadFlowStageTable", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  it("asks the stage's table export in the chosen format", async () => {
+    window.localStorage.setItem("oc8-dev-token", "tok");
+    const fetch = vi.fn(async () => new Response("x", { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const file = await downloadFlowStageTable("run 1", "price", "xlsx");
+    const url = String((fetch.mock.calls[0] as unknown[])[0]);
+    expect(url).toMatch(/\/flow-runs\/run%201\/stages\/price\/table\?format=xlsx$/);
+    expect(file.filename).toBe("flow-table.xlsx");
   });
 });

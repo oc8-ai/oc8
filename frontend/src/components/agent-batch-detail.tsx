@@ -10,6 +10,7 @@ import { MyWorkSheet } from "@/components/my-work-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { downloadBatch, downloadBatchSource, type BatchDownload } from "@/lib/api";
+import { saveDownload } from "@/lib/save-download";
 import { useAuth } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import {
@@ -54,17 +55,6 @@ function pauseText(batch: AgentBatch, t: Tr): string | null {
     default:
       return t("Paused by a person.", "Von einer Person pausiert.");
   }
-}
-
-function saveBlob({ blob, filename }: BatchDownload) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
 }
 
 function Counter({ label, value }: { label: string; value: number }) {
@@ -132,7 +122,7 @@ export function AgentBatchDetail({
 
   async function download(fn: () => Promise<BatchDownload>) {
     try {
-      saveBlob(await fn());
+      saveDownload(await fn());
     } catch (err) {
       toast.error(
         (err as Error).message.includes("source_missing")

@@ -218,7 +218,7 @@ export const handoffs: Handoff[] = [
 export interface FlowStage {
   id: string;
   /** Absent on the mock flows: a handoff. */
-  kind?: "handoff" | "agent" | "approval";
+  kind?: "handoff" | "agent" | "approval" | "for_each";
   label: string;
   handoffType: string;
   sourceDept: string;

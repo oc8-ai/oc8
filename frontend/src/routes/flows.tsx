@@ -50,6 +50,7 @@ type SpecStage = {
   kind?: FlowStage["kind"];
   handoff?: { type?: string; to_department_id?: string; gate?: string };
   agent?: { agent_id?: string };
+  for_each?: { agent_id?: string };
   approval?: { department_id?: string };
 };
 type SpecShape = { trigger?: { from_department_id?: string }; stages?: SpecStage[] };
@@ -72,15 +73,18 @@ function mapFlow(
       // Where the stage's work goes: the receiving department, the agent
       // that runs, or the department that decides.
       targetDept:
-        kind === "agent"
-          ? agentName(s.agent?.agent_id ?? "")
+        kind === "agent" || kind === "for_each"
+          ? agentName((s.agent ?? s.for_each)?.agent_id ?? "")
           : deptName(s.approval?.department_id ?? s.handoff?.to_department_id ?? ""),
       gate: kind === "approval" || s.handoff?.gate === "approval" ? "approval" : "auto",
       timeout: "",
     };
   });
   const departments = Array.from(
-    new Set([fromDept, ...stages.filter((s) => s.kind !== "agent").map((s) => s.targetDept)]),
+    new Set([
+      fromDept,
+      ...stages.filter((s) => s.kind !== "agent" && s.kind !== "for_each").map((s) => s.targetDept),
+    ]),
   ).filter(Boolean);
   return {
     id: d.id,
@@ -188,8 +192,8 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
     const ok = await confirm({
       title: t("Cancel flow run?", "Flow-Run abbrechen?"),
       description: t(
-        "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone.",
-        "Seine offenen Übergaben werden abgelehnt, offene Freigabekarten werden zurückgezogen, laufende Agenten-Stufen werden gestoppt, und Agenten-Runs, die an Übergaben arbeiten, werden zum Stoppen aufgefordert. Ein Run, der auf eine Antwort oder Freigabe wartet, stoppt, sobald er weiterläuft. Abgeschlossene Stufen bleiben, wie sie sind. Das kann nicht rückgängig gemacht werden.",
+        "Its open handoffs are rejected, open approval cards are withdrawn, running agent and for-each stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone.",
+        "Seine offenen Übergaben werden abgelehnt, offene Freigabekarten werden zurückgezogen, laufende Agenten- und Für-jeden-Eintrag-Stufen werden gestoppt, und Agenten-Runs, die an Übergaben arbeiten, werden zum Stoppen aufgefordert. Ein Run, der auf eine Antwort oder Freigabe wartet, stoppt, sobald er weiterläuft. Abgeschlossene Stufen bleiben, wie sie sind. Das kann nicht rückgängig gemacht werden.",
       ),
       confirmLabel: t("Cancel run", "Run abbrechen"),
       cancelLabel: t("Keep running", "Weiterlaufen lassen"),
@@ -520,7 +524,7 @@ function FlowCanvas({
                   ) : (
                     <span className="font-mono text-xs">{st.handoffType}</span>
                   )}
-                  {st.kind === "agent" ? (
+                  {st.kind === "agent" || st.kind === "for_each" ? (
                     <Bot className="h-3.5 w-3.5 text-primary" />
                   ) : st.gate === "approval" ? (
                     <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--status-warning)]" />
@@ -658,7 +662,12 @@ function RunDetail({
       <div className="mb-2 text-[10px] uppercase tracking-widest text-muted-foreground">
         {t("Stages", "Stufen")}
       </div>
-      <FlowRunStages stages={run.stages} runStatus={run.status} agentName={agentName} />
+      <FlowRunStages
+        runId={run.id}
+        stages={run.stages}
+        runStatus={run.status}
+        agentName={agentName}
+      />
     </Panel>
   );
 }
