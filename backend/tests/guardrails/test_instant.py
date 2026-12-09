@@ -164,16 +164,16 @@ def test_internal_recipients_without_domain_is_none() -> None:
 def test_headline_example_reads_back_in_both_languages() -> None:
     draft = parse_instant(
         "Rechnungen bis 5000 € darf er selbst senden, darüber fragen",
-        catalog=_catalog("odoo"),
-        scope_hint=RuleScope(connection="odoo"),
+        catalog=_catalog("odoo_actions"),
+        scope_hint=RuleScope(connection="odoo", tool="invoice_send"),
         internal_domains=[],
     )
     assert draft is not None
     assert draft.understood_as_de == (
-        "Alle Aktionen von Odoo: wenn Betrag (€) bis 5.000 €: selbstständig; sonst mit Freigabe"
+        "Rechnung senden (Odoo): wenn Betrag (€) bis 5.000 €: selbstständig; sonst mit Freigabe"
     )
     assert draft.understood_as_en == (
-        "Every action of Odoo: if Betrag (€) up to €5,000: on its own; otherwise with approval"
+        "Rechnung senden (Odoo): if Betrag (€) up to €5,000: on its own; otherwise with approval"
     )
 
 

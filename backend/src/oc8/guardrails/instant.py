@@ -36,12 +36,15 @@ currency is not an amount):
 
 Restrictions are never inverted. With an allow shape (bis, unter,
 zwischen, nur an, nur interne) every other word must be on an allowlist
-(`_FILLER_TOKENS`, the catalog's connection and action names, "on its
-own"): a word the parser does not know could restrict ("verboten",
-"Rücksprache", "must be approved"), so the text goes to the interpreter.
+(`_FILLER_TOKENS`, the connection ids, "on its own", and an action's own
+label only when the scope is exactly that action): a word the parser does
+not know could restrict ("verboten", "Rücksprache", "must be approved"),
+and a label word on a wider scope names an action the rule does not
+narrow to, so the text goes to the interpreter.
 After an otherwise-marker ("darüber", "sonst", "ansonsten", "otherwise",
-"above that", "else", only after the shape) the state words may follow
-too. After the marker it says what holds the rest
+"above that", "else", only after the shape) exactly one state may follow
+-- a phrase or a state word, nothing dangling ("darüber nur mit"); it
+says what holds the rest
 ("bis 5000 € selbst, darüber nie"; a bare "nicht" there means never). A
 negation before a deny shape whose other words are filler means never
 ("keine Mails an @x.de"); a bare negation anywhere else is None. An
@@ -186,7 +189,8 @@ _NEGATED_AUTO = re.compile(
     _I,
 )
 _AUTO_PHRASES = re.compile(
-    r"\b(?:ohne freigabe|without approval|ohne zu fragen|without asking|on its own|by itself)\b",
+    r"\b(?:ohne freigabe|without approval|ohne (?:zu )?(?:nach)?fragen|without asking|on its own|"
+    r"by itself)\b",
     _I,
 )
 _NEVER_WORDS = re.compile(r"\b(?:nie|niemals|never)\b", _I)
@@ -387,20 +391,9 @@ _FILLER_TOKENS: frozenset[str] = frozenset(
         "invoice",
         "messages",
         "message",
-        # the action itself
-        "senden",
-        "schicken",
-        "verschicken",
-        "zahlen",
-        "bezahlen",
-        "überweisen",
-        "send",
-        "pay",
         # who may
         "darf",
         "er",
-        "sie",
-        "es",
         "may",
         "can",
         # "ist ok"
@@ -433,12 +426,12 @@ _AUTO_TOKENS: frozenset[str] = frozenset(
         "on", "its", "own", "automatically", "allein", "alleine",
     }
 )  # fmt: skip
-#: What may follow an otherwise-marker: the state it gives the rest.
-_STATE_TOKENS: frozenset[str] = _AUTO_TOKENS | frozenset(
+#: The single words that name a state after an otherwise-marker; "nur",
+#: "mit", "ohne", "immer" count only inside a phrase ("nur mit Freigabe").
+_STATE_WORDS: frozenset[str] = _AUTO_TOKENS - {"on", "its", "own"} | frozenset(
     {
         "nie", "niemals", "never", "nicht", "not", "no", "kein", "keine",
-        "fragen", "frag", "nachfragen", "ask", "approval", "freigabe", "mit", "with",
-        "nur", "only", "immer", "always", "ohne", "without", "zu", "asking",
+        "fragen", "frag", "nachfragen", "ask", "approval", "freigabe",
     }
 )  # fmt: skip
 _NEGATION_TOKENS: frozenset[str] = frozenset(
@@ -447,13 +440,35 @@ _NEGATION_TOKENS: frozenset[str] = frozenset(
 _TOKEN = re.compile("[^\\s,.;:!?()\"\u201e\u201c\u201d'\u201a\u2018\u2019\u2013\u2014/]+")
 
 
-def _filler(catalog: Sequence[ConnectionActions]) -> frozenset[str]:
-    """The filler words, with the catalog's connection and action names."""
+def _filler(catalog: Sequence[ConnectionActions], scope: RuleScope) -> frozenset[str]:
+    """The filler words for a rule on `scope`: `_FILLER_TOKENS`, the
+    connection ids, and -- only on a scope of exactly one action -- that
+    action's own label. A label word is never filler anywhere else: a label
+    can say "sperren" or "löschen", and on a wider scope it would name an
+    action the rule does not narrow to."""
     words: set[str] = set(_FILLER_TOKENS)
-    for conn in catalog:
-        for name in (conn.connection, conn.label, *(a.label for a in conn.actions)):
-            words.update(_TOKEN.findall(ascii_lower(name).lower()))
+    words.update(c.connection.lower() for c in catalog)
+    if scope.tool is not None:
+        conn = next((c for c in catalog if c.connection == scope.connection), None)
+        action = next((a for a in conn.actions if a.tool == scope.tool), None) if conn else None
+        if action is not None:
+            words.update(_TOKEN.findall(action.label.lower()))
     return frozenset(words)
+
+
+def _one_state(segment: str, filler: frozenset[str], singles: frozenset[str]) -> bool:
+    """Whether `segment` names exactly one state -- one phrase or one state
+    word -- and nothing but filler besides."""
+    count = 0
+    for phrase in (_APPROVAL_PHRASES, _NEGATED_AUTO, _AUTO_PHRASES):
+        count += len(phrase.findall(segment))
+        segment = phrase.sub(" ", segment)
+    for token in _TOKEN.findall(segment.lower()):
+        if token in singles:
+            count += 1
+        elif token not in filler:
+            return False
+    return count == 1
 
 
 def _only(segment: str, allowed: frozenset[str]) -> bool:
@@ -778,17 +793,17 @@ def parse_instant(
         return None  # "sonst bis 5000 € nie": the otherwise of what?
     first = _states(head)
     other = _states(tail) if tail is not None else None
+    words = _filler(catalog, scope_hint or RuleScope())
+    if tail is not None and not _one_state(tail, words, _STATE_WORDS):
+        return None  # "darüber nur mit", "sonst nicht nie": which state?
     if shape is not None and shape.kind in _ALLOW_SHAPES:
         # An allowlist, not a deny-list: any word it does not know could
         # restrict, so the interpreter decides.
-        filler = _filler(catalog)
-        if not _only(head, filler | _AUTO_TOKENS):
+        if not _only(head, words | _AUTO_TOKENS):
             return None
-        if tail is not None and not _only(tail, filler | _STATE_TOKENS):
-            return None
-    elif shape is not None and shape.kind == "deny" and first.negation:
-        # "keine Mails an @x.de": a negation the rest of the text is filler to.
-        if not _only(head, _filler(catalog) | _NEGATION_TOKENS):
+    elif shape is not None and shape.kind == "deny":
+        # "keine Mails an @x.de": one negation, the rest filler.
+        if not _one_state(head, words, _NEGATION_TOKENS):
             return None
         first = replace(first, never=True, negation=False)
     if first.negation or (other is not None and other.negation and shape is None):

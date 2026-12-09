@@ -591,19 +591,115 @@
           }
         ]
       }
+    ],
+    "odoo_actions": [
+      {
+        "connection": "odoo",
+        "label": "Odoo",
+        "schema_known": false,
+        "connection_fields": [
+          {
+            "ref": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "label": "Betrag (€)",
+            "type": "number",
+            "ops": [
+              "between",
+              "gt",
+              "lt"
+            ],
+            "enum_values": []
+          }
+        ],
+        "actions": [
+          {
+            "tool": "invoice_send",
+            "label": "Rechnung senden",
+            "kind": "outward",
+            "tier": "outward",
+            "right": "modify",
+            "fields": [
+              {
+                "ref": {
+                  "source": "capa",
+                  "key": "value_eur"
+                },
+                "label": "Betrag (€)",
+                "type": "number",
+                "ops": [
+                  "between",
+                  "gt",
+                  "lt"
+                ],
+                "enum_values": []
+              }
+            ]
+          },
+          {
+            "tool": "payment_cancel",
+            "label": "Zahlung stornieren",
+            "kind": "write",
+            "tier": "write",
+            "right": "modify",
+            "fields": [
+              {
+                "ref": {
+                  "source": "capa",
+                  "key": "value_eur"
+                },
+                "label": "Betrag (€)",
+                "type": "number",
+                "ops": [
+                  "between",
+                  "gt",
+                  "lt"
+                ],
+                "enum_values": []
+              }
+            ]
+          },
+          {
+            "tool": "record_delete",
+            "label": "Datensatz löschen",
+            "kind": "delete",
+            "tier": "destructive",
+            "right": "modify",
+            "fields": [
+              {
+                "ref": {
+                  "source": "capa",
+                  "key": "value_eur"
+                },
+                "label": "Betrag (€)",
+                "type": "number",
+                "ops": [
+                  "between",
+                  "gt",
+                  "lt"
+                ],
+                "enum_values": []
+              }
+            ]
+          }
+        ]
+      }
     ]
   },
   "cases": [
     {
       "text": "Rechnungen bis 5000 € darf er selbst senden, darüber fragen",
       "scope_hint": {
-        "connection": "odoo"
+        "connection": "odoo",
+        "tool": "invoice_send"
       },
-      "catalog_ref": "odoo",
+      "catalog_ref": "odoo_actions",
       "internal_domains": [],
       "expected": {
         "scope": {
-          "connection": "odoo"
+          "connection": "odoo",
+          "tool": "invoice_send"
         },
         "state": "approval",
         "conditions": [
@@ -2296,6 +2392,233 @@
         ],
         "limit": null
       }
+    },
+    {
+      "text": "bis 5000 € löschen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action word without the scope narrowed to that action"
+    },
+    {
+      "text": "nur an @firma.de löschen",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action word without the scope narrowed to that action"
+    },
+    {
+      "text": "nur interne Empfänger löschen",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [
+        "firma.de"
+      ],
+      "expected": null,
+      "note": "an action word without the scope narrowed to that action"
+    },
+    {
+      "text": "Datensatz anlegen bis 5000 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action word without the scope narrowed to that action"
+    },
+    {
+      "text": "Rechnungen bis 5000 € darf er selbst senden, darüber fragen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action word without the scope narrowed to that action"
+    },
+    {
+      "text": "bis 5000 € stornieren",
+      "scope_hint": {
+        "connection": "odoo",
+        "tool": "invoice_send"
+      },
+      "catalog_ref": "odoo_actions",
+      "internal_domains": [],
+      "expected": null,
+      "note": "another action's label"
+    },
+    {
+      "text": "keine Mail löschen an @x.de",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action word without the scope narrowed to that action"
+    },
+    {
+      "text": "keine Mails an @x.de lesen",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action word without the scope narrowed to that action"
+    },
+    {
+      "text": "nicht keine Mails an @x.de",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "two negations"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber nur mit",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dangling fragment"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber immer",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dangling fragment"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber zu",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dangling fragment"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber ohne",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dangling fragment"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber ohne fragen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "the rest on its own: no restriction"
+    },
+    {
+      "text": "nur an @firma.de, sonst nicht nie",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "two states after the marker"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber nicht nicht",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "two states after the marker"
+    },
+    {
+      "text": "bis 5000 € stornieren",
+      "scope_hint": {
+        "connection": "odoo",
+        "tool": "payment_cancel"
+      },
+      "catalog_ref": "odoo_actions",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo",
+          "tool": "payment_cancel"
+        },
+        "state": "approval",
+        "conditions": [
+          {
+            "field": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "type": "number",
+            "op": "lte",
+            "value": 5000,
+            "then": "auto"
+          }
+        ],
+        "limit": null
+      }
+    },
+    {
+      "text": "nur an x@firma.de.evil.com",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "email",
+          "tool": "mail_send"
+        },
+        "state": "approval",
+        "conditions": [
+          {
+            "field": {
+              "source": "arg",
+              "path": "to"
+            },
+            "type": "text",
+            "op": "eq",
+            "value": "x@firma.de.evil.com",
+            "then": "auto"
+          }
+        ],
+        "limit": null
+      },
+      "note": "the whole address, never a prefix of it"
     }
   ]
 }
