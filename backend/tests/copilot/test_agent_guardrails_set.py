@@ -895,3 +895,137 @@ async def test_a_rule_the_systems_never_outranks_shows_as_overridden(
     by_id = {r.id: r for r in card.rules}
     assert by_id["send"].overridden is True
     assert by_id["oc8-system-email-change"].overridden is False
+
+
+def _texts_at(prefix: str, count: int) -> list[dict[str, Any]]:
+    return [
+        {"id": f"{prefix}{i}", "text": f"Unklar {prefix} {i}", "scope": {"connection": "email"}}
+        for i in range(count)
+    ]
+
+
+async def test_one_interpreter_budget_for_a_whole_builder_proposal(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Several rule steps share one `MAX_INTERPRETED` and one deadline, so a
+    long proposal never holds the savepoint and the audit lock for minutes."""
+    import time
+
+    from oc8.guardrails.status import MAX_INTERPRETED
+
+    monkeypatch.setattr("oc8.copilot.guardrail_rules.INTERPRET_DEADLINE_S", 0.3)
+    tenant = uuid.uuid4()
+    calls: list[int] = []
+    async with app_session(tenant) as db:
+        office = await _book_keeping(db, tenant)
+        ops = [
+            *invoice_checker_ops(office),
+            *(
+                {"type": "agent.guardrails.set", "agentRef": "$new", "upsert": _texts_at(p, 4)}
+                for p in ("a", "b", "c", "d")
+            ),
+        ]
+        started = time.monotonic()
+        with _slow(5, calls):
+            proposal = await propose_as_admin(db, office, ops, now=NOW)
+        took = time.monotonic() - started
+        statuses = proposal.result[STATUSES_KEY]
+    assert len(calls) <= MAX_INTERPRETED
+    assert took < 3
+    assert len(statuses) == 16
+    assert {s["check"] for s in statuses.values()} == {"pending"}
+
+
+async def test_one_interpreter_budget_for_a_whole_generic_proposal(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.guardrails.status import MAX_INTERPRETED
+
+    tenant = uuid.uuid4()
+    calls: list[int] = []
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        with _slow(0, calls):
+            proposal = await create_proposal(
+                db,
+                _admin(tenant),
+                [_set(agent.id, upsert=_texts_at(p, 4)) for p in ("a", "b", "c")],
+            )
+        statuses = proposal.result[STATUSES_KEY]
+    assert len(calls) == MAX_INTERPRETED
+    checks = [s["check"] for s in statuses.values()]
+    assert checks.count("pending") == 12 - MAX_INTERPRETED
+
+
+async def test_the_copilot_may_not_remove_oc8s_system_rule(app_session: AppSessionFactory) -> None:
+    from oc8.copilot.guardrail_rules import copilot_rule_lines, system_rule
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        await _propose_and_apply(db, tenant, _set(agent.id, upsert=[system_rule("email")]))
+        rule_id = system_rule("email")["id"]
+        assert [r["id"] for r in agent.guardrails["rules"]] == [rule_id]
+        for attempt in (
+            lambda: create_proposal(db, _admin(tenant), [_set(agent.id, remove=[rule_id])]),
+            lambda: apply_operation(db, tenant_id=tenant, data=_set(agent.id, remove=[rule_id])),
+        ):
+            with pytest.raises(InvalidOperation) as caught:
+                await attempt()
+            assert caught.value.reason == "rule_not_copilots"
+        lines = await copilot_rule_lines(db, agent)
+    assert all(rule_id not in line.split("|")[0] for line in lines if line.startswith("- "))
+    assert any("set by oc8" in line for line in lines)
+
+
+async def test_a_stored_system_rule_overrides_a_generic_proposal(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.copilot.guardrail_rules import system_rule
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        await _propose_and_apply(db, tenant, _set(agent.id, upsert=[system_rule("email")]))
+        proposal = await create_proposal(
+            db,
+            _admin(tenant),
+            [
+                _set(
+                    agent.id,
+                    upsert=[
+                        {
+                            "id": "send",
+                            "scope": {"connection": "email", "tool": "mail_send"},
+                            "state": "approval",
+                        }
+                    ],
+                )
+            ],
+        )
+    assert proposal.result[STATUSES_KEY]["send"]["overridden"] is True
+
+
+async def test_copilot_rule_lines_are_one_line_each(app_session: AppSessionFactory) -> None:
+    from oc8.copilot.guardrail_rules import copilot_rule_lines
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        agent.guardrails = {
+            "schema_version": 1,
+            "basic": "ausgewogen",
+            "rules": [
+                {
+                    "id": "a\nb",
+                    "scope": {"connection": "email"},
+                    "state": None,
+                    "text": "x\ny",
+                    "accepted": True,
+                    "origin": "copilot",
+                }
+            ],
+        }
+        await db.flush()
+        lines = await copilot_rule_lines(db, agent)
+    assert lines and all("\n" not in line for line in lines)

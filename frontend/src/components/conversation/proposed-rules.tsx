@@ -20,18 +20,26 @@ function unreadLabel(rule: BuilderRuleDTO, t: T): string {
   ).replace("{system}", () => system);
 }
 
+function unread(rule: BuilderRuleDTO): boolean {
+  return (
+    !rule.understoodAs &&
+    (rule.reason === "not_understood" || rule.reason === "interpreter_unavailable")
+  );
+}
+
+/** Overridden only for a rule that was read: an unread one holds its system
+ *  at approval anyway, which its own label says more precisely. */
+function overridden(rule: BuilderRuleDTO): boolean {
+  return !!rule.overridden && !unread(rule);
+}
+
 function statusLabel(rule: BuilderRuleDTO, t: T): string {
-  if (rule.overridden) {
+  if (unread(rule)) return unreadLabel(rule, t);
+  if (overridden(rule)) {
     return t(
       "Overridden: changes on {system} stay off",
       "Überstimmt: Änderungen in {system} bleiben aus",
     ).replace("{system}", () => rule.connection ?? "");
-  }
-  if (
-    !rule.understoodAs &&
-    (rule.reason === "not_understood" || rule.reason === "interpreter_unavailable")
-  ) {
-    return unreadLabel(rule, t);
   }
   if (rule.check === "checkable") return t("oc8 checks this", "oc8 prüft das");
   if (rule.check === "uncheckable") return t("oc8 cannot check this", "oc8 kann das nicht prüfen");
@@ -84,7 +92,7 @@ export function ProposedRules({
           return (
             <li key={rule.id} className="flex gap-1.5">
               <span role="img" aria-label={statusLabel(rule, t)} title={statusLabel(rule, t)}>
-                {rule.overridden ? "⚠️" : (ICON[rule.check] ?? ICON.pending)}
+                {overridden(rule) ? "⚠️" : (ICON[rule.check] ?? ICON.pending)}
               </span>
               <span className="min-w-0">
                 {old && (
@@ -101,7 +109,7 @@ export function ProposedRules({
                     )}
                   </span>
                 )}
-                {(!read || rule.overridden) && (
+                {(!read || overridden(rule)) && (
                   <span className="block text-xs text-status-warning">{statusLabel(rule, t)}</span>
                 )}
               </span>

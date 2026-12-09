@@ -209,6 +209,17 @@ describe("AgentBuilderCard", () => {
     expect(screen.queryByRole("img", { name: "oc8 checks this" })).not.toBeInTheDocument();
   });
 
+  it("says a rule is unread rather than overridden when it is both", () => {
+    m.card = { ...draft, rules: [{ ...draft.rules[1], overridden: true }] };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(
+      screen.getByRole("img", {
+        name: "Until it is clarified, everything on odoo needs approval",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Overridden/)).not.toBeInTheDocument();
+  });
+
   it("lists every rule it removes and labels a replaced rule", () => {
     m.card = {
       ...draft,

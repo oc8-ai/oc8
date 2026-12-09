@@ -8,7 +8,7 @@ save_guardrails` -- the strict parse, the checks against the agent, the
 status rows, the audit and the background check `PUT /agents/{id}/
 guardrails` runs.
 
-When it is proposed (`prepare_rules`), free text goes through the instant
+When it is proposed (`prepare_batches`), free text goes through the instant
 parser (`guardrails.instant.parse_instant`) and then the interpreter
 (`copilot.guardrail_interpret.interpret_rule_text`), exactly as in the
 rule editor: the Copilot never turns its own guess into a rule past the
@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -247,32 +248,40 @@ def _hint(item: RuleInput) -> RuleScope | None:
     return item.scope if item.scope != RuleScope() else None
 
 
+@dataclass(frozen=True)
+class RuleBatch:
+    """One operation's rules and what they are read against: the catalog of
+    the agent they are for and the agent whose model reads them (None: the
+    platform's). A proposal reads all its batches under one budget
+    (`prepare_batches`)."""
+
+    rules: Sequence[RuleInput]
+    catalog: Sequence[ConnectionActions]
+    model_agent: m.Agent | None = None
+
+
 async def _interpret_all(
-    items: Sequence[RuleInput],
-    *,
-    tenant_id: uuid.UUID,
-    model_agent: m.Agent | None,
-    catalog: Sequence[ConnectionActions],
+    items: Sequence[tuple[RuleInput, RuleBatch]], *, tenant_id: uuid.UUID
 ) -> list[RuleDraft | str]:
     """The interpreter's reading of each text, or why there is none
     ("not_understood", "interpreter_unavailable"). At most `MAX_INTERPRETED`
-    calls, all at once, each on a session of its own -- never the
-    caller's -- under one deadline (`INTERPRET_DEADLINE_S`); what is not read
-    by then stays unread."""
+    calls for the whole proposal, all at once, each on a session of its
+    own -- never the caller's -- under one deadline (`INTERPRET_DEADLINE_S`);
+    what is not read by then stays unread."""
     from oc8.db.session import tenant_session
 
-    async def _one(item: RuleInput) -> RuleDraft:
+    async def _one(item: RuleInput, batch: RuleBatch) -> RuleDraft:
         async with tenant_session(tenant_id) as own:
             return await interpret_rule_text(
                 own,
                 tenant_id=tenant_id,
-                model_agent=model_agent,
+                model_agent=batch.model_agent,
                 text=item.text or "",
-                catalog=catalog,
+                catalog=batch.catalog,
                 scope_hint=_hint(item),
             )
 
-    tasks = [asyncio.create_task(_one(item)) for item in items[:MAX_INTERPRETED]]
+    tasks = [asyncio.create_task(_one(item, batch)) for item, batch in items[:MAX_INTERPRETED]]
     if tasks:
         _done, late = await asyncio.wait(tasks, timeout=INTERPRET_DEADLINE_S)
         for task in late:
@@ -296,30 +305,21 @@ async def _interpret_all(
     return out
 
 
-async def prepare_rules(
-    db: AsyncSession,
-    rules: Sequence[RuleInput],
-    *,
-    tenant_id: uuid.UUID,
-    model_agent: m.Agent | None,
-    catalog: Sequence[ConnectionActions],
-    internal: Sequence[str],
-) -> tuple[list[RuleInput], dict[str, dict[str, Any]]]:
-    """The rules as the card shows them and apply saves them, and each
-    one's status by id (module docstring). Raises `RuleRefused` (`index`:
-    the rule) for a rule the Copilot may not propose -- among them text on
-    no system that nobody could read (`rule_needs_system`): unread, it
-    would hold every action of the agent at approval."""
-    del db  # the model calls run on sessions of their own
-    names = {c.connection for c in catalog}
+def _parse_batch(batch: RuleBatch, internal: Sequence[str]) -> dict[int, RuleDraft | None]:
+    """Each rule checked, and each text-only rule's parser reading (None:
+    the parser did not read it). Raises `RuleRefused` (`index`: the rule)."""
+    names = {c.connection for c in batch.catalog}
     drafts: dict[int, RuleDraft | None] = {}
-    for index, item in enumerate(rules):
+    for index, item in enumerate(batch.rules):
         rule = item.rule(accepted=False)
         if rule.scope.connection is not None and rule.scope.connection not in names:
             raise RuleRefused("unknown_connection", index, rule.scope.connection)
         if is_text_only(rule):
             drafts[index] = parse_instant(
-                item.text or "", catalog=catalog, scope_hint=_hint(item), internal_domains=internal
+                item.text or "",
+                catalog=batch.catalog,
+                scope_hint=_hint(item),
+                internal_domains=internal,
             )
             continue
         if too_wide(rule):
@@ -327,43 +327,39 @@ async def prepare_rules(
         try:
             parse_for_save({"rules": [rule.model_dump(mode="json")]}, stored=GuardrailSet())
             check_against(
-                GuardrailSet(rules=[rule]), assigned=names, catalog=list(catalog), locked={}
+                GuardrailSet(rules=[rule]),
+                assigned=names,
+                catalog=list(batch.catalog),
+                locked={},
             )
         except RuleRefused as exc:
             raise RuleRefused(exc.code, index, exc.detail) from exc
-        if check_rule(rule, catalog).check == "uncheckable":
+        if check_rule(rule, batch.catalog).check == "uncheckable":
             raise RuleRefused("rule_uncheckable", index, rule.id)
-    unread = [i for i, draft in drafts.items() if draft is None]
-    answers = dict(
-        zip(
-            unread,
-            await _interpret_all(
-                [rules[i] for i in unread],
-                tenant_id=tenant_id,
-                model_agent=model_agent,
-                catalog=catalog,
-            ),
-            strict=True,
-        )
-    )
+    return drafts
+
+
+def _finish_batch(
+    batch: RuleBatch, drafts: Mapping[int, RuleDraft | str | None]
+) -> tuple[list[RuleInput], dict[str, dict[str, Any]]]:
     out: list[RuleInput] = []
     statuses: dict[str, dict[str, Any]] = {}
-    for index, item in enumerate(rules):
+    for index, item in enumerate(batch.rules):
         if index in drafts:
-            answer: RuleDraft | str | None = drafts[index] or answers.get(index)
+            answer = drafts[index]
             if isinstance(answer, RuleDraft) and too_wide(answer.rule):
                 answer = NOT_UNDERSTOOD
             if not isinstance(answer, RuleDraft):
                 if item.scope.connection is None:
                     raise RuleRefused("rule_needs_system", index, item.id)
                 check = "pending" if answer == UNAVAILABLE else "uncheckable"
-                read, found = _unread(item, check, str(answer))
+                read, found = _unread(item, check, str(answer or NOT_UNDERSTOOD))
             else:
-                read, found = _read(item, answer, catalog)
+                read, found = _read(item, answer, batch.catalog)
         else:
             rule = item.rule(accepted=False)
-            checked = check_rule(rule, catalog)
-            de, en = understood_as(rule, catalog)
+            checked = check_rule(rule, batch.catalog)
+            de, en = understood_as(rule, batch.catalog)
             read = item.model_copy(update={"understood_as": de})
             found = _status(
                 checked.check, understoodAs={"de": de, "en": en}, via="copilot", text=item.text
@@ -371,6 +367,78 @@ async def prepare_rules(
         out.append(read)
         statuses[item.id] = found
     return out, statuses
+
+
+class BatchRefused(RuleRefused):
+    """A rule of one batch refused: `batch` names which (`index` the rule)."""
+
+    def __init__(self, exc: RuleRefused, batch: int) -> None:
+        super().__init__(exc.code, exc.index, exc.detail)
+        self.batch = batch
+
+
+async def prepare_batches(
+    batches: Sequence[RuleBatch], *, tenant_id: uuid.UUID, internal: Sequence[str]
+) -> list[tuple[list[RuleInput], dict[str, dict[str, Any]]]]:
+    """Each batch's rules as the card shows them and apply saves them, and
+    each one's status by id (module docstring), read under ONE interpreter
+    budget for all of them: every rule is checked and parsed first, then the
+    texts nobody read yet go to the interpreter together (`_interpret_all`),
+    then each batch is finished. Raises `BatchRefused` for a rule the Copilot
+    may not propose -- among them text on no system nobody could read
+    (`rule_needs_system`): unread, it would hold every action at approval."""
+    parsed: list[dict[int, RuleDraft | None]] = []
+    for at, batch in enumerate(batches):
+        try:
+            parsed.append(_parse_batch(batch, internal))
+        except RuleRefused as exc:
+            raise BatchRefused(exc, at) from exc
+    unread = [
+        (at, index)
+        for at, drafts in enumerate(parsed)
+        for index, draft in drafts.items()
+        if draft is None
+    ]
+    answers = await _interpret_all(
+        [(batches[at].rules[index], batches[at]) for at, index in unread], tenant_id=tenant_id
+    )
+    read: list[dict[int, RuleDraft | str | None]] = [dict(d) for d in parsed]
+    for (at, index), answer in zip(unread, answers, strict=True):
+        read[at][index] = answer
+    out: list[tuple[list[RuleInput], dict[str, dict[str, Any]]]] = []
+    for at, batch in enumerate(batches):
+        try:
+            out.append(_finish_batch(batch, read[at]))
+        except RuleRefused as exc:
+            raise BatchRefused(exc, at) from exc
+    return out
+
+
+def mark_overridden(
+    rules: Sequence[RuleInput | GuardrailRule],
+    statuses: dict[str, dict[str, Any]],
+    catalog: Sequence[ConnectionActions],
+) -> None:
+    """A proposed rule that would let a system's changes run where oc8's
+    "changes stay off" rule (`system_rule`) says `never` -- proposed with it
+    or already stored -- shows as overridden, not ✅: the `never` wins.
+    `rules`: the proposed rules and the agent's stored ones."""
+    off = {
+        rule.scope.connection
+        for rule in rules
+        if rule.id.startswith(SYSTEM_RULE_PREFIX) and rule.scope.connection
+    }
+    reads = {(c.connection, a.tool) for c in catalog for a in c.actions if a.right == "read"}
+    for rule in rules:
+        if (
+            rule.scope.connection in off
+            and not rule.id.startswith(SYSTEM_RULE_PREFIX)
+            and rule.state != "never"
+            and rule.scope.kind != "read"
+            and (rule.scope.connection, rule.scope.tool) not in reads
+            and rule.id in statuses
+        ):
+            statuses[rule.id] = {**statuses[rule.id], "overridden": True}
 
 
 def reading(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> dict[str, Any]:
@@ -408,7 +476,7 @@ def describe_changes(
         held = by_id.get(rule_id)
         if held is None:
             raise RuleRefused("unknown_rule", None, rule_id)
-        if held.origin != _COPILOTS:
+        if held.origin != _COPILOTS or rule_id.startswith(SYSTEM_RULE_PREFIX):
             raise RuleRefused("rule_not_copilots", None, rule_id)
         removed.append(
             {
@@ -447,7 +515,8 @@ async def apply_rules(
         held = by_id.get(rule_id)
         if held is None or rule_id in upserted:
             raise RuleRefused("unknown_rule", None, rule_id)
-        if held.origin != _COPILOTS:
+        if held.origin != _COPILOTS or rule_id.startswith(SYSTEM_RULE_PREFIX):
+            # oc8's own system rule is not the Copilot's to drop either.
             raise RuleRefused("rule_not_copilots", None, rule_id)
     rules = [r for r in rules if r.id not in set(remove)]
     for index, item in enumerate(upsert):
@@ -565,9 +634,10 @@ def removal_cards(removals: Any, ids: Sequence[str]) -> list[dict[str, Any]]:
 
 async def copilot_rule_lines(db: AsyncSession, agent: m.Agent) -> list[str]:
     """The agent's rules the Copilot wrote -- `origin="copilot"` only, never
-    a person's, migrated, card or admin rule -- as `id | status | reading`,
+    a person's, migrated, card or admin rule -- as `- id | status | reading`,
     so a later conversation changes its own rule by id instead of stacking
-    a second one."""
+    a second one. oc8's own system rules follow under "set by oc8", without
+    ids: nobody changes or removes them here."""
     from oc8.guardrails.status import agent_catalog
 
     gs = parse_guardrails(agent.guardrails or None, strict=False)
@@ -576,10 +646,21 @@ async def copilot_rule_lines(db: AsyncSession, agent: m.Agent) -> list[str]:
         return []
     catalog = await agent_catalog(db, agent)
     rows = await stored_statuses(db, agent_id=agent.id)
-    lines: list[str] = []
-    for rule in own:
-        row = rows.get((rule.id, rule_hash(rule)))
+
+    def _said(rule: GuardrailRule) -> str:
         said = reading(rule, catalog)["understoodAs"]
-        text = said["en"] if said else (rule.text or "")
-        lines.append(f"- {rule.id} | {row.check if row else 'pending'} | {one_line(text, 200)}")
+        return one_line(said["en"] if said else (rule.text or ""), 200)
+
+    lines: list[str] = []
+    system: list[str] = []
+    for rule in own:
+        if rule.id.startswith(SYSTEM_RULE_PREFIX):
+            system.append(f"  {_said(rule)}")
+            continue
+        row = rows.get((rule.id, rule_hash(rule)))
+        check = row.check if row else "pending"
+        lines.append(f"- {one_line(rule.id, 100)} | {check} | {_said(rule)}")
+    if system:
+        lines.append("Rules set by oc8 (von oc8 festgelegt; not yours to change):")
+        lines += system
     return lines

@@ -33,13 +33,15 @@ from oc8.copilot.capabilities import (
 from oc8.copilot.guardrail_rules import (
     REMOVALS_KEY,
     STATUSES_KEY,
+    RuleBatch,
     catalog_for,
     describe_changes,
-    prepare_rules,
+    mark_overridden,
+    prepare_batches,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.guardrails.catalog import internal_domains
-from oc8.guardrails.model import parse_guardrails
+from oc8.guardrails.model import GuardrailRule, parse_guardrails
 from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
 
@@ -122,16 +124,19 @@ async def _read_rules(
 ) -> tuple[list[Operation], dict[str, Any]]:
     """The rules the operations propose as the person will confirm them,
     and the proposal result that records them for the card: each rule's
-    status (`guardrail_rules.prepare_rules`: free text read by the parser,
+    status (`guardrail_rules.prepare_batches`: free text read by the parser,
     else the interpreter, against the agent's actions) with the old reading
     of a rule it replaces, and every rule it removes
     (`guardrail_rules.describe_changes`). A rule id is used once in a
     proposal."""
-    out: list[Operation] = []
-    statuses: dict[str, dict[str, Any]] = {}
+    # Every operation's rules under ONE interpreter budget for the proposal.
+    batches: list[RuleBatch] = []
+    at: list[int] = []
+    replaces: dict[str, dict[str, Any]] = {}
     removals: list[dict[str, Any]] = []
-    for operation in parsed:
-        replaces: dict[str, dict[str, Any]] = {}
+    stored: list[GuardrailRule] = []
+    seen: set[str] = set()
+    for index, operation in enumerate(parsed):
         if isinstance(operation, AgentGuardrailsSet) and (operation.upsert or operation.remove):
             agent = await db.get(m.Agent, operation.agentId)
             if agent is None or agent.deleted_at is not None or agent.is_tenant_assistant:
@@ -139,16 +144,19 @@ async def _read_rules(
             await refuse_personal_agent(db, operation)
             rules, model_agent = operation.upsert, agent
             catalog = await agent_catalog(db, agent)
+            held = parse_guardrails(agent.guardrails or None, strict=False)
+            stored += held.rules
             # Nothing changes unseen: what it replaces and removes, as read now.
             try:
-                replaces, gone = describe_changes(
-                    parse_guardrails(agent.guardrails or None, strict=False),
+                replaced, gone = describe_changes(
+                    held,
                     upsert=[rule.id for rule in operation.upsert],
                     remove=operation.remove,
                     catalog=catalog,
                 )
             except RuleRefused as exc:
                 raise InvalidOperation(exc.code) from exc
+            replaces.update(replaced)
             removals.extend(gone)
         elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
             dept = await db.get(m.Department, operation.departmentId)
@@ -159,30 +167,34 @@ async def _read_rules(
                 db, tenant_id=tenant_id, frame=dict(dept.frame or {}), narrowing={}
             )
         else:
-            out.append(operation)
             continue
-        if statuses.keys() & {rule.id for rule in rules}:
+        ids = {rule.id for rule in rules}
+        if seen & ids:
             raise InvalidOperation("invalid_rule")
-        try:
-            read, found = await prepare_rules(
-                db,
-                rules,
-                tenant_id=tenant_id,
-                model_agent=model_agent,
-                catalog=catalog,
-                internal=await internal_domains(db, tenant_id=tenant_id),
-            )
-        except RuleRefused as exc:
-            raise InvalidOperation(exc.code) from exc
-        for rule_id, old in replaces.items():
-            found[rule_id] = {**found[rule_id], "replaces": old}
+        seen |= ids
+        batches.append(RuleBatch(rules, catalog, model_agent))
+        at.append(index)
+    try:
+        prepared = await prepare_batches(
+            batches, tenant_id=tenant_id, internal=await internal_domains(db, tenant_id=tenant_id)
+        )
+    except RuleRefused as exc:
+        raise InvalidOperation(exc.code) from exc
+    out = list(parsed)
+    statuses: dict[str, dict[str, Any]] = {}
+    for index, batch, (read, found) in zip(at, batches, prepared, strict=True):
+        mark_overridden([*read, *stored], found, batch.catalog)
         statuses.update(found)
+        operation = parsed[index]
         if isinstance(operation, AgentGuardrailsSet):
-            out.append(operation.model_copy(update={"upsert": read}))
+            out[index] = operation.model_copy(update={"upsert": read})
         else:
             assert isinstance(operation, AgentCreate) and operation.guardrails is not None
             guardrails = operation.guardrails.model_copy(update={"rules": read})
-            out.append(operation.model_copy(update={"guardrails": guardrails}))
+            out[index] = operation.model_copy(update={"guardrails": guardrails})
+    for rule_id, old in replaces.items():
+        if rule_id in statuses:
+            statuses[rule_id] = {**statuses[rule_id], "replaces": old}
     result: dict[str, Any] = {}
     if statuses:
         result[STATUSES_KEY] = statuses

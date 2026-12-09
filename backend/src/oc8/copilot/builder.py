@@ -73,18 +73,19 @@ from oc8.copilot.capabilities import (
 )
 from oc8.copilot.guardrail_rules import (
     STATUSES_KEY,
-    SYSTEM_RULE_PREFIX,
+    BatchRefused,
+    RuleBatch,
     RuleInput,
     RulesInput,
     catalog_for,
-    prepare_rules,
+    mark_overridden,
+    prepare_batches,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.redaction import carries_secret_value
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
-from oc8.guardrails.catalog import ConnectionActions, internal_domains
-from oc8.guardrails.validate import RuleRefused
+from oc8.guardrails.catalog import internal_domains
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.runtime.fencing import one_line
 
@@ -600,7 +601,7 @@ async def read_rules(
     steps: list[BuilderStep],
 ) -> tuple[list[BuilderStep], dict[str, dict[str, Any]]]:
     """The proposal's rules as the card shows them, each with its status
-    (`guardrail_rules.prepare_rules`): free text read by the parser, else
+    (`guardrail_rules.prepare_batches`): free text read by the parser, else
     the interpreter, against the actions the new agent will have -- its
     department's frame with the proposal's own narrowing. A rule id is
     used once in a proposal."""
@@ -618,57 +619,31 @@ async def read_rules(
         db, tenant_id=tenant_id, frame=dict(department.frame or {}), narrowing=narrowing
     )
     internal = await internal_domains(db, tenant_id=tenant_id)
-    out: list[BuilderStep] = []
-    statuses: dict[str, dict[str, Any]] = {}
-    for index, step in enumerate(steps):
-        rules = _step_rules(step.operation)
-        if not rules:
-            out.append(step)
-            continue
-        if statuses.keys() & {rule.id for rule in rules}:
+    # Every step's rules under ONE interpreter budget for the whole proposal.
+    at = [i for i, step in enumerate(steps) if _step_rules(step.operation)]
+    seen: set[str] = set()
+    for index in at:
+        ids = {rule.id for rule in _step_rules(steps[index].operation)}
+        if seen & ids:
             raise BuilderInvalid("invalid", index)
-        try:
-            read, found = await prepare_rules(
-                db,
-                rules,
-                tenant_id=tenant_id,
-                model_agent=None,
-                catalog=catalog,
-                internal=internal,
-            )
-        except RuleRefused as exc:
-            raise BuilderInvalid(exc.code, index) from exc
+        seen |= ids
+    try:
+        prepared = await prepare_batches(
+            [RuleBatch(_step_rules(steps[i].operation), catalog) for i in at],
+            tenant_id=tenant_id,
+            internal=internal,
+        )
+    except BatchRefused as exc:
+        raise BuilderInvalid(exc.code, at[exc.batch]) from exc
+    out = list(steps)
+    statuses: dict[str, dict[str, Any]] = {}
+    for index, (read, found) in zip(at, prepared, strict=True):
         statuses.update(found)
-        out.append(_with_rules(step, read))
-    _mark_overridden(out, statuses, catalog)
+        out[index] = _with_rules(steps[index], read)
+    mark_overridden(
+        [rule for step in out for rule in _step_rules(step.operation)], statuses, catalog
+    )
     return out, statuses
-
-
-def _mark_overridden(
-    steps: list[BuilderStep],
-    statuses: dict[str, dict[str, Any]],
-    catalog: list[ConnectionActions],
-) -> None:
-    """A rule of the proposal that would let a system's changes run where
-    oc8's "changes stay off" rule (`guardrail_rules.system_rule`) says
-    `never` shows as overridden, not ✅: the `never` wins."""
-    rules = [rule for step in steps for rule in _step_rules(step.operation)]
-    off = {
-        rule.scope.connection
-        for rule in rules
-        if rule.id.startswith(SYSTEM_RULE_PREFIX) and rule.scope.connection
-    }
-    reads = {(c.connection, a.tool) for c in catalog for a in c.actions if a.right == "read"}
-    for rule in rules:
-        if (
-            rule.scope.connection in off
-            and not rule.id.startswith(SYSTEM_RULE_PREFIX)
-            and rule.state != "never"
-            and rule.scope.kind != "read"
-            and (rule.scope.connection, rule.scope.tool) not in reads
-            and rule.id in statuses
-        ):
-            statuses[rule.id] = {**statuses[rule.id], "overridden": True}
 
 
 async def _check_skill_systems(
