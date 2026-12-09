@@ -15,7 +15,6 @@ calls without re-reading it.
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from dataclasses import replace
 from typing import Annotated, Any
@@ -84,8 +83,9 @@ from oc8.departments.personal import (
     withholds_content_from_trail,
 )
 from oc8.guardrails.assignment import assignment_entry, guardrail_fields
-from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
-from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope, rule_hash
+from oc8.guardrails.legacy import guardrails_json
+from oc8.guardrails.model import GuardrailSet
+from oc8.guardrails.save import seed_statuses, starting_rules
 from oc8.guardrails.status import agent_catalog, schedule_refresh, upsert_statuses
 from oc8.guardrails.validate import RuleRefused, parse_for_save, validate_for_agent
 from oc8.modelrouter.speech import not_a_chat_model
@@ -366,32 +366,6 @@ def refuse_rule(exc: RuleRefused) -> HTTPException:
     )
 
 
-def _department_off(frame: dict[str, Any], converted: GuardrailSet) -> list[GuardrailRule]:
-    """A `never` rule for every connection the department switched off that
-    the conversion has none for: off stays off for every agent of it."""
-    have = {
-        rule.scope.connection
-        for rule in converted.rules
-        if rule.state == "never" and rule.scope.tool is None and rule.scope.kind is None
-    }
-    out: list[GuardrailRule] = []
-    tools = frame.get("tools") if isinstance(frame.get("tools"), dict) else {}
-    for key, raw in sorted((tools or {}).items()):
-        if key in have or ToolPolicy.from_json(raw if isinstance(raw, dict) else None).enabled:
-            continue
-        seed = f"{key}|||off"
-        out.append(
-            GuardrailRule(
-                id="m-" + hashlib.sha1(seed.encode()).hexdigest()[:12],
-                scope=RuleScope(connection=key),
-                state="never",
-                accepted=True,
-                origin="migrated",
-            )
-        )
-    return out
-
-
 async def _hire_guardrails(
     db: DbSession,
     agent: m.Agent,
@@ -413,15 +387,11 @@ async def _hire_guardrails(
     frame = dict(dept.frame or {})
     closed = _closed_frame_tools(frame)
     raw_tools = narrowing.get("tools", {}) if isinstance(narrowing.get("tools"), dict) else {}
-    converted = rules_from_legacy(
-        frame=frame,
-        narrowing={"tools": raw_tools},
-        definition={},
+    converted = starting_rules(
+        frame,
+        narrowing_tools=raw_tools,
         agent_threshold_eur=(body.presentation or {}).get("approval_value_eur"),
-        admin_frame=dept.kind == DEPARTMENT_KIND_PERSONAL,
-    )
-    converted = converted.model_copy(
-        update={"rules": converted.rules + _department_off(frame, converted)}
+        personal=dept.kind == DEPARTMENT_KIND_PERSONAL,
     )
     agent.narrowing = (
         {
@@ -457,18 +427,11 @@ async def _hire_statuses(
     ones go through the check."""
     submitted, converted = hired
     ids = {rule.id for rule in submitted.rules}
-    for rule in converted.rules:
-        if rule.id not in ids:
-            db.add(
-                m.AgentGuardrailRuleStatus(
-                    tenant_id=agent.tenant_id,
-                    agent_id=agent.id,
-                    rule_id=rule.id,
-                    rule_hash=rule_hash(rule),
-                    check="checkable",
-                    detail={"converted": "hire"},
-                )
-            )
+    seed_statuses(
+        db,
+        agent,
+        converted.model_copy(update={"rules": [r for r in converted.rules if r.id not in ids]}),
+    )
     await db.flush()
     await upsert_statuses(db, agent=agent, gs=submitted, catalog=await agent_catalog(db, agent))
     # A submitted rule with conditions or a limit is checked in the background.

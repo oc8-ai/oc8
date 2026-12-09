@@ -36,7 +36,6 @@ from oc8.api.deps import (
     require_departmental,
 )
 from oc8.api.v1.agents_write import refuse_rule
-from oc8.audit import append_event
 from oc8.authz import pdp
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, DEPARTMENT, MANAGE, VIEW, perm
@@ -55,7 +54,6 @@ from oc8.guardrails.catalog import (
 )
 from oc8.guardrails.evaluate import in_effect, kinds_of, rule_applies, static_state, stricter
 from oc8.guardrails.instant import parse_instant
-from oc8.guardrails.legacy import guardrails_json
 from oc8.guardrails.model import (
     STATE_RANK,
     GuardrailRule,
@@ -68,14 +66,14 @@ from oc8.guardrails.model import (
     rule_misfits,
 )
 from oc8.guardrails.runtime import assigned_policies
+from oc8.guardrails.save import save_guardrails
 from oc8.guardrails.status import (
     check_rule,
     needs_refresh,
     schedule_refresh,
     stored_statuses,
-    upsert_statuses,
 )
-from oc8.guardrails.validate import RuleRefused, needs_reconfirm, parse_for_save, validate_for_agent
+from oc8.guardrails.validate import RuleRefused, needs_reconfirm
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.dto import (
     ActionDTO,
@@ -317,16 +315,6 @@ async def get_agent_guardrails(
     return await guardrails_dto(db, agent, may_edit=may_edit)
 
 
-def _rule_changes(before: GuardrailSet, after: GuardrailSet) -> dict[str, list[str]]:
-    old = {r.id: r.model_dump(mode="json") for r in before.rules}
-    new = {r.id: r.model_dump(mode="json") for r in after.rules}
-    return {
-        "added": sorted(set(new) - set(old)),
-        "removed": sorted(set(old) - set(new)),
-        "changed": sorted(k for k in set(old) & set(new) if old[k] != new[k]),
-    }
-
-
 @router.put("/agents/{agent_id}/guardrails", response_model=AgentGuardrailsDTO)
 async def put_agent_guardrails(
     agent_id: uuid.UUID,
@@ -339,33 +327,19 @@ async def put_agent_guardrails(
     if agent is None or agent.deleted_at is not None or agent.is_tenant_assistant:
         raise _not_found()
     await authorize_agent_write(request, db, actor, agent.department_id, not_found=_not_found())
-    before = parse_guardrails(agent.guardrails or None, strict=False)
+    principal = actor.principal
     try:
-        gs = parse_for_save(body.to_storage(), stored=before)
-        await validate_for_agent(db, agent, gs)
+        await save_guardrails(
+            db,
+            agent,
+            body.to_storage(),
+            actor_type="operator",
+            actor_id=actor.member.id,
+            by=principal.subject,
+            principal=principal,
+        )
     except RuleRefused as exc:
         raise refuse_rule(exc) from exc
-    agent.guardrails = guardrails_json(gs)
-    connections = sorted({r.scope.connection for r in gs.rules if r.scope.connection})
-    catalog = await action_catalog(db, tenant_id=agent.tenant_id, connections=connections)
-    await upsert_statuses(db, agent=agent, gs=gs, catalog=catalog)
-    principal = actor.principal
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=actor.member.id,
-        category="authz",
-        action="agent.guardrails.updated",
-        resource={
-            "agent_id": str(agent.id),
-            "basic": {"before": before.basic, "after": gs.basic},
-            **_rule_changes(before, gs),
-            "by": principal.subject,
-        },
-        principal=principal,
-    )
-    schedule_refresh(agent.tenant_id, agent.id, db=db)
     return await guardrails_dto(db, agent, may_edit=True)
 
 
