@@ -379,3 +379,41 @@ async def test_a_huge_amount_is_dropped(app_session: AppSessionFactory) -> None:
         await _interpret_with(
             app_session, answer, text="riesig", hint=RuleScope(connection="odoo"), catalog="odoo"
         )
+
+
+async def test_a_domain_matches_the_text_on_a_label_boundary(
+    app_session: AppSessionFactory,
+) -> None:
+    allow = {**_deny(value="@ma.de"), "state": "approval"}
+    allow["conditions"][0]["then"] = "auto"
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(app_session, allow, text="nur an Leute von firma.de", hint=SEND)
+    sub = {**_deny(value="@mail.firma.de"), "state": "approval"}
+    sub["conditions"][0]["then"] = "auto"
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(app_session, sub, text="nur an Leute von firma.de", hint=SEND)
+    draft, _ = await _interpret_with(app_session, allow, text="nur an @ma.de, bitte", hint=SEND)
+    assert draft.rule.conditions[0].value == "@ma.de"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+async def test_a_non_finite_amount_is_dropped(app_session: AppSessionFactory, value: float) -> None:
+    answer = {
+        "scope": {"connection": "odoo"},
+        "state": "inherit",
+        "conditions": [
+            {
+                "field": {"source": "capa", "key": "value_eur"},
+                "type": "number",
+                "op": "gt",
+                "value": value,
+                "then": "approval",
+            }
+        ],
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session, answer, text="komisch", hint=RuleScope(connection="odoo"), catalog="odoo"
+        )

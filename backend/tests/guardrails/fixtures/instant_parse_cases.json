@@ -1580,8 +1580,26 @@
       },
       "catalog_ref": "mail",
       "internal_domains": [],
-      "expected": null,
-      "note": "a bare negation goes to the interpreter"
+      "expected": {
+        "scope": {
+          "connection": "email",
+          "tool": "mail_send"
+        },
+        "state": null,
+        "conditions": [
+          {
+            "field": {
+              "source": "arg",
+              "path": "to"
+            },
+            "type": "text",
+            "op": "ends_with",
+            "value": "@x.de",
+            "then": "never"
+          }
+        ],
+        "limit": null
+      }
     },
     {
       "text": "höchstens 500 € pro Tag",
@@ -1834,6 +1852,450 @@
       ],
       "expected": null,
       "note": "free-mail domains are not internal"
+    },
+    {
+      "text": "bis 5000 € verboten",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € untersagt",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € gesperrt",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € tabu",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € keinesfalls",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € darf er nichts zahlen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € nix",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € bestätigen lassen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € Zustimmung nötig",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € Rücksprache halten",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € nur nach Rücksprache",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € nur mit meinem OK",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € forbidden",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € prohibited",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € blocked",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € don't",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € cannot pay",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € requires confirmation",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € needs sign-off",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € must be approved",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € approved by me",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "up to 5000 € only after I approve",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "Zahlungen unter 100 € sind verboten",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "unter 100 € ablehnen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "unter 100 € abbrechen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "unter 100 € stoppen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "unter 100 € nein",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "nur an @firma.de verboten",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [
+        "firma.de"
+      ],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "nur interne Empfänger verboten",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [
+        "firma.de"
+      ],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "sonst bis 5000 € nie",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "zwischen 100 und 500 € sperren",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "between 100 and 500 € deny",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "between 100 and 500 € refuse",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an unknown word next to an allow shape: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber fragen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": "approval",
+        "conditions": [
+          {
+            "field": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "type": "number",
+            "op": "lte",
+            "value": 5000,
+            "then": "auto"
+          }
+        ],
+        "limit": null
+      }
+    },
+    {
+      "text": "bis 5000 € selbst, sonst nicht",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": "never",
+        "conditions": [
+          {
+            "field": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "type": "number",
+            "op": "lte",
+            "value": 5000,
+            "then": "auto"
+          }
+        ],
+        "limit": null
+      }
+    },
+    {
+      "text": "Zahlungen bis 5000 € darf er selbst",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": "approval",
+        "conditions": [
+          {
+            "field": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "type": "number",
+            "op": "lte",
+            "value": 5000,
+            "then": "auto"
+          }
+        ],
+        "limit": null
+      }
+    },
+    {
+      "text": "bis 5000 € ist ok",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": "approval",
+        "conditions": [
+          {
+            "field": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "type": "number",
+            "op": "lte",
+            "value": 5000,
+            "then": "auto"
+          }
+        ],
+        "limit": null
+      }
     }
   ]
 }

@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import uuid
 from collections.abc import Sequence
 from typing import Any, Final
@@ -387,6 +388,13 @@ def _domains(value: Any) -> list[str]:
     ]
 
 
+def _names_domain(text: str, domain: str) -> bool:
+    """Whether `text` names `domain` whole: on a label boundary, so
+    "firma.de" does not name "ma.de"."""
+    pattern = rf"(?<![a-z0-9.\-]){re.escape(domain)}(?![a-z0-9\-]|\.[a-z0-9])"
+    return re.search(pattern, text) is not None
+
+
 def _validated(
     rule: GuardrailRule,
     catalog: Sequence[ConnectionActions],
@@ -408,10 +416,10 @@ def _validated(
         raise GuardrailNotUnderstood()
     said = ascii_lower(text)
     for cond in rule.conditions:
-        if any(abs(n) > MAX_AMOUNT for n in _numbers(cond.value)):
-            raise GuardrailNotUnderstood()
+        if any(not abs(n) <= MAX_AMOUNT for n in _numbers(cond.value)):
+            raise GuardrailNotUnderstood()  # NaN and infinity included
         for domain in _domains(cond.value):
-            if domain not in internal and domain not in said:
+            if domain not in internal and not _names_domain(said, domain):
                 raise GuardrailNotUnderstood()  # a domain the model invented
     offered = {(f.ref.source, f.ref.path, f.ref.key) for f in scope_fields(rule.scope, catalog)}
     for cond in rule.conditions:

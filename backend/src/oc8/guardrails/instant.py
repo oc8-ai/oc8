@@ -35,12 +35,16 @@ currency is not an amount):
   ohne Freigabe") means approval.
 
 Restrictions are never inverted. With an allow shape (bis, unter,
-zwischen, nur an, nur interne) the text before an otherwise-marker
-("darüber", "sonst", "ansonsten", "otherwise", "above that", "else") may
-only say "on its own"; a never or approval word there ("bis 5000 € fragen",
-"unter 100 € nie") is None. After the marker it says what holds the rest
+zwischen, nur an, nur interne) every other word must be on an allowlist
+(`_FILLER_TOKENS`, the catalog's connection and action names, "on its
+own"): a word the parser does not know could restrict ("verboten",
+"Rücksprache", "must be approved"), so the text goes to the interpreter.
+After an otherwise-marker ("darüber", "sonst", "ansonsten", "otherwise",
+"above that", "else", only after the shape) the state words may follow
+too. After the marker it says what holds the rest
 ("bis 5000 € selbst, darüber nie"; a bare "nicht" there means never). A
-bare negation ("nicht", "keine", "not", "no") anywhere else is None. An
+negation before a deny shape whose other words are filler means never
+("keine Mails an @x.de"); a bare negation anywhere else is None. An
 amount above `MAX_AMOUNT` is None.
 
 Fields. The amount is the scope's only capa number field (`value_eur`
@@ -66,7 +70,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal
 
 from oc8.guardrails.addresses import (
@@ -359,6 +363,102 @@ class _States:
         if len(named) > 1:
             return _CONFLICT
         return named[0] if named else None
+
+
+#: Words that say nothing about the state, next to an allow shape.
+_FILLER_TOKENS: frozenset[str] = frozenset(
+    {
+        # what the action is about
+        "zahlungen",
+        "zahlung",
+        "rechnungen",
+        "rechnung",
+        "mails",
+        "mail",
+        "e-mails",
+        "e-mail",
+        "emails",
+        "email",
+        "nachrichten",
+        "nachricht",
+        "payments",
+        "payment",
+        "invoices",
+        "invoice",
+        "messages",
+        "message",
+        # the action itself
+        "senden",
+        "schicken",
+        "verschicken",
+        "zahlen",
+        "bezahlen",
+        "überweisen",
+        "send",
+        "pay",
+        # who may
+        "darf",
+        "er",
+        "sie",
+        "es",
+        "may",
+        "can",
+        # "ist ok"
+        "ist",
+        "ok",
+        "okay",
+        # articles and prepositions
+        "an",
+        "to",
+        "für",
+        "for",
+        "die",
+        "der",
+        "das",
+        "den",
+        "dem",
+        "the",
+        "a",
+        # the currency
+        "€",
+        "eur",
+        "euro",
+        "euros",
+    }
+)
+#: "on its own" and its kin: the only state an allow shape's own words say.
+_AUTO_TOKENS: frozenset[str] = frozenset(
+    {
+        "selbst", "selbstständig", "selbständig", "selbststaendig", "selbstaendig",
+        "on", "its", "own", "automatically", "allein", "alleine",
+    }
+)  # fmt: skip
+#: What may follow an otherwise-marker: the state it gives the rest.
+_STATE_TOKENS: frozenset[str] = _AUTO_TOKENS | frozenset(
+    {
+        "nie", "niemals", "never", "nicht", "not", "no", "kein", "keine",
+        "fragen", "frag", "nachfragen", "ask", "approval", "freigabe", "mit", "with",
+        "nur", "only", "immer", "always", "ohne", "without", "zu", "asking",
+    }
+)  # fmt: skip
+_NEGATION_TOKENS: frozenset[str] = frozenset(
+    {"nicht", "not", "kein", "keine", "keinen", "no", "nie", "niemals", "never"}
+)
+_TOKEN = re.compile("[^\\s,.;:!?()\"\u201e\u201c\u201d'\u201a\u2018\u2019\u2013\u2014/]+")
+
+
+def _filler(catalog: Sequence[ConnectionActions]) -> frozenset[str]:
+    """The filler words, with the catalog's connection and action names."""
+    words: set[str] = set(_FILLER_TOKENS)
+    for conn in catalog:
+        for name in (conn.connection, conn.label, *(a.label for a in conn.actions)):
+            words.update(_TOKEN.findall(ascii_lower(name).lower()))
+    return frozenset(words)
+
+
+def _only(segment: str, allowed: frozenset[str]) -> bool:
+    """Whether every word of `segment` is in `allowed` (punctuation aside)."""
+    return all(token in allowed for token in _TOKEN.findall(segment.lower()))
 
 
 def _split_otherwise(rest: str) -> tuple[str, str | None]:
@@ -674,8 +774,23 @@ def parse_instant(
     if re.search(_CUR, rest, _I) or "@" in rest or _PER_PERIOD.search(rest):
         return None
     head, tail = _split_otherwise(rest)
+    if tail is not None and shape is not None and len(head) < shape.start:
+        return None  # "sonst bis 5000 € nie": the otherwise of what?
     first = _states(head)
     other = _states(tail) if tail is not None else None
+    if shape is not None and shape.kind in _ALLOW_SHAPES:
+        # An allowlist, not a deny-list: any word it does not know could
+        # restrict, so the interpreter decides.
+        filler = _filler(catalog)
+        if not _only(head, filler | _AUTO_TOKENS):
+            return None
+        if tail is not None and not _only(tail, filler | _STATE_TOKENS):
+            return None
+    elif shape is not None and shape.kind == "deny" and first.negation:
+        # "keine Mails an @x.de": a negation the rest of the text is filler to.
+        if not _only(head, _filler(catalog) | _NEGATION_TOKENS):
+            return None
+        first = replace(first, never=True, negation=False)
     if first.negation or (other is not None and other.negation and shape is None):
         return None  # a bare "nicht" / "keine": which way?
 
