@@ -88,6 +88,12 @@ msgstr "{field} moet beginnen met https:// (bijvoorbeeld https://api.example.com
 msgid "{from}–{to} of {total}"
 msgstr "{from}–{to} van {total}"
 
+msgid "{knowledge} knowledge sources not carried over — no access"
+msgstr ""
+
+msgid "{knowledge} knowledge sources, {skills} skills not carried over — no access"
+msgstr ""
+
 msgid "{label} may write content to knowledge bases"
 msgstr "{label} mag inhoud naar kennisbanken schrijven"
 
@@ -137,6 +143,12 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr "{name} wordt nog steeds gelezen door de gegevensbronnen {sources}. Kies daar eerst een andere referentie en verwijder deze vervolgens."
 
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
+msgid "{rules} rules not carried over — they do not fit this department."
+msgstr ""
+
+msgid "{skills} skills not carried over — no access"
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
@@ -233,6 +245,11 @@ msgstr "Een Capa is alles wat je in oc8 kunt installeren — een agentsjabloon, 
 #| msgid "At least 8 characters"
 msgid "A cell has more than 2,000 characters."
 msgstr "Minstens 8 tekens"
+
+#, fuzzy
+#| msgid "From the template “{template}”: name, role and instructions are filled in — change them as you like."
+msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
+msgstr "Vanuit de sjabloon ‘{template}’: naam, rol en instructies zijn ingevuld — pas ze aan zoals jij wilt."
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr "Een toegangssleutel voor een capa of gegevensbron, bijvoorbeeld opslag, een mailserver of een modelsleutel."
@@ -341,6 +358,11 @@ msgstr "Voor een systeem moet eerst inloggegevens voor deze agent worden gekozen
 
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Alleen een sjabloon — het vinkt nu vakjes aan en wordt niet opgeslagen. Er is geen overerving."
+
+#, fuzzy
+#| msgid "Department seats"
+msgid "A template that fits"
+msgstr "Afdelingsseats"
 
 msgid "A transcription is already running. Try again in a moment."
 msgstr ""
@@ -731,6 +753,11 @@ msgstr "Al toegewezen"
 msgid "Already running"
 msgstr "Draait al"
 
+#, fuzzy
+#| msgid "Also fits: "
+msgid "Also fits"
+msgstr "Past ook: "
+
 msgid "Also fits: "
 msgstr "Past ook: "
 
@@ -767,6 +794,11 @@ msgstr "Bedrag"
 
 msgid "Amount (USD)"
 msgstr "Bedrag (USD)"
+
+#, fuzzy
+#| msgid "Ask your admin to install it under Capas."
+msgid "An admin has to install this template."
+msgstr "Vraag een beheerder om het onder Capas te installeren."
 
 msgid "An agent can have at most 50 test cases."
 msgstr "Een agent kan maximaal 50 testgevallen hebben."
@@ -1015,6 +1047,11 @@ msgstr "Vanaf"
 #| msgid "Choose a starting layout"
 msgid "as the starting point"
 msgstr "Kies een startindeling"
+
+#, fuzzy
+#| msgid "Ask an admin to allow this"
+msgid "Ask an admin"
+msgstr "Vraag een beheerder om dit toe te staan"
 
 msgid "Ask an admin to allow this"
 msgstr "Vraag een beheerder om dit toe te staan"
@@ -1441,11 +1478,21 @@ msgstr "Annuleren…"
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "Kan later niet worden gewijzigd en mag niet de naam van een ingebouwde rol zijn."
 
+#, fuzzy
+#| msgid "Capas"
+msgid "Capa"
+msgstr "Capas"
+
 msgid "Capa exported"
 msgstr "Capa geëxporteerd"
 
 msgid "Capa name"
 msgstr "Capa-naam"
+
+#, fuzzy
+#| msgid "Search templates"
+msgid "Capa templates"
+msgstr "Zoek templates"
 
 msgid "Capability"
 msgstr "Mogelijkheid"
@@ -1817,6 +1864,11 @@ msgstr "Bevestig wachtwoord"
 msgid "Confirm rollback"
 msgstr "Rollback bevestigen"
 
+#, fuzzy
+#| msgid "Confirm"
+msgid "Confirm the copy"
+msgstr "Bevestigen"
+
 msgid "Confirm your sign-in"
 msgstr "Bevestig je inloggegevens"
 
@@ -2128,6 +2180,11 @@ msgstr "Onboarding afronden mislukt"
 msgid "Could not hire agent"
 msgstr "Agent aannemen mislukt"
 
+#, fuzzy
+#| msgid "Could not start the test"
+msgid "Could not install the template"
+msgstr "Test starten mislukt"
+
 msgid "Could not link this credential"
 msgstr "Deze inloggegevens koppelen mislukt"
 
@@ -2426,6 +2483,11 @@ msgstr "Vangrails opslaan mislukt"
 
 msgid "Couldn't save instructions"
 msgstr "Instructies opslaan mislukt"
+
+#, fuzzy
+#| msgid "Couldn't save the trigger"
+msgid "Couldn't save sharing"
+msgstr "Trigger opslaan mislukt"
 
 msgid "Couldn't save the test case"
 msgstr "Kon de testcase niet opslaan"
@@ -3422,6 +3484,11 @@ msgstr "Uitvoering"
 msgid "execution environment"
 msgstr "uitvoeringsomgeving"
 
+#, fuzzy
+#| msgid "Active agents"
+msgid "Existing agents"
+msgstr "Actieve agents"
+
 msgid "Existing personal departments"
 msgstr "Bestaande persoonlijke afdelingen"
 
@@ -3688,6 +3755,11 @@ msgstr "Zelf schrijven"
 
 msgid "From scratch or from a template?"
 msgstr "Helemaal zelf of vanuit een sjabloon?"
+
+#, fuzzy
+#| msgid "From scratch or one of {count} templates"
+msgid "From scratch or one of {count} agents"
+msgstr "Helemaal zelf of met een van de {count} sjablonen"
 
 msgid "From scratch or one of {count} templates"
 msgstr "Helemaal zelf of met een van de {count} sjablonen"
@@ -4054,6 +4126,9 @@ msgstr "In editor invoegen"
 msgid "Install"
 msgstr "Installeren"
 
+msgid "Install and use as template"
+msgstr ""
+
 #, fuzzy
 #| msgid "Install"
 msgid "Install oc8"
@@ -4149,6 +4224,9 @@ msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
 msgstr "De documenten blijven verborgen totdat hun machtigingen zijn gelezen."
+
+msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
+msgstr ""
 
 msgid "its model configuration"
 msgstr "zijn modelconfiguratie"
@@ -4657,6 +4735,11 @@ msgstr "Modellabel"
 msgid "Model updated"
 msgstr "Model bijgewerkt"
 
+#, fuzzy
+#| msgid "local model"
+msgid "Model: {model}"
+msgstr "lokaal model"
+
 msgid "models"
 msgstr "modellen"
 
@@ -4733,6 +4816,11 @@ msgstr "Mijn Copilot"
 
 msgid "My personal assistants"
 msgstr "Mijn persoonlijke assistenten"
+
+#, fuzzy
+#| msgid "Open my personal department"
+msgid "My personal department"
+msgstr "Open mijn persoonlijke afdeling"
 
 msgid "My work"
 msgstr "Mijn werk"
@@ -4949,11 +5037,19 @@ msgstr "Geen toegangstoken: de token-URL weigerde of antwoordde niet. De API zel
 msgid "No activity yet for this agent."
 msgstr "Nog geen activiteit voor deze agent."
 
+#, fuzzy
+#| msgid "No template matches your search."
+msgid "No agent matches your search."
+msgstr "Geen sjabloon komt overeen met je zoekopdracht."
+
 msgid "No agents match your filters."
 msgstr "Geen agents komen overeen met je filters."
 
 msgid "No agents outside a selected department."
 msgstr "Geen agents buiten een geselecteerde afdeling."
+
+msgid "No agents yet that you can use as a template."
+msgstr ""
 
 msgid "No API keys yet."
 msgstr "Nog geen API-sleutels."
@@ -5306,6 +5402,14 @@ msgstr "Geen waarden in deze periode"
 msgid "no version"
 msgstr "geen versie"
 
+msgid "No, let's start from scratch."
+msgstr ""
+
+#, fuzzy
+#| msgid "From scratch"
+msgid "No, start from scratch"
+msgstr "Zelf schrijven"
+
 msgid "Nobody decided it before the run ended."
 msgstr "De run eindigde voordat iemand een beslissing nam."
 
@@ -5608,6 +5712,11 @@ msgstr "Alleen voor deze agent. De afdeling biedt dit hulpmiddel niet aan, dus a
 
 #, fuzzy
 #| msgid "Only for me"
+msgid "Only if: {condition}"
+msgstr "Alleen voor mij"
+
+#, fuzzy
+#| msgid "Only for me"
 msgid "Only if: {text}"
 msgstr "Alleen voor mij"
 
@@ -5773,6 +5882,11 @@ msgstr "Organisatie"
 msgid "organisation account"
 msgstr "organisatieaccount"
 
+#, fuzzy
+#| msgid "Organisation"
+msgid "Organisation default"
+msgstr "Organisatie"
+
 msgid "Organisation ID"
 msgstr "Organisatie-ID"
 
@@ -5804,6 +5918,9 @@ msgstr "Ander antwoord"
 
 msgid "Others"
 msgstr "Anderen"
+
+msgid "Others in your organisation see this agent as a template and can create a copy. They see its instructions and its persona — not your logins, your memory or your history. The published version is what gets copied."
+msgstr ""
 
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
 msgstr "Uitgaande mail — wachtwoordreset, e-mailbevestiging — wordt via deze inloggegevens verstuurd."
@@ -6094,6 +6211,9 @@ msgstr "Een samenvatting voorbereiden"
 
 msgid "Preparing the workspace"
 msgstr "De werkruimte voorbereiden"
+
+msgid "Preselected: {model}, the model “{agent}” runs on."
+msgstr ""
 
 msgid "Preset saved"
 msgstr "Preset opgeslagen"
@@ -7235,6 +7355,9 @@ msgstr "Delen"
 msgid "Share account"
 msgstr "Account delen"
 
+msgid "Share as an agent template with the organisation"
+msgstr ""
+
 msgid "Share dashboard"
 msgstr "Dashboard delen"
 
@@ -7249,6 +7372,11 @@ msgstr "Deel deze resetlink"
 
 msgid "Share your account with this agent?"
 msgstr "Je account met deze agent delen?"
+
+#, fuzzy
+#| msgid "Share"
+msgid "Shared"
+msgstr "Delen"
 
 msgid "Shared memory & private stores."
 msgstr "Gedeeld geheugen en privéopslag."
@@ -7718,6 +7846,11 @@ msgstr "Voorgestelde antwoorden"
 msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
+#, fuzzy
+#| msgid "Suggested replies"
+msgid "Suggested template"
+msgstr "Voorgestelde antwoorden"
+
 msgid "Summarise this"
 msgstr "Vat dit samen"
 
@@ -7848,6 +7981,11 @@ msgstr "Temperatuur"
 
 msgid "Temperature must be a number"
 msgstr "Temperatuur moet een getal zijn"
+
+#, fuzzy
+#| msgid "Temperature"
+msgid "Template"
+msgstr "Temperatuur"
 
 msgid "Temporary — not saved"
 msgstr "Tijdelijk — niet opgeslagen"
@@ -8106,6 +8244,9 @@ msgstr "De assistent is nog bezig met antwoorden. Probeer het opnieuw zodra hij 
 
 msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
 msgstr "De Copilot biedt deze skills aan iedereen voor wie hij werkt en laadt er een wanneer een verzoek daarom vraagt."
+
+msgid "The copy brings no triggers."
+msgstr ""
 
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr "Het dashboard is gewijzigd sinds dit voorstel. Vraag de Copilot om opnieuw een wijziging voor te stellen op basis van de huidige versie."
@@ -8457,6 +8598,11 @@ msgstr "Dit adres is niet toegestaan."
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr "Deze agent hoort bij de persoonlijke afdeling van een lid. Alleen dat lid kan de runs, bestanden, het geheugen en de activiteit van de agent zien. Jij ziet de status en de kosten."
 
+#, fuzzy
+#| msgid "This assistant changed while you were looking at it. Please review it again."
+msgid "This agent changed while you were looking at it. Please review it again."
+msgstr "Deze assistent is gewijzigd terwijl je de gegevens bekeek. Controleer de assistent opnieuw."
+
 msgid "This agent has no published versions yet."
 msgstr "Deze agent heeft nog geen gepubliceerde versies."
 
@@ -8473,6 +8619,11 @@ msgstr "Deze agent heeft nog geen herinneringen opgeschreven."
 #| msgid "This agent was already created."
 msgid "This agent is archived."
 msgstr "Deze agent is al aangemaakt."
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "This agent is no longer available as a template."
+msgstr "Deze runtime is niet meer beschikbaar."
 
 msgid "This agent only"
 msgstr "Alleen deze agent"
@@ -9131,6 +9282,9 @@ msgstr "Onbekende persoon"
 msgid "Unknown widget type"
 msgstr "Onbekend widgettype"
 
+msgid "Unless you pick one, the copy runs on the organisation's default model."
+msgstr ""
+
 msgid "Unnamed department"
 msgstr "Afdeling zonder naam"
 
@@ -9531,6 +9685,9 @@ msgstr "Webhook aangemaakt"
 msgid "Webhook removed"
 msgstr "Webhook verwijderd"
 
+msgid "Webhook, with a new address"
+msgstr ""
+
 msgid "Week"
 msgstr "Week"
 
@@ -9673,6 +9830,11 @@ msgstr "Welk model moet de agent gebruiken?"
 msgid "which systems it uses"
 msgstr ""
 
+#, fuzzy
+#| msgid "You may not write to this agent."
+msgid "who can start from this agent"
+msgstr "Je mag niet naar deze agent schrijven."
+
 msgid "Who is this agent?"
 msgstr "Wie is deze agent?"
 
@@ -9706,6 +9868,11 @@ msgstr "goedkeuring"
 #| msgid "With recommendation"
 msgid "With approval under conditions"
 msgstr "Met aanbeveling"
+
+#, fuzzy
+#| msgid "New trigger"
+msgid "With triggers"
+msgstr "Nieuwe trigger"
 
 msgid "within … days"
 msgstr ""
@@ -9791,6 +9958,11 @@ msgstr ""
 #| msgid "Yes, approve"
 msgid "Yes, remove them"
 msgstr "Ja, goedkeuren"
+
+#, fuzzy
+#| msgid "Search templates"
+msgid "Yes, use as template"
+msgstr "Zoek templates"
 
 #, fuzzy
 #| msgid "Never without approval"
@@ -9998,6 +10170,15 @@ msgstr "Je eigen antwoord vervangt de aangevinkte opties."
 
 msgid "Your password"
 msgstr "Jouw wachtwoord"
+
+msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."
+msgstr ""
+
+msgid "Your personal department is open. Loading what the copy brings there …"
+msgstr ""
+
+msgid "Your personal department is opened at the last step. Then you see what the copy of “{agent}” brings there — its triggers, logins and instructions — and confirm the hire."
+msgstr ""
 
 msgid "Your pins were not saved. Try again."
 msgstr "Je vastgezette items zijn niet opgeslagen. Probeer het opnieuw."

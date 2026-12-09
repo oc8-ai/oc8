@@ -96,6 +96,12 @@ msgstr ""
 msgid "{from}–{to} of {total}"
 msgstr ""
 
+msgid "{knowledge} knowledge sources not carried over — no access"
+msgstr ""
+
+msgid "{knowledge} knowledge sources, {skills} skills not carried over — no access"
+msgstr ""
+
 msgid "{label} may write content to knowledge bases"
 msgstr "{label} darf Inhalte in Wissensdatenbanken schreiben"
 
@@ -149,6 +155,12 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr ""
 
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
+msgid "{rules} rules not carried over — they do not fit this department."
+msgstr ""
+
+msgid "{skills} skills not carried over — no access"
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
@@ -253,6 +265,9 @@ msgstr "Eine Capa ist alles Installierbare in oc8 — eine Agentenvorlage, ein M
 #| msgid "At least 8 characters"
 msgid "A cell has more than 2,000 characters."
 msgstr "Mindestens 8 Zeichen"
+
+msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
+msgstr ""
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr ""
@@ -363,6 +378,11 @@ msgstr "Für ein System muss erst ein Login für diesen Agenten gewählt werden.
 
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Nur eine Vorlage — sie setzt jetzt Häkchen und wird nicht gespeichert. Es gibt keine Vererbung."
+
+#, fuzzy
+#| msgid "Department seats"
+msgid "A template that fits"
+msgstr "Department-Sitze"
 
 msgid "A transcription is already running. Try again in a moment."
 msgstr ""
@@ -783,6 +803,11 @@ msgstr "War bereits zugewiesen"
 msgid "Already running"
 msgstr "Läuft bereits"
 
+#, fuzzy
+#| msgid "Also fits: "
+msgid "Also fits"
+msgstr "Passt auch: "
+
 msgid "Also fits: "
 msgstr "Passt auch: "
 
@@ -825,6 +850,11 @@ msgstr "Betrag"
 
 msgid "Amount (USD)"
 msgstr "Betrag (USD)"
+
+#, fuzzy
+#| msgid "Ask your admin to install it under Capas."
+msgid "An admin has to install this template."
+msgstr "Bitte deinen Admin, sie unter Capas zu installieren."
 
 msgid "An agent can have at most 50 test cases."
 msgstr ""
@@ -1097,6 +1127,11 @@ msgstr ""
 #| msgid "Choose a starting layout"
 msgid "as the starting point"
 msgstr "Wähle eine Startanordnung"
+
+#, fuzzy
+#| msgid "Ask an admin to allow this"
+msgid "Ask an admin"
+msgstr "Bitte eine Admin-Person, das zu erlauben"
 
 msgid "Ask an admin to allow this"
 msgstr "Bitte eine Admin-Person, das zu erlauben"
@@ -1531,11 +1566,21 @@ msgstr "Wird abgebrochen…"
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "Später nicht änderbar und nicht der Name einer eingebauten Rolle."
 
+#, fuzzy
+#| msgid "Capas"
+msgid "Capa"
+msgstr "Capas"
+
 msgid "Capa exported"
 msgstr "Capa exportiert"
 
 msgid "Capa name"
 msgstr "Capa-Name"
+
+#, fuzzy
+#| msgid "Search people"
+msgid "Capa templates"
+msgstr "Personen suchen"
 
 #, fuzzy
 #| msgid "Visibility"
@@ -1938,6 +1983,11 @@ msgid "Confirm rollback"
 msgstr "Zurücksetzen bestätigen"
 
 #, fuzzy
+#| msgid "Confirm"
+msgid "Confirm the copy"
+msgstr "Bestätigen"
+
+#, fuzzy
 #| msgid "from their sign-in"
 msgid "Confirm your sign-in"
 msgstr "aus ihrer Anmeldung"
@@ -2265,6 +2315,11 @@ msgstr "Einrichtung konnte nicht abgeschlossen werden"
 #| msgid "Could not create agent"
 msgid "Could not hire agent"
 msgstr "Agent konnte nicht erstellt werden"
+
+#, fuzzy
+#| msgid "Could not start the test"
+msgid "Could not install the template"
+msgstr "Konnte den Test nicht starten"
 
 msgid "Could not link this credential"
 msgstr "Anmeldedaten konnten nicht verknüpft werden"
@@ -2612,6 +2667,11 @@ msgstr "Guardrails konnten nicht gespeichert werden"
 
 msgid "Couldn't save instructions"
 msgstr "Anweisungen konnten nicht gespeichert werden"
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Couldn't save sharing"
+msgstr "Preset konnte nicht gespeichert werden."
 
 #, fuzzy
 #| msgid "Could not save the preset."
@@ -3693,6 +3753,11 @@ msgid "execution environment"
 msgstr "Ausführungsumgebung"
 
 #, fuzzy
+#| msgid "Active agents"
+msgid "Existing agents"
+msgstr "Aktive Agenten"
+
+#, fuzzy
 #| msgid "all departments"
 msgid "Existing personal departments"
 msgstr "alle Abteilungen"
@@ -3989,6 +4054,11 @@ msgstr "Aus einem Chat"
 #, fuzzy
 #| msgid "Start from"
 msgid "From scratch or from a template?"
+msgstr "Vorlage"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "From scratch or one of {count} agents"
 msgstr "Vorlage"
 
 #, fuzzy
@@ -4378,6 +4448,9 @@ msgstr "In Editor einfügen"
 msgid "Install"
 msgstr "Installieren"
 
+msgid "Install and use as template"
+msgstr ""
+
 #, fuzzy
 #| msgid "Install"
 msgid "Install oc8"
@@ -4476,6 +4549,9 @@ msgid "Items"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
 msgstr ""
 
 msgid "its model configuration"
@@ -5011,6 +5087,11 @@ msgstr "Modell-Tag"
 msgid "Model updated"
 msgstr "Modell aktualisiert"
 
+#, fuzzy
+#| msgid "Select a model"
+msgid "Model: {model}"
+msgstr "Modell auswählen"
+
 msgid "models"
 msgstr "Modelle"
 
@@ -5091,6 +5172,11 @@ msgstr "Mein Copilot"
 
 msgid "My personal assistants"
 msgstr ""
+
+#, fuzzy
+#| msgid "all departments"
+msgid "My personal department"
+msgstr "alle Abteilungen"
 
 msgid "My work"
 msgstr "Meine Arbeit"
@@ -5335,11 +5421,19 @@ msgstr "Kein Zugriffstoken: Die Token-URL hat abgelehnt oder nicht geantwortet. 
 msgid "No activity yet for this agent."
 msgstr "Noch keine Aktivität für diesen Agenten."
 
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "No agent matches your search."
+msgstr "Keine Tools passen zur Suche."
+
 msgid "No agents match your filters."
 msgstr "Keine Agenten entsprechen den Filtern."
 
 msgid "No agents outside a selected department."
 msgstr "Keine Agenten außerhalb eines ausgewählten Departments."
+
+msgid "No agents yet that you can use as a template."
+msgstr ""
 
 msgid "No API keys yet."
 msgstr "Noch keine API-Keys."
@@ -5744,6 +5838,14 @@ msgstr "Noch keine Chats in diesem Projekt."
 msgid "no version"
 msgstr "keine Version"
 
+msgid "No, let's start from scratch."
+msgstr ""
+
+#, fuzzy
+#| msgid "From a chat"
+msgid "No, start from scratch"
+msgstr "Aus einem Chat"
+
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
@@ -6086,6 +6188,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Only for me"
+msgid "Only if: {condition}"
+msgstr "Nur für mich"
+
+#, fuzzy
+#| msgid "Only for me"
 msgid "Only if: {text}"
 msgstr "Nur für mich"
 
@@ -6271,6 +6378,11 @@ msgstr "Organisation"
 msgid "organisation account"
 msgstr "Zugänge der Organisation"
 
+#, fuzzy
+#| msgid "Organisation"
+msgid "Organisation default"
+msgstr "Organisation"
+
 msgid "Organisation ID"
 msgstr "Organisations-ID"
 
@@ -6304,6 +6416,9 @@ msgstr "Andere Antwort"
 #| msgid "other"
 msgid "Others"
 msgstr "sonstige"
+
+msgid "Others in your organisation see this agent as a template and can create a copy. They see its instructions and its persona — not your logins, your memory or your history. The published version is what gets copied."
+msgstr ""
 
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
 msgstr "Ausgehende E-Mails — Passwort zurücksetzen, E-Mail-Bestätigung — werden über diese Anmeldedaten versendet."
@@ -6620,6 +6735,9 @@ msgstr "Bereitet eine Auswertung vor"
 
 msgid "Preparing the workspace"
 msgstr "Arbeitsumgebung wird bereitgestellt"
+
+msgid "Preselected: {model}, the model “{agent}” runs on."
+msgstr ""
 
 msgid "Preset saved"
 msgstr "Preset gespeichert"
@@ -7865,6 +7983,9 @@ msgstr "Anteil"
 msgid "Share account"
 msgstr "Konto freigeben"
 
+msgid "Share as an agent template with the organisation"
+msgstr ""
+
 msgid "Share dashboard"
 msgstr ""
 
@@ -7881,6 +8002,11 @@ msgstr "Diesen Reset-Link teilen"
 
 msgid "Share your account with this agent?"
 msgstr "Dein Konto für diesen Agenten freigeben?"
+
+#, fuzzy
+#| msgid "Share"
+msgid "Shared"
+msgstr "Anteil"
 
 msgid "Shared memory & private stores."
 msgstr "Gemeinsames Wissen & private Speicher."
@@ -8394,6 +8520,11 @@ msgstr "Vorgeschlagene Antworten"
 msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
+#, fuzzy
+#| msgid "Suggested replies"
+msgid "Suggested template"
+msgstr "Vorgeschlagene Antworten"
+
 msgid "Summarise this"
 msgstr "Das zusammenfassen"
 
@@ -8530,6 +8661,11 @@ msgstr "Temperature"
 
 msgid "Temperature must be a number"
 msgstr "Temperature muss eine Zahl sein"
+
+#, fuzzy
+#| msgid "Temperature"
+msgid "Template"
+msgstr "Temperature"
 
 msgid "Temporary — not saved"
 msgstr ""
@@ -8823,6 +8959,9 @@ msgid "The copilot is still answering. Try again when it's done."
 msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie fertig ist."
 
 msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
+msgstr ""
+
+msgid "The copy brings no triggers."
 msgstr ""
 
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
@@ -9199,6 +9338,11 @@ msgstr "Diese Adresse ist nicht erlaubt."
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
+#, fuzzy
+#| msgid "This schedule has no owner. Please save it once again."
+msgid "This agent changed while you were looking at it. Please review it again."
+msgstr "Dieser Zeitplan hat keinen Besitzer. Bitte speicher ihn einmal neu."
+
 msgid "This agent has no published versions yet."
 msgstr "Dieser Agent hat noch keine veröffentlichten Versionen."
 
@@ -9215,6 +9359,11 @@ msgstr "Dieser Agent hat noch keine Erinnerungen gespeichert."
 #| msgid "This agent was already created."
 msgid "This agent is archived."
 msgstr "Dieser Agent wurde schon angelegt."
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "This agent is no longer available as a template."
+msgstr "Diese Runtime ist nicht mehr verfügbar."
 
 msgid "This agent only"
 msgstr "Nur dieser Agent"
@@ -9951,6 +10100,9 @@ msgstr "Verbindungsfehler"
 msgid "Unknown widget type"
 msgstr "Unbekannter Widget-Typ"
 
+msgid "Unless you pick one, the copy runs on the organisation's default model."
+msgstr ""
+
 msgid "Unnamed department"
 msgstr "Unbenannte Abteilung"
 
@@ -10407,6 +10559,9 @@ msgstr "Webhook erstellt"
 msgid "Webhook removed"
 msgstr "Webhook entfernt"
 
+msgid "Webhook, with a new address"
+msgstr ""
+
 msgid "Week"
 msgstr "Woche"
 
@@ -10558,6 +10713,11 @@ msgid "which systems it uses"
 msgstr ""
 
 #, fuzzy
+#| msgid "You may not write to this agent."
+msgid "who can start from this agent"
+msgstr "Du darfst diesem Agenten nicht schreiben."
+
+#, fuzzy
 #| msgid "What powers this agent?"
 msgid "Who is this agent?"
 msgstr "Was treibt diesen Agenten an?"
@@ -10592,6 +10752,11 @@ msgstr "Freigabe"
 #| msgid "With recommendation"
 msgid "With approval under conditions"
 msgstr "Mit Empfehlung"
+
+#, fuzzy
+#| msgid "Remove provider"
+msgid "With triggers"
+msgstr "Anbieter entfernen"
 
 msgid "within … days"
 msgstr ""
@@ -10687,6 +10852,11 @@ msgstr ""
 #| msgid "Yes, approve"
 msgid "Yes, remove them"
 msgstr "Ja, zustimmen"
+
+#, fuzzy
+#| msgid "Search people"
+msgid "Yes, use as template"
+msgstr "Personen suchen"
 
 #, fuzzy
 #| msgid "Never without approval"
@@ -10906,6 +11076,15 @@ msgstr "Eine eigene Antwort ersetzt die angekreuzten Optionen."
 
 msgid "Your password"
 msgstr "Dein Passwort"
+
+msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."
+msgstr ""
+
+msgid "Your personal department is open. Loading what the copy brings there …"
+msgstr ""
+
+msgid "Your personal department is opened at the last step. Then you see what the copy of “{agent}” brings there — its triggers, logins and instructions — and confirm the hire."
+msgstr ""
 
 msgid "Your pins were not saved. Try again."
 msgstr "Deine angehefteten Einträge wurden nicht gespeichert. Versuch es noch einmal."
