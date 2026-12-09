@@ -37,6 +37,7 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "agent_status",
         "budget_overview",
         "builder_options",
+        "find_templates",
         "department_status",
         "find_tools",
         "kpi_overview",

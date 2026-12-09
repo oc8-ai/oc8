@@ -43,7 +43,8 @@ from oc8.departments.personal import (
     ensure_personal_capacity,
 )
 from oc8.departments.repo import live_department
-from oc8.guardrails.save import start_template_rules
+from oc8.guardrails.model import GuardrailSet
+from oc8.guardrails.save import copy_rules, start_template_rules
 from oc8.models import (
     Agent,
     AgentToolAccess,
@@ -599,6 +600,14 @@ class HireReport:
     """What a hire did that the person hiring should be told."""
 
     triggers_off: list[TriggerOff] = dataclass_field(default_factory=list)
+    #: A copy of an agent (`agents.hire_copy`): the knowledge grants and skill
+    #: assignments of the source left out because the person hiring may not
+    #: read or use them.
+    dropped_knowledge: int = 0
+    dropped_skills: int = 0
+    #: ... and the source's own rules left out because they no longer fit
+    #: the copy (`guardrails.save.copy_rules`).
+    dropped_rules: int = 0
 
 
 def template_triggers(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -654,13 +663,20 @@ async def _create_template_triggers(
     `config` for that trigger: what the person hiring filled in. Either way
     they are checked like any trigger's. Ones that are well-formed but not
     enough yet -- a trigger that would watch nothing -- do not fail the hire:
-    the trigger is created switched off and named in `report`."""
+    the trigger is created switched off and named in `report`.
+
+    A copy of an agent (`agents.hire_copy`) passes its source's triggers in
+    the same shape, and two things a template's never carry (its manifest
+    forbids them): a `webhook` trigger, created with a fresh URL token
+    `create_trigger` mints, and a trigger's `name`, `precondition` and
+    cron `timezone`."""
     from oc8.triggers.service import polled_event_target
 
     created: list[Trigger] = []
     for index, trig in enumerate(triggers):
         try:
             task_text = _substitute_template_values(str(trig.get("task_text", "")), config)
+            name = str(trig["name"]) if trig.get("name") else None
             if trig.get("kind", "cron") == "cron":
                 created.append(
                     await create_trigger_row(
@@ -672,8 +688,25 @@ async def _create_template_triggers(
                         cron_expression=_substitute_template_values(
                             str(trig.get("cron_expression", "")), config
                         ),
+                        timezone=str(trig["timezone"]) if trig.get("timezone") else None,
+                        name=name,
                         created_by_member_id=hired_by,
                         acts_for_creator=hired_by is not None,
+                    )
+                )
+                continue
+            if trig.get("kind") == "webhook":
+                # Anyone who reaches its URL fires it: never through the
+                # creator's own account by default.
+                created.append(
+                    await create_trigger_row(
+                        db,
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        kind="webhook",
+                        task_text=task_text,
+                        name=name,
+                        created_by_member_id=hired_by,
                     )
                 )
                 continue
@@ -705,6 +738,8 @@ async def _create_template_triggers(
                 created_by_member_id=hired_by,
                 acts_for_creator=hired_by is not None,
                 incomplete_off=True,
+                name=name,
+                precondition=str(trig["precondition"]) if trig.get("precondition") else None,
             )
             created.append(trigger)
             if trigger.last_skip_reason == SETTINGS_INCOMPLETE:
@@ -769,6 +804,155 @@ async def _narrowing_for_chosen(
     dropped = {tool_keys.get(name, name) for name in declared - chosen}
     narrowing["tools"] = {key: value for key, value in tools.items() if key not in dropped}
     return narrowing
+
+
+async def hire_department(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    department_id: uuid.UUID,
+    owner_hire: bool,
+    owner_member_id: uuid.UUID | None = None,
+) -> Department:
+    """The live department a hire goes into. A personal department only for
+    the member's own hire (`owner_hire`) -- and, when `owner_member_id` is
+    named, only that member's -- since a personal department's agents answer
+    to its owner alone (the same rule as `api.deps.authorize_agent_write`).
+    Anything else is "department not found"."""
+    dept = await live_department(db, tenant_id=tenant_id, department_id=department_id)
+    if dept is None:
+        raise PluginError("department not found")
+    if dept.kind == DEPARTMENT_KIND_PERSONAL and (
+        not owner_hire or (owner_member_id is not None and dept.owner_member_id != owner_member_id)
+    ):
+        raise PluginError("department not found")
+    return dept
+
+
+async def hire_narrowing(
+    db: AsyncSession,
+    *,
+    dept: Department,
+    narrowing: dict[str, Any],
+    fit_to_frame: bool,
+    agent_name: str,
+    what: str,
+) -> dict[str, Any]:
+    """A hired agent's narrowing, checked for `dept`: tightened to its frame
+    first when `fit_to_frame`, within a personal department's frame, the
+    personal department's capacity held, and through the check every writer
+    of a narrowing goes through (`_checked_template_narrowing`). `what` names
+    what the hire is from in the refusal ("template", "agent")."""
+    if fit_to_frame:
+        narrowing = fit_narrowing_to_frame(dict(dept.frame or {}), narrowing)
+    try:
+        enforce_personal_narrowing(dept, narrowing)
+    except PersonalFrameViolation as exc:
+        raise PluginError(
+            f"the {what} grants tools the personal department does not allow"
+        ) from exc
+    # Raises `PersonalDepartmentRefused` (the cap, or the owner left), which
+    # the routes map to a 409.
+    await ensure_personal_capacity(db, dept)
+    return await _checked_template_narrowing(
+        db,
+        tenant_id=dept.tenant_id,
+        frame=dict(dept.frame or {}),
+        narrowing=narrowing,
+        agent_name=agent_name,
+    )
+
+
+async def add_hired_agent(
+    db: AsyncSession,
+    agent: Agent,
+    dept: Department,
+    *,
+    gated: bool,
+    copy_from: GuardrailSet | None = None,
+) -> int:
+    """Add a just-built hired agent: its rules before its v1 (its department's
+    and its narrowing's, `start_template_rules`; for a copy of an agent also
+    the source's published rules `copy_from`, `copy_rules`), its hire request
+    when the hire gate holds it, and its own fresh, empty memory store.
+    Returns how many of `copy_from`'s rules were left out (0 for a template
+    hire)."""
+    db.add(agent)
+    await db.flush()
+    dropped = 0
+    if copy_from is None:
+        await start_template_rules(db, agent, dept)
+    else:
+        dropped = await copy_rules(db, agent, dept, source_rules=copy_from)
+    if gated:
+        await create_hire_request(db, agent=agent)
+    db.add(MemoryStore(tenant_id=agent.tenant_id, tier="agent", owner_id=agent.id))
+    await db.flush()
+    return dropped
+
+
+async def finish_hire(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    member: uuid.UUID | None,
+    triggers: Sequence[Mapping[str, Any]],
+    config: dict[str, str],
+    bindings: Sequence[HireBinding],
+    settings: Mapping[int, Mapping[str, Any]],
+    report: HireReport,
+    actor_id: uuid.UUID | None,
+    principal: Principal | None,
+) -> None:
+    """What every hire does after its v1 is published, in plan Ruling 11's
+    order. A member's own hire into their personal department (`member`):
+    the skills it was hired with recorded, the member's bindings, the
+    triggers created as the member, then every stamp against v1. Any other
+    hire: organisation logins bound by `actor_id`, and the triggers created
+    on them for nobody. An event trigger is created only for a capa a
+    binding names (`_create_template_triggers`)."""
+    bound = {binding.integration.name for binding in bindings}
+    if member is not None:
+        from oc8.connections.confirmation import record_created_skills
+
+        # Ruling FR-I2: the skills the member hired, before any stamp, so a
+        # skill added later waits even when nothing is stamped.
+        await record_created_skills(db, agent)
+        await _bind_hire_logins(
+            db, agent=agent, hired_by=member, bindings=bindings, principal=principal
+        )
+        created = await _create_template_triggers(
+            db,
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            triggers=triggers,
+            config=config,
+            hired_by=member,
+            bound=bound,
+            settings=settings,
+            report=report,
+        )
+        await _stamp_owner_hire(db, agent=agent, hired_by=member, triggers=created)
+        return
+    await _bind_hire_logins(
+        db,
+        agent=agent,
+        hired_by=None,
+        bindings=bindings,
+        actor_id=actor_id,
+        principal=principal,
+    )
+    await _create_template_triggers(
+        db,
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        triggers=triggers,
+        config=config,
+        hired_by=None,
+        bound=bound,
+        settings=settings,
+        report=report,
+    )
 
 
 def template_scope(manifest: dict[str, Any]) -> str:
@@ -893,12 +1077,10 @@ async def instantiate_agent(
     mf = version.manifest
     if mf.get("type", "agent_template") != "agent_template":
         raise PluginError("only agent_template plugins can be instantiated as agents")
-    dept = await live_department(db, tenant_id=tenant_id, department_id=department_id)
-    if dept is None:
-        raise PluginError("department not found")
+    dept = await hire_department(
+        db, tenant_id=tenant_id, department_id=department_id, owner_hire=owner_hire
+    )
     is_personal_dept = dept.kind == DEPARTMENT_KIND_PERSONAL
-    if is_personal_dept and not owner_hire:
-        raise PluginError("department not found")
     is_personal_template = template_scope(mf) == "personal"
     if is_personal_template and not is_personal_dept:
         raise PluginError("a personal template can only be hired into a personal department")
@@ -912,20 +1094,16 @@ async def instantiate_agent(
     settings = dict(trigger_settings or {})
     _checked_trigger_settings(triggers, settings, bound)
     report = report if report is not None else HireReport()
-    narrowing = await _narrowing_for_chosen(db, spec, bindings)
-    if is_personal_dept:
+    narrowing = await hire_narrowing(
+        db,
+        dept=dept,
+        narrowing=await _narrowing_for_chosen(db, spec, bindings),
         # The organisation's personal frame is the ceiling: the template's
         # rules are tightened to fit it rather than refusing the hire.
-        narrowing = fit_narrowing_to_frame(dict(dept.frame or {}), narrowing)
-    try:
-        enforce_personal_narrowing(dept, narrowing)
-    except PersonalFrameViolation as exc:
-        raise PluginError(
-            "the template grants tools the personal department does not allow"
-        ) from exc
-    # Raises `PersonalDepartmentRefused` (the cap, or the owner left), which
-    # the routes map to a 409.
-    await ensure_personal_capacity(db, dept)
+        fit_to_frame=is_personal_dept,
+        agent_name=str(spec.get("name") or mf.get("name", "Agent")),
+        what="template",
+    )
     config = await _load_installation_config(db, capa_id=version.capa_id)
     definition: dict[str, object] = {
         "plugin": mf.get("name", ""),
@@ -938,13 +1116,6 @@ async def instantiate_agent(
     # The tenant's hire gate holds a template's agents like any hire -- except
     # in a personal department (see the docstring).
     gated = await hire_is_gated(db, tenant_id=tenant_id, department=dept)
-    narrowing = await _checked_template_narrowing(
-        db,
-        tenant_id=tenant_id,
-        frame=dict(dept.frame or {}),
-        narrowing=narrowing,
-        agent_name=str(spec.get("name") or mf.get("name", "Agent")),
-    )
     ov = overrides or HireOverrides()
     presentation: dict[str, object] = {"prompt_starters": list(spec.get("prompt_starters") or [])}
     if ov.avatar_color:
@@ -972,14 +1143,7 @@ async def instantiate_agent(
         # affordance, so it belongs here.
         presentation=presentation,
     )
-    db.add(agent)
-    await db.flush()
-    # Its rules before its v1: the department's and the template's.
-    await start_template_rules(db, agent, dept)
-    if gated:
-        await create_hire_request(db, agent=agent)
-    db.add(MemoryStore(tenant_id=tenant_id, tier="agent", owner_id=agent.id))
-    await db.flush()
+    await add_hired_agent(db, agent, dept, gated=gated)
     await _assign_named_skills(
         db, tenant_id=tenant_id, agent_id=agent.id, skill_names=list(spec.get("skills") or [])
     )
@@ -997,49 +1161,20 @@ async def instantiate_agent(
     # api/v1/agents_write.py::create_agent. Every run is pinned to a version;
     # an agent without one would run off its live row.
     await publish_version(db, agent, at_hire=True, origin="system")
-    if member_hire:
-        assert hired_by is not None
-        from oc8.connections.confirmation import record_created_skills
-
-        # Ruling FR-I2: the skills the member hired, before any stamp, so a
-        # skill added later waits even when nothing is stamped.
-        await record_created_skills(db, agent)
-        await _bind_hire_logins(
-            db, agent=agent, hired_by=hired_by, bindings=bindings, principal=principal
-        )
-        created = await _create_template_triggers(
-            db,
-            tenant_id=tenant_id,
-            agent_id=agent.id,
-            triggers=triggers,
-            config=config,
-            hired_by=hired_by,
-            bound=bound,
-            settings=settings,
-            report=report,
-        )
-        await _stamp_owner_hire(db, agent=agent, hired_by=hired_by, triggers=created)
-    else:
-        await _bind_hire_logins(
-            db,
-            agent=agent,
-            hired_by=None,
-            bindings=bindings,
-            actor_id=actor_id,
-            principal=principal,
-        )
-        await _create_template_triggers(
-            db,
-            tenant_id=tenant_id,
-            agent_id=agent.id,
-            # The single `trigger` was created above, as it always was.
-            triggers=[dict(t) for t in spec.get("triggers") or []],
-            config=config,
-            hired_by=None,
-            bound=bound,
-            settings=settings,
-            report=report,
-        )
+    await finish_hire(
+        db,
+        agent=agent,
+        member=hired_by if member_hire else None,
+        # The single `trigger` was created above, as it always was, outside a
+        # member's hire.
+        triggers=triggers if member_hire else [dict(t) for t in spec.get("triggers") or []],
+        config=config,
+        bindings=bindings,
+        settings=settings,
+        report=report,
+        actor_id=actor_id,
+        principal=principal,
+    )
     return agent
 
 

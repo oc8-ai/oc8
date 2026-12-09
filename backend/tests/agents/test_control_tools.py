@@ -221,6 +221,7 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "read_run_file",
         "enter_agent_mode",
         "builder_options",
+        "find_templates",
         "propose_agent",
         "propose_board",
         "offer_direct_access",

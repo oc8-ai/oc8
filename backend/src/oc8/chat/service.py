@@ -1443,6 +1443,26 @@ async def regenerate_reply(
     return run
 
 
+#: At most this many templates on one suggestion card; the first is the primary.
+MAX_TEMPLATE_CANDIDATES = 3
+
+
+def _template_candidates(raw: object) -> list[dict[str, Any]]:
+    """The run's template suggestion as the card's candidates: catalog items
+    (a `kind` and an `id` at least), best first, at most
+    `MAX_TEMPLATE_CANDIDATES`. Anything else on the run is dropped."""
+    if not isinstance(raw, list):
+        return []
+    candidates = [
+        item
+        for item in raw
+        if isinstance(item, dict)
+        and isinstance(item.get("kind"), str)
+        and isinstance(item.get("id"), str)
+    ]
+    return candidates[:MAX_TEMPLATE_CANDIDATES]
+
+
 async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: str) -> None:
     """Called from `oc8.runtime.executor` once a `source="chat"` run reaches
     a terminal state -- turns its outcome into the durable transcript
@@ -1515,6 +1535,14 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
     builder_id = uuid_or_none(raw_builder) if raw_builder else None
     if builder_id is not None:
         reply_parts.append({"type": "agent_builder", "proposalId": str(builder_id)})
+    # The template card (agents as templates): a core part, written only by the
+    # find_templates tool. A builder card in the same turn wins -- the person
+    # has already moved past the suggestion -- but both are consumed.
+    raw_templates = (run.context or {}).get("template_suggestion")
+    if builder_id is None:
+        candidates = _template_candidates(raw_templates)
+        if candidates:
+            reply_parts.append({"type": "template_suggestion", "candidates": candidates})
     # The web results the answer cites (`web_search`): core's own hits, kept
     # on the run, shown as the reply's sources of kind `web`.
     from oc8.agent.control_tools import WEB_SEARCH_HITS_KEY
@@ -1530,6 +1558,7 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
             ("suggestions", raw_suggestions),
             ("parts", raw_parts),
             ("builder_proposal_id", raw_builder),
+            ("template_suggestion", raw_templates),
             (WEB_SEARCH_HITS_KEY, raw_web_hits),
         )
         if raw is not None

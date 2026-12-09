@@ -147,6 +147,7 @@ async def visible_agent(
     include_tenant_assistant: bool = False,
     member_id: uuid.UUID | None = None,
     manage_all: bool = False,
+    include_archived: bool = False,
 ) -> Agent | None:
     """One agent, or `None` for BOTH "no such row" and "exists outside scope".
 
@@ -176,12 +177,18 @@ async def visible_agent(
     (`member_id`), or to a holder of tenant-wide `department:manage`
     (`manage_all`). Tenant-wide READ alone never reaches it, and both
     parameters default to "no", so a caller that passes neither fails closed.
+
+    `include_archived` also returns an archived agent under the same rules,
+    for a caller that must tell "not yours" (404) from "archived" itself --
+    the hire of a copy (`template_source`).
     """
     stmt = (
         select(Agent, Department.kind, Department.owner_member_id)
         .join(Department, Department.id == Agent.department_id, isouter=True)
-        .where(Agent.id == agent_id, Agent.deleted_at.is_(None))
+        .where(Agent.id == agent_id)
     )
+    if not include_archived:
+        stmt = stmt.where(Agent.deleted_at.is_(None))
     if not include_tenant_assistant:
         stmt = stmt.where(Agent.is_tenant_assistant.is_(False))
     found = (await db.execute(stmt.execution_options(populate_existing=True))).one_or_none()
@@ -200,6 +207,115 @@ async def visible_agent(
     if tenant_wide:
         return row
     return None
+
+
+# ------------------------------------------------------------ agent templates
+
+
+@dataclass(frozen=True)
+class TemplateSource:
+    """An agent a person may start a new one from (`agents.template_catalog`).
+
+    `shared` marks one reached ONLY because its owner shared it as a template
+    (`Agent.shared_as_template`): the caller may not see it otherwise, so it
+    may be shown through catalog fields alone and never as the agent itself."""
+
+    agent: Agent
+    shared: bool
+    #: None for somebody else's personal department: its name is theirs.
+    department_name: str | None
+    personal: bool
+    owner_member_id: uuid.UUID | None
+
+
+def _shared_template_clause(tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """A shared agent that can be copied (`agents.hire_copy.is_copyable`):
+    live, published, not awaiting its hire approval, never the Assistant."""
+    return and_(
+        Agent.tenant_id == tenant_id,
+        Agent.shared_as_template.is_(True),
+        Agent.deleted_at.is_(None),
+        Agent.current_version_id.is_not(None),
+        Agent.status != "pending_approval",
+        Agent.is_tenant_assistant.is_(False),
+    )
+
+
+async def template_sources(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    scope: DepartmentScope,
+    tenant_wide: bool,
+    member_id: uuid.UUID,
+) -> list[TemplateSource]:
+    """What the template catalog lists as agents: every agent `visible_agents`
+    shows this caller, then every agent shared as a template that it does not
+    -- in the same tenant, copyable, never the Assistant. Three statements.
+
+    The second group is the one read in this module that returns agents the
+    caller cannot see; `shared` says so on each, and the catalog exposes only
+    their catalog fields (name, role, summary, avatar seed, who shared it)."""
+    visible, _total = await visible_agents(db, scope=scope, tenant_wide=tenant_wide)
+    seen = {a.id for a in visible}
+    shared_stmt = (
+        select(Agent).where(_shared_template_clause(tenant_id)).order_by(Agent.created_at, Agent.id)
+    )
+    if seen:
+        shared_stmt = shared_stmt.where(Agent.id.not_in(seen))
+    shared = list((await db.execute(shared_stmt)).scalars())
+    department_ids = {a.department_id for a in (*visible, *shared)}
+    departments: dict[uuid.UUID, tuple[str, str, uuid.UUID | None]] = {}
+    if department_ids:
+        rows = await db.execute(
+            select(
+                Department.id, Department.name, Department.kind, Department.owner_member_id
+            ).where(Department.id.in_(department_ids))
+        )
+        departments = {row[0]: (row[1], row[2], row[3]) for row in rows.tuples()}
+    out: list[TemplateSource] = []
+    for agent, is_shared in [*((a, False) for a in visible), *((a, True) for a in shared)]:
+        name, kind, owner = departments.get(agent.department_id, (None, None, None))
+        personal = kind == DEPARTMENT_KIND_PERSONAL
+        out.append(
+            TemplateSource(
+                agent=agent,
+                shared=is_shared,
+                department_name=None if personal and owner != member_id else name,
+                personal=personal,
+                owner_member_id=owner if personal else None,
+            )
+        )
+    return out
+
+
+async def template_source(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    scope: DepartmentScope,
+    tenant_wide: bool,
+    member_id: uuid.UUID,
+    agent_id: uuid.UUID,
+) -> Agent | None:
+    """The agent a hire of a copy starts from, or None for "no such agent"
+    and "not yours to copy" alike (the caller 404s on both): one this caller
+    sees (`visible_agent`, archived included, so the caller can say it cannot
+    be copied), or one shared as a template that can be copied. A shared one
+    that is archived, unpublished or unshared since is not found -- its
+    owner took it back."""
+    found = await visible_agent(
+        db,
+        scope=scope,
+        tenant_wide=tenant_wide,
+        agent_id=agent_id,
+        member_id=member_id,
+        include_archived=True,
+    )
+    if found is not None:
+        return found
+    stmt = select(Agent).where(Agent.id == agent_id, _shared_template_clause(tenant_id))
+    return (await db.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
 
 
 # ------------------------------------------------------------------ run reach

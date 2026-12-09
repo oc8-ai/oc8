@@ -174,12 +174,18 @@ async def agent_has_tool(db: AsyncSession, agent: m.Agent, tool_key: str) -> boo
 
 
 async def _embed(
-    db: AsyncSession, *, text: str, copilot: m.Agent, cache: bool = False
+    db: AsyncSession,
+    *,
+    text: str,
+    copilot: m.Agent,
+    cache: bool = False,
+    cache_tag: str = "",
 ) -> list[float] | None:
     """`text`'s vector with the deployment's default embedding model -- or the
     local fallback when a cloud default is refused for this tenant, and only a
     local model when the Copilot runs on one (`memory/router._embed_memory`).
-    None when no embedding can be had."""
+    None when no embedding can be had. `cache_tag` joins the cache key (e.g.
+    the version a template text was read from); it is never embedded."""
     settings = get_settings()
     router = get_model_router()
     require_local = LOCAL_AGENT_REASON if await agent_runs_locally(db, copilot, None) else None
@@ -191,7 +197,7 @@ async def _embed(
             )
             if refusal is not None:
                 model = settings.local_embedding_model
-        key = _VectorCache.key(model, text)
+        key = _VectorCache.key(model, f"{cache_tag}\x00{text}" if cache_tag else text)
         if cache and (hit := _vectors.get(key)) is not None:
             return hit
         vector = list(
@@ -282,6 +288,27 @@ async def matching_agents(
         )
     matches.sort(key=lambda match: match.score, reverse=True)
     return matches[:MATCH_LIMIT]
+
+
+async def rank_texts(
+    db: AsyncSession, *, request: str, texts: list[tuple[str, str]], copilot: m.Agent
+) -> list[float] | None:
+    """The cosine of `request` to each `(cache_tag, text)`, in order -- for
+    candidates that have no stored vector (the Copilot's template catalog, capa
+    templates not installed). Each text is cached under its tag; the request
+    never is. None when embeddings are unavailable: rank nothing, guess nothing."""
+    if not texts:
+        return []
+    wanted = await _embed(db, text=request, copilot=copilot)
+    if wanted is None:
+        return None
+    scores: list[float] = []
+    for tag, text in texts:
+        vector = await _embed(db, text=text, copilot=copilot, cache=True, cache_tag=tag)
+        if vector is None:
+            return None
+        scores.append(cosine_similarity(wanted, vector))
+    return scores
 
 
 def agent_fit_text(matches: list[AgentMatch]) -> str:

@@ -375,6 +375,11 @@ class Agent(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     # What a failing agent test does at publish: "warn" shows it, "block" stops
     # the publish. Operational setting, not behaviour: never versioned.
     test_gate: Mapped[str] = mapped_column(Text, nullable=False, server_default="warn")
+    # Whether the agent is offered to the whole organisation as a template to
+    # start a copy from. Operational setting, not behaviour: never versioned.
+    shared_as_template: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     __table_args__ = (
         CheckConstraint(
