@@ -413,11 +413,14 @@ async def _routes(
     # A table kept without where its tools take a file was listed before file
     # references existed: listed again, so a call's files are pinned and
     # checked (`_call_tool`) instead of passed on by whatever name they carry.
+    # Likewise a table kept without the tools' gate specs was listed before
+    # the upgrade: listed again, so a call is tiered with its annotations.
     if (
         isinstance(cached, dict)
         and cached
         and isinstance(run.context.get("tool_file_arguments"), dict)
         and isinstance(run.context.get("tool_file_connections"), list)
+        and isinstance(run.context.get("tool_gate_specs"), dict)
     ):
         return {
             str(name): Route(str(pair[0]), str(pair[1]))

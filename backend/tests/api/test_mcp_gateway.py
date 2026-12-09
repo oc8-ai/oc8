@@ -601,6 +601,41 @@ async def test_an_allowed_call_is_forwarded(
     assert _FakeMcp.calls[0][0] == "search_records"
 
 
+async def test_a_run_listed_before_gate_specs_lists_again_before_a_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose cached table predates `tool_gate_specs` (listed before the
+    upgrade) is listed again on its next call, so the call is tiered with the
+    tool's annotations instead of by its scopes alone."""
+    _FakeMcp.calls = []
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _t = await _seed(db, tenant)
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "tool_routes": {"search_records": ["odoo", "search_records"]},
+            "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
+        }
+
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "search_records", "arguments": {"model": "crm.lead"}},
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is False
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        specs = run.context.get("tool_gate_specs")
+        assert isinstance(specs, dict)
+        assert "search_records" in specs
+
+
 async def test_a_forwarded_call_carries_its_runs_files(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
