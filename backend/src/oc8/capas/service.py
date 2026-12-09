@@ -36,13 +36,14 @@ from oc8.capas.manifest import (
 )
 from oc8.capas.registry import enabled_capability_registry
 from oc8.constants import CORE_VERSION
-from oc8.departments.frames import fit_narrowing_to_frame
+from oc8.departments.frames import fit_narrowing_to_frame, typed_frame
 from oc8.departments.personal import (
     PersonalFrameViolation,
     enforce_personal_narrowing,
     ensure_personal_capacity,
 )
 from oc8.departments.repo import live_department
+from oc8.guardrails.save import start_template_rules
 from oc8.models import (
     Agent,
     AgentToolAccess,
@@ -973,6 +974,8 @@ async def instantiate_agent(
     )
     db.add(agent)
     await db.flush()
+    # Its rules before its v1: the department's and the template's.
+    await start_template_rules(db, agent, dept)
     if gated:
         await create_hire_request(db, agent=agent)
     db.add(MemoryStore(tenant_id=tenant_id, tier="agent", owner_id=agent.id))
@@ -1068,10 +1071,11 @@ async def instantiate_department(
     dept = Department(
         tenant_id=tenant_id,
         name=name or mf.get("name", "Department"),
-        frame=dict(spec.get("frame", {})),
+        # Typed: a template's `write`/`send` means "may change" (`modify`).
+        frame=typed_frame(dict(spec.get("frame", {})), grant_legacy=True),
         # Captured once, here, and never refreshed by a later template
         # upgrade -- see the column's own docstring (models/core.py) for why.
-        frame_capa_defaults=dict(spec.get("frame", {})),
+        frame_capa_defaults=typed_frame(dict(spec.get("frame", {})), grant_legacy=True),
     )
     db.add(dept)
     await db.flush()
@@ -1108,6 +1112,7 @@ async def instantiate_department(
         )
         db.add(agent)
         await db.flush()
+        await start_template_rules(db, agent, dept)
         if gated:
             await create_hire_request(db, agent=agent)
         db.add(MemoryStore(tenant_id=tenant_id, tier="agent", owner_id=agent.id))

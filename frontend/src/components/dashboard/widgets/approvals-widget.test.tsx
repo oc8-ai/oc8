@@ -373,6 +373,80 @@ describe("ApprovalsWidget", () => {
     expect(screen.queryByText("condition 'order_value >= 5000' matched")).not.toBeInTheDocument();
   });
 
+  it.each([
+    [
+      {
+        code: "guardrail_approval",
+        guardrail: { source: "basic", rule_id: null, state: "approval" },
+      },
+      /basic setting asks for approval/,
+    ],
+    [
+      {
+        code: "guardrail_approval",
+        guardrail: { source: "row", rule_id: "m-1", state: "approval" },
+      },
+      /guardrails require approval for this action/,
+    ],
+    [
+      {
+        code: "guardrail_strict",
+        guardrail: { source: "strict", rule_id: "m-1", state: "approval" },
+      },
+      /not been checked yet/,
+    ],
+    [
+      {
+        code: "guardrail_doubt",
+        guardrail: { source: "doubt", rule_id: "m-1", state: "approval" },
+      },
+      /could not be checked for this call/,
+    ],
+    [
+      { code: "guardrail_never", guardrail: { source: "row", rule_id: "m-1", state: "never" } },
+      /never allow this action/,
+    ],
+  ])("explains a guardrail rule's hold in a sentence (%o)", async (reasonContext, sentence) => {
+    const approval = {
+      id: "a1",
+      title: "Vera wants to send a mail",
+      agentId: "agent-1",
+      agentName: "Vera",
+      departmentId: "dept-1",
+      departmentName: "Sales",
+      amount: null,
+      createdAt: new Date().toISOString(),
+      toolArguments: {},
+      options: [],
+      recommendation: null,
+      actionType: "tool_send",
+      detail: "'mail_send' on 'mail' needs approval (the agent's guardrails)",
+      taskTitle: null,
+      toolName: null,
+      reasonContext,
+    };
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [approval],
+      isPending: false,
+    } as never);
+    vi.spyOn(hooks, "useClarifications").mockReturnValue({ data: [], isPending: false } as never);
+    vi.spyOn(hooks, "useStanding").mockReturnValue({
+      seats: [{ departmentId: "dept-1", seatRole: "dept_approver" }],
+      decidesEverywhere: false,
+      unrestricted: false,
+      unassigned: false,
+      pending: false,
+    } as never);
+    vi.spyOn(hooks, "useDecideApproval").mockReturnValue({ isPending: false } as never);
+    vi.spyOn(hooks, "useAnswerClarification").mockReturnValue({ isPending: false } as never);
+
+    render(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />, { wrapper });
+    fireEvent.click(screen.getByText("Vera wants to send a mail"));
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    // The internal rule id is never shown.
+    expect(screen.queryByText(/m-1/)).not.toBeInTheDocument();
+  });
+
   it("shows the underlying error message when the queue fails to load", () => {
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
       data: undefined,

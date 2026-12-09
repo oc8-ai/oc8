@@ -60,7 +60,7 @@ function renderPicker(props: Partial<React.ComponentProps<typeof AddToolPicker>>
 }
 
 describe("AddToolPicker", () => {
-  it("shows a checked recommendation checkbox for a connection with a preset", () => {
+  it("adds the tool alone: what the agent may do there is its rules", () => {
     const onAdd = vi.fn();
     renderPicker({
       addableNames: ["github"],
@@ -84,59 +84,12 @@ describe("AddToolPicker", () => {
           ],
         }),
       ],
-      onAdd,
-    });
-    const checkbox = screen.getByRole("checkbox", { name: /mit empfehlung|with recommendation/i });
-    expect(checkbox).toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: /hinzufügen|add/i }));
-    expect(onAdd).toHaveBeenCalledWith(
-      "github",
-      expect.objectContaining({ read: true, modify: true }),
-      undefined,
-    );
-  });
-
-  it("shows no checkbox for a connection with no preset, and adds a blank policy", () => {
-    const onAdd = vi.fn();
-    renderPicker({
-      addableNames: ["internal-wiki"],
-      connections: [connection({ name: "internal-wiki", guardrailPresets: [] })],
       onAdd,
     });
     expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText(/recommended by this capa|empfehlung dieser capa/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /hinzufügen|add/i }));
-    expect(onAdd).toHaveBeenCalledWith("internal-wiki", null, undefined);
-  });
-
-  it("unchecking the recommendation checkbox adds a blank policy instead", () => {
-    const onAdd = vi.fn();
-    renderPicker({
-      addableNames: ["github"],
-      connections: [
-        connection({
-          name: "github",
-          guardrailPresets: [
-            {
-              key: "dev_standard",
-              label: "Developer standard",
-              labelTranslations: {},
-              summary: "",
-              summaryTranslations: {},
-              recommended: true,
-              read: true,
-              modify: true,
-              approvalActions: [],
-              approvalEur: null,
-              only: [],
-            },
-          ],
-        }),
-      ],
-      onAdd,
-    });
-    fireEvent.click(screen.getByRole("checkbox", { name: /mit empfehlung|with recommendation/i }));
-    fireEvent.click(screen.getByRole("button", { name: /hinzufügen|add/i }));
-    expect(onAdd).toHaveBeenCalledWith("github", null, undefined);
+    expect(onAdd).toHaveBeenCalledWith("github");
   });
 
   it("a tool backed by a login requires picking a credential before Add is enabled", () => {
@@ -166,6 +119,6 @@ describe("AddToolPicker", () => {
     const addButton = screen.getByRole("button", { name: /hinzufügen|add/i });
     expect(addButton).not.toBeDisabled();
     fireEvent.click(addButton);
-    expect(onAdd).toHaveBeenCalledWith("odoo", null, undefined);
+    expect(onAdd).toHaveBeenCalledWith("odoo");
   });
 });

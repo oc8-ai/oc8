@@ -1,0 +1,161 @@
+"""`oc8.guardrails.facts`: the call values a rule's conditions read, and
+whether each field applies to the call at all."""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from oc8.guardrails.compare import FieldValue, condition_outcome
+from oc8.guardrails.facts import CallFacts, call_facts, field_key
+from oc8.guardrails.model import FieldRef, RuleCondition
+
+SCHEMA = {"type": "object", "properties": {"to": {"type": "array"}, "subject": {"type": "string"}}}
+VALUE_SPEC = {"direct_fields": ["amount_total"]}
+ATTRS: list[dict[str, Any]] = [
+    {
+        "key": "environment",
+        "label": "Environment",
+        "datatype": "string",
+        "tools": ["deploy"],
+        "extract": {"field": "env"},
+    },
+    {
+        "key": "customer_type",
+        "label": "Customer type",
+        "datatype": "string",
+        "tools": [],
+        "extract": {"field": "customer.type"},
+    },
+]
+
+
+def facts(
+    refs: list[FieldRef],
+    arguments: dict[str, Any],
+    *,
+    schema: dict[str, Any] | None = SCHEMA,
+    tool: str = "mail_send",
+    value_spec: dict[str, Any] | None = VALUE_SPEC,
+) -> CallFacts:
+    return call_facts(
+        connection="mail",
+        tool=tool,
+        tier="outward",
+        right="modify",
+        arguments=arguments,
+        input_schema=schema,
+        value_spec=value_spec,
+        attribute_specs=ATTRS,
+        refs=refs,
+    )
+
+
+def value(f: CallFacts, ref: FieldRef) -> FieldValue:
+    return f.values[field_key(ref)]
+
+
+def test_call_facts_carries_the_call() -> None:
+    f = facts([], {})
+    assert (f.connection, f.tool, f.tier, f.right) == ("mail", "mail_send", "outward", "modify")
+
+
+def test_field_key_by_source() -> None:
+    assert field_key(FieldRef(source="arg", path="to")) == ("arg", "to")
+    assert field_key(FieldRef(source="capa", key="value_eur")) == ("capa", "value_eur")
+
+
+def test_arg_field_applicable_when_schema_declares_path() -> None:
+    to = FieldRef(source="arg", path="to")
+    assert value(facts([to], {"to": ["a@b.de"]}), to) == FieldValue(True, True, ["a@b.de"])
+    assert value(facts([to], {}), to) == FieldValue(True, False, None)
+
+
+def test_arg_field_nested_path() -> None:
+    ref = FieldRef(source="arg", path="to.0")
+    assert value(facts([ref], {"to": ["a@b.de"]}), ref) == FieldValue(True, True, "a@b.de")
+    deep = FieldRef(source="arg", path="subject.lang")
+    assert value(facts([deep], {"subject": {"lang": "de"}}), deep).value == "de"
+
+
+def test_arg_field_not_applicable_when_schema_omits_it_and_no_value() -> None:
+    ref = FieldRef(source="arg", path="amount")
+    assert value(facts([ref], {"to": []}), ref) == FieldValue(False, False, None)
+
+
+def test_arg_field_applicable_when_schema_unknown() -> None:
+    ref = FieldRef(source="arg", path="amount")
+    assert value(facts([ref], {}, schema=None), ref) == FieldValue(True, False, None)
+
+
+def test_arg_field_applicable_when_value_present_though_schema_omits_it() -> None:
+    ref = FieldRef(source="arg", path="amount")
+    assert value(facts([ref], {"amount": 9000}), ref) == FieldValue(True, True, 9000)
+
+
+def test_capa_value_eur_uses_extract_value() -> None:
+    ref = FieldRef(source="capa", key="value_eur")
+    got = value(facts([ref], {"amount_total": "1,200"}, schema=None), ref)
+    assert got == FieldValue(True, True, 1200.0)
+
+
+def test_capa_value_eur_applicable_when_schema_declares_a_value_field() -> None:
+    ref = FieldRef(source="capa", key="value_eur")
+    schema: dict[str, Any] = {"properties": {"order": {"properties": {"amount_total": {}}}}}
+    assert value(facts([ref], {}, schema=schema), ref) == FieldValue(True, False, None)
+    assert value(facts([ref], {}), ref) == FieldValue(False, False, None)
+
+
+def test_capa_value_eur_without_a_value_spec_is_not_applicable() -> None:
+    ref = FieldRef(source="capa", key="value_eur")
+    assert value(facts([ref], {"amount_total": 5}, value_spec=None), ref).applicable is False
+
+
+def test_capa_value_eur_line_items_root() -> None:
+    ref = FieldRef(source="capa", key="value_eur")
+    spec = {"line_items": {"path": ["lines"], "price_field": "p", "qty_field": "q"}}
+    schema: dict[str, Any] = {"properties": {"lines": {}}}
+    got = value(facts([ref], {"lines": [{"p": 10, "q": 3}]}, schema=schema, value_spec=spec), ref)
+    assert got == FieldValue(True, True, 30.0)
+
+
+def test_capa_attribute_resolves_through_its_extract() -> None:
+    ref = FieldRef(source="capa", key="customer_type")
+    got = value(facts([ref], {"customer": {"type": "wholesale"}}, schema=None), ref)
+    assert got == FieldValue(True, True, "wholesale")
+
+
+def test_capa_attribute_not_applicable_to_other_tool() -> None:
+    ref = FieldRef(source="capa", key="environment")
+    assert value(facts([ref], {"env": "prod"}, schema=None), ref).applicable is False
+    got = value(facts([ref], {"env": "prod"}, schema=None, tool="deploy"), ref)
+    assert got == FieldValue(True, True, "prod")
+
+
+def test_unknown_capa_key_is_doubt() -> None:
+    ref = FieldRef(source="capa", key="nope")
+    assert value(facts([ref], {"nope": 1}), ref) == FieldValue(True, False, None)
+
+
+def test_list_mapping_keeps_unreadable_elements() -> None:
+    ref = FieldRef(source="arg", path="to.email")
+    got = value(facts([ref], {"to": [{"email": "a@firma.de"}, {"partner_id": 7}]}), ref)
+    assert got == FieldValue(True, True, ["a@firma.de", None])
+
+
+def test_unreadable_recipient_never_loosens() -> None:
+    ref = FieldRef(source="arg", path="to.email")
+    cond = RuleCondition(field=ref, type="text", op="ends_with", value="@firma.de", then="auto")
+    got = value(facts([ref], {"to": [{"email": "a@firma.de"}, {"partner_id": 7}]}), ref)
+    assert condition_outcome(cond, got, today=dt.date(2026, 12, 8), loosens=True) != "match"
+
+
+def test_value_eur_is_rounded_to_cents() -> None:
+    ref = FieldRef(source="capa", key="value_eur")
+    got = value(facts([ref], {"amount_total": 0.1 + 0.2}, schema=None), ref)
+    assert got.value == 0.3
+
+
+def test_record_field_is_doubt() -> None:
+    ref = FieldRef(source="record", check_path={"model": "res.partner"})
+    assert value(facts([ref], {}), ref) == FieldValue(True, False, None)

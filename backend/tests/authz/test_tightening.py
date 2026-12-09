@@ -771,3 +771,62 @@ def test_held_frame_tools_does_not_alias_its_inputs() -> None:
     applied, pending = held_frame_tools({"a": on_r}, requested)
     assert pending == requested and pending is not requested
     assert applied is not requested
+
+
+# -- the grant's `rules` part (`guardrails.tightening`) -----------------------------
+
+
+def _rules_part(*rules: dict[str, Any], basic: str = "ausgewogen") -> dict[str, Any]:
+    from oc8.guardrails.model import parse_guardrails
+    from oc8.guardrails.tightening import snapshot
+
+    return snapshot(
+        parse_guardrails({"schema_version": 1, "basic": basic, "rules": list(rules)}, strict=True)
+    )
+
+
+def _row(rule_id: str, state: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": rule_id,
+        "scope": {"connection": "email", "tool": "mail_draft"},
+        "state": state,
+        "accepted": True,
+        **extra,
+    }
+
+
+def test_rules_is_a_grant_part() -> None:
+    from oc8.authz.tightening import GRANT_PARTS
+
+    assert "rules" in GRANT_PARTS
+
+
+def test_rules_loosenings_detects_basic_raise_and_auto_rule() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    confirmed = _rules_part(basic="vorsichtig")
+    assert rules_loosenings(confirmed, confirmed) == []
+    assert rules_loosenings(confirmed, _rules_part(basic="ausgewogen"))
+    card = _row(
+        "card-0123456789ab",
+        "auto",
+        origin="approval_card",
+        yields_to_conditions=True,
+        scope={"connection": "email", "tool": "mail_draft", "kind": "write"},
+    )
+    assert rules_loosenings(confirmed, _rules_part(card, basic="vorsichtig")) == ["rules:email"]
+    # Through the grant as a whole, too.
+    tools = {"email": {"enabled": True, "read": True, "modify": True}}
+    assert grant_loosenings(
+        {"tools": tools, "rules": confirmed},
+        {"tools": tools, "rules": _rules_part(card, basic="vorsichtig")},
+    ) == ["rules:email"]
+
+
+def test_rules_loosenings_accepts_added_never_rule() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    confirmed = _rules_part()
+    assert rules_loosenings(confirmed, _rules_part(_row("n1", "never"))) == []
+    assert rules_loosenings(confirmed, _rules_part(_row("a1", "approval"))) == []
+    assert rules_loosenings(confirmed, _rules_part(basic="vorsichtig")) == []

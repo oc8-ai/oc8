@@ -339,6 +339,12 @@ class Agent(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
         JSONB, nullable=False, default=list
     )
     is_team_lead: Mapped[bool] = mapped_column(nullable=False, default=False)
+    # What the agent may do on its own, with approval or never: an
+    # `oc8.guardrails.model.GuardrailSet` as JSON (migration 0163). Versioned
+    # like `narrowing`; `{}` is the default set.
+    guardrails: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
     # The ONE agent per tenant that is the unified oc8 Assistant (chat +
     # Telegram entry point). Every is_tenant_assistant agent is also
     # is_team_lead; the reverse is not -- this flag is what control_tools.py's

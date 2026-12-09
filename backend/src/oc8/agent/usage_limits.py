@@ -70,7 +70,7 @@ def limit_refusal(limit: UsageLimit, now: dt.datetime) -> str:
     resets = window_end(limit.per, window_start(limit.per, now))
     return (
         f"ERROR: {_PERIOD_WORD[limit.per]} limit of {limit.max} reached for "
-        f"{'/'.join(limit.tools)}; resets at {resets:%H:%M} UTC. This is a policy "
+        f"{limit.describe()}; resets at {resets:%H:%M} UTC. This is a policy "
         "decision, not a tool error -- do not retry it now or work around it with "
         "another tool."
     )

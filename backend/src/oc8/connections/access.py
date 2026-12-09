@@ -423,12 +423,15 @@ async def binding_fingerprint(
         ]
         for a in assignments
     )
+    from oc8.guardrails.legacy_view import department_view
+
     dept = await db.get(m.Department, agent.department_id)
     setup, shared = await _setup_parts(db, agent, dept, tool_key, with_shared=not legacy)
     payload: dict[str, Any] = {
-        "version": str(version_id) if version_id else await snapshot_agent(db, agent),
+        "version": str(version_id) if version_id else await _confirmed_snapshot(db, agent),
         "skills": skills,
-        "department": None if dept is None else [dept.goal, dept.frame, dept.frame_capa_defaults],
+        # As they read before migration 0166 (`legacy_view.department_view`).
+        "department": None if dept is None else [dept.goal, *await department_view(db, dept)],
         "setup": setup,
     }
     if shared:
@@ -436,6 +439,19 @@ async def binding_fingerprint(
         # stays exactly what it was.
         payload["shared"] = shared
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _confirmed_snapshot(db: AsyncSession, agent: m.Agent) -> dict[str, Any]:
+    """The working copy as the digest has always hashed it: without
+    `guardrails`, which joined the snapshot later (0163) and is filled by
+    migration 0164 -- with it, every stored digest would break."""
+    from oc8.guardrails.legacy_view import legacy_view
+
+    snapshot = await snapshot_agent(db, agent)
+    snapshot.pop("guardrails", None)
+    # And as it read before migration 0165 took the old guardrail settings
+    # out of the narrowing and definition (`guardrails.legacy_view`).
+    return await legacy_view(db, agent, snapshot, None)
 
 
 async def _setup_parts(

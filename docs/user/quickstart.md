@@ -205,6 +205,6 @@ The default stack is for **local evaluation**. Before anyone else can reach it:
 |------|----------|
 | Understand vocabulary | [Key concepts](key-concepts.mdx) |
 | Day-to-day operator work | [Daily workflow](daily-workflow.md) |
-| Approvals and autonomy | [Governance and approvals](governance-and-approvals.md) |
+| Approvals and rules | [Governance and approvals](governance-and-approvals.md) |
 | Deploy on a server | [Install and maintain](install-and-maintain/index.md) |
 | Build an integration | [Developer: first capa](../developer/tutorial-first-plugin.md) |

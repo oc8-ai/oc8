@@ -9,7 +9,7 @@ screen-by-screen detail.
 1. **[Capas](ui/capas.md)** — Install extensions; enable; finish MCP setup.  
 2. **[Credentials](ui/credentials.md)** — if secrets are shared across tools.  
 3. **[Departments](ui/departments.md)** — frames: which tools and KBs this team may use.  
-4. **[Agents](ui/agents.md)** + **[Skills](ui/skills.md)** — hire, mission, model, autonomy.  
+4. **[Agents](ui/agents.md)** + **[Skills](ui/skills.md)** — hire, mission, model, rules ("Was darf er?").  
 5. **[Models](ui/models.md)** — ensure a usable LLM is assigned.
 
 ## Starting work

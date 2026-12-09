@@ -1,16 +1,28 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
-import { GuardrailPresetPicker, type GuardrailValue } from "@/components/guardrail-preset-picker";
-import { useT } from "@/lib/i18n";
+import { BasicSettingTiles } from "@/components/guardrails/basic-setting-tiles";
+import { api } from "@/lib/api";
+import { usePublishHireFollowUps } from "@/lib/agent-versions";
+import {
+  withSelbststaendigSuggestions,
+  type AgentGuardrails,
+  type BasicSetting,
+} from "@/lib/guardrail-rules";
+import { guardrailKeys, setForSave } from "@/lib/guardrails-api";
+import { useLang, useT } from "@/lib/i18n";
 import { useDepartmentTools, useMcpConnections, useSetDepartmentTools } from "@/lib/hooks";
+import { useQueryClient } from "@tanstack/react-query";
+import { keptEntry, writableTools } from "@/lib/frame-entry";
 
-/** Presents the guardrails for a just-connected tool -- the plugin's named
- * presets if it ships any, plus free controls otherwise or via "Configure
- * myself" -- and saves the result into the department's tool "frame". The
- * question this step asks ("how far may this tool go on its own") applies
- * the same whether the connection is a sales CRM, a helpdesk, or a knowledge
- * source; it does not presume what kind of agent is asking.
+/** Switches a just-connected tool on for the department and asks how far
+ * the agent just hired may go on its own: the "Was darf er?" basic setting
+ * (Vorsichtig / Ausgewogen / Selbstständig), saved on the agent's rules and
+ * published with the hire. Single actions and own words are set later on
+ * the agent's page. Without an agent (a resumed onboarding) it only
+ * switches the tool on. Every other tool's entry is sent back as stored, so
+ * old limits of a shared frame survive (only the department page removes
+ * them, on purpose).
  *
  * `PUT /departments/{id}/tools` REPLACES the entire `tools` dict server-side
  * -- it does not merge/patch. So `save` below spreads the existing
@@ -20,13 +32,17 @@ import { useDepartmentTools, useMcpConnections, useSetDepartmentTools } from "@/
 export function GuardrailsStep({
   departmentId,
   connectionId,
+  agent,
   onDone,
 }: {
   departmentId: string;
   connectionId: string;
+  agent?: { id: string; currentVersionNo?: number | null } | null;
   onDone: () => void;
 }) {
   const t = useT();
+  const { lang } = useLang();
+  const qc = useQueryClient();
   const {
     data: existing,
     isLoading: toolsLoading,
@@ -36,30 +52,18 @@ export function GuardrailsStep({
   } = useDepartmentTools(departmentId);
   const { data: connections = [] } = useMcpConnections();
   const setTools = useSetDepartmentTools(departmentId);
-  const [value, setValue] = useState<GuardrailValue>({
-    read: true,
-    modify: false,
-    approvalActions: [],
-    approvalEur: null,
-    only: [],
-    conditions: [],
-    limits: [],
-  });
+  const publish = usePublishHireFollowUps();
+  const [basic, setBasic] = useState<BasicSetting>("ausgewogen");
+  const [saving, setSaving] = useState(false);
 
   const connection = connections.find((c) => c.id === connectionId);
-  const presets = connection?.guardrailPresets ?? [];
-  const guardrailLibrary = connection?.guardrailLibrary ?? null;
-  const hasValueSpec = connection?.hasValueSpec ?? false;
 
   // Gate the whole panel -- and, critically, the Continue button -- on the
   // existing tool frame having actually loaded, successfully. Rendering the
   // button before `existing` resolves (still loading) or after the fetch
   // fails (isError) would let `save` run with `existing?.tools` still
   // undefined, silently dropping every already-granted tool from the PUT
-  // body -- the exact regression this step exists to prevent. `isLoading` is
-  // `isPending && isFetching`, which flips to `false` on a failed fetch too
-  // (after react-query's retries are exhausted), so both cases must be
-  // checked; a loading-only guard would leave the error path unguarded.
+  // body -- the exact regression this step exists to prevent.
   if (toolsLoading) {
     return (
       <Panel className="space-y-4 p-6">
@@ -91,13 +95,11 @@ export function GuardrailsStep({
     );
   }
 
-  // The frame is keyed by the connection's NAME, not its database id (see
-  // `save` below) -- so `save` needs the resolved `connection`, not just the
-  // `connectionId` prop. If connections haven't loaded yet, or `connectionId`
-  // doesn't match anything in the list, `connection` is `undefined`: same
-  // discipline as the `toolsErrored` guard above -- block Continue entirely
-  // rather than fall back to writing the UUID (reproduces the very bug this
-  // guard exists to prevent) or an empty-string key (worse).
+  // The frame is keyed by the connection's NAME, not its database id -- so
+  // `save` needs the resolved `connection`. If connections haven't loaded
+  // yet, or `connectionId` matches nothing, block Continue entirely rather
+  // than write the UUID (the very bug this guard exists to prevent) or an
+  // empty-string key (worse).
   if (!connection) {
     return (
       <Panel className="space-y-4 p-6">
@@ -112,56 +114,83 @@ export function GuardrailsStep({
   }
 
   const save = async () => {
+    // Every other tool exactly as stored (its old limits included, which the
+    // backend accepts unchanged); the new one switched on.
+    const current = existing?.tools ?? {};
     const merged = {
-      ...(existing?.tools ?? {}),
-      [connection.name]: {
-        enabled: true,
-        read: value.read,
-        modify: value.modify,
-        approval_eur: value.approvalEur,
-        approval_actions: value.approvalActions,
-        // Not decoration -- see `GuardrailValue`/`GuardrailPreset` in
-        // `@/components/guardrail-preset-picker`. Dropping this here would
-        // silently turn a preset like "Autonomous with a limit" into
-        // read+write+send above a euro threshold with EVERY tool reachable,
-        // including `delete_record`, which carries no amount and so can
-        // never meet the threshold -- the unattended-deletion configuration,
-        // under a name promising a limit.
-        only: value.only,
-      },
+      ...writableTools(current),
+      [connection.name]: keptEntry(current[connection.name], true),
     };
+    setSaving(true);
+    let suggested = 0;
     try {
       await setTools.mutateAsync(merged);
-      toast.success(t("Guardrails saved", "Guardrails gespeichert"));
+      if (agent) {
+        // The agent's rules as they stand (its department's), with the
+        // basic setting picked here; published with the hire.
+        // "Selbstständig" brings what the agent's connections propose for it
+        // (e.g. email: free/busy only) as unaccepted rules, the same as on
+        // the agent's "Was darf er?"; the person reviews them there.
+        const path = `/agents/${encodeURIComponent(agent.id)}/guardrails`;
+        const rules = await api.get<AgentGuardrails>(path);
+        const set =
+          basic === "selbststaendig"
+            ? withSelbststaendigSuggestions(
+                { basic, rules: rules.rules },
+                rules.actions ?? [],
+                (s) => (lang === "de" ? s.reasonDe : s.reasonEn),
+              )
+            : { basic, rules: rules.rules };
+        suggested = set.rules.length - rules.rules.length;
+        const saved = await api.put<AgentGuardrails>(path, setForSave(set));
+        qc.setQueryData(guardrailKeys.agent(agent.id), saved);
+        await publish.mutateAsync({
+          agentId: agent.id,
+          expectedCurrentVersionNo: agent.currentVersionNo ?? null,
+        });
+      }
+      toast.success(
+        t("Saved", "Gespeichert"),
+        suggested > 0
+          ? {
+              description: t(
+                'Suggested rules were added for Independent -- review them on the agent\'s page under "Was darf er?".',
+                "Für Selbstständig wurden Regeln vorgeschlagen -- prüfe sie auf der Seite des Agenten unter „Was darf er?“.",
+              ),
+            }
+          : undefined,
+      );
       onDone();
     } catch (err) {
-      toast.error(t("Could not save guardrails", "Guardrails konnten nicht gespeichert werden"), {
+      toast.error(t("Could not save", "Konnte nicht gespeichert werden"), {
         description: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
     <Panel className="space-y-4 p-6">
       <p className="text-sm text-muted-foreground">
-        {t(
-          `How far may ${connection?.name ?? "this tool"} go on its own -- a lookup, a change, a message it sends without asking first?`,
-          `Wie weit darf ${connection?.name ?? "dieses Tool"} selbstständig gehen -- eine Abfrage, eine Änderung, eine Nachricht, die es ohne Rückfrage verschickt?`,
-        )}
+        {(agent
+          ? t(
+              "How far may your agent go on its own with {name} -- a change, a message it sends without asking first?",
+              "Wie weit darf dein Agent mit {name} selbstständig gehen -- eine Änderung, eine Nachricht, die er ohne Rückfrage verschickt?",
+            )
+          : t(
+              "{name} is switched on for the department. What each agent may do there is set on the agent's page.",
+              "{name} wird für die Abteilung eingeschaltet. Was ein Agent dort darf, legst du auf seiner Seite fest.",
+            )
+        ).replace("{name}", connection.name)}
       </p>
-      <GuardrailPresetPicker
-        presets={presets}
-        guardrailLibrary={guardrailLibrary}
-        hasValueSpec={hasValueSpec}
-        value={value}
-        onChange={setValue}
-      />
+      {agent && <BasicSettingTiles value={basic} onChange={setBasic} />}
       <button
         onClick={save}
-        disabled={setTools.isPending}
+        disabled={saving}
         className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 disabled:opacity-60"
       >
-        {setTools.isPending ? t("Saving…", "Wird gespeichert …") : t("Continue", "Weiter")}
+        {saving ? t("Saving…", "Wird gespeichert …") : t("Continue", "Weiter")}
       </button>
     </Panel>
   );

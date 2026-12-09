@@ -57,6 +57,25 @@ modify = [
     "calendar_respond_to_invite",
 ]
 
+# When a person gives an agent with this mailbox the "Selbstständig" basic
+# setting, oc8 proposes these as visible rules the person keeps or deletes
+# (core's `SelbststaendigSuggestion`). An agent that answers mail on its own
+# answers whoever writes, so a stranger could ask it about the owner's
+# appointments or other people: of the calendar and contacts it then only
+# checks free/busy, as the old "Answer on its own" preset did. It changes no
+# event either, since a calendar write reaches the attendees.
+[[connections.selbststaendig_suggestions]]
+key = "free_busy_only"
+state = "never"
+tools = [
+    "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
+    "calendar_create_event", "calendar_update_event", "calendar_cancel_event",
+    "calendar_respond_to_invite",
+    "contacts_search", "contacts_get",
+]
+reason_en = "So it never tells strangers about appointments or contacts"
+reason_de = "Damit er Fremden keine Termin- oder Kontaktdaten verrät"
+
 # `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
 # container mount (docker-compose.yml), as for microsoft365. Standard library
 # and defusedxml (for CalDAV and CardDAV), which the backend already has, so

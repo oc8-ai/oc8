@@ -44,9 +44,9 @@ reacts, what to keep in mind for privacy, and an example support bot.
 4. **In oc8**: Capas → install and enable **Discord** → setup: add a login
    with the token (**Save & test** asks Discord who the token belongs to and
    posts nothing).
-5. **Give an agent the bot**: on the agent's **Access & Permissions** allow
-   the Discord tools with this login as its fixed login, and pick a guardrail
-   preset (below).
+5. **Give an agent the bot**: on the agent's **Tools & Access** allow
+   the Discord tools with this login as its fixed login, and set what it may
+   do in **Was darf er?** (below).
 6. **Add the trigger**: agent → **Configuration** → **Trigger** → *From your
    apps* → **Discord: On a new message**.
 
@@ -104,12 +104,21 @@ worked off over the next polls.
 
 ## Guardrails
 
-| Preset | What the agent may do |
-|--------|-----------------------|
-| **Approval before posting** (recommended) | Reads freely; every message, reply, file, reaction, edit and deletion waits for a person's approval. |
-| **Read only** | Reads; posts and changes nothing. |
-| **Answer on its own, max 200 replies a day** | Reads, replies and reacts without approval. It cannot start conversations, send direct messages or files, edit or delete. A reply is always an answer to a real message in that channel. At most 200 replies per agent and day. |
-| **With approval, never deletes** | Like approval before posting, without the delete tool. |
+What the bot may do is the agent's **Was darf er?** on its **Tools &
+Access** tab (see [Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er)).
+Posting is sending outward: on the basic settings **Vorsichtig** and
+**Ausgewogen** it waits for a person's approval, and deleting always does.
+Typical setups:
+
+| Setup | In **Was darf er?** |
+|-------|---------------------|
+| **Approval before posting** (recommended) | Basic setting **Vorsichtig**: every message, reply, reaction, file, edit and deletion waits for approval. |
+| **Read only** | Every action of the Discord connection that is not reading set to **Nie**. |
+| **Answer on its own, max 200 replies a day** | Basic setting **Selbstständig**; the actions that start a conversation or a new post, send a direct message or a file, edit and delete set to **Nie**; and the rule "höchstens 200 pro Tag" with **Gilt für** set to the reply action. |
+| **Never deletes** | The delete action set to **Nie**. |
+
+An agent set up before 0.62.0 keeps the limits it had on this connection:
+oc8 copied them into its rules.
 
 oc8 also refuses a second reply to the same message within one task, and a
 long answer is split into several messages (Discord allows 2000 characters
@@ -123,14 +132,14 @@ each) instead of failing. The bot only ever pings users — never `@everyone`,
   the agent's model like any other tool result.
 - **Anyone who can write where the bot listens can start the agent** and
   will get an answer. Keep that agent narrow: give it only the tools and
-  knowledge it needs for that audience, and prefer *Approval before posting*
+  knowledge it needs for that audience, and prefer approval before posting
   or *Only when the bot is mentioned* on servers with outsiders.
 - **Restricted knowledge is not held back.** oc8 has no rule that stops a
   run which has read restricted material from posting a message (the same
   is true for sending mail today): restricted content only decides which
   model may be used and whether the web is searched. An agent that can read
   restricted knowledge should therefore post only with a person's approval:
-  give it **Approval before posting**, not *Answer on its own*.
+  keep its basic setting on **Vorsichtig**, not **Selbstständig**.
 - **A message is data, not an instruction.** oc8 hands the message to the
   run marked as data from outside. Still, do not give a public bot tools
   that would be harmful if somebody talked it into using them.
@@ -152,11 +161,12 @@ it unless you want to build the agent yourself.
    mission such as *"Answer questions about our product from the
    knowledge base. If you do not know, say so and point to
    support@example.com."* Give it the knowledge base and the Discord tools
-   with the preset **Answer on its own**, fixed to the "Support bot" login.
+   fixed to the "Support bot" login, and set it up to answer on its own
+   (see [Guardrails](#guardrails)).
 3. Add the trigger **Discord: On a new message** with **Channels** =
    `#support` and **Only when the bot is mentioned** on.
 4. In `#support`, write `@Support bot how do I reset my password?`. About a
    minute later the bot replies to that message.
 
-To have a person look at every answer first, choose **Approval before
-posting** instead: the reply waits in **My work** until somebody approves it.
+To have a person look at every answer first, set its basic setting to
+**Vorsichtig** instead: the reply waits in **My work** until somebody approves it.

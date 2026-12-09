@@ -1,0 +1,516 @@
+"""What "Was darf er?" offers: each connection's actions and the fields a
+condition can compare, plus the admin's locked rows.
+
+`action_catalog` reads, per connection, the manifest the tenant installed:
+
+- the tools and their right from the manifest's `scopes`
+  (`connections.limit_tools.connection_tool_names`, `pdp.required_right`),
+  plus any tool a warm session lists, labelled by the pack's `ToolLabel`;
+- the risk tier as the gate tiers a call without arguments
+  (`classify_tier`, with the listing's annotations when the connection is
+  warm in this process, else none);
+- the condition fields: the capa's `guardrail_attributes` first, then the
+  amount (`capa:value_eur`, "Betrag (€)") where the connection declares a
+  value spec (the connection's own config, which the runtime extracts it
+  by), then the input schema's top-level string, number, integer,
+  boolean and enum properties -- only when a listing is at hand
+  (`schema_known`); without one the form offers only the capa fields.
+
+What a rule on a scope can compare (`scope_fields`), shared by the check
+(`status.check_rule`) and the instant parser: on one action, its fields; on
+a connection (or a kind of its actions), the connection's own fields and
+those of every action in scope; on a scope without a connection, only the
+fields every connection in scope offers -- strict, so a rule wider than a
+connection never silently does nothing where a field is missing.
+
+Suggestions (`suggestions`): the rules a connection's manifest proposes
+when a person picks "Selbstständig" (`selbststaendig_suggestions`, e.g. the
+email capa's free/busy-only), each with the tools of it this connection
+lists. The browser and the Copilot add them as visible rules; nothing here
+enforces them.
+
+Admin rows (`admin_rows`) are a personal agent's closed department frame,
+shown locked as "Vom Admin festgelegt": the floor no agent rule loosens
+(`evaluate.floor_verdict`). Each row's `note` is a short code the browser
+words: `off`, `no_read`, `no_change`, `only:<tools>`, `approval_from_eur:<n>`,
+`approval`, `condition`, `limit:<max>/<per>`.
+
+Migrated admin rules. Migration 0164 copied a personal frame's usage
+limits into the agent's rules (`origin="migrated"`) without marking them
+as the admin's. They are told apart by where they came from
+(`admin_rule_ids`): a migrated limit rule on a connection whose closed
+frame holds a limit on the same tools and window. The agent API refuses
+to change or drop one (`validate.RuleRefused("admin_rule_locked")`); the
+floor counts the frame's limit anyway (`runtime.usage_limits`).
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
+from oc8.authz import pdp
+from oc8.guardrails.addresses import is_free_mail
+from oc8.guardrails.evaluate import kinds_of
+from oc8.guardrails.facts import VALUE_EUR, field_key
+from oc8.guardrails.model import (
+    UI_OPS_BY_TYPE,
+    ActionKind,
+    FieldRef,
+    FieldType,
+    GuardrailSet,
+    Op,
+    RuleScope,
+    State,
+)
+
+#: The amount field's label, as the spec words it.
+VALUE_EUR_LABEL = "Betrag (€)"
+
+_TIER_KIND: dict[RiskTier, ActionKind] = {
+    "read": "read",
+    "write": "write",
+    "outward": "outward",
+    "destructive": "delete",
+    "irreversible": "delete",
+}
+
+_CAPA_TYPES: dict[str, FieldType] = {
+    "number": "number",
+    "string": "text",
+    "enum": "choice",
+    "boolean": "boolean",
+}
+
+_SCHEMA_TYPES: dict[str, FieldType] = {
+    "string": "text",
+    "number": "number",
+    "integer": "number",
+    "boolean": "boolean",
+}
+
+
+@dataclass(frozen=True)
+class FieldOption:
+    ref: FieldRef
+    label: str
+    type: FieldType
+    ops: tuple[Op, ...]
+    enum_values: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ActionEntry:
+    tool: str
+    label: str
+    kind: ActionKind
+    tier: RiskTier
+    right: str
+    fields: tuple[FieldOption, ...]
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    """Rules proposed for "Selbstständig": `state` on each of `tools`."""
+
+    key: str
+    state: State
+    tools: tuple[str, ...]
+    reason_en: str
+    reason_de: str
+
+
+@dataclass(frozen=True)
+class ConnectionActions:
+    connection: str
+    label: str
+    actions: tuple[ActionEntry, ...]
+    connection_fields: tuple[FieldOption, ...]
+    schema_known: bool
+    suggestions: tuple[Suggestion, ...] = ()
+
+
+@dataclass(frozen=True)
+class AdminRow:
+    connection: str
+    tool: str | None
+    kind: ActionKind | None
+    state: State
+    note: str
+
+
+def _ops(field_type: FieldType) -> tuple[Op, ...]:
+    return tuple(sorted(UI_OPS_BY_TYPE[field_type]))
+
+
+def _get(obj: Any, key: str) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _capa_field(attr: Any) -> FieldOption | None:
+    field_type = _CAPA_TYPES.get(str(_get(attr, "datatype") or "number"))
+    key = _get(attr, "key")
+    if field_type is None or not key:
+        return None
+    return FieldOption(
+        ref=FieldRef(source="capa", key=str(key)),
+        label=str(_get(attr, "label") or key),
+        type=field_type,
+        ops=_ops(field_type),
+        enum_values=tuple(str(v) for v in (_get(attr, "enum_values") or ())),
+    )
+
+
+def _value_eur_field() -> FieldOption:
+    return FieldOption(
+        ref=FieldRef(source="capa", key=VALUE_EUR),
+        label=VALUE_EUR_LABEL,
+        type="number",
+        ops=_ops("number"),
+    )
+
+
+def _schema_fields(schema: Mapping[str, Any] | None) -> list[FieldOption]:
+    props = (schema or {}).get("properties")
+    if not isinstance(props, Mapping):
+        return []
+    out: list[FieldOption] = []
+    for name, spec in props.items():
+        if not isinstance(spec, Mapping):
+            continue
+        label = str(spec.get("title") or name)
+        enum = spec.get("enum")
+        if isinstance(enum, list) and enum and all(isinstance(v, str | int) for v in enum):
+            out.append(
+                FieldOption(
+                    ref=FieldRef(source="arg", path=str(name)),
+                    label=label,
+                    type="choice",
+                    ops=_ops("choice"),
+                    enum_values=tuple(str(v) for v in enum),
+                )
+            )
+            continue
+        raw_type = spec.get("type")
+        field_type = _SCHEMA_TYPES.get(raw_type) if isinstance(raw_type, str) else None
+        if field_type is None:
+            continue
+        if field_type == "text" and spec.get("format") in ("date", "date-time"):
+            field_type = "date"
+        out.append(
+            FieldOption(
+                ref=FieldRef(source="arg", path=str(name)),
+                label=label,
+                type=field_type,
+                ops=_ops(field_type),
+            )
+        )
+    return out
+
+
+_PLACEHOLDER = re.compile(r"\{[^}]*\}")
+
+
+def _label(tool: str, tool_labels: Mapping[str, Any]) -> str:
+    """The pack's label for the tool ("Created quotation"), or the tool name
+    in words when the label needs the call's arguments to read."""
+    found = tool_labels.get(tool)
+    if found is not None:
+        text = " ".join(
+            part
+            for part in (str(_get(found, "verb") or ""), str(_get(found, "object") or ""))
+            if part
+        )
+        if text and not _PLACEHOLDER.search(text):
+            return text
+    return tool.replace("_", " ")
+
+
+def build_connection_actions(
+    connection: str,
+    *,
+    label: str,
+    scopes: Mapping[str, Any] | None,
+    config: Mapping[str, Any] | None,
+    tool_labels: Mapping[str, Any],
+    guardrail_attributes: Sequence[Any],
+    value_spec: bool,
+    listing: Sequence[Any] | None,
+    suggestions: Sequence[Any] = (),
+) -> ConnectionActions:
+    """One connection's actions (pure); see the module docstring. `listing`
+    is a warm session's tool listing (objects with `name`, `parameters`,
+    `annotations`), or None. `suggestions`: the manifest's
+    `selbststaendig_suggestions`."""
+    names: set[str] = set()
+    if isinstance(scopes, Mapping):
+        for right in pdp.RIGHTS:
+            raw = scopes.get(right)
+            if isinstance(raw, list | tuple):
+                names.update(str(t) for t in raw)
+    listed = {str(_get(t, "name")): t for t in listing or () if _get(t, "name")}
+    names.update(listed)
+    capa = [f for f in (_capa_field(a) for a in guardrail_attributes) if f is not None]
+    capa_tools = {
+        str(_get(a, "key")): [str(t) for t in (_get(a, "tools") or [])]
+        for a in guardrail_attributes
+    }
+    actions: list[ActionEntry] = []
+    for tool in sorted(names):
+        offered = listed.get(tool)
+        annotations = _get(offered, "annotations") if offered is not None else None
+        tier = classify_tier(
+            tool,
+            scopes=dict(scopes) if isinstance(scopes, Mapping) else None,
+            config=dict(config or {}),
+            annotations=dict(annotations) if isinstance(annotations, Mapping) else None,
+            arguments=None,
+            core=False,
+        )
+        fields = [
+            f
+            for f in capa
+            if not capa_tools.get(f.ref.key or "") or tool in capa_tools[f.ref.key or ""]
+        ]
+        if value_spec:
+            fields.append(_value_eur_field())
+        if listing is not None and offered is not None:
+            schema = _get(offered, "parameters")
+            fields += _schema_fields(schema if isinstance(schema, Mapping) else None)
+        actions.append(
+            ActionEntry(
+                tool=tool,
+                label=_label(tool, tool_labels),
+                kind=_TIER_KIND[tier],
+                tier=tier,
+                right=pdp.required_right(tool, scopes),
+                fields=tuple(fields),
+            )
+        )
+    connection_fields = [f for f in capa if not capa_tools.get(f.ref.key or "")]
+    if value_spec:
+        connection_fields.append(_value_eur_field())
+    offered = []
+    for raw in suggestions:
+        tools = tuple(t for t in (str(x) for x in _get(raw, "tools") or ()) if t in names)
+        if tools:
+            offered.append(
+                Suggestion(
+                    key=str(_get(raw, "key")),
+                    state="approval" if _get(raw, "state") == "approval" else "never",
+                    tools=tools,
+                    reason_en=str(_get(raw, "reason_en") or ""),
+                    reason_de=str(_get(raw, "reason_de") or ""),
+                )
+            )
+    return ConnectionActions(
+        connection=connection,
+        label=label,
+        actions=tuple(actions),
+        connection_fields=tuple(connection_fields),
+        schema_known=listing is not None,
+        suggestions=tuple(offered),
+    )
+
+
+def scope_actions(scope: RuleScope, conn: ConnectionActions) -> list[ActionEntry]:
+    """The actions of `conn` a rule on `scope` covers (pure)."""
+    out: list[ActionEntry] = []
+    for action in conn.actions:
+        if scope.tool is not None and action.tool != scope.tool:
+            continue
+        if action.tool in scope.except_tools:
+            continue
+        if scope.kind is not None and scope.kind not in kinds_of(action.tier, action.right):
+            continue
+        out.append(action)
+    return out
+
+
+def _offered(scope: RuleScope, conn: ConnectionActions) -> dict[tuple[str, str], FieldOption]:
+    actions = scope_actions(scope, conn)
+    out: dict[tuple[str, str], FieldOption] = {}
+    if scope.tool is None:
+        out.update((field_key(f.ref), f) for f in conn.connection_fields)
+    for action in actions:
+        for option in action.fields:
+            out.setdefault(field_key(option.ref), option)
+    return out
+
+
+def scope_fields(scope: RuleScope, catalog: Sequence[ConnectionActions]) -> list[FieldOption]:
+    """The condition fields a rule on `scope` can use (module docstring);
+    none when the catalog does not know the scope."""
+    if scope.connection is not None:
+        conn = next((c for c in catalog if c.connection == scope.connection), None)
+        return list(_offered(scope, conn).values()) if conn is not None else []
+    # A connection whose actions are unknown may hold some in scope: it counts.
+    in_scope = [c for c in catalog if not c.actions or scope_actions(scope, c)]
+    if not in_scope:
+        return []
+    offers = [_offered(scope, c) for c in in_scope]
+    first = offers[0]
+    return [
+        option
+        for key, option in first.items()
+        if all(other.get(key) is not None and other[key].type == option.type for other in offers)
+    ]
+
+
+async def _manifest_row(
+    db: AsyncSession, tenant_id: uuid.UUID, name: str
+) -> m.McpConnection | None:
+    from oc8.connections.tool_connection import not_retired
+
+    # `credential_id.is_(None)`: the manifest row, never a login sharing the name.
+    return (
+        await db.execute(
+            select(m.McpConnection)
+            .where(
+                m.McpConnection.tenant_id == tenant_id,
+                m.McpConnection.name == name,
+                m.McpConnection.credential_id.is_(None),
+                not_retired(),
+            )
+            .order_by(m.McpConnection.created_at)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def action_catalog(
+    db: AsyncSession, *, tenant_id: uuid.UUID, connections: Sequence[str]
+) -> list[ConnectionActions]:
+    """Each named connection's actions, in the order given (each once). A
+    connection the tenant does not have comes back without actions."""
+    from oc8.agent.mcp_pool import warm_tools
+    from oc8.capas.discovery import resolve_tool_pack_connection
+
+    out: list[ConnectionActions] = []
+    for name in dict.fromkeys(connections):
+        row = await _manifest_row(db, tenant_id, name)
+        cfg: Mapping[str, Any] = (
+            row.config if row is not None and isinstance(row.config, dict) else {}
+        )
+        manifest = resolve_tool_pack_connection(
+            str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
+        )
+        scopes: Mapping[str, Any] | None = None
+        if manifest is not None and isinstance(manifest.scopes, dict):
+            scopes = manifest.scopes
+        elif row is not None and isinstance(row.scopes, dict):
+            scopes = row.scopes
+        out.append(
+            build_connection_actions(
+                name,
+                label=manifest.name if manifest is not None else name,
+                scopes=scopes,
+                config=cfg,
+                tool_labels=manifest.tool_labels if manifest is not None else {},
+                guardrail_attributes=manifest.guardrail_attributes if manifest is not None else [],
+                # What the runtime extracts the amount by (`engine._mcp_auth`).
+                value_spec=bool(cfg.get("value_spec")),
+                listing=warm_tools(row.id) if row is not None else None,
+                suggestions=manifest.selbststaendig_suggestions if manifest is not None else (),
+            )
+        )
+    return out
+
+
+async def internal_domains(db: AsyncSession, *, tenant_id: uuid.UUID) -> list[str]:
+    """The e-mail domains of the tenant's members, sorted, without public
+    mail providers (`addresses.is_free_mail`): what "nur interne Empfänger"
+    means."""
+    domain = func.lower(func.split_part(m.OrgMember.email, "@", 2))
+    rows = (
+        await db.execute(
+            select(domain)
+            .where(
+                m.OrgMember.tenant_id == tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+                m.OrgMember.email.is_not(None),
+            )
+            .distinct()
+        )
+    ).scalars()
+    return sorted(
+        {d.strip() for d in rows if isinstance(d, str) and d.strip() and not is_free_mail(d)}
+    )
+
+
+# -- the admin's rows ------------------------------------------------------------
+
+
+def _frame_tools(frame: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    tools = (frame or {}).get("tools")
+    return tools if isinstance(tools, Mapping) else {}
+
+
+def _closed(frame: Mapping[str, Any] | None) -> bool:
+    return frame is not None and pdp.frame_is_closed(dict(frame))
+
+
+def admin_rows(admin_frame: Mapping[str, Any] | None) -> list[AdminRow]:
+    """The locked rows of a closed (personal) frame, in connection order;
+    none for no frame or an open one. See the module docstring for `note`."""
+    if not _closed(admin_frame):
+        return []
+    rows: list[AdminRow] = []
+    for key, raw in sorted(_frame_tools(admin_frame).items()):
+        policy = pdp.ToolPolicy.from_json(raw if isinstance(raw, dict) else None)
+        if not policy.enabled:
+            rows.append(AdminRow(key, None, None, "never", "off"))
+            continue
+        if not policy.read:
+            rows.append(AdminRow(key, None, "read", "never", "no_read"))
+        if not policy.modify:
+            rows.append(AdminRow(key, None, "change", "never", "no_change"))
+        if policy.only is not None:
+            rows.append(AdminRow(key, None, None, "never", "only:" + ",".join(sorted(policy.only))))
+        if policy.approval_eur is not None:
+            rows.append(
+                AdminRow(key, None, None, "approval", f"approval_from_eur:{policy.approval_eur}")
+            )
+        for action in sorted(policy.approval_actions):
+            if action in pdp.RIGHTS:
+                kind: ActionKind = "read" if action == "read" else "change"
+                rows.append(AdminRow(key, None, kind, "approval", "approval"))
+            else:
+                rows.append(AdminRow(key, action, None, "approval", "approval"))
+        if policy.conditions:
+            rows.append(AdminRow(key, None, None, "approval", "condition"))
+        for lim in policy.limits:
+            tool = lim.tools[0] if len(lim.tools) == 1 else None
+            rows.append(AdminRow(key, tool, None, "never", f"limit:{lim.max}/{lim.per}"))
+    return rows
+
+
+def admin_rule_ids(gs: GuardrailSet, admin_frame: Mapping[str, Any] | None) -> frozenset[str]:
+    """The rules that are the admin's: migrated limit rules a closed frame's
+    limits were copied into (module docstring)."""
+    if not _closed(admin_frame):
+        return frozenset()
+    windows: set[tuple[str, str, str]] = set()
+    for key, raw in _frame_tools(admin_frame).items():
+        policy = pdp.ToolPolicy.from_json(raw if isinstance(raw, dict) else None)
+        for lim in policy.limits:
+            windows.add((str(key), lim.key, lim.per))
+    found: set[str] = set()
+    for rule in gs.rules:
+        if rule.origin != "migrated" or rule.limit is None or rule.scope.connection is None:
+            continue
+        tools = rule.limit.tools or ([rule.scope.tool] if rule.scope.tool else [])
+        window = (rule.scope.connection, "/".join(sorted(tools)), rule.limit.per)
+        if window in windows:
+            found.add(rule.id)
+    return frozenset(found)

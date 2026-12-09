@@ -16,7 +16,7 @@ the main sidebar (not buried only under Settings).
 ## Where you are in the flow
 
 ```text
-Agents run models → ★ Costs (monitor) → adjust models / limits / autonomy
+Agents run models → ★ Costs (monitor) → adjust models / limits / rules
 ```
 
 Costs do not approve work; they inform budget and model choices in
@@ -59,7 +59,7 @@ totals table for the range below it.
 ## What you do here
 
 1. Review Overview after a pilot week.
-2. Drill into expensive agents; open them to change model or autonomy.
+2. Drill into expensive agents; open them to change model or rules.
 3. Set limits appropriate for your organisation.
 
 ## Where work goes next

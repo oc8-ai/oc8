@@ -86,6 +86,9 @@ async def test_an_in_process_held_write_gets_a_record_link(
             "env": {"ODOO_URL": "https://odoo.example.com"},
             "_plugin_name": "things_mcp",
             "_connection_key": "primary",
+            # The record was never read: read-before-write would refuse the
+            # write before it is held. This test is about the held card's link.
+            "read_before_write": False,
         }
         await db.flush()
         result = await run_agent(db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=conn)

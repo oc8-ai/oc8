@@ -57,7 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit.chain import append_event
-from oc8.authz.pdp import UsageLimit, effective_tool_policies
+from oc8.authz.pdp import UsageLimit
 from oc8.notifications.service import AGENT_MESSAGE, notify
 
 TOOL = "notify_owner"
@@ -199,15 +199,17 @@ async def trusted_hosts(
     narrowing: Mapping[str, Any],
 ) -> frozenset[str]:
     """The exact hosts where the run's trusted connections show their own
-    records: every tool key the frame and narrowing leave enabled, whose capa
+    records: every tool key assigned to the agent
+    (`oc8.guardrails.runtime.assigned_policies`), whose capa
     is of a trusted tier (`capas.loader.TRUSTED`), read off its manifest's
     `record_url.native_url_hosts` -- plain host entries only, never a
     wildcard (`*.`) or a host/path entry, which can cover user content."""
     from oc8.capas.discovery import find_plugin, resolve_tool_pack_connection
     from oc8.capas.loader import TRUSTED
     from oc8.connections.tool_connection import not_retired
+    from oc8.guardrails.runtime import assigned_policies
 
-    policies = effective_tool_policies(dict(frame), dict(narrowing))
+    policies = assigned_policies(frame, narrowing)
     keys = sorted(key for key, policy in policies.items() if policy.enabled)
     if not keys:
         return frozenset()

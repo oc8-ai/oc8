@@ -56,6 +56,7 @@ from oc8.copilot.builder_ops import (
 )
 from oc8.copilot.capabilities import new_department_frame
 from oc8.copilot.door import door_of
+from oc8.copilot.guardrail_rules import RULE_REFUSALS
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
 from oc8.edition.tools import tenant_has_capability
@@ -133,6 +134,8 @@ _REFUSALS: dict[str, str] = {
     "currency_changed": "keep every field's currency; add a new field instead",
     "board_unknown_field": "use only these fields: " + ", ".join(sorted(_BOARD_FIELDS)),
     "missing_board_target": "pass agentId to create a dashboard or boardId to change one",
+    # The rule refusals, worded once (`guardrail_rules.RULE_REFUSALS`).
+    **RULE_REFUSALS,
 }
 
 #: Losing the open-proposal race to a concurrent call is not the model's fault.

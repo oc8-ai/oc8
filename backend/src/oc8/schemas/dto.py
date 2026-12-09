@@ -301,6 +301,16 @@ class ApprovalDTO(CamelModel):
     #: The person's own write-tier card: it may offer "always allow for me"
     #: (`approvals.allow_rules.rule_eligible`).
     always_allow_offered: bool = False
+    #: "Immer erlauben" here adds a rule to the agent, visible in its list
+    #: (`guardrails.card_rule`): a plain hold of a connection's write, and
+    #: the caller may edit the agent. False: it stays the caller's own
+    #: standing approval (`always_allow_offered`), or is not offered.
+    always_allow_as_rule: bool = False
+    #: On a decision with "Immer erlauben" that added the agent rule: True
+    #: while the rule waits in the working copy for "publish this version"
+    #: (other unpublished changes, or no right to publish), False once it is
+    #: published. None on every other response.
+    rule_pending: bool | None = None
     #: What the held call is scoped to (a web host, or "search:web"): the
     #: "always allow" offer then covers only that.
     scope: str | None = None
@@ -1017,11 +1027,6 @@ class AgentDetailDTO(AgentDTO):
     #: Token limit of one run (agent.definition["max_run_tokens"], see
     #: oc8.agent.run_limits). None means "inherit settings.agent_max_run_tokens".
     max_run_tokens: int | None = None
-    #: `definition["autonomy"]` and `["b5_grants"]` of the working copy: how
-    #: far the agent acts before asking, and the risk tiers it may act on
-    #: unasked (`b_approval.posture`). See `PUT /agents/{id}/autonomy`.
-    autonomy: str = "default"
-    autonomy_grants: list[str] = []
     #: `definition["web_search"]` of the working copy: the agent's own "Web
     #: search" switch, on unless it was switched off
     #: (`oc8.websearch.service.agent_switch`). Whether a run then searches
@@ -1802,10 +1807,35 @@ class BuilderTriggerDTO(CamelModel):
     precondition: str | None = None
 
 
-class BuilderLimitDTO(CamelModel):
-    connection_name: str
-    function: str
-    decision: str
+class BuilderRuleReadingDTO(CamelModel):
+    """How a rule a proposal replaces reads today."""
+
+    text: str | None = None
+    understood_as: dict[str, str] | None = None
+
+
+class BuilderRuleDTO(CamelModel):
+    """One rule a Copilot proposal sets, as the card shows it: its status
+    (`pending` ⏳, `checkable` ✅, `uncheckable` ⚠️) and what it was
+    understood as, worded from the rule itself."""
+
+    id: str
+    connection: str | None = None
+    tool: str | None = None
+    kind: str | None = None
+    state: str | None = None
+    #: What the person or the Copilot wrote, for a rule read from text.
+    text: str | None = None
+    #: "Verstanden als …": {"de": …, "en": …}; None while it is not understood.
+    understood_as: dict[str, str] | None = None
+    check: str = "pending"
+    #: Why it is not ✅ yet, e.g. "not_understood".
+    reason: str | None = None
+    #: "Ersetzt": the rule of the same id it replaces, as it reads today.
+    replaces: BuilderRuleReadingDTO | None = None
+    #: A `never` of the same proposal outranks it (the builder's "changes stay
+    #: off" rule on a system the department's frame does not list).
+    overridden: bool = False
 
 
 class BuilderAgentDTO(CamelModel):
@@ -1853,7 +1883,11 @@ class AgentBuilderDTO(CamelModel):
     skills: list[BuilderChoiceDTO] = []
     triggers: list[BuilderTriggerDTO] = []
     systems: list[str] = []
-    limits: list[BuilderLimitDTO] = []
+    #: The agent's basic setting, when the proposal sets one.
+    basic: str | None = None
+    rules: list[BuilderRuleDTO] = []
+    #: "Wird entfernt": every rule the proposal removes, as it reads today.
+    removed_rules: list[BuilderRuleDTO] = []
     expires_at: str | None = None
     #: The caller may press "Anlegen" now.
     may_create: bool = False
@@ -2575,37 +2609,6 @@ class VapidPublicKeyDTO(CamelModel):
     public_key: str
 
 
-class GuardrailInterpretationDTO(CamelModel):
-    """The free-text interpreter's structured suggestion -- one of the same
-    4 states the manual editor writes (`self_sufficient`/`with_limits`/
-    `approval_required`/`not_allowed`), plus `conditions` when `decision ==
-    "with_limits"`. This IS the artifact the operator reviews and must
-    explicitly accept before it is merged into the draft policy; no euro-
-    only shape survives here -- see `ConditionDTO`."""
-
-    decision: str
-    conditions: list[ConditionDTO] = []
-
-
-class FunctionGuardrailInterpretationDTO(GuardrailInterpretationDTO):
-    """One function's entry in a `GuardrailBatchInterpretationDTO` -- same
-    shape as a single free-text interpretation, plus which function it's
-    for."""
-
-    function: str
-
-
-class GuardrailBatchInterpretationDTO(CamelModel):
-    """The instruction-driven interpreter's suggestions for a whole
-    connection in one call -- one entry per function it decided to restrict.
-    A function absent here got no suggestion (`self_sufficient`, i.e. leave
-    it at whatever the department/inherited policy already allows); the
-    operator still reviews and accepts each entry individually, exactly like
-    a single `GuardrailInterpretationDTO`."""
-
-    results: list[FunctionGuardrailInterpretationDTO] = []
-
-
 class WidgetInstanceDTO(CamelModel):
     """Write-path shape (`PutDashboardLayoutRequest`, the dashboard
     templates below): `type` is validated against the currently known
@@ -3041,3 +3044,153 @@ class AgentBatchRowDTO(CamelModel):
     waiting_on_id: str | None = None
     attempts: int
     tokens: int
+
+
+# -- guardrail rules ("Was darf er?") ----------------------------------------------
+
+
+class GuardrailFieldRefDTO(CamelModel):
+    source: str
+    path: str | None = None
+    key: str | None = None
+    check_path: dict[str, Any] | None = None
+
+
+class GuardrailScopeDTO(CamelModel):
+    connection: str | None = None
+    tool: str | None = None
+    kind: str | None = None
+    except_tools: list[str] = []
+    own_action: str | None = None
+
+
+class GuardrailConditionDTO(CamelModel):
+    field: GuardrailFieldRefDTO
+    type: str
+    op: str
+    value: Any = None
+    then: str | None = None
+
+
+class GuardrailLimitDTO(CamelModel):
+    max: int
+    per: str
+    tools: list[str] | None = None
+
+
+class RuleStatusInfoDTO(CamelModel):
+    """A rule's check status for its current version. `in_effect`: accepted,
+    checkable and in the published version. `needs_reconfirm`: a migrated
+    condition the strict check refuses (⚠️ until someone edits it)."""
+
+    check: str
+    detail: dict[str, Any] = {}
+    interpretation: dict[str, Any] | None = None
+    in_effect: bool = False
+    needs_reconfirm: bool = False
+
+
+class RuleDTO(CamelModel):
+    """One rule as `agent.guardrails` stores it, plus its status. `locked`:
+    the admin's (a personal frame's limit copied by migration 0164)."""
+
+    id: str
+    scope: GuardrailScopeDTO
+    state: str | None = None
+    conditions: list[GuardrailConditionDTO] = []
+    limit: GuardrailLimitDTO | None = None
+    text: str | None = None
+    understood_as: str | None = None
+    accepted: bool = False
+    origin: str = "user"
+    risk_acknowledged: bool = False
+    yields_to_conditions: bool = False
+    status: RuleStatusInfoDTO
+    locked: bool = False
+
+
+class FieldOptionDTO(CamelModel):
+    ref: GuardrailFieldRefDTO
+    label: str
+    type: str
+    ops: list[str]
+    enum_values: list[str] = []
+
+
+class ActionDTO(CamelModel):
+    """One action of a connection and the state it has now. `state_source`:
+    `basic`, `row`, `rule`, `admin` or `strict`."""
+
+    tool: str
+    label: str
+    kind: str
+    tier: str
+    right: str
+    state: str
+    state_source: str
+    rule_count: int = 0
+    locked: bool = False
+    fields: list[FieldOptionDTO] = []
+
+
+class SuggestionDTO(CamelModel):
+    """Rules a connection proposes for "Selbstständig"
+    (`guardrails.catalog.Suggestion`): `state` on each of `tools`."""
+
+    key: str
+    state: str
+    tools: list[str]
+    reason_en: str
+    reason_de: str
+
+
+class ConnectionActionsDTO(CamelModel):
+    connection: str
+    label: str
+    actions: list[ActionDTO] = []
+    connection_fields: list[FieldOptionDTO] = []
+    schema_known: bool = False
+    #: Rules proposed when a person picks "Selbstständig".
+    selbststaendig_suggestions: list[SuggestionDTO] = []
+
+
+class AdminRowDTO(CamelModel):
+    """A row "Vom Admin festgelegt": the personal frame's limit, locked."""
+
+    connection: str
+    tool: str | None = None
+    kind: str | None = None
+    state: str
+    note: str
+
+
+class AgentGuardrailsDTO(CamelModel):
+    basic: str
+    rules: list[RuleDTO] = []
+    actions: list[ConnectionActionsDTO] = []
+    admin_rows: list[AdminRowDTO] = []
+    may_edit: bool = False
+    internal_domains: list[str] = []
+
+
+class GuardrailCatalogDTO(CamelModel):
+    actions: list[ConnectionActionsDTO] = []
+    internal_domains: list[str] = []
+
+
+class GuardrailDraftDTO(CamelModel):
+    """A rule read from free text (`POST /guardrails/interpret`), never
+    accepted: `understood_as` is "Verstanden als …" (`de`, `en`), `via`
+    `instant` or `model`, `hints` codes the browser words
+    (`exact_address_deny`)."""
+
+    draft: RuleDTO
+    understood_as: dict[str, str]
+    via: str
+    hints: list[str] = []
+
+
+class RuleStatusDTO(CamelModel):
+    id: str
+    check: str
+    detail: dict[str, Any] = {}

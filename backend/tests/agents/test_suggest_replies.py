@@ -14,6 +14,7 @@ from oc8.chat.service import record_assistant_reply
 from oc8.modelrouter import ToolCall
 from oc8.runtime.run_context import clean_suggestions
 from tests.conftest import AppSessionFactory
+from tests.guardrails.runtime_helpers import guardrails_for
 
 pytestmark = pytest.mark.asyncio
 
@@ -34,7 +35,9 @@ async def test_offered_in_plan_and_never_a_write() -> None:
             agent,
             ToolCall(id="1", name="suggest_replies", arguments={}),
             frame={},
-            tool_policies={},
+            guardrails=guardrails_for({}),
+            tier="write",
+            input_schema=None,
             connection_key=None,
             tool_scopes=None,
             chat_mode=MODES["plan"],

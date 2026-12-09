@@ -22,6 +22,9 @@ from oc8 import models as m
 from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.db.session import owner_session, tenant_session
+from oc8.guardrails.legacy import guardrails_json
+from oc8.guardrails.model import GuardrailSet
+from oc8.guardrails.save import seed_statuses, starting_rules
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.registry import BUILTIN_IN_PROCESS_RUNTIME_REF, BUILTIN_ISOLATED_RUNTIME_REF
 from oc8.runtime.states import TERMINAL, RunState
@@ -102,6 +105,31 @@ def agent_definition_for(task: Task) -> dict[str, Any]:
     if not task.expects_question:
         definition["clarify_before_irreversible"] = False
     return definition
+
+
+#: The old autonomy words a suite's agent definition is written in: mapped to
+#: rules (`agent_guardrails_for`), never stored, as migration 0165 strips them.
+LEGACY_AUTONOMY_KEYS = ("autonomy", "b5_grants")
+
+
+def agent_guardrails_for(task: Task, frame: dict[str, Any]) -> tuple[dict[str, Any], GuardrailSet]:
+    """The agent definition to store and the rules the agent starts from, as
+    a hire's (`guardrails.save.starting_rules`), so the eval runs on the
+    stored-rule path. The suites still say `autonomy` (and the outward
+    grant): it is mapped to the basic setting the same way migration 0164
+    maps it, so each task keeps the behaviour it was written for."""
+    legacy = agent_definition_for(task)
+    rules = starting_rules(
+        frame, narrowing_tools={}, agent_threshold_eur=None, personal=False, definition=legacy
+    )
+    definition = {k: v for k, v in legacy.items() if k not in LEGACY_AUTONOMY_KEYS}
+    return definition, rules
+
+
+def store_starting_rules(db: AsyncSession, agent: m.Agent, rules: GuardrailSet) -> None:
+    """`rules` on `agent` (flushed: it needs its id), a status row each."""
+    agent.guardrails = guardrails_json(rules)
+    seed_statuses(db, agent, rules)
 
 
 async def assign_skill(db, *, tenant_id, agent_id, definition: dict) -> uuid.UUID:
@@ -261,10 +289,12 @@ async def create_fixture(
             await db.flush()
             agent_model_config_id = clone.id
 
+        frame = department_frame_for(task)
+        definition, rules = agent_guardrails_for(task, frame)
         dept = m.Department(
             tenant_id=tenant_id,
             name=f"EVAL {run_tag} {task.id}",
-            frame=department_frame_for(task),
+            frame=frame,
         )
         db.add(dept)
         await db.flush()
@@ -275,13 +305,14 @@ async def create_fixture(
             role_title="Office agent",
             status="running",
             narrowing={},
-            definition=agent_definition_for(task),
+            definition=definition,
             presentation={},
             runtime_ref=RUNTIME_REFS[runtime],
             model_config_id=agent_model_config_id,
         )
         db.add(agent)
         await db.flush()
+        store_starting_rules(db, agent, rules)
 
         connection_ids: list[uuid.UUID] = []
         for system in task.systems:
@@ -480,6 +511,7 @@ async def create_chat_fixture(
             frame = department_frame_for(task)
             if "cleared_classes" in task.params:
                 frame["cleared_classes"] = [str(c) for c in task.params["cleared_classes"]]
+            definition, rules = agent_guardrails_for(task, frame)
             dept = m.Department(tenant_id=tenant_id, name=f"EVAL {run_tag} {task.id}", frame=frame)
             db.add(dept)
             await db.flush()
@@ -491,13 +523,14 @@ async def create_chat_fixture(
                 role_title="Office agent",
                 status="running",
                 narrowing={},
-                definition=agent_definition_for(task),
+                definition=definition,
                 presentation={},
                 runtime_ref=RUNTIME_REFS["inprocess"],
                 model_config_id=clone_id,
             )
             db.add(agent)
             await db.flush()
+            store_starting_rules(db, agent, rules)
             for system in task.systems:
                 if mock_state_file is None:
                     raise RuntimeError("a chat task with systems needs a mock state file")

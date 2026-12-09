@@ -608,3 +608,43 @@ async def test_a_copilot_fetch_not_offered_on_the_turn_is_refused_without_a_card
     assert body["output"].endswith(FETCH_NOT_OFFERED.removeprefix("ERROR: "))
     assert fetched == []
     assert await _cards(tenant, app_session) == []
+
+
+async def test_a_held_connection_write_carries_what_always_allow_reads(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parity with the in-process engine: a write the basic setting holds
+    stores its tier, its connection and why it was held, so "Immer erlauben"
+    is offered alike in both runtimes."""
+    from oc8.approvals.allow_rules import rule_eligible
+    from oc8.guardrails.card_rule import rule_offered
+    from tests.api.test_internal_agent import _EmptySchemaSession, _mcp_backed_run
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _EmptySchemaSession)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id = await _mcp_backed_run(db, tenant)
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        agent.guardrails = {"schema_version": 1, "basic": "vorsichtig", "rules": []}
+        conn_id = (
+            await db.execute(select(m.McpConnection.id).where(m.McpConnection.name == "odoo"))
+        ).scalar_one()
+    code, body = await _post_tool(tenant, agent_id, run_id, "create_record", {"id": 7})
+    assert code == 200 and body["status"] == "waiting_for_approval", body
+    async with app_session(tenant) as db:
+        (card,) = (
+            await db.execute(select(m.ApprovalRequest).where(m.ApprovalRequest.tenant_id == tenant))
+        ).scalars()
+    assert card.payload["risk_tier"] == "write"
+    assert card.payload["connection_id"] == str(conn_id)
+    assert card.payload["guardrail"] == {
+        "source": "basic",
+        "rule_id": None,
+        "state": "approval",
+        "connection": "odoo",
+        "tool": "create_record",
+    }
+    assert rule_offered(card)
+    # A department's card: no personal standing approval answers it.
+    assert not rule_eligible(card)

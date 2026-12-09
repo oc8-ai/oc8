@@ -5,8 +5,6 @@ import { CredentialPicker } from "@/components/credential-picker";
 import { useT } from "@/lib/i18n";
 import { useSetAgentToolAccess } from "@/lib/connections";
 import type { McpConnection } from "@/lib/hooks";
-import type { GuardrailValue } from "@/components/guardrail-preset-picker";
-import { preferredPreset } from "@/lib/preferred-preset";
 
 export function AddToolPicker({
   addableNames,
@@ -25,14 +23,15 @@ export function AddToolPicker({
 }: {
   addableNames: string[];
   connections: McpConnection[];
-  onAdd: (name: string, policy: GuardrailValue | null, connectionId?: string | null) => void;
+  /** The tool is added as a connection only: what the agent may do there
+   *  is its rules ("Was darf er?"), a frame's limits the frame editor's. */
+  onAdd: (name: string) => void;
   onClose: () => void;
   departmentId?: string | null;
   agentId?: string;
 }) {
   const t = useT();
   const [search, setSearch] = useState("");
-  const [useRecommendation, setUseRecommendation] = useState<Record<string, boolean>>({});
   const [pickedCredentialId, setPickedCredentialId] = useState<Record<string, string>>({});
   const connectionByName = new Map(connections.map((c) => [c.name, c] as const));
   const setAccess = useSetAgentToolAccess(agentId ?? "");
@@ -56,10 +55,7 @@ export function AddToolPicker({
   }
 
   function handleAdd(name: string) {
-    const connection = connectionByName.get(name);
-    const recommendation = connection ? preferredPreset(connection) : null;
-    const wantsRecommendation = useRecommendation[name] ?? true;
-    onAdd(name, recommendation && wantsRecommendation ? recommendation : null, undefined);
+    onAdd(name);
     const credentialId = pickedCredentialId[name];
     if (agentId && needsLogin(name) && credentialId) {
       setAccess
@@ -109,8 +105,6 @@ export function AddToolPicker({
           )}
           {filtered.map((name) => {
             const connection = connectionByName.get(name);
-            const recommendation = connection ? preferredPreset(connection) : null;
-            const checked = useRecommendation[name] ?? true;
             const requiresLogin = needsLogin(name);
             const picked = pickedCredentialId[name] ?? "";
             return (
@@ -119,25 +113,7 @@ export function AddToolPicker({
                   <Wrench className="h-4 w-4 shrink-0 text-primary" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium">{name}</div>
-                    {recommendation && (
-                      <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {t("Recommended by this capa", "Empfehlung dieser Capa")}
-                      </div>
-                    )}
                   </div>
-                  {recommendation && (
-                    <label className="flex shrink-0 items-center gap-1.5 text-xs">
-                      <input
-                        type="checkbox"
-                        aria-label={t("With recommendation", "Mit Empfehlung")}
-                        checked={checked}
-                        onChange={(e) =>
-                          setUseRecommendation((prev) => ({ ...prev, [name]: e.target.checked }))
-                        }
-                      />
-                      {t("With recommendation", "Mit Empfehlung")}
-                    </label>
-                  )}
                   <button
                     type="button"
                     onClick={() => handleAdd(name)}

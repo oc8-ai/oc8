@@ -20,6 +20,7 @@ import datetime as dt
 import logging
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import Any, Final, Literal
 
 from sqlalchemy import Text, cast, func, literal, select
@@ -52,26 +53,41 @@ from oc8.copilot.builder_ops import (
 )
 from oc8.copilot.capabilities import (
     AgentCreate,
+    AgentGuardrailsSet,
     AgentModelSwitch,
     AgentNarrowingSet,
     AgentSkillAssign,
     BoardCreate,
     BoardUpdate,
     DepartmentCreate,
-    GuardrailSet,
     InvalidOperation,
     MissionSet,
     Operation,
     TriggerCreate,
+    add_new_agent_rules,
     apply_operation,
     new_department_frame,
     operation_label,
+    start_new_agent_rules,
     target_revision,
+)
+from oc8.copilot.guardrail_rules import (
+    STATUSES_KEY,
+    BatchRefused,
+    RuleBatch,
+    RuleInput,
+    RulesInput,
+    catalog_for,
+    mark_overridden,
+    prepare_batches,
+    with_selbststaendig_rules,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.redaction import carries_secret_value
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
+from oc8.guardrails.catalog import internal_domains
+from oc8.guardrails.validate import RuleRefused
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.runtime.fencing import one_line
 
@@ -215,10 +231,15 @@ async def usable_systems(
     )
 
 
+def _rule_texts(rules: list[RuleInput]) -> list[str]:
+    return [text for rule in rules for text in _leaf_texts(rule.model_dump(mode="json"))]
+
+
 def _texts(operation: Operation) -> list[str]:
     """Free text a step stores as configuration -- what the secret gate reads."""
     if isinstance(operation, AgentCreate):
-        return [operation.name, operation.roleTitle, operation.mission]
+        rules = operation.guardrails.rules if operation.guardrails is not None else []
+        return [operation.name, operation.roleTitle, operation.mission, *_rule_texts(rules)]
     if isinstance(operation, DepartmentCreate):
         return [operation.name, operation.goal]
     if isinstance(operation, MissionSet):
@@ -235,8 +256,8 @@ def _texts(operation: Operation) -> list[str]:
             )
             if text is not None
         ]
-    if isinstance(operation, GuardrailSet):
-        return [text for c in operation.conditions for text in _leaf_texts(c.model_dump())]
+    if isinstance(operation, AgentGuardrailsSet):
+        return _rule_texts(operation.upsert)
     if isinstance(operation, AgentNarrowingSet):
         return list(_leaf_texts(operation.narrowing))
     if isinstance(operation, BoardCreate | BoardUpdate):
@@ -543,13 +564,109 @@ async def check_selections(
             raise BuilderInvalid("model_not_allowed", index)
         if isinstance(op, AgentSkillAssign) and op.skillVersionId not in current_skills:
             raise BuilderInvalid("skill_not_allowed", index)
-        if isinstance(op, GuardrailSet) and op.connectionName not in systems:
+        if any(
+            rule.scope.connection is not None and rule.scope.connection not in systems
+            for rule in _step_rules(op)
+        ):
             raise BuilderInvalid("connection_not_allowed", index)
         if isinstance(op, AgentNarrowingSet):
             named = _narrowed_systems(op)
             if named is None or any(name not in systems for name in named):
                 raise BuilderInvalid("connection_not_allowed", index)
     await _check_skill_systems(db, department=department, steps=steps)
+
+
+def _step_rules(operation: Operation) -> list[RuleInput]:
+    """The rules a step proposes: `agent.create`'s own, or a change's."""
+    if isinstance(operation, AgentCreate) and operation.guardrails is not None:
+        return list(operation.guardrails.rules)
+    if isinstance(operation, AgentGuardrailsSet):
+        return list(operation.upsert)
+    return []
+
+
+def _step_basic(operation: Operation) -> str | None:
+    """The basic setting a step proposes, if any."""
+    if isinstance(operation, AgentCreate) and operation.guardrails is not None:
+        return operation.guardrails.basic
+    if isinstance(operation, AgentGuardrailsSet):
+        return operation.basic
+    return None
+
+
+def _with_rules(step: BuilderStep, rules: list[RuleInput]) -> BuilderStep:
+    operation = step.operation
+    if isinstance(operation, AgentCreate) and operation.guardrails is not None:
+        guardrails = operation.guardrails.model_copy(update={"rules": rules})
+        return replace(step, operation=operation.model_copy(update={"guardrails": guardrails}))
+    if isinstance(operation, AgentGuardrailsSet):
+        return replace(step, operation=operation.model_copy(update={"upsert": rules}))
+    return step
+
+
+async def read_rules(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    department: m.Department,
+    steps: list[BuilderStep],
+) -> tuple[list[BuilderStep], dict[str, dict[str, Any]]]:
+    """The proposal's rules as the card shows them, each with its status
+    (`guardrail_rules.prepare_batches`): free text read by the parser, else
+    the interpreter, against the actions the new agent will have -- its
+    department's frame with the proposal's own narrowing. A rule id is
+    used once in a proposal."""
+    narrowing: dict[str, Any] = {}
+    for index, step in enumerate(steps):
+        if isinstance(step.operation, AgentNarrowingSet):
+            narrowing = step.operation.narrowing
+        if isinstance(step.operation, AgentGuardrailsSet) and step.operation.remove:
+            # The new agent has no rule of the Copilot's yet: whatever a
+            # removal names is its department's, never the Copilot's to drop.
+            raise BuilderInvalid("rule_not_copilots", index)
+    selbst = [i for i, step in enumerate(steps) if _step_basic(step.operation) == "selbststaendig"]
+    if not selbst and not any(_step_rules(step.operation) for step in steps):
+        return steps, {}
+    catalog = await catalog_for(
+        db, tenant_id=tenant_id, frame=dict(department.frame or {}), narrowing=narrowing
+    )
+    # "Selbstständig" with what the new agent's connections propose for it.
+    steps = list(steps)
+    for index in selbst:
+        taken = [rule for step in steps for rule in _step_rules(step.operation)]
+        try:
+            rules = with_selbststaendig_rules(
+                "selbststaendig", _step_rules(steps[index].operation), catalog, held=taken
+            )
+        except RuleRefused as exc:
+            raise BuilderInvalid(exc.code, index) from exc
+        steps[index] = _with_rules(steps[index], rules)
+    internal = await internal_domains(db, tenant_id=tenant_id)
+    # Every step's rules under ONE interpreter budget for the whole proposal.
+    at = [i for i, step in enumerate(steps) if _step_rules(step.operation)]
+    seen: set[str] = set()
+    for index in at:
+        ids = {rule.id for rule in _step_rules(steps[index].operation)}
+        if seen & ids:
+            raise BuilderInvalid("invalid", index)
+        seen |= ids
+    try:
+        prepared = await prepare_batches(
+            [RuleBatch(_step_rules(steps[i].operation), catalog) for i in at],
+            tenant_id=tenant_id,
+            internal=internal,
+        )
+    except BatchRefused as exc:
+        raise BuilderInvalid(exc.code, at[exc.batch]) from exc
+    out = list(steps)
+    statuses: dict[str, dict[str, Any]] = {}
+    for index, (read, found) in zip(at, prepared, strict=True):
+        statuses.update(found)
+        out[index] = _with_rules(steps[index], read)
+    mark_overridden(
+        [rule for step in out for rule in _step_rules(step.operation)], statuses, catalog
+    )
+    return out, statuses
 
 
 async def _check_skill_systems(
@@ -620,6 +737,11 @@ async def create_builder_proposal(
                 raise BuilderInvalid("department_unknown", 0)
             department = visible
         await check_selections(db, tenant_id=tenant_id, department=department, steps=steps)
+        steps, rule_statuses = await read_rules(
+            db, tenant_id=tenant_id, department=department, steps=steps
+        )
+    else:
+        rule_statuses = {}
     await _check_board_reach(
         db,
         scope=scope,
@@ -709,7 +831,8 @@ async def create_builder_proposal(
         session_id=session_id,
         expires_at=now + PROPOSAL_LIFETIME,
         status="draft",
-        result={},
+        # Each rule's ⏳ / ✅ / ⚠️ and its "Verstanden als …", for the card.
+        result={STATUSES_KEY: rule_statuses} if rule_statuses else {},
     )
     try:
         # The open-builder unique index is the last word: a concurrent propose
@@ -856,6 +979,13 @@ async def _publish_new_agent(
     agent = await db.get(m.Agent, agent_id)
     if agent is None:
         raise InvalidOperation()
+    if not agent.guardrails:
+        # Never published without rules: `agent.create` wrote its starting
+        # ones; a missing set would read as the default, not its department's.
+        dept = await db.get(m.Department, agent.department_id)
+        if dept is None:
+            raise InvalidOperation()
+        await start_new_agent_rules(db, agent, dept)
     try:
         await publish_version(
             db,
@@ -965,9 +1095,15 @@ async def apply_builder_proposal(
     failed_at = 0
     published = False
     notices: list[str] = []
+    order = _apply_order(steps)
+    # `agent.create`'s own rules land once the agent has its systems: after
+    # its last tool-access step, or right after it when it has none.
+    setup = [i for i, s in order if isinstance(s.operation, AgentCreate | AgentNarrowingSet)]
+    rules_after = setup[-1]
+    create_rules: RulesInput | None = None
     try:
         async with db.begin_nested():
-            for index, step in _apply_order(steps):
+            for index, step in order:
                 if isinstance(step.operation, TriggerCreate) and not published:
                     # The agent's first version, with everything but its
                     # triggers (`_apply_order` puts them last), before them.
@@ -997,6 +1133,9 @@ async def apply_builder_proposal(
                         if TRIGGER_NEEDS_LOGIN not in notices:
                             notices.append(TRIGGER_NEEDS_LOGIN)
                     continue
+                if isinstance(step.operation, AgentCreate):
+                    create_rules = step.operation.guardrails
+                    data.pop("guardrails", None)
                 created = await apply_operation(
                     db,
                     tenant_id=proposal.tenant_id,
@@ -1008,6 +1147,14 @@ async def apply_builder_proposal(
                     if created is None:
                         raise InvalidOperation()
                     refs[ref] = created
+                if index == rules_after and create_rules is not None:
+                    failed_at = _create_index(steps)
+                    new_agent = await db.get(m.Agent, refs[agent_ref])
+                    if new_agent is None:
+                        raise InvalidOperation()
+                    await add_new_agent_rules(
+                        db, new_agent, create_rules, actor_member_id=applied_by_member
+                    )
                 if isinstance(step.operation, BoardCreate):
                     board_id = created
                 elif isinstance(step.operation, BoardUpdate):

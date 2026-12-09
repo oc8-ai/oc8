@@ -10,6 +10,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  builderBasicText,
   builderNoticeText,
   builderRefusalCode,
   builderRefusalText,
@@ -20,6 +21,7 @@ import {
   type BuilderBoardDTO,
   type BuilderTriggerDTO,
 } from "@/lib/agent-builder-api";
+import { ProposedRules } from "@/components/conversation/proposed-rules";
 import { describeSchedule } from "@/lib/describe-cron";
 import { useMay } from "@/lib/governance-hooks";
 import { useRunAgent } from "@/lib/hooks";
@@ -40,19 +42,6 @@ function whenText(trigger: BuilderTriggerDTO, t: Translate): string {
     );
   }
   return t("On demand", "Auf Abruf");
-}
-
-function decisionText(decision: string, t: Translate): string {
-  switch (decision) {
-    case "approval_required":
-      return t("asks first", "fragt vorher");
-    case "not_allowed":
-      return t("never", "nie");
-    case "with_limits":
-      return t("within limits", "in Grenzen");
-    default:
-      return t("on its own", "selbstständig");
-  }
 }
 
 /** What a proposal does to a dashboard: its title, datasets and block count,
@@ -224,13 +213,14 @@ export function AgentBuilderCard({
     ...(!isBoard && card.systems.length
       ? [{ label: t("Connected systems", "Systeme"), value: card.systems.join(", ") }]
       : []),
-    ...(!isBoard && card.limits.length
+    ...(!isBoard && card.basic
+      ? [{ label: t("Basic setting", "Grundeinstellung"), value: builderBasicText(card.basic, t) }]
+      : []),
+    ...(!isBoard && (card.rules?.length || card.removedRules?.length)
       ? [
           {
-            label: t("Never without approval", "Nie ohne Freigabe"),
-            value: card.limits
-              .map((l) => `${l.connectionName} · ${l.function}: ${decisionText(l.decision, t)}`)
-              .join("; "),
+            label: t("Rules", "Regeln"),
+            value: <ProposedRules rules={card.rules ?? []} removed={card.removedRules ?? []} />,
           },
         ]
       : []),

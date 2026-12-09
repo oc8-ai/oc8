@@ -116,8 +116,8 @@ One sentence, `agent/engine.py`'s own docstring: **trigger → assemble
 context → ask the model (via the Model Router) → for each tool call:
 authorize → invoke the tool → feed the result back → repeat until the
 model stops.** Every tool call is audited; token usage is metered; a
-guardrail threshold breach raises a human-in-the-loop approval and
-suspends the run.
+call the agent's rules hold for approval raises a human-in-the-loop
+approval and suspends the run.
 
 The MCP tool gateway — how a tool call actually reaches a capa's
 connection, whether that's an in-process call or a subprocess bridge — is

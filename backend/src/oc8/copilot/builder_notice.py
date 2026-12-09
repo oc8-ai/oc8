@@ -45,7 +45,7 @@ STEP_LABELS: Final[dict[str, str]] = {
     "agent.skill.assign": "assign a skill",
     "trigger.create": "create the schedule or event trigger",
     "agent.narrowing.set": "give the agent its systems",
-    "agent.guardrail.set": "set a limit",
+    "agent.guardrails.set": "set its rules",
     "board.create": "create the dashboard",
     "board.update": "change the dashboard",
 }
@@ -97,6 +97,31 @@ REASONS: Final[dict[str, str]] = {
     "system_no_amount_limit": (
         "an amount limit was set on a system that cannot report amounts. Drop that limit"
     ),
+    "guardrails_moved": (
+        "a system was given with rights or limits. Give systems only (on or off); "
+        "say what the agent may do there as rules"
+    ),
+    "risk_not_acknowledged": (
+        "a rule lets a deleting or irreversible action run on its own. Only the "
+        "person can allow that, on the agent's page after its warning; propose "
+        "'with approval' instead"
+    ),
+    "scope_too_wide": (
+        "a rule on no system would let actions run on their own. Name the system "
+        "(scope.connection) the rule is about"
+    ),
+    "unknown_connection": "a rule names a system the agent does not have. Use one it has",
+    "unknown_tool": "a rule names an action the system does not offer. Use one it lists",
+    "admin_rule_locked": (
+        "a rule set by the admin cannot be changed or removed. Leave it as it is"
+    ),
+    "rule_not_copilots": (
+        "only rules you proposed yourself can be changed or removed here. Tell the "
+        'person to change or remove that rule in "Was darf er?" on the agent\'s page'
+    ),
+    "unknown_rule": "a rule to remove does not exist. Use the ids of the agent's rules",
+    "invalid_rule": "a rule does not match the rule model. Check its scope, state and conditions",
+    "stage_not_available": "that kind of rule is not available yet. Leave it out",
     "connection_not_allowed": (
         "a system is no longer usable in this department. Call builder_options "
         "again and use only the systems it lists; a missing one is connected on "

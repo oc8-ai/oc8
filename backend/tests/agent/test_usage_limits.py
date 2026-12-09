@@ -25,7 +25,7 @@ from oc8.agent.usage_limits import (
     take,
     window_start,
 )
-from oc8.authz.pdp import ToolPolicy, UsageLimit
+from oc8.authz.pdp import ToolPolicy, UsageLimit, usage_limits_for
 
 SENDING = UsageLimit(tools=("mail_send", "mail_reply", "mail_forward"), max=50, per="day")
 NOON = dt.datetime(2026, 11, 22, 12, 30, tzinfo=dt.UTC)
@@ -48,8 +48,14 @@ async def _take(
 
 
 async def _reserve(tenant: uuid.UUID, agent: uuid.UUID, tool: str, policy: ToolPolicy) -> UsageHold:
+    """The call's limits, as a runtime hands them over
+    (`oc8.guardrails.runtime.usage_limits`)."""
     return await reserve_usage(
-        tenant_id=tenant, agent_id=agent, tool_key="email", tool=tool, policy=policy, now=NOON
+        tenant_id=tenant,
+        agent_id=agent,
+        tool_key="email",
+        limits=usage_limits_for(policy, tool),
+        now=NOON,
     )
 
 
@@ -93,6 +99,19 @@ def test_the_refusal_says_which_limit_and_when_it_resets() -> None:
 
 
 # ------------------------------------------------------------------ the count
+
+
+def test_a_connection_wide_limit_reads_as_a_sentence_not_its_counter_key() -> None:
+    """A rule's connection limit counts on `*` (and `except <tool>` for the
+    tools it leaves out); the model and the person read words, not the key."""
+    everything = UsageLimit(tools=("*",), max=3, per="day")
+    assert "Daily limit of 3 reached for every tool of this connection;" in limit_refusal(
+        everything, NOON
+    )
+    but_send = UsageLimit(tools=("*", "except mail_send"), max=3, per="day")
+    text = limit_refusal(but_send, NOON)
+    assert "for every tool of this connection except mail_send;" in text
+    assert "*" not in text and "/" not in text
 
 
 async def test_take_counts_up_to_max_and_then_refuses(app_session: AppSessionFactory) -> None:
@@ -230,3 +249,15 @@ async def test_old_windows_are_pruned(app_session: AppSessionFactory) -> None:
         await _take(db, tenant, agent, SENDING)
         assert await prune_usage_counters(db, tenant_id=tenant, now=NOON) == 1
         assert await _count(db, tenant, agent) == 1
+
+
+def test_the_stage_takes_the_limits_not_the_tool() -> None:
+    """The limits already say which tools they count
+    (`oc8.guardrails.runtime.usage_limits`): no dead `tool` argument."""
+    import inspect
+
+    from oc8.agent.harness.stages.b_usage_limit import usage_full
+
+    for fn in (reserve_usage, usage_full):
+        params = inspect.signature(fn).parameters
+        assert "tool" not in params and "limits" in params

@@ -74,7 +74,7 @@ from oc8.agent.harness.stages.a_compaction import (
     should_compact,
 )
 from oc8.agent.harness.stages.a_masking import mask_observations
-from oc8.agent.harness.stages.b_approval import autonomy_of, strip_justification
+from oc8.agent.harness.stages.b_approval import strip_justification
 from oc8.agent.harness.stages.b_authorize import authorize as _authorize
 from oc8.agent.harness.stages.b_authorize import is_core_call
 from oc8.agent.harness.stages.b_blast_radius import check_blast_radius
@@ -88,7 +88,7 @@ from oc8.agent.harness.stages.b_clarify import (
 from oc8.agent.harness.stages.b_idempotency import record_for, replay_for
 from oc8.agent.harness.stages.b_outward import check_outward, remember_outward
 from oc8.agent.harness.stages.b_read_before_write import note_access
-from oc8.agent.harness.stages.b_risk_tier import classify_tier
+from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
     record_limit_refusal,
     reserve_usage,
@@ -176,9 +176,6 @@ from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
     Decision,
     Effect,
-    effective_tool_policies,
-    has_usage_limit,
-    offers_tool,
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
@@ -191,6 +188,9 @@ from oc8.connections.runtime_env import McpLaunchEnv, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.copilot.door import chat_door, door_of
 from oc8.edition.tools import edition_offer, registered_edition_tool
+from oc8.guardrails import runtime as guardrail_runtime
+from oc8.guardrails.card_rule import card_guardrail
+from oc8.guardrails.runtime import GuardrailContext
 from oc8.metering import record_usage
 from oc8.metering.usage import usage_member_id
 from oc8.modelrouter import (
@@ -508,16 +508,10 @@ def _taken_tool_names(ctx: Mapping[str, Any], skills: Sequence[LoadedSkill]) -> 
 _LOCAL_TOOLS = ("run_shell", "run_program", VIEW_IMAGES)
 
 
-def _call_tier(
-    tc: ToolCall,
-    *,
-    advertised: str,
-    renamed: bool,
-    conn: m.McpConnection | None,
-    schemas: Any,
-) -> str:
-    """The call's risk tier, as the B gate tiers it (`_b_gate`)."""
-    schema = next(
+def _listed_schema(schemas: Any, advertised: str) -> dict[str, Any] | None:
+    """The run's listing entry of the tool the model was offered as
+    `advertised` (`ctx["tool_schemas"]`), or None."""
+    return next(
         (
             raw
             for raw in (schemas if isinstance(schemas, list) else [])
@@ -525,6 +519,48 @@ def _call_tier(
         ),
         None,
     )
+
+
+def _input_schema(schemas: Any, advertised: str) -> dict[str, Any] | None:
+    """The input schema of the offered tool: which condition fields of the
+    agent's rules apply to a call of it (None: unknown)."""
+    entry = _listed_schema(schemas, advertised)
+    if entry is None:
+        return None
+    raw = entry.get("inputSchema", entry.get("parameters"))
+    return raw if isinstance(raw, dict) else None
+
+
+async def _guardrails(
+    db: DbSession,
+    *,
+    agent: m.Agent,
+    pinned: Mapping[str, Any],
+    dept: m.Department | None,
+) -> GuardrailContext:
+    """The agent's guardrail rules for this request (`oc8.guardrails.runtime`),
+    on the run's pinned payload under the department frame as it is now --
+    the same context the in-process engine builds once per run."""
+    return await guardrail_runtime.request_guardrail_context(
+        db,
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        payload=pinned,
+        frame=dept.frame if dept is not None else {},
+        agent_threshold_eur=guardrail_runtime.threshold_of(agent.presentation),
+    )
+
+
+def _call_tier(
+    tc: ToolCall,
+    *,
+    advertised: str,
+    renamed: bool,
+    conn: m.McpConnection | None,
+    schemas: Any,
+) -> RiskTier:
+    """The call's risk tier, as the B gate tiers it (`_b_gate`)."""
+    schema = _listed_schema(schemas, advertised)
     annotations = schema.get("annotations") if schema is not None else None
     return classify_tier(
         tc.name,
@@ -546,6 +582,8 @@ def _b_gate(
     pinned: Mapping[str, Any],
     active_skills: Sequence[LoadedSkill],
     schemas: Any,
+    guardrails: GuardrailContext,
+    rules_decided: bool = False,
     web_consent: frozenset[str] = frozenset(),
     web_refusal: str | None = None,
 ) -> GateVerdict:
@@ -561,23 +599,22 @@ def _b_gate(
     (`person_web_consent`); only a web call reads it. `web_refusal`: the
     web tool's own refusal of this call (`web_call_refusal`), denied with
     before anybody is asked. Only the core web tools are asked about: a
-    renamed call is a connection's tool of the same name.
+    renamed call is a connection's tool of the same name. `rules_decided`:
+    the agent's rules already decided the call (B0), so the basic posture
+    of `guardrails` is not asked again (`Harness.gate`).
     """
     cfg = _mcp_params(conn) if conn is not None else {}
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     core = is_core_call(tc.name, routed=renamed)
     tier = _call_tier(tc, advertised=advertised, renamed=renamed, conn=conn, schemas=schemas)
-    definition = pinned["definition"] if isinstance(pinned["definition"], dict) else {}
-    raw_grants = definition.get("b5_grants")
-    grants = raw_grants if isinstance(raw_grants, list) else []
     return harness.gate(
         tc,
         tier=tier,
         ledger=harness.state.ledger,
         connection=conn.name if conn is not None else "oc8",
         config=cfg,
-        autonomy=autonomy_of(definition),
-        granted=tier in grants,
+        basic=guardrails.rules.basic,
+        rules_decided=rules_decided,
         record_label=describe_focus(tc.name, tc.arguments, focus_spec) or "",
         identity=record_identity(tc.name, tc.arguments, focus_spec),
         procedures=_active_procedures(list(active_skills)),
@@ -629,6 +666,7 @@ async def _local_allowed(
     pinned: Mapping[str, Any],
     active_skills: Sequence[LoadedSkill],
     ctx: dict[str, Any],
+    guardrails: GuardrailContext,
 ) -> tuple[list[str], list[str]]:
     """Which local-execution calls the shell may run for this step: by tool
     name (what an older shell matches on) and by call id.
@@ -683,6 +721,7 @@ async def _local_allowed(
                 pinned=pinned,
                 active_skills=active_skills,
                 schemas=ctx.get("tool_schemas", []),
+                guardrails=guardrails,
             )
             if verdict.effect == "allow":
                 ids.append(c.id)
@@ -798,7 +837,8 @@ class _PreparedTools:
     #: Each connection's outcome, in order: a launch to list, or the reason it
     #: offers nothing (None: absent without a word).
     entries: list[tuple[str, _ConnectionLaunch | None, str | None]]
-    policies: Any
+    #: The agent's guardrail rules, which decide what is offered.
+    guardrails: GuardrailContext
     #: connection name -> the configuration notice its login raised.
     notices: dict[str, dict[str, Any]]
 
@@ -810,6 +850,7 @@ async def _prepare_connection_tools(
     dept: m.Department | None,
     conns: list[m.McpConnection],
     pinned: Mapping[str, Any],
+    guardrails: GuardrailContext | None = None,
 ) -> _PreparedTools:
     """Resolve every connection's login -- the only part of listing that
     touches the database -- one connection after another.
@@ -820,12 +861,24 @@ async def _prepare_connection_tools(
     race offered no tools to the run (live 2026-11-30, the mail assistant
     without its email tools). The slow part, starting each bridge and asking
     for its tools, is `_list_connection_tools`, which takes no session."""
-    frame = dept.frame if dept is not None else {}
-    policies = effective_tool_policies(frame, pinned["narrowing"] or {})
+    if guardrails is None:
+        # The agent's rules decide what is offered (`_guardrails`); a caller
+        # that holds them already passes them.
+        agent = await db.get(m.Agent, run.agent_id)
+        guardrails = await guardrail_runtime.request_guardrail_context(
+            db,
+            tenant_id=run.tenant_id,
+            agent_id=run.agent_id,
+            payload=pinned,
+            frame=dept.frame if dept is not None else {},
+            agent_threshold_eur=guardrail_runtime.threshold_of(
+                agent.presentation if agent is not None else None
+            ),
+        )
     notices: dict[str, dict[str, Any]] = {}
     entries: list[tuple[str, _ConnectionLaunch | None, str | None]] = []
     for conn in conns:
-        policy = policies.get(conn.name)
+        policy = guardrails.assigned.get(conn.name)
         if policy is None or not policy.enabled:
             # Nothing on it could be offered: the gate denies every tool of a
             # connection the frame does not grant or has switched off.
@@ -872,7 +925,7 @@ async def _prepare_connection_tools(
                 None,
             )
         )
-    return _PreparedTools(entries=entries, policies=policies, notices=notices)
+    return _PreparedTools(entries=entries, guardrails=guardrails, notices=notices)
 
 
 async def _list_connection_tools(
@@ -896,7 +949,7 @@ async def _list_connection_tools(
 
     Takes no database session: it runs beside the preamble, which uses the
     run's (see `_prepare_connection_tools`)."""
-    policies = prepared.policies
+    guardrails = prepared.guardrails
 
     async def _one(
         name: str, launch: _ConnectionLaunch | None, refused: str | None
@@ -953,7 +1006,14 @@ async def _list_connection_tools(
         noted = [
             t
             for t in apply_tool_notes(listed, cfg)
-            if offers_tool(policies, connection_key=name, tool=t.name, scopes=launch.scopes)
+            if guardrail_runtime.offers_listed(
+                guardrails,
+                connection=name,
+                tool=t.name,
+                scopes=launch.scopes,
+                config=cfg,
+                annotations=t.annotations,
+            )
         ]
         return name, noted, None, listed_resources, listed_prompts
 
@@ -1177,6 +1237,7 @@ def _held_call_verdict(
     advertised: str,
     arguments: dict[str, Any],
     active_skills: Sequence[LoadedSkill],
+    guardrails: GuardrailContext,
     stored: Mapping[str, Any] | None = None,
     decisions: Decisions | None = None,
 ) -> tuple[str, str, bool]:
@@ -1204,11 +1265,14 @@ def _held_call_verdict(
         stored,
     )
     held = ToolCall(id="held", name=tool, arguments=arguments)
+    schemas = ctx.get("tool_schemas", [])
     decision = _authorize(
         agent,
         held,
         frame=frame,
-        tool_policies=effective_tool_policies(frame, narrowing),
+        guardrails=guardrails,
+        tier=_call_tier(held, advertised=advertised, renamed=True, conn=conn, schemas=schemas),
+        input_schema=_input_schema(schemas, advertised),
         connection_key=conn.name,
         tool_scopes=_manifest_scopes(conn),
         skill_tool_names=frozenset(s.tool_name for s in active_skills)
@@ -1228,8 +1292,8 @@ def _held_call_verdict(
         return "refuse", decision.reason or "denied", False
     if verdict == "reject":
         return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False
-    if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
-        return "park", decision.reason or "", False
+    # The gate before the park: its refusals (read-before-write, a
+    # procedure) come first, as in /tools.
     gate = _b_gate(
         Harness.from_run_context(dict(ctx)),
         held,
@@ -1238,10 +1302,14 @@ def _held_call_verdict(
         conn=conn,
         pinned=pinned,
         active_skills=active_skills,
-        schemas=ctx.get("tool_schemas", []),
+        schemas=schemas,
+        guardrails=guardrails,
+        rules_decided=guardrail_runtime.rules_decided(decision),
     )
     if gate.effect == "deny":
         return "refuse", gate.reason or "denied", False
+    if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
+        return "park", decision.reason or "", False
     if gate.effect == "ask" and verdict != "approve":
         return "park", gate.preview or "", False
     if decision.effect is Effect.REQUIRE_APPROVAL or gate.effect == "ask":
@@ -1358,6 +1426,7 @@ async def _finish_elicitation(
             run, ctx, advertised, arguments, strict=True, connection=conn.name
         )
     held_sig = _call_sig(ToolCall(id="held", name=tool, arguments=arguments))
+    guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
     effect, why, on_approval = (
         _held_call_verdict(
             agent=agent,
@@ -1370,6 +1439,7 @@ async def _finish_elicitation(
             # The arguments that will actually be sent, answer included.
             arguments=arguments,
             active_skills=active_skills,
+            guardrails=guardrails,
             stored=pending,
             decisions=decisions,
         )
@@ -1463,10 +1533,19 @@ async def _finish_elicitation(
                 tenant_id=run.tenant_id,
                 agent_id=agent.id,
                 tool_key=conn.name,
-                tool=tool,
-                policy=effective_tool_policies(
-                    dept.frame if dept is not None else {}, pinned["narrowing"] or {}
-                ).get(conn.name),
+                limits=guardrail_runtime.usage_limits(
+                    guardrails,
+                    connection=conn.name,
+                    tool=tool,
+                    tier=_call_tier(
+                        held_tc,
+                        advertised=advertised,
+                        renamed=True,
+                        conn=conn,
+                        schemas=ctx.get("tool_schemas", []),
+                    ),
+                    right=required_right(tool, _manifest_scopes(conn)),
+                ),
             )
             if replayed is None
             else None
@@ -2860,6 +2939,9 @@ async def _step(
     ctx["transcript"] = transcript
     # Before the commit: a local call's approval is claimed here, in the
     # transaction that writes `ctx` back (`_local_allowed`).
+    # The agent's guardrail rules for this /step: the local calls' gate and
+    # the batching hint below are judged as /tools judges the call.
+    step_guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
     local_names, local_ids = await _local_allowed(
         db,
         run,
@@ -2871,6 +2953,7 @@ async def _step(
         pinned=pinned,
         active_skills=active_skills,
         ctx=ctx,
+        guardrails=step_guardrails,
     )
     run.context = ctx
     await db.commit()
@@ -2938,14 +3021,24 @@ async def _step(
                 or registered_edition_tool(t.name) is not None
             ):
                 break
+            offered = next((tool for tool in tools if tool.name == t.name), None)
+            pre_tier = classify_tier(
+                t.name,
+                scopes=scopes,
+                config=cfg,
+                annotations=offered.annotations if offered is not None else None,
+                arguments=strip_justification(t.arguments)[0],
+            )
             pre_decision = _authorize(
                 agent,
                 t,
                 frame=frame,
+                guardrails=step_guardrails,
+                tier=pre_tier,
+                input_schema=offered.parameters if offered is not None else None,
                 skill_tool_names=skill_tool_names,
                 delegation_depth=int(ctx.get("delegation_depth", 0)),
                 skill_thresholds=_skill_guard(active_skills, value_spec)[0],
-                tool_policies=effective_tool_policies(frame, pinned["narrowing"] or {}),
                 connection_key=conn.name if conn is not None else None,
                 tool_scopes=scopes,
                 value_spec=_skill_guard(active_skills, value_spec)[1],
@@ -2956,17 +3049,7 @@ async def _step(
             )
             if pre_decision.effect is not Effect.ALLOW:
                 break
-            offered = next((tool for tool in tools if tool.name == t.name), None)
-            if (
-                classify_tier(
-                    t.name,
-                    scopes=scopes,
-                    config=cfg,
-                    annotations=offered.annotations if offered is not None else None,
-                    arguments=t.arguments,
-                )
-                != "read"
-            ):
+            if pre_tier != "read":
                 break
             # An outward-declared call (spec B8) breaks the run even though
             # required_right would call it "read" too -- batching it would
@@ -2978,10 +3061,12 @@ async def _step(
                 is not None
             ):
                 break
-            if has_usage_limit(
-                effective_tool_policies(frame, pinned["narrowing"] or {}),
-                connection_key=conn.name if conn is not None else None,
+            if guardrail_runtime.usage_limits(
+                step_guardrails,
+                connection=conn.name if conn is not None else None,
                 tool=t.name,
+                tier=pre_tier,
+                right=required_right(t.name, scopes),
             ):
                 break
             tool_tiers[t.id] = "read"
@@ -3103,6 +3188,7 @@ async def _precompute_leading_reads(
     active_ids = {str(s) for s in ctx.get("active_skill_ids", [])}
     active_skills = [s for s in assigned_skills if str(s.skill_version_id) in active_ids]
     schemas = ctx.get("tool_schemas", [])
+    guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
     batch: list[tuple[ToolBody, dict[str, Any]]] = []
     for call in calls:
         if call.local_result is not None:
@@ -3125,14 +3211,24 @@ async def _precompute_leading_reads(
             if isinstance(pair, list) and len(pair) == 2 and str(pair[1]) != call.name:
                 break
         tc = ToolCall(id=call.id, name=call.name, arguments=dict(call.arguments))
+        stripped, _justification = strip_justification(tc.arguments)
+        pre_tier = _call_tier(
+            ToolCall(id=call.id, name=call.name, arguments=stripped),
+            advertised=call.name,
+            renamed=False,
+            conn=conn,
+            schemas=schemas,
+        )
         pre_decision = _authorize(
             agent,
             tc,
             frame=frame,
+            guardrails=guardrails,
+            tier=pre_tier,
+            input_schema=_input_schema(schemas, call.name),
             skill_tool_names=skill_tool_names,
             delegation_depth=int(ctx.get("delegation_depth", 0)),
             skill_thresholds=_skill_guard(active_skills, value_spec)[0],
-            tool_policies=effective_tool_policies(frame, pinned["narrowing"] or {}),
             connection_key=conn.name,
             tool_scopes=scopes,
             value_spec=_skill_guard(active_skills, value_spec)[1],
@@ -3143,23 +3239,7 @@ async def _precompute_leading_reads(
         )
         if pre_decision.effect is not Effect.ALLOW:
             break
-        stripped, _justification = strip_justification(tc.arguments)
-        schema = next(
-            (raw for raw in schemas if isinstance(raw, dict) and raw.get("name") == call.name),
-            None,
-        )
-        annotations = schema.get("annotations") if isinstance(schema, dict) else None
-        typed_annotations = annotations if isinstance(annotations, dict) else None
-        if (
-            classify_tier(
-                call.name,
-                scopes=scopes,
-                config=cfg,
-                annotations=typed_annotations,
-                arguments=stripped,
-            )
-            != "read"
-        ):
+        if pre_tier != "read":
             break
         skip = cfg.get("outward_skip_spec") if isinstance(cfg, dict) else None
         if (
@@ -3167,10 +3247,12 @@ async def _precompute_leading_reads(
             is not None
         ):
             break
-        if has_usage_limit(
-            effective_tool_policies(frame, pinned["narrowing"] or {}),
-            connection_key=conn.name,
+        if guardrail_runtime.usage_limits(
+            guardrails,
+            connection=conn.name,
             tool=call.name,
+            tier=pre_tier,
+            right=required_right(call.name, scopes),
         ):
             # Counted at dispatch, one call at a time: a prefetched call would
             # run before its count.
@@ -3747,10 +3829,19 @@ async def _dispatch_one_tool(
     )
     tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
 
+    guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
+    # Tiered as the B gate tiers it, so the rules judge the tier a held
+    # call's card stores.
+    call_tier = _call_tier(
+        tc, advertised=body.name, renamed=renamed, conn=conn, schemas=ctx.get("tool_schemas", [])
+    )
     decision = _authorize(
         agent,
         tc,
         frame=frame,
+        guardrails=guardrails,
+        tier=call_tier,
+        input_schema=_input_schema(ctx.get("tool_schemas", []), body.name),
         # Both were missing on this path. Without skill_tool_names an assigned
         # skill tool falls through to the frame check and is denied; without
         # delegation_depth the §7 cap always compared against 0, so a delegation
@@ -3758,7 +3849,6 @@ async def _dispatch_one_tool(
         skill_tool_names=skill_tool_names,
         delegation_depth=int(run.context.get("delegation_depth", 0)),
         skill_thresholds=skill_thresholds,
-        tool_policies=effective_tool_policies(frame, pinned["narrowing"] or {}),
         connection_key=conn.name if conn is not None else None,
         tool_scopes=scopes,
         # The active skills' metrics merged in (`_skill_guard`), as the engine does.
@@ -3815,7 +3905,7 @@ async def _dispatch_one_tool(
     if decision.effect is Effect.REQUIRE_APPROVAL:
         if await _approve():
             approved_call = True
-            decision = Decision(Effect.ALLOW, "operator approved")
+            decision = guardrail_runtime.approved(decision)
         elif decisions.get(_call_sig(tc)) == "reject":
             decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
 
@@ -3854,6 +3944,8 @@ async def _dispatch_one_tool(
             pinned=pinned,
             active_skills=active_skills,
             schemas=ctx.get("tool_schemas", []),
+            guardrails=guardrails,
+            rules_decided=guardrail_runtime.rules_decided(decision),
             web_consent=person_web_consent(ctx),
             web_refusal=(
                 web_call_refusal(
@@ -3875,13 +3967,32 @@ async def _dispatch_one_tool(
                 decision = Decision(Effect.DENY, unknown_files)
             elif approved_call or await _approve():
                 approved_call = True
-                decision = Decision(Effect.ALLOW, "operator approved")
+                decision = guardrail_runtime.approved(decision)
             elif decisions.get(_call_sig(tc)) == "reject":
                 decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
             else:
                 decision = Decision(Effect.REQUIRE_APPROVAL, gate_verdict.preview)
         elif gate_verdict.effect == "deny":
             decision = Decision(Effect.DENY, gate_verdict.reason)
+    elif decision.effect is Effect.REQUIRE_APPROVAL and guardrail_runtime.rules_decided(decision):
+        # Held by the agent's rules: the gate's own refusals (a procedure,
+        # read-before-write) still come first -- a person must not be asked
+        # to approve a call that would only be refused. Its posture is the
+        # rules' already.
+        hold_probe = _b_gate(
+            harness,
+            tc,
+            advertised=body.name,
+            renamed=renamed,
+            conn=conn,
+            pinned=pinned,
+            active_skills=active_skills,
+            schemas=ctx.get("tool_schemas", []),
+            guardrails=guardrails,
+            rules_decided=True,
+        )
+        if hold_probe.effect == "deny":
+            decision = Decision(Effect.DENY, hold_probe.reason)
 
     if (
         decision.effect is Effect.REQUIRE_APPROVAL
@@ -3891,8 +4002,13 @@ async def _dispatch_one_tool(
                 tenant_id=run.tenant_id,
                 agent_id=agent.id,
                 tool_key=conn.name,
-                tool=tc.name,
-                policy=effective_tool_policies(frame, pinned["narrowing"] or {}).get(conn.name),
+                limits=guardrail_runtime.usage_limits(
+                    guardrails,
+                    connection=conn.name,
+                    tool=tc.name,
+                    tier=call_tier,
+                    right=required_right(tc.name, scopes),
+                ),
             )
         )
     ):
@@ -4015,7 +4131,20 @@ async def _dispatch_one_tool(
                 "arguments": tc.arguments,
                 "justification": justification,
                 "run_id": str(run.id),
-                "preview": gate_verdict.preview if gate_verdict is not None else "",
+                # Held by the rules before the gate ran: the same question
+                # the gate would ask.
+                "preview": (
+                    gate_verdict.preview
+                    if gate_verdict is not None
+                    else harness.preview(
+                        tc,
+                        connection=conn.name if conn is not None else "oc8",
+                        config=cfg,
+                        record_label=describe_focus(tc.name, tc.arguments, focus_spec) or "",
+                    )
+                    if guardrail_runtime.rules_decided(decision)
+                    else ""
+                ),
                 # A web-access ask: the host (or `web_search`) it is about,
                 # with what "always allow" reads (approvals.allow_rules), as
                 # the in-process engine stores them: its tier, and the
@@ -4032,6 +4161,32 @@ async def _dispatch_one_tool(
                         ),
                     }
                     if gate_verdict is not None and gate_verdict.scope is not None
+                    else {
+                        # Any other held call: its tier and connection, as the
+                        # engine stores them (`engine._card_connection`), so
+                        # "Immer erlauben" is offered alike in both runtimes.
+                        "risk_tier": call_tier,
+                        **(
+                            {"connection_id": None}
+                            if is_control_call and not is_edition_call
+                            else {"connection_id": str(conn.id)}
+                            if conn is not None and not is_control_call
+                            else {}
+                        ),
+                    }
+                ),
+                # Why the call is held, for "Immer erlauben"
+                # (`guardrails.card_rule`), as the in-process engine stores it.
+                **(
+                    {"guardrail": held_by}
+                    if (
+                        held_by := card_guardrail(
+                            decision.context,
+                            connection=conn.name if conn is not None else None,
+                            tool=tc.name,
+                            gate=gate_verdict,
+                        )
+                    )
                     else {}
                 ),
                 **({"record_url": link} if link else {}),
@@ -4091,8 +4246,6 @@ async def _dispatch_one_tool(
         return ToolResult(status="waiting_for_approval", output=decision.reason or "")
 
     definition = pinned["definition"] if isinstance(pinned["definition"], dict) else {}
-    raw_b5_grants = definition.get("b5_grants")
-    b5_grants = raw_b5_grants if isinstance(raw_b5_grants, list) else []
     # Ledger outward attribution must follow the tool that actually ran.
     # B4 may replace tc with ask_user / request_decision; keep the gated name.
     gated_tool_name = tc.name
@@ -4101,9 +4254,8 @@ async def _dispatch_one_tool(
         and simulated is None
         and gate_verdict is not None
         and should_clarify(
-            tier=gate_verdict.tier,
-            autonomy=autonomy_of(definition),
-            granted=gate_verdict.tier in b5_grants,
+            gate_verdict.tier,
+            allowed_unasked=gate_verdict.effect == "allow" and not approved_call,
             clarify_enabled=definition.get("clarify_before_irreversible") is not False,
             already_done=harness.state.clarification_done,
         )
@@ -4365,7 +4517,13 @@ async def _dispatch_one_tool(
     elif decision.effect is Effect.DENY:
         reason = decision.reason or "denied"
         output = f"ERROR: {reason}"
-        denied = tool_denied(decision, frame=frame, agent=agent, conn=conn)
+        denied = tool_denied(
+            decision,
+            frame=frame,
+            agent=agent,
+            conn=conn,
+            narrowing=pinned["narrowing"] or {},
+        )
         if denied is not None:
             # The PDP's reason stays on the call record; the model reads the
             # sentence it can pass on.
@@ -4441,10 +4599,9 @@ async def _dispatch_one_tool(
             tenant_id=run.tenant_id,
             agent_id=agent.id,
             tool_key=conn.name,
-            tool=tc.name,
             # A replay is not a new call: it gets its first result back, even
             # at the limit, and counts nothing.
-            policy=None
+            limits=()
             if (
                 early_replay := await replay_for(
                     db,
@@ -4456,7 +4613,13 @@ async def _dispatch_one_tool(
                 )
             )
             is not None
-            else effective_tool_policies(frame, pinned["narrowing"] or {}).get(conn.name),
+            else guardrail_runtime.usage_limits(
+                guardrails,
+                connection=conn.name,
+                tool=tc.name,
+                tier=call_tier,
+                right=required_right(tc.name, scopes),
+            ),
         )
     ).refusal is not None:
         # Last before the call: anything refused above never used up the

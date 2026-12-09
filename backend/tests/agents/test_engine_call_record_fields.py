@@ -218,7 +218,10 @@ async def test_a_frame_denial_is_recorded_on_the_run_and_told_plainly(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The department frame withholds fs_write (`only`): the run records which
-    tool and where it is allowed, and the model reads one plain sentence."""
+    tool and where it is allowed, and the model reads one plain sentence. A
+    shared frame's `only` is the agent's own rule now (a `never` on the tool,
+    copied from the dormant frame), so the person is sent to the agent's
+    guardrails."""
     monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: _ScriptedRouter())
 
     async def _never(name: str, arguments: dict[str, Any]) -> str:
@@ -249,13 +252,13 @@ async def test_a_frame_denial_is_recorded_on_the_run_and_told_plainly(
 
     entry = result.tool_calls[-1]
     assert entry["state"] == "denied"
-    assert "department does not allow the tool 'fs_write'" in entry["result"]
-    # The call record keeps the PDP's own reason; only the model gets the sentence.
-    assert entry["reason"] == "'coding' does not grant the tool 'fs_write' in this frame"
+    assert "this agent's guardrails do not allow the tool 'fs_write'" in entry["result"]
+    # The call record keeps the decision's own reason; only the model gets the sentence.
+    assert entry["reason"].startswith("'fs_write' on 'coding' is never allowed"), entry
     async with app_session(tenant) as db:
         stored = await db.get(m.AgentRun, run_id)
         assert stored is not None
         denied = stored.context["tool_denied"]
     assert denied["tool"] == "fs_write"
-    assert denied["reason"] == "tool_not_in_frame"
-    assert denied["scope"] == "department"
+    assert denied["reason"] == "guardrail_never"
+    assert denied["scope"] == "agent"

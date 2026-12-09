@@ -104,9 +104,11 @@ gate does not read that list. A tool of a connection without a capa manifest
 is classified as needing `modify` (`authz/pdp.py`'s `required_right`), which is
 what `write_file` needs anyway.
 
-What does gate the call is the agent's **department frame**: it needs a `tools`
-entry keyed by the connection's `name`, switched on and granting `modify`
-(an agent's own narrowing can only tighten it). Without one the call is denied
+What assigns the connection is the agent's **department frame**: it needs a
+`tools` entry keyed by the connection's `name`, switched on and granting
+`modify`. What the agent may then do on it is the agent's rules ("Was darf
+er?"); a new agent starts on the basic setting *Ausgewogen*, under which a
+change such as `write_file` runs without asking. Without one the call is denied
 with "no grant for 'Filesystem' in this frame". The entry looks like
 `"Filesystem": {"enabled": true, "read": true, "modify": true}`. It can be set
 with `PUT /api/v1/departments/<DEPT_ID>/tools` (body `{"tools": {...}}`), which
@@ -129,8 +131,8 @@ curl -s -X POST localhost:8099/api/v1/agents -H "authorization: Bearer $T" -H 'c
 curl -s -X POST localhost:8099/api/v1/agents/<AGENT_ID>/lifecycle -H "authorization: Bearer $T" -d '{"action":"start"}'
 ```
 
-Note: MCP tools are authorized by the agent's **department frame** (and the
-agent's own narrowing), keyed by the connection's name — see the end of §4.
+Note: MCP tools are assigned by the agent's **department frame**, keyed by the
+connection's name — see the end of §4 — and authorized by the agent's rules.
 The connection's `scopes` list does not grant anything.
 
 ## 6. Run a task with the MCP connection

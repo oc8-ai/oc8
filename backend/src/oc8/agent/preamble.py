@@ -41,7 +41,6 @@ from oc8.agent.harness.prompts import (
 from oc8.agent.provenance import RULE as PROVENANCE_RULE
 from oc8.agent.provenance import fence
 from oc8.authz.authority import authority_for_member
-from oc8.authz.pdp import effective_tool_policies, reachable_connections
 from oc8.authz.permissions import (
     AGENT,
     APPROVAL,
@@ -65,6 +64,7 @@ from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
 from oc8.copilot.member_skills import member_loaded_skills
 from oc8.copilot.notes import member_behind_run_task
+from oc8.guardrails.runtime import reachable_of
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import granted_kb_ids, lending_departments, retrieve_kb_context
 from oc8.memory.router import retrieve_context
@@ -241,13 +241,13 @@ AGENT_WEB_SEARCH_NOTE = (
 ROSTER_TOOL_LIMIT = 8
 
 
-async def _published_narrowings(
+async def _published_payloads(
     db: AsyncSession, agents: list[m.Agent]
 ) -> dict[uuid.UUID, Mapping[str, Any]]:
-    """Each agent's PUBLISHED narrowing (`resolve_version`'s source, a draft
-    grants nothing), in one query for the whole roster. An agent never
-    published, or a version that predates the column, reads its row -- the
-    same fallback `resolve_version` takes."""
+    """Each agent's PUBLISHED narrowing and guardrail rules (`resolve_version`'s
+    source, a draft grants nothing), in one query for the whole roster. An
+    agent never published, or a version that predates a field, reads its row
+    -- the same fallback `resolve_version` takes."""
     from oc8.agents.versioning import version_payload
 
     version_ids = [a.current_version_id for a in agents if a.current_version_id is not None]
@@ -263,16 +263,21 @@ async def _published_narrowings(
     for a in agents:
         version = versions.get(a.current_version_id) if a.current_version_id else None
         payload = version_payload(version) if version is not None else {}
-        out[a.id] = (payload["narrowing"] if "narrowing" in payload else a.narrowing) or {}
+        out[a.id] = {
+            "narrowing": (payload["narrowing"] if "narrowing" in payload else a.narrowing) or {},
+            "guardrails": payload["guardrails"] if "guardrails" in payload else a.guardrails,
+            "definition": (payload["definition"] if "definition" in payload else a.definition)
+            or {},
+        }
     return out
 
 
-def _tools_note(department: m.Department, narrowing: Mapping[str, Any]) -> str:
-    """` — tools: a, b` -- the tool keys enabled for the agent (its
-    department's frame intersected with its narrowing), sorted, at most
+def _tools_note(department: m.Department, payload: Mapping[str, Any]) -> str:
+    """` — tools: a, b` -- the connections the agent can reach (its
+    assignment, less what its rules or its admin set to `never` outright,
+    `oc8.guardrails.runtime.reachable`), sorted, at most
     `ROSTER_TOOL_LIMIT`. Keys, not labels: the model calls tools by key."""
-    policies = effective_tool_policies(dict(department.frame or {}), dict(narrowing))
-    keys = sorted(key for key, policy in policies.items() if policy.enabled)
+    keys = reachable_of(payload, dict(department.frame or {}))
     if not keys:
         return ""
     shown = ", ".join(keys[:ROSTER_TOOL_LIMIT])
@@ -354,11 +359,11 @@ async def roster_block(
             rows = [(a, dept) for a, dept in rows if dept.kind != DEPARTMENT_KIND_PERSONAL]
         if not rows:
             return None
-        narrowings = await _published_narrowings(db, [a for a, _ in rows])
+        payloads = await _published_payloads(db, [a for a, _ in rows])
         lines = [
             f"- {a.id}: {a.name} ({dept.name}"
             + (f", {a.role_title})" if a.role_title else ")")
-            + _tools_note(dept, narrowings[a.id])
+            + _tools_note(dept, payloads[a.id])
             for a, dept in rows
         ]
         if person is not None:
@@ -667,12 +672,21 @@ async def build_run_preamble(
     department = await db.get(m.Department, agent.department_id)
     department_name = department.name if department is not None else "unassigned"
 
-    # The systems whose tools can actually be offered (authz.pdp.offers_tool),
-    # not every key the frame names: a connection switched off for the
-    # department or the agent, or granting nothing, is not reachable, and
-    # naming it sends the model looking for tools it never gets.
-    narrowing = (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
-    connection_names = reachable_connections(effective_tool_policies(frame, narrowing))
+    # The systems whose tools can actually be offered
+    # (oc8.guardrails.runtime.reachable), not every key the frame names: a
+    # connection switched off for the department or the agent, granting
+    # nothing, or set to `never` outright is not reachable, and naming it
+    # sends the model looking for tools it never gets.
+    reach_payload: Mapping[str, Any] = (
+        pinned
+        if pinned is not None
+        else {
+            "narrowing": agent.narrowing or {},
+            "guardrails": agent.guardrails,
+            "definition": agent.definition or {},
+        }
+    )
+    connection_names = reachable_of(reach_payload, frame)
     connection_details: dict[str, str] = {}
     if connection_names:
         # The tool's one row, whichever department the agent sits in (the

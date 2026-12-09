@@ -458,6 +458,18 @@ async def tools(
     return list(entry.session.tools)
 
 
+def warm_tools(connection_id: uuid.UUID, *, now: dt.datetime | None = None) -> list[Any] | None:
+    """The tools a connection listed, when this process holds a live session
+    to it that has not aged out; None otherwise. Never opens one: a reader
+    that only shows the listing (the guardrail action catalog) must not
+    start a server for it."""
+    entry = _LIVE.get(connection_id)
+    stamp = now or dt.datetime.now(tz=dt.UTC)
+    if entry is None or stamp - entry.opened_at > MAX_AGE:
+        return None
+    return list(entry.session.tools)
+
+
 async def resources(
     connection_id: uuid.UUID,
     *,

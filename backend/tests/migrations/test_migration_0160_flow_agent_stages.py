@@ -66,7 +66,8 @@ def _approval(conn: sa.Connection, action_type: str, agent_id: uuid.UUID | None)
 
 
 def _count(conn: sa.Connection, sql: str) -> int:
-    return int(conn.execute(sa.text(sql)).scalar() or 0)
+    # Only this test's tenant: other suites commit rows into the shared database.
+    return int(conn.execute(sa.text(sql), {"t": _TENANT}).scalar() or 0)
 
 
 def test_upgrade_allows_flow_rows_and_downgrade_removes_them(pg_url: str) -> None:
@@ -101,16 +102,23 @@ def test_upgrade_allows_flow_rows_and_downgrade_removes_them(pg_url: str) -> Non
                     _approval(conn, "tool_send", None)
 
             module.downgrade()
-            runs_left = _count(conn, "SELECT count(*) FROM agent_run WHERE source = 'flow'")
-            manual_left = _count(conn, "SELECT count(*) FROM agent_run WHERE source = 'manual'")
+            runs_left = _count(
+                conn, "SELECT count(*) FROM agent_run WHERE source = 'flow' AND tenant_id = :t"
+            )
+            manual_left = _count(
+                conn, "SELECT count(*) FROM agent_run WHERE source = 'manual' AND tenant_id = :t"
+            )
             status = conn.execute(
                 sa.text("SELECT status FROM flow_run WHERE id = :i"), {"i": rejected}
             ).scalar()
             null_agent = _count(
-                conn, "SELECT count(*) FROM approval_request WHERE agent_id IS NULL"
+                conn,
+                "SELECT count(*) FROM approval_request WHERE agent_id IS NULL AND tenant_id = :t",
             )
             kept = _count(
-                conn, "SELECT count(*) FROM approval_request WHERE action_type = 'tool_send'"
+                conn,
+                "SELECT count(*) FROM approval_request WHERE action_type = 'tool_send' "
+                "AND tenant_id = :t",
             )
             has_col = _count(
                 conn,

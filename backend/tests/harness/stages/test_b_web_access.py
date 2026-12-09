@@ -18,6 +18,7 @@ from oc8.agent.harness.stages.b_web_access import (
     web_access_verdict,
 )
 from oc8.agent.harness.state import HarnessState
+from oc8.guardrails.model import BasicSetting
 from oc8.modelrouter import ToolCall
 
 
@@ -31,7 +32,7 @@ def harness_factory() -> Callable[[], Harness]:
 
 
 def _gate(
-    h: Harness, tc: ToolCall, *, tier: str = "read", autonomy: str = "default"
+    h: Harness, tc: ToolCall, *, tier: str = "read", basic: BasicSetting = "ausgewogen"
 ) -> GateVerdict:
     return h.gate(
         tc,
@@ -39,8 +40,8 @@ def _gate(
         ledger=h.state.ledger,
         connection="oc8",
         config={},
-        autonomy=autonomy,
-        granted=False,
+        basic=basic,
+        rules_decided=False,
         record_label="",
         identity=None,
     )
@@ -105,7 +106,7 @@ def test_a_fetch_without_a_url_is_left_to_the_tool_and_a_bad_one_is_refused() ->
 
 def test_gate_asks_even_for_an_autonomous_agent(harness_factory: Callable[[], Harness]) -> None:
     h = harness_factory()
-    v = _gate(h, _tc("fetch_url", url="https://example.com"), autonomy="autonomous")
+    v = _gate(h, _tc("fetch_url", url="https://example.com"), basic="selbststaendig")
     assert v.effect == "ask"
     assert v.scope == "example.com"
 
@@ -235,8 +236,8 @@ def test_the_gate_reads_the_persons_consent() -> None:
         ledger=h.state.ledger,
         connection="oc8",
         config={},
-        autonomy="default",
-        granted=False,
+        basic="ausgewogen",
+        rules_decided=False,
         record_label="",
         identity=None,
         web_consent=frozenset({"docs.example.org"}),
@@ -305,8 +306,8 @@ def test_a_connections_own_web_tool_is_neither_gated_nor_recorded() -> None:
         ledger=h.state.ledger,
         connection="crm",
         config={},
-        autonomy="default",
-        granted=False,
+        basic="ausgewogen",
+        rules_decided=False,
         record_label="",
         identity=None,
         web_core=False,

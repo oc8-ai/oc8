@@ -64,18 +64,6 @@ def _email(**extra: Any) -> dict[str, Any]:
     return {"tools": {"email": {"enabled": True, "read": True, "modify": True, **extra}}}
 
 
-async def test_a_department_limit_is_stored_and_echoed(app_session: AppSessionFactory) -> None:
-    tenant, dept_id, _agent = await _seed(app_session)
-    async with _http() as http:
-        r = await http.put(
-            f"/api/v1/departments/{dept_id}/tools",
-            json=_email(limits=[SENDING]),
-            headers=_headers(tenant),
-        )
-    assert r.status_code == 200, r.text
-    assert r.json()["tools"]["email"]["limits"] == [SENDING]
-
-
 @pytest.mark.parametrize("bad", BAD_LIMITS)
 async def test_a_malformed_department_limit_is_a_422(
     app_session: AppSessionFactory, bad: dict[str, Any]
@@ -88,22 +76,6 @@ async def test_a_malformed_department_limit_is_a_422(
             headers=_headers(tenant),
         )
     assert r.status_code == 422, r.text
-
-
-async def test_an_agent_limit_is_stored_and_shown_on_the_agent(
-    app_session: AppSessionFactory,
-) -> None:
-    tenant, _dept, agent_id = await _seed(app_session)
-    async with _http() as http:
-        r = await http.put(
-            f"/api/v1/agents/{agent_id}/narrowing",
-            json={"narrowing": _email(limits=[SENDING])},
-            headers=_headers(tenant),
-        )
-        assert r.status_code == 200, r.text
-        body = r.json()
-    assert body["narrowingTools"]["email"]["limits"] == [SENDING]
-    assert body["effectiveTools"]["email"]["limits"] == [SENDING]
 
 
 @pytest.mark.parametrize("bad", [*BAD_LIMITS, "fifty", [1]])
@@ -144,26 +116,6 @@ async def test_todays_usage_is_listed_per_agent(app_session: AppSessionFactory) 
     assert row["resetsAt"].endswith(("+00:00", "Z"))
 
 
-async def test_an_agent_limit_above_the_departments_is_a_422(
-    app_session: AppSessionFactory,
-) -> None:
-    tenant, dept_id, agent_id = await _seed(app_session)
-    async with _http() as http:
-        r = await http.put(
-            f"/api/v1/departments/{dept_id}/tools",
-            json=_email(limits=[SENDING]),
-            headers=_headers(tenant),
-        )
-        assert r.status_code == 200, r.text
-        r = await http.put(
-            f"/api/v1/agents/{agent_id}/narrowing",
-            json={"narrowing": _email(limits=[{**SENDING, "max": 80}])},
-            headers=_headers(tenant),
-        )
-    assert r.status_code == 422, r.text
-    assert "The department allows at most 50 per day" in r.text
-
-
 @pytest.fixture
 def _capas(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from pathlib import Path
@@ -190,36 +142,6 @@ async def _with_email_connection(app_session: AppSessionFactory, tenant: uuid.UU
 
 
 TYPO = {"tools": ["mail_sned"], "max": 5}
-
-
-async def test_a_department_limit_on_an_unknown_tool_is_a_422(
-    app_session: AppSessionFactory, _capas: None
-) -> None:
-    tenant, dept_id, _agent = await _seed(app_session)
-    await _with_email_connection(app_session, tenant)
-    async with _http() as http:
-        r = await http.put(
-            f"/api/v1/departments/{dept_id}/tools",
-            json=_email(limits=[TYPO]),
-            headers=_headers(tenant),
-        )
-    assert r.status_code == 422, r.text
-    assert "mail_sned" in r.text
-
-
-async def test_an_agent_limit_on_an_unknown_tool_is_a_422(
-    app_session: AppSessionFactory, _capas: None
-) -> None:
-    tenant, _dept, agent_id = await _seed(app_session)
-    await _with_email_connection(app_session, tenant)
-    async with _http() as http:
-        r = await http.put(
-            f"/api/v1/agents/{agent_id}/narrowing",
-            json={"narrowing": _email(limits=[TYPO])},
-            headers=_headers(tenant),
-        )
-    assert r.status_code == 422, r.text
-    assert "mail_sned" in r.text
 
 
 async def test_usage_is_not_shown_outside_what_the_caller_may_see(

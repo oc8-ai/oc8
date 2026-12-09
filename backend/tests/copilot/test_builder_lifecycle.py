@@ -163,20 +163,29 @@ async def test_selections_the_member_may_not_use_are_refused(
             "narrowing": {"tools": {"odoo": {"password": "x"}}},
         },
         {
-            "type": "agent.guardrail.set",
+            "type": "agent.guardrails.set",
             "agentRef": "$new",
-            "connectionName": "odoo",
-            "function": "create_invoice",
-            "decision": "with_limits",
-            "conditions": [
+            "upsert": [
                 {
-                    "attribute": "amount",
-                    "datatype": "number",
-                    "operator": "lt",
-                    "value": {"api_key": "sk-1"},
-                    "then": "approval_required",
+                    "id": "r",
+                    "scope": {"connection": "odoo"},
+                    "state": None,
+                    "conditions": [
+                        {
+                            "field": {"source": "capa", "key": "amount"},
+                            "type": "text",
+                            "op": "eq",
+                            "value": "api_key=sk-1",
+                            "then": "approval",
+                        }
+                    ],
                 }
             ],
+        },
+        {
+            "type": "agent.guardrails.set",
+            "agentRef": "$new",
+            "upsert": [{"id": "r", "text": "Nutze password=hunter2 für Odoo."}],
         },
     ],
 )
@@ -200,11 +209,9 @@ async def test_a_connection_outside_the_department_frame_is_refused(
         ops = [
             *invoice_checker_ops(office),
             {
-                "type": "agent.guardrail.set",
+                "type": "agent.guardrails.set",
                 "agentRef": "$new",
-                "connectionName": "hubspot",
-                "function": "create_deal",
-                "decision": "approval_required",
+                "upsert": [{"id": "r", "scope": {"connection": "hubspot"}, "state": "approval"}],
             },
         ]
         with pytest.raises(BuilderInvalid) as caught:

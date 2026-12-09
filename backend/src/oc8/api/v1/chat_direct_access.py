@@ -8,11 +8,12 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental
+from oc8.api.v1._always_allow import apply_always_allow, plan_always_allow
 from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
 from oc8.approvals import (
     AgentNotOffered,
@@ -29,7 +30,7 @@ from oc8.approvals import (
     load_direct_access_card,
     member_direct_access_cards,
 )
-from oc8.approvals.allow_rules import NotEligible, create_rule_from_approval, rule_eligible
+from oc8.approvals.allow_rules import NotEligible
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.service import get_session
@@ -92,13 +93,21 @@ async def decide_direct_access(
     approval_id: uuid.UUID,
     body: ApprovalDecisionRequest,
     db: DbSession,
+    request: Request,
     actor: _ChatActor,
 ) -> ApprovalDTO:
     approval = await load_direct_access_card(db, approval_id, member_id=actor.member.id)
     if approval is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found")
     allow = body.always_allow and body.decision == "approve"
-    if allow and (body.agent_id is not None or not rule_eligible(approval)):
+    # The person's own standing approval: the chat card never adds a rule to
+    # the agent (`_always_allow`).
+    always = (
+        await plan_always_allow(request, db, actor, approval, as_rule=False)
+        if allow and body.agent_id is None
+        else None
+    )
+    if allow and always is None:
         # Before deciding: a refused rule must not leave a decision behind.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE)
     try:
@@ -129,13 +138,15 @@ async def decide_direct_access(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except EffectRefused as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    if allow:
+    rule_pending: bool | None = None
+    if always is not None:
         try:
             # Same transaction as the decision: both stand, or neither.
-            await create_rule_from_approval(db, approval=result.approval, member_id=actor.member.id)
+            rule_pending = await apply_always_allow(db, actor, result.approval, always)
         except NotEligible as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE) from exc
     dto = approval_to_dto(result.approval)
+    dto.rule_pending = rule_pending
     dto.resumed = result.resumed_run_id is not None
     if (
         dto.direct_access is not None

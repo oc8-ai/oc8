@@ -27,9 +27,9 @@ guardrails and the triggers.
   is assigned when its capa is enabled, and left out otherwise.
 - **One trigger per platform you choose**, "on a new message", listening on
   the bot login you picked.
-- **Approval before every reply.** The bot starts with what each chat capa
-  calls *Approval before posting*, narrowed to what answering needs: it reads
-  freely, and each reply or reaction waits in **My work** for a person. It
+- **Approval before every reply.** The bot starts with rules narrowed to
+  what answering needs: it reads freely, and each reply or reaction waits in
+  **My work** for a person. It
   has no tool to start a conversation, write a direct message on its own,
   post a file, edit or delete.
 
@@ -87,16 +87,18 @@ Start with approval: for the first days, read what the bot would have
 answered. When the answers are right, an administrator lets it answer
 without asking:
 
-1. Open the agent → **Access & Permissions** (the tools).
-2. For **Discord** (and **Slack**), choose the guardrail preset **Answer on
-   its own, max 200 replies a day** and save.
+1. Open the agent → **Tools & Access** → **Was darf er?**.
+2. Set the reply and reaction actions of **Discord** (and **Slack**) to
+   **Selbstständig**.
+3. Add the rules "höchstens 200 pro Tag" for the reply action and
+   "höchstens 500 pro Tag" for the reaction action (**Gilt für** set to that
+   action), and save and publish.
 
-With that preset the bot reads, replies and reacts without approval, up to
-200 replies and 500 reactions per day and agent; it still cannot start
-conversations, send direct messages or files, edit or delete. Choose
-**Approval before posting** to go back. The department's own tool settings
-are the ceiling: a department that requires approval for these tools keeps
-requiring it, whatever the agent is set to.
+The bot then reads, replies and reacts without approval, up to those daily
+caps; its other actions stay as the template set them. Set the two rows
+back to **Mit Freigabe** to go back. What the agent's rules say holds: a
+shared department's tool settings no longer override them (see
+[Departments](../ui/departments.md#old-limits-and-personal-departments)).
 
 Keep approval on for a bot that can read knowledge you would not publish:
 oc8 does not stop a run that read restricted material from posting (see the
@@ -130,7 +132,7 @@ oc8 does not stop a run that read restricted material from posting (see the
   minute (`OC8_EVENT_POLL_SECONDS`, 60 by default). Expect an answer about a
   minute after the question plus the time the agent needs — and, with
   approval on, only after somebody approved it.
-- **The daily cap** of *Answer on its own* (200 replies) bounds a loop or a
+- **The daily cap** (the "höchstens … pro Tag" rule) bounds a loop or a
   flood; approval bounds it by the people approving.
 
 ## Limits

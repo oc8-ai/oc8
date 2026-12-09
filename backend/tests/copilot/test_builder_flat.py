@@ -23,6 +23,12 @@ MODEL = str(uuid.uuid4())
 SKILL = str(uuid.uuid4())
 FRAME = {"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}}
 MISSION = "Prüft jeden Morgen offene Rechnungen."
+ODOO = {"enabled": True, "read": True, "modify": True}
+RULE = {
+    "id": "invoice",
+    "scope": {"connection": "odoo", "tool": "create_invoice"},
+    "state": "approval",
+}
 
 
 def _flat(**overrides: Any) -> dict[str, Any]:
@@ -35,9 +41,8 @@ def _flat(**overrides: Any) -> dict[str, Any]:
         "skillIds": [SKILL],
         "schedule": "0 7 * * 1-5",
         "systems": ["odoo"],
-        "limits": [
-            {"system": "odoo", "function": "create_invoice", "decision": "approval_required"}
-        ],
+        "basic": "vorsichtig",
+        "rules": [RULE],
     }
     fields.update(overrides)
     return fields
@@ -52,6 +57,7 @@ def _explicit() -> list[dict[str, Any]]:
             "name": "Rechnungsprüfer",
             "roleTitle": "Buchhaltung",
             "mission": MISSION,
+            "guardrails": {"rules": [RULE], "basic": "vorsichtig"},
         },
         {"type": "agent.model.switch", "agentRef": "$new", "modelConfigId": MODEL},
         {"type": "agent.skill.assign", "agentRef": "$new", "skillVersionId": SKILL},
@@ -65,14 +71,7 @@ def _explicit() -> list[dict[str, Any]]:
         {
             "type": "agent.narrowing.set",
             "agentRef": "$new",
-            "narrowing": {"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}},
-        },
-        {
-            "type": "agent.guardrail.set",
-            "agentRef": "$new",
-            "connectionName": "odoo",
-            "function": "create_invoice",
-            "decision": "approval_required",
+            "narrowing": {"tools": {"odoo": ODOO}},
         },
     ]
 
@@ -167,20 +166,33 @@ def test_left_out_optional_fields_add_no_steps() -> None:
     assert flat_operations(_flat(skillIds=SKILL))[2]["skillVersionId"] == SKILL, "one id"
 
 
-def test_a_system_never_gets_more_than_the_frame_grants() -> None:
-    ops = flat_operations(_flat(limits=None), frame=None)
-    assert ops[-1]["narrowing"] == {
-        "tools": {"odoo": {"enabled": True, "read": False, "modify": False}}
-    }
+def test_a_system_is_only_assigned() -> None:
+    """A narrowing only assigns (`guardrails.assignment`): what the agent may
+    do on a system is its rules -- the department's, which it starts from,
+    and its own."""
+    ops = flat_operations(_flat(rules=None, basic=None), frame=FRAME)
+    assert ops[-1]["narrowing"] == {"tools": {"odoo": ODOO}}
+    assert "guardrails" not in ops[0]
 
 
-def test_a_system_the_frame_does_not_list_may_read_but_not_write() -> None:
-    """An agent-exclusive grant (pdp.narrowing_within_frame): reading on,
-    writes stay off until a person grants them."""
-    ops = flat_operations(_flat(limits=None), frame={"tools": {"microsoft365": {"enabled": True}}})
-    assert ops[-1]["narrowing"] == {
-        "tools": {"odoo": {"enabled": True, "read": True, "modify": False}}
+@pytest.mark.parametrize("frame", [None, {"tools": {"microsoft365": {"enabled": True}}}])
+def test_a_system_the_frame_does_not_list_may_read_but_not_change(
+    frame: dict[str, Any] | None,
+) -> None:
+    """An agent-exclusive grant: reading on, changes off until a person allows
+    them on the agent's page -- as a rule of its own."""
+    ops = flat_operations(_flat(rules=None, basic=None), frame=frame)
+    assert ops[-1]["narrowing"] == {"tools": {"odoo": ODOO}}
+    assert ops[0]["guardrails"] == {
+        "rules": [
+            {
+                "id": "oc8-system-odoo-change",
+                "scope": {"connection": "odoo", "kind": "change"},
+                "state": "never",
+            }
+        ]
     }
+    _stored(ops)
 
 
 @pytest.mark.parametrize(
@@ -208,8 +220,11 @@ def test_a_bad_create_field_is_refused_like_the_explicit_form(
         ({"skillIds": ["not-an-id"]}, 2),
         ({"schedule": "x" * 300}, 3),
         ({"timezone": "Mars/Olympus"}, 3),
-        ({"limits": [{"system": "odoo", "function": "f", "decision": "maybe"}]}, 5),
-        ({"limits": [{"system": "odoo", "function": "f", "decision": "not_allowed", "x": 1}]}, 5),
+        ({"rules": [{"id": "r", "state": "maybe"}]}, 0),
+        ({"rules": [{**RULE, "x": 1}]}, 0),
+        ({"rules": [{**RULE, "risk_acknowledged": True}]}, 0),
+        ({"rules": [RULE, RULE]}, 0),
+        ({"basic": "wild"}, 0),
     ],
 )
 def test_a_bad_setting_is_refused_at_its_step(flat: dict[str, Any], step: int) -> None:
@@ -224,7 +239,7 @@ def test_a_bad_setting_is_refused_at_its_step(flat: dict[str, Any], step: int) -
         ({"departmentId": None, "name": ""}, "missing_agent"),
         (_flat(model=MODEL), "unknown_field"),
         (_flat(skillIds=7), "invalid"),
-        (_flat(limits=["odoo"]), "invalid"),
+        (_flat(rules=["odoo"]), "invalid"),
         ("not an object", "invalid"),
     ],
 )
