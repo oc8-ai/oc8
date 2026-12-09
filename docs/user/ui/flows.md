@@ -42,8 +42,9 @@ Any stage can also end `skipped`, when its condition is not true.
 
 Agent and for-each stages only offer published agents that run on a built-in
 runtime. The instruction is a template of at most 2,000 characters once filled
-in; the instruction of a stage that comes after a for-each stage may be up to
-12,000 characters, so it can hold the table.
+in; the instruction of an agent stage that comes after a for-each stage may be
+up to 12,000 characters, so it can hold the table. A for-each stage's own
+instruction stays at 2,000 characters per item.
 
 ### List results
 
@@ -213,11 +214,18 @@ handover     handoff   after: [check_each.failed]
 - 1 to 1,000 items per stage; the agent's token cap is 50,000 tokens per item.
   If it is reached the stage ends `failed` ("token cap reached") and keeps the
   partial table.
-- If the agent is paused or archived, the organisation is inactive or a budget
-  is used up, the batch waits ("paused: <reason>" in the run view) and resumes
-  by itself once the cause is gone.
-- Reach is checked again for every item, so an item fails with a readable
-  reason if the person who started the run has lost the right to start the agent.
+- If the agent is paused, the organisation is inactive or a budget is used up,
+  the batch waits ("paused: <reason>" in the run view) and resumes by itself
+  once the cause is gone.
+- If the agent is archived, the batch ends and the stage ends `failed` ("The
+  agent was archived"); add an `after: <stage>.failed` path if the run must go
+  on.
+- Reach is checked again before every item: if the person who started the run
+  has lost the right to start the agent, the stage ends `failed` with the reason
+  and the remaining items are skipped.
+- Items: at most 50 fields per item, field names up to 100 characters, values up
+  to 2,000 characters. The names `task`, `status`, `error` and `run` are taken,
+  and an item field may not share its name with a result field.
 - Cancelling the run cancels the batch; finished items stay in the table.
 
 ## Rights
