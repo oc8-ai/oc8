@@ -273,10 +273,19 @@ msgstr ""
 msgid "a deleting or irreversible action may only run on its own after you confirm it."
 msgstr ""
 
+msgid "A failed attempt (no result, an error, past its time limit) starts again up to 3 times; the time limit counts per attempt, only while the run is working."
+msgstr ""
+
+msgid "A failed item starts again up to 3 times; the time limit counts per item, only while its run is working."
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
 msgid "A field's type can't change; add a new field instead."
+msgstr ""
+
+msgid "A flow runs this batch: it resumes by itself and can only be cancelled."
 msgstr ""
 
 msgid "a former member"
@@ -289,6 +298,12 @@ msgid "A guardrail for this action has not been checked yet, so it needs approva
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
+msgstr ""
+
+msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] or [{\"name\": \"a\"}, {\"name\": \"b\"}]."
+msgstr ""
+
+msgid "A list result field of an earlier agent stage; let this stage wait for it."
 msgstr ""
 
 msgid "A message for after the answer is text only. Remove the attachments, or send them once it's done."
@@ -327,6 +342,9 @@ msgid "A skill is no longer available."
 msgstr "Denne runtime er ikke længere tilgængelig."
 
 msgid "A skill needs a system this agent would not have."
+msgstr ""
+
+msgid "A start data field…"
 msgstr ""
 
 msgid "A system cannot report amounts, so it cannot take an amount limit."
@@ -2380,6 +2398,11 @@ msgid "Could not disable."
 msgstr "Kunne ikke deaktivere."
 
 #, fuzzy
+#| msgid "Could not load the audit log."
+msgid "Could not download the table"
+msgstr "Kunne ikke indlæse revisionsloggen."
+
+#, fuzzy
 #| msgid "Could not create the skill."
 msgid "Could not duplicate the skill."
 msgstr "Kunne ikke oprette skillen."
@@ -3534,6 +3557,11 @@ msgstr "f.eks. Fakturagennemgang"
 msgid "e.g. Legal & Compliance"
 msgstr "f.eks. Jura & Compliance"
 
+#, fuzzy
+#| msgid "e.g. Close deals"
+msgid "e.g. lines"
+msgstr "f.eks. Luk aftaler"
+
 msgid "e.g. max"
 msgstr ""
 
@@ -3557,6 +3585,9 @@ msgstr ""
 
 msgid "Each code works once. Store them somewhere safe — you will not see them again."
 msgstr "Hver kode virker én gang. Gem dem et sikkert sted — De ser dem ikke igen."
+
+msgid "Each item of the list has these fields (1 to 10):"
+msgstr ""
 
 msgid "Each member can get a private department of their own. Admins see only who owns one and how many agents it holds, never its content."
 msgstr ""
@@ -4038,6 +4069,9 @@ msgstr "Redigér skill"
 msgid "Filter:"
 msgstr "Filter:"
 
+msgid "Find a price for {{item.article}}."
+msgstr ""
+
 msgid "Find more integrations under Capas →"
 msgstr ""
 
@@ -4105,6 +4139,11 @@ msgstr "Standard"
 
 msgid "Follow source permissions"
 msgstr ""
+
+#, fuzzy
+#| msgid "For the whole team"
+msgid "For each item"
+msgstr "For hele teamet"
 
 msgid "For everything that changes something, you decide: on its own, only with approval, or never. Reading is always allowed."
 msgstr ""
@@ -4614,6 +4653,11 @@ msgstr "Instansen er endnu ikke initialiseret. Gennemfør venligst opsætningen.
 msgid "Instruction"
 msgstr "Instruktioner"
 
+#, fuzzy
+#| msgid "Instructions"
+msgid "Instruction per item"
+msgstr "Instruktioner"
+
 msgid "Instructions"
 msgstr "Instruktioner"
 
@@ -4665,6 +4709,12 @@ msgstr ""
 msgid "It takes effect when you publish this version."
 msgstr ""
 
+msgid "Item"
+msgstr ""
+
+msgid "Items"
+msgstr ""
+
 msgid "Its documents stay hidden until their permissions have been read."
 msgstr ""
 
@@ -4673,7 +4723,7 @@ msgstr ""
 msgid "its model configuration"
 msgstr "Tilføj en modelkonfiguration"
 
-msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent and for-each stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr ""
 
 msgid "Its runs then use the creator's personal accounts. Anyone who can reach this trigger can start them."
@@ -4859,6 +4909,9 @@ msgstr "Knyt din egen Telegram eller WhatsApp, så godkendelser når dig der. De
 
 msgid "Linked in this tenant"
 msgstr "Knyttet i denne tenant"
+
+msgid "List"
+msgstr ""
 
 msgid "Listening"
 msgstr ""
@@ -5111,6 +5164,11 @@ msgstr "Maks. tokens skal være et positivt tal"
 
 msgid "Max tokens must be a positive whole number"
 msgstr "Maks. tokens skal være et positivt heltal"
+
+#, fuzzy
+#| msgid "tokens per skill"
+msgid "Max tokens per item"
+msgstr "tokens pr. skill"
 
 #, fuzzy
 #| msgid "Max steps per run"
@@ -6411,6 +6469,11 @@ msgid "Open approvals"
 msgstr "Åbne godkendelser"
 
 #, fuzzy
+#| msgid "New chat"
+msgid "Open batch"
+msgstr "Ny chat"
+
+#, fuzzy
 #| msgid "New guardrail"
 msgid "Open guardrails →"
 msgstr "Ny guardrail"
@@ -6677,10 +6740,25 @@ msgstr "pauset"
 msgid "Paused by a person."
 msgstr "utildelt agent"
 
+msgid "Paused: the agent is paused, its budget is used up"
+msgstr ""
+
+msgid "Paused: the budget is used up"
+msgstr ""
+
+msgid "Paused: the organisation can't run agents right now"
+msgstr ""
+
 msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
 msgstr ""
 
+msgid "Paused: this agent's budget is used up. Raise the budget; the flow then resumes it by itself."
+msgstr ""
+
 msgid "Paused: this organisation can't run agents right now."
+msgstr ""
+
+msgid "Paused: token cap reached"
 msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
@@ -7525,6 +7603,11 @@ msgstr "Ingen resultater"
 msgid "Resume"
 msgstr ""
 
+#, fuzzy
+#| msgid "memories"
+msgid "Retries"
+msgstr "minder"
+
 msgid "Retry"
 msgstr "Prøv igen"
 
@@ -7696,6 +7779,9 @@ msgid "Runs"
 msgstr "Kørsler"
 
 msgid "Runs on this server, no API key needed."
+msgstr ""
+
+msgid "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start."
 msgstr ""
 
 msgid "Runs, durations, and waiting time across the tenant."
@@ -8324,6 +8410,9 @@ msgstr ""
 msgid "Shown without scripts: this page could not be read safely."
 msgstr ""
 
+msgid "Shows the first 50 rows, long texts shortened. The download has every row in full."
+msgstr ""
+
 msgid "Shows the reasoning-level control in chats on this model and sends the chosen level to the provider."
 msgstr ""
 
@@ -8558,7 +8647,7 @@ msgstr "Side "
 msgid "Stages"
 msgstr "Side "
 
-msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgid "Stages hand work to a department, run an agent (once or for each item of a list), or ask a department yes or no. A stage without a predecessor starts with the run."
 msgstr ""
 
 msgid "Standalone agents"
@@ -9421,7 +9510,13 @@ msgstr ""
 msgid "The source did not answer. Try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
 
+msgid "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over."
+msgstr ""
+
 msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
+msgid "The start value is a JSON list: [\"a\", \"b\"] or [{\"name\": \"a\"}]. 1 to 1000 items."
 msgstr ""
 
 msgid "The status of an agent handoff changed."
@@ -9996,6 +10091,11 @@ msgstr "fliser"
 
 msgid "Time"
 msgstr "Tid"
+
+#, fuzzy
+#| msgid "Hard limit exceeded"
+msgid "Time limit (minutes)"
+msgstr "Hård limit overskredet"
 
 #, fuzzy
 #| msgid "Time"
@@ -10891,6 +10991,9 @@ msgstr "Hvad skal denne agent gøre? Sendes med hver kørsel."
 
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Hvad skal denne agent gøre? Dette bliver dens faste instruktioner — du kan forfine dem senere på agentens egen side."
+
+msgid "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts."
+msgstr ""
 
 msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
 msgstr ""

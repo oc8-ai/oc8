@@ -276,10 +276,19 @@ msgstr "Une décision a été prise."
 msgid "a deleting or irreversible action may only run on its own after you confirm it."
 msgstr ""
 
+msgid "A failed attempt (no result, an error, past its time limit) starts again up to 3 times; the time limit counts per attempt, only while the run is working."
+msgstr ""
+
+msgid "A failed item starts again up to 3 times; the time limit counts per item, only while its run is working."
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
 msgid "A field's type can't change; add a new field instead."
+msgstr ""
+
+msgid "A flow runs this batch: it resumes by itself and can only be cancelled."
 msgstr ""
 
 #, fuzzy
@@ -295,6 +304,12 @@ msgstr ""
 #, fuzzy
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr "Une base de connaissances ne peut pas être interrogée avec ce modèle – il faut un modèle d'embedding local."
+
+msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] or [{\"name\": \"a\"}, {\"name\": \"b\"}]."
+msgstr ""
+
+msgid "A list result field of an earlier agent stage; let this stage wait for it."
+msgstr ""
 
 #, fuzzy
 msgid "A message for after the answer is text only. Remove the attachments, or send them once it's done."
@@ -340,6 +355,9 @@ msgstr "Une compétence n'est plus disponible."
 #, fuzzy
 msgid "A skill needs a system this agent would not have."
 msgstr "Une compétence a besoin d'un système que cet agent n'aurait pas."
+
+msgid "A start data field…"
+msgstr ""
 
 #, fuzzy
 msgid "A system cannot report amounts, so it cannot take an amount limit."
@@ -2535,6 +2553,10 @@ msgid "Could not disable."
 msgstr "Impossible de désactiver."
 
 #, fuzzy
+msgid "Could not download the table"
+msgstr "Impossible de charger le journal d'audit."
+
+#, fuzzy
 msgid "Could not duplicate the skill."
 msgstr "Impossible de créer la compétence."
 
@@ -3775,6 +3797,10 @@ msgid "e.g. Legal & Compliance"
 msgstr "p. ex. Juridique et conformité"
 
 #, fuzzy
+msgid "e.g. lines"
+msgstr "p. ex. Conclure des ventes"
+
+#, fuzzy
 msgid "e.g. max"
 msgstr "p. ex. max"
 
@@ -3802,6 +3828,9 @@ msgstr ""
 #, fuzzy
 msgid "Each code works once. Store them somewhere safe — you will not see them again."
 msgstr "Chaque code ne fonctionne qu'une fois. Conservez-les en lieu sûr : vous ne les reverrez plus."
+
+msgid "Each item of the list has these fields (1 to 10):"
+msgstr ""
 
 msgid "Each member can get a private department of their own. Admins see only who owns one and how many agents it holds, never its content."
 msgstr ""
@@ -4332,6 +4361,9 @@ msgstr "Modifier la compétence"
 msgid "Filter:"
 msgstr "Filtre :"
 
+msgid "Find a price for {{item.article}}."
+msgstr ""
+
 #, fuzzy
 msgid "Find more integrations under Capas →"
 msgstr "Trouvez d'autres intégrations dans Capas →"
@@ -4403,6 +4435,10 @@ msgstr "par défaut"
 #, fuzzy
 msgid "Follow source permissions"
 msgstr "Nécessite ton autorisation"
+
+#, fuzzy
+msgid "For each item"
+msgstr "Pour toute l'équipe"
 
 msgid "For everything that changes something, you decide: on its own, only with approval, or never. Reading is always allowed."
 msgstr ""
@@ -4961,6 +4997,10 @@ msgid "Instruction"
 msgstr "Instructions"
 
 #, fuzzy
+msgid "Instruction per item"
+msgstr "Instructions"
+
+#, fuzzy
 msgid "Instructions"
 msgstr "Instructions"
 
@@ -5016,6 +5056,12 @@ msgstr "Une compétence a besoin d'un système que cet agent n'aurait pas."
 msgid "It takes effect when you publish this version."
 msgstr ""
 
+msgid "Item"
+msgstr ""
+
+msgid "Items"
+msgstr ""
+
 msgid "Its documents stay hidden until their permissions have been read."
 msgstr ""
 
@@ -5024,7 +5070,7 @@ msgid "its model configuration"
 msgstr "sa configuration de modèle"
 
 #, fuzzy
-msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent and for-each stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr "Ses transferts ouverts sont refusés et les exécutions d'agents qui y travaillent doivent s'arrêter. Une exécution en attente d'une réponse ou d'une approbation s'arrête dès qu'elle reprend. Les étapes terminées restent telles quelles. Cette action est irréversible."
 
 #, fuzzy
@@ -5240,6 +5286,9 @@ msgstr "Liez votre propre compte Telegram ou WhatsApp pour recevoir les approbat
 #, fuzzy
 msgid "Linked in this tenant"
 msgstr "Lié dans l'organisation"
+
+msgid "List"
+msgstr ""
 
 msgid "Listening"
 msgstr ""
@@ -5530,6 +5579,10 @@ msgstr "Le nombre maximal de jetons doit être un nombre positif"
 #, fuzzy
 msgid "Max tokens must be a positive whole number"
 msgstr "Le nombre maximal de jetons doit être un entier positif"
+
+#, fuzzy
+msgid "Max tokens per item"
+msgstr "jetons par compétence"
 
 #, fuzzy
 msgid "Max. active follow-ups per person"
@@ -6900,6 +6953,10 @@ msgid "Open approvals"
 msgstr "Ouvrir les approbations"
 
 #, fuzzy
+msgid "Open batch"
+msgstr "Nouveau chat"
+
+#, fuzzy
 msgid "Open guardrails →"
 msgstr "Ouvrir les garde-fous →"
 
@@ -7169,10 +7226,26 @@ msgstr "En pause"
 msgid "Paused by a person."
 msgstr "agent non attribué"
 
+msgid "Paused: the agent is paused, its budget is used up"
+msgstr ""
+
+msgid "Paused: the budget is used up"
+msgstr ""
+
+#, fuzzy
+msgid "Paused: the organisation can't run agents right now"
+msgstr "Vos comptes et les accès de l'organisation avec lesquels travaillent les agents."
+
 msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
 msgstr ""
 
+msgid "Paused: this agent's budget is used up. Raise the budget; the flow then resumes it by itself."
+msgstr ""
+
 msgid "Paused: this organisation can't run agents right now."
+msgstr ""
+
+msgid "Paused: token cap reached"
 msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
@@ -8074,6 +8147,10 @@ msgid "Resume"
 msgstr "Reprendre"
 
 #, fuzzy
+msgid "Retries"
+msgstr "mémoires"
+
+#, fuzzy
 msgid "Retry"
 msgstr "Réessayer"
 
@@ -8258,6 +8335,9 @@ msgid "Runs"
 msgstr "Exécutions"
 
 msgid "Runs on this server, no API key needed."
+msgstr ""
+
+msgid "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start."
 msgstr ""
 
 #, fuzzy
@@ -8919,6 +8999,9 @@ msgstr ""
 msgid "Shown without scripts: this page could not be read safely."
 msgstr ""
 
+msgid "Shows the first 50 rows, long texts shortened. The download has every row in full."
+msgstr ""
+
 #, fuzzy
 msgid "Shows the reasoning-level control in chats on this model and sends the chosen level to the provider."
 msgstr "Affiche le choix du niveau de réflexion dans les chats sur ce modèle et transmet le niveau choisi au fournisseur."
@@ -9181,7 +9264,7 @@ msgstr "Page "
 msgid "Stages"
 msgstr "Page "
 
-msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgid "Stages hand work to a department, run an agent (once or for each item of a list), or ask a department yes or no. A stage without a predecessor starts with the run."
 msgstr ""
 
 #, fuzzy
@@ -10100,7 +10183,13 @@ msgstr "La compétence a besoin d'un système que cet agent n'a pas. Ajoute le s
 msgid "The source did not answer. Try again."
 msgstr "La source n'a pas répondu. Réessayez."
 
+msgid "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over."
+msgstr ""
+
 msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
+msgid "The start value is a JSON list: [\"a\", \"b\"] or [{\"name\": \"a\"}]. 1 to 1000 items."
 msgstr ""
 
 #, fuzzy
@@ -10710,6 +10799,10 @@ msgstr "vignettes"
 #, fuzzy
 msgid "Time"
 msgstr "Heure"
+
+#, fuzzy
+msgid "Time limit (minutes)"
+msgstr "Limite stricte dépassée"
 
 #, fuzzy
 msgid "Times in"
@@ -11634,6 +11727,9 @@ msgstr "Que doit faire cet agent ? Envoyé à chaque exécution."
 #, fuzzy
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Que doit faire cet agent ? Cela devient ses instructions permanentes : vous pourrez les affiner plus tard sur la page de l'agent."
+
+msgid "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts."
+msgstr ""
 
 msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
 msgstr ""
