@@ -7277,6 +7277,9 @@ msgstr ""
 msgid "Suggested replies"
 msgstr ""
 
+msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
+msgstr ""
+
 msgid "Summarise this"
 msgstr ""
 

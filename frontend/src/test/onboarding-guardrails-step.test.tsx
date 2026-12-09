@@ -7,6 +7,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { GuardrailsStep } from "@/components/onboarding/guardrails-step";
 import { LanguageProvider } from "@/lib/i18n";
+import { MAIL_WITH_CALENDAR } from "@/test/guardrail-fixtures";
+
+const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn() } }));
 
 const { getTools, putTools, getConnections, getRules, putRules, post } = vi.hoisted(() => ({
   getTools: vi.fn(),
@@ -68,6 +72,7 @@ describe("GuardrailsStep", () => {
     getRules.mockReset();
     putRules.mockReset();
     post.mockReset();
+    toastSuccess.mockReset();
     getTools.mockResolvedValue({ tools: {} });
     getConnections.mockResolvedValue([{ id: "new-connection-id", name: "Odoo CRM" }]);
     putTools.mockResolvedValue({ tools: {} });
@@ -192,6 +197,62 @@ describe("GuardrailsStep", () => {
     );
     // The tool is switched on first, so the rules see it.
     expect(putTools.mock.invocationCallOrder[0]).toBeLessThan(putRules.mock.invocationCallOrder[0]);
+  });
+
+  it("Selbstständig adds the connections' suggested rules, unaccepted, and points to Was darf er?", async () => {
+    getRules.mockResolvedValue({ ...AGENT_RULES, actions: [MAIL_WITH_CALENDAR] });
+    const onDone = vi.fn();
+    renderWithClient(
+      <GuardrailsStep
+        departmentId="dept-1"
+        connectionId="new-connection-id"
+        agent={{ id: "a1", currentVersionNo: 1 }}
+        onDone={onDone}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("radio", { name: /Independent/ }));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    const [, body] = putRules.mock.calls[0];
+    expect(body.basic).toBe("selbststaendig");
+    expect(body.rules[0].id).toBe("dept-off");
+    // Only the suggested tools the catalog lists; calendar_list_events is not.
+    const added = body.rules.slice(1);
+    expect(added.map((r: { scope: { tool: string } }) => r.scope.tool)).toEqual([
+      "calendar_get_event",
+      "contacts_get",
+    ]);
+    for (const r of added) {
+      expect(r).toMatchObject({
+        scope: { connection: MAIL_WITH_CALENDAR.connection },
+        state: "never",
+        accepted: false,
+        origin: "user",
+        text: "So it never tells strangers about appointments or contacts",
+      });
+    }
+    expect(toastSuccess).toHaveBeenCalledWith(
+      "Saved",
+      expect.objectContaining({ description: expect.stringMatching(/Was darf er\?/) }),
+    );
+  });
+
+  it("Ausgewogen adds no suggested rules and no review line", async () => {
+    getRules.mockResolvedValue({ ...AGENT_RULES, actions: [MAIL_WITH_CALENDAR] });
+    const onDone = vi.fn();
+    renderWithClient(
+      <GuardrailsStep
+        departmentId="dept-1"
+        connectionId="new-connection-id"
+        agent={{ id: "a1", currentVersionNo: 1 }}
+        onDone={onDone}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /continue/i }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(putRules.mock.calls[0][1].rules).toHaveLength(1);
+    expect(toastSuccess).toHaveBeenCalledWith("Saved", undefined);
   });
 
   it("without an agent, switches the tool on and leaves the rules alone", async () => {

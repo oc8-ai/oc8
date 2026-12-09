@@ -4,9 +4,13 @@ import { Panel } from "@/components/app-shell";
 import { BasicSettingTiles } from "@/components/guardrails/basic-setting-tiles";
 import { api } from "@/lib/api";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
-import type { AgentGuardrails, BasicSetting } from "@/lib/guardrail-rules";
+import {
+  withSelbststaendigSuggestions,
+  type AgentGuardrails,
+  type BasicSetting,
+} from "@/lib/guardrail-rules";
 import { guardrailKeys, setForSave } from "@/lib/guardrails-api";
-import { useT } from "@/lib/i18n";
+import { useLang, useT } from "@/lib/i18n";
 import { useDepartmentTools, useMcpConnections, useSetDepartmentTools } from "@/lib/hooks";
 import { useQueryClient } from "@tanstack/react-query";
 import { keptEntry, writableTools } from "@/lib/frame-entry";
@@ -37,6 +41,7 @@ export function GuardrailsStep({
   onDone: () => void;
 }) {
   const t = useT();
+  const { lang } = useLang();
   const qc = useQueryClient();
   const {
     data: existing,
@@ -117,24 +122,44 @@ export function GuardrailsStep({
       [connection.name]: keptEntry(current[connection.name], true),
     };
     setSaving(true);
+    let suggested = 0;
     try {
       await setTools.mutateAsync(merged);
       if (agent) {
         // The agent's rules as they stand (its department's), with the
         // basic setting picked here; published with the hire.
+        // "Selbstständig" brings what the agent's connections propose for it
+        // (e.g. email: free/busy only) as unaccepted rules, the same as on
+        // the agent's "Was darf er?"; the person reviews them there.
         const path = `/agents/${encodeURIComponent(agent.id)}/guardrails`;
         const rules = await api.get<AgentGuardrails>(path);
-        const saved = await api.put<AgentGuardrails>(
-          path,
-          setForSave({ basic, rules: rules.rules }),
-        );
+        const set =
+          basic === "selbststaendig"
+            ? withSelbststaendigSuggestions(
+                { basic, rules: rules.rules },
+                rules.actions ?? [],
+                (s) => (lang === "de" ? s.reasonDe : s.reasonEn),
+              )
+            : { basic, rules: rules.rules };
+        suggested = set.rules.length - rules.rules.length;
+        const saved = await api.put<AgentGuardrails>(path, setForSave(set));
         qc.setQueryData(guardrailKeys.agent(agent.id), saved);
         await publish.mutateAsync({
           agentId: agent.id,
           expectedCurrentVersionNo: agent.currentVersionNo ?? null,
         });
       }
-      toast.success(t("Saved", "Gespeichert"));
+      toast.success(
+        t("Saved", "Gespeichert"),
+        suggested > 0
+          ? {
+              description: t(
+                'Suggested rules were added for Independent -- review them on the agent\'s page under "Was darf er?".',
+                "Für Selbstständig wurden Regeln vorgeschlagen -- prüfe sie auf der Seite des Agenten unter „Was darf er?“.",
+              ),
+            }
+          : undefined,
+      );
       onDone();
     } catch (err) {
       toast.error(t("Could not save", "Konnte nicht gespeichert werden"), {
