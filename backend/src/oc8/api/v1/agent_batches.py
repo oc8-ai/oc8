@@ -800,14 +800,16 @@ async def download_agent_batch_source(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
+    if batch.source_key is None:  # a flow's batch: nothing was uploaded
+        raise _fail(status.HTTP_404_NOT_FOUND, "source_missing")
     try:
         data = await s3.get_object(batch.source_key)
     except Exception as exc:
         raise _fail(status.HTTP_404_NOT_FOUND, "source_missing") from exc
     await _audit(db, actor, "agent_batch.source_download", agent, batch)
-    filename = _safe_filename(batch.source_filename, "source")
+    filename = _safe_filename(batch.source_filename or "", "source")
     return Response(
         content=data,
-        media_type=batch.source_content_type,
+        media_type=batch.source_content_type or "application/octet-stream",
         headers=_attachment(filename),
     )

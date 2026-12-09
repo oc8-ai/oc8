@@ -20,7 +20,13 @@ from pydantic import (
     model_validator,
 )
 
-from oc8.batches.template import PLACEHOLDER, ResultColumnsInvalid, parse_result_columns
+from oc8.batches.template import (
+    LIST_TYPE,
+    PLACEHOLDER,
+    ResultColumn,
+    ResultColumnsInvalid,
+    parse_result_columns,
+)
 
 _STAGE_ID = re.compile(r"[\w-]+")
 
@@ -45,7 +51,17 @@ OUTCOMES: dict[str, frozenset[str]] = {
     "handoff": frozenset({"completed", "rejected", "skipped"}),
     "agent": frozenset({"completed", "failed", "skipped"}),
     "approval": frozenset({"approved", "rejected", "skipped"}),
+    "for_each": frozenset({"completed", "failed", "skipped"}),
 }
+
+#: What a for-each stage hands later stages: its table and its counts.
+FOR_EACH_RESULT = frozenset({"rows", "done", "failed", "total"})
+#: The part of it a condition may compare (the table is no scalar).
+FOR_EACH_COUNTS = frozenset({"done", "failed", "total"})
+#: The placeholder a for-each instruction reads the current item from.
+ITEM = "item"
+MAX_RETRIES = 3
+MAX_TIMEOUT_MINUTES = 1440
 
 
 class StageAgent(BaseModel):
@@ -54,6 +70,26 @@ class StageAgent(BaseModel):
     agent_id: uuid.UUID
     instruction: str
     result_fields: list[dict[str, Any]]
+    #: Attempts after a failed one before the stage fails.
+    retries: int = Field(default=0, ge=0, le=MAX_RETRIES)
+    #: Per attempt: minutes its run may spend running.
+    timeout_minutes: int | None = Field(default=None, ge=1, le=MAX_TIMEOUT_MINUTES)
+
+
+class StageForEach(BaseModel):
+    """Run an agent once per item of a list: an earlier agent stage's list
+    result (`stages.<id>.result.<field>`) or a start data key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: uuid.UUID
+    items: str
+    instruction: str
+    result_fields: list[dict[str, Any]]
+    #: Attempts per item after a failed one.
+    retries: int = Field(default=0, ge=0, le=MAX_RETRIES)
+    #: Per item: minutes its run may spend running.
+    timeout_minutes: int | None = Field(default=None, ge=1, le=MAX_TIMEOUT_MINUTES)
 
 
 class StageApproval(BaseModel):
@@ -78,10 +114,11 @@ class Stage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    kind: Literal["handoff", "agent", "approval"] = "handoff"
+    kind: Literal["handoff", "agent", "approval", "for_each"] = "handoff"
     handoff: StageHandoff | None = None
     agent: StageAgent | None = None
     approval: StageApproval | None = None
+    for_each: StageForEach | None = None
     after: str | list[str] | None = None  # any of, e.g. "kickoff.completed"
     after_all: list[str] | None = None  # all of
     condition: str | None = None  # e.g. "$.budget_eur > 0"
@@ -93,7 +130,12 @@ class Stage(BaseModel):
                 f"stage id '{self.id}' may only use letters, digits, '_' and '-' "
                 "(it is referenced as 'stages.<id>')"
             )
-        bodies = {"handoff": self.handoff, "agent": self.agent, "approval": self.approval}
+        bodies = {
+            "handoff": self.handoff,
+            "agent": self.agent,
+            "approval": self.approval,
+            "for_each": self.for_each,
+        }
         for name, body in bodies.items():
             if name == self.kind and body is None:
                 raise ValueError(f"stage '{self.id}' is a {self.kind} stage and needs '{name}'")
@@ -160,32 +202,140 @@ class FlowSpec(BaseModel):
                         f"{by_id[ref].kind} stage"
                     )
         _reject_cycles(by_id)
+        publishing = bool((info.context or {}).get("publishing"))
         fields: dict[str, set[str]] = {}
+        #: Agent stage -> its list result fields -> their item field names.
+        lists: dict[str, dict[str, set[str]]] = {}
         for stage in self.stages:
             if stage.agent is not None:
-                try:
-                    cols = parse_result_columns(
-                        stage.agent.result_fields, source_columns=[], allow_list=True
-                    )
-                except ResultColumnsInvalid as exc:
-                    raise ValueError(f"stage '{stage.id}': {exc}") from exc
-                for col in cols:
-                    if any(ch in col.name for ch in ".{}"):
-                        raise ValueError(
-                            f"stage '{stage.id}': result field '{col.name}' must not "
-                            "contain '.', '{' or '}'"
-                        )
+                cols = _result_columns(stage.id, stage.agent.result_fields, allow_list=True)
                 fields[stage.id] = {c.name for c in cols}
+                lists[stage.id] = {
+                    c.name: {f.name for f in c.item_fields} for c in cols if c.type == LIST_TYPE
+                }
+            elif stage.for_each is not None:
+                # Its own result fields are the columns of its table; later
+                # stages read the table and its counts.
+                _result_columns(stage.id, stage.for_each.result_fields, allow_list=False)
+                fields[stage.id] = set(FOR_EACH_RESULT)
         for stage in self.stages:
+            item_fields: set[str] | None = None  # None: any field (start data)
+            if stage.for_each is not None:
+                item_fields = _check_items(stage, by_id, lists)
             for text in _stage_texts(stage):
                 for path in template_paths(text):
+                    if _is_item_path(path):
+                        if stage.for_each is not None:
+                            _check_item_path(stage, path, item_fields)
+                        elif publishing:
+                            # Checked at publish only: a stored version may
+                            # use a start data key called `item`.
+                            raise ValueError(
+                                f"stage '{stage.id}': '{{{{{path}}}}}' -- only a for-each "
+                                "stage's instruction can read the current item"
+                            )
+                        continue
                     _check_template_path(stage.id, path, by_id, fields)
             # Conditions are checked when a flow is published, not when a
             # stored version loads: one stored before the check must still
             # run (the engine fails a stage whose condition it cannot read).
-            if stage.condition is not None and (info.context or {}).get("publishing"):
+            if stage.condition is not None and publishing:
                 _check_condition(stage.id, stage.condition, by_id, fields)
         return self
+
+
+def _result_columns(
+    stage_id: str, raw: list[dict[str, Any]], *, allow_list: bool
+) -> list[ResultColumn]:
+    try:
+        cols = parse_result_columns(raw, source_columns=[], allow_list=allow_list)
+    except ResultColumnsInvalid as exc:
+        raise ValueError(f"stage '{stage_id}': {exc}") from exc
+    for col in cols:
+        if any(ch in col.name for ch in ".{}"):
+            raise ValueError(
+                f"stage '{stage_id}': result field '{col.name}' must not contain '.', '{{' or '}}'"
+            )
+    return cols
+
+
+def _runs_before(stage: Stage, by_id: dict[str, Stage]) -> set[str]:
+    """Every stage that has ended before `stage` fires: the ones it waits
+    for, theirs, and so on (the graph has no cycles by now)."""
+    seen: set[str] = set()
+    todo = [trigger.rpartition(".")[0] for trigger in stage.triggers()]
+    while todo:
+        ref = todo.pop()
+        if ref in seen:
+            continue
+        seen.add(ref)
+        todo.extend(trigger.rpartition(".")[0] for trigger in by_id[ref].triggers())
+    return seen
+
+
+def _check_items(
+    stage: Stage, by_id: dict[str, Stage], lists: dict[str, dict[str, set[str]]]
+) -> set[str] | None:
+    """A for-each stage's `items`: an earlier agent stage's list result, or a
+    start data key. Returns the item fields its instruction may read (None:
+    any, as start data has no declared shape)."""
+    assert stage.for_each is not None
+    items = stage.for_each.items
+    where = f"stage '{stage.id}': items '{items}'"
+    if _STAGE_ID.fullmatch(items) and items != "stages":
+        return None
+    parts = items.split(".")
+    if len(parts) != 4 or parts[0] != "stages" or parts[2] != "result":
+        raise ValueError(
+            f"{where} must name an earlier agent stage's list result "
+            "('stages.<stage>.result.<field>') or a start data key"
+        )
+    ref, field = parts[1], parts[3]
+    if ref not in by_id:
+        raise ValueError(f"{where} names unknown stage '{ref}'")
+    if ref not in lists:
+        raise ValueError(f"{where}: '{ref}' is not an agent stage")
+    if ref not in _runs_before(stage, by_id):
+        raise ValueError(
+            f"{where}: stage '{ref}' does not run before '{stage.id}' "
+            f"(let '{stage.id}' wait for it with 'after' or 'after_all')"
+        )
+    source = by_id[ref].agent
+    assert source is not None  # `lists` holds agent stages only
+    if field not in {str(c.get("name") or "").strip() for c in source.result_fields}:
+        raise ValueError(f"{where} names stage '{ref}', which has no result field '{field}'")
+    if field not in lists[ref]:
+        raise ValueError(f"{where}: '{field}' is not a list result field")
+    return lists[ref][field]
+
+
+def _is_item_path(path: str) -> bool:
+    return path == ITEM or path.startswith(ITEM + ".")
+
+
+def _check_item_path(stage: Stage, path: str, item_fields: set[str] | None) -> None:
+    """`{{item}}` (a list of texts) or `{{item.<field>}}`; a list result
+    declares its item fields, start data does not."""
+    assert stage.for_each is not None
+    shown = f"'{{{{{path}}}}}'"
+    parts = path.split(".")
+    if len(parts) > 2 or (len(parts) == 2 and not parts[1]):
+        raise ValueError(
+            f"stage '{stage.id}': {shown} must look like '{{{{item}}}}' or '{{{{item.<field>}}}}'"
+        )
+    if item_fields is None:
+        return
+    source = stage.for_each.items
+    if len(parts) == 1:
+        raise ValueError(
+            f"stage '{stage.id}': {shown}: the items of '{source}' have fields; "
+            "use '{{item.<field>}}'"
+        )
+    if parts[1] not in item_fields:
+        raise ValueError(
+            f"stage '{stage.id}': {shown} names no item field of '{source}' "
+            f"(it has {', '.join(sorted(item_fields))})"
+        )
 
 
 def _reject_cycles(by_id: dict[str, Stage]) -> None:
@@ -208,6 +358,8 @@ def _reject_cycles(by_id: dict[str, Stage]) -> None:
 def _stage_texts(stage: Stage) -> list[str]:
     if stage.agent is not None:
         return [stage.agent.instruction]
+    if stage.for_each is not None:
+        return [stage.for_each.instruction]
     if stage.approval is not None:
         return [stage.approval.title, stage.approval.detail]
     return []
@@ -234,7 +386,9 @@ def _check_template_path(
     if ref not in by_id:
         raise ValueError(f"stage '{stage_id}': {shown} names unknown stage '{ref}'")
     if ref not in fields:
-        raise ValueError(f"stage '{stage_id}': {shown} names '{ref}', not an agent stage")
+        raise ValueError(
+            f"stage '{stage_id}': {shown} names '{ref}', not an agent stage or a for-each stage"
+        )
     if field not in fields[ref]:
         raise ValueError(
             f"stage '{stage_id}': {shown} names stage '{ref}', which has no result field '{field}'"
@@ -275,6 +429,18 @@ def _check_condition(
         raise ValueError(
             f"stage '{stage_id}': {where}: the value must be a literal "
             "(a number, a quoted text or a single word), not a path or several words"
+        )
+    parts = path[2:].split(".")
+    if (
+        len(parts) == 4
+        and parts[0] == "stages"
+        and parts[1] in by_id
+        and by_id[parts[1]].kind == "for_each"
+        and parts[3] not in FOR_EACH_COUNTS
+    ):
+        raise ValueError(
+            f"stage '{stage_id}': {where}: a condition can read only done, failed or total "
+            f"of for-each stage '{parts[1]}'"
         )
     _check_template_path(
         stage_id,

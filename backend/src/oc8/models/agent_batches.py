@@ -47,9 +47,14 @@ class AgentBatch(Base, PkMixin, TenantMixin, TimestampMixin):
     token_cap: Mapped[int] = mapped_column(BigInteger, nullable=False)
     #: The published version the batch is frozen to.
     agent_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    source_key: Mapped[str] = mapped_column(Text, nullable=False)
-    source_filename: Mapped[str] = mapped_column(Text, nullable=False)
-    source_content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The uploaded file; None for a flow's batch, which has none (0163).
+    source_key: Mapped[str | None] = mapped_column(Text)
+    source_filename: Mapped[str | None] = mapped_column(Text)
+    source_content_type: Mapped[str | None] = mapped_column(Text)
+    #: The flow run and for-each stage the batch runs for (0163); None for
+    #: an uploaded batch.
+    flow_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    flow_stage_id: Mapped[str | None] = mapped_column(Text)
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     cancelled_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))

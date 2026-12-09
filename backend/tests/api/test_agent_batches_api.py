@@ -668,6 +668,32 @@ async def test_a_missing_source_is_404(app_session: AppSessionFactory) -> None:
         assert res.json()["detail"] == {"error": "source_missing"}
 
 
+async def test_a_batch_without_a_file_has_no_source(app_session: AppSessionFactory) -> None:
+    """A flow's batch was never uploaded: it shows and exports like any
+    other, and its source is simply missing."""
+    world = await _world(app_session)
+    bid = await _batch(app_session, world)
+    async with app_session(world.tenant) as db:
+        batch = await db.get(m.AgentBatch, bid)
+        assert batch is not None
+        batch.source_key = batch.source_filename = batch.source_content_type = None
+        batch.flow_run_id = uuid.uuid4()
+        batch.flow_stage_id = "check"
+    base = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        res = await client.get(f"{base}/source", headers=_h(world, "vera"))
+        assert res.status_code == 404, res.text
+        assert res.json()["detail"] == {"error": "source_missing"}
+        shown = await client.get(base, headers=_h(world, "vera"))
+        assert shown.status_code == 200, shown.text
+        listed = await client.get(
+            f"/api/v1/agents/{world.agent}/batches", headers=_h(world, "vera")
+        )
+        assert listed.status_code == 200, listed.text
+        exported = await client.get(f"{base}/download?format=csv", headers=_h(world, "vera"))
+        assert exported.status_code == 200, exported.text
+
+
 async def test_a_crafted_upload_filename_is_sanitised(app_session: AppSessionFactory) -> None:
     world = await _world(app_session)
     evil = '../x/"evil\r\nX: y.csv'
