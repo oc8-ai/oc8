@@ -230,6 +230,7 @@ class FlowSpec(BaseModel):
             item_fields: set[str] | None = None  # None: any field (start data)
             if stage.for_each is not None:
                 item_fields = _check_items(stage, by_id, lists)
+                _check_item_result_clash(stage, item_fields)
             for text in _stage_texts(stage):
                 for path in template_paths(text):
                     if _is_item_path(path):
@@ -315,6 +316,23 @@ def _check_items(
     if field not in lists[ref]:
         raise ValueError(f"{where}: '{field}' is not a list result field")
     return lists[ref][field]
+
+
+def _check_item_result_clash(stage: Stage, item_fields: set[str] | None) -> None:
+    """Each item's fields become columns of the stage's table next to its
+    result fields: they must not share a name. Start data declares no
+    fields; its items are checked when the stage fires."""
+    assert stage.for_each is not None
+    if item_fields is None:
+        return
+    taken = {f.casefold() for f in item_fields}
+    for field in stage.for_each.result_fields:
+        name = str(field.get("name") or "").strip()
+        if name.casefold() in taken:
+            raise ValueError(
+                f"stage '{stage.id}': result field '{name}' is also a field of the items of "
+                f"'{stage.for_each.items}'; choose another name"
+            )
 
 
 def _is_item_path(path: str) -> bool:

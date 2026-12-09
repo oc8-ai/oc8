@@ -12,6 +12,7 @@ from oc8 import models as m
 from oc8.batches.driver import BatchIncomplete, start
 from oc8.batches.service import create_batch
 from oc8.batches.template import ResultColumn
+from tests.collab.test_flow_agent_stage import _starter
 from tests.conftest import AppSessionFactory
 from tests.factories import _make_agent
 
@@ -34,7 +35,9 @@ async def test_create_batch_creates_numbered_rows_and_starts(
     agent = await _make_agent(app_session, status="idle")
     flow_run_id = uuid.uuid4()
     async with app_session(agent.tenant_id) as db:
-        member_id = await _member(db, agent.tenant_id)
+        # A flow batch's rows act as its creator and check their start reach
+        # before each row starts: a member who may start the agent.
+        member_id = (await _starter(db, agent)).id
         live = await db.get(m.Agent, agent.id)
         assert live is not None
         batch = await create_batch(

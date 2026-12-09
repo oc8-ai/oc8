@@ -504,6 +504,9 @@ async def update_agent_batch(
     content = {"instruction", "result_columns"} & sent
     if content and batch.status not in _EDITABLE:
         raise _fail(status.HTTP_409_CONFLICT, "invalid_state", status=batch.status)
+    if "token_cap" in sent and driver.is_flow_batch(batch):
+        # Its flow set the cap (per item); a flow batch never waits on it.
+        raise _fail(status.HTTP_409_CONFLICT, "flow_batch")
     if "token_cap" in sent and batch.status not in _CAP_EDITABLE:
         raise _fail(status.HTTP_409_CONFLICT, "invalid_state", status=batch.status)
 

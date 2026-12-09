@@ -566,3 +566,197 @@ async def test_large_table_is_truncated_in_context_and_exported_whole(
     assert exported[0] == ["task", "item", "price", "Status", "Error", "Run"]
     assert len(exported) == 301
     assert [line[1] for line in exported[1:]] == leads
+
+
+# ------------------------------------------------------------ review fixes
+
+
+@pytest.mark.parametrize(
+    ("leads", "message"),
+    [
+        ('["a\\u0000b"]', "Item 1 of 'leads' contains a NUL character"),
+        ('[{"a\\u0000": "x"}]', "Item 1 of 'leads' contains a NUL character"),
+        ('[{"a": "x\\u0000"}]', "Item 1 of 'leads' contains a NUL character"),
+        ("[" * 100_000 + "]" * 100_000, "The start value 'leads' is not a valid JSON list"),
+        ([{"": "x"}], "Item 1 has a field without a name"),
+        ([{"Status": "x"}], "Item 1 has a field named 'Status', which is reserved"),
+        ([{"task": "x"}], "Item 1 has a field named 'task', which is reserved"),
+        ([{"k" * 101: "x"}], "Item 1 has a field name longer than 100 characters"),
+        ([{f"f{i}": "" for i in range(51)}], "The items have more than 50 different fields"),
+        ([{"a": "x" * 2001}], "Item 1's 'a' is 2001 characters long; at most 2000 are allowed"),
+        (["x" * 2001], "Item 1's 'item' is 2001 characters long"),
+        ([{"price": 1}], 'Result column name "price" is already in use.'),
+    ],
+)
+async def test_items_that_cannot_be_columns_fail_the_stage_readably(
+    app_session: AppSessionFactory, leads: Any, message: str
+) -> None:
+    agent, _member, run = await _start(
+        app_session,
+        lambda agent_id: _for_each("check", agent_id, "leads", "Rate one"),
+        leads=leads,
+    )
+    check = stage_state(run, "check")
+    assert check["status"] == "failed"
+    assert check["error"].startswith(message), check["error"]
+    async with app_session(agent.tenant_id) as db:
+        assert await db.scalar(select(func.count()).select_from(m.AgentBatch)) == 0
+
+
+async def test_an_unexpected_start_error_fails_the_stage_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.collab import flow_for_each_stage
+
+    async def broken(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr("oc8.batches.service.create_batch", broken)
+    agent, _member, run = await _start(app_session, _check(), leads=["a"])
+    check = stage_state(run, "check")
+    assert check["status"] == "failed"
+    assert check["error"] == flow_for_each_stage.COULD_NOT_START
+    assert run.status == "failed"
+    # Nothing is left for the sweep to try again.
+    async with app_session(agent.tenant_id) as db:
+        await flow_for_each_stage.sweep_flow_for_each_stages(db)
+    await _idle()
+    assert stage_state(await _reload(app_session, run), "check") == check
+
+
+async def test_archiving_the_agent_fails_the_stage(app_session: AppSessionFactory) -> None:
+    import datetime as dt
+
+    agent, _member, run = await _start(app_session, _check(), leads=["a", "b"])
+    await _set_agent(app_session, agent, deleted_at=dt.datetime.now(dt.UTC))
+    async with app_session(agent.tenant_id) as db:
+        await driver.end_archived_agent_batches(db, agent_id=agent.id)
+    await _idle()
+    run = await _reload(app_session, run)
+    check = stage_state(run, "check")
+    assert (check["status"], check["error"]) == ("failed", driver.AGENT_ARCHIVED)
+    assert check["result"]["total"] == 2
+
+
+async def test_a_deleted_creator_fails_the_stage(app_session: AppSessionFactory) -> None:
+    import datetime as dt
+
+    agent, member, run = await _start(app_session, _check(), leads=["a", "b"])
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.OrgMember)
+            .where(m.OrgMember.id == member.id)
+            .values(deleted_at=dt.datetime.now(dt.UTC))
+        )
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end_and_settle(app_session, first, result={"price": 1})
+    run = await _reload(app_session, run)
+    check = stage_state(run, "check")
+    assert (check["status"], check["error"]) == ("failed", driver.NO_CREATOR)
+    assert (check["result"]["done"], check["result"]["failed"]) == (1, 1)
+
+
+async def test_cancelling_from_the_batch_tab_fails_the_stage(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, member, run = await _start(app_session, _check(), leads=["a", "b"])
+    batch = await _batch_of(app_session, run, "check")
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch.id)
+        assert live is not None
+        await driver.cancel(db, live, member_id=member.id, principal=None)
+    await _idle()
+    run = await _reload(app_session, run)
+    check = stage_state(run, "check")
+    assert (check["status"], check["error"]) == ("failed", "The batch was cancelled")
+    assert run.status == "failed"
+    assert await _notifications(app_session, agent.tenant_id, "batch.finished") == []
+
+
+async def test_revoked_reach_stops_the_next_item(app_session: AppSessionFactory) -> None:
+    from sqlalchemy import delete
+
+    agent, member, run = await _start(app_session, _check(), leads=["a", "b", "c"])
+    batch = await _batch_of(app_session, run, "check")
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            delete(m.OrgMemberDepartment).where(m.OrgMemberDepartment.member_id == member.id)
+        )
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end_and_settle(app_session, first, result={"price": 1})
+    rows = await _rows(app_session, agent.tenant_id, batch.id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "failed", "skipped"]
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+    run = await _reload(app_session, run)
+    check = stage_state(run, "check")
+    assert check["status"] == "failed"
+    assert "may not start the agent" in check["error"]
+
+
+async def test_the_sweep_settles_a_stage_whose_batch_end_was_lost(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.collab import flow_for_each_stage
+
+    agent, _member, run = await _start(app_session, _check(), leads=["a"])
+    monkeypatch.setattr(flow_for_each_stage, "schedule_batch_end", lambda **_kw: None)
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end_and_settle(app_session, first, result={"price": 1})
+    assert (await _batch_of(app_session, run, "check")).status == "completed"
+    assert stage_state(await _reload(app_session, run), "check")["status"] == "running"
+
+    async with app_session(agent.tenant_id) as db:
+        await flow_for_each_stage.sweep_flow_for_each_stages(db)
+    await _idle()
+    run = await _reload(app_session, run)
+    assert stage_state(run, "check")["status"] == "completed"
+    assert run.status == "completed"
+
+
+async def test_the_sweep_restarts_a_lost_start(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datetime as dt
+
+    from oc8.collab import flow_for_each_stage
+
+    with monkeypatch.context() as patched:
+        patched.setattr(flow_for_each_stage, "schedule_start", lambda **_kw: None)
+        agent, _member, run = await _start(app_session, _check(), leads=["a"])
+    assert "batch_id" not in stage_state(run, "check")
+
+    # Within the grace period the sweep leaves it.
+    async with app_session(agent.tenant_id) as db:
+        await flow_for_each_stage.sweep_flow_for_each_stages(db)
+    assert "batch_id" not in stage_state(await _reload(app_session, run), "check")
+
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        stages = dict(live.context["stages"])
+        past = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5)
+        stages["check"] = {**stages["check"], "fired_at": past.isoformat()}
+        live.context = {**live.context, "stages": stages}
+    async with app_session(agent.tenant_id) as db:
+        await flow_for_each_stage.sweep_flow_for_each_stages(db)
+    await _idle()
+    run = await _reload(app_session, run)
+    assert (await _batch_of(app_session, run, "check")).status == "running"
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+
+
+async def test_the_sweep_fails_a_stage_whose_batch_is_gone(app_session: AppSessionFactory) -> None:
+    from sqlalchemy import delete
+
+    from oc8.collab import flow_for_each_stage
+
+    agent, _member, run = await _start(app_session, _check(), leads=["a"])
+    batch = await _batch_of(app_session, run, "check")
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(delete(m.AgentBatchRow).where(m.AgentBatchRow.batch_id == batch.id))
+        await db.execute(delete(m.AgentBatch).where(m.AgentBatch.id == batch.id))
+    async with app_session(agent.tenant_id) as db:
+        await flow_for_each_stage.sweep_flow_for_each_stages(db)
+    await _idle()
+    check = stage_state(await _reload(app_session, run), "check")
+    assert (check["status"], check["error"]) == ("failed", flow_for_each_stage.BATCH_GONE)

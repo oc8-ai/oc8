@@ -361,6 +361,12 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
             row.error = NO_CREATOR
             await _end_batch(db, batch, "failed", error=NO_CREATOR)
             return True
+        refusal = await _flow_reach_refusal(db, batch) if is_flow_batch(batch) else None
+        if refusal is not None:
+            row.status = "failed"
+            row.error = refusal
+            await _end_flow_batch_failed(db, batch, refusal)
+            return True
         context = context | {
             "originating_operator": member.subject,
             "on_behalf_of": str(member.id),
@@ -400,8 +406,33 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
     await db.flush()
     if locked is not None and locked.status == "cancelled":
         # Cancelled while the run was being created: it found no run to stop.
-        await _cancel_runs(db, locked, [run])
+        if is_flow_batch(locked) and locked.cancelled_by is None:
+            from oc8.collab.flow_engine import FLOW_CANCELLED_KIND
+
+            await _cancel_runs(db, locked, [run], kind=FLOW_CANCELLED_KIND, actor_type="system")
+        else:
+            await _cancel_runs(db, locked, [run])
     return True
+
+
+async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | None:
+    """Why the member who started a flow batch's flow may no longer start its
+    agent, or None. Asked before each row of the batch starts, as the flow's
+    agent stages ask before each attempt: a for-each never runs more than
+    its starter could run by hand. The starter's token role captured at the
+    flow's start answers what storage cannot."""
+    from oc8.collab.flow_agent_stage import check_start_reach
+    from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY
+
+    flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
+    token_role = (flow_run.context or {}).get(STARTER_TOKEN_ROLE_KEY) if flow_run else None
+    reasons = await check_start_reach(
+        db,
+        member_id=batch.created_by,
+        agent_ids=[batch.agent_id],
+        token_role=token_role if isinstance(token_role, str) else None,
+    )
+    return reasons[0] if reasons else None
 
 
 async def _put_back(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) -> bool:
@@ -1068,7 +1099,7 @@ async def _time_out_row(
     step boundary; its own end, later, belongs to a start the row has moved
     past and is ignored. Flushes and moves the batch on; True when it timed
     the run out (the caller commits)."""
-    from oc8.collab.flow_agent_stage import _past_limit, _running_since, timed_out_error
+    from oc8.collab.flow_agent_stage import past_limit, running_since, timed_out_error
     from oc8.collab.flow_engine import FLOW_TIMEOUT_KIND
     from oc8.runtime.cancellation import record_operator_cancel
 
@@ -1084,8 +1115,8 @@ async def _time_out_row(
     run = await db.get(m.AgentRun, run_id, populate_existing=True)
     if run is None or run.state != RunState.RUNNING.value:
         return False
-    since = (await _running_since(db, [run_id])).get(run_id)
-    if not _past_limit(since, minutes, dt.datetime.now(dt.UTC)):
+    since = (await running_since(db, [run_id])).get(run_id)
+    if not past_limit(since, minutes, dt.datetime.now(dt.UTC)):
         return False
     await record_operator_cancel(
         db,
@@ -1110,7 +1141,7 @@ async def _time_out_flow_rows(db: AsyncSession, tenant_id: uuid.UUID) -> None:
     """Stop each flow batch row whose run spent longer than its stage's
     `timeout_minutes` in state `running` since it last entered it (waiting
     for a person does not count)."""
-    from oc8.collab.flow_agent_stage import _past_limit, _running_since
+    from oc8.collab.flow_agent_stage import past_limit, running_since
     from oc8.collab.flow_for_each_stage import item_limits
 
     candidates = (
@@ -1136,12 +1167,12 @@ async def _time_out_flow_rows(db: AsyncSession, tenant_id: uuid.UUID) -> None:
             batch = await db.get(m.AgentBatch, batch_id)
             limits[batch_id] = (await item_limits(db, batch))[1] if batch is not None else None
     timed = [(r, run, b) for r, run, b in candidates if limits.get(b) is not None]
-    since = await _running_since(db, [run for _r, run, _b in timed if run is not None])
+    since = await running_since(db, [run for _r, run, _b in timed if run is not None])
     now = dt.datetime.now(dt.UTC)
     for row_id, run_id, batch_id in timed:
         minutes = limits[batch_id]
         assert minutes is not None and run_id is not None
-        if not _past_limit(since.get(run_id), minutes, now):
+        if not past_limit(since.get(run_id), minutes, now):
             continue
         try:
             if await _time_out_row(db, row_id=row_id, run_id=run_id, minutes=minutes):

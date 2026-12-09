@@ -611,9 +611,7 @@ def _start_due(fired_at: Any, now: dt.datetime) -> bool:
     return now - fired >= START_GRACE
 
 
-async def _running_since(
-    db: AsyncSession, run_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, dt.datetime]:
+async def running_since(db: AsyncSession, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, dt.datetime]:
     """When each run last entered state `running`, from its recorded state
     changes, in one query; a run with none recorded is absent."""
     if not run_ids:
@@ -631,7 +629,7 @@ async def _running_since(
     return {run_id: at for run_id, at in rows if at is not None}
 
 
-def _past_limit(since: dt.datetime | None, minutes: int, now: dt.datetime) -> bool:
+def past_limit(since: dt.datetime | None, minutes: int, now: dt.datetime) -> bool:
     return since is not None and now - since >= dt.timedelta(minutes=minutes)
 
 
@@ -665,8 +663,8 @@ async def _time_out(
     agent_run = await db.get(m.AgentRun, run_id, populate_existing=True)
     if agent_run is None or agent_run.state != RunState.RUNNING.value:
         return False
-    since = (await _running_since(db, [run_id])).get(run_id)
-    if not _past_limit(since, minutes, dt.datetime.now(dt.UTC)):
+    since = (await running_since(db, [run_id])).get(run_id)
+    if not past_limit(since, minutes, dt.datetime.now(dt.UTC)):
         return False
     # Only a running run is timed out, so there is no answer wait to wake.
     await record_operator_cancel(
@@ -729,7 +727,7 @@ async def sweep_flow_agent_stages(db: AsyncSession) -> None:
         if run_id is not None and stage is not None and stage.agent is not None:
             if stage.agent.timeout_minutes is not None:
                 limits[(version_id, stage_id)] = stage.agent.timeout_minutes
-    since = await _running_since(
+    since = await running_since(
         db,
         [
             uuid.UUID(str(run_id))
@@ -762,7 +760,7 @@ async def sweep_flow_agent_stages(db: AsyncSession) -> None:
                 if (
                     minutes is None
                     or agent_run.state != RunState.RUNNING.value
-                    or not _past_limit(since.get(agent_run_id), minutes, now)
+                    or not past_limit(since.get(agent_run_id), minutes, now)
                 ):
                     continue
                 if not await _time_out(
@@ -807,8 +805,10 @@ __all__ = [
     "TIMED_OUT_KEY",
     "check_start_reach",
     "fire_agent_stage",
+    "past_limit",
     "record_agent_run",
     "run_key",
+    "running_since",
     "schedule_record",
     "schedule_start",
     "sweep_all_flow_agent_stages",

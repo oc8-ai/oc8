@@ -293,3 +293,12 @@ def test_for_each_result_field_named_task_is_refused() -> None:
     stage = _for_each("check")
     stage["for_each"]["result_fields"] = [{"name": "Task"}]
     _refused(_spec(_agent("assess"), stage), "result field 'task' is reserved")
+
+
+def test_for_each_result_field_named_like_an_item_field_is_refused() -> None:
+    stage = _for_each("check")
+    stage["for_each"]["result_fields"] = [{"name": "Article"}]
+    _refused(
+        _spec(_agent("assess"), stage),
+        "result field 'Article' is also a field of the items of 'stages.assess.result.positions'",
+    )

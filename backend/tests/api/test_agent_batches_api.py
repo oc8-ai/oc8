@@ -847,6 +847,9 @@ async def test_flow_batch_cannot_be_paused_resumed_or_retried(
             res = await client.post(f"{url}/{path}", headers=_h(world, "anna"))
             assert res.status_code == 409, (path, res.text)
             assert res.json()["detail"]["error"] == "flow_batch"
+        capped = await client.patch(url, json={"tokenCap": 5_000_000}, headers=_h(world, "anna"))
+        assert capped.status_code == 409, capped.text
+        assert capped.json()["detail"]["error"] == "flow_batch"
         cancelled = await client.post(f"{url}/cancel", headers=_h(world, "anna"))
         assert cancelled.status_code == 200, cancelled.text
         assert cancelled.json()["status"] == "cancelled"

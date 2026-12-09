@@ -73,6 +73,16 @@ TABLE_TEXT_CHARS = 500
 #: The batch column of a list of texts: the item itself, for the export.
 TEXT_ITEM_COLUMN = "item"
 BATCH_GONE = "The stage's batch no longer exists"
+#: Why a stage failed whose start raised something unexpected (the details
+#: go to the log, not to the flow run).
+COULD_NOT_START = "This stage could not start"
+#: Item fields the batch's export already has a column for.
+_TAKEN_COLUMNS = frozenset({TASK_COLUMN, "status", "error", "run"})
+#: The longest item field name, the most distinct item fields, and the
+#: longest value one item field (or a text item) may hold.
+MAX_COLUMN_CHARS = 100
+MAX_ITEM_COLUMNS = 50
+MAX_CELL_CHARS = 2000
 BATCH_CANCELLED = "The batch was cancelled"
 #: Stage-state key: how many items the stage runs.
 ITEMS_COUNT_KEY = "items_count"
@@ -105,7 +115,8 @@ def resolve_items(run: m.FlowRun, path: str) -> list[Any] | str:
     if isinstance(value, str) and _start_key(path) and value.lstrip().startswith("["):
         try:
             value = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # RecursionError: nested too deeply to read.
             return f"The start value {shown} is not a valid JSON list"
     if value is None:
         return f"There are no items at {shown}"
@@ -116,7 +127,11 @@ def resolve_items(run: m.FlowRun, path: str) -> list[Any] | str:
     if len(value) > MAX_ITEMS:
         return f"The list at {shown} has {len(value)} items; at most {MAX_ITEMS} are allowed"
     texts = all(isinstance(item, str) for item in value)
-    if not texts:
+    if texts:
+        for number, item in enumerate(value, start=1):
+            if "\x00" in item:
+                return f"Item {number} of {shown} contains a NUL character"
+    else:
         if any(isinstance(item, str) for item in value):
             return f"The items at {shown} mix texts and objects"
         for number, item in enumerate(value, start=1):
@@ -128,6 +143,8 @@ def resolve_items(run: m.FlowRun, path: str) -> list[Any] | str:
                         f"Item {number} of {shown} is not flat: "
                         f"field '{key}' holds a list or an object"
                     )
+                if "\x00" in key or (isinstance(field, str) and "\x00" in field):
+                    return f"Item {number} of {shown} contains a NUL character"
     return list(value)
 
 
@@ -137,6 +154,23 @@ def _cell(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
+
+
+def _column_refusal(number: int, key: str, cell: str) -> str | None:
+    """Why an item's field cannot be a column of the batch's export, or
+    None."""
+    if not key.strip():
+        return f"Item {number} has a field without a name"
+    if key.strip().casefold() in _TAKEN_COLUMNS:
+        return f"Item {number} has a field named '{key}', which is reserved; rename it"
+    if len(key) > MAX_COLUMN_CHARS:
+        return f"Item {number} has a field name longer than {MAX_COLUMN_CHARS} characters"
+    if len(cell) > MAX_CELL_CHARS:
+        return (
+            f"Item {number}'s '{key}' is {len(cell)} characters long; "
+            f"at most {MAX_CELL_CHARS} are allowed"
+        )
+    return None
 
 
 def _declared_fields(spec: FlowSpec, path: str) -> list[str]:
@@ -175,10 +209,15 @@ def _rows(
         if isinstance(item, str):
             fields = {TEXT_ITEM_COLUMN: item}
         else:
-            fields = {k: _cell(v) for k, v in item.items() if k != TASK_COLUMN}
-        for key in fields:
+            fields = {k: _cell(v) for k, v in item.items()}
+        for key, cell in fields.items():
+            refusal = _column_refusal(number, key, cell)
+            if refusal is not None:
+                return refusal
             if key not in columns:
                 columns.append(key)
+                if len(columns) - 1 > MAX_ITEM_COLUMNS:
+                    return f"The items have more than {MAX_ITEM_COLUMNS} different fields"
         rows.append({TASK_COLUMN: task, **fields})
     rank = {name: i for i, name in enumerate(declared)}
     columns[1:] = sorted(columns[1:], key=lambda c: rank.get(c, len(rank)))
@@ -211,26 +250,38 @@ async def fire_for_each_stage(
     event.listen(db.sync_session, "after_commit", _after_commit, once=True)
 
 
-async def _existing_batch(
-    db: AsyncSession, flow_run_id: uuid.UUID, stage_id: str
-) -> uuid.UUID | None:
-    found: uuid.UUID | None = await db.scalar(
-        select(m.AgentBatch.id)
-        .where(m.AgentBatch.flow_run_id == flow_run_id, m.AgentBatch.flow_stage_id == stage_id)
-        .order_by(m.AgentBatch.created_at)
-        .limit(1)
-    )
-    return found
-
-
 async def start_for_each_stage(
     db: AsyncSession, *, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
 ) -> None:
     """Create and start the batch of a for-each stage that is `running`
-    without one. Holds the flow run's lock until the batch, with the stage
-    naming it, is committed (starting it commits); a stage no longer running,
-    one that has its batch, or one whose batch exists already is left
-    alone. Any refusal fails the stage. COMMITS and re-binds the tenant."""
+    without one. Holds the flow run's lock until the batch and the stage
+    naming it are committed together (starting it commits), so a stage gets
+    one batch at most; a stage no longer running, or one that has its batch,
+    is left alone. Any refusal fails the stage, and so does anything
+    unexpected (logged by type only): a start that raised would raise again
+    on every sweep. COMMITS and re-binds the tenant."""
+    try:
+        await _start(db, tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
+    except Exception as exc:
+        logger.warning(
+            "flow run %s: for-each stage %s could not start: %s",
+            flow_run_id,
+            stage_id,
+            type(exc).__name__,
+        )
+        await db.rollback()
+        await _rebind(db, tenant_id)
+        run = await db.get(m.FlowRun, flow_run_id, populate_existing=True)
+        if run is not None and stage_state(run, stage_id).get("batch_id"):
+            # It raised after its batch was committed: the batch runs on and
+            # its end settles the stage.
+            return
+        await _fail(db, tenant_id, flow_run_id, stage_id, COULD_NOT_START)
+
+
+async def _start(
+    db: AsyncSession, *, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
+) -> None:
     from oc8.batches import driver
     from oc8.batches.service import create_batch
 
@@ -239,12 +290,6 @@ async def start_for_each_stage(
         return
     state = stage_state(run, stage_id)
     if state.get("status") != "running" or state.get("batch_id"):
-        return
-    existing = await _existing_batch(db, flow_run_id, stage_id)
-    if existing is not None:
-        set_stage(run, stage_id, batch_id=str(existing))
-        await db.commit()
-        await _rebind(db, tenant_id)
         return
     version = await db.get(m.FlowVersion, run.flow_version_id)
     if version is None:
@@ -288,7 +333,8 @@ async def start_for_each_stage(
         return
     columns, rows = built
     try:
-        result_columns = parse_result_columns(body.result_fields, source_columns=[])
+        # Against the item columns too: they share the export's header.
+        result_columns = parse_result_columns(body.result_fields, source_columns=columns)
     except ResultColumnsInvalid as exc:
         await _fail(db, tenant_id, flow_run_id, stage_id, str(exc))
         return
