@@ -47,11 +47,11 @@ class AgentBatch(Base, PkMixin, TenantMixin, TimestampMixin):
     token_cap: Mapped[int] = mapped_column(BigInteger, nullable=False)
     #: The published version the batch is frozen to.
     agent_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    #: The uploaded file; None for a flow's batch, which has none (0163).
+    #: The uploaded file; None for a flow's batch, which has none (0167).
     source_key: Mapped[str | None] = mapped_column(Text)
     source_filename: Mapped[str | None] = mapped_column(Text)
     source_content_type: Mapped[str | None] = mapped_column(Text)
-    #: The flow run and for-each stage the batch runs for (0163); None for
+    #: The flow run and for-each stage the batch runs for (0167); None for
     #: an uploaded batch.
     flow_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
     flow_stage_id: Mapped[str | None] = mapped_column(Text)

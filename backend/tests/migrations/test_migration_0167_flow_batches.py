@@ -1,4 +1,4 @@
-"""Migration 0163: a batch can belong to a flow run's for-each stage
+"""Migration 0167: a batch can belong to a flow run's for-each stage
 (`flow_run_id`, `flow_stage_id`) and needs no uploaded file (the source
 columns become nullable). Downgrading deletes the flow batches and their rows
 first, then makes the source columns required again. Runs inside a
@@ -15,12 +15,12 @@ import sqlalchemy as sa
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 
-_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0163_flow_batches.py"
+_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0167_flow_batches.py"
 _SOURCE = ("source_key", "source_filename", "source_content_type")
 
 
 def _module() -> Any:
-    spec = importlib.util.spec_from_file_location("oc8_migration_0163", _PATH)
+    spec = importlib.util.spec_from_file_location("oc8_migration_0167", _PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

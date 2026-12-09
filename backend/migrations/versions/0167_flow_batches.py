@@ -8,8 +8,8 @@ Downgrading deletes the flow batches and their rows first (they cannot exist
 without a flow, nor without a file once the columns are required again), then
 drops the flow columns and makes the source columns required.
 
-Revision ID: 0163
-Revises: 0162
+Revision ID: 0167
+Revises: 0166
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0163"
-down_revision: str | None = "0162"
+revision: str = "0167"
+down_revision: str | None = "0166"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
