@@ -3,8 +3,9 @@
 Before the Copilot does a tool task itself it offers an agent that already
 does it. Three filters, in this order, and nothing is offered that fails one:
 
-1. the agent has the tool -- enabled in its department's frame intersected
-   with its PUBLISHED narrowing (`effective_tool_policies`);
+1. the agent has the tool -- assigned to it by its PUBLISHED version and not
+   set to `never` outright by its rules or its admin
+   (`oc8.guardrails.runtime.reachable`);
 2. the person may run it -- exactly what `POST /agents/{id}/run` would decide
    for them (`run_reach` + `agent_runnable_in`), resolved off-request from the
    stored member, and never what the Copilot itself may reach: the Copilot
@@ -22,7 +23,9 @@ import hashlib
 import logging
 import uuid
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,9 +34,9 @@ from oc8 import models as m
 from oc8.agents.repo import RunReach, agent_runnable_in, start_reach
 from oc8.agents.versioning import resolve_version
 from oc8.authz.authority import authority_for_member
-from oc8.authz.pdp import effective_tool_policies
 from oc8.authz.scope import scope_for_member
 from oc8.config import get_settings
+from oc8.guardrails.runtime import reachable_of
 from oc8.knowledge.embedding_policy import LOCAL_AGENT_REASON, agent_runs_locally
 from oc8.knowledge.retrieval import cosine_similarity
 from oc8.modelrouter import EmbeddingUnavailable, get_model_router
@@ -154,18 +157,17 @@ async def _frame(db: AsyncSession, agent: m.Agent) -> m.Department | None:
 
 
 def _tool_enabled(
-    department: m.Department | None, narrowing: dict[str, object] | None, tool_key: str
+    department: m.Department | None, published: Mapping[str, Any], tool_key: str
 ) -> bool:
     frame = (department.frame or {}) if department is not None else {}
-    policy = effective_tool_policies(frame, dict(narrowing or {})).get(tool_key)
-    return policy is not None and policy.enabled
+    return tool_key in reachable_of(published, frame)
 
 
 async def agent_has_tool(db: AsyncSession, agent: m.Agent, tool_key: str) -> bool:
-    """Whether `tool_key` is enabled for `agent`: its department's frame
-    intersected with its PUBLISHED narrowing (a draft grants nothing)."""
+    """Whether `agent` can reach `tool_key`: assigned by its PUBLISHED version
+    (a draft grants nothing) and not set to `never` outright."""
     published = await resolve_version(db, None, agent)
-    return _tool_enabled(await _frame(db, agent), published.get("narrowing"), tool_key)
+    return _tool_enabled(await _frame(db, agent), published, tool_key)
 
 
 # ------------------------------------------------------------------ embedding
@@ -247,9 +249,7 @@ async def matching_agents(
     for agent in agents:
         published = await resolve_version(db, None, agent)
         department = await _frame(db, agent)
-        if tool_key is not None and not _tool_enabled(
-            department, published.get("narrowing"), tool_key
-        ):
+        if tool_key is not None and not _tool_enabled(department, published, tool_key):
             continue
         if not runnable_with(reach, agent):
             continue

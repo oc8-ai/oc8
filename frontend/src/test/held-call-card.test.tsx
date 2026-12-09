@@ -211,4 +211,31 @@ describe("HeldCallCard", () => {
     expect(screen.getByText("sale.order")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Erlauben" })).toBeInTheDocument();
   });
+
+  it("says why in words when an agent rule holds the call", () => {
+    renderCard({
+      ...base,
+      detail: "guardrail_condition",
+      reasonContext: { code: "guardrail_condition", guardrail: { source: "rule" } },
+    });
+    expect(
+      screen.getByText(/Die Guardrails des Agenten verlangen für diese Aktion eine Freigabe/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/guardrail_condition/)).not.toBeInTheDocument();
+  });
+
+  it("words a rule that is not checked yet", () => {
+    renderCard({ ...base, reasonContext: { code: "guardrail_strict" } });
+    expect(screen.getByText(/noch nicht geprüft/)).toBeInTheDocument();
+  });
+
+  it("keeps the server's detail for a reason it has no words for", () => {
+    renderCard({ ...base, reasonContext: { code: "something_new" } });
+    expect(screen.getByText(/Approval before sending/)).toBeInTheDocument();
+  });
+
+  it("offers no agent-wide rule: the card stays personal", () => {
+    renderCard({ ...base, alwaysAllowOffered: true, alwaysAllowAsRule: true });
+    expect(screen.queryByText(/Regel hinzu/)).not.toBeInTheDocument();
+  });
 });

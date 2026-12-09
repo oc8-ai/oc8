@@ -45,14 +45,15 @@ from oc8.copilot.builder import (
 from oc8.copilot.builder_notice import tell_copilot_best_effort
 from oc8.copilot.builder_ops import BuilderInvalid, BuilderStep, is_board_only
 from oc8.copilot.capabilities import (
+    AgentGuardrailsSet,
     AgentModelSwitch,
     AgentNarrowingSet,
     AgentSkillAssign,
     BoardUpdate,
-    GuardrailSet,
     MissionSet,
     TriggerCreate,
 )
+from oc8.copilot.guardrail_rules import REMOVALS_KEY, STATUSES_KEY, removal_cards, rule_cards
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
@@ -63,7 +64,7 @@ from oc8.schemas.dto import (
     BuilderBoardDTO,
     BuilderChoiceDTO,
     BuilderDatasetDTO,
-    BuilderLimitDTO,
+    BuilderRuleDTO,
     BuilderTriggerDTO,
     BuilderTriggerSettingDTO,
     LocalizedTextDTO,
@@ -249,7 +250,14 @@ async def builder_dto(
     skills: list[BuilderChoiceDTO] = []
     triggers: list[BuilderTriggerDTO] = []
     systems: set[str] = set()
-    limits: list[BuilderLimitDTO] = []
+    rules: list[BuilderRuleDTO] = []
+    removed: list[BuilderRuleDTO] = []
+    basic: str | None = None
+    statuses = result.get(STATUSES_KEY)
+    statuses = statuses if isinstance(statuses, dict) else {}
+    if create.guardrails is not None:
+        basic = create.guardrails.basic
+        rules += [BuilderRuleDTO(**card) for card in rule_cards(create.guardrails.rules, statuses)]
     setting_labels: dict[tuple[str | None, str | None, str], dict[str, Any]] | None = None
     for step in steps:
         op = step.operation
@@ -303,13 +311,17 @@ async def builder_dto(
             tools = op.narrowing.get("tools", {})
             if isinstance(tools, dict):
                 systems.update(k for k in tools if isinstance(k, str))
-        elif isinstance(op, GuardrailSet):
-            systems.add(op.connectionName)
-            limits.append(
-                BuilderLimitDTO(
-                    connection_name=op.connectionName, function=op.function, decision=op.decision
-                )
-            )
+        elif isinstance(op, AgentGuardrailsSet):
+            basic = op.basic or basic
+            rules += [BuilderRuleDTO(**card) for card in rule_cards(op.upsert, statuses)]
+            removed += [
+                BuilderRuleDTO(**card)
+                for card in removal_cards(result.get(REMOVALS_KEY), op.remove)
+            ]
+    if not show_mission:
+        # A rule's words are the member's own content, like the mission.
+        rules = [_wordless(rule) for rule in rules]
+        removed = [_wordless(rule) for rule in removed]
     agent_dto: BuilderAgentDTO | None = None
     if agent is not None:
         agent_dto = BuilderAgentDTO(id=str(agent.id), name=agent.name, status=agent.status)
@@ -334,7 +346,9 @@ async def builder_dto(
         skills=skills,
         triggers=triggers,
         systems=sorted(systems),
-        limits=limits,
+        basic=basic,
+        rules=rules,
+        removed_rules=removed,
         expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
         may_create=may_create and is_draft and not read_only,
         may_request=is_draft and not read_only,
@@ -348,6 +362,12 @@ async def builder_dto(
         kind="agent",
         board=await _board_dto(db, proposal, steps, sees),
     )
+
+
+def _wordless(rule: BuilderRuleDTO) -> BuilderRuleDTO:
+    """A rule without its words -- text and readings -- for a reader who may
+    not see the member's content: its scope, state and status stay."""
+    return rule.model_copy(update={"text": None, "understood_as": None, "replaces": None})
 
 
 async def _board_only_dto(

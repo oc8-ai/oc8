@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
+import { formatReasonContext } from "@/lib/approval-reason";
 import { useMay } from "@/lib/governance-hooks";
 import { mayActOn, useApprovals, useDecideApproval, useStanding, type Approval } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
@@ -120,7 +121,11 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const shown = editedArgs ? messageShape(editedArgs) : message;
   const status = decided ?? (approval.status === "pending" ? null : approval.status);
   const title = resolveTranslation(approval.title, approval.titleTranslations, lang);
-  const why = resolveTranslation(approval.detail, approval.detailTranslations, lang);
+  // Why it waits: in words when the reason is known (an agent rule, a
+  // condition), else the server's own detail.
+  const why =
+    formatReasonContext(approval.reasonContext, t) ??
+    resolveTranslation(approval.detail, approval.detailTranslations, lang);
 
   /** The held arguments with the draft's text, or undefined when the
    *  draft changes nothing (then it is a plain approval). */

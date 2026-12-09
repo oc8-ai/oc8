@@ -100,8 +100,10 @@ per session (local login after the setup wizard, or dev-login on localhost only)
 
 A team boundary inside a tenant. A department owns:
 
-- A **frame** — which MCP connections and knowledge bases its agents may use, and
-  default tool policies (read / write / send, approval thresholds).
+- A **frame** — which MCP connections and knowledge bases its agents may use,
+  and each connection's default login. What an agent may do on them is the
+  agent's own rules (see [Rules](#rules-was-darf-er)). On a member's personal
+  department the admin's limits stay an outer limit.
 - One or more **agents**.
 
 Think "Sales", "Support", or "Finance" — not a folder in your filesystem.
@@ -153,7 +155,8 @@ with explicit permission consent.
 
 A named procedure: instructions + required tools + guardrails. Operators assign
 skills to agents; at runtime the agent invokes a skill to load its playbook for
-one turn.
+one turn. A skill's value threshold is enforced as an outer floor outside the
+agent's rules; its written guardrails are guidance, not enforced.
 
 ## MCP connection
 
@@ -164,17 +167,24 @@ and enforces policy.
 Connections start **disconnected** until an operator completes setup (URL,
 credentials, OAuth).
 
-## Frame and tool policy
+## Rules ("Was darf er?")
 
-The department **frame** lists which connections exist and default rights per
-tool (`read`, `write`, `send`). **Narrowing** on an agent can further restrict
-tools. Every call is authorized by the policy engine before execution.
+Each agent decides in one place what it may do: **Selbstständig** (on its
+own), **Mit Freigabe** (with approval) or **Nie** (never), per action. A
+**basic setting** (Vorsichtig / Ausgewogen / Selbstständig) covers every
+action you have not set yourself; reading is always allowed. **Rules in your
+own words** ("bis 5.000 € selbstständig, darüber fragen", "nur interne
+Empfänger") add conditions on the call's values. Every call is checked
+against the rules before it runs, deterministically. "Nie" always wins, the
+more specific rule wins, and any doubt means approval. See
+[Governance and approvals](governance-and-approvals.md#what-may-this-agent-do-was-darf-er).
 
 ## Approval
 
-When a tool call exceeds a € threshold or hits an always-ask rule, the run
-**parks** and an **approval request** appears in the inbox (or on a messenger
-capa). Approve → the call runs; reject → the agent sees an error and continues.
+When the agent's rules (or an admin limit or a skill threshold) say a call
+needs approval, the run **parks** and an **approval request** appears in the
+inbox (or on a messenger capa). Approve → the call runs; reject → the agent
+sees an error and continues.
 
 ## Knowledge base
 

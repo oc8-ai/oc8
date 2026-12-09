@@ -419,6 +419,26 @@ async def test_a_template_without_connections_hires_as_before(
     assert cron.created_by_member_id == world.member_id and cron.acts_for_creator is True
 
 
+async def test_a_personal_template_hire_stores_its_rules(
+    app_session: AppSessionFactory,
+) -> None:
+    """The personal hire goes through `instantiate_agent`: the agent starts
+    from its personal department's rules (`guardrails.save.start_template_rules`),
+    never `{}`, so "Was darf er?" shows them and a first save keeps them."""
+    world = await _world(app_session)
+    cid = await _capa(app_session, world.tenant, _template("helper"))
+
+    r = await _hire(world.tenant, {"capaId": cid})
+
+    assert r.status_code == 201, r.text
+    agent_id = uuid.UUID(r.json()["agentId"])
+    async with app_session(world.tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        assert agent.guardrails.get("schema_version") == 1
+        assert agent.guardrails.get("basic")
+
+
 # --- refusals --------------------------------------------------------------------------
 
 

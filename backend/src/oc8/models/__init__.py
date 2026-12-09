@@ -39,6 +39,11 @@ from oc8.models.core import (
 from oc8.models.credentials import Credential, CredentialDepartment
 from oc8.models.direct_access import DirectAccessGrant
 from oc8.models.flow import Flow, FlowRun, FlowVersion
+from oc8.models.guardrails import (
+    AgentGuardrailLegacy,
+    AgentGuardrailRuleStatus,
+    GuardrailModifyLegacy,
+)
 from oc8.models.identity import (
     DashboardPreset,
     EmailOtpChallenge,
@@ -101,6 +106,8 @@ __all__ = [
     "Agent",
     "AgentBatch",
     "AgentBatchRow",
+    "AgentGuardrailLegacy",
+    "AgentGuardrailRuleStatus",
     "AgentRun",
     "AgentTestCase",
     "AgentTestResult",
@@ -146,6 +153,7 @@ __all__ = [
     "Flow",
     "FlowRun",
     "FlowVersion",
+    "GuardrailModifyLegacy",
     "Handoff",
     "HandoffType",
     "ImportedSkillFile",

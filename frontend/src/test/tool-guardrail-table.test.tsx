@@ -15,86 +15,14 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
 const BLANK = { read: false, modify: false, approvalActions: [], approvalEur: null, only: [] };
 
 describe("ToolGuardrailTable", () => {
-  it("renders the Wie Department badge for an inherited row", () => {
-    render(
-      <ToolGuardrailTable
-        level="agent"
-        rows={[
-          {
-            toolKey: "github",
-            connection: undefined,
-            ceilingPolicy: BLANK,
-            ownValue: BLANK,
-            status: "inherited",
-          },
-        ]}
-        addableNames={[]}
-        connections={[]}
-        onSave={vi.fn()}
-        onAdd={vi.fn()}
-        saving={false}
-      />,
-    );
-    expect(screen.getByText(/wie department|same as department/i)).toBeInTheDocument();
-  });
-
-  it("renders the Eingeschränkt badge for a narrowed row", () => {
-    render(
-      <ToolGuardrailTable
-        level="agent"
-        rows={[
-          {
-            toolKey: "github",
-            connection: undefined,
-            ceilingPolicy: BLANK,
-            ownValue: BLANK,
-            status: "narrowed",
-          },
-        ]}
-        addableNames={[]}
-        connections={[]}
-        onSave={vi.fn()}
-        onAdd={vi.fn()}
-        saving={false}
-      />,
-    );
-    expect(screen.getByText(/eingeschränkt|narrowed/i)).toBeInTheDocument();
-  });
-
-  it("renders the Nur dieser Agent badge for an agent-exclusive row", () => {
-    render(
-      <ToolGuardrailTable
-        level="agent"
-        rows={[
-          {
-            toolKey: "internal-wiki",
-            connection: undefined,
-            ceilingPolicy: null,
-            ownValue: BLANK,
-            status: "agent-only",
-          },
-        ]}
-        addableNames={[]}
-        connections={[]}
-        onSave={vi.fn()}
-        onAdd={vi.fn()}
-        saving={false}
-      />,
-    );
-    expect(screen.getByText(/nur dieser agent|this agent only/i)).toBeInTheDocument();
-  });
-
   it("renders the deviation count on the department view", () => {
     render(
       <ToolGuardrailTable
-        level="department"
         rows={[
           {
             toolKey: "github",
             connection: undefined,
-            ceilingPolicy: null,
             ownValue: BLANK,
-            status: null,
             deviationCount: { count: 3, total: 12 },
           },
         ]}
@@ -112,14 +40,11 @@ describe("ToolGuardrailTable", () => {
     const onSave = vi.fn();
     render(
       <ToolGuardrailTable
-        level="agent"
         rows={[
           {
             toolKey: "github",
             connection: undefined,
-            ceilingPolicy: BLANK,
             ownValue: BLANK,
-            status: "inherited",
           },
         ]}
         addableNames={[]}
@@ -137,21 +62,16 @@ describe("ToolGuardrailTable", () => {
   it("collapses the inline editor again on Cancel, leaving the other rows untouched", () => {
     render(
       <ToolGuardrailTable
-        level="agent"
         rows={[
           {
             toolKey: "github",
             connection: undefined,
-            ceilingPolicy: BLANK,
             ownValue: BLANK,
-            status: "inherited",
           },
           {
             toolKey: "odoo",
             connection: undefined,
-            ceilingPolicy: BLANK,
             ownValue: BLANK,
-            status: "inherited",
           },
         ]}
         addableNames={[]}
@@ -181,14 +101,11 @@ describe("ToolGuardrailTable", () => {
     const onSave = vi.fn().mockResolvedValue(false);
     render(
       <ToolGuardrailTable
-        level="agent"
         rows={[
           {
             toolKey: "github",
             connection: undefined,
-            ceilingPolicy: BLANK,
             ownValue: BLANK,
-            status: "inherited",
           },
         ]}
         addableNames={[]}

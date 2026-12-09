@@ -16,9 +16,8 @@ from oc8.modelrouter import ToolCall
 def test_should_clarify_false_for_write_tier() -> None:
     assert (
         should_clarify(
-            tier="write",
-            autonomy="autonomous",
-            granted=True,
+            "write",
+            allowed_unasked=True,
             clarify_enabled=True,
             already_done=False,
         )
@@ -26,12 +25,11 @@ def test_should_clarify_false_for_write_tier() -> None:
     )
 
 
-def test_should_clarify_false_when_posture_would_ask() -> None:
+def test_should_clarify_false_when_a_person_is_asked() -> None:
     assert (
         should_clarify(
-            tier="irreversible",
-            autonomy="default",
-            granted=True,
+            "irreversible",
+            allowed_unasked=False,
             clarify_enabled=True,
             already_done=False,
         )
@@ -39,12 +37,11 @@ def test_should_clarify_false_when_posture_would_ask() -> None:
     )
 
 
-def test_should_clarify_false_for_outward_without_grant() -> None:
+def test_should_clarify_false_for_outward_a_person_approves() -> None:
     assert (
         should_clarify(
-            tier="outward",
-            autonomy="autonomous",
-            granted=False,
+            "outward",
+            allowed_unasked=False,
             clarify_enabled=True,
             already_done=False,
         )
@@ -55,9 +52,8 @@ def test_should_clarify_false_for_outward_without_grant() -> None:
 def test_should_clarify_false_when_disabled() -> None:
     assert (
         should_clarify(
-            tier="irreversible",
-            autonomy="autonomous",
-            granted=True,
+            "irreversible",
+            allowed_unasked=True,
             clarify_enabled=False,
             already_done=False,
         )
@@ -68,9 +64,8 @@ def test_should_clarify_false_when_disabled() -> None:
 def test_should_clarify_false_when_already_done() -> None:
     assert (
         should_clarify(
-            tier="irreversible",
-            autonomy="autonomous",
-            granted=True,
+            "irreversible",
+            allowed_unasked=True,
             clarify_enabled=True,
             already_done=True,
         )
@@ -78,12 +73,11 @@ def test_should_clarify_false_when_already_done() -> None:
     )
 
 
-def test_should_clarify_true_for_irreversible_autonomous() -> None:
+def test_should_clarify_true_for_irreversible_allowed_unasked() -> None:
     assert (
         should_clarify(
-            tier="irreversible",
-            autonomy="autonomous",
-            granted=False,
+            "irreversible",
+            allowed_unasked=True,
             clarify_enabled=True,
             already_done=False,
         )
@@ -91,12 +85,11 @@ def test_should_clarify_true_for_irreversible_autonomous() -> None:
     )
 
 
-def test_should_clarify_true_for_outward_autonomous_granted() -> None:
+def test_should_clarify_true_for_outward_allowed_unasked() -> None:
     assert (
         should_clarify(
-            tier="outward",
-            autonomy="autonomous",
-            granted=True,
+            "outward",
+            allowed_unasked=True,
             clarify_enabled=True,
             already_done=False,
         )

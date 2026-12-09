@@ -376,6 +376,9 @@ async def _changes(
         if isinstance(then, Mapping) and isinstance(now, Mapping):
             found = await _tool_changes(db, agent, then, now)
         out |= found or {"tools"}
+    if any(item.startswith("rules") for item in loosened):
+        # The agent's rules: what it may do with its tools.
+        out.add("tools")
     return out
 
 
@@ -619,8 +622,9 @@ async def confirm_pending(
 
 #: The parts of the split fingerprint (`connections.confirmation.split_
 #: fingerprint`) an owner's own change may move: `core` (an agent version),
-#: `tools` (the frame tools) and `skills` (an assigned skill).
-CORE, TOOLS, SKILLS = "core", "tools", "skills"
+#: `tools` (the frame tools), `skills` (an assigned skill) and `rules` (the
+#: agent's rules, as a published version carries them).
+CORE, TOOLS, SKILLS, RULES = "core", "tools", "skills", "rules"
 
 
 def _parts(split: SplitFingerprint) -> dict[str, Any]:

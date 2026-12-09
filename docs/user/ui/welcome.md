@@ -29,7 +29,7 @@ Install / first login → ★ Welcome steps → Office (/)
 3. First [Agent](agents.md)  
 4. [Model](models.md)  
 5. Tool via [Capas](capas.md)  
-6. Guardrails / autonomy  
+6. Guardrails: the agent's basic setting (Vorsichtig / Ausgewogen / Selbstständig)  
 7. Done → Office  
 
 ## Where work goes next

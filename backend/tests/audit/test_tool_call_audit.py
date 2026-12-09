@@ -517,7 +517,8 @@ async def _core_call_run(
     [
         (True, False, "not_this_connection"),
         (False, False, "not_this_connection"),
-        (False, True, "right_not_granted"),
+        # The shared frame's `modify: false` is the agent's rule now: a `never`.
+        (False, True, "guardrail_never"),
     ],
 )
 async def test_a_core_tool_that_ran_is_audited_as_allowed_with_its_result(

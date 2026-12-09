@@ -5,9 +5,10 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from oc8.api.deps import DbSession, require_departmental
+from oc8.api.v1._always_allow import apply_always_allow, plan_always_allow
 from oc8.api.v1._serializers import approval_to_dto
 from oc8.approvals import (
     AlreadyDecided,
@@ -19,7 +20,7 @@ from oc8.approvals import (
     UnknownOption,
     decide_approval,
 )
-from oc8.approvals.allow_rules import NotEligible, create_rule_from_approval, rule_eligible
+from oc8.approvals.allow_rules import NotEligible
 from oc8.approvals.repo import load_for_actor
 from oc8.authz.permissions import APPROVAL_DECIDE
 from oc8.authz.scope import HumanActor
@@ -42,6 +43,7 @@ async def decide(
     approval_id: uuid.UUID,
     body: ApprovalDecisionRequest,
     db: DbSession,
+    request: Request,
     actor: Annotated[HumanActor, Depends(require_departmental(APPROVAL_DECIDE))],
 ) -> ApprovalDTO:
     # `load_for_actor`, never `db.get`: the load is the security boundary, and it
@@ -53,7 +55,12 @@ async def decide(
     if allow and body.arguments is not None:
         # A rule is made from the call as held; an edited call is a one-off.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE)
-    if allow and not rule_eligible(ar):
+    # "Immer erlauben": the agent's rule for whoever may edit the agent, the
+    # person's own standing approval otherwise (`_always_allow`).
+    always = (
+        await plan_always_allow(request, db, actor, ar, as_rule=body.as_rule) if allow else None
+    )
+    if allow and always is None:
         # Before deciding: a refused rule must not leave a decision behind.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE)
     try:
@@ -94,14 +101,16 @@ async def decide(
         # its department gone). Raising rolls the request back: the approval
         # stays pending and the approver reads why.
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    if allow:
+    rule_pending: bool | None = None
+    if always is not None:
         try:
             # Same transaction as the decision: both stand, or neither.
-            await create_rule_from_approval(db, approval=result.approval, member_id=actor.member.id)
+            rule_pending = await apply_always_allow(db, actor, result.approval, always)
         except NotEligible as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE) from exc
 
     dto = approval_to_dto(result.approval)
+    dto.rule_pending = rule_pending
     # Only a tool_send decision suspends and resumes a run; the other action types
     # apply their effect directly, so they are never "resumed".
     dto.resumed = result.resumed_run_id is not None

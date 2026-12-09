@@ -1058,6 +1058,101 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.62.0:** guardrails become per-agent rules ("Was darf
+  er?"). Each agent decides in one place what it may do on its own, with
+  approval or never, with a basic setting (Vorsichtig / Ausgewogen /
+  Selbstständig) and rules in plain words. They replace autonomy levels,
+  presets, the agent's narrowing rights and the shared department ceiling
+  in the UI. Migrations 0163–0166 change the schema and rewrite stored
+  settings, and the backend and worker must both be rebuilt. The Helm
+  chart's values are unchanged (chart 0.18.0, `appVersion` 0.62.0). See
+  [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)
+  and, for developers,
+  [Guardrails & Permissions](developer/guardrails-and-permissions.md).
+  - **Back up the database before upgrading.** A downgrade puts the stored
+    settings back (agent rows, version and test-suite payloads, their
+    hashes), but a version published after the upgrade has no backup: it
+    stays as it is and loses its old settings, so the old code would run it
+    without its rules.
+  - **Migration 0163** (`guardrail_rules`) adds `agent.guardrails`, the
+    agent's rules, versioned and published with the agent, and the table
+    `agent_guardrail_rule_status` (one check status per rule version).
+  - **Migration 0164** (`guardrail_rules_backfill`) converts every agent's
+    old settings into rules that are at least as strict: its department
+    frame, narrowing, euro thresholds, conditions, `only` lists, usage
+    limits, autonomy and its own approval threshold. It does the same for
+    every published version payload, so runs pinned to a version keep their
+    behaviour, and for every test-suite payload, and recomputes their
+    hashes. Every migrated rule is accepted and marked checkable. The tenant
+    Assistant is left alone. Nothing is removed yet.
+  - **Migration 0165** (`guardrail_legacy_strip`) reduces each narrowing to
+    connection assignment (which connections, which login), and removes
+    `autonomy` and `b5_grants` from agent definitions. It copies every row
+    it changes into `agent_guardrail_legacy` first, and adds the rules to
+    every connection confirmation, so confirmations that held keep holding.
+    **Never prune `agent_guardrail_legacy`**: confirmation fingerprints read
+    it for as long as a confirmation from before this upgrade exists, and the
+    downgrade needs it.
+  - **Migration 0166** (`guardrail_write_send_modify`) gives any
+    department frame or agent narrowing that still carries the legacy
+    `write`/`send` keys (in practice: departments from the CRM and helpdesk
+    templates) its change rights back. Those entries carried the old
+    `write`/`send`, which
+    oc8 has read as "modify off" since those fields were merged, so 0164
+    copied a **Nie** for change actions into their agents' rules. 0166
+    sets `modify` from `write`/`send` wherever `modify` is not set (an
+    explicit `modify: false` stays), drops the two fields on department
+    frames, `frame_capa_defaults` and narrowings, and removes exactly
+    those migrated **Nie** rules from the agents' working copies, versions
+    and test suites (hashes recomputed, tested agents stay tested). A rule
+    a person edited stays. Those agents then follow their basic setting
+    for changes; Ausgewogen still asks before outward, delete and
+    irreversible actions. Every changed row is copied into
+    `guardrail_modify_legacy` first; **never prune it** either.
+    **Connection confirmations of those agents stop holding** where a
+    **Nie** was removed: that is a loosening, so the person confirms the
+    agent again. Every other confirmation keeps holding.
+  - **Expect more approvals right after the upgrade.** Migrated amount
+    limits now also ask when a call carries no amount: a value oc8 cannot
+    read is doubt, and doubt means approval. The tool gateway now applies
+    the basic setting too. Both are stricter, never looser. A 0 € threshold
+    still holds every call on its connection, reads included, until someone
+    relaxes that rule.
+  - **Shared departments are no longer a ceiling.** Their old limits were
+    copied into the rules of every agent in them, and new hires (including
+    from templates) still start from them until an admin removes them with
+    **Alte Grenzen entfernen** on the department's tools tab. A connection a
+    shared department switched off stays off for every agent. Saving a new
+    or changed limit on a shared department is refused
+    (`guardrails_live_on_agents`).
+    **Admin limits on personal agents still apply**: a member's personal
+    department frame stays an outer limit and appears on the agent as
+    locked rows, "Vom Admin festgelegt".
+  - **Skills:** a skill's `value_threshold` stays enforced as an outer floor
+    outside the rules, as before; `prose_guardrails` stay unenforced
+    guidance.
+  - **Release notes:**
+    - Copilot direct-access holds raised by a department policy no longer
+      offer a personal "always allow".
+    - Agents that had the old `autonomous` level no longer run
+      irreversible actions without asking: no basic setting lets them, only
+      a single action row with an explicit warning.
+    - "Immer erlauben" on an approval card adds a visible rule to the agent
+      when the person may edit it; everybody else keeps a personal standing
+      approval. Standing approvals from before stay.
+    - Agents of CRM and helpdesk template departments instantiated before
+      may change data again (migration 0166); a person re-confirms their
+      connections.
+    - Picking **Selbstständig** for an agent with an Email connection (hire
+      wizard, onboarding, agent page, Copilot) proposes rules that keep every calendar
+      and contact action but free/busy at **Nie**, as the old "Answer on
+      its own" preset did. A capa declares such proposals in its manifest
+      (`selbststaendig_suggestions` on a tool-pack connection; email 1.5.1).
+    - Known limits: a never on one exact address catches its `+tag`
+      subaddresses only (block the domain or allow-list recipients for the
+      robust form); migrated text and address conditions ignore case,
+      spacing and address form; record lookups, own actions and learned
+      suggestions come in later stages.
 - **Upgrading to 0.61.0:** people stay signed in on a device. **Migration
   0162** adds the `member_session` table (a rotating, hashed record per
   device) and `org_member.sessions_revoked_at` (the member's revocation
@@ -1136,14 +1231,14 @@ connections themselves.
     local transcription is offered) and Telegram and WhatsApp keep their old
     capas, which cannot fetch voice messages.
 - **Upgrading to 0.59.1:** the phone composer rests on the keyboard. No
-  migration, and the Helm chart's values are unchanged (chart 0.15.0,
+  migration, and the Helm chart's values are unchanged (chart 0.17.0,
   `appVersion` 0.59.1).
 - **Upgrading to 0.59.0:** a calmer phone composer. No migration, and the
-  Helm chart's values are unchanged (chart 0.15.0, `appVersion` 0.59.0). Web
+  Helm chart's values are unchanged (chart 0.17.0, `appVersion` 0.59.0). Web
   is on by default in the Copilot's composer for people who never chose; the
   phone's bottom bar has three tabs (the menu is the header's button).
 - **Upgrading to 0.58.0:** calmer phone chrome and push that arrives. No
-  migration, and the Helm chart's values are unchanged (chart 0.15.0,
+  migration, and the Helm chart's values are unchanged (chart 0.17.0,
   `appVersion` 0.58.0). See [Install oc8 as an app](user/install-as-app.md).
   - **Web push needs VAPID keys:** set `OC8_VAPID_PUBLIC_KEY`,
     `OC8_VAPID_PRIVATE_KEY` and `OC8_VAPID_SUBJECT`. Without them no push is
@@ -1185,7 +1280,7 @@ connections themselves.
     stayed open. `POST /flows/{id}/start` with a handoff type that has since
     been deleted now answers 201 with a failed run, not 400.
 - **Upgrading to 0.56.0:** decision-model follow-ups. No migration, no new
-  settings, and the Helm chart's values are unchanged (chart 0.15.0,
+  settings, and the Helm chart's values are unchanged (chart 0.17.0,
   `appVersion` 0.56.0). See [Decision models](#decision-models).
   - **Decision thresholds** can now be set per purpose by an org admin under
     **Models → Decision thresholds** (`GET`/`PUT
@@ -1216,7 +1311,7 @@ connections themselves.
   - **New settings**, all optional: `OC8_DECISION_LOCAL_ENDPOINTS` (default
     empty: no decision model is local), `OC8_DECISION_MAX_CONCURRENCY` (4),
     `OC8_DECISION_POLL_BUDGET_S` (30) and `OC8_DECISION_PUSH_BUDGET_S` (5);
-    Helm `oc8.decision.*` (chart 0.15.0).
+    Helm `oc8.decision.*` (chart 0.17.0).
   - **Nothing changes without a decision model**: Auto keeps its keyword
     rules (the Auto model form shows *Compare decision-model routing before
     using it* only once there is one), and a trigger checks nothing until

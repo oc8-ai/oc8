@@ -15,6 +15,7 @@ from oc8.agent.engine import _authorize
 from oc8.authz.pdp import Effect, ToolPolicy
 from oc8.chat.modes import MODES
 from oc8.modelrouter import NeutralTool, ToolCall
+from tests.guardrails.runtime_helpers import guardrails_for
 
 SCOPES = {"read": ["search_records"], "modify": ["create_record"]}
 POLICIES = {"odoo": ToolPolicy(enabled=True, read=True, modify=True)}
@@ -37,7 +38,9 @@ def _decide(tool: str, *, mode_key: str | None) -> object:
         _agent(),
         ToolCall(id="c1", name=tool, arguments={"model": "sale.order"}),
         frame=FRAME,
-        tool_policies=POLICIES,
+        guardrails=guardrails_for(POLICIES),
+        tier="write",
+        input_schema=None,
         connection_key="odoo",
         tool_scopes=SCOPES,
         chat_mode=MODES[mode_key] if mode_key else None,
@@ -75,7 +78,9 @@ def test_plan_denies_delegate_task_even_though_it_is_a_control_tool() -> None:
         agent,
         ToolCall(id="c1", name="delegate_task", arguments={"agent_id": str(uuid.uuid4())}),
         frame=FRAME,
-        tool_policies=POLICIES,
+        guardrails=guardrails_for(POLICIES),
+        tier="write",
+        input_schema=None,
         connection_key="odoo",
         tool_scopes=SCOPES,
         chat_mode=MODES["plan"],
@@ -90,7 +95,9 @@ def test_plan_denies_an_assigned_skill_tool_that_would_change_something() -> Non
         _agent(),
         ToolCall(id="c1", name="skill_refunds", arguments={}),
         frame=FRAME,
-        tool_policies=POLICIES,
+        guardrails=guardrails_for(POLICIES),
+        tier="write",
+        input_schema=None,
         connection_key="odoo",
         tool_scopes={"read": ["skill_refunds"], "modify": []},
         skill_tool_names=frozenset({"skill_refunds"}),

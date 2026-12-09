@@ -147,7 +147,8 @@ async def test_a_hidden_tool_named_anyway_is_still_denied(
     assert recorder.windows == []
     entry = result.tool_calls[-1]
     assert entry["state"] == "denied", result.tool_calls
-    assert entry["reason"] == "'things' does not grant the tool 'mail_search' in this frame"
+    # The frame's `only` is the agent's rules now: a `never` on the tool.
+    assert entry["reason"].startswith("'mail_search' on 'things' is never allowed"), entry
 
 
 async def test_find_tools_never_returns_a_withheld_tool(
@@ -261,4 +262,4 @@ async def test_a_hidden_coding_tool_named_anyway_is_still_denied(
     assert toolset.called == []
     entry = result.tool_calls[-1]
     assert entry["state"] == "denied", result.tool_calls
-    assert entry["reason"] == "'coding' does not grant the tool 'shell_run' in this frame"
+    assert entry["reason"].startswith("'shell_run' on 'coding' is never allowed"), entry

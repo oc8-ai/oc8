@@ -3,6 +3,7 @@
 
 import { errorCode } from "@/lib/hire-error";
 import type { ConnectionRequiredInfo, ToolDeniedInfo, ToolNoticeInfo } from "@/lib/connections";
+import type { BuilderRuleDTO } from "@/lib/agent-builder-api";
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -184,6 +185,12 @@ export interface Approval {
   directAccess?: DirectAccessInfo | null;
   // The person's own pending write-tier card: it may offer "Always allow for me".
   alwaysAllowOffered?: boolean;
+  // "Immer erlauben" adds a visible rule to the agent (the caller may edit
+  // it, and a plain hold raised the card); false: a personal approval only.
+  alwaysAllowAsRule?: boolean;
+  // On a decision with "Immer erlauben" that added the agent's rule: true
+  // while it waits in the working copy for "publish this version".
+  rulePending?: boolean | null;
   // What a held web call is about: a host ("example.com") or "search:web".
   // The "always allow" offer then covers only that.
   scope?: string | null;
@@ -2579,11 +2586,15 @@ export function useDecideApproval() {
       option,
       arguments: args,
       alwaysAllow,
+      asRule,
     }: {
       approvalId: string;
       decision: string;
       // Also make an "always allow" rule from this approval (own write cards only).
       alwaysAllow?: boolean;
+      // With alwaysAllow: add it as a visible rule on the agent, where the
+      // card offered that (`alwaysAllowAsRule`); otherwise it stays personal.
+      asRule?: boolean;
       reason?: string;
       // Which of the agent's proposed options was picked. Free text travels
       // either way, so an operator can choose one, write an instruction, or both.
@@ -2598,6 +2609,7 @@ export function useDecideApproval() {
         option,
         ...(args ? { arguments: args } : {}),
         ...(alwaysAllow ? { alwaysAllow: true } : {}),
+        ...(alwaysAllow && asRule ? { asRule: true } : {}),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["approvals"] }),
   });
@@ -4203,6 +4215,10 @@ export interface CopilotOperationRef {
   // a flat {agentId|pluginId|integrationId|configurationRef: string} record,
   // never an array.
   references: Record<string, string>;
+  /** The rules it sets, with ⏳ / ✅ / ⚠️ and "Verstanden als …". */
+  rules?: BuilderRuleDTO[];
+  /** The rules it removes ("Wird entfernt"), as they read today. */
+  removed?: BuilderRuleDTO[];
 }
 
 export interface CopilotProposal {

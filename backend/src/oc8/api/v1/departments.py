@@ -50,7 +50,7 @@ from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
-from oc8.authz.pdp import ConditionDatatype, ConditionOperator, Effect, UsageLimit
+from oc8.authz.pdp import ConditionDatatype, ConditionOperator, Effect, ToolPolicy, UsageLimit
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.boards.lifecycle import archive_department_boards, restore_department_boards
@@ -58,6 +58,7 @@ from oc8.departments.frames import (
     FrameChangeRefused,
     cascade_department_tools_change,
     deviation_counts,
+    typed_frame,
     validate_frame_tools,
 )
 from oc8.departments.owner_confirmation import TOOLS, owners_change_begins, owners_change_done
@@ -71,6 +72,7 @@ from oc8.departments.personal import (
     owned_personal_department,
 )
 from oc8.departments.repo import is_private_to, visible_department, visible_departments
+from oc8.guardrails.assignment import guardrail_fields
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import AgentDTO, BoardDTO, DepartmentDetailDTO, DepartmentDTO, TaskDTO
@@ -533,7 +535,9 @@ async def get_department_tools(
     dept = await _visible_department_or_404(
         db, actor=actor, tenant_wide=tenant_wide, dept_id=dept_id, authority=authority
     )
-    tools = dict((dept.frame or {}).get("tools", {}))
+    # Typed as the write side takes it: an old template's `write`/`send`
+    # (which the runtime does not read) is dropped, never turned into `modify`.
+    tools = dict(typed_frame(dict(dept.frame or {}), grant_legacy=False).get("tools", {}))
     agents = (
         (
             await db.execute(
@@ -572,6 +576,59 @@ async def _caller_owns(db: AsyncSession, principal: Principal, dept: m.Departmen
     return member is not None and member.id == dept.owner_member_id
 
 
+#: `guardrail_fields` names -> the `ToolPolicy` attribute each reads as.
+_POLICY_ATTR = {
+    "read": "read",
+    "modify": "modify",
+    "approval_eur": "approval_eur",
+    "approval_actions": "approval_actions",
+    "only": "only",
+    "conditions": "conditions",
+    "limits": "limits",
+}
+
+
+def _unchanged(field: str, raw: dict[str, Any], old: Any) -> bool:
+    """Whether `raw` sets `field` exactly as the stored entry `old` does
+    (compared as `ToolPolicy` reads both, so shape differences don't count)."""
+    if not isinstance(old, dict):
+        return False
+    attr = _POLICY_ATTR[field]
+    return bool(
+        getattr(ToolPolicy.from_json(dict(raw)), attr)
+        == getattr(ToolPolicy.from_json(dict(old)), attr)
+    )
+
+
+def _refuse_guardrails_on_shared(
+    dept: m.Department, tools: dict[str, dict[str, Any]], old_tools: dict[str, Any]
+) -> None:
+    """422 `guardrails_live_on_agents` for a shared department's tool entry
+    that narrows beyond on/off with a new or changed value: a shared frame
+    is dormant for guardrails, which live in each agent's rules. Only what
+    the request sets counts (a right left out is not a right taken away).
+    A dormant limit sent back unchanged passes, so switching a connection
+    or its default login keeps it (agents hired without rules still read
+    the frame, `legacy.guardrails_of`, and new hires are seeded from it);
+    leaving it out removes it. A personal department's closed frame is the
+    admin's limit and keeps every field."""
+    if dept.kind == DEPARTMENT_KIND_PERSONAL:
+        return
+    moved = []
+    for key, raw in sorted(tools.items()):
+        # Read as if on: a limit put on a switched-off entry would hold the
+        # moment it is switched on again ("unchanged" by then).
+        as_on = {**raw, "enabled": True}
+        changed = [f for f in guardrail_fields(as_on) if not _unchanged(f, raw, old_tools.get(key))]
+        if changed:
+            moved.append({"tool": key, "fields": changed})
+    if moved:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            {"error": "guardrails_live_on_agents", "violations": moved},
+        )
+
+
 @router.put(
     "/departments/{dept_id}/tools",
     response_model=DepartmentToolsDTO,
@@ -584,6 +641,11 @@ async def set_department_tools(
     _p: CurrentPrincipal,
 ) -> DepartmentToolsDTO:
     dept = await _get_department(db, dept_id)
+    _refuse_guardrails_on_shared(
+        dept,
+        {key: policy.model_dump(exclude_unset=True) for key, policy in body.tools.items()},
+        dict((dept.frame or {}).get("tools") or {}),
+    )
     await lock_owned_frame(db, dept)
     change = await owners_change_begins(
         db, dept.id, await _caller_member_id(db, _p), touches=frozenset({TOOLS})

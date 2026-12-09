@@ -8,6 +8,13 @@ a (frame, narrowing) pair and a department -- so a future non-agent caller (a
 workflow node, a room) can be governed by the same decision, not a second one
 that happens to agree with it today.
 
+**Agents no longer go through this seam.** Since per-agent guardrail rules
+(`oc8.guardrails.runtime`), every agent runtime decides a connection call by
+the agent's rules, its assignment and the admin floor, not by the frame
+intersected with the narrowing. `decide_for_actor` stays the frame/narrowing
+decision for a future non-agent actor, which has no rules; the parity test
+below proves it against the PDP, not against an agent run any more.
+
 `decide_for_actor` is deliberately a near-trivial wrapper: it must never grow
 its own logic, or the parity it exists to prove would be manufactured rather
 than demonstrated. See `tests/authz/test_actor_neutral_authorization.py`.

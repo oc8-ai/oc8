@@ -23,6 +23,7 @@ import { Panel, StatusPill } from "@/components/app-shell";
 import { InlineRename } from "@/components/inline-rename";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 import { FrameGuardrailsEditor } from "@/components/frame-guardrails-editor";
+import { DepartmentConnectionsPanel } from "@/components/department-connections-panel";
 import { MemoryEditor } from "@/components/memory-editor";
 import { KnowledgeAssignment } from "@/components/knowledge-assignment";
 import { StatCard } from "@/components/stat-card";
@@ -285,7 +286,13 @@ function DepartmentDetail() {
       <div className="flex gap-1 overflow-x-auto border-b border-border">
         {[
           { id: "overview" as const, label: t("Overview", "Übersicht") },
-          { id: "guardrails" as const, label: t("Guardrails", "Guardrails") },
+          {
+            id: "guardrails" as const,
+            label:
+              dept.kind === "personal"
+                ? t("Guardrails", "Guardrails")
+                : t("Connections", "Verbindungen"),
+          },
           { id: "collab" as const, label: t("Collaboration", "Zusammenarbeit") },
           { id: "settings" as const, label: t("Settings", "Einstellungen") },
         ].map((t) => (
@@ -306,7 +313,7 @@ function DepartmentDetail() {
 
       {tab === "guardrails" && (
         <div className="space-y-6">
-          <DepartmentGuardrailsPanel departmentId={dept.id} />
+          <DepartmentGuardrailsPanel departmentId={dept.id} personal={dept.kind === "personal"} />
         </div>
       )}
 
@@ -707,7 +714,17 @@ function DeleteDepartmentModal({
   );
 }
 
-export function DepartmentGuardrailsPanel({ departmentId }: { departmentId: string }) {
+/** The department's tools tab. A personal department's closed frame is the
+ *  admin's limit for its agents and keeps the frame editor; a shared one only
+ *  switches connections and names their default login -- what an agent may
+ *  do there is its rules. */
+export function DepartmentGuardrailsPanel({
+  departmentId,
+  personal = false,
+}: {
+  departmentId: string;
+  personal?: boolean;
+}) {
   const t = useT();
   const { data: existing, isLoading, isError } = useDepartmentTools(departmentId);
   const setTools = useSetDepartmentTools(departmentId);
@@ -730,6 +747,24 @@ export function DepartmentGuardrailsPanel({ departmentId }: { departmentId: stri
     );
   }
 
+  const saveTools = (tools: Record<string, Record<string, unknown>>) =>
+    new Promise<void>((resolve, reject) => {
+      setTools.mutate(tools, { onSuccess: () => resolve(), onError: reject });
+    });
+
+  if (!personal) {
+    return (
+      <Panel className="p-5">
+        <DepartmentConnectionsPanel
+          departmentId={departmentId}
+          tools={existing?.tools ?? {}}
+          saveTools={saveTools}
+          saving={setTools.isPending}
+        />
+      </Panel>
+    );
+  }
+
   return (
     <Panel className="p-5">
       <FrameGuardrailsEditor
@@ -737,11 +772,7 @@ export function DepartmentGuardrailsPanel({ departmentId }: { departmentId: stri
         deviationCounts={existing?.deviationCounts ?? {}}
         agentCount={existing?.agentCount ?? 0}
         saving={setTools.isPending}
-        saveTools={(tools) =>
-          new Promise<void>((resolve, reject) => {
-            setTools.mutate(tools, { onSuccess: () => resolve(), onError: reject });
-          })
-        }
+        saveTools={saveTools}
       />
     </Panel>
   );

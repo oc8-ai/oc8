@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from oc8.agent.harness.stages.b_approval import posture
 from oc8.agent.harness.state import HarnessState
 from oc8.modelrouter import NeutralMessage, ToolCall
 
@@ -19,18 +18,21 @@ _FACT_CAP = 2000
 
 
 def should_clarify(
-    *,
     tier: str,
-    autonomy: str,
-    granted: bool,
+    *,
+    allowed_unasked: bool,
     clarify_enabled: bool,
     already_done: bool,
 ) -> bool:
+    """Whether to ask the model for missing facts before an outward or
+    irreversible call that runs without a person asked: `allowed_unasked`
+    is true when the rules allowed the call (or, for a control tool, the
+    basic posture did)."""
     if already_done or not clarify_enabled:
         return False
     if tier not in {"irreversible", "outward"}:
         return False
-    return posture(tier, autonomy, granted=granted) == "allow"
+    return allowed_unasked
 
 
 def clarification_prompt(

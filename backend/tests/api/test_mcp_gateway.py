@@ -123,7 +123,10 @@ async def _seed(
     *,
     frame: dict[str, Any] | None = None,
     config_extra: dict[str, Any] | None = None,
+    sends_unasked: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """`sends_unasked`: the agent's basic setting lets an outward call run
+    without a person (Selbstständig, from the old autonomous + outward grant)."""
     dept = m.Department(
         tenant_id=tenant, name="Vertrieb", frame=frame if frame is not None else FRAME
     )
@@ -135,7 +138,7 @@ async def _seed(
         name="Nora",
         status="running",
         narrowing={},
-        definition={},
+        definition=({"autonomy": "autonomous", "b5_grants": ["outward"]} if sends_unasked else {}),
         presentation={},
     )
     db.add(agent)
@@ -559,6 +562,10 @@ async def test_a_call_on_a_connection_whose_token_cannot_be_minted_is_a_tool_err
             db,
             tenant,
             config_extra={"secret_env": {"GRAPH_ACCESS_TOKEN": "oauth:graph_access_token"}},
+            # No threshold: a listing that cannot mint a token records no
+            # schema, and a threshold whose field might apply would hold the
+            # call for approval (doubt) before it ever reaches the login.
+            frame={"tools": {"odoo": {"enabled": True, "read": True, "modify": True}}},
         )
 
     code, body = await _rpc(
@@ -592,6 +599,41 @@ async def test_an_allowed_call_is_forwarded(
     assert body["result"]["isError"] is False
     assert "ok:search_records" in body["result"]["content"][0]["text"]
     assert _FakeMcp.calls[0][0] == "search_records"
+
+
+async def test_a_run_listed_before_gate_specs_lists_again_before_a_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose cached table predates `tool_gate_specs` (listed before the
+    upgrade) is listed again on its next call, so the call is tiered with the
+    tool's annotations instead of by its scopes alone."""
+    _FakeMcp.calls = []
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _t = await _seed(db, tenant)
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "tool_routes": {"search_records": ["odoo", "search_records"]},
+            "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
+        }
+
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "search_records", "arguments": {"model": "crm.lead"}},
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is False
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        specs = run.context.get("tool_gate_specs")
+        assert isinstance(specs, dict)
+        assert "search_records" in specs
 
 
 async def test_a_forwarded_call_carries_its_runs_files(
@@ -666,16 +708,18 @@ async def test_a_frame_denial_is_recorded_and_told_to_the_model_plainly(
     )
     assert code == 200, body
     text = body["result"]["content"][0]["text"]
-    assert "department does not allow the tool 'create_record'" in text
-    assert "department's guardrails" in text
+    # A shared frame's rights are the agent's own rules now (migrated as a
+    # `never` on changes), so the person is sent to the agent's guardrails.
+    assert "this agent's guardrails do not allow the tool 'create_record'" in text
+    assert "agent's guardrails" in text
 
     async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
         denied = run.context["tool_denied"]
     assert denied["tool"] == "create_record"
-    assert denied["reason"] == "right_not_granted"
-    assert denied["scope"] == "department"
+    assert denied["reason"] == "guardrail_never"
+    assert denied["scope"] == "agent"
 
 
 async def _pin_then_tighten_narrowing(
@@ -801,6 +845,7 @@ async def test_a_second_message_to_the_same_record_never_reaches_the_server(
                 "outward_tools": ["send_email"],
                 "focus_spec": {"entity_field": "model", "id_fields": ["record_id"]},
             },
+            sends_unasked=True,
         )
 
     tok = _token(tenant, agent_id, run_id)
@@ -847,6 +892,7 @@ async def test_a_message_to_a_different_record_is_still_allowed(
                 "outward_tools": ["send_email"],
                 "focus_spec": {"entity_field": "model", "id_fields": ["record_id"]},
             },
+            sends_unasked=True,
         )
 
     tok = _token(tenant, agent_id, run_id)
@@ -1219,6 +1265,7 @@ async def _a_message_already_sent(
                 "focus_spec": focus,
                 "value_spec": {"direct_fields": ["amount_total"]},
             },
+            sends_unasked=True,
         )
         earlier = outward_target(
             "send_email", {"to": ["Bob@example.com"], "subject": "First"}, focus, ["send_email"]

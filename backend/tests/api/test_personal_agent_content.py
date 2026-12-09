@@ -214,7 +214,6 @@ async def test_a_manager_reads_the_metadata_but_never_the_content(
     assert body["role"] == "Mail assistant"
     assert body["tools"] == ["mail"]
     assert body["departmentName"] == "Owner"
-    assert "autonomy" in body
     assert "effectiveTools" in body
 
 

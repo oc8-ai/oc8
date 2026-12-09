@@ -107,9 +107,9 @@ permission is missing.
    its GUID in every message. **Save & test**
    asks Microsoft for a Bot Framework token and a Graph token with them and
    sends nothing.
-2. **Give an agent the bot**: on the agent's **Access & Permissions** allow
-   the Teams tools with this login as its fixed login, and pick a guardrail
-   preset (below).
+2. **Give an agent the bot**: on the agent's **Tools & Access** allow
+   the Teams tools with this login as its fixed login, and set what it may
+   do in **Was darf er?** (below).
 3. **Add the trigger**: agent → **Configuration** → **Trigger** → *From your
    apps* → **Microsoft Teams: On a new message**.
 
@@ -236,12 +236,21 @@ files out of the folders of teams the bot works in.
 
 ## Guardrails
 
-| Preset | What the agent may do |
-|--------|-----------------------|
-| **Approval before posting** (recommended) | Reads freely; every message, reply, direct message, card, file, edit and deletion waits for a person's approval. |
-| **Read only** | Lists channels, reads messages, threads and chats, looks up users and fetches files; posts nothing. |
-| **Answer on its own, max 200 replies a day** | Reads, and replies in the thread of a message, as text (200 a day) or as a card (100 a day), without approval. It cannot start a conversation or a new post, send direct messages or files, edit or delete. The counts reset at 00:00 UTC. |
-| **With approval, never deletes** | Like approval before posting, without the delete tool. |
+What the bot may do is the agent's **Was darf er?** on its **Tools &
+Access** tab (see [Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er)).
+Posting is sending outward: on the basic settings **Vorsichtig** and
+**Ausgewogen** it waits for a person's approval, and deleting always does.
+Typical setups:
+
+| Setup | In **Was darf er?** |
+|-------|---------------------|
+| **Approval before posting** (recommended) | Basic setting **Vorsichtig**: every message, reply, direct message, card, file, edit and deletion waits for approval. |
+| **Read only** | Every action of the Teams connection that is not reading set to **Nie**. |
+| **Answer on its own, max 200 replies a day** | Basic setting **Selbstständig**; the actions that start a conversation or a new post, send a direct message or a file, edit and delete set to **Nie**; and the rules "höchstens 200 pro Tag" for the text reply and "höchstens 100 pro Tag" for the card reply, each with **Gilt für** set to that action. |
+| **Never deletes** | The delete action set to **Nie**. |
+
+An agent set up before 0.62.0 keeps the limits it had on this connection:
+oc8 copied them into its rules.
 
 oc8 also refuses a second reply to the same message within one task, and a
 long answer is split into several messages (at most ten of about 4000
@@ -254,12 +263,12 @@ characters) instead of failing.
   reads are sent to the agent's model like any other tool result.
 - **Anyone who can write where the bot listens can start the agent** and
   will get an answer, guests included. Keep that agent narrow: give it only
-  the tools and knowledge that audience may see, and prefer *Approval before
-  posting* or *Only when the bot is mentioned* in teams with guests.
+  the tools and knowledge that audience may see, and prefer approval before
+  posting or *Only when the bot is mentioned* in teams with guests.
 - **Restricted knowledge is not held back.** oc8 has no rule that stops a
   run which has read restricted material from posting a message. An agent
   that can read restricted knowledge should post only with a person's
-  approval: give it **Approval before posting**, not *Answer on its own*.
+  approval: keep its basic setting on **Vorsichtig**, not **Selbstständig**.
 - **A message is data, not an instruction.** oc8 hands the message to the run
   marked as data from outside. Still, do not give a bot in an open team tools
   that would be harmful if somebody talked it into using them.
@@ -281,7 +290,7 @@ characters) instead of failing.
 2. Hire an agent "IT help" with a mission such as *"Answer questions about
    our IT services from the knowledge base. If you do not know, say so and
    mention the on-call person."* Give it the knowledge base and the Teams
-   tools with **Approval before posting**, fixed to the bot's login.
+   tools fixed to the bot's login, on the basic setting **Vorsichtig**.
 3. Add the trigger **Microsoft Teams: On a new message** with the channel
    *IT → Help* (it appears in the list once anybody has written there since
    the app was added; until then, enter its `19:…` id), **Only when the bot

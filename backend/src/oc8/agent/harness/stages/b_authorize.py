@@ -26,17 +26,20 @@ from oc8.agent.harness.stages.b_direct_access import (
     DirectAccessView,
     direct_access_decision,
 )
+from oc8.agent.harness.stages.b_risk_tier import RiskTier
 from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.authz.pdp import (
     NOT_THIS_CONNECTION,
     Decision,
     Effect,
-    ToolPolicy,
-    authorize_tool_call,
+    frame_denial,
     required_right,
 )
 from oc8.chat.modes import MODE_WITHHELD, ChatMode, mode_refusal
 from oc8.edition.tools import NO_EDITION_OFFER, EditionOffer
+from oc8.guardrails.facts import call_facts
+from oc8.guardrails.model import FieldRef
+from oc8.guardrails.runtime import GuardrailContext, decide_connection_call
 from oc8.memory.policy import authorize_memory_write
 from oc8.memory.router import MAX_MEMORY_CONTENT_LENGTH
 from oc8.modelrouter import ToolCall
@@ -47,8 +50,10 @@ def authorize(
     tc: ToolCall,
     *,
     frame: dict[str, Any],
+    guardrails: GuardrailContext,
+    tier: RiskTier,
+    input_schema: Mapping[str, Any] | None,
     delegation_depth: int = 0,
-    tool_policies: Mapping[str, ToolPolicy],
     connection_key: str | None,
     tool_scopes: Mapping[str, Any] | None,
     skill_thresholds: Sequence[float | None] = (),
@@ -62,11 +67,16 @@ def authorize(
     routed: bool = False,
     direct_access: DirectAccessView = NO_DIRECT_ACCESS,
 ) -> Decision:
-    """PEP for a tool call. Every connection tool is decided against the
-    department frame (§5.3): which entry governs it is the connection key, and
-    which right it needs comes from the connection's `scopes` (unclassified ==
-    write, fail-closed). memory_write is gated by the §10 tier policy instead;
-    delegate_task (§7) is ALLOW/DENY only -- a delegation carries no monetary
+    """PEP for a tool call. Every connection tool is decided by the agent's
+    guardrail rules (`oc8.guardrails.runtime.decide_connection_call`): its
+    assignment, its rules and basic setting, and the admin floor. Which entry
+    governs it is the connection key, which right it needs comes from the
+    connection's `scopes` (unclassified == write, fail-closed), and `tier` is
+    the call's risk tier as the B gate tiers it, so an approval card stores
+    the tier the rules judged. `input_schema` is the advertised tool's own
+    (None: unknown), which says which condition fields apply to it.
+    memory_write is gated by the §10 tier policy instead; delegate_task (§7)
+    is ALLOW/DENY only -- a delegation carries no monetary
     value. Checks needing the DB (does the target exist, is it in this
     department) live in _delegate, since this function is deliberately pure.
 
@@ -167,12 +177,13 @@ def authorize(
     if not core_call:
         # A connection's tool, even if it shares a core tool's name: none of the
         # name-based branches below may decide it.
-        return _frame_decision(
-            agent,
+        return _rules_decision(
             tc,
-            tool_policies=tool_policies,
+            guardrails=guardrails,
             connection_key=connection_key,
-            tool_scopes=tool_scopes,
+            tier=tier,
+            right=required_right(tc.name, tool_scopes),
+            input_schema=input_schema,
             skill_thresholds=skill_thresholds,
             value_spec=value_spec,
             guardrail_attribute_specs=guardrail_attribute_specs,
@@ -210,14 +221,16 @@ def authorize(
                 extra_thresholds=(float(agent_threshold) if agent_threshold is not None else None,),
                 narrowing=narrowing,
             )
-        return authorize_tool_call(
-            policies=tool_policies,
+        return _rules_decision(
+            tc,
+            guardrails=guardrails,
             connection_key=key,
+            tier="read",
             right="read",
-            tool=tc.name,
-            value=None,
-            attributes={},
-            extra_thresholds=(),
+            input_schema=input_schema,
+            skill_thresholds=(),
+            value_spec=None,
+            guardrail_attribute_specs=(),
         )
     if tc.name == "propose_change":
         # Like ask_user: it belongs to no connection, so the department frame
@@ -319,37 +332,42 @@ def authorize(
         return Decision(Effect.ALLOW)
     if tc.name == "memory_write":
         content = str(tc.arguments.get("content", ""))
-        tier = str(tc.arguments.get("tier", ""))
+        memory_tier = str(tc.arguments.get("tier", ""))
         if not content.strip():
             return Decision(Effect.DENY, "content must not be empty")
         if len(content) > MAX_MEMORY_CONTENT_LENGTH:
             return Decision(Effect.DENY, f"content exceeds {MAX_MEMORY_CONTENT_LENGTH} characters")
         return authorize_memory_write(
-            frame, narrowing, tier, personal_only=agent.is_tenant_assistant
+            frame, narrowing, memory_tier, personal_only=agent.is_tenant_assistant
         )
     # A core tool with no branch above: the frame can only judge the run's
     # bound connection, which this tool does not belong to. A DENY here is
     # tagged so the dispatcher can tell it from every real refusal.
-    verdict = _frame_decision(
-        agent,
+    verdict = _rules_decision(
         tc,
-        tool_policies=tool_policies,
+        guardrails=guardrails,
         connection_key=connection_key,
-        tool_scopes=tool_scopes,
+        tier=tier,
+        right=required_right(tc.name, tool_scopes),
+        input_schema=input_schema,
         skill_thresholds=skill_thresholds,
         value_spec=value_spec,
         guardrail_attribute_specs=guardrail_attribute_specs,
     )
-    if verdict.effect is Effect.DENY:
-        # The frame's own code (e.g. right_not_granted) rides along for the
-        # audit, which records it when the tool runs anyway.
-        return Decision(
-            Effect.DENY,
-            verdict.reason,
-            reason_code=NOT_THIS_CONNECTION,
-            context=({"frame_reason_code": verdict.reason_code} if verdict.reason_code else {}),
-        )
-    return verdict
+    if verdict.effect is not Effect.DENY:
+        # Decided against a connection the tool does not belong to: a rule
+        # that holds that connection (an approval, a pending rule, a broken
+        # set) says nothing about this core tool. The B gate's basic posture
+        # judges it, so the verdict carries no guardrail context.
+        return Decision(Effect.ALLOW, verdict.reason)
+    # The frame's own code (e.g. right_not_granted) rides along for the
+    # audit, which records it when the tool runs anyway.
+    return Decision(
+        Effect.DENY,
+        verdict.reason,
+        reason_code=NOT_THIS_CONNECTION,
+        context=({"frame_reason_code": verdict.reason_code} if verdict.reason_code else {}),
+    )
 
 
 def is_core_call(name: str, *, routed: bool) -> bool:
@@ -370,30 +388,40 @@ def _applicable_attributes(tc: ToolCall, specs: Sequence[dict[str, Any]]) -> lis
     return [spec for spec in specs if not spec.get("tools") or tc.name in spec["tools"]]
 
 
-def _frame_decision(
-    agent: m.Agent,
+def _rules_decision(
     tc: ToolCall,
     *,
-    tool_policies: Mapping[str, ToolPolicy],
+    guardrails: GuardrailContext,
     connection_key: str | None,
-    tool_scopes: Mapping[str, Any] | None,
+    tier: RiskTier,
+    right: str,
+    input_schema: Mapping[str, Any] | None,
     skill_thresholds: Sequence[float | None],
     value_spec: dict[str, Any] | None,
     guardrail_attribute_specs: Sequence[dict[str, Any]],
 ) -> Decision:
-    """The department frame's verdict on a connection tool (§5.3)."""
-    agent_threshold = (agent.presentation or {}).get("approval_value_eur")
-    return authorize_tool_call(
-        policies=tool_policies,
-        connection_key=connection_key,
-        right=required_right(tc.name, tool_scopes),
+    """The agent's guardrail rules' verdict on a connection tool."""
+    if connection_key is None:
+        denied = frame_denial(guardrails.assigned, connection_key=None, right=right, tool=tc.name)
+        assert denied is not None  # no connection is always a denial
+        return denied
+    applicable = _applicable_attributes(tc, guardrail_attribute_specs)
+    refs: list[FieldRef] = [c.field for r in guardrails.rules.rules for c in r.conditions]
+    facts = call_facts(
+        connection=connection_key,
         tool=tc.name,
-        value=extract_value(tc.arguments, value_spec),
-        attributes=extract_attributes(
-            tc.arguments, _applicable_attributes(tc, guardrail_attribute_specs)
-        ),
-        extra_thresholds=(
-            float(agent_threshold) if agent_threshold is not None else None,
-            *skill_thresholds,
-        ),
+        tier=tier,
+        right=right,
+        arguments=tc.arguments,
+        input_schema=input_schema,
+        value_spec=value_spec,
+        attribute_specs=guardrail_attribute_specs,
+        refs=refs,
+    )
+    return decide_connection_call(
+        guardrails,
+        facts=facts,
+        skill_thresholds=skill_thresholds,
+        value_eur=extract_value(tc.arguments, value_spec),
+        attributes=extract_attributes(tc.arguments, applicable),
     )

@@ -117,6 +117,8 @@ async def _held_write(
                 "tool": "update_record",
                 "arguments": {"id": 7},
                 "risk_tier": tier,
+                # The Copilot's posture asked it: a plain hold.
+                "guardrail": {"source": "basic"},
                 "connection_id": str(conn.id),
                 "direct_access": info
                 if decider == "department"

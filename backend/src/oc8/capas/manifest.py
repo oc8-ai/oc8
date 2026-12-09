@@ -468,6 +468,24 @@ def parse_guardrail_preset(data: dict[str, Any]) -> GuardrailPreset:
         raise ManifestError(str(exc)) from exc
 
 
+class SelbststaendigSuggestion(BaseModel):
+    """Rules a connection proposes when a person gives an agent that has it
+    the "Selbstständig" basic setting ("Was darf er?"): one rule per tool
+    in `tools`, scoped to that tool, with `state`. The hire wizard and the
+    agent page add them as visible rules the person accepts or deletes,
+    and the Copilot adds them to a proposal that sets Selbstständig
+    (`copilot.guardrail_rules.selbststaendig_rules`). Ordinary rules:
+    nothing enforces them beyond what the person keeps. `reason_en` /
+    `reason_de` say why, in the rule's words."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_]+$")
+    state: Literal["never", "approval"] = "never"
+    tools: list[str] = Field(min_length=1)
+    reason_en: str = Field(min_length=1, max_length=200)
+    reason_de: str = Field(min_length=1, max_length=200)
+
+
 class GuardrailAttribute(BaseModel):
     """One named, typed value a tool-pack plugin declares as technically
     extractable from a call to one of its tools -- the generalisation of
@@ -700,6 +718,9 @@ class ToolPackConnection(BaseModel):
     #: limits" Conditions (see `GuardrailAttribute`). Empty for a connection
     #: that predates the generic condition model or has nothing to gate on.
     guardrail_attributes: list[GuardrailAttribute] = []
+    #: Rules proposed when a person picks "Selbstständig" for an agent with
+    #: this connection (see `SelbststaendigSuggestion`).
+    selbststaendig_suggestions: list[SelbststaendigSuggestion] = []
     #: Where one of this connection's records lives, for the deep link on an
     #: approval (§6). None for a pack that has no answer -- which degrades to
     #: exactly today's behaviour: no link, no error.
@@ -805,6 +826,20 @@ class ToolPackConnection(BaseModel):
                             f"guardrail preset '{preset.key}' on connection '{self.key}' "
                             f"limits unknown tool(s): {', '.join(unknown_tools)}"
                         )
+        suggestion_keys = [s.key for s in self.selbststaendig_suggestions]
+        if len(suggestion_keys) != len(set(suggestion_keys)):
+            raise ValueError(f"connection '{self.key}' has duplicate selbststaendig_suggestions")
+        if self.selbststaendig_suggestions and isinstance(self.scopes, dict):
+            known = {
+                name for names in self.scopes.values() if isinstance(names, list) for name in names
+            }
+            for suggestion in self.selbststaendig_suggestions:
+                unknown = sorted(set(suggestion.tools) - known)
+                if unknown:
+                    raise ValueError(
+                        f"selbststaendig suggestion '{suggestion.key}' on connection "
+                        f"'{self.key}' names unknown tool(s): {', '.join(unknown)}"
+                    )
         if self.tool_labels and isinstance(self.scopes, dict):
             known = {name for names in self.scopes.values() for name in names}
             unknown = sorted(set(self.tool_labels) - known)

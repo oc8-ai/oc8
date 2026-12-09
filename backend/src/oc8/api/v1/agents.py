@@ -30,7 +30,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 
 from oc8 import models as m
-from oc8.agent.harness.stages.b_approval import autonomy_grants_of, autonomy_of
 from oc8.agent.usage_limits import current_usage
 from oc8.agent_tests.suites import suites_of_versions
 from oc8.agents.repo import visible_agent, visible_agents
@@ -50,10 +49,11 @@ from oc8.api.v1._serializers import (
 )
 from oc8.api.v1.files import _attachment_dto
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
-from oc8.authz.pdp import ToolPolicy, effective_tool_policies, tool_policy_source
+from oc8.authz.pdp import ToolPolicy, tool_policy_source
 from oc8.authz.permissions import AGENT, AGENT_VERSION, DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor
 from oc8.departments.repo import department_kind, personal_content_hidden
+from oc8.guardrails.runtime import assigned_policies
 from oc8.modelrouter.auto_router import agent_affinity
 from oc8.runtime.states import TERMINAL
 from oc8.schemas.dto import (
@@ -595,7 +595,9 @@ async def _agent_detail_dto(
         else None
     )
 
-    effective = effective_tool_policies(frame, agent.narrowing)
+    # The connections the agent has (assignment); what it may do there is
+    # its rules (`GET /agents/{id}/guardrails`).
+    effective = assigned_policies(frame or {}, agent.narrowing or {})
     overridden_keys = frozenset(agent.narrowing_overridden_keys or [])
     tool_policy_sources = {
         k: tool_policy_source(
@@ -673,8 +675,6 @@ async def _agent_detail_dto(
         # engine._max_steps and switch_model in agents_write.py.
         max_steps=(agent.definition or {}).get("max_steps"),
         max_run_tokens=(agent.definition or {}).get("max_run_tokens"),
-        autonomy=autonomy_of(agent.definition),
-        autonomy_grants=autonomy_grants_of(agent.definition),
         web_search=web_search_switch(agent.definition),
         current_version_id=(
             str(agent.current_version_id) if agent.current_version_id is not None else None

@@ -32,6 +32,7 @@ from oc8.main import create_app
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
+from tests.guardrails.runtime_helpers import guardrails_for
 
 CODING_FRAME: dict[str, Any] = {
     "tools": {"coding": {"enabled": True, "read": True, "modify": True, "approval_eur": None}}
@@ -207,7 +208,9 @@ def test_engine_authorize_memory_write_uses_the_narrowing_it_is_given() -> None:
     tc = ToolCall(id="1", name="memory_write", arguments={"tier": "department", "content": "x"})
     kwargs: dict[str, Any] = dict(
         frame=frame,
-        tool_policies=effective_tool_policies(frame, {}),
+        guardrails=guardrails_for(effective_tool_policies(frame, {})),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
     )
@@ -227,7 +230,14 @@ def test_engine_authorize_delegation_uses_the_team_lead_flag_it_is_given() -> No
     tc = ToolCall(
         id="1", name="delegate_task", arguments={"task_text": "go", "agent_id": str(uuid.uuid4())}
     )
-    kwargs: dict[str, Any] = dict(frame={}, tool_policies={}, connection_key=None, tool_scopes=None)
+    kwargs: dict[str, Any] = dict(
+        frame={},
+        guardrails=guardrails_for(),
+        tier="write",
+        input_schema=None,
+        connection_key=None,
+        tool_scopes=None,
+    )
     assert _authorize(agent, tc, **kwargs).effect is Effect.DENY
     assert _authorize(agent, tc, is_team_lead=True, **kwargs).effect is Effect.ALLOW
 

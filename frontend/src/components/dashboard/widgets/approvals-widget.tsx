@@ -26,6 +26,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { formatReasonContext } from "@/lib/approval-reason";
 import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
 import { HeldFilePreview } from "@/components/conversation/held-file-preview";
@@ -41,7 +42,7 @@ import {
   type Clarification,
 } from "@/lib/hooks";
 import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
-import { scopedAlwaysAllow } from "@/lib/always-allow";
+import { alwaysAllowChoice } from "@/lib/always-allow";
 import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -306,6 +307,8 @@ export function ApprovalsWidgetBody({
         reason,
         option,
         ...(alwaysAllow ? { alwaysAllow: true } : {}),
+        // The pane said it adds a rule to the agent: ask for exactly that.
+        ...(alwaysAllow && a.alwaysAllowAsRule ? { asRule: true } : {}),
       });
       if (result?.resumed === false) {
         toast.warning(
@@ -322,6 +325,23 @@ export function ApprovalsWidgetBody({
       } else {
         toast.success(
           decision === "approve" ? t("Approved", "Zugestimmt") : t("Rejected", "Abgelehnt"),
+        );
+      }
+      // A rule was asked for, but the server made the person's own standing
+      // approval instead: an agent rule answers `rulePending` (true/false),
+      // a personal approval leaves it out.
+      if (
+        decision === "approve" &&
+        alwaysAllow &&
+        a.alwaysAllowAsRule &&
+        result != null &&
+        result.rulePending == null
+      ) {
+        toast.info(
+          t(
+            "Saved as a personal approval – this action already has a rule",
+            "Als persönliche Erlaubnis gespeichert – auf diese Aktion gibt es schon eine Regel",
+          ),
         );
       }
       const outcome = decision === "approve" ? "approved" : "rejected";
@@ -725,77 +745,6 @@ function QueueRow({
   );
 }
 
-// Raw operator symbols (`ConditionOperator` in `authz/pdp.py`) shown as
-// readable comparison signs rather than the wire tokens.
-const OPERATOR_SYMBOLS: Record<string, string> = {
-  ">": ">",
-  ">=": "≥",
-  "<": "<",
-  "<=": "≤",
-  "==": "=",
-  "!=": "≠",
-  in: "in",
-  not_in: "not in",
-};
-
-// Mirrors `guardrail-function-rules.tsx`'s `humanizeName` -- no shared label
-// dictionary exists anywhere in the stack, so this stays a small mechanical
-// humanization local to each consumer rather than an import.
-function humanizeAttribute(name: string): string {
-  return name
-    .split("_")
-    .map((word) =>
-      word.length <= 2 ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1),
-    )
-    .join(" ");
-}
-
-function formatReasonValue(value: unknown): string {
-  if (typeof value === "number") return value.toLocaleString();
-  if (value == null) return "?";
-  return String(value);
-}
-
-/** Turns `ApprovalDTO.reasonContext` (Decision.reason_code/context, see
- *  `authz/pdp.py`) into a translated sentence. `null` for anything not raised
- *  via `authorize_tool_call` or a `reason_code` this pane doesn't know yet --
- *  the caller falls back to the raw `detail` string in that case. */
-function formatReasonContext(
-  reasonContext: Approval["reasonContext"],
-  t: (en: string, de: string) => string,
-): string | null {
-  if (!reasonContext || typeof reasonContext.code !== "string") return null;
-  switch (reasonContext.code) {
-    case "condition_matched": {
-      const attribute = humanizeAttribute(String(reasonContext.attribute ?? ""));
-      const operator = OPERATOR_SYMBOLS[String(reasonContext.operator ?? "")] ?? "?";
-      const threshold = formatReasonValue(reasonContext.threshold);
-      const actual = formatReasonValue(reasonContext.actual);
-      return t(
-        `A configured guardrail applies: ${attribute} ${operator} ${threshold} -- this one is ${actual}.`,
-        `Es greift eine konfigurierte Guardrail: ${attribute} ${operator} ${threshold} -- dieser Wert liegt bei ${actual}.`,
-      );
-    }
-    case "always_requires_approval": {
-      const tool = reasonContext.tool ? humanizeAttribute(String(reasonContext.tool)) : "";
-      return t(
-        `This action${tool ? ` (${tool})` : ""} always requires approval, regardless of amount.`,
-        `Diese Aktion${tool ? ` (${tool})` : ""} erfordert immer eine Freigabe, unabhängig vom Betrag.`,
-      );
-    }
-    case "value_threshold_exceeded": {
-      const threshold = formatReasonValue(reasonContext.threshold);
-      const actual = formatReasonValue(reasonContext.actual);
-      return t(
-        `This exceeds the autonomous limit of ${threshold} -- this one is ${actual}.`,
-        `Dies überschreitet das eigenständige Limit von ${threshold} -- dieser Wert liegt bei ${actual}.`,
-      );
-    }
-    default:
-      return null;
-  }
-}
-
 export function isHttpUrl(url: string | null | undefined): url is string {
   return !!url && (url.startsWith("http://") || url.startsWith("https://"));
 }
@@ -844,10 +793,10 @@ export function ApprovalPane({
   const [confirming, setConfirming] = useState(false);
   const [always, setAlways] = useState(false);
   // A held web call the person may always allow for this one host (or for web
-  // search): the server says so, and names the scope.
-  const alwaysLabel = approval.alwaysAllowOffered
-    ? (scopedAlwaysAllow(approval, t)?.label ?? null)
-    : null;
+  // search), or a held write that becomes a rule on the agent: the server
+  // says so, and names the scope.
+  const alwaysChoice = approval.alwaysAllowOffered ? alwaysAllowChoice(approval, t) : null;
+  const alwaysLabel = alwaysChoice?.label ?? null;
 
   const toolArguments = Object.entries(approval.toolArguments ?? {});
   // Truthiness, not `!= null`: `amount_text` is a free-text column and an empty
@@ -1090,6 +1039,7 @@ export function ApprovalPane({
               <button
                 type="button"
                 aria-pressed={always}
+                title={alwaysChoice?.help}
                 onClick={() => setAlways((v) => !v)}
                 disabled={busy}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm transition disabled:opacity-40 ${

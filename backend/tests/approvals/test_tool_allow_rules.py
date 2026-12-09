@@ -52,8 +52,10 @@ async def _card(
     department: bool = False,
     member_id: uuid.UUID | None = None,
     status: str = "pending",
+    source: str | None = "basic",
 ) -> m.ApprovalRequest:
-    """The person's card the engine raises for a direct write."""
+    """The person's card the engine raises for a direct write: the Copilot's
+    posture asks it (`source="basic"`), unless a policy held it."""
     conn = office.connection_id if connection_id == "office" else connection_id
     payload: dict[str, Any] = {
         "tool": "update_record",
@@ -73,6 +75,8 @@ async def _card(
     }
     if tier is not None:
         payload["risk_tier"] = tier
+    if source is not None:
+        payload["guardrail"] = {"source": source}
     row = m.ApprovalRequest(
         tenant_id=office.tenant,
         agent_id=office.copilot_id,
@@ -359,6 +363,26 @@ async def test_a_rule_never_covers_a_card_whose_tier_is_not_write(
             await db.flush()
 
 
+async def test_a_rule_never_answers_a_card_a_condition_or_limit_raised(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """A standing approval never skips one a condition, doubt, a rule not yet
+    in effect, an admin limit or a skill threshold requires -- nor a card
+    that does not say why it was held."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        await _rule(db, office)
+        for source in ("condition", "doubt", "strict", "admin", "skill", None):
+            run = await _parked(db, office)
+            card = await _card(db, office, run, source=source)
+            assert not rule_eligible(card)
+            assert await auto_decide_by_rules(db, run=run) == []
+            assert (await _fresh(db, card)).status == "pending"
+            run.state = "done"
+            await db.flush()
+
+
 async def test_a_connection_tool_whose_connection_is_unresolved_never_matches_a_core_rule(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
@@ -513,4 +537,6 @@ async def test_a_parked_write_carries_its_tier_and_connection(
         held = await _held(db)
         assert held.payload["risk_tier"] == "write"
         assert held.payload["connection_id"] == str(office.connection_id)
+        # Held by the Copilot's posture (every write asked): a plain hold.
+        assert held.payload["guardrail"] == {"source": "basic"}
         assert rule_eligible(held)

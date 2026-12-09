@@ -252,6 +252,7 @@ describe("NewAgentDialog from a template", () => {
     });
     next();
     next();
+    next(); // -> Was darf er?
     next();
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(m.createAgent).toHaveBeenCalled());

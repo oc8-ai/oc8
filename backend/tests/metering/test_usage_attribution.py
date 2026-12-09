@@ -356,7 +356,7 @@ async def test_isolated_step_usage_names_the_acting_person(
 async def test_isolated_tool_usage_names_the_acting_person(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An autonomous agent's irreversible call is first checked by a
+    """An irreversible call an agent may make unasked is first checked by a
     clarification model call on the tool endpoint; that call is billed to the
     person the run acts for."""
 
@@ -389,7 +389,27 @@ async def test_isolated_tool_usage_names_the_acting_person(
         conn = await db.get(m.McpConnection, uuid.UUID(run.context["mcp_connection_id"]))
         assert conn is not None
         conn.config = {**conn.config, "irreversible_tools": ["create_record"]}
-        agent.definition = {"autonomy": "autonomous"}
+        # No basic setting runs an irreversible call unasked; one action row
+        # the owner acknowledged the risk on does (`oc8.guardrails`).
+        from oc8.guardrails.model import GuardrailRule, rule_hash
+
+        row = {
+            "id": "r1",
+            "scope": {"connection": "odoo", "tool": "create_record"},
+            "state": "auto",
+            "accepted": True,
+            "risk_acknowledged": True,
+        }
+        agent.guardrails = {"schema_version": 1, "basic": "selbststaendig", "rules": [row]}
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                rule_id="r1",
+                rule_hash=rule_hash(GuardrailRule.model_validate(row)),
+                check="checkable",
+            )
+        )
         run.context = {**run.context, "originating_operator": "alice"}
         alice = await _person(db, tenant)
 

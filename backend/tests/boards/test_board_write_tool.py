@@ -23,6 +23,7 @@ from oc8.modelrouter import ToolCall
 from tests.audit.helpers import flush_audit
 from tests.boards.test_mission import SPEC
 from tests.conftest import AppSessionFactory
+from tests.guardrails.runtime_helpers import guardrails_for
 
 
 def _names(tools: list[Any]) -> set[str]:
@@ -283,7 +284,9 @@ def test_pep_allows_board_write_without_a_connection() -> None:
         _agent(),
         ToolCall(id="c1", name="board_write", arguments={}),
         frame={"tools": {}},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
     )

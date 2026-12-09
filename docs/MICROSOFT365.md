@@ -366,9 +366,12 @@ Besides search, read, send, reply, move and delete, the mail agent can:
   darkPurple, darkCranberry (in this order).
 - **Inbox rules.** `mail_list_rules`, `mail_create_rule` and
   `mail_delete_rule` (`/mailFolders/inbox/messageRules`). A rule acts on all
-  mail still to come, so creating or deleting one needs approval in every
-  shipped guardrail preset that reaches it (the others leave rules out), and
-  in the personal mail assistant. Only a safe subset is accepted:
+  mail still to come, so the personal mail assistant asks before creating or
+  deleting one. In another agent, deleting one waits for approval on every
+  basic setting, and creating one on *Vorsichtig*; set `mail_create_rule` to
+  **Mit Freigabe** in **Was darf er?** to have it ask on the others too.
+  Agents set up before 0.62.0 keep the limits they had: oc8 copied them
+  into their rules. Only a safe subset is accepted:
   - conditions `senderContains`, `fromAddresses`, `subjectContains`,
     `bodyContains`, `headerContains`, `sentToMe`, `hasAttachments`, at least
     one of them;
@@ -394,12 +397,13 @@ Besides search, read, send, reply, move and delete, the mail agent can:
 
 Reading tools need no approval. Marking tools (`mail_mark_read`,
 `mail_flag`, `mail_categorize` and the bulk clean-up tools) need none in the
-personal mail assistant, which approves single tools. A guardrail preset that
-approves every change (the recommended "Assist with approval", among others)
-asks before them as well. Sending tools (`mail_send`, `mail_reply`,
-`mail_reply_all`, `mail_forward`, `mail_send_draft`) are outward and cannot
-be undone, so the recommended preset and the personal mail assistant send
-them through the approval card.
+personal mail assistant, which approves single tools. An agent on the basic
+setting *Vorsichtig* asks before them as well. Sending tools (`mail_send`,
+`mail_reply`, `mail_reply_all`, `mail_forward`, `mail_send_draft`) are
+outward and cannot be undone, so the personal mail assistant and every agent
+on *Vorsichtig* or *Ausgewogen* send them through the approval card; on
+*Selbstständig* they run on their own unless the agent's rules say
+otherwise.
 
 ### Eight Outlook skills
 

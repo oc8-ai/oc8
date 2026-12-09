@@ -23,6 +23,12 @@ msgstr ""
 msgid "— required to reject"
 msgstr ""
 
+msgid "· {n} rules"
+msgstr ""
+
+msgid "· 1 rule"
+msgstr ""
+
 msgid "(empty)"
 msgstr ""
 
@@ -80,6 +86,18 @@ msgstr ""
 msgid "{max} per {per}: {tools}"
 msgstr ""
 
+msgid "{n} actions"
+msgstr ""
+
+msgid "{n} connections"
+msgstr ""
+
+msgid "{n} rules"
+msgstr ""
+
+msgid "{n} rules were not saved"
+msgstr ""
+
 msgid "{n} selected"
 msgstr ""
 
@@ -104,10 +122,13 @@ msgstr ""
 msgid "{name} is still read by the data sources {sources}. Choose another credential there first, then delete it."
 msgstr ""
 
-msgid "{name} will send mail and messages to customers and partners without a person approving each one. Guardrails and usage limits still apply, so set a daily limit on each tool that sends, so a mistake can't send hundreds of messages."
+msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
+msgstr ""
+
+msgid "{tools} still carry old limits from before the rules. Agents with rules of their own don't use them; new agents start from them."
 msgstr ""
 
 msgid "{tools}: {name} can use it once the department turns it on in its tool settings."
@@ -131,13 +152,25 @@ msgstr ""
 msgid "+ count also…"
 msgstr ""
 
+msgid "1 action"
+msgstr ""
+
 msgid "1 block"
+msgstr ""
+
+msgid "1 connection"
 msgstr ""
 
 msgid "1 department"
 msgstr ""
 
 msgid "1 record"
+msgstr ""
+
+msgid "1 rule"
+msgstr ""
+
+msgid "1 rule was not saved"
 msgstr ""
 
 msgid "1 unpublished change"
@@ -197,6 +230,9 @@ msgstr ""
 msgid "A decision was made."
 msgstr ""
 
+msgid "a deleting or irreversible action may only run on its own after you confirm it."
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
@@ -204,6 +240,12 @@ msgid "A field's type can't change; add a new field instead."
 msgstr ""
 
 msgid "a former member"
+msgstr ""
+
+msgid "A guardrail could not be checked for this call (a value is missing or unclear), so it needs approval."
+msgstr ""
+
+msgid "A guardrail for this action has not been checked yet, so it needs approval."
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
@@ -275,16 +317,10 @@ msgstr ""
 msgid "Accept"
 msgstr ""
 
-msgid "Accept this suggestion to make it a live rule."
-msgstr ""
-
 msgid "Access"
 msgstr ""
 
 msgid "Access & roles"
-msgstr ""
-
-msgid "access and tools"
 msgstr ""
 
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
@@ -342,6 +378,9 @@ msgid "Activity feed"
 msgstr ""
 
 msgid "Actor type"
+msgstr ""
+
+msgid "Acts on its own; deleting only with approval."
 msgstr ""
 
 msgid "Add"
@@ -416,6 +455,9 @@ msgstr ""
 msgid "Add the {app} tools in the Tools step to use this trigger."
 msgstr ""
 
+msgid "Add them on the agent's page under \"What may it do?\"."
+msgstr ""
+
 msgid "Add to {name}"
 msgstr ""
 
@@ -432,6 +474,9 @@ msgid "Add…"
 msgstr ""
 
 msgid "Additional trigger"
+msgstr ""
+
+msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
 msgstr ""
 
 msgid "Admin"
@@ -456,6 +501,9 @@ msgid "Advanced: sign in as a specific subject/role"
 msgstr ""
 
 msgid "Advanced/Raw parameters (optional)"
+msgstr ""
+
+msgid "after"
 msgstr ""
 
 msgid "After a cheap answer, escalate once if a self-check looks uncertain."
@@ -554,9 +602,6 @@ msgstr ""
 msgid "All"
 msgstr ""
 
-msgid "All actions (base rights)"
-msgstr ""
-
 msgid "All agents"
 msgstr ""
 
@@ -611,12 +656,6 @@ msgstr ""
 msgid "Allow this action?"
 msgstr ""
 
-msgid "allowed"
-msgstr ""
-
-msgid "Allowed"
-msgstr ""
-
 msgid "Allowed — the agent carries on."
 msgstr ""
 
@@ -650,10 +689,16 @@ msgstr ""
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
 
+msgid "Always allow"
+msgstr ""
+
 msgid "Always allow for me"
 msgstr ""
 
 msgid "Always allow web search"
+msgstr ""
+
+msgid "Always with approval"
 msgstr ""
 
 msgid "Always-allowed tools"
@@ -701,7 +746,13 @@ msgstr ""
 msgid "Analytics"
 msgstr ""
 
+msgid "and"
+msgstr ""
+
 msgid "another agent"
+msgstr ""
+
+msgid "another condition"
 msgstr ""
 
 msgid "Another tool already has this name."
@@ -776,19 +827,10 @@ msgstr ""
 msgid "App"
 msgstr ""
 
-msgid "Applied to the draft below, limits included. Save to keep it."
-msgstr ""
-
-msgid "Apply"
-msgstr ""
-
-msgid "Apply a preset"
+msgid "Applies to"
 msgstr ""
 
 msgid "Apply this change"
-msgstr ""
-
-msgid "Apply this rule to the draft below (doesn't save yet)"
 msgstr ""
 
 msgid "approval"
@@ -806,10 +848,10 @@ msgstr ""
 msgid "Approval expired"
 msgstr ""
 
-msgid "approval for"
+msgid "Approval for:"
 msgstr ""
 
-msgid "Approval for:"
+msgid "Approval from {amount}"
 msgstr ""
 
 msgid "Approval granted"
@@ -828,12 +870,6 @@ msgid "Approval needed from (€, optional)"
 msgstr ""
 
 msgid "Approval rejected"
-msgstr ""
-
-msgid "approval required"
-msgstr ""
-
-msgid "Approval required"
 msgstr ""
 
 msgid "approval threshold"
@@ -911,6 +947,9 @@ msgstr ""
 msgid "As of"
 msgstr ""
 
+msgid "as the starting point"
+msgstr ""
+
 msgid "Ask an admin to allow this"
 msgstr ""
 
@@ -921,9 +960,6 @@ msgid "Ask an administrator to install or enable new Capas."
 msgstr ""
 
 msgid "Ask anything …"
-msgstr ""
-
-msgid "Ask before every change"
 msgstr ""
 
 msgid "Ask your admin to install it under Capas."
@@ -947,7 +983,7 @@ msgstr ""
 msgid "Asking for a decision"
 msgstr ""
 
-msgid "asks first"
+msgid "Asks before every change."
 msgstr ""
 
 msgid "Assign"
@@ -998,7 +1034,22 @@ msgstr ""
 msgid "at most"
 msgstr ""
 
+msgid "at most … per day"
+msgstr ""
+
 msgid "At most {n} entries."
+msgstr ""
+
+msgid "at most {n} per day"
+msgstr ""
+
+msgid "At most {n} per day"
+msgstr ""
+
+msgid "at most {n} per hour"
+msgstr ""
+
+msgid "At most {n} per hour"
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1056,15 +1107,6 @@ msgid "Automatic"
 msgstr ""
 
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
-msgstr ""
-
-msgid "Autonomous"
-msgstr ""
-
-msgid "Autonomy"
-msgstr ""
-
-msgid "Autonomy saved"
 msgstr ""
 
 msgid "Available"
@@ -1142,6 +1184,12 @@ msgstr ""
 msgid "Basic details of your workspace."
 msgstr ""
 
+msgid "Basic setting"
+msgstr ""
+
+msgid "Basically"
+msgstr ""
+
 msgid "Basics"
 msgstr ""
 
@@ -1164,6 +1212,18 @@ msgid "Batches could not be loaded."
 msgstr ""
 
 msgid "Becomes the next message when the answer is done"
+msgstr ""
+
+msgid "before"
+msgstr ""
+
+msgid "being checked …"
+msgstr ""
+
+msgid "being read …"
+msgstr ""
+
+msgid "between"
 msgstr ""
 
 msgid "Between 0 and 30. How long a member may still sign in without a second factor once it is required of them."
@@ -1289,6 +1349,9 @@ msgstr ""
 msgid "Capas"
 msgstr ""
 
+msgid "Careful"
+msgstr ""
+
 msgid "Carry out this plan"
 msgstr ""
 
@@ -1302,6 +1365,9 @@ msgid "Category"
 msgstr ""
 
 msgid "Certificate copied."
+msgstr ""
+
+msgid "change"
 msgstr ""
 
 msgid "Change"
@@ -1349,9 +1415,6 @@ msgstr ""
 msgid "Changes are waiting for your confirmation. Nothing below applies until you confirm it."
 msgstr ""
 
-msgid "Changes inside your systems run on their own. Anything that reaches people outside, deletes something or can't be undone waits for a person."
-msgstr ""
-
 msgid "Changing something in {connection}"
 msgstr ""
 
@@ -1388,13 +1451,13 @@ msgstr ""
 msgid "Chats in a project follow its instructions and see its pinned context."
 msgstr ""
 
-msgid "Check a box to allow/deny it right away; ✓ interprets a Definition text into a structured rule you then Accept or Discard. Either way, use the panel's Save button to store your changes."
-msgstr ""
-
 msgid "Check access →"
 msgstr ""
 
 msgid "Check connection"
+msgstr ""
+
+msgid "checkable"
 msgstr ""
 
 msgid "Checked a colleague"
@@ -1457,9 +1520,6 @@ msgstr ""
 msgid "Choose a login for this assistant."
 msgstr ""
 
-msgid "Choose a preset…"
-msgstr ""
-
 msgid "Choose a starting layout"
 msgstr ""
 
@@ -1469,9 +1529,6 @@ msgstr ""
 msgid "Choose at least one endpoint."
 msgstr ""
 
-msgid "Choose Autonomous first. Until then every message to the outside waits for a person."
-msgstr ""
-
 msgid "Choose from a data source"
 msgstr ""
 
@@ -1479,6 +1536,9 @@ msgid "Choose from available models"
 msgstr ""
 
 msgid "Choose from data source ›"
+msgstr ""
+
+msgid "Choose from the functions of {system}"
 msgstr ""
 
 msgid "Choose LLM"
@@ -1509,6 +1569,9 @@ msgid "classic site group"
 msgstr ""
 
 msgid "Clear the assignment — their token decides again"
+msgstr ""
+
+msgid "Click a state to change it"
 msgstr ""
 
 msgid "Click Export to download the ZIP file."
@@ -1575,6 +1638,9 @@ msgid "Compare"
 msgstr ""
 
 msgid "Compare decision-model routing before using it"
+msgstr ""
+
+msgid "Comparison"
 msgstr ""
 
 msgid "Complete it under Settings → Connections."
@@ -1730,6 +1796,15 @@ msgstr ""
 msgid "Connections"
 msgstr ""
 
+msgid "connections and logins"
+msgstr ""
+
+msgid "Connections saved"
+msgstr ""
+
+msgid "contains"
+msgstr ""
+
 msgid "Content"
 msgstr ""
 
@@ -1833,6 +1908,9 @@ msgid "Could not assign the department."
 msgstr ""
 
 msgid "could not be checked — the tamper-proofing key is unavailable"
+msgstr ""
+
+msgid "could not be read → always with approval there"
 msgstr ""
 
 msgid "Could not build the archive."
@@ -2012,6 +2090,9 @@ msgstr ""
 msgid "Could not run the test"
 msgstr ""
 
+msgid "Could not save"
+msgstr ""
+
 msgid "Could not save budget"
 msgstr ""
 
@@ -2019,9 +2100,6 @@ msgid "Could not save changes."
 msgstr ""
 
 msgid "Could not save department"
-msgstr ""
-
-msgid "Could not save guardrails"
 msgstr ""
 
 msgid "Could not save key"
@@ -2210,9 +2288,6 @@ msgstr ""
 msgid "Couldn't roll back"
 msgstr ""
 
-msgid "Couldn't save autonomy"
-msgstr ""
-
 msgid "Couldn't save guardrails"
 msgstr ""
 
@@ -2244,9 +2319,6 @@ msgid "Couldn't turn the skill off"
 msgstr ""
 
 msgid "Couldn't turn the skill on"
-msgstr ""
-
-msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr ""
 
 msgid "Couldn't update runtime"
@@ -2492,6 +2564,9 @@ msgstr ""
 msgid "Default login"
 msgstr ""
 
+msgid "Default login for {tool}"
+msgstr ""
+
 msgid "Default: in the user's context"
 msgstr ""
 
@@ -2502,9 +2577,6 @@ msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
 msgid "Defined in code — not editable"
-msgstr ""
-
-msgid "Definition"
 msgstr ""
 
 msgid "Delegated"
@@ -2573,6 +2645,9 @@ msgstr ""
 msgid "Delete project?"
 msgstr ""
 
+msgid "Delete rule"
+msgstr ""
+
 msgid "Delete this agent?"
 msgstr ""
 
@@ -2603,7 +2678,7 @@ msgstr ""
 msgid "Deleted when you leave it, at the latest after 24 hours."
 msgstr ""
 
-msgid "Deleting and other irreversible actions also run without asking, unless a guardrail requires approval. Reaching people outside still asks unless you allow it below."
+msgid "Deleting or irreversible actions always need approval."
 msgstr ""
 
 msgid "Deleting…"
@@ -2616,9 +2691,6 @@ msgid "Department"
 msgstr ""
 
 msgid "Department = inherited · Agent = additional"
-msgstr ""
-
-msgid "Department allows (ceiling)"
 msgstr ""
 
 msgid "Department archived"
@@ -2670,6 +2742,9 @@ msgid "Departments for {name}"
 msgstr ""
 
 msgid "Departments saved."
+msgstr ""
+
+msgid "Describe it in your own words"
 msgstr ""
 
 msgid "Describe roughly what this agent should do"
@@ -2933,6 +3008,9 @@ msgstr ""
 msgid "Edit: {name}"
 msgstr ""
 
+msgid "Editing"
+msgstr ""
+
 msgid "Efficiency"
 msgstr ""
 
@@ -2993,10 +3071,19 @@ msgstr ""
 msgid "Ends"
 msgstr ""
 
+msgid "ends with"
+msgstr ""
+
 msgid "Enforced by the platform — a hard limit pauses new tasks with budget_exceeded."
 msgstr ""
 
 msgid "Enrol somebody by their sign-in identity. They can also be added automatically the first time they sign in — this just lets you set them up (and assign a role) ahead of time."
+msgstr ""
+
+msgid "Enter ↵ – oc8 reads this in the background."
+msgstr ""
+
+msgid "Enter ↵ adds the rule"
 msgstr ""
 
 msgid "Enter a sign-in email or username."
@@ -3071,10 +3158,13 @@ msgstr ""
 msgid "Event to handoff"
 msgstr ""
 
-msgid "Every action, every timestamp."
+msgid "Every action"
 msgstr ""
 
-msgid "Every change and every message waits for a person to approve it."
+msgid "Every action of {system}"
+msgstr ""
+
+msgid "Every action, every timestamp."
 msgstr ""
 
 msgid "Every day at {time}"
@@ -3119,7 +3209,28 @@ msgstr ""
 msgid "Everything"
 msgstr ""
 
+msgid "Everything that changes something"
+msgstr ""
+
+msgid "Everything that deletes"
+msgstr ""
+
+msgid "Everything that goes outward"
+msgstr ""
+
+msgid "Everything that reads"
+msgstr ""
+
+msgid "Everything that writes"
+msgstr ""
+
 msgid "Everything: selected"
+msgstr ""
+
+msgid "except"
+msgstr ""
+
+msgid "Exception"
 msgstr ""
 
 msgid "Execution"
@@ -3248,9 +3359,6 @@ msgstr ""
 msgid "Fill in the other required fields first."
 msgstr ""
 
-msgid "Filter"
-msgstr ""
-
 msgid "Filter by status"
 msgstr ""
 
@@ -3314,6 +3422,9 @@ msgstr ""
 msgid "Follow source permissions"
 msgstr ""
 
+msgid "For everything that changes something, you decide: on its own, only with approval, or never. Reading is always allowed."
+msgstr ""
+
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr ""
 
@@ -3345,6 +3456,9 @@ msgid "Frame"
 msgstr ""
 
 msgid "Framework default"
+msgstr ""
+
+msgid "from"
 msgstr ""
 
 msgid "From"
@@ -3380,6 +3494,9 @@ msgstr ""
 msgid "from the department"
 msgstr ""
 
+msgid "from the starting point"
+msgstr ""
+
 msgid "From the template"
 msgstr ""
 
@@ -3399,9 +3516,6 @@ msgid "Full access to every screen and department. Off means a standard user, li
 msgstr ""
 
 msgid "Full check"
-msgstr ""
-
-msgid "Function"
 msgstr ""
 
 msgid "Further credentials"
@@ -3476,9 +3590,6 @@ msgstr ""
 msgid "Guardrails (one per line)"
 msgstr ""
 
-msgid "Guardrails decide what {name} may do. This decides whether it does it without asking a person first."
-msgstr ""
-
 msgid "Guardrails saved"
 msgstr ""
 
@@ -3551,6 +3662,9 @@ msgstr ""
 msgid "Hide chats"
 msgstr ""
 
+msgid "Hide reading actions"
+msgstr ""
+
 msgid "Hide the text"
 msgstr ""
 
@@ -3575,7 +3689,7 @@ msgstr ""
 msgid "How do you describe the endpoints?"
 msgstr ""
 
-msgid "how far it acts before asking"
+msgid "How far may your agent go on its own with {name} -- a change, a message it sends without asking first?"
 msgstr ""
 
 msgid "How hard this model thinks when neither the chat nor the agent sets a level. A custom value is forwarded to the provider as typed."
@@ -3585,6 +3699,9 @@ msgid "How many tool-using steps this agent may take in one run before it stops.
 msgstr ""
 
 msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the server default (4096, or OC8_DEFAULT_MAX_TOKENS). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
+msgstr ""
+
+msgid "How oc8 checks this"
 msgstr ""
 
 msgid "How should I work on chats in this project?"
@@ -3618,6 +3735,9 @@ msgid "I've saved these"
 msgstr ""
 
 msgid "Icon"
+msgstr ""
+
+msgid "if"
 msgstr ""
 
 msgid "If nobody decides in time, the approval counts as rejected."
@@ -3662,7 +3782,7 @@ msgstr ""
 msgid "In use: local transcription (Whisper)"
 msgstr ""
 
-msgid "Included automatically: modifying requires read access."
+msgid "Independent"
 msgstr ""
 
 msgid "Index type"
@@ -3761,28 +3881,28 @@ msgstr ""
 msgid "Invite"
 msgstr ""
 
-msgid "It asks no approval for {names}, which the department requires."
+msgid "is"
 msgstr ""
 
-msgid "It changes things, which the department does not allow."
+msgid "is none of"
+msgstr ""
+
+msgid "is not"
+msgstr ""
+
+msgid "is one of"
 msgstr ""
 
 msgid "It has not worked yet."
 msgstr ""
 
-msgid "It reaches all functions, including functions the department does not offer."
+msgid "it is incomplete or contradicts itself; change it or describe it differently."
 msgstr ""
 
-msgid "It reaches functions the department does not offer: {names}."
-msgstr ""
-
-msgid "It reads, which the department does not allow."
+msgid "it names a system or action this agent does not have."
 msgstr ""
 
 msgid "It takes effect when you publish this version."
-msgstr ""
-
-msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
@@ -3932,9 +4052,6 @@ msgstr ""
 msgid "Let the copilot draft this from a rough description"
 msgstr ""
 
-msgid "Let the copilot read this agent's instructions and suggest guardrails"
-msgstr ""
-
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
 msgstr ""
 
@@ -4032,6 +4149,9 @@ msgid "Loading the rights…"
 msgstr ""
 
 msgid "Loading the role…"
+msgstr ""
+
+msgid "Loading the rules…"
 msgstr ""
 
 msgid "Loading the steps…"
@@ -4190,7 +4310,10 @@ msgstr ""
 msgid "Maximum calls"
 msgstr ""
 
-msgid "May reach people outside without asking"
+msgid "May not change anything"
+msgstr ""
+
+msgid "May not read"
 msgstr ""
 
 msgid "May search the web on every run"
@@ -4373,9 +4496,6 @@ msgstr ""
 msgid "Name your workspace"
 msgstr ""
 
-msgid "Narrowed"
-msgstr ""
-
 msgid "Needs a mail server. Set one up under Mail server first."
 msgstr ""
 
@@ -4394,7 +4514,7 @@ msgstr ""
 msgid "Needs your permission"
 msgstr ""
 
-msgid "never"
+msgid "Never"
 msgstr ""
 
 msgid "Never expires"
@@ -4415,9 +4535,6 @@ msgstr ""
 msgid "never verified"
 msgstr ""
 
-msgid "Never without approval"
-msgstr ""
-
 msgid "new"
 msgstr ""
 
@@ -4428,6 +4545,9 @@ msgid "New agent"
 msgstr ""
 
 msgid "New agent schedules run in this timezone unless they name another."
+msgstr ""
+
+msgid "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them."
 msgstr ""
 
 msgid "New approval requested"
@@ -4458,9 +4578,6 @@ msgid "New department"
 msgstr ""
 
 msgid "New email"
-msgstr ""
-
-msgid "New guardrail"
 msgstr ""
 
 msgid "New hire"
@@ -4619,6 +4736,12 @@ msgstr ""
 msgid "No connection was created to test."
 msgstr ""
 
+msgid "No connections yet — add one directly for this agent, or grant it to the whole department first."
+msgstr ""
+
+msgid "No connections yet."
+msgstr ""
+
 msgid "No contract bindings involve this department."
 msgstr ""
 
@@ -4638,6 +4761,9 @@ msgid "No data for this period"
 msgstr ""
 
 msgid "No data source you can open matches that."
+msgstr ""
+
+msgid "No default login"
 msgstr ""
 
 msgid "No department"
@@ -4868,9 +4994,6 @@ msgstr ""
 msgid "No tools selected yet."
 msgstr ""
 
-msgid "No tools yet — add one directly for this agent, or grant it to the whole department first."
-msgstr ""
-
 msgid "No usage metered this month."
 msgstr ""
 
@@ -4919,10 +5042,7 @@ msgstr ""
 msgid "None of the logins this assistant needs is available in your organisation."
 msgstr ""
 
-msgid "not allowed"
-msgstr ""
-
-msgid "Not allowed"
+msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
 msgid "Not available"
@@ -4932,6 +5052,9 @@ msgid "Not available: "
 msgstr ""
 
 msgid "Not available."
+msgstr ""
+
+msgid "not checkable → always with approval there"
 msgstr ""
 
 msgid "Not checked yet"
@@ -5006,10 +5129,16 @@ msgstr ""
 msgid "Notes your Copilot keeps about you. Only you can see them."
 msgstr ""
 
+msgid "Nothing found"
+msgstr ""
+
 msgid "Nothing has changed since the running version."
 msgstr ""
 
 msgid "Nothing here"
+msgstr ""
+
+msgid "Nothing here can be checked as a condition."
 msgstr ""
 
 msgid "Nothing here."
@@ -5072,9 +5201,6 @@ msgstr ""
 msgid "Now follows the default"
 msgstr ""
 
-msgid "Now: {decision}"
-msgstr ""
-
 msgid "Number"
 msgstr ""
 
@@ -5087,7 +5213,16 @@ msgstr ""
 msgid "oc8 calculated"
 msgstr ""
 
+msgid "oc8 cannot check this"
+msgstr ""
+
+msgid "oc8 checks this"
+msgstr ""
+
 msgid "oc8 object"
+msgstr ""
+
+msgid "oc8 reads it as a rule in the background."
 msgstr ""
 
 msgid "of which from cache"
@@ -5132,7 +5267,10 @@ msgstr ""
 msgid "On for everyone in your organisation."
 msgstr ""
 
-msgid "on its own"
+msgid "On its own"
+msgstr ""
+
+msgid "On its own, with approval or never."
 msgstr ""
 
 msgid "On-Demand"
@@ -5156,9 +5294,6 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr ""
 
-msgid "Only for an autonomous agent: sends, replies and forwards go out without anyone approving each message."
-msgstr ""
-
 msgid "Only for me"
 msgstr ""
 
@@ -5166,6 +5301,9 @@ msgid "Only for this agent: the department doesn't offer this tool, so it is gra
 msgstr ""
 
 msgid "Only if: {text}"
+msgstr ""
+
+msgid "only internal recipients"
 msgstr ""
 
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
@@ -5225,6 +5363,9 @@ msgstr ""
 msgid "Only:"
 msgstr ""
 
+msgid "Only: {tools}"
+msgstr ""
+
 msgid "Open"
 msgstr ""
 
@@ -5232,9 +5373,6 @@ msgid "Open approvals"
 msgstr ""
 
 msgid "Open guardrails →"
-msgstr ""
-
-msgid "Open in a larger editor"
 msgstr ""
 
 msgid "Open in approvals"
@@ -5270,9 +5408,6 @@ msgstr ""
 msgid "Open the agent"
 msgstr ""
 
-msgid "Open the autonomy setting"
-msgstr ""
-
 msgid "Open the full page"
 msgstr ""
 
@@ -5295,9 +5430,6 @@ msgid "Optional"
 msgstr ""
 
 msgid "Optional logins"
-msgstr ""
-
-msgid "optional, e.g. up to 100 units on its own, above that approval"
 msgstr ""
 
 msgid "Options, separated by commas"
@@ -5366,7 +5498,13 @@ msgstr ""
 msgid "Output tokens"
 msgstr ""
 
+msgid "over"
+msgstr ""
+
 msgid "Over the budget: it stays in the transcript for the whole run. You can still import it — raise the budget above, or take it knowingly."
+msgstr ""
+
+msgid "Overridden: changes on {system} stay off"
 msgstr ""
 
 msgid "Oversight rules — reasoning & behavior"
@@ -5522,6 +5660,9 @@ msgstr ""
 msgid "phase"
 msgstr ""
 
+msgid "Pick a department first: what the agent may do starts from its department."
+msgstr ""
+
 msgid "Pick a file to attach to your next message."
 msgstr ""
 
@@ -5670,6 +5811,9 @@ msgid "Propose again"
 msgstr ""
 
 msgid "Proposed a change"
+msgstr ""
+
+msgid "Proposed rules"
 msgstr ""
 
 msgid "Provided by your oc8 platform. Choose a provider to override, or switch it off."
@@ -5855,6 +5999,9 @@ msgstr ""
 msgid "Reading is allowed for the rest of this chat. Every change asks you again."
 msgstr ""
 
+msgid "Reading is always allowed"
+msgstr ""
+
 msgid "Reading its instructions"
 msgstr ""
 
@@ -5889,9 +6036,6 @@ msgid "Recent"
 msgstr ""
 
 msgid "Recommended"
-msgstr ""
-
-msgid "Recommended by this capa"
 msgstr ""
 
 msgid "Reconciliation refreshed"
@@ -5978,6 +6122,9 @@ msgstr ""
 msgid "Remove {name}"
 msgstr ""
 
+msgid "Remove condition"
+msgstr ""
+
 msgid "Remove contract binding?"
 msgstr ""
 
@@ -5985,6 +6132,12 @@ msgid "Remove from project"
 msgstr ""
 
 msgid "Remove limit"
+msgstr ""
+
+msgid "Remove old limits"
+msgstr ""
+
+msgid "Remove old limits?"
 msgstr ""
 
 msgid "Remove parameter"
@@ -6020,6 +6173,9 @@ msgstr ""
 msgid "Remove widget"
 msgstr ""
 
+msgid "Removed"
+msgstr ""
+
 msgid "Removed account, please choose again"
 msgstr ""
 
@@ -6051,6 +6207,9 @@ msgid "Replaced by a newer proposal"
 msgstr ""
 
 msgid "Replaced by a newer proposal meanwhile."
+msgstr ""
+
+msgid "Replaces: {text}"
 msgstr ""
 
 msgid "Report exported"
@@ -6194,10 +6353,25 @@ msgstr ""
 msgid "Routes each turn to a configured tier model"
 msgstr ""
 
+msgid "Routine on its own, anything delicate with approval."
+msgstr ""
+
 msgid "rows"
 msgstr ""
 
 msgid "Rows"
+msgstr ""
+
+msgid "Rule {n}: "
+msgstr ""
+
+msgid "Rules"
+msgstr ""
+
+msgid "Rules in your own words"
+msgstr ""
+
+msgid "Rules saved"
 msgstr ""
 
 msgid "run"
@@ -6281,9 +6455,6 @@ msgstr ""
 msgid "Runtime updated"
 msgstr ""
 
-msgid "Same as department"
-msgstr ""
-
 msgid "Sampling overrides"
 msgstr ""
 
@@ -6300,6 +6471,9 @@ msgid "Save changes"
 msgstr ""
 
 msgid "Save current layout as preset"
+msgstr ""
+
+msgid "Save rules"
 msgstr ""
 
 msgid "Save sampling settings"
@@ -6321,6 +6495,9 @@ msgid "saved"
 msgstr ""
 
 msgid "Saved"
+msgstr ""
+
+msgid "Saved as a personal approval – this action already has a rule"
 msgstr ""
 
 msgid "Saved by caching:"
@@ -6420,6 +6597,9 @@ msgid "Search departments, agents, skills…"
 msgstr ""
 
 msgid "Search departments…"
+msgstr ""
+
+msgid "Search functions …"
 msgstr ""
 
 msgid "Search knowledge bases…"
@@ -6536,9 +6716,6 @@ msgstr ""
 msgid "Select…"
 msgstr ""
 
-msgid "Self-sufficient"
-msgstr ""
-
 msgid "Send"
 msgstr ""
 
@@ -6603,6 +6780,9 @@ msgid "Set automatically from the selected model"
 msgstr ""
 
 msgid "Set by department"
+msgstr ""
+
+msgid "Set by the admin"
 msgstr ""
 
 msgid "set it in settings"
@@ -6698,6 +6878,9 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
+msgid "Show all {n}"
+msgstr ""
+
 msgid "Show archived"
 msgstr ""
 
@@ -6713,6 +6896,9 @@ msgstr ""
 msgid "Show earlier"
 msgstr ""
 
+msgid "Show fewer"
+msgstr ""
+
 msgid "Show older"
 msgstr ""
 
@@ -6720,6 +6906,9 @@ msgid "Show organisation-wide documents to everyone"
 msgstr ""
 
 msgid "Show questions"
+msgstr ""
+
+msgid "Show reading actions ({n})"
 msgstr ""
 
 msgid "Show source"
@@ -6971,9 +7160,6 @@ msgstr ""
 msgid "Standalone agents"
 msgstr ""
 
-msgid "Standard"
-msgstr ""
-
 msgid "standing system prompt"
 msgstr ""
 
@@ -6998,10 +7184,16 @@ msgstr ""
 msgid "Started by hand"
 msgstr ""
 
+msgid "Starting point"
+msgstr ""
+
 msgid "Starting…"
 msgstr ""
 
 msgid "Starts after"
+msgstr ""
+
+msgid "State"
 msgstr ""
 
 msgid "Statistics"
@@ -7023,6 +7215,9 @@ msgid "Step detail is not available for this run."
 msgstr ""
 
 msgid "Steps"
+msgstr ""
+
+msgid "Still being checked"
 msgstr ""
 
 msgid "Still in use"
@@ -7082,13 +7277,10 @@ msgstr ""
 msgid "success"
 msgstr ""
 
-msgid "Suggest from instructions"
-msgstr ""
-
 msgid "Suggested replies"
 msgstr ""
 
-msgid "Suggestion: {decision}"
+msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
 msgid "Summarise this"
@@ -7128,6 +7320,9 @@ msgid "Switch to dark mode"
 msgstr ""
 
 msgid "Switch to light mode"
+msgstr ""
+
+msgid "Switched off"
 msgstr ""
 
 msgid "Sync"
@@ -7334,6 +7529,12 @@ msgstr ""
 msgid "The account's owner or an administrator can confirm it."
 msgstr ""
 
+msgid "The admin's settings"
+msgstr ""
+
+msgid "the admin's settings cannot be changed here."
+msgstr ""
+
 msgid "the agent"
 msgstr ""
 
@@ -7356,6 +7557,15 @@ msgid "The agent was created without its email trigger: pick its mailbox in the 
 msgstr ""
 
 msgid "The agent was not created. Try again."
+msgstr ""
+
+msgid "The agent's basic setting asks for approval for this kind of action."
+msgstr ""
+
+msgid "The agent's guardrails never allow this action."
+msgstr ""
+
+msgid "The agent's guardrails require approval for this action."
 msgstr ""
 
 msgid "The agent's runtime cannot run skills."
@@ -7446,9 +7656,6 @@ msgid "The connection in the department you moved away from could not be removed
 msgstr ""
 
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
-msgstr ""
-
-msgid "The copilot found nothing in the instructions to restrict here."
 msgstr ""
 
 msgid "The copilot is still answering. Try again when it's done."
@@ -7625,6 +7832,12 @@ msgstr ""
 msgid "The role list could not be loaded."
 msgstr ""
 
+msgid "The rules could not be loaded."
+msgstr ""
+
+msgid "The rules could not be saved."
+msgstr ""
+
 msgid "The run finished before it read this"
 msgstr ""
 
@@ -7650,6 +7863,9 @@ msgid "The selection was empty at the last sync – its content is hidden and ca
 msgstr ""
 
 msgid "The server cannot be reached. Please check the address."
+msgstr ""
+
+msgid "the server refused it. Check the rule and try again."
 msgstr ""
 
 msgid "The setting could not be saved. Please try again."
@@ -7715,6 +7931,9 @@ msgstr ""
 msgid "their own login"
 msgstr ""
 
+msgid "then"
+msgstr ""
+
 msgid "There is no preview for this type of file."
 msgstr ""
 
@@ -7727,10 +7946,7 @@ msgstr ""
 msgid "These functions are counted separately: today's count starts again at 0."
 msgstr ""
 
-msgid "These guardrails let this agent reach people outside without approval in some cases, but it may still ask before each one until you make it autonomous and allow it to reach people outside."
-msgstr ""
-
-msgid "These guardrails let this agent reach people outside without approval, but it will still ask before each one until you make it autonomous and allow it to reach people outside."
+msgid "They take effect once you publish this version."
 msgstr ""
 
 msgid "They will disappear from the users list and will not be able to sign in. Unused invite and reset links are spent so they cannot come back through an old mail."
@@ -7755,6 +7971,12 @@ msgid "This account belongs to a different organisation than the one connected b
 msgstr ""
 
 msgid "This account is already connected by someone else."
+msgstr ""
+
+msgid "This action"
+msgstr ""
+
+msgid "This action deletes or cannot be undone. Really without approval?"
 msgstr ""
 
 msgid "This action is blocked by an OC8 security policy."
@@ -7829,6 +8051,9 @@ msgstr ""
 msgid "This block couldn't be loaded"
 msgstr ""
 
+msgid "This blocks only this exact address. More robust: block the whole domain, or allow only certain recipients."
+msgstr ""
+
 msgid "This browser cannot use a passkey for this site."
 msgstr ""
 
@@ -7854,6 +8079,9 @@ msgid "This chat no longer exists. Start a new one."
 msgstr ""
 
 msgid "This company has not defined any roles of its own. As long as everybody may do everything, you do not need any."
+msgstr ""
+
+msgid "This comparison is not allowed here: on an address it would let too much through."
 msgstr ""
 
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."
@@ -7928,7 +8156,7 @@ msgstr ""
 msgid "This folder is empty."
 msgstr ""
 
-msgid "This function is read-only in the plugin's manifest; it has no modify action."
+msgid "This goes beyond “Applies to” – please describe it more narrowly."
 msgstr ""
 
 msgid "This installation cannot render documents."
@@ -7989,9 +8217,6 @@ msgid "This month"
 msgstr ""
 
 msgid "This passkey is already registered."
-msgstr ""
-
-msgid "This preset is looser than the department allows. Saving it will be refused until you change:"
 msgstr ""
 
 msgid "This proposal has expired."
@@ -8375,6 +8600,15 @@ msgstr ""
 msgid "Unchanged settings"
 msgstr ""
 
+msgid "under"
+msgstr ""
+
+msgid "Understood as …"
+msgstr ""
+
+msgid "Understood as {text}"
+msgstr ""
+
 msgid "Unknown columns"
 msgstr ""
 
@@ -8402,10 +8636,25 @@ msgstr ""
 msgid "unreadable"
 msgstr ""
 
+msgid "Unsaved changes. Saved rules take effect once you publish this version."
+msgstr ""
+
 msgid "unsupported file type"
 msgstr ""
 
 msgid "Untested"
+msgstr ""
+
+msgid "Until it is clarified, everything on {system} needs approval"
+msgstr ""
+
+msgid "Until it is settled, {system} needs approval for everything"
+msgstr ""
+
+msgid "up to"
+msgstr ""
+
+msgid "up to … €"
 msgstr ""
 
 msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
@@ -8780,6 +9029,9 @@ msgstr ""
 msgid "What a good answer does"
 msgstr ""
 
+msgid "What an agent may do is set on the agent."
+msgstr ""
+
 msgid "What are you working on for me?"
 msgstr ""
 
@@ -8807,10 +9059,19 @@ msgstr ""
 msgid "What is waiting on me?"
 msgstr ""
 
+msgid "What it may do there is set under \"What may it do?\"."
+msgstr ""
+
 msgid "what it may look up outside"
 msgstr ""
 
 msgid "What may I do?"
+msgstr ""
+
+msgid "What may it do – or not? In your own words …"
+msgstr ""
+
+msgid "What may it do?"
 msgstr ""
 
 msgid "What needs approval?"
@@ -8882,6 +9143,9 @@ msgstr ""
 msgid "Which model should think?"
 msgstr ""
 
+msgid "which systems it uses"
+msgstr ""
+
 msgid "Who is this agent?"
 msgstr ""
 
@@ -8906,16 +9170,19 @@ msgstr ""
 msgid "With a provider, a person can switch on “Web” for a message to the Copilot, and every agent whose own web search is on can search on its runs."
 msgstr ""
 
-msgid "With limits"
+msgid "With approval"
 msgstr ""
 
-msgid "With recommendation"
+msgid "With approval under conditions"
 msgstr ""
 
-msgid "within limits"
+msgid "within … days"
 msgstr ""
 
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."
+msgstr ""
+
+msgid "Without approval?"
 msgstr ""
 
 msgid "Work"
@@ -8987,6 +9254,12 @@ msgstr ""
 msgid "Yes, cancel batch"
 msgstr ""
 
+msgid "Yes, remove them"
+msgstr ""
+
+msgid "Yes, without approval"
+msgstr ""
+
 msgid "you"
 msgstr ""
 
@@ -9003,6 +9276,9 @@ msgid "You are not assigned to a department"
 msgstr ""
 
 msgid "You can attach up to 10 items."
+msgstr ""
+
+msgid "You can keep working."
 msgstr ""
 
 msgid "You can read every department, but decide in none — your role is read-only."
@@ -9051,6 +9327,9 @@ msgid "You have no personal assistants yet."
 msgstr ""
 
 msgid "You hold no seat in any department."
+msgstr ""
+
+msgid "You may not change this agent's rules."
 msgstr ""
 
 msgid "You may not decide this."

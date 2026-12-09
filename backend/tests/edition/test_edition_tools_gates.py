@@ -16,6 +16,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from tests.audit.helpers import flush_audit
 from tests.conftest import AppSessionFactory
+from tests.guardrails.runtime_helpers import guardrails_for
 
 from oc8 import models as m
 from oc8.agent.control_tools import (
@@ -128,7 +129,9 @@ def _authorize(agent: m.Agent, name: str, offer: EditionOffer, **kw: Any) -> Dec
         agent,
         ToolCall(id="1", name=name, arguments={}),
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key=kw.pop("connection_key", None),
         tool_scopes=kw.pop("tool_scopes", None),
         edition_offer=offer,

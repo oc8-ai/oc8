@@ -10,6 +10,7 @@ from oc8.agent.assistant import get_or_create_assistant
 from oc8.copilot.notes import delete_note, list_notes
 from oc8.memory.router import MemoryWriteError, retrieve_context, write_memory
 from tests.conftest import AppSessionFactory
+from tests.guardrails.runtime_helpers import guardrails_for
 
 FRAME: dict[str, Any] = {"memory": {}}
 
@@ -160,7 +161,9 @@ async def test_copilot_company_write_is_denied_at_authorization(
                 agent,
                 ToolCall(id="1", name="memory_write", arguments={"tier": tier, "content": "x"}),
                 frame={},
-                tool_policies={},
+                guardrails=guardrails_for({}),
+                tier="write",
+                input_schema=None,
                 connection_key=None,
                 tool_scopes=None,
             )

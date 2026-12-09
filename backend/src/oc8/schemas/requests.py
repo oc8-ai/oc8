@@ -159,20 +159,14 @@ class CreateAgentRequest(CamelModel):
     #: `assign_runtime` helper `PUT /agents/{id}/runtime` uses, so hiring with
     #: a bad value fails the same way changing it later would.
     runtime_plugin_id: str | None = None
+    #: The new agent's rules ("Was darf er?"). Omitted: the default set; an
+    #: agent never starts without one (it would fall back to its
+    #: department's dormant frame).
+    guardrails: GuardrailSetRequest | None = None
 
 
 class NarrowingRequest(CamelModel):
     narrowing: dict[str, Any] = {}
-
-
-class GuardrailInterpretRequest(CamelModel):
-    connection_name: str = Field(min_length=1)
-    function: str = Field(min_length=1)
-    definition: str = Field(min_length=1, max_length=2_000)
-
-
-class GuardrailInterpretFromInstructionRequest(CamelModel):
-    connection_name: str = Field(min_length=1)
 
 
 class ModelConfigRequest(CamelModel):
@@ -201,16 +195,6 @@ class ModelConfigRequest(CamelModel):
     #: Same convention as max_steps: absent leaves it, 0 or less clears it back
     #: to settings.agent_max_run_tokens.
     max_run_tokens: int | None = None
-
-
-class AutonomyRequest(CamelModel):
-    """How far an agent may act before asking (`agent.definition["autonomy"]`)
-    and which risk tiers it may then act on unasked (`["b5_grants"]`), read by
-    `agent.harness.stages.b_approval.posture`. Read and write never need a
-    grant; the tiers here are the ones that ask even an autonomous agent."""
-
-    autonomy: Literal["conservative", "default", "autonomous"]
-    grants: list[Literal["outward", "destructive", "irreversible"]] = Field(default_factory=list)
 
 
 class AgentWebSearchRequest(CamelModel):
@@ -492,6 +476,12 @@ class ApprovalDecisionRequest(CamelModel):
     #: write-tier card, also let this tool run for them without asking again
     #: (`approvals.allow_rules`). Refused (400) on any other card.
     always_allow: bool = False
+    #: With `always_allow`: add it as a rule on the agent, visible in its
+    #: list (`guardrails.card_rule`), when the caller may edit the agent.
+    #: Only a client that shows that wording sends it (the inbox pane, from
+    #: `alwaysAllowAsRule`); without it "always allow" stays the caller's own
+    #: standing approval.
+    as_rule: bool = False
     #: A held call's arguments as the person edited them before approving it
     #: ("edit, then send"): only the text of a message may differ
     #: (`checked_edit`). Only `decision="approve"` reads it.
@@ -1312,3 +1302,90 @@ class AgentBatchUpdateRequest(CamelModel):
 
 class AgentBatchStartRequest(CamelModel):
     keep_rehearsed_version: bool = False
+
+
+class _StrictCamel(CamelModel):
+    model_config = ConfigDict(
+        alias_generator=CamelModel.model_config.get("alias_generator"),
+        populate_by_name=True,
+        extra="forbid",
+    )
+
+
+class GuardrailFieldRefIn(_StrictCamel):
+    source: Any = None
+    path: Any = None
+    key: Any = None
+    check_path: Any = None
+
+
+class GuardrailScopeIn(_StrictCamel):
+    connection: Any = None
+    tool: Any = None
+    kind: Any = None
+    except_tools: Any = None
+    own_action: Any = None
+
+
+class GuardrailConditionIn(_StrictCamel):
+    field: GuardrailFieldRefIn
+    type: Any = None
+    op: Any = None
+    value: Any = None
+    then: Any = None
+
+
+class GuardrailLimitIn(_StrictCamel):
+    max: Any = None
+    per: Any = None
+    tools: Any = None
+
+
+class GuardrailRuleIn(_StrictCamel):
+    """One submitted rule. Loosely typed on purpose: the strict rule parse
+    (`guardrails.validate.parse_for_save`) refuses it with the rule's index."""
+
+    id: Any = None
+    scope: GuardrailScopeIn
+    state: Any = None
+    conditions: list[GuardrailConditionIn] | None = None
+    limit: GuardrailLimitIn | None = None
+    text: Any = None
+    understood_as: Any = None
+    accepted: Any = None
+    origin: Any = None
+    risk_acknowledged: Any = None
+    yields_to_conditions: Any = None
+
+
+class GuardrailSetRequest(_StrictCamel):
+    schema_version: Any = None
+    basic: Any = None
+    rules: list[GuardrailRuleIn] = []
+
+    def to_storage(self) -> dict[str, Any]:
+        """The set in the stored (snake_case) form, without what was left out."""
+        return self.model_dump(by_alias=False, exclude_unset=True)
+
+
+class GuardrailCatalogRequest(CamelModel):
+    """The connections to list, for the agent being edited (`agent_id`) or
+    the department a new one is hired into (`department_id`): one of the
+    two, which the caller must be allowed to write an agent in."""
+
+    connections: list[str] = Field(default_factory=list, max_length=100)
+    department_id: uuid.UUID | None = None
+    agent_id: uuid.UUID | None = None
+
+
+class GuardrailCheckRequest(GuardrailCatalogRequest):
+    rules: list[GuardrailRuleIn] = []
+
+
+class GuardrailInterpretRequest(GuardrailCatalogRequest):
+    """Free text to read as a rule (`POST /guardrails/interpret`), for the
+    agent or the department `GuardrailCatalogRequest` names; `scope_hint`
+    the scope the person is editing ("Gilt für")."""
+
+    text: str = Field(min_length=1, max_length=1000)
+    scope_hint: GuardrailScopeIn | None = None

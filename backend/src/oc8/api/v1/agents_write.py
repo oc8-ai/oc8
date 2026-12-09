@@ -53,25 +53,22 @@ from oc8.api.v1.files import _attachment_dto, _store_upload
 from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.authority import authority_for_principal
-from oc8.authz.pdp import ToolPolicy, effective_tool_policies, missing_skill_requirements
+from oc8.authz.pdp import (
+    ToolPolicy,
+    effective_tool_policies,
+    frame_is_closed,
+    missing_skill_requirements,
+)
 from oc8.authz.permissions import AGENT_VERSION_PUBLISH, KNOWLEDGE, MANAGE, perm
 from oc8.authz.scope import HumanActor
-from oc8.capas.discovery import resolve_tool_pack_connection
-from oc8.capas.manifest import GuardrailAttribute
 from oc8.connections.confirmation import record_created_skills
 from oc8.connections.limit_tools import unknown_limit_tools
 from oc8.connections.login import login_chosen
-from oc8.connections.tool_connection import not_retired
-from oc8.connections.usable import system_tool_scopes
 from oc8.connections.value_spec import check_agent_narrowing
-from oc8.copilot.guardrail_interpret import (
-    GuardrailNotUnderstood,
-    interpret_guardrail_definition,
-    interpret_guardrails_from_instruction,
-)
 from oc8.departments.frames import clip_narrowing_to_frame
 from oc8.departments.owner_confirmation import (
     CORE,
+    RULES,
     SKILLS,
     TOOLS,
     OwnersChange,
@@ -85,6 +82,12 @@ from oc8.departments.personal import (
     ensure_personal_capacity,
     withholds_content_from_trail,
 )
+from oc8.guardrails.assignment import assignment_entry, guardrail_fields
+from oc8.guardrails.legacy import guardrails_json
+from oc8.guardrails.model import GuardrailSet
+from oc8.guardrails.save import seed_statuses, starting_rules
+from oc8.guardrails.status import agent_catalog, schedule_refresh, upsert_statuses
+from oc8.guardrails.validate import RuleRefused, parse_for_save, validate_for_agent
 from oc8.modelrouter.speech import not_a_chat_model
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
@@ -103,20 +106,13 @@ from oc8.schemas.dto import (
     AgentDetailDTO,
     AgentDTO,
     AgentVersionDTO,
-    ConditionDTO,
     FileAttachmentDTO,
-    FunctionGuardrailInterpretationDTO,
-    GuardrailBatchInterpretationDTO,
-    GuardrailInterpretationDTO,
 )
 from oc8.schemas.requests import (
     AgentRenameRequest,
     AgentWebSearchRequest,
     AssignSkillRequest,
-    AutonomyRequest,
     CreateAgentRequest,
-    GuardrailInterpretFromInstructionRequest,
-    GuardrailInterpretRequest,
     InstructionsRequest,
     LifecycleRequest,
     ModelConfigRequest,
@@ -362,6 +358,86 @@ async def enforce_narrowing_logins(
         agent.narrowing_overridden_keys = sorted(overridden)
 
 
+def refuse_rule(exc: RuleRefused) -> HTTPException:
+    """The 422 for a refused rule set: its code, the rule's index, why."""
+    return HTTPException(
+        status.HTTP_422_UNPROCESSABLE_ENTITY,
+        {"error": exc.code, "index": exc.index, "detail": exc.detail},
+    )
+
+
+async def _hire_guardrails(
+    db: DbSession,
+    agent: m.Agent,
+    body: CreateAgentRequest,
+    dept: m.Department,
+    narrowing: dict[str, Any],
+) -> tuple[GuardrailSet, GuardrailSet]:
+    """The new agent's rules and its narrowing as assignment only, written
+    onto `agent`. The agent starts from its department's settings, converted
+    exactly as migration 0164 converted every existing agent's
+    (`legacy.rules_from_legacy` over the department frame and the hire
+    narrowing; a connection the department switched off is `never`), so a
+    new agent is never looser than its colleagues. Submitted rules are
+    merged over that default: one with the id of a default rule replaces it
+    (a deliberate edit, which may loosen: Stage 1 has no department
+    ceiling), any other is added, and where both apply the evaluator takes
+    the stricter. Returns (submitted, converted). Refuses a submitted set
+    with 422 (`validate.RuleRefused`)."""
+    frame = dict(dept.frame or {})
+    closed = _closed_frame_tools(frame)
+    raw_tools = narrowing.get("tools", {}) if isinstance(narrowing.get("tools"), dict) else {}
+    converted = starting_rules(
+        frame,
+        narrowing_tools=raw_tools,
+        agent_threshold_eur=(body.presentation or {}).get("approval_value_eur"),
+        personal=dept.kind == DEPARTMENT_KIND_PERSONAL,
+    )
+    agent.narrowing = (
+        {
+            **narrowing,
+            "tools": {
+                key: assignment_entry(
+                    raw, frame_policy=closed.get(key) if closed is not None else None
+                )
+                for key, raw in raw_tools.items()
+            },
+        }
+        if narrowing
+        else {}
+    )
+    submitted = GuardrailSet()
+    if body.guardrails is not None:
+        try:
+            submitted = parse_for_save(body.guardrails.to_storage(), stored=GuardrailSet())
+            await validate_for_agent(db, agent, submitted)
+        except RuleRefused as exc:
+            raise refuse_rule(exc) from exc
+    ids = {rule.id for rule in submitted.rules}
+    rules = submitted.rules + [rule for rule in converted.rules if rule.id not in ids]
+    agent.guardrails = guardrails_json(submitted.model_copy(update={"rules": rules}))
+    return submitted, converted
+
+
+async def _hire_statuses(
+    db: DbSession, agent: m.Agent, hired: tuple[GuardrailSet, GuardrailSet]
+) -> None:
+    """Status rows for the hire's rules: the converted ones are exactly the
+    old settings and checked as such (as 0164 marks them), the submitted
+    ones go through the check."""
+    submitted, converted = hired
+    ids = {rule.id for rule in submitted.rules}
+    seed_statuses(
+        db,
+        agent,
+        converted.model_copy(update={"rules": [r for r in converted.rules if r.id not in ids]}),
+    )
+    await db.flush()
+    await upsert_statuses(db, agent=agent, gs=submitted, catalog=await agent_catalog(db, agent))
+    # A submitted rule with conditions or a limit is checked in the background.
+    schedule_refresh(agent.tenant_id, agent.id, db=db)
+
+
 @router.post(
     "/agents",
     response_model=AgentDetailDTO,
@@ -446,10 +522,11 @@ async def create_agent(
             narrowing=narrowing,
             frame=dept.frame or {},
         )
-        agent.narrowing = narrowing
+    hired = await _hire_guardrails(db, agent, body, dept, narrowing)
     db.add(agent)
     db.add(m.MemoryStore(tenant_id=principal.tenant_id, tier="agent", owner_id=agent.id))
     await db.flush()
+    await _hire_statuses(db, agent, hired)
 
     # Only when the caller actually named a runtime. Calling the helper with None
     # here would clear a ref that was never set and audit it as `runtime.cleared`
@@ -494,7 +571,16 @@ async def create_agent(
         actor_id=None,
         category="admin",
         action="agent.hire_requested" if gated else "agent.created",
-        resource={"agent_id": str(agent.id), "name": agent.name, "by": principal.subject},
+        resource={
+            "agent_id": str(agent.id),
+            "name": agent.name,
+            "by": principal.subject,
+            # The rules it starts with (ids; the set itself is in v1).
+            "guardrails": {
+                "basic": agent.guardrails.get("basic"),
+                "rules": [r.get("id") for r in agent.guardrails.get("rules", [])],
+            },
+        },
         principal=principal,
     )
     return await _agent_detail_dto(db, agent, reader_scope=None)
@@ -564,6 +650,68 @@ def _refuse_unenforceable_thresholds(keys: list[str]) -> None:
         )
 
 
+def _closed_frame_tools(frame: dict[str, Any]) -> dict[str, Any] | None:
+    if not frame_is_closed(frame):
+        return None
+    tools = frame.get("tools")
+    return tools if isinstance(tools, dict) else {}
+
+
+def assignment_narrowing(submitted: Any, frame: dict[str, Any]) -> dict[str, Any]:
+    """A submitted narrowing as the assignment it may only be: 422
+    `guardrails_moved` naming each tool whose entry narrows beyond its
+    connection and login (`guardrails.assignment.guardrail_fields`), else
+    the narrowing with every tool entry reduced to an assignment entry.
+    Keys other than `tools` (`memory`, `kbs`, ...) stay as submitted."""
+    narrowing = dict(submitted) if isinstance(submitted, dict) else {}
+    raw_tools = narrowing.get("tools", {})
+    if not isinstance(raw_tools, dict):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_tool_policy", "tool": None}
+        )
+    closed = _closed_frame_tools(frame)
+    moved = []
+    tools: dict[str, Any] = {}
+    for key, raw in raw_tools.items():
+        frame_policy = closed.get(key) if closed is not None else None
+        fields = guardrail_fields(raw, frame_policy=frame_policy)
+        if fields:
+            moved.append({"tool": key, "fields": fields})
+            continue
+        tools[key] = assignment_entry(raw, frame_policy=frame_policy)
+    if moved:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "guardrails_moved", "violations": moved}
+        )
+    narrowing["tools"] = tools
+    return narrowing
+
+
+def refuse_assignment_beyond_frame(dept: m.Department | None, narrowing: dict[str, Any]) -> None:
+    """422 `narrowing_exceeds_frame` for a connection the department
+    switched off (it stays off for every agent) or, in a personal
+    department, one its closed frame does not list."""
+    frame = (dept.frame if dept else None) or {}
+    raw_frame_tools = frame.get("tools")
+    frame_tools: dict[str, Any] = raw_frame_tools if isinstance(raw_frame_tools, dict) else {}
+    violations = []
+    for key, entry in narrowing.get("tools", {}).items():
+        if not entry.get("enabled"):
+            continue
+        raw = frame_tools.get(key)
+        if raw is None:
+            if dept is not None and dept.kind == DEPARTMENT_KIND_PERSONAL:
+                violations.append({"tool_key": key, "reason": "tool not in the department frame"})
+            continue
+        if not ToolPolicy.from_json(raw if isinstance(raw, dict) else None).enabled:
+            violations.append({"tool_key": key, "reason": "tool disabled in department frame"})
+    if violations:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            {"error": "narrowing_exceeds_frame", "violations": violations},
+        )
+
+
 @router.put(
     "/agents/{agent_id}/narrowing",
     response_model=AgentDetailDTO,
@@ -585,29 +733,11 @@ async def set_narrowing(
     )
     principal = actor.principal
     dept = await db.get(m.Department, agent.department_id)
-    frame = dept.frame if dept else {}
-    reject_malformed_policies(body.narrowing)
-    _refuse_personal_narrowing(dept, body.narrowing)
-    await reject_unknown_limit_tools(db, principal.tenant_id, body.narrowing)
-    # A threshold on a connection with no value_spec is judged against the
-    # frame and then dropped, never refused (E2E F3): see `value_spec`.
-    checked = await check_agent_narrowing(
-        db,
-        tenant_id=principal.tenant_id,
-        frame=frame,
-        narrowing=body.narrowing,
-        stored=agent.narrowing,
-    )
-    if checked.violations:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            {
-                "error": "narrowing_exceeds_frame",
-                "violations": [v.__dict__ for v in checked.violations],
-            },
-        )
-    _refuse_unenforceable_thresholds(checked.unenforceable)
-    narrowing = checked.narrowing
+    frame = (dept.frame if dept else None) or {}
+    # Assignment only: what the agent may do on a connection is its rules
+    # (`PUT /agents/{id}/guardrails`), never its narrowing.
+    narrowing = assignment_narrowing(body.narrowing, frame)
+    refuse_assignment_beyond_frame(dept, narrowing)
 
     await enforce_narrowing_logins(
         db,
@@ -629,238 +759,6 @@ async def set_narrowing(
         principal=principal,
     )
     return await _agent_detail_dto(db, agent, reader_scope=None)
-
-
-@router.post(
-    "/agents/{agent_id}/narrowing/{key}/reset",
-    response_model=AgentDetailDTO,
-)
-async def reset_agent_narrowing(
-    agent_id: uuid.UUID,
-    key: str,
-    db: DbSession,
-    request: Request,
-    actor: Annotated[HumanActor, Depends(require_agent_write())],
-) -> AgentDetailDTO:
-    """Discard this agent's own override of one tool key, going back to
-    whatever the department's current frame grants for it (Source flips back
-    from "agent" to "department"/"capa_default" -- see `authz.pdp.tool_
-    policy_source`). Unlike the department-level reset
-    (`departments.py::reset_department_tool`), there is no separate defaults
-    snapshot to restore FROM here: an agent's only two layers are its own
-    narrowing and the department frame it inherits from, so "reset" simply
-    means "stop narrowing this key" -- the frame itself, whatever it
-    currently is, becomes this key's effective value again, with no cascade
-    needed since this write touches only this one agent.
-
-    Removing the key from `narrowing_overridden_keys` is required alongside
-    removing it from `narrowing["tools"]`, not implied by the latter: a key
-    can be recorded as overridden even when the agent's narrowed value
-    happens to equal the frame's (`enforce_narrowing_logins`'s own
-    docstring), so leaving it in `narrowing_overridden_keys` after this
-    reset would make `set_department_tools`'s cascade skip this agent on the
-    very next department-level change to this key.
-    """
-    agent = await _load_agent(db, agent_id)
-    await authorize_agent_write(
-        request,
-        db,
-        actor,
-        agent.department_id,
-        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
-    )
-    principal = actor.principal
-    raw_tools = dict((agent.narrowing or {}).get("tools", {}))
-    if key not in raw_tools:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"tool {key!r} not set on this agent")
-
-    new_tools = dict(raw_tools)
-    del new_tools[key]
-    narrowing = dict(agent.narrowing or {})
-    narrowing["tools"] = new_tools
-    agent.narrowing = narrowing
-    overridden = set(agent.narrowing_overridden_keys or [])
-    overridden.discard(key)
-    agent.narrowing_overridden_keys = sorted(overridden)
-
-    await db.flush()
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="authz",
-        action="agent.narrowing.reset_to_inherited",
-        resource={"agent_id": str(agent.id), "key": key, "by": principal.subject},
-        principal=principal,
-    )
-    return await _agent_detail_dto(db, agent, reader_scope=None)
-
-
-async def _connection_guardrail_attributes(
-    db: DbSession, *, tenant_id: uuid.UUID, connection_name: str
-) -> list[GuardrailAttribute]:
-    """This connection's declared `GuardrailAttribute`s (`capas/manifest.py`)
-    -- the closed catalog `interpret_guardrail_definition` may build
-    `with_limits` conditions from. Same connection resolution `set_narrowing`
-    uses for `approval_eur`, generalized: a plugin with no matching manifest
-    (or one that declares none) yields an empty list, which is exactly what
-    forces the interpreter away from `with_limits`."""
-    mcp_conn = (
-        await db.execute(
-            select(m.McpConnection)
-            .where(
-                m.McpConnection.tenant_id == tenant_id,
-                m.McpConnection.name == connection_name,
-                m.McpConnection.credential_id.is_(None),
-                not_retired(),
-            )
-            .order_by(m.McpConnection.created_at)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    cfg: dict[str, Any] = {}
-    if mcp_conn is not None and isinstance(mcp_conn.config, dict):
-        cfg = mcp_conn.config
-    manifest_conn = resolve_tool_pack_connection(
-        str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
-    )
-    return manifest_conn.guardrail_attributes if manifest_conn is not None else []
-
-
-async def _connection_tool_catalog(
-    db: DbSession, *, tenant_id: uuid.UUID, connection_name: str
-) -> list[str]:
-    """This connection's real tool names, resolved server-side the same way
-    `GET /mcp/connections/{name}/tool-names` does -- the batch interpreter
-    below must never trust a client-supplied function list, since that list
-    also becomes the closed enum the LLM tool call is validated against."""
-    scopes = await system_tool_scopes(db, tenant_id=tenant_id, key=connection_name)
-    return sorted({*scopes.get("read", []), *scopes.get("modify", [])})
-
-
-@router.post(
-    "/agents/{agent_id}/guardrails/interpret-from-instruction",
-    response_model=GuardrailBatchInterpretationDTO,
-)
-async def interpret_guardrails_from_instruction_endpoint(
-    agent_id: uuid.UUID,
-    body: GuardrailInterpretFromInstructionRequest,
-    db: DbSession,
-    request: Request,
-    actor: Annotated[HumanActor, Depends(require_agent_write())],
-) -> GuardrailBatchInterpretationDTO:
-    """Same one-shot, non-conversational contract as `interpret_guardrail`
-    below, but reads the agent's own instructions instead of an
-    operator-typed definition, and proposes rules for every function of one
-    connection in a single call ("Copilot" button in the guardrails table).
-    Nothing is written here; the operator still reviews and must explicitly
-    accept each suggestion, same as the free-text interpreter."""
-    agent = await _load_agent(db, agent_id)
-    await authorize_agent_write(
-        request,
-        db,
-        actor,
-        agent.department_id,
-        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
-    )
-    principal = actor.principal
-    tool_catalog = await _connection_tool_catalog(
-        db, tenant_id=principal.tenant_id, connection_name=body.connection_name
-    )
-    attributes = await _connection_guardrail_attributes(
-        db, tenant_id=principal.tenant_id, connection_name=body.connection_name
-    )
-    try:
-        results = await interpret_guardrails_from_instruction(
-            db,
-            tenant_id=principal.tenant_id,
-            agent=agent,
-            connection_name=body.connection_name,
-            tool_catalog=tool_catalog,
-            guardrail_attributes=attributes,
-        )
-    except GuardrailNotUnderstood as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "guardrail_not_understood"}
-        ) from exc
-    return GuardrailBatchInterpretationDTO(
-        results=[
-            FunctionGuardrailInterpretationDTO(
-                function=r.function,
-                decision=r.decision,
-                conditions=[
-                    ConditionDTO(
-                        attribute=c.attribute,
-                        datatype=c.datatype,
-                        operator=c.operator,
-                        value=list(c.value) if isinstance(c.value, tuple) else c.value,
-                        then=c.then.value,
-                    )
-                    for c in r.conditions
-                ],
-            )
-            for r in results
-        ]
-    )
-
-
-@router.post(
-    "/agents/{agent_id}/guardrails/interpret",
-    response_model=GuardrailInterpretationDTO,
-)
-async def interpret_guardrail(
-    agent_id: uuid.UUID,
-    body: GuardrailInterpretRequest,
-    db: DbSession,
-    request: Request,
-    actor: Annotated[HumanActor, Depends(require_agent_write())],
-) -> GuardrailInterpretationDTO:
-    """Translate a free-text guardrail definition into the generic 4-state
-    decision (plus structured `Condition`s for `with_limits`) -- a pre-fill
-    suggestion only, never applied or re-interpreted at runtime. Nothing is
-    written here; the operator still reviews, must explicitly accept it in
-    the UI, and saves through `PUT /agents/{id}/narrowing` like any other
-    narrowing change."""
-    agent = await _load_agent(db, agent_id)
-    await authorize_agent_write(
-        request,
-        db,
-        actor,
-        agent.department_id,
-        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
-    )
-    principal = actor.principal
-    attributes = await _connection_guardrail_attributes(
-        db, tenant_id=principal.tenant_id, connection_name=body.connection_name
-    )
-    try:
-        interpretation = await interpret_guardrail_definition(
-            db,
-            tenant_id=principal.tenant_id,
-            agent=agent,
-            connection_name=body.connection_name,
-            function=body.function,
-            definition=body.definition,
-            guardrail_attributes=attributes,
-        )
-    except GuardrailNotUnderstood as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "guardrail_not_understood"}
-        ) from exc
-    return GuardrailInterpretationDTO(
-        decision=interpretation.decision,
-        conditions=[
-            ConditionDTO(
-                attribute=c.attribute,
-                datatype=c.datatype,
-                operator=c.operator,
-                value=list(c.value) if isinstance(c.value, tuple) else c.value,
-                then=c.then.value,
-            )
-            for c in interpretation.conditions
-        ],
-    )
 
 
 @router.put(
@@ -1009,61 +907,6 @@ async def switch_model(
         principal=principal,
     )
     return agent_to_dto(agent)
-
-
-@router.put(
-    "/agents/{agent_id}/autonomy",
-    response_model=AgentDetailDTO,
-)
-async def set_autonomy(
-    agent_id: uuid.UUID,
-    body: AutonomyRequest,
-    db: DbSession,
-    request: Request,
-    actor: Annotated[HumanActor, Depends(require_agent_write())],
-) -> AgentDetailDTO:
-    """The deliberate choice that lets an agent act without asking: guardrail
-    presets limit WHAT it may do, this decides whether it does it unasked.
-    Written to the working copy like every other behavioural field, so it
-    takes effect on publish."""
-    agent = await _load_agent(db, agent_id)
-    await authorize_agent_write(
-        request,
-        db,
-        actor,
-        agent.department_id,
-        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
-    )
-    principal = actor.principal
-    definition = dict(agent.definition or {})
-    before = {"autonomy": definition.get("autonomy"), "grants": definition.get("b5_grants")}
-    definition["autonomy"] = body.autonomy
-    # A grant means something only under `autonomous` (posture): kept under
-    # another level it would come back unnoticed the day someone picks
-    # autonomous again.
-    grants = sorted(set(body.grants)) if body.autonomy == "autonomous" else []
-    if grants:
-        definition["b5_grants"] = grants
-    else:
-        definition.pop("b5_grants", None)
-    agent.definition = definition
-    await db.flush()
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="authz",
-        action="agent.autonomy.updated",
-        resource={
-            "agent_id": str(agent.id),
-            "before": before,
-            "after": {"autonomy": body.autonomy, "grants": grants},
-            "by": principal.subject,
-        },
-        principal=principal,
-    )
-    return await _agent_detail_dto(db, agent, reader_scope=None)
 
 
 @router.put(
@@ -1498,7 +1341,7 @@ async def _publish_or_refuse(
     # The owner's own publish in their personal department keeps their
     # confirmation (`owners_change_done`); anybody else's leaves it waiting.
     change = await owners_change_begins(
-        db, agent.department_id, published_by, touches=frozenset({CORE, TOOLS})
+        db, agent.department_id, published_by, touches=frozenset({CORE, TOOLS, RULES})
     )
     try:
         version = await publish_version(
@@ -1730,17 +1573,30 @@ async def rollback_agent_version(
     dept = await db.get(m.Department, agent.department_id)
     frame = dept.frame if dept else {}
     _refuse_personal_narrowing(dept, payload.get("narrowing") or {})
-    violations = (
-        await check_agent_narrowing(
-            db,
-            tenant_id=principal.tenant_id,
-            frame=frame,
-            narrowing=payload.get("narrowing") or {},
-            # A rollback restores the version as it was: every threshold in it
-            # is the agent's own, none is new.
-            stored=payload.get("narrowing") or {},
+    if payload.get("guardrails"):
+        # A version with rules: its narrowing is the assignment, which only
+        # a connection the department switched off can exceed.
+        restored = payload.get("narrowing")
+        tools = restored.get("tools") if isinstance(restored, dict) else None
+        refuse_assignment_beyond_frame(
+            dept,
+            {"tools": {k: v for k, v in (tools or {}).items() if isinstance(v, dict)}},
         )
-    ).violations
+    violations = (
+        []
+        if payload.get("guardrails")
+        else (
+            await check_agent_narrowing(
+                db,
+                tenant_id=principal.tenant_id,
+                frame=frame,
+                narrowing=payload.get("narrowing") or {},
+                # A rollback restores the version as it was: every threshold
+                # in it is the agent's own, none is new.
+                stored=payload.get("narrowing") or {},
+            )
+        ).violations
+    )
     if violations:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,

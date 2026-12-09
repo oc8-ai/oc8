@@ -233,12 +233,12 @@ def _skills(office: _Office, department: str) -> tuple[str, str, dict[str, Any]]
     )
 
 
-def _autonomy(office: _Office, department: str) -> tuple[str, str, dict[str, Any]]:
-    # E2E F2: how far an agent acts unasked is an agent write like the rest.
+def _guardrails(office: _Office, department: str) -> tuple[str, str, dict[str, Any]]:
+    # What an agent may do on its own is an agent write like the rest.
     return (
         "PUT",
-        f"/api/v1/agents/{_agent_id(office, department)}/autonomy",
-        {"autonomy": "autonomous", "grants": ["outward"]},
+        f"/api/v1/agents/{_agent_id(office, department)}/guardrails",
+        {"schemaVersion": 1, "basic": "vorsichtig", "rules": []},
     )
 
 
@@ -251,7 +251,7 @@ def _web_search(office: _Office, department: str) -> tuple[str, str, dict[str, A
     )
 
 
-#: The six routes decision 1 names (and the autonomy and web search switches
+#: The six routes decision 1 names (and the guardrails and web search switches
 #: since), each with
 #: the request that makes it succeed and the status/text the route already
 #: gives a genuinely missing resource.
@@ -286,8 +286,8 @@ _MUTATIONS: dict[str, dict[str, Any]] = {
         "not_found_status": 404,
         "not_found_text": "agent not found",
     },
-    "autonomy": {
-        "request": _autonomy,
+    "guardrails": {
+        "request": _guardrails,
         "not_found_status": 404,
         "not_found_text": "agent not found",
     },

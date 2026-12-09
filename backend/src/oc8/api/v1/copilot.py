@@ -11,7 +11,14 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import COPILOT, MANAGE, VIEW, perm
-from oc8.copilot.capabilities import InvalidOperation, operation_references
+from oc8.copilot.capabilities import (
+    AgentCreate,
+    AgentGuardrailsSet,
+    InvalidOperation,
+    operation_references,
+    parse_operations,
+)
+from oc8.copilot.guardrail_rules import REMOVALS_KEY, STATUSES_KEY, removal_cards, rule_cards
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import (
     ProposalNotRejectable,
@@ -20,6 +27,7 @@ from oc8.copilot.proposals import (
     create_proposal,
     reject_proposal,
 )
+from oc8.schemas.dto import BuilderRuleDTO
 
 router = APIRouter()
 
@@ -33,6 +41,8 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
     operations = (await db.execute(select(CopilotOperation).where(
         CopilotOperation.proposal_id == proposal.id
     ).order_by(CopilotOperation.ordinal))).scalars().all()
+    statuses = (proposal.result or {}).get(STATUSES_KEY)
+    removals = (proposal.result or {}).get(REMOVALS_KEY)
     awaiting: list[dict[str, str]] = []
     for raw in (proposal.result or {}).get("awaitingPublish") or []:
         try:
@@ -49,10 +59,43 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
             {
                 "label": operation.operation_type,
                 "references": operation_references(operation.configuration),
+                # The rules it sets, each with ⏳ / ✅ / ⚠️ and "Verstanden als …"
+                # (and what it replaces), and every rule it removes, as read.
+                "rules": _rules(operation.configuration, statuses),
+                "removed": _removed(operation.configuration, removals),
             }
             for operation in operations
         ],
     }
+
+
+def _rules(configuration: dict[str, Any], statuses: Any) -> list[dict[str, Any]]:
+    """A stored operation's proposed rules as the card shows them (camelCase)."""
+    try:
+        operation = parse_operations([configuration])[0]
+    except InvalidOperation:
+        return []
+    if isinstance(operation, AgentGuardrailsSet):
+        rules = operation.upsert
+    elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
+        rules = operation.guardrails.rules
+    else:
+        return []
+    cards = rule_cards(rules, statuses if isinstance(statuses, dict) else None)
+    return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
+
+
+def _removed(configuration: dict[str, Any], removals: Any) -> list[dict[str, Any]]:
+    """The rules a stored operation removes ("Wird entfernt"), as read when
+    it was proposed."""
+    try:
+        operation = parse_operations([configuration])[0]
+    except InvalidOperation:
+        return []
+    if not isinstance(operation, AgentGuardrailsSet):
+        return []
+    cards = removal_cards(removals, operation.remove)
+    return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
 
 
 @router.post("/copilot/proposals", status_code=status.HTTP_201_CREATED,

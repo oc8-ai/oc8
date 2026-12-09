@@ -25,7 +25,7 @@ from oc8.agent.harness.procedures import (
     procedure_exhausted_note,
 )
 from oc8.agent.harness.prompts import format_step_stamp, resolve_timezone
-from oc8.agent.harness.stages.b_approval import posture, render_preview
+from oc8.agent.harness.stages.b_approval import render_preview
 from oc8.agent.harness.stages.b_read_before_write import read_before_write_denial
 from oc8.agent.harness.stages.b_risk_tier import CONTROL_TOOL_TIERS
 from oc8.agent.harness.stages.b_web_access import web_access_scope, web_access_verdict
@@ -53,6 +53,8 @@ from oc8.agent.harness.stages.d_verify import (
 )
 from oc8.agent.harness.state import HarnessState, Ledger
 from oc8.agent.provenance import shorten_long_strings
+from oc8.guardrails.model import BasicSetting
+from oc8.guardrails.runtime import basic_posture
 from oc8.modelrouter import ToolCall
 from oc8.skills.schema import Step
 
@@ -114,8 +116,8 @@ class Harness:
         ledger: Ledger,
         connection: str,
         config: dict[str, Any] | None,
-        autonomy: str,
-        granted: bool,
+        basic: BasicSetting,
+        rules_decided: bool,
         record_label: str,
         identity: tuple[str, str] | None,
         procedures: Sequence[tuple[str, str, tuple[Step, ...]]] | None = None,
@@ -132,7 +134,13 @@ class Harness:
         never asked about here. `web_refusal`: the tool's own refusal of this
         call (`control_tools.web_call_refusal`), denied with before anybody
         is asked -- a card for a call that would only be refused leads
-        nowhere."""
+        nowhere.
+
+        `rules_decided`: the agent's rules already decided this call
+        (`oc8.guardrails.runtime.decide_connection_call`, the basic setting
+        included), so the posture step is skipped; a call no rule decides
+        (a control tool) gets `basic_posture` of the agent's `basic`
+        setting."""
         if procedures is not None:
             hit = procedure_denial(
                 tool=tc.name,
@@ -187,23 +195,37 @@ class Harness:
         if web is not None:
             return web
 
-        if posture(tier, autonomy, granted=granted, always_ask_writes=always_ask_writes) == "ask":
-            cfg = config or {}
-            templates = cfg.get("approval_templates")
-            template = templates.get(tc.name) if isinstance(templates, dict) else None
+        if (
+            not rules_decided
+            and basic_posture(basic, tier, always_ask_writes=always_ask_writes) == "ask"
+        ):
             return GateVerdict(
                 effect="ask",
-                preview=render_preview(
-                    tool=tc.name,
-                    connection=connection,
-                    arguments=tc.arguments,
-                    template=str(template) if template is not None else None,
-                    record=record_label,
+                preview=self.preview(
+                    tc, connection=connection, config=config, record_label=record_label
                 ),
                 tier=tier,
             )
 
         return GateVerdict(effect="allow", tier=tier)
+
+    @staticmethod
+    def preview(
+        tc: ToolCall, *, connection: str, config: dict[str, Any] | None, record_label: str
+    ) -> str:
+        """The human-readable question an approval card asks about `tc`:
+        the connection's `approval_templates` entry for the tool, else a
+        neutral one. Also for a call the rules held before the gate ran."""
+        cfg = config or {}
+        templates = cfg.get("approval_templates")
+        template = templates.get(tc.name) if isinstance(templates, dict) else None
+        return render_preview(
+            tool=tc.name,
+            connection=connection,
+            arguments=tc.arguments,
+            template=str(template) if template is not None else None,
+            record=record_label,
+        )
 
     def note_web_access(self, tc: ToolCall, *, core: bool) -> bool:
         """Record the web scope a call reached once it ran, so later calls to

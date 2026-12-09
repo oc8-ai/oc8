@@ -46,6 +46,11 @@ ODOO_CONFIG: dict[str, Any] = {
     "_connection_key": "primary",
 }
 
+#: A department without a euro threshold: a gateway call whose tool the run
+#: has not listed has an unknown schema, and a threshold whose value might
+#: apply to it would hold the call (doubt) -- these tests are about links.
+NO_THRESHOLD = {"tools": {"odoo": {"enabled": True, "read": True, "modify": True}}}
+
 
 @pytest.fixture(autouse=True)
 def _real_odoo_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -128,7 +133,9 @@ async def test_the_gateway_hands_the_harness_a_record_link(
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent_id, run_id, task_id = await _seed(db, tenant, config_extra=ODOO_CONFIG)
+        agent_id, run_id, task_id = await _seed(
+            db, tenant, config_extra=ODOO_CONFIG, frame=NO_THRESHOLD
+        )
 
     code, body = await _rpc(
         _token(tenant, agent_id, run_id),
@@ -273,7 +280,9 @@ async def test_a_gateway_replay_is_linked_without_touching_the_connection(
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent_id, run_id, task_id = await _seed(db, tenant, config_extra=ODOO_CONFIG)
+        agent_id, run_id, task_id = await _seed(
+            db, tenant, config_extra=ODOO_CONFIG, frame=NO_THRESHOLD
+        )
         await record_invocation(
             db,
             tenant_id=tenant,

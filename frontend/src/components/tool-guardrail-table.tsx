@@ -4,7 +4,6 @@ import { useT } from "@/lib/i18n";
 import { ApiError } from "@/lib/api";
 import { fill } from "@/components/connections/texts";
 import type { McpConnection } from "@/lib/hooks";
-import type { AgentDetail } from "@/lib/hooks-agent-detail";
 import type { GuardrailValue } from "@/components/guardrail-preset-picker";
 import { ToolGuardrailEditorPanel } from "@/components/tool-guardrail-editor-panel";
 import { AddToolPicker } from "@/components/add-tool-picker";
@@ -69,80 +68,30 @@ export function describeGuardrailSaveError(
 export interface ToolGuardrailRow {
   toolKey: string;
   connection: McpConnection | undefined;
-  ceilingPolicy: GuardrailValue | null;
   ownValue: GuardrailValue;
-  status: "inherited" | "narrowed" | "agent-only" | null;
   deviationCount?: { count: number; total: number };
-  loginPicker?: React.ReactNode;
 }
 
-function StatusBadge({
-  status,
-  t,
-}: {
-  status: ToolGuardrailRow["status"];
-  t: (en: string, de: string) => string;
-}) {
-  if (status === "inherited") {
-    return (
-      <span className="rounded-full border border-border bg-background/40 px-2 py-0.5 text-[11px] text-muted-foreground">
-        {t("Same as department", "Wie Department")}
-      </span>
-    );
-  }
-  if (status === "narrowed") {
-    return (
-      <span className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
-        {t("Narrowed", "Eingeschränkt")}
-      </span>
-    );
-  }
-  if (status === "agent-only") {
-    return (
-      <span className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
-        {t("This agent only", "Nur dieser Agent")}
-      </span>
-    );
-  }
-  return null;
-}
-
+/** A frame's tools and their limits, one row per tool, each editable in
+ *  place: the admin's personal-department frame (`FrameGuardrailsEditor`).
+ *  An agent's own limits are its rules ("Was darf er?"). */
 export function ToolGuardrailTable({
-  level,
   rows,
   addableNames,
   connections,
   onSave,
   onAdd,
   saving,
-  departmentId,
-  agentId,
-  agentAutonomy,
 }: {
-  level: "department" | "agent";
   rows: ToolGuardrailRow[];
   addableNames: string[];
   connections: McpConnection[];
   // Resolves `true` on success, `false` on failure -- the row's editor
-  // stays open on `false` so a rejected save (e.g. the department's own
-  // ceiling doesn't allow it) doesn't also discard the edit the operator
-  // was mid-way through.
+  // stays open on `false` so a rejected save doesn't also discard the edit
+  // the operator was mid-way through.
   onSave: (toolKey: string, next: GuardrailValue) => Promise<boolean>;
-  onAdd: (name: string, policy: GuardrailValue | null, connectionId?: string | null) => void;
+  onAdd: (name: string) => void;
   saving: boolean;
-  // Agent level only: passed through to AddToolPicker so it can resolve a
-  // login inline before "Add" persists (see AddToolPicker's own comment).
-  // Left undefined for the department level, where saving never requires a
-  // connection_id.
-  departmentId?: string | null;
-  // Agent level only: passed through to ToolGuardrailEditorPanel so its
-  // per-function inner table can call the interpret endpoint. Left
-  // undefined at the department level, which has no per-agent identity to
-  // interpret against (see that panel's own comment on this prop).
-  agentId?: string;
-  // Agent level only: passed through to ToolGuardrailEditorPanel's autonomy
-  // hint.
-  agentAutonomy?: Pick<AgentDetail, "autonomy" | "autonomyGrants">;
 }) {
   const t = useT();
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -157,9 +106,7 @@ export function ToolGuardrailTable({
             <th className="p-3">{t("Tool", "Tool")}</th>
             <th className="p-3">{t("Rights", "Rechte")}</th>
             <th className="p-3">{t("Approval needed for", "Freigabe nötig für")}</th>
-            {level === "agent" && <th className="p-3">{t("Login", "Login")}</th>}
-            {level === "agent" && <th className="p-3">{t("Status", "Status")}</th>}
-            {level === "department" && <th className="p-3">{t("Deviations", "Abweichungen")}</th>}
+            <th className="p-3">{t("Deviations", "Abweichungen")}</th>
             <th className="p-3" />
           </tr>
         </thead>
@@ -182,22 +129,14 @@ export function ToolGuardrailTable({
                     {row.ownValue.approvalActions.join(", ") || "—"}
                     {row.ownValue.approvalEur != null && ` ≥ ${row.ownValue.approvalEur} €`}
                   </td>
-                  {level === "agent" && <td className="p-3">{row.loginPicker ?? "—"}</td>}
-                  {level === "agent" && (
-                    <td className="p-3">
-                      <StatusBadge status={row.status} t={t} />
-                    </td>
-                  )}
-                  {level === "department" && (
-                    <td className="p-3 text-xs text-muted-foreground">
-                      {row.deviationCount
-                        ? t(
-                            `${row.deviationCount.count} of ${row.deviationCount.total} agents`,
-                            `${row.deviationCount.count} von ${row.deviationCount.total} Agents`,
-                          )
-                        : "—"}
-                    </td>
-                  )}
+                  <td className="p-3 text-xs text-muted-foreground">
+                    {row.deviationCount
+                      ? t(
+                          `${row.deviationCount.count} of ${row.deviationCount.total} agents`,
+                          `${row.deviationCount.count} von ${row.deviationCount.total} Agents`,
+                        )
+                      : "—"}
+                  </td>
                   <td className="p-3 text-right">
                     {/* While this row is expanded, the panel below owns Save/Cancel --
                         a second row-level toggle here would be a duplicate control
@@ -218,11 +157,9 @@ export function ToolGuardrailTable({
                 </tr>
                 {isEditing && draft && (
                   <tr className="border-b border-border/60 last:border-0">
-                    <td className="p-3" colSpan={level === "agent" ? 6 : 5}>
+                    <td className="p-3" colSpan={5}>
                       <ToolGuardrailEditorPanel
-                        toolKey={row.toolKey}
                         connection={row.connection}
-                        ceiling={level === "agent" ? row.ceilingPolicy : null}
                         value={draft}
                         onChange={setDraft}
                         onCancel={() => setEditingKey(null)}
@@ -231,8 +168,6 @@ export function ToolGuardrailTable({
                           if (ok) setEditingKey(null);
                         }}
                         saving={saving}
-                        agentId={level === "agent" ? agentId : undefined}
-                        agentAutonomy={level === "agent" ? agentAutonomy : undefined}
                       />
                     </td>
                   </tr>
@@ -257,10 +192,8 @@ export function ToolGuardrailTable({
         <AddToolPicker
           addableNames={addableNames}
           connections={connections}
-          departmentId={level === "agent" ? departmentId : undefined}
-          agentId={level === "agent" ? agentId : undefined}
-          onAdd={(name, policy, connectionId) => {
-            onAdd(name, policy, connectionId);
+          onAdd={(name) => {
+            onAdd(name);
             setPickerOpen(false);
           }}
           onClose={() => setPickerOpen(false)}

@@ -100,7 +100,7 @@ describe("NewAgentDialog in German", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByText("Neuen Agenten einstellen")).toBeInTheDocument();
-    expect(screen.getByText(/Schritt 1 von 5/)).toBeInTheDocument();
+    expect(screen.getByText(/Schritt 1 von 6/)).toBeInTheDocument();
     expect(screen.getByText("Von Grund auf")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Weiter/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Abbrechen/ })).toBeInTheDocument();

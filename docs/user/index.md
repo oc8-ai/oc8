@@ -16,7 +16,7 @@ core contributors.
 | Topic | Doc |
 |-------|-----|
 | Day-to-day rhythm | [Daily workflow](daily-workflow.md) |
-| Approvals & autonomy | [Governance and approvals](governance-and-approvals.md) |
+| Approvals & rules | [Governance and approvals](governance-and-approvals.md) |
 | Test an agent before publishing | [Agent tests](agent-tests.md) |
 | Run an agent over a spreadsheet | [Agent batches](ui/agent-batches.md) |
 | Screen events, cheaper Auto routing | [Decision models](decision-models.md) |

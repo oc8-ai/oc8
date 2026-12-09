@@ -5,13 +5,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
-from oc8.agent.mcp_client import McpSession
+from tests.guardrails.runtime_helpers import guardrails_for
 
 from oc8.agent.control_tools import _execute_find_tools
 from oc8.agent.harness.caps import ModelCaps, caps_for_active_skills
-from oc8.agent.harness.state import HarnessState
 from oc8.agent.harness.stages.b_authorize import authorize
+from oc8.agent.harness.state import HarnessState
+from oc8.agent.mcp_client import McpSession
 from oc8.agent.offering import (
     notice_for_find,
     pin_skill_tools,
@@ -117,7 +117,9 @@ def test_read_resource_needs_a_uri_and_the_connections_read_right() -> None:
         _PLAIN_AGENT,  # type: ignore[arg-type]
         ToolCall(id="1", name="read_resource", arguments={"connection": "odoo"}),
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
         narrowing={},
@@ -133,7 +135,9 @@ def test_read_resource_needs_a_uri_and_the_connections_read_right() -> None:
             arguments={"connection": "odoo", "uri": "odoo://chart"},
         ),
         frame={},
-        tool_policies={"odoo": ToolPolicy(enabled=True, read=True)},
+        guardrails=guardrails_for({"odoo": ToolPolicy(enabled=True, read=True)}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
         narrowing={},

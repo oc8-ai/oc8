@@ -12,6 +12,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -50,14 +51,53 @@ async def _http() -> AsyncIterator[AsyncClient]:
             yield c
 
 
-async def _seed_department(app_session: AppSessionFactory) -> tuple[uuid.UUID, uuid.UUID]:
+async def _seed_department(
+    app_session: AppSessionFactory, frame: dict[str, Any] | None = None
+) -> tuple[uuid.UUID, uuid.UUID]:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         dept = m.Department(
             tenant_id=tenant,
             name="Sales",
             goal="",
-            frame={},
+            frame=frame or {},
+            presentation={"icon": "building", "slug": "sales"},
+        )
+        db.add(dept)
+        # Every existing test in this file writes `approvalEur`/`only` for the
+        # "odoo" key -- since Task 5, that now needs to resolve back to a real
+        # manifest connection with a `value_spec` to be accepted (odoo_mcp's
+        # `primary` connection has one; see `capas/odoo_mcp/tool_pack.toml`).
+        conn = m.McpConnection(
+            tenant_id=tenant,
+            name="odoo",
+            server_url="",
+            transport="stdio",
+            config={"_plugin_name": "odoo_mcp", "_connection_key": "primary"},
+        )
+        db.add(conn)
+        await db.flush()
+        return tenant, dept.id
+
+
+async def _seed_personal_department(app_session: AppSessionFactory) -> tuple[uuid.UUID, uuid.UUID]:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        # A personal department, for the tests that write guardrail
+        # fields: its closed frame is the admin's limit and
+        # takes every guardrail field. A shared department's frame takes
+        # on/off only since guardrails live in each agent's rules
+        # (`test_narrowing_assignment_only.py`).
+        owner = m.OrgMember(tenant_id=tenant, subject="owner", subject_uuid=uuid.uuid4())
+        db.add(owner)
+        await db.flush()
+        dept = m.Department(
+            tenant_id=tenant,
+            name="Sales",
+            goal="",
+            frame={"closed": True},
+            kind="personal",
+            owner_member_id=owner.id,
             presentation={"icon": "building", "slug": "sales"},
         )
         db.add(dept)
@@ -80,7 +120,7 @@ async def _seed_department(app_session: AppSessionFactory) -> tuple[uuid.UUID, u
 async def test_well_formed_payload_is_accepted_and_echoed_back(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {
         "tools": {
             "odoo": {
@@ -161,8 +201,13 @@ async def test_zero_approval_eur_is_preserved_not_dropped(
     """`0` means "a human decides every send" (ToolPolicy's docstring in
     pdp.py, and the identical rule GuardrailPreset enforces in manifest.py) --
     the single most important assertion in this file. A normalisation bug
-    here would silently delete the strictest possible setting."""
-    tenant, dept_id = await _seed_department(app_session)
+    here would silently delete the strictest possible setting. A shared
+    frame takes no new limit (`guardrails_live_on_agents`, also on a
+    switched-off entry), so the 0 is stored already and sent back unchanged,
+    as the connections list does."""
+    tenant, dept_id = await _seed_department(
+        app_session, {"tools": {"odoo": {"enabled": False, "approval_eur": 0}}}
+    )
     payload = {"tools": {"odoo": {"approvalEur": 0}}}
     async with _http() as http:
         h = _headers(tenant, "org_admin")
@@ -203,7 +248,7 @@ async def test_non_string_approval_action_is_rejected(
 async def test_omitting_only_is_accepted_and_reads_back_as_null(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {"tools": {"odoo": {"enabled": True}}}
     async with _http() as http:
         h = _headers(tenant, "org_admin")
@@ -227,7 +272,7 @@ async def test_applying_a_guardrail_with_nonempty_only_persists_the_exact_list(
     limit` from `plugins/odoo_mcp/guardrails/`, which deliberately excludes
     `delete_record` from its 9-tool alphabet (that file's own summary: "a euro
     threshold can never catch a deletion, which carries no amount")."""
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {
         "tools": {
             "odoo": {
@@ -273,7 +318,7 @@ async def test_applying_a_guardrail_with_empty_only_persists_explicit_empty_list
     named in the guardrail-library spec: an explicit `only: []` must read back
     as `[]`, not `null`/missing -- distinct from `test_omitting_only_is_
     accepted_and_reads_back_as_null` above, which never sends the key at all."""
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {
         "tools": {
             "odoo": {
@@ -321,7 +366,7 @@ async def test_bogus_department_id_404s(app_session: AppSessionFactory) -> None:
 
 
 async def test_default_connection_id_round_trips(app_session: AppSessionFactory) -> None:
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     conn_id = str(uuid.uuid4())
     payload = {"tools": {"odoo": {"enabled": True, "defaultConnectionId": conn_id}}}
     async with _http() as http:
@@ -338,7 +383,7 @@ async def test_default_connection_id_round_trips(app_session: AppSessionFactory)
 async def test_omitting_default_connection_id_is_accepted_and_reads_back_as_null(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {"tools": {"odoo": {"enabled": True}}}
     async with _http() as http:
         h = _headers(tenant, "org_admin")
@@ -361,7 +406,7 @@ async def test_empty_string_default_connection_id_is_normalised_to_null(
 ) -> None:
     """The frontend clears a picker by sending "" -- treated the same as
     omitting the field entirely, not rejected."""
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {"tools": {"odoo": {"enabled": True, "defaultConnectionId": ""}}}
     async with _http() as http:
         h = _headers(tenant, "org_admin")
@@ -376,7 +421,7 @@ async def test_empty_string_default_connection_id_is_normalised_to_null(
 async def test_setting_approval_eur_for_a_connection_with_no_value_spec_is_rejected(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     async with app_session(tenant) as db:
         conn = m.McpConnection(
             tenant_id=tenant,
@@ -407,7 +452,7 @@ async def test_an_empty_only_list_for_a_connection_with_no_value_spec_is_accepte
     finding: every real save from the new ToolGuardrailTable UI was 422ing on
     any connection with no value_spec, because `only` was checked with
     `is not None` instead of a real non-empty check."""
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     async with app_session(tenant) as db:
         conn = m.McpConnection(
             tenant_id=tenant,
@@ -437,7 +482,7 @@ async def test_setting_a_nonempty_only_for_a_connection_with_no_value_spec_is_ac
     `approval_eur` genuinely needs a value_spec, since that's where the
     monetary threshold gets compared against. Found live: applying github's
     own "Support" preset from the department Guardrails tab 422'd."""
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     async with app_session(tenant) as db:
         conn = m.McpConnection(
             tenant_id=tenant,
@@ -466,7 +511,7 @@ async def test_setting_only_for_a_connection_with_a_value_spec_is_accepted(
 ) -> None:
     # `_seed_department` already seeds an "odoo" McpConnection stamped to
     # `odoo_mcp`'s `primary` connection, which HAS a `value_spec` block.
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {"tools": {"odoo": {"enabled": True, "read": True, "only": ["search_records"]}}}
     async with _http() as http:
         h = _headers(tenant, "org_admin")
@@ -550,7 +595,7 @@ async def test_a_generic_condition_round_trips_through_the_write_and_read_paths(
     `ToolPolicyWriteDTO.conditions`/`ConditionWriteDTO` actually reach
     `department.frame["tools"][key]["conditions"]` in the exact shape
     `Condition.from_json` expects."""
-    tenant, dept_id = await _seed_department(app_session)
+    tenant, dept_id = await _seed_personal_department(app_session)
     payload = {
         "tools": {
             "odoo": {

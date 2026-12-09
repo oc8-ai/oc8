@@ -7,7 +7,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type { ToolPolicy } from "@/lib/hooks";
-import type { Condition } from "@/components/guardrail-preset-picker";
 
 // Mirrors backend AgentDetailDTO (backend/src/oc8/schemas/dto.py), camelCase
 // over the wire via CamelModel. Extends the AgentDTO fields inline.
@@ -76,11 +75,6 @@ export interface AgentDetail {
   // Token limit of one run (definition.max_run_tokens, oc8.agent.run_limits);
   // null inherits the framework default. Absent on older servers.
   maxRunTokens?: number | null;
-  // How far the agent acts before asking, and the risk tiers it may then act
-  // on unasked (definition.autonomy / b5_grants, b_approval.posture). Optional
-  // so fixtures that predate them read as the default.
-  autonomy?: AgentAutonomy;
-  autonomyGrants?: string[];
   // The agent's own "Web search" switch (definition.web_search): whether its
   // runs may search the web when the organisation has a provider. Absent
   // reads as on, like on the server.
@@ -95,8 +89,6 @@ export interface AgentDetail {
   currentVersionNo: number | null;
 }
 
-export type AgentAutonomy = "conservative" | "default" | "autonomous";
-
 // Reuses the ["agents", id] key already invalidated by the "agent.status"
 // live patcher in live/apply-event.ts, so this query stays live.
 export function useAgent(agentId: string) {
@@ -107,7 +99,7 @@ export function useAgent(agentId: string) {
   });
 }
 
-// GET /agents/{id}/tool-usage -- mirrors `ToolUsageDTO`: how much of each
+// `ToolUsageDTO` (GET /agents/{id}/tool-usage): how much of each
 // usage limit the agent has used in the current UTC window. A limit nothing
 // has counted against yet has no row (0 used).
 export interface ToolUsage {
@@ -116,15 +108,6 @@ export interface ToolUsage {
   per: "day" | "hour";
   used: number;
   resetsAt: string;
-}
-
-export function useAgentToolUsage(agentId: string) {
-  return useQuery({
-    queryKey: ["agents", agentId, "tool-usage"],
-    queryFn: () => api.get<ToolUsage[]>(`/agents/${encodeURIComponent(agentId)}/tool-usage`),
-    enabled: !!agentId,
-    refetchInterval: 60_000,
-  });
 }
 
 // PUT /agents/{id}/narrowing expects { narrowing: Record<string, unknown> }
@@ -155,49 +138,6 @@ export function useSetAgentNarrowing() {
   });
 }
 
-// POST /agents/{id}/guardrails/interpret -- single-shot, non-conversational
-// translation of a free-text guardrail definition into the same generic
-// 4-state decision (plus structured Conditions for "with_limits") the manual
-// editor writes (GuardrailInterpretRequest/DTO in backend/src/oc8/schemas/
-// requests.py + dto.py). Never writes anything itself, and the LLM is never
-// called again at runtime for this text: the caller shows this result to the
-// operator, who must explicitly accept it before it is merged into the
-// GuardrailValue draft that still goes through the normal useUpdateNarrowing
-// save above.
-export interface GuardrailInterpretation {
-  decision: "self_sufficient" | "with_limits" | "approval_required" | "not_allowed";
-  conditions: Condition[];
-}
-
-export function useInterpretGuardrail(agentId: string) {
-  return useMutation({
-    mutationFn: (body: { connectionName: string; function: string; definition: string }) =>
-      api.post<GuardrailInterpretation>(`/agents/${agentId}/guardrails/interpret`, body),
-  });
-}
-
-// POST /agents/{id}/guardrails/interpret-from-instruction -- the "Copilot"
-// button on the guardrails table. Same one-shot, non-conversational contract
-// as useInterpretGuardrail above, but reads the agent's own instructions
-// instead of an operator-typed definition, and proposes rules for every
-// restricted function of one connection in a single call. `results` only
-// ever lists functions the model decided to restrict -- everything else
-// stays "self_sufficient" (no entry), same silent-default convention as the
-// backend's own narrowing/frame resolution.
-export interface GuardrailBatchInterpretation {
-  results: (GuardrailInterpretation & { function: string })[];
-}
-
-export function useInterpretGuardrailsFromInstruction(agentId: string) {
-  return useMutation({
-    mutationFn: (body: { connectionName: string }) =>
-      api.post<GuardrailBatchInterpretation>(
-        `/agents/${agentId}/guardrails/interpret-from-instruction`,
-        body,
-      ),
-  });
-}
-
 // PUT /agents/{id}/runtime expects { runtimePluginId: string | null }
 // (RuntimeAssignRequest in backend/src/oc8/schemas/requests.py:104) -- an
 // absent/null id means "clear, use the built-in default", never "leave
@@ -223,21 +163,6 @@ export function useSetAgentWebSearch(agentId: string) {
   return useMutation({
     mutationFn: (body: { enabled: boolean }) =>
       api.put<AgentDetail>(`/agents/${encodeURIComponent(agentId)}/web-search`, body),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["agents", agentId] });
-      qc.invalidateQueries({ queryKey: ["agents"] });
-    },
-  });
-}
-
-// PUT /agents/{id}/autonomy expects { autonomy, grants } (AutonomyRequest in
-// backend/src/oc8/schemas/requests.py). Grants are kept only under
-// "autonomous"; the backend drops them for any other level.
-export function useSetAgentAutonomy(agentId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { autonomy: AgentAutonomy; grants: string[] }) =>
-      api.put<AgentDetail>(`/agents/${encodeURIComponent(agentId)}/autonomy`, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["agents", agentId] });
       qc.invalidateQueries({ queryKey: ["agents"] });

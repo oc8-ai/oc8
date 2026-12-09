@@ -443,6 +443,25 @@ def require_agent_write() -> Callable[..., Awaitable[HumanActor]]:
     return _dep
 
 
+def agent_write_allowed(
+    *, kind: str, department_id: uuid.UUID, scope: DepartmentScope, authority: Authority
+) -> bool:
+    """Whether a caller with `scope` and `authority` may write an agent in
+    `department_id` (of `kind`): the predicate `authorize_agent_write`
+    enforces, for a reader that only shows whether editing is possible
+    (`mayEdit`).
+
+    A personal department's agents answer to its owner alone: the only seat
+    there is the owner's (`grant_seat` refuses any other), and no
+    tenant-wide `agent:manage` reaches past it -- administrators govern the
+    department (frame, budget, archive), never its agents."""
+    if kind == DEPARTMENT_KIND_PERSONAL:
+        return not personal_content_hidden(kind=kind, department_id=department_id, scope=scope)
+    if perm(AGENT, MANAGE) in authority.tenant_wide:
+        return True
+    return department_id in scope.agent_manage_departments
+
+
 async def authorize_agent_write(
     request: Request,
     db: AsyncSession,
@@ -473,21 +492,14 @@ async def authorize_agent_write(
     kind = await department_kind(
         db, tenant_id=actor.principal.tenant_id, department_id=department_id
     )
-    if kind == DEPARTMENT_KIND_PERSONAL:
-        # A personal department's agents answer to its owner alone: the only
-        # seat there is the owner's (`grant_seat` refuses any other), and no
-        # tenant-wide `agent:manage` reaches past it -- administrators govern
-        # the department (frame, budget, archive), never its agents. Refused
-        # as not found, so the refusal confirms nothing.
-        if personal_content_hidden(kind=kind, department_id=department_id, scope=actor.scope):
-            raise not_found
-        return
     authority = await _authority(request, db, actor.principal)
-    if perm(AGENT, MANAGE) in authority.tenant_wide:
+    if agent_write_allowed(
+        kind=kind or "", department_id=department_id, scope=actor.scope, authority=authority
+    ):
         return
-    if department_id in actor.scope.agent_manage_departments:
-        return
-    if department_id not in actor.scope.viewable:
+    # Refused as not found where the caller may not see the department, or
+    # where it is somebody's personal one: the refusal confirms nothing.
+    if kind == DEPARTMENT_KIND_PERSONAL or department_id not in actor.scope.viewable:
         raise not_found
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,

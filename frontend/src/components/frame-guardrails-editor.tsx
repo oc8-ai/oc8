@@ -82,19 +82,16 @@ export function FrameGuardrailsEditor({
     );
   }
 
-  function addTool(name: string, policy: GuardrailValue | null) {
-    persistOne(
-      name,
-      policy ?? {
-        read: true,
-        modify: false,
-        approvalActions: [],
-        approvalEur: null,
-        only: [],
-        conditions: [],
-        limits: [],
-      },
-    );
+  function addTool(name: string) {
+    persistOne(name, {
+      read: true,
+      modify: false,
+      approvalActions: [],
+      approvalEur: null,
+      only: [],
+      conditions: [],
+      limits: [],
+    });
   }
 
   const rows: ToolGuardrailRow[] = toolKeys
@@ -102,9 +99,7 @@ export function FrameGuardrailsEditor({
     .map((key) => ({
       toolKey: key,
       connection: connectionByName.get(key),
-      ceilingPolicy: null,
       ownValue: toGuardrailValue(key),
-      status: null,
       deviationCount: { count: deviationCounts[key] ?? 0, total: agentCount },
     }));
 
@@ -124,7 +119,6 @@ export function FrameGuardrailsEditor({
       )}
       <div className="mt-3">
         <ToolGuardrailTable
-          level="department"
           rows={rows}
           addableNames={addableNames}
           connections={connections}

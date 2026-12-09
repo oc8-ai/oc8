@@ -214,3 +214,38 @@ def test_a_stored_malformed_limit_closes_only_its_own_tool_key() -> None:
 def test_a_write_still_refuses_a_malformed_limit() -> None:
     with pytest.raises(ValueError):
         ToolPolicy.from_json({"enabled": True, "limits": [{"max": 5}]}, strict=True)
+
+
+def test_star_covers_every_tool() -> None:
+    limit = UsageLimit(tools=("*",), max=50, per="day")
+    assert limit.covers("mail_send")
+    assert limit.covers("anything")
+    assert not UsageLimit(tools=("mail_send",), max=1).covers("mail_reply")
+
+
+def test_a_connection_wide_limit_is_named_in_words() -> None:
+    """The subset refusal names a connection-wide limit as one, never by its
+    counter key (`*`, `except <tool>`)."""
+    from oc8.authz.pdp import narrowing_within_frame
+
+    frame = {
+        "tools": {
+            "email": {
+                "enabled": True,
+                "modify": True,
+                "limits": [{"tools": ["*", "except mail_send"], "max": 5}],
+            }
+        }
+    }
+    narrowing = {
+        "tools": {
+            "email": {
+                "enabled": True,
+                "modify": True,
+                "limits": [{"tools": ["except mail_send", "*"], "max": 9}],
+            }
+        }
+    }
+    assert [v.reason for v in narrowing_within_frame(frame, narrowing)] == [
+        "The department allows at most 5 per day for every tool of this connection except mail_send"
+    ]

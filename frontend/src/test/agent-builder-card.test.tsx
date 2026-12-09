@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
@@ -61,7 +61,45 @@ const draft: AgentBuilderDTO = {
     },
   ],
   systems: ["odoo"],
-  limits: [{ connectionName: "odoo", function: "post_invoice", decision: "approval_required" }],
+  basic: "vorsichtig",
+  rules: [
+    {
+      id: "r1",
+      connection: "odoo",
+      tool: null,
+      kind: null,
+      state: "approval",
+      text: "nur mit Freigabe",
+      understoodAs: {
+        de: "Alle Aktionen von odoo: mit Freigabe",
+        en: "Every action of odoo: with approval",
+      },
+      check: "checkable",
+      reason: null,
+    },
+    {
+      id: "r2",
+      connection: "odoo",
+      tool: null,
+      kind: null,
+      state: null,
+      text: "Sei nett zu Kunden",
+      understoodAs: null,
+      check: "uncheckable",
+      reason: "not_understood",
+    },
+    {
+      id: "r3",
+      connection: "odoo",
+      tool: null,
+      kind: null,
+      state: null,
+      text: "höchstens 20 pro Tag",
+      understoodAs: { de: "odoo: höchstens 20 pro Tag", en: "odoo: at most 20 a day" },
+      check: "pending",
+      reason: null,
+    },
+  ],
   expiresAt: "2026-11-16T09:00:00Z",
   mayCreate: true,
   mayRequest: true,
@@ -85,7 +123,7 @@ const boardDraft: AgentBuilderDTO = {
   skills: [],
   triggers: [],
   systems: [],
-  limits: [],
+  rules: [],
   board: {
     boardId: null,
     mode: "create",
@@ -130,6 +168,92 @@ describe("AgentBuilderCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create this agent" }));
     expect(m.apply).toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Send for approval" })).not.toBeInTheDocument();
+  });
+
+  it("shows each proposed rule with its status and what it was understood as", () => {
+    m.card = draft;
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(screen.getByText("Careful", { selector: "dd" })).toBeInTheDocument();
+    expect(screen.getByText("nur mit Freigabe")).toBeInTheDocument();
+    expect(
+      screen.getByText("Understood as Every action of odoo: with approval"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "oc8 checks this" })).toHaveTextContent("✅");
+    expect(
+      screen.getByRole("img", {
+        name: "Until it is clarified, everything on odoo needs approval",
+      }),
+    ).toHaveTextContent("⚠️");
+    expect(screen.getByRole("img", { name: "Still being checked" })).toHaveTextContent("⏳");
+    // Nothing is accepted until the person creates the agent.
+    expect(m.apply).not.toHaveBeenCalled();
+  });
+
+  it("shows a read rule's state with the same pill as 'Was darf er?'", () => {
+    m.card = draft;
+    render(<AgentBuilderCard proposalId="p1" />);
+    const list = screen.getByRole("list", { name: "Proposed rules" });
+    // r1 reads as "with approval"; the unread and limit-only ones carry none.
+    expect(within(list).getAllByText("With approval")).toHaveLength(1);
+    expect(within(list).queryByText("Never")).toBeNull();
+  });
+
+  it("says what an unread rule on a system really does", () => {
+    m.card = {
+      ...draft,
+      rules: [{ ...draft.rules[1], check: "pending", reason: "interpreter_unavailable" }],
+    };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(
+      screen.getAllByText("Until it is clarified, everything on odoo needs approval").length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("shows a rule oc8's never outranks as overridden, not checked", () => {
+    m.card = { ...draft, rules: [{ ...draft.rules[0], overridden: true }] };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(
+      screen.getByRole("img", { name: "Overridden: changes on odoo stay off" }),
+    ).toHaveTextContent("⚠️");
+    expect(screen.queryByRole("img", { name: "oc8 checks this" })).not.toBeInTheDocument();
+  });
+
+  it("says a rule is unread rather than overridden when it is both", () => {
+    m.card = { ...draft, rules: [{ ...draft.rules[1], overridden: true }] };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(
+      screen.getByRole("img", {
+        name: "Until it is clarified, everything on odoo needs approval",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Overridden/)).not.toBeInTheDocument();
+  });
+
+  it("lists every rule it removes and labels a replaced rule", () => {
+    m.card = {
+      ...draft,
+      rules: [
+        {
+          ...draft.rules[0],
+          replaces: {
+            text: "Mails nur mit Freigabe",
+            understoodAs: { de: "odoo: mit Freigabe", en: "odoo: with approval" },
+          },
+        },
+      ],
+      removedRules: [
+        {
+          ...draft.rules[1],
+          id: "gone",
+          text: "nie löschen",
+          understoodAs: { de: "odoo: nie", en: "odoo: never" },
+        },
+      ],
+    };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(screen.getByText("Replaces: odoo: with approval")).toBeInTheDocument();
+    const removed = screen.getByRole("list", { name: "Removed" });
+    expect(removed).toHaveTextContent("odoo: never");
   });
 
   it("says when the agent goes into a new department", () => {

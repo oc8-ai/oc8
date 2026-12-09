@@ -82,11 +82,14 @@ invoke it → feed the result back → repeat until the model stops.**
 
 For a tool call against your capa's MCP connection, that expands to:
 
-1. **Authorize.** The Policy Decision Point (`authz/`) checks the tool
-   call against the agent's effective guardrail — the same `read`/`write`/
-   `send`/`only`/`approval_eur` fields your `guardrails/*.toml` files
-   declare. A call that exceeds the ceiling is either refused or raises a
-   human-in-the-loop approval, depending on the guardrail.
+1. **Authorize.** The guardrail layer (`guardrails/runtime.py`) checks the
+   tool call against the agent's rules ("Was darf er?"): whether the agent
+   has the connection, the rules and basic setting, then the outer floor
+   (admin limits, skill thresholds). Conditions compare the call's arguments
+   and the values your capa declares (`value_spec`,
+   `guardrail_attributes`). The verdict is run on its own, a
+   human-in-the-loop approval, or refused. See
+   [Guardrails & Permissions](guardrails-and-permissions.md).
 2. **Invoke.** Core calls your MCP bridge (a subprocess, launched with the
    `command`/`args`/`env`/`secret_env` your `tool_pack.toml` declares) or
    your in-process connector, and gets a result back.

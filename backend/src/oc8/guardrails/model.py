@@ -1,0 +1,402 @@
+"""The per-agent rule model ("Was darf er?").
+
+An agent's `guardrails` JSON is a `GuardrailSet`: a basic setting plus
+rules. A rule scopes to a connection, a single tool or a kind of action and
+says `auto`, `approval` or `never` -- unconditionally, under conditions on
+the call's fields, or as a usage limit.
+
+Two parsing modes. `strict=True` is for writes: anything invalid raises
+`ValueError` -- including a field locator or a value that does not fit its
+source, op and type -- and a Stage 2 slot (`scope.own_action`,
+`field.check_path`) raises `StageNotAvailable`.
+
+`strict=False` is for reading what is stored and never raises. Rules are
+validated one at a time, so an invalid rule never loosens the others: every
+rule that validates is kept, an invalid rule that says `never` anywhere is
+kept as an unconditional `never` on its scope (when the scope itself is
+valid), any other invalid rule is dropped, and the set is marked
+`broken=True`. Only an invalid envelope (`rules` not a list, an unknown
+`basic` or `schema_version`, an unknown key) fails the whole set: it comes
+back empty, `vorsichtig` and `broken`. Locator/value mismatches and Stage 2
+slots are kept; the evaluator treats such a rule as doubt.
+
+`rule_hash` covers only what a rule DOES, so editing its text or accepting
+it does not invalidate a check status keyed by it.
+
+A text-only rule (`is_text_only`: only `text`, no state, conditions or
+limit) is what a person typed before it was understood. It is valid, never
+in effect, and its hash covers its text: what the interpreter proposed
+(`agent_guardrail_rule_status.interpretation`) is for that text.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+logger = logging.getLogger(__name__)
+
+State = Literal["auto", "approval", "never"]
+BasicSetting = Literal["vorsichtig", "ausgewogen", "selbststaendig"]
+ActionKind = Literal["read", "change", "write", "outward", "delete"]
+FieldType = Literal["number", "text", "choice", "date", "boolean"]
+Op = Literal[
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "between",
+    "eq",
+    "neq",
+    "ends_with",
+    "contains",
+    "one_of",
+    "not_one_of",
+    "before",
+    "after",
+    "within_days",
+]
+RuleCheck = Literal["pending", "checkable", "uncheckable"]
+
+#: Which comparisons a condition may use on a field of each type.
+OPS_BY_TYPE: dict[FieldType, frozenset[Op]] = {
+    "number": frozenset({"gt", "gte", "lt", "lte", "between", "eq", "neq"}),
+    "text": frozenset({"eq", "neq", "ends_with", "contains", "one_of", "not_one_of"}),
+    "choice": frozenset({"eq", "neq", "one_of", "not_one_of"}),
+    "date": frozenset({"before", "after", "between", "within_days"}),
+    "boolean": frozenset({"eq", "neq"}),
+}
+
+#: The comparisons the spec offers in the rule form ("über, unter, zwischen",
+#: "ist, endet auf, enthält", "ist einer von", "vor, nach, innerhalb von …
+#: Tagen"). The spec has no boolean row; "ist" is the one comparison a yes/no
+#: field needs. `OPS_BY_TYPE` is the superset the parser and the legacy
+#: migration accept.
+UI_OPS_BY_TYPE: dict[FieldType, frozenset[Op]] = {
+    "number": frozenset({"gt", "lt", "between"}),
+    "text": frozenset({"eq", "ends_with", "contains"}),
+    "choice": frozenset({"one_of"}),
+    "date": frozenset({"before", "after", "within_days"}),
+    "boolean": frozenset({"eq"}),
+}
+
+#: Strictness order: when rules disagree, the higher rank is stricter.
+STATE_RANK: dict[State, int] = {"auto": 0, "approval": 1, "never": 2}
+
+_LIST_OPS: frozenset[Op] = frozenset({"one_of", "not_one_of"})
+
+
+class StageNotAvailable(ValueError):
+    """A rule uses a slot reserved for Stage 2 (`scope.own_action`,
+    `field.check_path`). Refused on write; kept when read back."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class FieldRef(_Strict):
+    """Where a condition's value comes from: a tool argument (`path`), a
+    value a capa extracts (`key`) or, in Stage 2, a looked-up record
+    (`check_path`)."""
+
+    source: Literal["arg", "capa", "record"]
+    path: str | None = None
+    key: str | None = None
+    check_path: dict[str, Any] | None = None
+
+
+class RuleCondition(_Strict):
+    field: FieldRef
+    type: FieldType
+    op: Op
+    value: Any
+    #: The state when the condition matches; None inherits the rule's state.
+    then: State | None = None
+
+    @model_validator(mode="after")
+    def _op_fits_type(self) -> RuleCondition:
+        if self.op not in OPS_BY_TYPE[self.type]:
+            raise ValueError(f"op {self.op!r} is not allowed for a {self.type} field")
+        if self.op == "between" and not (isinstance(self.value, list) and len(self.value) == 2):
+            raise ValueError("between needs a value of exactly two bounds")
+        if self.op in _LIST_OPS and not isinstance(self.value, list):
+            raise ValueError(f"{self.op} needs a list value")
+        return self
+
+
+class RuleLimit(_Strict):
+    max: int = Field(ge=0)
+    per: Literal["day", "hour"]
+    #: The tools that share the count; None means every tool in scope.
+    tools: list[str] | None = None
+
+
+class RuleScope(_Strict):
+    connection: str | None = None
+    tool: str | None = None
+    kind: ActionKind | None = None
+    #: Tools of the connection the rule leaves out; only for a whole-connection scope.
+    except_tools: list[str] = Field(default_factory=list)
+    #: Stage 2: an action the agent defines itself.
+    own_action: str | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> RuleScope:
+        if self.tool is not None and self.connection is None:
+            raise ValueError("a tool scope needs its connection")
+        if self.except_tools and self.tool is not None:
+            raise ValueError("except_tools only applies to a scope wider than one tool")
+        if self.except_tools and self.connection is None:
+            raise ValueError("except_tools needs the connection its tools belong to")
+        return self
+
+
+class GuardrailRule(_Strict):
+    id: str
+    scope: RuleScope
+    #: The base state; None inherits from the wider scope (conditions or a
+    #: limit must then say something).
+    state: State | None
+    conditions: list[RuleCondition] = Field(default_factory=list)
+    limit: RuleLimit | None = None
+    text: str | None = None
+    understood_as: str | None = None
+    accepted: bool = False
+    origin: Literal["user", "copilot", "migrated", "approval_card"] = "user"
+    risk_acknowledged: bool = False
+    yields_to_conditions: bool = False
+
+    @model_validator(mode="after")
+    def _says_something(self) -> GuardrailRule:
+        if is_text_only(self) and not (self.text or "").strip():
+            raise ValueError("a rule without a state needs conditions, a limit or its text")
+        return self
+
+
+def is_text_only(rule: GuardrailRule) -> bool:
+    """Only the person's words so far: no state, conditions or limit."""
+    return rule.state is None and not rule.conditions and rule.limit is None
+
+
+class GuardrailSet(_Strict):
+    schema_version: Literal[1] = 1
+    basic: BasicSetting = "ausgewogen"
+    rules: list[GuardrailRule] = Field(default_factory=list)
+    #: Set only by lenient parsing of a stored set that did not validate.
+    broken: bool = False
+
+
+@dataclass(frozen=True)
+class RuleStatus:
+    """The check status of one rule version (`agent_guardrail_rule_status`)."""
+
+    rule_hash: str
+    check: RuleCheck
+    detail: Mapping[str, Any]
+
+
+_BROKEN_LOGGED: set[str] = set()
+
+
+def _log_broken_once(raw: Any, error: Exception) -> None:
+    sig = repr(raw)
+    if sig in _BROKEN_LOGGED:
+        return
+    if len(_BROKEN_LOGGED) < 1000:
+        _BROKEN_LOGGED.add(sig)
+    logger.warning(
+        "a stored guardrail set is malformed (%s): %r; it fails closed until it is fixed",
+        error,
+        raw,
+    )
+
+
+def _stage2_slots(parsed: GuardrailSet) -> list[str]:
+    found: list[str] = []
+    for rule in parsed.rules:
+        if rule.scope.own_action is not None:
+            found.append(f"rule {rule.id}: scope.own_action")
+        for cond in rule.conditions:
+            if cond.field.check_path is not None:
+                found.append(f"rule {rule.id}: field.check_path")
+    return found
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _is_date(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        dt.datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_scalar_choice(value: Any) -> bool:
+    return isinstance(value, str) or _is_number(value)
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+#: What one comparison value must look like, per field type.
+_SCALAR_FITS: dict[FieldType, Callable[[Any], bool]] = {
+    "number": _is_number,
+    "text": _is_text,
+    "choice": _is_scalar_choice,
+    "date": _is_date,
+    "boolean": _is_bool,
+}
+
+
+def _value_fits(cond: RuleCondition) -> bool:
+    if cond.op == "within_days":
+        return isinstance(cond.value, int) and not isinstance(cond.value, bool) and cond.value >= 0
+    fits = _SCALAR_FITS[cond.type]
+    if cond.op in _LIST_OPS or cond.op == "between":
+        return isinstance(cond.value, list) and all(fits(v) for v in cond.value)
+    return fits(cond.value)
+
+
+def rule_misfits(rule: GuardrailRule) -> list[str]:
+    """One rule's locators and values that do not fit; refused on write
+    only. A rule migration 0164 wrote as always doubt has one."""
+    found: list[str] = []
+    for i, cond in enumerate(rule.conditions):
+        ref = cond.field
+        if ref.source == "arg" and not ref.path:
+            found.append(f"rule {rule.id} condition {i}: an arg field needs a path")
+        if ref.source == "capa" and not ref.key:
+            found.append(f"rule {rule.id} condition {i}: a capa field needs a key")
+        if not _value_fits(cond):
+            found.append(
+                f"rule {rule.id} condition {i}: {cond.value!r} does not fit "
+                f"{cond.op} on a {cond.type} field"
+            )
+    return found
+
+
+def _misfits(parsed: GuardrailSet) -> list[str]:
+    """Locators and values that do not fit; refused on write only."""
+    return [problem for rule in parsed.rules for problem in rule_misfits(rule)]
+
+
+def _says_never(item: Mapping[str, Any]) -> bool:
+    if item.get("state") == "never":
+        return True
+    conditions = item.get("conditions")
+    return isinstance(conditions, list) and any(
+        isinstance(c, Mapping) and c.get("then") == "never" for c in conditions
+    )
+
+
+def _salvage(item: Any, index: int) -> GuardrailRule | None:
+    """An invalid stored rule that says `never` anywhere, as an
+    unconditional `never` on its scope; None when it cannot be kept."""
+    if not isinstance(item, Mapping) or not _says_never(item):
+        return None
+    try:
+        scope = RuleScope.model_validate(item.get("scope"))
+    except ValidationError:
+        return None
+    rule_id = item.get("id")
+    return GuardrailRule(
+        id=rule_id if isinstance(rule_id, str) else f"invalid-{index}",
+        scope=scope,
+        state="never",
+    )
+
+
+def _parse_lenient(raw: Any) -> GuardrailSet:
+    if not isinstance(raw, Mapping):
+        _log_broken_once(raw, ValueError("a guardrail set is an object"))
+        return GuardrailSet(basic="vorsichtig", broken=True)
+    envelope = {k: v for k, v in raw.items() if k != "rules"}
+    items = raw.get("rules", [])
+    try:
+        if not isinstance(items, list):
+            raise ValueError("rules is a list")
+        parsed = GuardrailSet.model_validate(envelope)
+        if parsed.broken:
+            raise ValueError("broken is not a stored property")
+    except (ValidationError, ValueError) as exc:
+        _log_broken_once(raw, exc)
+        return GuardrailSet(basic="vorsichtig", broken=True)
+
+    rules: list[GuardrailRule] = []
+    broken = False
+    for index, item in enumerate(items):
+        try:
+            rules.append(GuardrailRule.model_validate(item))
+            continue
+        except ValidationError as exc:
+            broken = True
+            _log_broken_once(item, exc)
+        salvaged = _salvage(item, index)
+        if salvaged is not None:
+            rules.append(salvaged)
+    return parsed.model_copy(update={"rules": rules, "broken": broken})
+
+
+def parse_guardrails(raw: Mapping[str, Any] | None, *, strict: bool) -> GuardrailSet:
+    """Validate a stored or submitted guardrail set; see the module docstring
+    for what `strict` changes. `None` and `{}` are the default set."""
+    if raw is None:
+        return GuardrailSet()
+    if not strict:
+        return _parse_lenient(raw)
+    if not isinstance(raw, Mapping):
+        raise ValueError("a guardrail set is an object")
+    parsed = GuardrailSet.model_validate(dict(raw))
+    if parsed.broken:
+        raise ValueError("broken is not a stored property")
+    misfits = _misfits(parsed)
+    if misfits:
+        raise ValueError("; ".join(misfits))
+    reserved = _stage2_slots(parsed)
+    if reserved:
+        raise StageNotAvailable("not available yet: " + ", ".join(reserved))
+    return parsed
+
+
+#: The hash inputs. Pinned: `agent_guardrail_rule_status` rows are keyed by
+#: the hash, so changing these fields, or how they are dumped, orphans every
+#: stored status. Defaults are left out (`exclude_defaults`), so a field added
+#: later with a default does not change the hash of any existing rule.
+_HASHED_FIELDS = frozenset(
+    {"scope", "state", "conditions", "limit", "risk_acknowledged", "yields_to_conditions"}
+)
+
+
+def _hash_input(rule: GuardrailRule) -> dict[str, Any]:
+    out = rule.model_dump(mode="json", include=set(_HASHED_FIELDS), exclude_defaults=True)
+    if is_text_only(rule):
+        # Nothing else says what it is; no structured rule has this key.
+        out["text"] = rule.text
+    return out
+
+
+def rule_hash(rule: GuardrailRule) -> str:
+    """sha256 hex over what the rule does: scope, state, conditions, limit and
+    the two behaviour flags. Text, interpretation, acceptance, origin and id
+    are left out -- except the text of a text-only rule, which is all it
+    has."""
+    canonical = json.dumps(_hash_input(rule), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()

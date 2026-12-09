@@ -22,7 +22,11 @@ Next to it a stamp now stores a split (`agent_tool_access.binding_split`,
   model reads them in the catalogue (`[..., name, description]`), and
   `logins` (only when there is one) `{tool key: [credential id, oauth
   connection id]}` for each fixed binding in `shared`: a login deleted since
-  only takes away, a new or different one never holds (Ruling T12-N2).
+  only takes away, a new or different one never holds (Ruling T12-N2),
+  and `rules`: the agent's rules as the confirmed version runs them, which
+  may only tighten (`guardrails.tightening`). `guardrails` stays out of
+  `core` (a rule change must not break a confirmation that it tightens),
+  so this part is what judges it.
 
 The agent's own approval threshold (`presentation["approval_value_eur"]`,
 which the live gate adds as an extra threshold) is folded into each tool
@@ -62,6 +66,7 @@ from oc8.agents.versioning import META_KEY, payload_hash, resolved_payload, snap
 from oc8.authz.pdp import ToolPolicy, effective_tool_policies
 from oc8.authz.tightening import grant_loosenings, grant_tool_entry
 from oc8.connections.access import _setup_parts, binding_fingerprint
+from oc8.guardrails.legacy_view import department_view, legacy_view
 
 SPLIT_VERSION: Final = 1
 
@@ -83,7 +88,12 @@ _POLICY_KEYS: Final = frozenset(
 )
 
 #: Version payload keys judged in `grant` (or not consent at all), not `core`.
-_OUT_OF_CORE: Final = frozenset({"narrowing_overridden_keys", "skill_assignments", META_KEY})
+#: `guardrails` joined the payload after confirmations were stamped (0163),
+#: and migration 0164 fills it from the narrowing the grant already judges:
+#: in `core` it would break every existing confirmation.
+_OUT_OF_CORE: Final = frozenset(
+    {"narrowing_overridden_keys", "skill_assignments", "guardrails", META_KEY}
+)
 
 
 @dataclass(frozen=True)
@@ -99,20 +109,35 @@ def _dict(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+async def _actual_payload(
+    db: AsyncSession, agent: m.Agent, version_id: uuid.UUID | None
+) -> dict[str, Any]:
+    """The payload a run of `version_id` executes, as it is (no legacy view):
+    what the grant's `rules` part reads."""
+    if version_id is not None:
+        payload = await resolved_payload(db, agent, version_id)
+        if payload is not None:
+            return payload
+    return await snapshot_agent(db, agent)
+
+
 async def _version_view(
     db: AsyncSession, agent: m.Agent, version_id: uuid.UUID | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The payload a run of `version_id` executes (`resolved_payload`, as
     `resolve_version` reads it) and the parts of `core` that say which one
     it is."""
+    # As the payload read before migration 0165 took the old guardrail
+    # settings out (`guardrails.legacy_view`): the rules hold them now.
     if version_id is not None:
         payload = await resolved_payload(db, agent, version_id)
         if payload is not None:
-            return payload, {}
+            return await legacy_view(db, agent, payload, version_id), {}
         # The runtime falls back to the live row; the id stays in `core`, so
         # a version that cannot be read is confirmed for itself only.
-        return await snapshot_agent(db, agent), {"unresolved_version": str(version_id)}
-    return await snapshot_agent(db, agent), {}
+        live = await legacy_view(db, agent, await snapshot_agent(db, agent), None)
+        return live, {"unresolved_version": str(version_id)}
+    return await legacy_view(db, agent, await snapshot_agent(db, agent), None), {}
 
 
 def _is_number(value: Any) -> bool:
@@ -361,6 +386,10 @@ async def split_fingerprint(
     card, which alone takes the raw set: that is how the owner confirms
     what waited (Ruling FR-C1)."""
     dept = await db.get(m.Department, agent.department_id)
+    # As they read before migration 0166 typed old `write`/`send`
+    # (`guardrails.legacy_view.department_view`); the rules part below
+    # reads the real frame, as the runtime does.
+    seen_frame, seen_defaults = await department_view(db, dept)
     payload, which = await _version_view(db, agent, version_id)
     narrowing = _dict(payload.get("narrowing"))
     version = {k: v for k, v in payload.items() if k not in _OUT_OF_CORE}
@@ -373,12 +402,12 @@ async def split_fingerprint(
             **which,
             "version": version,
             "department_id": str(agent.department_id),
-            "department": None if dept is None else [dept.goal, dept.frame_capa_defaults],
+            "department": None if dept is None else [dept.goal, seen_defaults],
             "setup": setup,
             "shared": shared,
         }
     ).hex()
-    frame = _dict(dept.frame) if dept is not None else {}
+    frame = _dict(seen_frame)
     skills = await _grant_skills(
         db, agent, owned=dept is not None and dept.owner_member_id is not None
     )
@@ -392,12 +421,37 @@ async def split_fingerprint(
         "tools": _grant_tools(frame, narrowing, agent_threshold(agent)),
         "frame": {k: v for k, v in frame.items() if k != "tools"},
         "skills": skills,
+        # Read from the payload as it runs, never the legacy view.
+        "rules": _grant_rules(
+            await _actual_payload(db, agent, version_id),
+            _dict(dept.frame) if dept is not None else {},
+        ),
     }
     if logins:
         grant["logins"] = logins
     # Stored as JSONB: round-trip now, so a stored grant and a fresh one
     # compare in the same shape.
     return SplitFingerprint(core, json.loads(json.dumps(grant, default=str)))
+
+
+def _grant_rules(payload: Mapping[str, Any], frame: dict[str, Any]) -> dict[str, Any]:
+    """The rules the confirmed version runs with, as the runtime reads them
+    (`guardrails.legacy.guardrails_of`): the grant's `rules` part, content
+    only -- no check status (ruling I2) -- which may only tighten
+    (`guardrails.tightening`)."""
+    from oc8.authz.pdp import frame_is_closed
+    from oc8.guardrails.legacy import guardrails_of
+    from oc8.guardrails.tightening import snapshot
+
+    gs = guardrails_of(
+        payload,
+        frame,
+        admin_frame=frame_is_closed(frame),
+        # The agent's own threshold is judged in `tools` (folded into each
+        # entry's `approval_eur`); here it would report the same change twice.
+        agent_threshold_eur=None,
+    )
+    return snapshot(gs)
 
 
 async def _fixed_logins(
@@ -438,8 +492,8 @@ async def grant_tools_at(
     caller can tell a loosening of the policies from one of the threshold."""
     dept = await db.get(m.Department, agent.department_id)
     payload, _which = await _version_view(db, agent, version_id)
-    frame = _dict(dept.frame) if dept is not None else {}
-    return _grant_tools(frame, _dict(payload.get("narrowing")), threshold)
+    frame, _defaults = await department_view(db, dept)
+    return _grant_tools(_dict(frame), _dict(payload.get("narrowing")), threshold)
 
 
 def stored_split(split: Mapping[str, Any] | None) -> SplitFingerprint | None:
