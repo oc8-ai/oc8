@@ -134,7 +134,8 @@ async def _read_rules(
     at: list[int] = []
     replaces: dict[str, dict[str, Any]] = {}
     removals: list[dict[str, Any]] = []
-    stored: list[GuardrailRule] = []
+    # Each batch's own agent's stored rules, parallel to `at`.
+    stored: list[list[GuardrailRule]] = []
     seen: set[str] = set()
     for index, operation in enumerate(parsed):
         if isinstance(operation, AgentGuardrailsSet) and (operation.upsert or operation.remove):
@@ -145,7 +146,7 @@ async def _read_rules(
             rules, model_agent = operation.upsert, agent
             catalog = await agent_catalog(db, agent)
             held = parse_guardrails(agent.guardrails or None, strict=False)
-            stored += held.rules
+            held_rules = list(held.rules)
             # Nothing changes unseen: what it replaces and removes, as read now.
             try:
                 replaced, gone = describe_changes(
@@ -163,6 +164,7 @@ async def _read_rules(
             if dept is None or dept.deleted_at is not None:
                 raise InvalidOperation()
             rules, model_agent = operation.guardrails.rules, None
+            held_rules = []
             catalog = await catalog_for(
                 db, tenant_id=tenant_id, frame=dict(dept.frame or {}), narrowing={}
             )
@@ -174,6 +176,7 @@ async def _read_rules(
         seen |= ids
         batches.append(RuleBatch(rules, catalog, model_agent))
         at.append(index)
+        stored.append(held_rules)
     try:
         prepared = await prepare_batches(
             batches, tenant_id=tenant_id, internal=await internal_domains(db, tenant_id=tenant_id)
@@ -182,8 +185,8 @@ async def _read_rules(
         raise InvalidOperation(exc.code) from exc
     out = list(parsed)
     statuses: dict[str, dict[str, Any]] = {}
-    for index, batch, (read, found) in zip(at, batches, prepared, strict=True):
-        mark_overridden([*read, *stored], found, batch.catalog)
+    for index, batch, own, (read, found) in zip(at, batches, stored, prepared, strict=True):
+        mark_overridden([*read, *own], found, batch.catalog)
         statuses.update(found)
         operation = parsed[index]
         if isinstance(operation, AgentGuardrailsSet):

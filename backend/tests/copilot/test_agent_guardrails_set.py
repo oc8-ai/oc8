@@ -1029,3 +1029,27 @@ async def test_copilot_rule_lines_are_one_line_each(app_session: AppSessionFacto
         await db.flush()
         lines = await copilot_rule_lines(db, agent)
     assert lines and all("\n" not in line for line in lines)
+
+
+async def test_one_agents_system_rule_does_not_override_anothers(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.copilot.guardrail_rules import system_rule
+
+    tenant = uuid.uuid4()
+    send = {"scope": {"connection": "email", "tool": "mail_send"}, "state": "approval"}
+    async with app_session(tenant) as db:
+        first = await _mail_agent(db, tenant)
+        await _propose_and_apply(db, tenant, _set(first.id, upsert=[system_rule("email")]))
+        second = await _mail_agent(db, tenant)
+        proposal = await create_proposal(
+            db,
+            _admin(tenant),
+            [
+                _set(first.id, upsert=[{"id": "a-send", **send}]),
+                _set(second.id, upsert=[{"id": "b-send", **send}]),
+            ],
+        )
+    statuses = proposal.result[STATUSES_KEY]
+    assert statuses["a-send"].get("overridden") is True
+    assert not statuses["b-send"].get("overridden")
