@@ -40,7 +40,6 @@ function Spinner({ label }: { label: string }) {
 export function RuleCard({
   rule,
   status,
-  stale,
   locked,
   catalog,
   readonly,
@@ -57,9 +56,8 @@ export function RuleCard({
   onDelete,
 }: {
   rule: GuardrailRule;
+  /** Its status, only when it was computed for the rule as it is now. */
   status?: RuleStatus;
-  /** The status is for an earlier version of the rule: it is checked again. */
-  stale: boolean;
   locked: boolean;
   catalog: readonly ConnectionActions[];
   readonly: boolean;
@@ -101,7 +99,7 @@ export function RuleCard({
         <RuleEditForm
           rule={rule}
           catalog={catalog}
-          status={stale ? undefined : status}
+          status={status}
           onDone={onSave}
           onCancel={onCancelEdit}
         />
@@ -109,7 +107,7 @@ export function RuleCard({
     );
   }
 
-  const check = stale ? undefined : status?.check;
+  const check = status?.check;
   const notUnderstood =
     proposal?.kind === "not_understood" || (textOnly && check === "uncheckable");
   const draft = proposal?.kind === "draft" ? proposal : null;

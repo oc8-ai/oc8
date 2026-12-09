@@ -74,7 +74,7 @@ Every draft passes `status.check_rule` as `checkable`; anything else is
 None. One shape per text: two, an exception ("außer", "except"), a sum
 over time ("pro Monat", "insgesamt") or a second amount or address left
 over is None. So is any digit outside ASCII (Arabic-Indic, say), and a count above
-`MAX_LIMIT`.
+`MAX_LIMIT`, and any dotless or dotted I (U+0131, U+0130).
 """
 
 from __future__ import annotations
@@ -855,6 +855,8 @@ def parse_instant(
         return None
     if any(c.isdecimal() and not c.isascii() for c in raw):
         return None  # digits of another script: the browser cannot read them alike
+    if "\u0131" in raw or "\u0130" in raw:
+        return None  # dotless and dotted I: Python and the browser fold them apart
     norm = ascii_lower(unicodedata.normalize("NFC", raw))
     if _UNSUPPORTED.search(norm):
         return None

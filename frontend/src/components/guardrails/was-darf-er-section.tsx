@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useT } from "@/lib/i18n";
 import {
+  currentStatus,
   draftFromInterpretation,
   euro,
   isRowRule,
@@ -127,15 +128,9 @@ export function WasDarfErSection({
   const [editing, setEditing] = useState<string | null>(null);
   const [interpreting, setInterpreting] = useState<ReadonlySet<string>>(new Set());
   const [proposals, setProposals] = useState<Record<string, RuleDraft | "not_understood">>({});
-  // The `statuses` map that was current when each rule changed: until a
-  // new map arrives (the save's answer, a poll), its entry is about an
-  // earlier version of the rule. By the map, not the entry: an answer may
-  // share an unchanged entry structurally.
-  const [changedAt, setChangedAt] = useState<Record<string, Record<string, RuleStatus>>>({});
   const [confirm, setConfirm] = useState<{
     next: GuardrailSet;
     ruleId: string;
-    changed: string[];
   } | null>(null);
   const [focus, setFocus] = useState<FocusRequest | null>(null);
   // The latest value, for answers that arrive after other changes.
@@ -144,25 +139,13 @@ export function WasDarfErSection({
 
   const actionCount = useMemo(() => catalog.reduce((n, c) => n + c.actions.length, 0), [catalog]);
 
-  const markChanged = (ids: string[]) =>
-    setChangedAt((prev) => {
-      const next = { ...prev };
-      for (const id of ids) next[id] = statuses;
-      return next;
-    });
-
-  /** Whether the status of rule `id` is about an earlier version of it. */
-  const isStale = (id: string) => changedAt[id] === statuses;
-
   /** Hands `next` on, unless `rule` now lets a deleting action run on its
-   *  own: then only after the warning. `changed` are the rules whose
-   *  status no longer fits once it is applied. */
-  const commit = (next: GuardrailSet, rule?: GuardrailRule, changed: string[] = []) => {
+   *  own: then only after the warning. */
+  const commit = (next: GuardrailSet, rule?: GuardrailRule) => {
     if (rule && needsRiskAck(rule, catalog)) {
-      setConfirm({ next, ruleId: rule.id, changed });
+      setConfirm({ next, ruleId: rule.id });
       return;
     }
-    markChanged(changed);
     onChange(next);
   };
 
@@ -239,7 +222,6 @@ export function WasDarfErSection({
         rules: existing ? rules.map((r) => (r === existing ? row : r)) : [...rules, row],
       },
       row,
-      existing ? [existing.id] : [],
     );
   };
 
@@ -248,8 +230,7 @@ export function WasDarfErSection({
     const local = proposals[rule.id];
     if (local === "not_understood") return { kind: "not_understood" };
     const draft =
-      local ??
-      (isStale(rule.id) ? null : draftFromInterpretation(statuses[rule.id]?.interpretation));
+      local ?? draftFromInterpretation(currentStatus(rule, statuses[rule.id])?.interpretation);
     if (!draft) return null;
     return {
       kind: "draft",
@@ -319,8 +300,7 @@ export function WasDarfErSection({
                 <RuleCard
                   key={rule.id}
                   rule={rule}
-                  status={statuses[rule.id]}
-                  stale={isStale(rule.id)}
+                  status={currentStatus(rule, statuses[rule.id])}
                   locked={isLocked(rule)}
                   catalog={catalog}
                   readonly={readonly}
@@ -340,7 +320,7 @@ export function WasDarfErSection({
                   onSave={(next) => {
                     setEditing(null);
                     const own: GuardrailRule = { ...next, origin: "user" };
-                    commit(replaceRule(rule.id, own), own, [rule.id]);
+                    commit(replaceRule(rule.id, own), own);
                   }}
                   onAccept={() => {
                     const next: GuardrailRule = { ...rule, accepted: true, origin: "user" };
@@ -363,11 +343,11 @@ export function WasDarfErSection({
                       delete out[rule.id];
                       return out;
                     });
-                    commit(replaceRule(rule.id, next), next, [rule.id]);
+                    commit(replaceRule(rule.id, next), next);
                   }}
                   onScopeChange={(scope) => {
                     const next: GuardrailRule = { ...rule, scope, origin: "user" };
-                    commit(replaceRule(rule.id, next), next, [rule.id]);
+                    commit(replaceRule(rule.id, next), next);
                     if (isTextOnly(rule)) interpret(next);
                   }}
                   onDelete={() =>
@@ -446,7 +426,6 @@ export function WasDarfErSection({
             <AlertDialogAction
               onClick={() => {
                 if (!confirm) return;
-                markChanged(confirm.changed);
                 onChange({
                   ...confirm.next,
                   rules: confirm.next.rules.map((r) =>

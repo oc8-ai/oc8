@@ -65,6 +65,34 @@ describe("ActionList", () => {
     expect(within(group).getByTestId("action-row-big-w14")).toBeInTheDocument();
   });
 
+  it("leaves out 'Alle N anzeigen' when every changing action shows already", async () => {
+    const big: ConnectionActions = {
+      ...MAIL,
+      connection: "big",
+      label: "Groß",
+      actions: Array.from({ length: 14 }, (_, i) => ({
+        tool: `w${String(i).padStart(2, "0")}`,
+        label: `Schreiben ${i}`,
+        kind: "write" as const,
+        tier: "write" as const,
+        right: "modify",
+        fields: [],
+      })),
+    };
+    renderList({
+      catalog: [big],
+      set: {
+        basic: "ausgewogen",
+        rules: ["w12", "w13"].map((tool) =>
+          rule({ id: tool, scope: { connection: "big", tool }, state: "never" }),
+        ),
+      },
+    });
+    const group = await screen.findByTestId("action-group-big");
+    expect(within(group).getByTestId("action-row-big-w13")).toBeInTheDocument();
+    expect(within(group).queryByRole("button", { name: /anzeigen/ })).toBeNull();
+  });
+
   it("shows a read row once a rule names it", async () => {
     renderList({
       set: {

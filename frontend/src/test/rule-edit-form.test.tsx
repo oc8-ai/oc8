@@ -114,7 +114,7 @@ describe("RuleEditForm", () => {
     expect(options()).toEqual(["ist", "endet auf"]);
   });
 
-  it("keeps an unchanged legacy comparison, but not a changed one back to it", async () => {
+  it("keeps an unchanged legacy comparison the form does not offer", async () => {
     const { onDone } = renderForm(AMOUNT_RULE);
     fireEvent.click(screen.getByRole("button", { name: "Fertig" }));
     expect((onDone.mock.calls[0][0] as GuardrailRule).conditions[0].op).toBe("lte");

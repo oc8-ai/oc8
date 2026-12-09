@@ -3367,6 +3367,47 @@
         }
       },
       "note": "MAX_LIMIT itself is a count"
+    },
+    {
+      "text": "bİs 5000 € selbst",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dotted capital I: the two parsers fold it apart"
+    },
+    {
+      "text": "bis 5000 € selbst, darüber nıe",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dotless i: the two parsers fold it apart"
+    },
+    {
+      "text": "nıe",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dotless i in a state word"
+    },
+    {
+      "text": "nie an @fırma.de",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a dotless i in an address"
     }
   ]
 }

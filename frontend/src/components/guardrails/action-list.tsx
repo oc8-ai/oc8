@@ -36,6 +36,8 @@ interface Group {
   rows: ActionEntry[];
   /** The rows "+ Aktion" can reveal. */
   hidden: ActionEntry[];
+  /** How many changing actions only "Alle N anzeigen" shows. */
+  beyond: number;
 }
 
 function group(
@@ -53,7 +55,15 @@ function group(
     return showAll || first.has(a);
   });
   const shown = new Set(rows);
-  return { conn, changing, reads, rows, hidden: conn.actions.filter((a) => !shown.has(a)) };
+  const beyond = changing.filter((a) => !first.has(a) && !pinned(set, conn.connection, a)).length;
+  return {
+    conn,
+    changing,
+    reads,
+    rows,
+    hidden: conn.actions.filter((a) => !shown.has(a)),
+    beyond,
+  };
 }
 
 function toggled(prev: ReadonlySet<string>, key: string, on: boolean): Set<string> {
@@ -123,7 +133,7 @@ export function ActionList({
         )}
       </div>
       <div className="overflow-hidden rounded-md border border-border/70">
-        {groups.map(({ conn, changing, reads, rows }) => {
+        {groups.map(({ conn, changing, reads, rows, beyond }) => {
           const all = showAll.has(conn.connection);
           const readsOpen = showReads.has(conn.connection);
           return (
@@ -151,9 +161,9 @@ export function ActionList({
                   onSetRow={onSetRow}
                 />
               ))}
-              {!readonly && (changing.length > FIRST_ROWS || reads.length > 0) && (
+              {!readonly && (beyond > 0 || reads.length > 0) && (
                 <div className="flex flex-wrap gap-3 border-b border-border/60 px-3 py-2 text-xs">
-                  {changing.length > FIRST_ROWS && (
+                  {beyond > 0 && (
                     <button
                       type="button"
                       onClick={() => setShowAll((prev) => toggled(prev, conn.connection, !all))}

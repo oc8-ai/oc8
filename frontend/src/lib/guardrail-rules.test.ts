@@ -8,6 +8,9 @@ import {
   ruleFromAny,
   ruleForSave,
   scopeWithin,
+  currentStatus,
+  sameContent,
+  statusesOf,
   UI_OPS_BY_TYPE,
   type ActionEntry,
   type BasicSetting,
@@ -227,5 +230,39 @@ describe("the stored form", () => {
     });
     expect(saved).not.toHaveProperty("status");
     expect(saved).not.toHaveProperty("locked");
+  });
+});
+
+describe("what a rule does", () => {
+  const base = rule({ scope: { connection: "email" }, state: "never", text: "nie" });
+
+  it("ignores id, wording, acceptance and origin, and null versus missing", () => {
+    expect(
+      sameContent(base, {
+        ...base,
+        id: "other",
+        text: "anders gesagt",
+        understoodAs: "x",
+        accepted: false,
+        origin: "migrated",
+        scope: { connection: "email", tool: null, exceptTools: [] },
+      }),
+    ).toBe(true);
+  });
+
+  it("tells apart what it does, and a text-only rule's words", () => {
+    expect(sameContent(base, { ...base, state: "approval" })).toBe(false);
+    expect(sameContent(base, { ...base, riskAcknowledged: true })).toBe(false);
+    const asked = rule({ state: null, text: "nur werktags" });
+    expect(sameContent(asked, { ...asked, text: "nur nachts" })).toBe(false);
+  });
+
+  it("hands a status on only for the content it was computed for", () => {
+    const [entry] = Object.values(
+      statusesOf([{ ...base, status: { check: "checkable", detail: {} } }]),
+    );
+    expect(currentStatus(base, entry)).toBe(entry);
+    expect(currentStatus({ ...base, state: "approval" }, entry)).toBeUndefined();
+    expect(currentStatus(base, { check: "checkable", detail: {} })).toBeUndefined();
   });
 });

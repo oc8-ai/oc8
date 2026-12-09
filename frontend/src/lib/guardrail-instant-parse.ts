@@ -12,7 +12,8 @@
 // - `\b`, `\w`, `\d` and `\s` are Unicode-aware in Python ("über" starts at a
 //   word boundary); in JavaScript they are ASCII-only, so
 //   `B`, `W`, `D` and `S` below say what Python means; a digit outside ASCII
-//   makes both parsers return None (`MAX_LIMIT` caps a count the same way);
+//   makes both parsers return None (`MAX_LIMIT` caps a count the same way),
+//   and so does a dotless or dotted I, which the two fold apart;
 // - `re.IGNORECASE` folds Unicode case; the `iu` flags do the same;
 // - indices count code units here and code points there, which only matters
 //   for the length cap (`MAX_TEXT`).
@@ -695,6 +696,8 @@ export function parseInstant(text: string, ctx: InstantContext): RuleDraft | nul
   if (!raw || [...raw].length > MAX_TEXT || hasAtLookalike(raw)) return null;
   // Digits of another script: the two parsers cannot read them alike.
   if (/[^0-9]/u.test((raw.match(/\p{Nd}/gu) ?? []).join(""))) return null;
+  // Dotless and dotted I: Python's IGNORECASE folds them to i, `iu` does not.
+  if (/[\u0131\u0130]/u.test(raw)) return null;
   const norm = asciiLower(raw.normalize("NFC"));
   if (UNSUPPORTED.test(norm)) return null;
   const found = shapes(norm);

@@ -95,6 +95,10 @@ export interface RuleStatus {
   interpretation?: Record<string, unknown> | null;
   inEffect?: boolean;
   needsReconfirm?: boolean;
+  /** The rule as it was when this status was computed. A status holds only
+   *  for that content (`sameContent`): after an edit it is about an earlier
+   *  version, whatever map it arrives in. */
+  rule?: GuardrailRule;
 }
 
 export interface RuleWithStatus extends GuardrailRule {
@@ -700,6 +704,80 @@ export function draftHints(rule: GuardrailRule): string[] {
     }
   }
   return [];
+}
+
+// -- what a rule does -------------------------------------------------------------
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>)
+        .sort()
+        .map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+    );
+  }
+  return value;
+}
+
+function cleanFieldRef(ref: FieldRef): Record<string, unknown> {
+  const out: Record<string, unknown> = { source: ref.source };
+  if (ref.path != null) out.path = ref.path;
+  if (ref.key != null) out.key = ref.key;
+  if (ref.checkPath != null) out.checkPath = ref.checkPath;
+  return out;
+}
+
+/** What a rule does, canonically: the fields `model.rule_hash` covers
+ *  (scope, state, conditions, limit, the two behaviour flags, and the text
+ *  of a text-only rule) -- never its id, wording, acceptance or origin. */
+export function ruleContent(rule: GuardrailRule): string {
+  const s = rule.scope;
+  const content: Record<string, unknown> = {
+    scope: {
+      connection: s.connection ?? null,
+      tool: s.tool ?? null,
+      kind: s.kind ?? null,
+      exceptTools: s.exceptTools ?? [],
+      ownAction: s.ownAction ?? null,
+    },
+    state: rule.state ?? null,
+    conditions: (rule.conditions ?? []).map((c) => ({
+      field: cleanFieldRef(c.field),
+      type: c.type,
+      op: c.op,
+      value: c.value ?? null,
+      then: c.then ?? null,
+    })),
+    limit:
+      rule.limit == null
+        ? null
+        : { max: rule.limit.max, per: rule.limit.per, tools: rule.limit.tools ?? null },
+    riskAcknowledged: Boolean(rule.riskAcknowledged),
+    yieldsToConditions: Boolean(rule.yieldsToConditions),
+  };
+  if (isTextOnly(rule)) content.text = rule.text ?? null;
+  return JSON.stringify(canonical(content));
+}
+
+/** Whether two rules do the same. */
+export function sameContent(a: GuardrailRule, b: GuardrailRule): boolean {
+  return ruleContent(a) === ruleContent(b);
+}
+
+/** `status` when it was computed for what `rule` does now, else undefined
+ *  (it is about an earlier version, or does not say which). */
+export function currentStatus(
+  rule: GuardrailRule,
+  status: RuleStatus | undefined,
+): RuleStatus | undefined {
+  return status?.rule && sameContent(status.rule, rule) ? status : undefined;
+}
+
+/** The statuses of the rules the API returned, each with the rule content
+ *  it belongs to: what `WasDarfErSection` takes as `statuses`. */
+export function statusesOf(rules: readonly RuleWithStatus[]): Record<string, RuleStatus> {
+  return Object.fromEntries(rules.map((r) => [r.id, { ...r.status, rule: ruleForSave(r) }]));
 }
 
 // -- the stored (snake_case) form -------------------------------------------------

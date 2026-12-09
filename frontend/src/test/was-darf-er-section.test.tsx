@@ -26,6 +26,20 @@ interface HarnessProps {
   onChange?: (next: GuardrailSet) => void;
 }
 
+/** Statuses as the GET hands them over: each with the rule content it was
+ *  computed for -- here the initial rule, unless the test names another. */
+function withRules(
+  statuses: Record<string, RuleStatus>,
+  initial: GuardrailSet,
+): Record<string, RuleStatus> {
+  return Object.fromEntries(
+    Object.entries(statuses).map(([id, status]) => [
+      id,
+      status.rule ? status : { ...status, rule: initial.rules.find((r) => r.id === id) },
+    ]),
+  );
+}
+
 function Harness({
   initial,
   catalog = [MAIL],
@@ -45,7 +59,7 @@ function Harness({
         setValue(next);
       }}
       catalog={catalog}
-      statuses={statuses}
+      statuses={withRules(statuses, initial)}
       adminRows={adminRows}
       mode={mode}
       mayEdit={mayEdit}
@@ -82,6 +96,8 @@ async function typeRule(text: string) {
 
 describe("WasDarfErSection", () => {
   beforeEach(() => {
+    // jsdom has none; Radix Select scrolls its options into view.
+    Element.prototype.scrollIntoView ??= () => {};
     window.localStorage.setItem("oc8-lang", "de");
   });
 
@@ -384,21 +400,46 @@ describe("WasDarfErSection", () => {
     expect(within(screen.getByTestId("rule-card-x")).getByText(/wird geprüft/)).toBeInTheDocument();
   });
 
-  it("a new status map ends 'wird geprüft', even with the same status object", async () => {
-    const checkable: RuleStatus = { check: "checkable", detail: {} };
+  it("a new status computed for the old content still says 'wird geprüft'", async () => {
+    const old = rule({
+      id: "x",
+      scope: { connection: "email", kind: "outward" },
+      state: "never",
+      text: "x",
+    });
     const props: HarnessProps = {
-      initial: {
-        basic: "ausgewogen",
-        rules: [
-          rule({
-            id: "x",
-            scope: { connection: "email", kind: "outward" },
-            state: "never",
-            text: "x",
-          }),
-        ],
-      },
-      statuses: { x: checkable },
+      initial: { basic: "ausgewogen", rules: [old] },
+      statuses: { x: { check: "checkable", detail: {}, rule: old } },
+    };
+    const { rerender } = renderSection(props);
+    const card = await screen.findByTestId("rule-card-x");
+    fireEvent.click(within(card).getByRole("button", { name: "Bearbeiten" }));
+    fireEvent.click(within(card).getByRole("radio", { name: /Mit Freigabe/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Fertig" }));
+    // A poll computed before the save: a new map, about the old rule.
+    rerender(
+      withLang(
+        <Harness
+          {...props}
+          statuses={{ x: { check: "checkable", detail: {}, rule: { ...old } } }}
+        />,
+      ),
+    );
+    const after = screen.getByTestId("rule-card-x");
+    expect(within(after).getByText(/wird geprüft/)).toBeInTheDocument();
+    expect(within(after).queryByText(/prüfbar/)).toBeNull();
+  });
+
+  it("a new status computed for the current content shows its status", async () => {
+    const old = rule({
+      id: "x",
+      scope: { connection: "email", kind: "outward" },
+      state: "never",
+      text: "x",
+    });
+    const props: HarnessProps = {
+      initial: { basic: "ausgewogen", rules: [old] },
+      statuses: { x: { check: "checkable", detail: {}, rule: old } },
     };
     const { rerender } = renderSection(props);
     const card = await screen.findByTestId("rule-card-x");
@@ -406,11 +447,71 @@ describe("WasDarfErSection", () => {
     fireEvent.click(within(card).getByRole("radio", { name: /Mit Freigabe/ }));
     fireEvent.click(within(card).getByRole("button", { name: "Fertig" }));
     expect(within(screen.getByTestId("rule-card-x")).getByText(/wird geprüft/)).toBeInTheDocument();
-    // The save's answer: a new map, its entry shared structurally.
-    rerender(withLang(<Harness {...props} statuses={{ x: checkable }} />));
+    // The save's answer: about the rule as it is now (origin and wording
+    // are no content).
+    const saved = { ...old, state: "approval" as const, origin: "copilot" as const };
+    rerender(
+      withLang(
+        <Harness {...props} statuses={{ x: { check: "uncheckable", detail: {}, rule: saved } }} />,
+      ),
+    );
     const after = screen.getByTestId("rule-card-x");
     expect(within(after).queryByText(/wird geprüft/)).toBeNull();
-    expect(within(after).getByText(/prüfbar/)).toBeInTheDocument();
+    expect(within(after).getByText(/nicht prüfbar/)).toBeInTheDocument();
+  });
+
+  it("ignores a proposal for other words or another scope", async () => {
+    const asked = rule({ id: "t1", scope: {}, text: "nur werktags", accepted: false });
+    renderSection({
+      initial: {
+        basic: "ausgewogen",
+        rules: [{ ...asked, scope: { connection: "email" } }],
+      },
+      statuses: {
+        t1: {
+          check: "pending",
+          detail: {},
+          rule: asked,
+          interpretation: {
+            rule: { id: "r", scope: { connection: "email" }, state: "never", conditions: [] },
+            understood_as_de: "E-Mail: nie",
+            understood_as_en: "E-Mail: never",
+            via: "model",
+            hints: [],
+          },
+        },
+      },
+    });
+    const card = await screen.findByTestId("rule-card-t1");
+    expect(within(card).queryByRole("button", { name: "Übernehmen" })).toBeNull();
+    expect(within(card).getByText(/wird übersetzt/)).toBeInTheDocument();
+  });
+
+  it("changing a rule's scope makes it the person's own", async () => {
+    const onChange = vi.fn();
+    renderSection({
+      initial: {
+        basic: "ausgewogen",
+        rules: [
+          rule({
+            id: "c",
+            scope: { connection: "email", kind: "outward" },
+            state: "approval",
+            origin: "copilot",
+          }),
+        ],
+      },
+      onChange,
+    });
+    const card = await screen.findByTestId("rule-card-c");
+    const scope = within(card).getByRole("combobox", { name: "Gilt für" });
+    scope.focus();
+    fireEvent.keyDown(scope, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Alles, was löscht" }));
+    expect(lastSet(onChange).rules[0]).toMatchObject({
+      scope: { connection: "email", kind: "delete" },
+      origin: "user",
+    });
   });
 
   it("editing a migrated rule makes it the person's own", async () => {
