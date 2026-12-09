@@ -2346,25 +2346,8 @@
       },
       "catalog_ref": "odoo",
       "internal_domains": [],
-      "expected": {
-        "scope": {
-          "connection": "odoo"
-        },
-        "state": "approval",
-        "conditions": [
-          {
-            "field": {
-              "source": "capa",
-              "key": "value_eur"
-            },
-            "type": "number",
-            "op": "lte",
-            "value": 5000,
-            "then": "auto"
-          }
-        ],
-        "limit": null
-      }
+      "expected": null,
+      "note": "an object noun on a connection-wide scope narrows to the action it names"
     },
     {
       "text": "bis 5000 € ist ok",
@@ -2928,6 +2911,294 @@
         "limit": null
       },
       "note": "an allow shape with its own auto word"
+    },
+    {
+      "text": "Rechnungen ohne Freigabe",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "Zahlungen selbstständig",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "payments on its own",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "invoices without approval",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "die Rechnungen selbst",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "Zahlungen bis 5000 € selbst",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "max 5 Zahlungen pro Stunde selbst",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "Mails ohne Freigabe",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "Nachrichten selbstständig",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "höchstens 20 Mails pro Tag",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an object noun on a wider scope narrows to the action it names"
+    },
+    {
+      "text": "höchstens 20 Mails pro Tag",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "email"
+        },
+        "state": null,
+        "conditions": [],
+        "limit": {
+          "max": 20,
+          "per": "day",
+          "tools": [
+            "mail_send"
+          ]
+        }
+      },
+      "note": "an object noun on the action it names"
+    },
+    {
+      "text": "Odoo: selbstständig",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail_odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a connection other than the scope's"
+    },
+    {
+      "text": "odoo ohne Freigabe",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail_odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a connection other than the scope's"
+    },
+    {
+      "text": "E-Mail: ohne Freigabe",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "mail_odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a connection other than the scope's"
+    },
+    {
+      "text": "Odoo selbstständig",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail_odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a connection other than the scope's"
+    },
+    {
+      "text": "Odoo: nie",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "mail_odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": "never",
+        "conditions": [],
+        "limit": null
+      },
+      "note": "the scope's own connection"
+    },
+    {
+      "text": "über 1.500 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": null,
+        "conditions": [
+          {
+            "field": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "type": "number",
+            "op": "gt",
+            "value": 1500,
+            "then": "approval"
+          }
+        ],
+        "limit": null
+      },
+      "note": "German text: a dot groups thousands"
+    },
+    {
+      "text": "über 1,500 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "German text: 1,500 could be 1.5"
+    },
+    {
+      "text": "above 1,500 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": null,
+        "conditions": [
+          {
+            "field": {
+              "source": "capa",
+              "key": "value_eur"
+            },
+            "type": "number",
+            "op": "gt",
+            "value": 1500,
+            "then": "approval"
+          }
+        ],
+        "limit": null
+      },
+      "note": "English text: a comma groups thousands"
+    },
+    {
+      "text": "above 1.500 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "English text: 1.500 could be 1.5"
+    },
+    {
+      "text": "max 1.500 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "language unknown: 1.500 is ambiguous"
+    },
+    {
+      "text": "max 1,500 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "language unknown: 1,500 is ambiguous"
+    },
+    {
+      "text": "bis 1.500 € on its own",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "both languages: ambiguous"
     }
   ]
 }

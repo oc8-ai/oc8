@@ -499,7 +499,7 @@ TEXT_ONLY = {
     "id": "t1",
     "scope": {"connection": "odoo"},
     "state": None,
-    "text": "Rechnungen bis 5000 € selbst, darüber fragen",
+    "text": "bis 5000 € selbst, darüber fragen",
 }
 
 

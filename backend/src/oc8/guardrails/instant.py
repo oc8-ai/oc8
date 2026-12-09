@@ -10,7 +10,10 @@ browser runs a port of this parser on the same test vectors
 
 Grammar (case-insensitive; an amount is `5000`, `5.000`, `5,000` or
 `5.000,50`, with `€`, `EUR` or `Euro` before or after -- a number without a
-currency is not an amount):
+currency is not an amount; one separator before exactly three digits,
+"1.500" or "1,500", groups thousands only in the text's own language, a dot
+in German and a comma in English, and is None otherwise or when the
+language is unclear):
 
 - "bis / bis zu / up to X €" -> amount `lte X` -> auto, state approval;
   "unter / below / under X €" the same with `lt`;
@@ -37,11 +40,13 @@ currency is not an amount):
 Restrictions are never inverted, and never loosened. On every path (no
 shape, limit, allow, lower, deny), once the shape, its state and an
 optional otherwise-marker with its state are taken out, every other word
-must be on an allowlist (`_FILLER_TOKENS`, the connection ids, and an
-action's own label only when the scope is exactly that action): a word the
-parser does not know could restrict ("verboten", "Rücksprache", "must be
-approved") or narrow ("nur Rechnungen", "nur nachts"), and a label word on
-a wider scope names an action the rule does not narrow to, so the text
+must be on an allowlist (`_FILLER_TOKENS`; the id and one-word label of the
+scope's own connection; and an action's own label and the object nouns it
+names, "Rechnungen" for "Rechnung senden", only when the scope is exactly
+that action): a word the parser does not know could restrict ("verboten",
+"Rücksprache", "must be approved") or narrow ("nur Rechnungen", "nur
+nachts"), and a label, a noun or another connection's name on a wider or
+different scope names actions the rule does not narrow to, so the text
 goes to the interpreter. Each side names one state at most (exactly one
 without a shape, or before a deny shape). Without a scope hint the parser
 never drafts "on its own" (neither the state nor a condition's `then`).
@@ -142,7 +147,7 @@ _BETWEEN = re.compile(
 )
 _LIMIT = re.compile(
     r"\b(?:höchstens|hoechstens|maximal|max\.?|at most|no more than|up to|bis zu)\s+"
-    r"(?P<n>\d+)\s+(?:[^\s\d]+\s+)?(?:pro|per|je|am|a|an|each)\s+"
+    r"(?P<n>\d+)\s+(?:(?P<what>[^\s\d]+)\s+)?(?:pro|per|je|am|a|an|each)\s+"
     r"(?P<per>tag|stunde|day|hour)\b",
     _I,
 )
@@ -232,11 +237,54 @@ class _Shape:
     end: int
     op: Op | None = None
     values: tuple[Any, ...] = ()
+    #: Words inside the shape's span that must be filler too ("höchstens
+    #: 20 Mails pro Tag").
+    words: tuple[str, ...] = ()
 
 
-def _number(raw: str) -> float | int | None:
-    """An amount as German or English writes it (module docstring)."""
+#: Words that only German or only English uses, to read "1.500" / "1,500".
+_GERMAN_WORDS: frozenset[str] = frozenset(
+    {
+        "bis", "über", "ueber", "ab", "unter", "zwischen", "und", "höchstens", "hoechstens",
+        "maximal", "weniger", "mehr", "als", "nur", "nie", "niemals", "nicht", "kein", "keine",
+        "ohne", "mit", "freigabe", "fragen", "frag", "selbst", "selbstständig", "selbständig",
+        "selbststaendig", "selbstaendig", "allein", "alleine", "automatisch", "sonst",
+        "ansonsten", "darüber", "darueber", "drüber", "andernfalls", "darf", "er", "ist",
+        "pro", "tag", "stunde", "für", "die", "der", "das", "den", "dem", "rechnungen",
+        "rechnung", "zahlungen", "zahlung", "nachrichten", "nachricht", "immer",
+    }
+)  # fmt: skip
+_ENGLISH_WORDS: frozenset[str] = frozenset(
+    {
+        "up", "to", "above", "over", "from", "below", "under", "less", "more", "than",
+        "between", "and", "at", "most", "only", "never", "not", "no", "without", "with",
+        "approval", "ask", "always", "on", "its", "own", "by", "itself", "automatically",
+        "otherwise", "else", "may", "can", "for", "the", "per", "day", "hour", "each",
+        "invoices", "invoice", "payments", "payment", "messages", "message",
+    }
+)  # fmt: skip
+
+Lang = Literal["de", "en"] | None
+
+
+def _language(text: str) -> Lang:
+    """German or English when the text uses words of only that one, else None."""
+    tokens = set(_TOKEN.findall(text.lower()))
+    de, en = bool(tokens & _GERMAN_WORDS), bool(tokens & _ENGLISH_WORDS)
+    if de == en:
+        return None
+    return "de" if de else "en"
+
+
+def _number(raw: str, lang: Lang) -> float | int | None:
+    """An amount as German or English writes it (module docstring). One
+    separator before exactly three digits ("1.500", "1,500") groups
+    thousands only in the text's own language (a dot in German, a comma in
+    English); otherwise it could be a decimal, so None."""
     text = raw.strip()
+    single = re.fullmatch(r"\d{1,3}([.,])\d{3}", text)
+    if single is not None and single.group(1) != {"de": ".", "en": ","}.get(lang or ""):
+        return None
     if re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?", text):
         text = text.replace(".", "").replace(",", ".")
     elif re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?", text):
@@ -252,12 +300,12 @@ def _number(raw: str) -> float | int | None:
     return int(value) if value.is_integer() else value
 
 
-def _amount(raw: str) -> float | int | None:
+def _amount(raw: str, lang: Lang) -> float | int | None:
     """The number of an amount phrase that names its currency, else None."""
     if not re.search(_CUR, raw, _I):
         return None
     found = re.search(rf"(?<![\d.,])(?:{_NUM})(?![\d])", raw)
-    return _number(found.group(0)) if found else None
+    return _number(found.group(0), lang) if found else None
 
 
 def _targets(raw: str) -> list[str] | None:
@@ -284,6 +332,7 @@ def _targets(raw: str) -> list[str] | None:
 
 def _shapes(text: str) -> list[_Shape] | None:
     """Every shape the text holds, or None when one of them is malformed."""
+    lang = _language(text)
     found: list[_Shape] = []
     for m in _LIMIT.finditer(text):
         if re.search(_CUR, m.group(0), _I):
@@ -295,19 +344,21 @@ def _shapes(text: str) -> list[_Shape] | None:
                 m.start(),
                 m.end(),
                 values=(int(m.group("n")), "day" if per in ("tag", "day") else "hour"),
+                words=(m.group("what"),) if m.group("what") else (),
             )
         )
     for m in _BETWEEN.finditer(text):
         a, b = m.group("a"), m.group("b")
         if not re.search(_CUR, a + " " + b, _I):
             continue
-        low, high = _number(re.sub(_CUR, "", a, flags=_I)), _number(re.sub(_CUR, "", b, flags=_I))
+        low = _number(re.sub(_CUR, "", a, flags=_I), lang)
+        high = _number(re.sub(_CUR, "", b, flags=_I), lang)
         if low is None or high is None or not low < high:
             return None
         found.append(_Shape("between", m.start(), m.end(), "between", (low, high)))
     for pattern, kind in ((_UPPER, "upper"), (_LOWER, "lower")):
         for m in pattern.finditer(text):
-            value = _amount(m.group("a"))
+            value = _amount(m.group("a"), lang)
             if value is None:
                 continue
             word = m.group("w").lower()
@@ -373,28 +424,9 @@ class _States:
         return named[0] if named else None
 
 
-#: Words that say nothing about the state, next to an allow shape.
+#: Words that say nothing about the state or the scope, on any scope.
 _FILLER_TOKENS: frozenset[str] = frozenset(
     {
-        # what the action is about
-        "zahlungen",
-        "zahlung",
-        "rechnungen",
-        "rechnung",
-        "mails",
-        "mail",
-        "e-mails",
-        "e-mail",
-        "emails",
-        "email",
-        "nachrichten",
-        "nachricht",
-        "payments",
-        "payment",
-        "invoices",
-        "invoice",
-        "messages",
-        "message",
         # who may
         "darf",
         "er",
@@ -423,6 +455,20 @@ _FILLER_TOKENS: frozenset[str] = frozenset(
         "euros",
     }
 )
+#: What an action is about, one group per object. A noun is filler only on
+#: a scope of exactly one action whose label names its object ("Rechnungen"
+#: on "Rechnung senden"); on a wider scope it narrows to the actions it
+#: names, which the rule would not.
+_OBJECT_NOUNS: tuple[frozenset[str], ...] = (
+    frozenset({"rechnung", "rechnungen", "invoice", "invoices"}),
+    frozenset({"zahlung", "zahlungen", "payment", "payments"}),
+    frozenset(
+        {
+            "mail", "mails", "e-mail", "e-mails", "email", "emails",
+            "nachricht", "nachrichten", "message", "messages",
+        }
+    ),
+)  # fmt: skip
 #: "on its own" and its kin: the only state an allow shape's own words say.
 _AUTO_TOKENS: frozenset[str] = frozenset(
     {
@@ -445,18 +491,29 @@ _TOKEN = re.compile("[^\\s,.;:!?()\"\u201e\u201c\u201d'\u201a\u2018\u2019\u2013\
 
 
 def _filler(catalog: Sequence[ConnectionActions], scope: RuleScope) -> frozenset[str]:
-    """The filler words for a rule on `scope`: `_FILLER_TOKENS`, the
-    connection ids, and -- only on a scope of exactly one action -- that
-    action's own label. A label word is never filler anywhere else: a label
-    can say "sperren" or "löschen", and on a wider scope it would name an
-    action the rule does not narrow to."""
+    """The filler words for a rule on `scope`: `_FILLER_TOKENS`; the scope's
+    own connection id and (when one word) its label; and -- only on a scope
+    of exactly one action -- that action's own label and the object nouns
+    it names. Anything else is never filler: another connection's name
+    names a scope the rule is not on, a label can say "sperren" or
+    "löschen", and a noun ("Rechnungen") on a wider scope names actions the
+    rule does not narrow to."""
     words: set[str] = set(_FILLER_TOKENS)
-    words.update(c.connection.lower() for c in catalog)
+    conn = next((c for c in catalog if c.connection == scope.connection), None)
+    if conn is None:
+        return frozenset(words)
+    words.add(conn.connection.lower())
+    label = _TOKEN.findall(conn.label.lower())
+    if len(label) == 1:
+        words.add(label[0])
     if scope.tool is not None:
-        conn = next((c for c in catalog if c.connection == scope.connection), None)
-        action = next((a for a in conn.actions if a.tool == scope.tool), None) if conn else None
+        action = next((a for a in conn.actions if a.tool == scope.tool), None)
         if action is not None:
-            words.update(_TOKEN.findall(action.label.lower()))
+            named = set(_TOKEN.findall(action.label.lower()))
+            words.update(named)
+            for nouns in _OBJECT_NOUNS:
+                if nouns & named:
+                    words.update(nouns)
     return frozenset(words)
 
 
@@ -805,7 +862,14 @@ def parse_instant(
         return None  # "sonst bis 5000 € nie": the otherwise of what?
     first = _states(head)
     other = _states(tail) if tail is not None else None
-    words = _filler(catalog, scope_hint or RuleScope())
+    # The filler words belong to the scope the rule is on: the hint, else
+    # the one connection the text names.
+    on = scope_hint if scope_hint is not None else _named_scope(norm, catalog)
+    if on is None:
+        return None  # two connections named: which one?
+    words = _filler(catalog, on)
+    if shape is not None and not all(w.lower() in words for w in shape.words):
+        return None  # "höchstens 20 Zahlungen pro Tag" on all of Odoo
     # Every path: once the shape and the states are taken out, every word
     # left must be filler. A word the parser does not know could narrow
     # ("nur Rechnungen") or forbid ("verboten"), so the interpreter decides.
