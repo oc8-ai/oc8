@@ -1,0 +1,808 @@
+// An agent's rules ("Was darf er?") in the browser: the types the API speaks
+// (`AgentGuardrailsDTO`, `RuleDTO`, ... -- camelCase on the wire), the basic
+// setting's table, what one action row shows, and the pure catalog helpers
+// the instant parser (`guardrail-instant-parse.ts`) and the rule form share.
+//
+// Mirrors backend `oc8.guardrails.model`, `.catalog` (`scope_actions`,
+// `scope_fields`), `.evaluate` (`basic_state`, `kinds_of`, `rule_applies`),
+// `.status.check_rule` and `.instant` (`understood_as`, `draft_hints`). The
+// backend stays the authority: everything here is for display and for
+// drafting, and every rule is checked again on save.
+
+export type State = "auto" | "approval" | "never";
+export type BasicSetting = "vorsichtig" | "ausgewogen" | "selbststaendig";
+export type ActionKind = "read" | "change" | "write" | "outward" | "delete";
+export type RiskTier = "read" | "write" | "outward" | "destructive" | "irreversible";
+export type FieldType = "number" | "text" | "choice" | "date" | "boolean";
+export type Op =
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "between"
+  | "eq"
+  | "neq"
+  | "ends_with"
+  | "contains"
+  | "one_of"
+  | "not_one_of"
+  | "before"
+  | "after"
+  | "within_days";
+export type RuleCheck = "pending" | "checkable" | "uncheckable";
+
+/** Where a condition's value comes from (`FieldRef`). Only the keys that are
+ *  set; the API may send the others as null. */
+export interface FieldRef {
+  source: "arg" | "capa" | "record";
+  path?: string | null;
+  key?: string | null;
+  checkPath?: Record<string, unknown> | null;
+}
+
+export interface RuleCondition {
+  field: FieldRef;
+  type: FieldType;
+  op: Op;
+  value: unknown;
+  /** The state when the condition matches; null inherits the rule's state. */
+  then?: State | null;
+}
+
+export interface RuleLimit {
+  max: number;
+  per: "day" | "hour";
+  tools?: string[] | null;
+}
+
+export interface RuleScope {
+  connection?: string | null;
+  tool?: string | null;
+  kind?: ActionKind | null;
+  exceptTools?: string[];
+  ownAction?: string | null;
+}
+
+export type RuleOrigin = "user" | "copilot" | "migrated" | "approval_card";
+
+/** One rule as `agent.guardrails` stores it (camelCase, as `PUT` takes it). */
+export interface GuardrailRule {
+  id: string;
+  scope: RuleScope;
+  state: State | null;
+  conditions: RuleCondition[];
+  limit?: RuleLimit | null;
+  text?: string | null;
+  understoodAs?: string | null;
+  accepted: boolean;
+  origin: RuleOrigin;
+  riskAcknowledged?: boolean;
+  yieldsToConditions?: boolean;
+}
+
+export interface GuardrailSet {
+  schemaVersion?: 1;
+  basic: BasicSetting;
+  rules: GuardrailRule[];
+}
+
+/** A rule's status (`RuleStatusInfoDTO`); `interpretation` is the background
+ *  interpreter's proposal for a text-only rule, in the stored snake_case form
+ *  (`status._draft_json`). */
+export interface RuleStatus {
+  check: RuleCheck;
+  detail: Record<string, unknown>;
+  interpretation?: Record<string, unknown> | null;
+  inEffect?: boolean;
+  needsReconfirm?: boolean;
+}
+
+export interface RuleWithStatus extends GuardrailRule {
+  status: RuleStatus;
+  /** The admin's (a personal frame's limit copied by migration 0162). */
+  locked?: boolean;
+}
+
+export interface FieldOption {
+  ref: FieldRef;
+  label: string;
+  type: FieldType;
+  ops: Op[];
+  enumValues?: string[];
+}
+
+export interface ActionEntry {
+  tool: string;
+  label: string;
+  kind: ActionKind;
+  tier: RiskTier;
+  right: string;
+  fields: FieldOption[];
+  /** From the API: the state the action has now, and why. */
+  state?: State;
+  stateSource?: string;
+  ruleCount?: number;
+  /** The admin withholds it. */
+  locked?: boolean;
+}
+
+export interface ConnectionActions {
+  connection: string;
+  label: string;
+  actions: ActionEntry[];
+  connectionFields: FieldOption[];
+  schemaKnown: boolean;
+}
+
+export interface AdminRow {
+  connection: string;
+  tool?: string | null;
+  kind?: ActionKind | null;
+  state: State;
+  /** A short code: `off`, `no_read`, `no_change`, `only:<tools>`,
+   *  `approval_from_eur:<n>`, `approval`, `condition`, `limit:<max>/<per>`. */
+  note: string;
+}
+
+export interface AgentGuardrails {
+  basic: BasicSetting;
+  rules: RuleWithStatus[];
+  actions: ConnectionActions[];
+  adminRows: AdminRow[];
+  mayEdit: boolean;
+  internalDomains: string[];
+}
+
+/** A rule read from free text, never accepted, with what it was understood
+ *  as (`instant.RuleDraft`). `hints` are codes the browser words. */
+export interface RuleDraft {
+  rule: GuardrailRule;
+  understoodAsDe: string;
+  understoodAsEn: string;
+  via: "instant" | "model";
+  hints: string[];
+}
+
+/** The hint on a deny of a whole address (decision 7). */
+export const EXACT_ADDRESS_DENY = "exact_address_deny";
+
+// -- the basic setting ----------------------------------------------------------
+
+const AUTO_TIERS: Record<BasicSetting, ReadonlySet<RiskTier>> = {
+  vorsichtig: new Set(["read"]),
+  ausgewogen: new Set(["read", "write"]),
+  selbststaendig: new Set(["read", "write", "outward"]),
+};
+
+/** What an action of `tier` does under the basic setting alone
+ *  (`evaluate.basic_state`): never `never`, and never `auto` for deleting or
+ *  irreversible actions. */
+export function basicState(basic: BasicSetting, tier: RiskTier): State {
+  return AUTO_TIERS[basic].has(tier) ? "auto" : "approval";
+}
+
+export const STATE_RANK: Record<State, number> = { auto: 0, approval: 1, never: 2 };
+
+// -- comparisons ----------------------------------------------------------------
+
+/** Which comparisons a condition may use on a field of each type
+ *  (`model.OPS_BY_TYPE`). */
+export const OPS_BY_TYPE: Record<FieldType, readonly Op[]> = {
+  number: ["gt", "gte", "lt", "lte", "between", "eq", "neq"],
+  text: ["eq", "neq", "ends_with", "contains", "one_of", "not_one_of"],
+  choice: ["eq", "neq", "one_of", "not_one_of"],
+  date: ["before", "after", "between", "within_days"],
+  boolean: ["eq", "neq"],
+};
+
+/** The comparisons the rule form offers (`model.UI_OPS_BY_TYPE`), in the
+ *  order the form lists them. */
+export const UI_OPS_BY_TYPE: Record<FieldType, readonly Op[]> = {
+  number: ["gt", "lt", "between"],
+  text: ["eq", "ends_with", "contains"],
+  choice: ["one_of"],
+  date: ["before", "after", "within_days"],
+  boolean: ["eq"],
+};
+
+type T = (en: string, de: string) => string;
+
+/** A comparison in words ("über", "endet auf"). */
+export function opLabel(op: Op, t: T): string {
+  switch (op) {
+    case "gt":
+      return t("over", "über");
+    case "gte":
+      return t("from", "ab");
+    case "lt":
+      return t("under", "unter");
+    case "lte":
+      return t("up to", "bis");
+    case "between":
+      return t("between", "zwischen");
+    case "eq":
+      return t("is", "ist");
+    case "neq":
+      return t("is not", "ist nicht");
+    case "ends_with":
+      return t("ends with", "endet auf");
+    case "contains":
+      return t("contains", "enthält");
+    case "one_of":
+      return t("is one of", "ist einer von");
+    case "not_one_of":
+      return t("is none of", "ist keiner von");
+    case "before":
+      return t("before", "vor");
+    case "after":
+      return t("after", "nach");
+    case "within_days":
+      return t("within … days", "innerhalb von … Tagen");
+  }
+}
+
+/** The arg fields that carry recipients (`instant._RECIPIENT_PATHS`). */
+export const RECIPIENT_PATHS: ReadonlySet<string> = new Set([
+  "to",
+  "recipient",
+  "recipients",
+  "email",
+  "cc",
+  "bcc",
+]);
+
+/** Whether `field` holds mail addresses: a recipient argument or the capa's
+ *  recipient domain. */
+export function isAddressField(field: FieldOption | FieldRef): boolean {
+  const ref = "ref" in field ? field.ref : field;
+  if (ref.source === "arg") return RECIPIENT_PATHS.has((ref.path ?? "").toLowerCase());
+  return ref.source === "capa" && ref.key === "recipient_domain";
+}
+
+/** Whether a condition's `then` would loosen its rule
+ *  (`evaluate._loosens`). */
+export function loosens(then: State | null | undefined, ruleState: State | null): boolean {
+  if (then == null) return false;
+  return then === "auto" || (ruleState !== null && STATE_RANK[then] < STATE_RANK[ruleState]);
+}
+
+/** The comparisons the form offers for `field` in a condition whose match
+ *  says `then` on a rule whose base state is `ruleState`: `UI_OPS_BY_TYPE`,
+ *  never `contains` where a match would loosen the rule on an address (any
+ *  address with the text in it would pass). */
+export function offeredOps(
+  field: FieldOption,
+  then: State | null | undefined,
+  ruleState: State | null,
+): Op[] {
+  const ops = [...UI_OPS_BY_TYPE[field.type]];
+  if (isAddressField(field) && loosens(then ?? ruleState, ruleState)) {
+    return ops.filter((op) => op !== "contains");
+  }
+  return ops;
+}
+
+// -- the catalog ------------------------------------------------------------------
+
+const TIER_KIND: Partial<Record<RiskTier, ActionKind>> = {
+  write: "write",
+  outward: "outward",
+  destructive: "delete",
+  irreversible: "delete",
+};
+
+/** The kinds an action of `tier` and `right` has (`evaluate.kinds_of`). */
+export function kindsOf(tier: RiskTier, right: string): Set<ActionKind> {
+  const kinds = new Set<ActionKind>([right === "read" ? "read" : "change"]);
+  const tierKind = TIER_KIND[tier];
+  if (tierKind) kinds.add(tierKind);
+  return kinds;
+}
+
+/** The actions of `conn` a rule on `scope` covers (`catalog.scope_actions`). */
+export function scopeActions(scope: RuleScope, conn: ConnectionActions): ActionEntry[] {
+  const except = scope.exceptTools ?? [];
+  return conn.actions.filter((action) => {
+    if (scope.tool != null && action.tool !== scope.tool) return false;
+    if (except.includes(action.tool)) return false;
+    if (scope.kind != null && !kindsOf(action.tier, action.right).has(scope.kind)) return false;
+    return true;
+  });
+}
+
+/** The key a field's value is stored under (`facts.field_key`). */
+export function fieldKey(ref: FieldRef): string {
+  if (ref.source === "arg") return `arg\u0000${ref.path ?? ""}`;
+  if (ref.source === "capa") return `capa\u0000${ref.key ?? ""}`;
+  return `record\u0000${JSON.stringify(ref.checkPath ?? null)}`;
+}
+
+function offered(scope: RuleScope, conn: ConnectionActions): Map<string, FieldOption> {
+  const out = new Map<string, FieldOption>();
+  if (scope.tool == null) {
+    for (const f of conn.connectionFields) out.set(fieldKey(f.ref), f);
+  }
+  for (const action of scopeActions(scope, conn)) {
+    for (const option of action.fields) {
+      const key = fieldKey(option.ref);
+      if (!out.has(key)) out.set(key, option);
+    }
+  }
+  return out;
+}
+
+/** The condition fields a rule on `scope` can use (`catalog.scope_fields`):
+ *  on one action its fields; on a connection or a kind of its actions, the
+ *  connection's own fields and those of every action in scope; without a
+ *  connection only the fields every connection in scope offers. */
+export function scopeFields(
+  scope: RuleScope,
+  catalog: readonly ConnectionActions[],
+): FieldOption[] {
+  if (scope.connection != null) {
+    const conn = catalog.find((c) => c.connection === scope.connection);
+    return conn ? [...offered(scope, conn).values()] : [];
+  }
+  const inScope = catalog.filter(
+    (c) => c.actions.length === 0 || scopeActions(scope, c).length > 0,
+  );
+  if (inScope.length === 0) return [];
+  const offers = inScope.map((c) => offered(scope, c));
+  const [first, ...rest] = offers;
+  return [...first.entries()]
+    .filter(([key, option]) => rest.every((other) => other.get(key)?.type === option.type))
+    .map(([, option]) => option);
+}
+
+/** Whether `rule` applies to an action (`evaluate.rule_applies`). */
+export function ruleApplies(
+  rule: GuardrailRule,
+  connection: string,
+  action: Pick<ActionEntry, "tool" | "tier" | "right">,
+): boolean {
+  const scope = rule.scope;
+  if (scope.connection != null && scope.connection !== connection) return false;
+  if (scope.tool != null && scope.tool !== action.tool) return false;
+  if (scope.kind != null && !kindsOf(action.tier, action.right).has(scope.kind)) return false;
+  return !(scope.exceptTools ?? []).includes(action.tool);
+}
+
+/** Only the person's words so far: no state, conditions or limit. */
+export function isTextOnly(rule: GuardrailRule): boolean {
+  return rule.state === null && rule.conditions.length === 0 && rule.limit == null;
+}
+
+/** Whether `rule` is the unconditional row of exactly one action. */
+export function isRowRule(rule: GuardrailRule, connection: string, tool: string): boolean {
+  const s = rule.scope;
+  return (
+    s.connection === connection &&
+    s.tool === tool &&
+    s.kind == null &&
+    (s.exceptTools ?? []).length === 0 &&
+    s.ownAction == null &&
+    rule.state !== null &&
+    rule.conditions.length === 0 &&
+    rule.limit == null
+  );
+}
+
+/** What an action's row shows (display only: the row's own unconditional
+ *  rule, else the basic setting); `ruleCount` the other rules that apply. */
+export function rowState(
+  set: GuardrailSet,
+  conn: string,
+  action: ActionEntry,
+): { state: State; source: "basic" | "row"; ruleCount: number } {
+  const row = set.rules.find((r) => isRowRule(r, conn, action.tool));
+  const ruleCount = set.rules.filter((r) => r !== row && ruleApplies(r, conn, action)).length;
+  if (row && row.state) return { state: row.state, source: "row", ruleCount };
+  return { state: basicState(set.basic, action.tier), source: "basic", ruleCount };
+}
+
+/** Whether `inner` is no wider than `outer`: every action `inner` covers is
+ *  one `outer` covers too. The interpreter's proposal must stay within the
+ *  scope the person picked. */
+export function scopeWithin(
+  inner: RuleScope,
+  outer: RuleScope,
+  catalog: readonly ConnectionActions[],
+): boolean {
+  if (outer.ownAction != null || inner.ownAction != null) return false;
+  if (outer.connection != null && inner.connection !== outer.connection) return false;
+  const conns = catalog.filter(
+    (c) => inner.connection == null || c.connection === inner.connection,
+  );
+  if (conns.some((c) => c.actions.length === 0)) {
+    // Unknown actions: only a literally narrower scope is within.
+    return (
+      (outer.tool == null || inner.tool === outer.tool) &&
+      (outer.kind == null || inner.kind === outer.kind) &&
+      (outer.exceptTools ?? []).every(
+        (t) => (inner.exceptTools ?? []).includes(t) || inner.tool != null,
+      )
+    );
+  }
+  for (const conn of conns) {
+    const outerTools = new Set(
+      outer.connection == null || outer.connection === conn.connection
+        ? scopeActions(outer, conn).map((a) => a.tool)
+        : [],
+    );
+    if (scopeActions(inner, conn).some((a) => !outerTools.has(a.tool))) return false;
+  }
+  return true;
+}
+
+// -- the check ----------------------------------------------------------------------
+
+const VALUE_EUR = "value_eur";
+
+function how(option: FieldOption): [string, string] {
+  if (option.ref.source === "arg") {
+    return [`Feld '${option.label}' aus dem Aufruf`, `Field '${option.label}' from the call`];
+  }
+  if (option.ref.key === VALUE_EUR) {
+    return [
+      `'${option.label}', wie die Verbindung ihn aus dem Aufruf berechnet`,
+      `'${option.label}', as the connection computes it from the call`,
+    ];
+  }
+  return [
+    `Wert '${option.label}', den die Verbindung aus dem Aufruf liest`,
+    `Value '${option.label}' the connection reads from the call`,
+  ];
+}
+
+function listingMissing(scope: RuleScope, catalog: readonly ConnectionActions[]): boolean {
+  if (scope.connection != null) {
+    return catalog.some((c) => c.connection === scope.connection && !c.schemaKnown);
+  }
+  return catalog.some((c) => !c.schemaKnown);
+}
+
+/** The rule's check status against `catalog` (`status.check_rule`, without
+ *  the hash). */
+export function checkRule(
+  rule: GuardrailRule,
+  catalog: readonly ConnectionActions[],
+): { check: RuleCheck; detail: Record<string, unknown> } {
+  const stage2 =
+    rule.scope.ownAction != null ||
+    rule.conditions.some((c) => c.field.source === "record" || c.field.checkPath != null);
+  if (stage2) return { check: "uncheckable", detail: { reason: "stage_not_available" } };
+  if (isTextOnly(rule)) return { check: "pending", detail: {} };
+  const scope = rule.scope;
+  if (catalog.length === 0) return { check: "pending", detail: { reason: "catalog_unknown" } };
+  const conn = catalog.find((c) => c.connection === scope.connection);
+  if (scope.connection != null && !conn) {
+    return {
+      check: "uncheckable",
+      detail: { reason: "unknown_tool", connection: scope.connection },
+    };
+  }
+  const inScope = conn ? [conn] : [...catalog];
+  if (inScope.some((c) => c.actions.length === 0)) {
+    return { check: "pending", detail: { reason: "catalog_unknown" } };
+  }
+  if (conn) {
+    const offeredTools = new Set(conn.actions.map((a) => a.tool));
+    const named = [...(scope.tool ? [scope.tool] : []), ...(scope.exceptTools ?? [])];
+    if (rule.limit?.tools) named.push(...rule.limit.tools);
+    const missing = named.filter((t) => !offeredTools.has(t));
+    if (missing.length > 0) {
+      return { check: "uncheckable", detail: { reason: "unknown_tool", tool: missing[0] } };
+    }
+  }
+  if (rule.limit != null && (scope.connection == null || scope.kind != null)) {
+    return { check: "uncheckable", detail: { reason: "limit_scope_unsupported" } };
+  }
+  const howDe: string[] = [];
+  const howEn: string[] = [];
+  let undecided = false;
+  if (rule.conditions.length > 0) {
+    const fields = new Map(scopeFields(scope, catalog).map((f) => [fieldKey(f.ref), f]));
+    for (const cond of rule.conditions) {
+      const option = fields.get(fieldKey(cond.field));
+      if (!option || option.type !== cond.type) {
+        if (cond.field.source === "arg" && listingMissing(scope, catalog)) {
+          undecided = true;
+          continue;
+        }
+        return { check: "uncheckable", detail: { reason: "field_not_offered" } };
+      }
+      const [de, en] = how(option);
+      if (!howDe.includes(de)) {
+        howDe.push(de);
+        howEn.push(en);
+      }
+    }
+  }
+  if (undecided) return { check: "pending", detail: { reason: "schema_unknown" } };
+  if (rule.limit != null) {
+    const per = rule.limit.per === "day" ? ["Tag", "day"] : ["Stunde", "hour"];
+    howDe.push(`Zählt die Aufrufe pro ${per[0]}`);
+    howEn.push(`Counts the calls per ${per[1]}`);
+  }
+  if (howDe.length === 0) {
+    howDe.push("Gilt für jeden Aufruf, ohne Bedingung");
+    howEn.push("Applies to every call, unconditionally");
+  }
+  return { check: "checkable", detail: { how: howDe.join("; "), how_en: howEn.join("; ") } };
+}
+
+// -- reading a rule back ----------------------------------------------------------
+
+const STATE_DE: Record<State, string> = {
+  auto: "selbstständig",
+  approval: "mit Freigabe",
+  never: "nie",
+};
+const STATE_EN: Record<State, string> = {
+  auto: "on its own",
+  approval: "with approval",
+  never: "never",
+};
+const OP_DE: Partial<Record<Op, string>> = {
+  gt: "über",
+  gte: "ab",
+  lt: "unter",
+  lte: "bis",
+  eq: "ist",
+  neq: "ist nicht",
+  ends_with: "endet auf",
+  contains: "enthält",
+  one_of: "ist einer von",
+  not_one_of: "ist keiner von",
+  before: "vor",
+  after: "nach",
+};
+const OP_EN: Partial<Record<Op, string>> = {
+  gt: "over",
+  gte: "from",
+  lt: "under",
+  lte: "up to",
+  eq: "is",
+  neq: "is not",
+  ends_with: "ends with",
+  contains: "contains",
+  one_of: "is one of",
+  not_one_of: "is none of",
+  before: "before",
+  after: "after",
+};
+const KIND_DE: Record<ActionKind, string> = {
+  read: "Alles, was liest",
+  change: "Alles, was etwas ändert",
+  write: "Alles, was schreibt",
+  outward: "Alles, was nach außen geht",
+  delete: "Alles, was löscht",
+};
+const KIND_EN: Record<ActionKind, string> = {
+  read: "Everything that reads",
+  change: "Everything that changes something",
+  write: "Everything that writes",
+  outward: "Everything that goes outward",
+  delete: "Everything that deletes",
+};
+
+function isNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** An amount as `instant._euro` writes it: "5.000 €" or "€5,000". */
+export function euro(value: unknown, de: boolean): string {
+  if (!isNumber(value)) return String(value);
+  const whole = Number.isInteger(value);
+  const text = value.toLocaleString("en-US", {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  });
+  if (de) {
+    return `${text.replace(/,/g, "_").replace(/\./g, ",").replace(/_/g, ".")} €`;
+  }
+  return `€${text}`;
+}
+
+function conditionValue(cond: RuleCondition, de: boolean): string {
+  const isEuro = cond.field.source === "capa" && cond.field.key === VALUE_EUR;
+  const one = (v: unknown) => (isEuro ? euro(v, de) : String(v));
+  if (cond.op === "between" && Array.isArray(cond.value) && cond.value.length === 2) {
+    const low = one(cond.value[0]);
+    const high = one(cond.value[1]);
+    return de ? `zwischen ${low} und ${high}` : `between ${low} and ${high}`;
+  }
+  if (cond.op === "within_days") {
+    return de ? `innerhalb von ${String(cond.value)} Tagen` : `within ${String(cond.value)} days`;
+  }
+  const listed = Array.isArray(cond.value) ? cond.value.map(one).join(", ") : one(cond.value);
+  const word = (de ? OP_DE : OP_EN)[cond.op] ?? cond.op;
+  return `${word} ${listed}`;
+}
+
+/** The scope in words ("Alle Aktionen von Odoo", "Rechnung senden (Odoo)"). */
+export function scopeText(
+  scope: RuleScope,
+  catalog: readonly ConnectionActions[],
+  de: boolean,
+): string {
+  const conn = catalog.find((c) => c.connection === scope.connection);
+  const connLabel = conn ? conn.label : (scope.connection ?? "");
+  let text: string;
+  if (scope.tool != null) {
+    const action = conn?.actions.find((a) => a.tool === scope.tool);
+    return `${action ? action.label : scope.tool} (${connLabel})`;
+  }
+  if (scope.kind != null) {
+    const kind = (de ? KIND_DE : KIND_EN)[scope.kind];
+    text = scope.connection ? `${kind} (${connLabel})` : kind;
+  } else if (scope.connection != null) {
+    text = de ? `Alle Aktionen von ${connLabel}` : `Every action of ${connLabel}`;
+  } else {
+    text = de ? "Alle Aktionen" : "Every action";
+  }
+  if ((scope.exceptTools ?? []).length > 0) {
+    text += (de ? " außer " : " except ") + (scope.exceptTools ?? []).join(", ");
+  }
+  return text;
+}
+
+/** What `rule` does, in German and in English (`instant.understood_as`),
+ *  worded from the rule itself. */
+export function understoodAs(
+  rule: GuardrailRule,
+  catalog: readonly ConnectionActions[],
+): [string, string] {
+  const labels = new Map(scopeFields(rule.scope, catalog).map((f) => [fieldKey(f.ref), f.label]));
+  const out: string[] = [];
+  for (const de of [true, false]) {
+    const states = de ? STATE_DE : STATE_EN;
+    const parts: string[] = [];
+    for (const cond of rule.conditions) {
+      const label = labels.get(fieldKey(cond.field)) ?? cond.field.path ?? cond.field.key ?? "?";
+      const then = cond.then ?? rule.state;
+      const said = then != null ? states[then] : de ? "wie bisher" : "as before";
+      parts.push(`${de ? "wenn" : "if"} ${label} ${conditionValue(cond, de)}: ${said}`);
+    }
+    if (rule.limit != null) {
+      const per = rule.limit.per === "day" ? ["Tag", "day"] : ["Stunde", "hour"];
+      const tools = rule.limit.tools?.length ? ` (${rule.limit.tools.join(", ")})` : "";
+      parts.push(
+        de
+          ? `höchstens ${rule.limit.max} pro ${per[0]}${tools}`
+          : `at most ${rule.limit.max} per ${per[1]}${tools}`,
+      );
+    }
+    if (rule.state != null) {
+      parts.push(
+        rule.conditions.length > 0
+          ? `${de ? "sonst" : "otherwise"} ${states[rule.state]}`
+          : states[rule.state],
+      );
+    }
+    out.push(`${scopeText(rule.scope, catalog, de)}: ${parts.join("; ")}`);
+  }
+  return [out[0], out[1]];
+}
+
+/** The hints a draft carries (`instant.draft_hints`): a deny of a whole
+ *  address catches only its `+tag` subaddresses. */
+export function draftHints(rule: GuardrailRule): string[] {
+  for (const cond of rule.conditions) {
+    const then = cond.then ?? rule.state;
+    const values = Array.isArray(cond.value) ? cond.value : [cond.value];
+    if (
+      then === "never" &&
+      (cond.op === "eq" || cond.op === "one_of") &&
+      values.some((v) => typeof v === "string" && v.includes("@") && !v.startsWith("@"))
+    ) {
+      return [EXACT_ADDRESS_DENY];
+    }
+  }
+  return [];
+}
+
+// -- the stored (snake_case) form -------------------------------------------------
+
+function obj(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function fieldRefFromAny(raw: unknown): FieldRef {
+  const r = obj(raw);
+  const ref: FieldRef = { source: r.source as FieldRef["source"] };
+  if (typeof r.path === "string") ref.path = r.path;
+  if (typeof r.key === "string") ref.key = r.key;
+  const checkPath = r.checkPath ?? r.check_path;
+  if (checkPath != null) ref.checkPath = checkPath as Record<string, unknown>;
+  return ref;
+}
+
+/** A rule from its stored snake_case form (or the camelCase one): the
+ *  background interpreter's proposal (`status.interpretation.rule`). */
+export function ruleFromAny(raw: unknown): GuardrailRule {
+  const r = obj(raw);
+  const s = obj(r.scope);
+  const scope: RuleScope = {};
+  if (typeof s.connection === "string") scope.connection = s.connection;
+  if (typeof s.tool === "string") scope.tool = s.tool;
+  if (typeof s.kind === "string") scope.kind = s.kind as ActionKind;
+  const except = s.exceptTools ?? s.except_tools;
+  if (Array.isArray(except) && except.length > 0) scope.exceptTools = except as string[];
+  const ownAction = s.ownAction ?? s.own_action;
+  if (typeof ownAction === "string") scope.ownAction = ownAction;
+  const limit = r.limit == null ? null : obj(r.limit);
+  return {
+    id: String(r.id ?? ""),
+    scope,
+    state: (r.state as State | null | undefined) ?? null,
+    conditions: (Array.isArray(r.conditions) ? r.conditions : []).map((c) => {
+      const cond = obj(c);
+      return {
+        field: fieldRefFromAny(cond.field),
+        type: cond.type as FieldType,
+        op: cond.op as Op,
+        value: cond.value,
+        then: (cond.then as State | null | undefined) ?? null,
+      };
+    }),
+    limit: limit
+      ? {
+          max: Number(limit.max),
+          per: limit.per as RuleLimit["per"],
+          tools: Array.isArray(limit.tools) ? (limit.tools as string[]) : null,
+        }
+      : null,
+    text: typeof r.text === "string" ? r.text : null,
+    understoodAs:
+      typeof (r.understoodAs ?? r.understood_as) === "string"
+        ? String(r.understoodAs ?? r.understood_as)
+        : null,
+    accepted: Boolean(r.accepted),
+    origin: ((r.origin as RuleOrigin | undefined) ?? "user") as RuleOrigin,
+    riskAcknowledged: Boolean(r.riskAcknowledged ?? r.risk_acknowledged),
+    yieldsToConditions: Boolean(r.yieldsToConditions ?? r.yields_to_conditions),
+  };
+}
+
+/** The interpreter's stored proposal for a text-only rule
+ *  (`status.interpretation`), or null. */
+export function draftFromInterpretation(raw: unknown): RuleDraft | null {
+  const r = obj(raw);
+  if (!r.rule) return null;
+  return {
+    rule: ruleFromAny(r.rule),
+    understoodAsDe: String(r.understood_as_de ?? r.understoodAsDe ?? ""),
+    understoodAsEn: String(r.understood_as_en ?? r.understoodAsEn ?? ""),
+    via: r.via === "instant" ? "instant" : "model",
+    hints: Array.isArray(r.hints) ? (r.hints as string[]) : [],
+  };
+}
+
+/** A rule as `PUT` takes it: no status, no lock, no nulls the strict
+ *  request would read as values. */
+export function ruleForSave(rule: GuardrailRule | RuleWithStatus): GuardrailRule {
+  const out: GuardrailRule = {
+    id: rule.id,
+    scope: rule.scope,
+    state: rule.state,
+    conditions: rule.conditions,
+    accepted: rule.accepted,
+    origin: rule.origin,
+  };
+  if (rule.limit != null) out.limit = rule.limit;
+  if (rule.text != null) out.text = rule.text;
+  if (rule.understoodAs != null) out.understoodAs = rule.understoodAs;
+  if (rule.riskAcknowledged) out.riskAcknowledged = true;
+  if (rule.yieldsToConditions) out.yieldsToConditions = true;
+  return out;
+}
+
+/** A new rule id, as the backend writes them (`r-<12 hex>`). */
+export function newRuleId(): string {
+  const bytes = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(bytes);
+  return `r-${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
