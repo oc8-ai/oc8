@@ -165,6 +165,23 @@ describe("for-each validation", () => {
     ).toEqual([expect.stringContaining("start data field")]);
   });
 
+  it("accepts a start data key with letters beyond ASCII, as Python's \\w does", () => {
+    expect(
+      problems([forEachStage({ items: "positionen_ä", itemsFromStart: true, instruction: "x" })]),
+    ).toEqual([]);
+  });
+
+  it("refuses a condition that reads a for-each stage's rows", () => {
+    const after = newStageDraft("after");
+    after.handoff.toDepartmentId = "d-finance";
+    after.condition = "$.stages.price.result.rows > 0";
+    expect(problems([assessStage(), forEachStage(), after])).toEqual([
+      expect.stringContaining("not its rows"),
+    ]);
+    after.condition = "$.stages.price.result.failed > 0";
+    expect(problems([assessStage(), forEachStage(), after])).toEqual([]);
+  });
+
   it("refuses a result field named task or named like an item field", () => {
     expect(problems([assessStage(), forEachStage({ fields: [field("Task")] })])).toEqual([
       expect.stringContaining("'task' is reserved"),

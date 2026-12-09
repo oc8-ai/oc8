@@ -111,11 +111,26 @@ export function startDataKeyProblem(rows: { key: string; value: string }[], t: T
   );
 }
 
-/** Why a value that starts with "[" cannot be started with, or null: a
- *  for-each stage reads such a start value as a JSON list. */
-export function startDataListProblem(rows: { key: string; value: string }[], t: Tr): string | null {
+/** The start data keys a for-each stage of the spec runs over (its `items`
+ *  when that is no earlier stage's result). */
+export function forEachStartKeys(spec: Record<string, unknown> | undefined): string[] {
+  const stages = (spec?.stages ?? []) as { for_each?: { items?: string } }[];
+  return stages
+    .map((s) => s.for_each?.items?.trim() ?? "")
+    .filter((k) => k !== "" && k !== "stages" && !k.startsWith("stages."));
+}
+
+/** Why a for-each stage's start value cannot be started with, or null: one
+ *  that starts with "[" is read as a JSON list. Only the `listKeys` a for-each
+ *  stage runs over are checked; any other value (e.g. "[urgent] call back")
+ *  stays text. */
+export function startDataListProblem(
+  rows: { key: string; value: string }[],
+  listKeys: string[],
+  t: Tr,
+): string | null {
   const bad = rows
-    .filter((r) => r.key.trim() && r.value.trim().startsWith("["))
+    .filter((r) => listKeys.includes(r.key.trim()) && r.value.trim().startsWith("["))
     .filter((r) => {
       try {
         return !Array.isArray(JSON.parse(r.value));

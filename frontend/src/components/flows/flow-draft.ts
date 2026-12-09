@@ -37,6 +37,9 @@ export const FOR_EACH_RESULT = [...FOR_EACH_COUNTS, "rows"];
 export const TASK_COLUMN = "task";
 /** The placeholder a for-each instruction reads the current item from. */
 const ITEM_PATH = /^item(\.|$)/;
+/** A start data key a for-each stage may run over: `[\w-]+` as Python's
+ *  Unicode `\w` reads it. */
+const START_KEY = /^[\p{L}\p{N}_-]+$/u;
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
 /** An agent or for-each stage's retries (0..3) and its time limit in minutes
@@ -256,7 +259,7 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
     problems.push(at("write the instruction.", "schreibe die Anweisung."));
   const items = fe.items.trim();
   if (fe.itemsFromStart) {
-    if (!STAGE_ID.test(items) || items === "stages") {
+    if (!START_KEY.test(items) || items === "stages") {
       problems.push(
         at(
           "name the start data field that holds the list (letters, digits, '_' and '-').",
@@ -391,6 +394,17 @@ export function flowProblems(
       problems.push(at(`the id '${s.id}' is used twice.`, `die ID '${s.id}' kommt zweimal vor.`));
     }
     seen.add(s.id);
+    // A condition compares a for-each stage's counts, never its table.
+    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.rows\b/g)) {
+      if (form.stages.some((o) => o.id === m[1] && o.kind === "for_each")) {
+        problems.push(
+          at(
+            `the condition can read only done, failed or total of for-each stage '${m[1]}', not its rows.`,
+            `die Bedingung kann von der Für-jeden-Eintrag-Stufe '${m[1]}' nur done, failed oder total lesen, nicht ihre rows.`,
+          ),
+        );
+      }
+    }
     if (s.kind === "handoff") {
       if (!s.handoff.toDepartmentId || !s.handoff.type.trim()) {
         problems.push(

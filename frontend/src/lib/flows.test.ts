@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { downloadFlowStageTable } from "@/lib/api";
-import { startData, startDataKeyProblem, startDataKeys, startDataListProblem } from "@/lib/flows";
+import {
+  forEachStartKeys,
+  startData,
+  startDataKeyProblem,
+  startDataKeys,
+  startDataListProblem,
+} from "@/lib/flows";
 
 describe("startData", () => {
   it("stores a plain number as a number", () => {
@@ -54,8 +60,10 @@ describe("startDataListProblem", () => {
   const t = (en: string) => en;
 
   it("refuses a value that starts with '[' but is no JSON list", () => {
-    expect(startDataListProblem([{ key: "lines", value: ' ["a", ' }], t)).toMatch(/lines/);
-    expect(startDataListProblem([{ key: "lines", value: "[1] x" }], t)).toMatch(/lines/);
+    expect(startDataListProblem([{ key: "lines", value: ' ["a", ' }], ["lines"], t)).toMatch(
+      /lines/,
+    );
+    expect(startDataListProblem([{ key: "lines", value: "[1] x" }], ["lines"], t)).toMatch(/lines/);
   });
 
   it("accepts a JSON list and leaves other values alone", () => {
@@ -65,9 +73,32 @@ describe("startDataListProblem", () => {
           { key: "lines", value: '[{"article": "A-1"}, {"article": "B-2"}]' },
           { key: "note", value: "a [b] c" },
         ],
+        ["lines"],
         t,
       ),
     ).toBeNull();
+  });
+});
+
+describe("forEachStartKeys", () => {
+  it("names the start keys for-each stages run over, never a stage result", () => {
+    expect(
+      forEachStartKeys({
+        stages: [
+          { id: "a", kind: "agent", agent: { instruction: "{{note}}" } },
+          { id: "fe", kind: "for_each", for_each: { items: "lines" } },
+          { id: "fe2", kind: "for_each", for_each: { items: "stages.a.result.list" } },
+        ],
+      }),
+    ).toEqual(["lines"]);
+    expect(forEachStartKeys(undefined)).toEqual([]);
+  });
+
+  it("leaves a bracketed text alone for a key no for-each stage reads", () => {
+    const t = (en: string) => en;
+    const rows = [{ key: "note", value: "[urgent] call back" }];
+    expect(startDataListProblem(rows, ["lines"], t)).toBeNull();
+    expect(startDataListProblem(rows, [], t)).toBeNull();
   });
 });
 

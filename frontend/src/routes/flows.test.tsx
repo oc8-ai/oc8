@@ -907,6 +907,22 @@ describe("CreateFlowDialog: for-each stages", () => {
     });
   });
 
+  it("shows a source since renamed as a stale, unselectable choice", async () => {
+    openDialog();
+    await listStage();
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
+    setKind(2, "For each item");
+    const items = screen.getByLabelText("Stage 2 items") as HTMLSelectElement;
+    fireEvent.change(items, { target: { value: "stages.assess.result.positions" } });
+    fireEvent.change(screen.getByLabelText("Stage 1 id"), { target: { value: "check" } });
+    const stale = within(items).getByRole("option", {
+      name: "stages.assess.result.positions (no longer a list)",
+    }) as HTMLOptionElement;
+    expect(stale.disabled).toBe(true);
+    expect(items.value).toBe("stages.assess.result.positions");
+    expect(within(items).getByRole("option", { name: "stages.check.result.positions" }));
+  });
+
   it("runs over a start data field and offers {{item}}", () => {
     openDialog();
     setKind(1, "For each item");
@@ -1039,6 +1055,19 @@ describe("FlowRunStages: for-each and attempts", () => {
     );
   });
 
+  it("says so when the download fails", async () => {
+    vi.mocked(downloadFlowStageTable).mockRejectedValue(new Error("this stage has no table"));
+    show([forEach({ status: "completed" })]);
+    fireEvent.click(
+      within(screen.getByTestId("run-stage-price")).getByRole("button", { name: "Download XLSX" }),
+    );
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Could not download the table", {
+        description: "this stage has no table",
+      }),
+    );
+  });
+
   it("offers no download before the batch exists", () => {
     show([forEach({ status: "pending", batchId: null, done: null, failed: null, total: null })]);
     const row = screen.getByTestId("run-stage-price");
@@ -1106,6 +1135,50 @@ describe("Starting a run: lists", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Start run" }));
   }
 
+  it("keeps a bracketed text as text in a flow without for-each", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            ...flow,
+            spec: {
+              trigger: { from_department_id: "d-sales" },
+              stages: [
+                { id: "a", kind: "agent", agent: { agent_id: "a-ready", instruction: "{{note}}" } },
+              ],
+            },
+          },
+        ];
+      if (path === "/flow-runs") return [];
+      if (path === "/governance") return { callerPermissions: ["flow:view", "run:start"] };
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    vi.mocked(api.post).mockResolvedValue({
+      id: "run-2",
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "running",
+      currentStages: [],
+      context: {},
+      stages: [],
+    });
+    const { FlowsPage } = await import("./flows");
+    render(<FlowsPage />, { wrapper });
+    fireEvent.click(await screen.findByText("Quote"));
+    fireEvent.click(await screen.findByRole("button", { name: "Start run" }));
+    fireEvent.change(screen.getByLabelText("Start data 1 value"), {
+      target: { value: "[urgent] call back" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith("/flow-versions/v1/start", {
+        context: { note: "[urgent] call back" },
+      }),
+    );
+  });
+
   it("asks for the for-each stage's start field and hints at JSON lists", async () => {
     await openStart();
     expect((screen.getByLabelText("Start data 1 key") as HTMLInputElement).value).toBe("lines");
@@ -1122,6 +1195,12 @@ describe("Starting a run: lists", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("lines");
     expect(api.post).not.toHaveBeenCalled();
+    // Another key's bracketed text is no list.
+    fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+    fireEvent.change(screen.getByLabelText("Start data 2 key"), { target: { value: "note" } });
+    fireEvent.change(screen.getByLabelText("Start data 2 value"), {
+      target: { value: "[urgent] call back" },
+    });
 
     vi.mocked(api.post).mockResolvedValue({
       id: "run-1",
@@ -1138,7 +1217,7 @@ describe("Starting a run: lists", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() =>
       expect(api.post).toHaveBeenCalledWith("/flow-versions/v1/start", {
-        context: { lines: '["a", "b"]' },
+        context: { lines: '["a", "b"]', note: "[urgent] call back" },
       }),
     );
   });

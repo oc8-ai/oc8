@@ -493,6 +493,17 @@ function StageEditor({
                   {src.path}
                 </option>
               ))}
+              {!stage.forEach.itemsFromStart &&
+                stage.forEach.items &&
+                !sources.some((src) => src.path === stage.forEach.items) && (
+                  // A source since renamed or removed: shown, not offered.
+                  <option value={stage.forEach.items} disabled>
+                    {t(
+                      `${stage.forEach.items} (no longer a list)`,
+                      `${stage.forEach.items} (keine Liste mehr)`,
+                    )}
+                  </option>
+                )}
               <option value={FROM_START}>{t("A start data field…", "Ein Startdaten-Feld…")}</option>
             </select>
             {stage.forEach.itemsFromStart && (

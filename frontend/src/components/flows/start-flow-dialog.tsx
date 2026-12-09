@@ -14,6 +14,7 @@ import {
 import {
   describeFlowRefusal,
   startData,
+  forEachStartKeys,
   startDataKeyProblem,
   startDataKeys,
   startDataListProblem,
@@ -56,7 +57,8 @@ export function StartFlowDialog({
     setRows((all) => all.map((r, j) => (j === i ? { ...r, ...over } : r)));
 
   const submit = () => {
-    const problem = startDataKeyProblem(rows, t) ?? startDataListProblem(rows, t);
+    const problem =
+      startDataKeyProblem(rows, t) ?? startDataListProblem(rows, forEachStartKeys(spec), t);
     if (problem) {
       setRefusal({ message: problem, lines: [] });
       return;

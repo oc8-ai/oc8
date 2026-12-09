@@ -200,7 +200,12 @@ function ForEach({ stage, runId }: { stage: FlowStageDTO; runId?: string }) {
     try {
       saveDownload(await downloadFlowStageTable(runId, stage.id, format));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(
+        t("Could not download the table", "Tabelle konnte nicht heruntergeladen werden"),
+        {
+          description: err instanceof Error ? err.message : String(err),
+        },
+      );
     }
   }
 
