@@ -628,3 +628,31 @@ async def test_polled_event_trigger_listens_on_the_hirers_login_never_the_source
             select(m.AgentToolAccess).where(m.AgentToolAccess.agent_id == copy.id)
         )
         assert access is not None and access.credential_id == hirers_login
+
+
+async def test_a_copy_stores_its_departments_rules(app_session: AppSessionFactory) -> None:
+    """A copy is a hire like any other: it starts from its department's frame
+    and its narrowing, converted to rules before v1 (`start_template_rules`),
+    never from `{}` -- which would read the live shared frame instead."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        copy = await _copy(db, w)
+        rules = copy.guardrails.get("rules")
+        assert copy.guardrails.get("basic") and rules
+        assert any(
+            r["scope"].get("connection") == "github_mcp"
+            and r["scope"].get("kind") == "change"
+            and r["state"] == "never"
+            for r in rules
+        )
+        v1 = await db.get(m.AgentVersion, copy.current_version_id)
+        assert v1 is not None and v1.payload["guardrails"] == copy.guardrails
+        statuses = (
+            await db.execute(
+                select(m.AgentGuardrailRuleStatus.rule_id).where(
+                    m.AgentGuardrailRuleStatus.agent_id == copy.id
+                )
+            )
+        ).scalars()
+        assert set(statuses) == {r["id"] for r in rules}
