@@ -20,7 +20,9 @@ Sound, not complete: anything it cannot prove counts as looser.
   still accepted. A rule of that kind that is new, or accepted since, must
   not loosen: no condition whose `then` is milder than its own state or
   `auto`, and no own-action rule that says `auto` (it would rank above the
-  generic tool's row). The static view leaves own-action rules out
+  generic tool's row). Removing a confirmed own-action rule counts as
+  looser too: its calls fall back to the generic tool's row, which may be
+  milder. The static view leaves own-action rules out
   (`evaluate.static_state`), so this is where they are judged. An own
   action's id pins its signature, so a changed signature is a changed
   scope: new content. A confirmed rule whose own action was missing (a

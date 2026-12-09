@@ -28,10 +28,14 @@ is that own action (`CallFacts.own_actions`, an exact signature match), and
 there it ranks above the generic tool's row. A rule whose own action the set
 lacks (dropped by lenient parsing, never saved) or whose scope names another
 connection or tool than its own action dangles: it is never a match, and it
-floors every call of its connection and tool at approval (or `never`),
-whatever its specificity. The static view (`static_state`, offering a tool
-and showing its row) ignores the rules of known own actions, unless it is
-asked for one own action's row.
+floors every call of its connection and tool at approval, or at `never`
+when it says `never` anywhere (its state or any condition's `then`: whether
+the call is the own action cannot be told), whatever its specificity. A
+known own-action rule floors the same way when the call's own actions are
+unknown (`CallFacts.own_actions` is None: the caller did not ask). The
+static view (`static_state`, offering a tool and showing its row) ignores
+the rules of known own actions, unless it is asked for one own action's
+row.
 
 On a destructive or irreversible call no rule says `auto` unless it is a
 tool or own-action row the owner acknowledged the risk on; the basic setting
@@ -155,13 +159,14 @@ def rule_applies(
     connection: str,
     tool: str,
     kinds: frozenset[ActionKind],
-    own_actions: frozenset[str] = frozenset(),
+    own_actions: frozenset[str] | None = frozenset(),
     known_own: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether the rule speaks for a call of `tool` on `connection`. A rule
     on an own action in `known_own` applies only when the call is that own
-    action (`own_actions`); one on an unknown own action applies by its
-    connection and tool (it dangles: doubt)."""
+    action (`own_actions`); one on an unknown own action, or any own-action
+    rule when the call's own actions are unknown (None), applies by its
+    connection and tool (doubt)."""
     scope = rule.scope
     if scope.connection is not None and scope.connection != connection:
         return False
@@ -169,7 +174,7 @@ def rule_applies(
         return False
     if scope.kind is not None and scope.kind not in kinds:
         return False
-    if scope.own_action is not None and scope.own_action in known_own:
+    if scope.own_action is not None and scope.own_action in known_own and own_actions is not None:
         return scope.own_action in own_actions
     return tool not in scope.except_tools
 
@@ -229,10 +234,13 @@ def _own(
     """One applicable rule's own verdict, before precedence. On a risky call
     an `auto` condition of a rule not cleared for it does not match: it
     would be capped anyway, and as a match it would outrank other rows. A
-    dangling own-action rule is a doubt floor, never a match."""
+    dangling own-action rule (or one on a call whose own actions are
+    unknown) is a doubt floor, never a match, and `never` on any `never`."""
     spec = specificity(rule.scope)
     if dangling:
         state = stricter("approval", rule.state or "approval")
+        if any(c.then == "never" for c in rule.conditions):
+            state = "never"
         return _Candidate(spec, False, state, rule, "doubt", floor=True)
     outcomes = [
         (c, judge(c, c.then is not None and _loosens(c.then, rule))) for c in rule.conditions
@@ -325,7 +333,7 @@ def _resolve(
     tier: RiskTier,
     right: str,
     judge: _Judge,
-    own_actions: frozenset[str],
+    own_actions: frozenset[str] | None,
 ) -> Verdict:
     kinds = kinds_of(tier, right)
     cands: list[_Candidate] = []
@@ -345,7 +353,7 @@ def _resolve(
             in_effect(rule, statuses.get(rule.id)),
             judge,
             risky=tier in _RISKY,
-            dangling=rule.scope.own_action is not None and not known,
+            dangling=rule.scope.own_action is not None and (not known or own_actions is None),
         )
         if cand is not None:
             cands.append(cand)

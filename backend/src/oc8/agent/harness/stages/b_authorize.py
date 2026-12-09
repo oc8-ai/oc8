@@ -417,6 +417,9 @@ def _rules_decision(
         value_spec=value_spec,
         attribute_specs=guardrail_attribute_specs,
         refs=refs,
+        # No `own_actions` (nor `record_values`) yet: the call's own actions
+        # stay unknown, so an own-action rule floors instead of being
+        # skipped. Stage 2 Task 4 passes the set's own actions.
     )
     return decide_connection_call(
         guardrails,

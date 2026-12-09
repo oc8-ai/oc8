@@ -751,6 +751,7 @@ _SCOPES: list[dict[str, Any]] = [
     {"connection": "mail", "except_tools": ["mail_reply"]},
 ]
 _COND_THEN: list[State] = ["auto", "approval", "never"]
+_DANGLING: dict[str, Any] = {"connection": "mail", "tool": "mail_send", "own_action": "oa_gone"}
 _BASICS: list[BasicSetting] = ["vorsichtig", "ausgewogen", "selbststaendig"]
 _FIRMA = ["a@firma.de", "b@firma.de"]
 _EVIL = ["x@evil.com"]
@@ -783,6 +784,13 @@ def _variants() -> list[tuple[GuardrailRule, bool]]:
         # Inherit: a condition without `then`.
         add(scope, "approval", conditions=[value_cond("gt", 100, None)])
         add(scope, None, conditions=[value_cond("gt", 100, None)])
+    # A dangling own-action rule (its own action is not in the set): a
+    # doubt floor whatever the call's values, `never` on any `never`.
+    for state in STATES:
+        add(_DANGLING, state)
+    for then in _COND_THEN:
+        add(_DANGLING, None, conditions=[value_cond("gt", 100, then)])
+        add(_DANGLING, "auto", both=False, conditions=[to_cond("ends_with", "@firma.de", then)])
     # A base state with a different `then`, on a number and on recipients.
     for state, then in itertools.permutations(STATES, 2):
         for scope in (ACTION, CONNECTION, OUTWARD):
@@ -816,6 +824,8 @@ def _outcome(c: Any, r: GuardrailRule, scenario: str) -> str:
 
 def _own_never(r: GuardrailRule, e: bool, scenario: str) -> bool:
     """Whether the rule on its own says never, per the spec."""
+    if r.scope.own_action is not None:  # dangling: any `never` holds
+        return r.state == "never" or any(c.then == "never" for c in r.conditions)
     outcomes = [(c, _outcome(c, r, scenario)) for c in r.conditions]
     if not e:
         return r.state == "never" or any(
@@ -855,6 +865,8 @@ def test_exhaustive_never_dominates(tier: RiskTier, basic: BasicSetting) -> None
             if any(_own_never(r, e, name) for r, e in applicable):
                 assert v.state == "never", ctx
             for r, e in applicable:
+                if r.scope.own_action is not None:
+                    assert v.state != "auto", ctx
                 if not e and _can_tighten(r):
                     floor = stricter("approval", r.state or "approval")
                     assert STATE_RANK[v.state] >= STATE_RANK[floor], ctx
@@ -1173,3 +1185,36 @@ def test_record_condition_without_value_is_doubt() -> None:
     v = run(loosening, rec_facts(FieldValue(True, True, [1000])))
     assert v.state == "approval"
     assert run(loosening, rec_facts(FieldValue(True, True, 1000.0))).state == "auto"
+
+
+def test_unknown_own_action_facts_floor_a_known_own_action_rule() -> None:
+    """Facts that never asked which own actions the call is (a caller that
+    does not pass the set's own actions) must not skip an own-action rule:
+    `never` stays `never`, anything else needs approval."""
+    unknown = CallFacts("odoo", "call_method", "write", "modify", {})
+    assert unknown.own_actions is None
+    v = run(own_set(rule("o", OWN, "never")), unknown)
+    assert (v.state, v.rule_id) == ("never", "o")
+    for state in ("auto", "approval"):
+        gs = own_set(rule("g", GENERIC, "auto"), rule("o", OWN, state), basic="selbststaendig")
+        v = run(gs, unknown)
+        assert (v.state, v.source, v.rule_id) == ("approval", "doubt", "o")
+    # Computed and empty: the call is no own action, the generic row decides.
+    gs = own_set(rule("g", GENERIC, "auto"), rule("o", OWN, "never"))
+    assert run(gs, odoo(own=frozenset())).state == "auto"
+
+
+def test_a_dangling_own_action_rule_honours_a_never_condition() -> None:
+    """Whether the call is the own action cannot be told, so a `never`
+    condition holds whatever the call's values."""
+    missing = {**GENERIC, "own_action": "oa_missing"}
+    gs = own_set(
+        rule("o", missing, "auto", conditions=[value_cond("gt", 1000, "never")]),
+        basic="selbststaendig",
+    )
+    for values in (money(5000), money(5), money(None), {}):
+        v = run(gs, odoo(own=frozenset(), values=values))
+        assert (v.state, v.rule_id) == ("never", "o")
+    unknown = CallFacts("odoo", "call_method", "write", "modify", money(5))
+    gs = own_set(rule("o", OWN, None, conditions=[value_cond("gt", 1000, "never")]))
+    assert run(gs, unknown).state == "never"

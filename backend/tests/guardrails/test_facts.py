@@ -260,3 +260,22 @@ def test_call_facts_names_the_matching_own_actions() -> None:
     assert got.own_actions == frozenset({confirm.id})
     assert _odoo({"model": "sale.order"}, own_actions=[confirm]).own_actions == frozenset()
     assert _odoo(dict(match)).own_actions == frozenset()
+
+
+def test_own_actions_are_unknown_unless_computed() -> None:
+    """Without the set's own actions the call's own actions are unknown
+    (None), never "none match": an own-action rule then floors."""
+    got = call_facts(
+        connection="odoo",
+        tool="call_method",
+        tier="write",
+        right="modify",
+        arguments={"model": "sale.order"},
+        input_schema=None,
+        value_spec=None,
+        attribute_specs=[],
+        refs=[],
+    )
+    assert got.own_actions is None
+    assert CallFacts("odoo", "call_method", "write", "modify", {}).own_actions is None
+    assert _odoo({"model": "sale.order"}, own_actions=[]).own_actions == frozenset()

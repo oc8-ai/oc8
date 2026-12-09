@@ -25,7 +25,10 @@ for every element without a value, so one unreadable recipient is doubt,
 never a silently dropped one.
 
 `CallFacts.own_actions` names the own actions the call is
-(`own_actions.matching`, exact and type-strict, never through a list).
+(`own_actions.matching`, exact and type-strict, never through a list), or
+is None when the caller did not pass the set's own actions: unknown, which
+the evaluator treats as doubt (an own-action rule floors), never as "none
+match". Only a computed set, even an empty one, says which match.
 """
 
 from __future__ import annotations
@@ -53,8 +56,8 @@ class CallFacts:
     tier: RiskTier
     right: Literal["read", "modify"]
     values: Mapping[tuple[str, str], FieldValue]
-    #: The ids of the own actions the call is.
-    own_actions: frozenset[str] = frozenset()
+    #: The ids of the own actions the call is; None: not known (doubt).
+    own_actions: frozenset[str] | None = None
 
 
 #: No looked-up record values (an immutable default).
@@ -205,11 +208,12 @@ def call_facts(
     attribute_specs: Sequence[Mapping[str, Any]],
     refs: Iterable[FieldRef],
     record_values: Mapping[tuple[str, str], FieldValue] = _NO_RECORD_VALUES,
-    own_actions: Sequence[OwnAction] = (),
+    own_actions: Sequence[OwnAction] | None = None,
 ) -> CallFacts:
     """Resolve every field in `refs` for this call, and which of
     `own_actions` it is; see the module docstring. `record_values`: what
-    the lookups before the call found, by `field_key`."""
+    the lookups before the call found, by `field_key`. `own_actions`: the
+    set's own actions; None leaves the call's own actions unknown."""
     values: dict[tuple[str, str], FieldValue] = {}
     for ref in refs:
         key = field_key(ref)
@@ -231,5 +235,9 @@ def call_facts(
         tier=tier,
         right="read" if right == "read" else "modify",
         values=values,
-        own_actions=matching(own_actions, connection=connection, tool=tool, arguments=arguments),
+        own_actions=(
+            None
+            if own_actions is None
+            else matching(own_actions, connection=connection, tool=tool, arguments=arguments)
+        ),
     )
