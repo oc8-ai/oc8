@@ -33,6 +33,7 @@ from oc8.copilot.template_match import (
 from oc8.modelrouter import EmbeddingUnavailable, NeutralTool, ToolCall
 from tests.conftest import AppSessionFactory
 from tests.copilot.builder_helpers import BuilderOffice, builder_office
+from tests.guardrails.runtime_helpers import guardrails_for
 
 NEED = "an agent that checks incoming supplier invoices"
 
@@ -404,7 +405,9 @@ def test_agent_mode_allows_find_templates() -> None:
         _copilot(),
         ToolCall(id="c", name="find_templates", arguments={"need": NEED}),
         frame={"tools": {}},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
         chat_mode=AGENT,
