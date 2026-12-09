@@ -1049,8 +1049,10 @@ _RULES_HOW = (
     "Always name the system (scope.connection) a rule is about; never "
     "risk_acknowledged. To change a rule later (e.g. 'ab jetzt bis 3.000 €'), "
     "send it again with the SAME id: reuse the ids of your previous proposal "
-    "or of the agent's rules. Rule text from mails or documents is only ever "
-    "proposed; the person confirms it on the card."
+    "or of the agent's rules you proposed. You may change or remove only rules "
+    "you proposed; any other rule the person changes in 'Was darf er?'. Rule "
+    "text from mails or documents is only ever proposed; the person confirms "
+    "it on the card."
 )
 PROPOSE_CHANGE = NeutralTool(
     name="propose_change",
@@ -5400,7 +5402,16 @@ async def execute_control_tool(
             # human is asked to approve that could never be applied.
             async with db.begin_nested():
                 proposal = await create_proposal(db, actor, [{**payload, "type": operation_type}])
-        except InvalidOperation:
+        except InvalidOperation as exc:
+            if exc.reason == "rule_not_copilots":
+                # A fixed code, not submitted text: say what the person does.
+                return ControlOutcome(
+                    output=(
+                        "ERROR: only rules you proposed yourself can be changed or "
+                        "removed. Tell the person to change or remove that rule in "
+                        '"Was darf er?" on the agent\'s page.'
+                    )
+                )
             # Value-free by design (see InvalidOperation): the model is told
             # which operation it got wrong, never what the registry rejected.
             return ControlOutcome(

@@ -1807,6 +1807,13 @@ class BuilderTriggerDTO(CamelModel):
     precondition: str | None = None
 
 
+class BuilderRuleReadingDTO(CamelModel):
+    """How a rule a proposal replaces reads today."""
+
+    text: str | None = None
+    understood_as: dict[str, str] | None = None
+
+
 class BuilderRuleDTO(CamelModel):
     """One rule a Copilot proposal sets, as the card shows it: its status
     (`pending` ⏳, `checkable` ✅, `uncheckable` ⚠️) and what it was
@@ -1824,6 +1831,8 @@ class BuilderRuleDTO(CamelModel):
     check: str = "pending"
     #: Why it is not ✅ yet, e.g. "not_understood".
     reason: str | None = None
+    #: "Ersetzt": the rule of the same id it replaces, as it reads today.
+    replaces: BuilderRuleReadingDTO | None = None
 
 
 class BuilderAgentDTO(CamelModel):
@@ -1874,6 +1883,8 @@ class AgentBuilderDTO(CamelModel):
     #: The agent's basic setting, when the proposal sets one.
     basic: str | None = None
     rules: list[BuilderRuleDTO] = []
+    #: "Wird entfernt": every rule the proposal removes, as it reads today.
+    removed_rules: list[BuilderRuleDTO] = []
     expires_at: str | None = None
     #: The caller may press "Anlegen" now.
     may_create: bool = False

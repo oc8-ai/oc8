@@ -146,6 +146,10 @@ _REFUSALS: dict[str, str] = {
     ),
     "invalid_rule": "a rule does not match the rule model; write it as text instead",
     "stage_not_available": "that kind of rule is not available yet; leave it out",
+    "rule_not_copilots": (
+        "only rules you proposed yourself can be changed or removed; tell the person to "
+        'change or remove that rule in "Was darf er?" on the agent\'s page'
+    ),
 }
 
 #: Losing the open-proposal race to a concurrent call is not the model's fault.

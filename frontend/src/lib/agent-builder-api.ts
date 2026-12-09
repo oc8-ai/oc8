@@ -53,6 +53,8 @@ export interface BuilderRuleDTO {
   understoodAs: { de: string; en: string } | null;
   check: "pending" | "checkable" | "uncheckable";
   reason: string | null;
+  /** "Ersetzt": the rule of the same id it replaces, as it reads today. */
+  replaces?: { text: string | null; understoodAs: { de: string; en: string } | null } | null;
 }
 
 export interface BuilderDatasetDTO {
@@ -91,6 +93,8 @@ export interface AgentBuilderDTO {
   /** The agent's basic setting, when the proposal sets one. */
   basic?: string | null;
   rules: BuilderRuleDTO[];
+  /** "Wird entfernt": every rule the proposal removes, as it reads today. */
+  removedRules?: BuilderRuleDTO[];
   expiresAt: string | null;
   mayCreate: boolean;
   mayRequest: boolean;

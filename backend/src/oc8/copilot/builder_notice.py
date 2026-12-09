@@ -116,8 +116,8 @@ REASONS: Final[dict[str, str]] = {
         "a rule set by the admin cannot be changed or removed. Leave it as it is"
     ),
     "rule_not_copilots": (
-        "that rule comes from the agent's earlier settings or an approval; the person "
-        "changes it on the agent's page. Add a rule of your own instead"
+        "only rules you proposed yourself can be changed or removed here. Tell the "
+        'person to change or remove that rule in "Was darf er?" on the agent\'s page'
     ),
     "unknown_rule": "a rule to remove does not exist. Use the ids of the agent's rules",
     "invalid_rule": "a rule does not match the rule model. Check its scope, state and conditions",

@@ -30,9 +30,16 @@ from oc8.copilot.capabilities import (
     refuse_personal_agent,
     target_revision,
 )
-from oc8.copilot.guardrail_rules import STATUSES_KEY, catalog_for, prepare_rules
+from oc8.copilot.guardrail_rules import (
+    REMOVALS_KEY,
+    STATUSES_KEY,
+    catalog_for,
+    describe_changes,
+    prepare_rules,
+)
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.guardrails.catalog import internal_domains
+from oc8.guardrails.model import parse_guardrails
 from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
 
@@ -73,12 +80,12 @@ async def create_proposal(
         # Boards reach a tenant only through builder proposals, which apply the
         # department rule (apply, or ask for approval); this path has none.
         raise InvalidOperation("board_builder_only")
-    parsed, statuses = await _read_rules(db, actor.tenant_id, parsed)
+    parsed, result = await _read_rules(db, actor.tenant_id, parsed)
     proposal = CopilotProposal(
         tenant_id=actor.tenant_id,
         created_by=actor.subject,
         idempotency_key=idempotency_key or uuid.uuid4(),
-        result={STATUSES_KEY: statuses} if statuses else {},
+        result=result,
     )
     db.add(proposal)
     await db.flush()
@@ -112,21 +119,37 @@ async def create_proposal(
 
 async def _read_rules(
     db: AsyncSession, tenant_id: uuid.UUID, parsed: list[Operation]
-) -> tuple[list[Operation], dict[str, dict[str, Any]]]:
+) -> tuple[list[Operation], dict[str, Any]]:
     """The rules the operations propose as the person will confirm them,
-    each with its status (`guardrail_rules.prepare_rules`): free text read by
-    the parser, else the interpreter, against the agent's actions. A rule id
-    is used once in a proposal."""
+    and the proposal result that records them for the card: each rule's
+    status (`guardrail_rules.prepare_rules`: free text read by the parser,
+    else the interpreter, against the agent's actions) with the old reading
+    of a rule it replaces, and every rule it removes
+    (`guardrail_rules.describe_changes`). A rule id is used once in a
+    proposal."""
     out: list[Operation] = []
     statuses: dict[str, dict[str, Any]] = {}
+    removals: list[dict[str, Any]] = []
     for operation in parsed:
-        if isinstance(operation, AgentGuardrailsSet) and operation.upsert:
+        replaces: dict[str, dict[str, Any]] = {}
+        if isinstance(operation, AgentGuardrailsSet) and (operation.upsert or operation.remove):
             agent = await db.get(m.Agent, operation.agentId)
             if agent is None or agent.deleted_at is not None or agent.is_tenant_assistant:
                 raise InvalidOperation()
             await refuse_personal_agent(db, operation)
             rules, model_agent = operation.upsert, agent
             catalog = await agent_catalog(db, agent)
+            # Nothing changes unseen: what it replaces and removes, as read now.
+            try:
+                replaces, gone = describe_changes(
+                    parse_guardrails(agent.guardrails or None, strict=False),
+                    upsert=[rule.id for rule in operation.upsert],
+                    remove=operation.remove,
+                    catalog=catalog,
+                )
+            except RuleRefused as exc:
+                raise InvalidOperation(exc.code) from exc
+            removals.extend(gone)
         elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
             dept = await db.get(m.Department, operation.departmentId)
             if dept is None or dept.deleted_at is not None:
@@ -151,6 +174,8 @@ async def _read_rules(
             )
         except RuleRefused as exc:
             raise InvalidOperation(exc.code) from exc
+        for rule_id, old in replaces.items():
+            found[rule_id] = {**found[rule_id], "replaces": old}
         statuses.update(found)
         if isinstance(operation, AgentGuardrailsSet):
             out.append(operation.model_copy(update={"upsert": read}))
@@ -158,7 +183,12 @@ async def _read_rules(
             assert isinstance(operation, AgentCreate) and operation.guardrails is not None
             guardrails = operation.guardrails.model_copy(update={"rules": read})
             out.append(operation.model_copy(update={"guardrails": guardrails}))
-    return out, statuses
+    result: dict[str, Any] = {}
+    if statuses:
+        result[STATUSES_KEY] = statuses
+    if removals:
+        result[REMOVALS_KEY] = removals
+    return out, result
 
 
 async def _is_stale(db: AsyncSession, operation: CopilotOperation) -> bool:

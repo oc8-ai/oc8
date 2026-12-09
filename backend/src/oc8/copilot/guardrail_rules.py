@@ -25,9 +25,14 @@ Never wider, never the admin's. A rule without a connection that would let
 anything run on its own is refused (`scope_too_wide`); a connection must
 be one the agent has (`unknown_connection`). The Copilot may not
 acknowledge a risk (only the agent's page warns and asks), nor change or
-remove a rule it did not write from the migration or an approval card
-(`rule_not_copilots`); the admin's locked rows stay as they are
-(`validate.validate_for_agent`).
+remove any rule it did not write itself (`origin="copilot"`): a person's,
+a migrated, an approval card's or the admin's rule is refused
+(`rule_not_copilots`) and the person changes it in "Was darf er?". The
+admin's locked rows stay as they are (`validate.validate_for_agent`).
+
+Nothing is changed unseen: every rule a proposal removes, and the old
+reading of every rule it replaces, is recorded when it is proposed
+(`describe_changes`) and listed on the card ("Wird entfernt", "Ersetzt").
 """
 
 from __future__ import annotations
@@ -65,10 +70,12 @@ from oc8.guardrails.validate import RuleRefused, parse_for_save
 
 #: The most rules one operation upserts or removes.
 MAX_RULES: Final = 30
-#: Origins whose rules the Copilot neither changes nor removes.
-_NOT_COPILOTS: Final = frozenset({"migrated", "approval_card"})
+#: The only origin whose rules the Copilot may change or remove.
+_COPILOTS: Final = "copilot"
 #: The proposal result key holding each rule's status, by rule id.
 STATUSES_KEY: Final = "ruleStatuses"
+#: The proposal result key holding the rules a proposal removes, as read.
+REMOVALS_KEY: Final = "ruleRemovals"
 
 
 class RuleInput(BaseModel):
@@ -249,6 +256,56 @@ async def prepare_rules(
     return out, statuses
 
 
+def reading(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> dict[str, Any]:
+    """How a stored rule reads, for the card: its text and what it does,
+    worded from the rule itself."""
+    said: dict[str, str] | None = None
+    if not is_text_only(rule):
+        de, en = understood_as(rule, catalog)
+        said = {"de": de, "en": en}
+    return {"text": rule.text, "understoodAs": said}
+
+
+def describe_changes(
+    stored: GuardrailSet,
+    *,
+    upsert: Sequence[str],
+    remove: Sequence[str],
+    catalog: Sequence[ConnectionActions],
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """What a change does to the rules the agent has, for the card: the old
+    reading of each upserted rule it replaces, by id, and each rule it
+    removes. Raises `RuleRefused` for a rule the Copilot may not touch
+    (`rule_not_copilots`) or a removed id the agent does not have."""
+    by_id = {r.id: r for r in stored.rules}
+    replaces: dict[str, dict[str, Any]] = {}
+    for index, rule_id in enumerate(upsert):
+        held = by_id.get(rule_id)
+        if held is None:
+            continue
+        if held.origin != _COPILOTS:
+            raise RuleRefused("rule_not_copilots", index, rule_id)
+        replaces[rule_id] = reading(held, catalog)
+    removed: list[dict[str, Any]] = []
+    for rule_id in remove:
+        held = by_id.get(rule_id)
+        if held is None:
+            raise RuleRefused("unknown_rule", None, rule_id)
+        if held.origin != _COPILOTS:
+            raise RuleRefused("rule_not_copilots", None, rule_id)
+        removed.append(
+            {
+                "id": held.id,
+                "connection": held.scope.connection,
+                "tool": held.scope.tool,
+                "kind": held.scope.kind,
+                "state": held.state,
+                **reading(held, catalog),
+            }
+        )
+    return replaces, removed
+
+
 async def apply_rules(
     db: AsyncSession,
     agent: m.Agent,
@@ -273,7 +330,7 @@ async def apply_rules(
         held = by_id.get(rule_id)
         if held is None or rule_id in upserted:
             raise RuleRefused("unknown_rule", None, rule_id)
-        if held.origin in _NOT_COPILOTS:
+        if held.origin != _COPILOTS:
             raise RuleRefused("rule_not_copilots", None, rule_id)
     rules = [r for r in rules if r.id not in set(remove)]
     for index, item in enumerate(upsert):
@@ -281,7 +338,7 @@ async def apply_rules(
         if too_wide(rule):
             raise RuleRefused("scope_too_wide", index, rule.id)
         held = by_id.get(rule.id)
-        if held is not None and held.origin in _NOT_COPILOTS:
+        if held is not None and held.origin != _COPILOTS:
             raise RuleRefused("rule_not_copilots", index, rule.id)
         at = next((i for i, r in enumerate(rules) if r.id == rule.id), None)
         if at is None:
@@ -323,6 +380,7 @@ def rule_cards(
         )
         check = found.get("check")
         reason = found.get("reason")
+        old = found.get("replaces")
         out.append(
             {
                 "id": rule.id,
@@ -334,6 +392,53 @@ def rule_cards(
                 "understood_as": understood,
                 "check": check if check in ("pending", "checkable", "uncheckable") else "pending",
                 "reason": reason if isinstance(reason, str) else None,
+                "replaces": _old_reading(old),
+            }
+        )
+    return out
+
+
+def _said(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, Mapping):
+        return None
+    return {k: str(v) for k, v in value.items() if k in ("de", "en")}
+
+
+def _old_reading(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    text = value.get("text")
+    return {
+        "text": text if isinstance(text, str) else None,
+        "understood_as": _said(value.get("understoodAs")),
+    }
+
+
+def removal_cards(removals: Any, ids: Sequence[str]) -> list[dict[str, Any]]:
+    """The rules a change removes (`ids`), as recorded when it was proposed
+    (`describe_changes`), for the card's "Wird entfernt". A removed id
+    without a record still shows, by its id."""
+    recorded = {
+        r.get("id"): r
+        for r in (removals if isinstance(removals, list) else [])
+        if isinstance(r, Mapping)
+    }
+    out: list[dict[str, Any]] = []
+    for rule_id in ids:
+        r = recorded.get(rule_id, {})
+        text = r.get("text")
+        out.append(
+            {
+                "id": rule_id,
+                "connection": r.get("connection"),
+                "tool": r.get("tool"),
+                "kind": r.get("kind"),
+                "state": r.get("state"),
+                "text": text if isinstance(text, str) else None,
+                "understood_as": _said(r.get("understoodAs")),
+                "check": "checkable",
+                "reason": None,
+                "replaces": None,
             }
         )
     return out

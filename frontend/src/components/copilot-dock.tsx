@@ -167,9 +167,12 @@ export function PendingProposals({ de }: { de: boolean }) {
                       {label}: <code>{reference}</code>
                     </span>
                   ))}
-                  {operation.rules && operation.rules.length > 0 && (
+                  {((operation.rules?.length ?? 0) > 0 || (operation.removed?.length ?? 0) > 0) && (
                     <div className="mt-1">
-                      <ProposedRules rules={operation.rules} />
+                      <ProposedRules
+                        rules={operation.rules ?? []}
+                        removed={operation.removed ?? []}
+                      />
                     </div>
                   )}
                 </li>

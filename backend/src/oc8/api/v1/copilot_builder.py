@@ -53,7 +53,7 @@ from oc8.copilot.capabilities import (
     MissionSet,
     TriggerCreate,
 )
-from oc8.copilot.guardrail_rules import STATUSES_KEY, rule_cards
+from oc8.copilot.guardrail_rules import REMOVALS_KEY, STATUSES_KEY, removal_cards, rule_cards
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
@@ -251,6 +251,7 @@ async def builder_dto(
     triggers: list[BuilderTriggerDTO] = []
     systems: set[str] = set()
     rules: list[BuilderRuleDTO] = []
+    removed: list[BuilderRuleDTO] = []
     basic: str | None = None
     statuses = result.get(STATUSES_KEY)
     statuses = statuses if isinstance(statuses, dict) else {}
@@ -313,6 +314,10 @@ async def builder_dto(
         elif isinstance(op, AgentGuardrailsSet):
             basic = op.basic or basic
             rules += [BuilderRuleDTO(**card) for card in rule_cards(op.upsert, statuses)]
+            removed += [
+                BuilderRuleDTO(**card)
+                for card in removal_cards(result.get(REMOVALS_KEY), op.remove)
+            ]
     agent_dto: BuilderAgentDTO | None = None
     if agent is not None:
         agent_dto = BuilderAgentDTO(id=str(agent.id), name=agent.name, status=agent.status)
@@ -339,6 +344,7 @@ async def builder_dto(
         systems=sorted(systems),
         basic=basic,
         rules=rules,
+        removed_rules=removed,
         expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
         may_create=may_create and is_draft and not read_only,
         may_request=is_draft and not read_only,

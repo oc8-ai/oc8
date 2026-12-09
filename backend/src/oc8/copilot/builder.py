@@ -604,9 +604,13 @@ async def read_rules(
     department's frame with the proposal's own narrowing. A rule id is
     used once in a proposal."""
     narrowing: dict[str, Any] = {}
-    for step in steps:
+    for index, step in enumerate(steps):
         if isinstance(step.operation, AgentNarrowingSet):
             narrowing = step.operation.narrowing
+        if isinstance(step.operation, AgentGuardrailsSet) and step.operation.remove:
+            # The new agent has no rule of the Copilot's yet: whatever a
+            # removal names is its department's, never the Copilot's to drop.
+            raise BuilderInvalid("rule_not_copilots", index)
     if not any(_step_rules(step.operation) for step in steps):
         return steps, {}
     catalog = await catalog_for(

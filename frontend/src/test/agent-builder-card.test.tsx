@@ -187,6 +187,33 @@ describe("AgentBuilderCard", () => {
     expect(m.apply).not.toHaveBeenCalled();
   });
 
+  it("lists every rule it removes and labels a replaced rule", () => {
+    m.card = {
+      ...draft,
+      rules: [
+        {
+          ...draft.rules[0],
+          replaces: {
+            text: "Mails nur mit Freigabe",
+            understoodAs: { de: "odoo: mit Freigabe", en: "odoo: with approval" },
+          },
+        },
+      ],
+      removedRules: [
+        {
+          ...draft.rules[1],
+          id: "gone",
+          text: "nie löschen",
+          understoodAs: { de: "odoo: nie", en: "odoo: never" },
+        },
+      ],
+    };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(screen.getByText("Replaces: odoo: with approval")).toBeInTheDocument();
+    const removed = screen.getByRole("list", { name: "Removed" });
+    expect(removed).toHaveTextContent("odoo: never");
+  });
+
   it("says when the agent goes into a new department", () => {
     m.card = { ...draft, departmentId: null, departmentName: "Vertrieb", newDepartment: true };
     render(<AgentBuilderCard proposalId="p1" />);

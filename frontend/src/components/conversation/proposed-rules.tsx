@@ -18,38 +18,77 @@ function statusLabel(rule: BuilderRuleDTO, t: (en: string, de?: string) => strin
   return t("Still being checked", "Wird noch geprüft");
 }
 
-export function ProposedRules({ rules }: { rules: BuilderRuleDTO[] }) {
+type Said = { de: string; en: string } | null | undefined;
+
+function said(value: Said, lang: string): string | null {
+  return value ? (lang === "de" ? value.de : value.en) : null;
+}
+
+/** Every rule the proposal removes, under "Wird entfernt" -- the person sees
+ *  each one, as it reads today, before confirming. */
+function RemovedRules({ rules }: { rules: BuilderRuleDTO[] }) {
+  const t = useT();
+  const { lang } = useLang();
+  const heading = t("Removed", "Wird entfernt");
+  return (
+    <div>
+      <div className="text-xs font-medium text-status-warning">{heading}</div>
+      <ul className="space-y-1" aria-label={heading}>
+        {rules.map((rule) => (
+          <li key={rule.id} className="line-through decoration-muted-foreground">
+            {said(rule.understoodAs, lang) ?? rule.text ?? rule.id}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export function ProposedRules({
+  rules,
+  removed = [],
+}: {
+  rules: BuilderRuleDTO[];
+  removed?: BuilderRuleDTO[];
+}) {
   const t = useT();
   const { lang } = useLang();
   return (
-    <ul className="space-y-1" aria-label={t("Proposed rules", "Vorgeschlagene Regeln")}>
-      {rules.map((rule) => {
-        const read = rule.understoodAs
-          ? lang === "de"
-            ? rule.understoodAs.de
-            : rule.understoodAs.en
-          : null;
-        return (
-          <li key={rule.id} className="flex gap-1.5">
-            <span role="img" aria-label={statusLabel(rule, t)} title={statusLabel(rule, t)}>
-              {ICON[rule.check] ?? ICON.pending}
-            </span>
-            <span className="min-w-0">
-              {rule.text && <span className="block">{rule.text}</span>}
-              {read ? (
-                <span className="block text-xs text-muted-foreground">
-                  {t("Understood as: {text}", "Verstanden als: {text}").replace(
-                    "{text}",
-                    () => read,
-                  )}
-                </span>
-              ) : (
-                <span className="block text-xs text-status-warning">{statusLabel(rule, t)}</span>
-              )}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="space-y-2">
+      <ul className="space-y-1" aria-label={t("Proposed rules", "Vorgeschlagene Regeln")}>
+        {rules.map((rule) => {
+          const read = said(rule.understoodAs, lang);
+          const old = rule.replaces
+            ? (said(rule.replaces.understoodAs, lang) ?? rule.replaces.text ?? rule.id)
+            : null;
+          return (
+            <li key={rule.id} className="flex gap-1.5">
+              <span role="img" aria-label={statusLabel(rule, t)} title={statusLabel(rule, t)}>
+                {ICON[rule.check] ?? ICON.pending}
+              </span>
+              <span className="min-w-0">
+                {old && (
+                  <span className="block text-xs text-status-warning">
+                    {t("Replaces: {text}", "Ersetzt: {text}").replace("{text}", () => old)}
+                  </span>
+                )}
+                {rule.text && <span className="block">{rule.text}</span>}
+                {read ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {t("Understood as: {text}", "Verstanden als: {text}").replace(
+                      "{text}",
+                      () => read,
+                    )}
+                  </span>
+                ) : (
+                  <span className="block text-xs text-status-warning">{statusLabel(rule, t)}</span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {removed.length > 0 && <RemovedRules rules={removed} />}
+    </div>
   );
 }

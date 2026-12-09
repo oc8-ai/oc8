@@ -392,6 +392,79 @@ async def test_old_operation_type_fails_closed(app_session: AppSessionFactory) -
         assert proposal.status == "expired"
 
 
+async def test_the_card_lists_what_a_change_removes_and_replaces(
+    app_session: AppSessionFactory,
+) -> None:
+    """Nothing changes unseen: a removal and the old reading of a replaced rule
+    are on the card before the person confirms -- and in the references."""
+    from oc8.api.v1.copilot import _response
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        send = {"id": "send", "scope": {"connection": "email", "tool": "mail_send"}}
+        await _propose_and_apply(
+            db,
+            tenant,
+            _set(
+                agent.id,
+                upsert=[
+                    {**send, "state": "approval", "text": "Mails nur mit Freigabe"},
+                    {"id": "del", "scope": {"connection": "email"}, "state": "never"},
+                ],
+            ),
+        )
+        change = _set(agent.id, upsert=[{**send, "state": "never"}], remove=["del"])
+        proposal = await create_proposal(db, _admin(tenant), [change])
+        body = await _response(db, proposal)
+        [operation] = body["operations"]
+        assert operation["references"]["remove"] == "del"
+        assert operation["references"]["upsert"] == "send"
+        [removed] = operation["removed"]
+        assert removed["id"] == "del"
+        assert removed["understoodAs"]["de"] == "Alle Aktionen von email: nie"
+        [replaced] = operation["rules"]
+        assert replaced["replaces"]["text"] == "Mails nur mit Freigabe"
+        assert "mit Freigabe" in replaced["replaces"]["understoodAs"]["de"]
+        assert "nie" in replaced["understoodAs"]["de"]
+
+
+@pytest.mark.parametrize("origin", ["user", "migrated", "approval_card"])
+async def test_the_copilot_may_not_touch_a_rule_it_did_not_write(
+    app_session: AppSessionFactory, origin: str
+) -> None:
+    """A person's, a migrated or an approval card's rule is theirs: refused
+    when proposed and again when applied; the person changes it in
+    "Was darf er?"."""
+    tenant = uuid.uuid4()
+    held = {
+        "id": "r-1",
+        "scope": {"connection": "email"},
+        "state": "never",
+        "accepted": True,
+        "origin": origin,
+    }
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        agent.guardrails = {"schema_version": 1, "basic": "ausgewogen", "rules": [held]}
+        await db.flush()
+        for change in (
+            _set(
+                agent.id,
+                upsert=[{"id": "r-1", "scope": {"connection": "email"}, "state": "approval"}],
+            ),
+            _set(agent.id, remove=["r-1"]),
+        ):
+            with pytest.raises(InvalidOperation) as proposed:
+                await create_proposal(db, _admin(tenant), [change])
+            assert proposed.value.reason == "rule_not_copilots"
+            with pytest.raises(InvalidOperation) as applied:
+                await apply_operation(db, tenant_id=tenant, data=change)
+            assert applied.value.reason == "rule_not_copilots"
+        await db.refresh(agent)
+        assert [r["origin"] for r in agent.guardrails["rules"]] == [origin]
+
+
 async def test_the_copilot_may_not_change_a_migrated_rule(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     migrated = {
@@ -556,3 +629,18 @@ async def test_a_builder_rule_outside_the_new_agents_systems_is_refused(
         with pytest.raises(BuilderInvalid) as caught:
             await propose_as_admin(db, office, ops, now=NOW)
         assert caught.value.code == "connection_not_allowed"
+
+
+async def test_a_builder_proposal_removes_nothing(app_session: AppSessionFactory) -> None:
+    """The new agent has no rule of the Copilot's yet: a removal could only
+    name one of its department's rules."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _book_keeping(db, tenant)
+        ops = [
+            *invoice_checker_ops(office),
+            {"type": "agent.guardrails.set", "agentRef": "$new", "remove": ["m-1"]},
+        ]
+        with pytest.raises(BuilderInvalid) as caught:
+            await propose_as_admin(db, office, ops, now=NOW)
+        assert caught.value.code == "rule_not_copilots"

@@ -18,7 +18,7 @@ from oc8.copilot.capabilities import (
     operation_references,
     parse_operations,
 )
-from oc8.copilot.guardrail_rules import STATUSES_KEY, rule_cards
+from oc8.copilot.guardrail_rules import REMOVALS_KEY, STATUSES_KEY, removal_cards, rule_cards
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import (
     ProposalNotRejectable,
@@ -42,6 +42,7 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
         CopilotOperation.proposal_id == proposal.id
     ).order_by(CopilotOperation.ordinal))).scalars().all()
     statuses = (proposal.result or {}).get(STATUSES_KEY)
+    removals = (proposal.result or {}).get(REMOVALS_KEY)
     awaiting: list[dict[str, str]] = []
     for raw in (proposal.result or {}).get("awaitingPublish") or []:
         try:
@@ -58,8 +59,10 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
             {
                 "label": operation.operation_type,
                 "references": operation_references(operation.configuration),
-                # The rules it sets, each with ⏳ / ✅ / ⚠️ and "Verstanden als …".
+                # The rules it sets, each with ⏳ / ✅ / ⚠️ and "Verstanden als …"
+                # (and what it replaces), and every rule it removes, as read.
                 "rules": _rules(operation.configuration, statuses),
+                "removed": _removed(operation.configuration, removals),
             }
             for operation in operations
         ],
@@ -79,6 +82,19 @@ def _rules(configuration: dict[str, Any], statuses: Any) -> list[dict[str, Any]]
     else:
         return []
     cards = rule_cards(rules, statuses if isinstance(statuses, dict) else None)
+    return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
+
+
+def _removed(configuration: dict[str, Any], removals: Any) -> list[dict[str, Any]]:
+    """The rules a stored operation removes ("Wird entfernt"), as read when
+    it was proposed."""
+    try:
+        operation = parse_operations([configuration])[0]
+    except InvalidOperation:
+        return []
+    if not isinstance(operation, AgentGuardrailsSet):
+        return []
+    cards = removal_cards(removals, operation.remove)
     return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
 
 

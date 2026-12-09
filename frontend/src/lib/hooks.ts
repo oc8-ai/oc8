@@ -4217,6 +4217,8 @@ export interface CopilotOperationRef {
   references: Record<string, string>;
   /** The rules it sets, with ⏳ / ✅ / ⚠️ and "Verstanden als …". */
   rules?: BuilderRuleDTO[];
+  /** The rules it removes ("Wird entfernt"), as they read today. */
+  removed?: BuilderRuleDTO[];
 }
 
 export interface CopilotProposal {
