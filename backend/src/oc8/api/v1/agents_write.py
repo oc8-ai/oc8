@@ -110,6 +110,7 @@ from oc8.schemas.dto import (
 )
 from oc8.schemas.requests import (
     AgentRenameRequest,
+    AgentTemplateSharingRequest,
     AgentWebSearchRequest,
     AssignSkillRequest,
     CreateAgentRequest,
@@ -956,6 +957,55 @@ async def set_web_search(
             "agent_id": str(agent.id),
             "before": {"web_search": before},
             "after": {"web_search": body.enabled},
+            "by": principal.subject,
+        },
+        principal=principal,
+    )
+    return await _agent_detail_dto(db, agent, reader_scope=None)
+
+
+@router.put(
+    "/agents/{agent_id}/template-sharing",
+    response_model=AgentDetailDTO,
+)
+async def set_template_sharing(
+    agent_id: uuid.UUID,
+    body: AgentTemplateSharingRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> AgentDetailDTO:
+    """Share this agent with the organisation as a template, or stop. An
+    operational setting like the test gate: written straight to the column,
+    never versioned, so it is no unpublished change and takes effect at once."""
+    agent = await _load_agent(db, agent_id)
+    await authorize_agent_write(
+        request,
+        db,
+        actor,
+        agent.department_id,
+        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
+    )
+    if agent.is_tenant_assistant:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The Assistant cannot be shared as a template.",
+        )
+    principal = actor.principal
+    before = agent.shared_as_template
+    agent.shared_as_template = body.enabled
+    await db.flush()
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="authz",
+        action="agent.template_sharing.updated",
+        resource={
+            "agent_id": str(agent.id),
+            "before": {"shared_as_template": before},
+            "after": {"shared_as_template": body.enabled},
             "by": principal.subject,
         },
         principal=principal,
