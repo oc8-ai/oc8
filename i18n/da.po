@@ -25,6 +25,12 @@ msgstr ""
 msgid "— required to reject"
 msgstr "— påkrævet for at afvise"
 
+msgid "· {n} rules"
+msgstr ""
+
+msgid "· 1 rule"
+msgstr ""
+
 msgid "(empty)"
 msgstr "(tom)"
 
@@ -97,6 +103,24 @@ msgid "{max} per {per}: {tools}"
 msgstr ""
 
 #, fuzzy
+#| msgid "Actions"
+msgid "{n} actions"
+msgstr "Handlinger"
+
+#, fuzzy
+#| msgid "MCP Connections"
+msgid "{n} connections"
+msgstr "MCP-forbindelser"
+
+msgid "{n} rules"
+msgstr ""
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "{n} rules were not saved"
+msgstr "Preset gemt"
+
+#, fuzzy
 #| msgid "select none"
 msgid "{n} selected"
 msgstr "vælg ingen"
@@ -124,10 +148,13 @@ msgstr ""
 msgid "{name} is still read by the data sources {sources}. Choose another credential there first, then delete it."
 msgstr ""
 
-msgid "{name} will send mail and messages to customers and partners without a person approving each one. Guardrails and usage limits still apply, so set a daily limit on each tool that sends, so a mistake can't send hundreds of messages."
+msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
+msgstr ""
+
+msgid "{tools} still carry old limits from before the rules. Agents with rules of their own don't use them; new agents start from them."
 msgstr ""
 
 msgid "{tools}: {name} can use it once the department turns it on in its tool settings."
@@ -154,9 +181,19 @@ msgid "+ count also…"
 msgstr ""
 
 #, fuzzy
+#| msgid "Last action"
+msgid "1 action"
+msgstr "Sidste handling"
+
+#, fuzzy
 #| msgid "Block"
 msgid "1 block"
 msgstr "Blokér"
+
+#, fuzzy
+#| msgid "Add connection"
+msgid "1 connection"
+msgstr "Tilføj forbindelse"
 
 #, fuzzy
 #| msgid "No department"
@@ -165,6 +202,14 @@ msgstr "Ingen afdeling"
 
 msgid "1 record"
 msgstr ""
+
+msgid "1 rule"
+msgstr ""
+
+#, fuzzy
+#| msgid "Could not save."
+msgid "1 rule was not saved"
+msgstr "Kunne ikke gemme."
 
 msgid "1 unpublished change"
 msgstr ""
@@ -225,6 +270,9 @@ msgstr ""
 msgid "A decision was made."
 msgstr ""
 
+msgid "a deleting or irreversible action may only run on its own after you confirm it."
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
@@ -232,6 +280,12 @@ msgid "A field's type can't change; add a new field instead."
 msgstr ""
 
 msgid "a former member"
+msgstr ""
+
+msgid "A guardrail could not be checked for this call (a value is missing or unclear), so it needs approval."
+msgstr ""
+
+msgid "A guardrail for this action has not been checked yet, so it needs approval."
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
@@ -305,17 +359,11 @@ msgstr ""
 msgid "Accept"
 msgstr "Acceptér"
 
-msgid "Accept this suggestion to make it a live rule."
-msgstr "Acceptér dette forslag for at gøre det til en aktiv regel."
-
 msgid "Access"
 msgstr "Adgang"
 
 msgid "Access & roles"
 msgstr "Adgang & roller"
-
-msgid "access and tools"
-msgstr "adgang og tools"
 
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr ""
@@ -379,6 +427,11 @@ msgstr "Aktivitetsfeed"
 
 msgid "Actor type"
 msgstr "Aktørtype"
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "Acts on its own; deleting only with approval."
+msgstr "Åbne godkendelser"
 
 msgid "Add"
 msgstr "Tilføj"
@@ -466,6 +519,9 @@ msgstr "Tilføj plads"
 msgid "Add the {app} tools in the Tools step to use this trigger."
 msgstr ""
 
+msgid "Add them on the agent's page under \"What may it do?\"."
+msgstr ""
+
 msgid "Add to {name}"
 msgstr ""
 
@@ -484,6 +540,9 @@ msgid "Add…"
 msgstr "Tilføj…"
 
 msgid "Additional trigger"
+msgstr ""
+
+msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
 msgstr ""
 
 msgid "Admin"
@@ -511,6 +570,11 @@ msgstr "Avanceret: log ind som bestemt subjekt/rolle"
 
 msgid "Advanced/Raw parameters (optional)"
 msgstr "Avancerede/rå parametre (valgfrit)"
+
+#, fuzzy
+#| msgid "Send answer"
+msgid "after"
+msgstr "Send svar"
 
 msgid "After a cheap answer, escalate once if a self-check looks uncertain."
 msgstr ""
@@ -628,9 +692,6 @@ msgstr "Notifikationer"
 msgid "All"
 msgstr "Alle"
 
-msgid "All actions (base rights)"
-msgstr "Alle handlinger (grundrettigheder)"
-
 msgid "All agents"
 msgstr "Alle agenter"
 
@@ -703,12 +764,6 @@ msgstr ""
 msgid "Allow this action?"
 msgstr "Kun disse områder (valgfrit)"
 
-msgid "allowed"
-msgstr "tilladt"
-
-msgid "Allowed"
-msgstr "Tilladt"
-
 msgid "Allowed — the agent carries on."
 msgstr ""
 
@@ -750,6 +805,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Only for me"
+msgid "Always allow"
+msgstr "Kun for mig"
+
+#, fuzzy
+#| msgid "Only for me"
 msgid "Always allow for me"
 msgstr "Kun for mig"
 
@@ -757,6 +817,11 @@ msgstr "Kun for mig"
 #| msgid "Only for me"
 msgid "Always allow web search"
 msgstr "Kun for mig"
+
+#, fuzzy
+#| msgid "Awaiting Approval"
+msgid "Always with approval"
+msgstr "Afventer godkendelse"
 
 #, fuzzy
 #| msgid "Allowed"
@@ -810,9 +875,19 @@ msgid "Analytics"
 msgstr "Analyse"
 
 #, fuzzy
+#| msgid "Change"
+msgid "and"
+msgstr "Ændr"
+
+#, fuzzy
 #| msgid "Cost per agent"
 msgid "another agent"
 msgstr "Omkostninger pr. agent"
+
+#, fuzzy
+#| msgid "Connection"
+msgid "another condition"
+msgstr "Forbindelse"
 
 msgid "Another tool already has this name."
 msgstr ""
@@ -896,24 +971,11 @@ msgstr "API-nøgler"
 msgid "App"
 msgstr "Anvend"
 
-#, fuzzy
-#| msgid "Apply this rule to the draft below (doesn't save yet)"
-msgid "Applied to the draft below, limits included. Save to keep it."
-msgstr "Anvend denne regel på kladden nedenfor (gemmer ikke endnu)"
-
-msgid "Apply"
-msgstr "Anvend"
-
-#, fuzzy
-#| msgid "Save as preset"
-msgid "Apply a preset"
-msgstr "Gem som preset"
+msgid "Applies to"
+msgstr ""
 
 msgid "Apply this change"
 msgstr ""
-
-msgid "Apply this rule to the draft below (doesn't save yet)"
-msgstr "Anvend denne regel på kladden nedenfor (gemmer ikke endnu)"
 
 msgid "approval"
 msgstr "godkendelse"
@@ -932,11 +994,13 @@ msgstr "Godkendelseskanaler"
 msgid "Approval expired"
 msgstr "Godkendelse påkrævet"
 
-msgid "approval for"
-msgstr "godkendelse af"
-
 msgid "Approval for:"
 msgstr "Godkendelse af:"
+
+#, fuzzy
+#| msgid "Approval wait"
+msgid "Approval from {amount}"
+msgstr "Godkendelsesventetid"
 
 #, fuzzy
 #| msgid "Approval wait"
@@ -958,12 +1022,6 @@ msgstr "Godkendelse påkrævet fra (€, valgfrit)"
 #, fuzzy
 #| msgid "Approval required"
 msgid "Approval rejected"
-msgstr "Godkendelse påkrævet"
-
-msgid "approval required"
-msgstr "godkendelse påkrævet"
-
-msgid "Approval required"
 msgstr "Godkendelse påkrævet"
 
 #, fuzzy
@@ -1059,6 +1117,11 @@ msgstr "Udbyder rapporteret"
 msgid "As of"
 msgstr ""
 
+#, fuzzy
+#| msgid "Choose a starting layout"
+msgid "as the starting point"
+msgstr "Vælg et startlayout"
+
 msgid "Ask an admin to allow this"
 msgstr ""
 
@@ -1069,9 +1132,6 @@ msgid "Ask an administrator to install or enable new Capas."
 msgstr "Bed en administrator om at installere eller aktivere nye Capas."
 
 msgid "Ask anything …"
-msgstr ""
-
-msgid "Ask before every change"
 msgstr ""
 
 #, fuzzy
@@ -1097,7 +1157,7 @@ msgstr ""
 msgid "Asking for a decision"
 msgstr ""
 
-msgid "asks first"
+msgid "Asks before every change."
 msgstr ""
 
 msgid "Assign"
@@ -1150,7 +1210,22 @@ msgstr "Mindst 8 tegn"
 msgid "at most"
 msgstr ""
 
+msgid "at most … per day"
+msgstr ""
+
 msgid "At most {n} entries."
+msgstr ""
+
+msgid "at most {n} per day"
+msgstr ""
+
+msgid "At most {n} per day"
+msgstr ""
+
+msgid "at most {n} per hour"
+msgstr ""
+
+msgid "At most {n} per hour"
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1215,17 +1290,6 @@ msgstr ""
 
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
 msgstr "Automatisk opslag er ikke tilgængeligt for denne udbyder — indtast model-tagget manuelt."
-
-msgid "Autonomous"
-msgstr ""
-
-msgid "Autonomy"
-msgstr ""
-
-#, fuzzy
-#| msgid "Instructions saved"
-msgid "Autonomy saved"
-msgstr "Instruktioner gemt"
 
 msgid "Available"
 msgstr "Tilgængelig"
@@ -1316,6 +1380,16 @@ msgstr "Søjle"
 msgid "Basic details of your workspace."
 msgstr "Grundlæggende oplysninger om Deres arbejdsområde."
 
+#, fuzzy
+#| msgid "Save sampling settings"
+msgid "Basic setting"
+msgstr "Gem sampling-indstillinger"
+
+#, fuzzy
+#| msgid "Basics"
+msgid "Basically"
+msgstr "Basis"
+
 msgid "Basics"
 msgstr "Basis"
 
@@ -1348,6 +1422,22 @@ msgid "Batches could not be loaded."
 msgstr "Rollelisten kunne ikke indlæses."
 
 msgid "Becomes the next message when the answer is done"
+msgstr ""
+
+msgid "before"
+msgstr ""
+
+#, fuzzy
+#| msgid "Loading the role…"
+msgid "being checked …"
+msgstr "Indlæser rollen…"
+
+#, fuzzy
+#| msgid "Reading archive…"
+msgid "being read …"
+msgstr "Læser arkiv…"
+
+msgid "between"
 msgstr ""
 
 msgid "Between 0 and 30. How long a member may still sign in without a second factor once it is required of them."
@@ -1493,6 +1583,9 @@ msgstr "Synlighed"
 msgid "Capas"
 msgstr "Capas"
 
+msgid "Careful"
+msgstr ""
+
 msgid "Carry out this plan"
 msgstr ""
 
@@ -1509,6 +1602,11 @@ msgstr "Kategori"
 #| msgid "Verification failed"
 msgid "Certificate copied."
 msgstr "Verificering mislykkedes"
+
+#, fuzzy
+#| msgid "Change"
+msgid "change"
+msgstr "Ændr"
 
 msgid "Change"
 msgstr "Ændr"
@@ -1567,9 +1665,6 @@ msgstr "Ændr"
 msgid "Changes are waiting for your confirmation. Nothing below applies until you confirm it."
 msgstr ""
 
-msgid "Changes inside your systems run on their own. Anything that reaches people outside, deletes something or can't be undone waits for a person."
-msgstr ""
-
 #, fuzzy
 #| msgid "Test connection"
 msgid "Changing something in {connection}"
@@ -1616,9 +1711,6 @@ msgstr "Chat"
 msgid "Chats in a project follow its instructions and see its pinned context."
 msgstr ""
 
-msgid "Check a box to allow/deny it right away; ✓ interprets a Definition text into a structured rule you then Accept or Discard. Either way, use the panel's Save button to store your changes."
-msgstr "Sæt flueben for at tillade/afvise med det samme; ✓ oversætter en definitionstekst til en struktureret regel, som du derefter accepterer eller kasserer. Uanset hvad gemmes ændringerne først med panelets Gem-knap."
-
 msgid "Check access →"
 msgstr ""
 
@@ -1626,6 +1718,9 @@ msgstr ""
 #| msgid "Test connection"
 msgid "Check connection"
 msgstr "Test forbindelse"
+
+msgid "checkable"
+msgstr ""
 
 msgid "Checked a colleague"
 msgstr ""
@@ -1701,11 +1796,6 @@ msgstr "Vælg en agent…"
 msgid "Choose a login for this assistant."
 msgstr ""
 
-#, fuzzy
-#| msgid "Choose an agent…"
-msgid "Choose a preset…"
-msgstr "Vælg en agent…"
-
 msgid "Choose a starting layout"
 msgstr "Vælg et startlayout"
 
@@ -1716,9 +1806,6 @@ msgstr "Vælg en agent…"
 #| msgid "Choose a department."
 msgid "Choose at least one endpoint."
 msgstr "Vælg en afdeling."
-
-msgid "Choose Autonomous first. Until then every message to the outside waits for a person."
-msgstr ""
 
 #, fuzzy
 #| msgid "Choose from available models"
@@ -1732,6 +1819,9 @@ msgstr "Vælg mellem tilgængelige modeller"
 #| msgid "Search data sources…"
 msgid "Choose from data source ›"
 msgstr "Søg efter datakilder…"
+
+msgid "Choose from the functions of {system}"
+msgstr ""
 
 msgid "Choose LLM"
 msgstr ""
@@ -1768,6 +1858,9 @@ msgstr ""
 
 msgid "Clear the assignment — their token decides again"
 msgstr "Fjern tildelingen — så afgør deres token igen"
+
+msgid "Click a state to change it"
+msgstr ""
 
 msgid "Click Export to download the ZIP file."
 msgstr "Klik på Eksportér for at downloade ZIP-filen."
@@ -1848,6 +1941,11 @@ msgstr "Virksomhed"
 
 msgid "Compare decision-model routing before using it"
 msgstr ""
+
+#, fuzzy
+#| msgid "Your company"
+msgid "Comparison"
+msgstr "Din virksomhed"
 
 msgid "Complete it under Settings → Connections."
 msgstr ""
@@ -2041,6 +2139,19 @@ msgid "Connections"
 msgstr "Forbindelse"
 
 #, fuzzy
+#| msgid "Connection"
+msgid "connections and logins"
+msgstr "Forbindelse"
+
+#, fuzzy
+#| msgid "Connection"
+msgid "Connections saved"
+msgstr "Forbindelse"
+
+msgid "contains"
+msgstr ""
+
+#, fuzzy
 #| msgid "Continue"
 msgid "Content"
 msgstr "Fortsæt"
@@ -2172,6 +2283,9 @@ msgstr "Kunne ikke gendanne afdelingen."
 
 msgid "could not be checked — the tamper-proofing key is unavailable"
 msgstr "kunne ikke kontrolleres — nøglen til manipulationssikring er ikke tilgængelig"
+
+msgid "could not be read → always with approval there"
+msgstr ""
 
 msgid "Could not build the archive."
 msgstr "Kunne ikke bygge arkivet."
@@ -2386,6 +2500,11 @@ msgstr "Kunne ikke gendanne skillen."
 msgid "Could not run the test"
 msgstr "Kunne ikke køre testen"
 
+#, fuzzy
+#| msgid "Could not save."
+msgid "Could not save"
+msgstr "Kunne ikke gemme."
+
 msgid "Could not save budget"
 msgstr "Kunne ikke gemme budget"
 
@@ -2394,9 +2513,6 @@ msgstr "Kunne ikke gemme ændringer."
 
 msgid "Could not save department"
 msgstr "Kunne ikke gemme afdeling"
-
-msgid "Could not save guardrails"
-msgstr "Kunne ikke gemme guardrails"
 
 msgid "Could not save key"
 msgstr "Kunne ikke gemme nøgle"
@@ -2636,11 +2752,6 @@ msgstr "Kunne ikke fjerne"
 msgid "Couldn't roll back"
 msgstr "Kunne ikke fjerne"
 
-#, fuzzy
-#| msgid "Couldn't save instructions"
-msgid "Couldn't save autonomy"
-msgstr "Kunne ikke gemme instruktioner"
-
 msgid "Couldn't save guardrails"
 msgstr "Kunne ikke gemme guardrails"
 
@@ -2687,9 +2798,6 @@ msgstr "Kunne ikke gendanne skillen."
 #| msgid "Could not restore the skill."
 msgid "Couldn't turn the skill on"
 msgstr "Kunne ikke gendanne skillen."
-
-msgid "Couldn't understand that guardrail — try phrasing it differently."
-msgstr "Kunne ikke forstå den guardrail — prøv at formulere den anderledes."
 
 msgid "Couldn't update runtime"
 msgstr "Kunne ikke opdatere runtime"
@@ -2988,6 +3096,11 @@ msgstr "Standard"
 msgid "Default login"
 msgstr "Standard"
 
+#, fuzzy
+#| msgid "Default"
+msgid "Default login for {tool}"
+msgstr "Standard"
+
 msgid "Default: in the user's context"
 msgstr ""
 
@@ -2999,9 +3112,6 @@ msgstr ""
 
 msgid "Defined in code — not editable"
 msgstr "Defineret i kode — kan ikke redigeres"
-
-msgid "Definition"
-msgstr "Definition"
 
 #, fuzzy
 #| msgid "Deleted"
@@ -3087,6 +3197,11 @@ msgstr "Slet preset"
 msgid "Delete project?"
 msgstr "Slet preset"
 
+#, fuzzy
+#| msgid "Delete file"
+msgid "Delete rule"
+msgstr "Slet fil"
+
 msgid "Delete this agent?"
 msgstr "Slet denne agent?"
 
@@ -3123,7 +3238,7 @@ msgstr "Slettet"
 msgid "Deleted when you leave it, at the latest after 24 hours."
 msgstr ""
 
-msgid "Deleting and other irreversible actions also run without asking, unless a guardrail requires approval. Reaching people outside still asks unless you allow it below."
+msgid "Deleting or irreversible actions always need approval."
 msgstr ""
 
 msgid "Deleting…"
@@ -3137,9 +3252,6 @@ msgstr "Afdeling"
 
 msgid "Department = inherited · Agent = additional"
 msgstr ""
-
-msgid "Department allows (ceiling)"
-msgstr "Afdeling tillader (loft)"
 
 msgid "Department archived"
 msgstr "Afdeling arkiveret"
@@ -3203,6 +3315,11 @@ msgstr "Afdelingsnavn"
 #| msgid "Department archived"
 msgid "Departments saved."
 msgstr "Afdeling arkiveret"
+
+#, fuzzy
+#| msgid "Answer in your own words"
+msgid "Describe it in your own words"
+msgstr "Svar med egne ord"
 
 msgid "Describe roughly what this agent should do"
 msgstr "Beskriv groft, hvad denne agent skal gøre"
@@ -3505,6 +3622,11 @@ msgstr "Deres adgang"
 msgid "Edit: {name}"
 msgstr "Redigér model"
 
+#, fuzzy
+#| msgid "Edit"
+msgid "Editing"
+msgstr "Redigér"
+
 msgid "Efficiency"
 msgstr "Effektivitet"
 
@@ -3569,11 +3691,22 @@ msgstr ""
 msgid "Ends"
 msgstr ""
 
+#, fuzzy
+#| msgid "Shared with the team"
+msgid "ends with"
+msgstr "Delt med teamet"
+
 msgid "Enforced by the platform — a hard limit pauses new tasks with budget_exceeded."
 msgstr "Håndhæves af platformen — en hård limit sætter nye opgaver på pause med budget_exceeded."
 
 msgid "Enrol somebody by their sign-in identity. They can also be added automatically the first time they sign in — this just lets you set them up (and assign a role) ahead of time."
 msgstr "Tilmeld en person via deres login-identitet. Vedkommende kan også tilføjes automatisk, første gang de logger ind — dette giver blot Dem mulighed for at opsætte dem (og tildele en rolle) på forhånd."
+
+msgid "Enter ↵ – oc8 reads this in the background."
+msgstr ""
+
+msgid "Enter ↵ adds the rule"
+msgstr ""
 
 msgid "Enter a sign-in email or username."
 msgstr "Indtast en login-e-mail eller et brugernavn."
@@ -3649,11 +3782,18 @@ msgstr ""
 msgid "Event to handoff"
 msgstr ""
 
-msgid "Every action, every timestamp."
+#, fuzzy
+#| msgid "Every department"
+msgid "Every action"
+msgstr "Hver afdeling"
+
+#, fuzzy
+#| msgid "Every action, every timestamp."
+msgid "Every action of {system}"
 msgstr "Hver handling, hvert tidsstempel."
 
-msgid "Every change and every message waits for a person to approve it."
-msgstr ""
+msgid "Every action, every timestamp."
+msgstr "Hver handling, hvert tidsstempel."
 
 #, fuzzy
 #| msgid "Every department"
@@ -3703,8 +3843,35 @@ msgstr "giver intet"
 msgid "Everything"
 msgstr ""
 
+msgid "Everything that changes something"
+msgstr ""
+
+#, fuzzy
+#| msgid "Department seats"
+msgid "Everything that deletes"
+msgstr "Afdelingspladser"
+
+msgid "Everything that goes outward"
+msgstr ""
+
+msgid "Everything that reads"
+msgstr ""
+
+msgid "Everything that writes"
+msgstr ""
+
 msgid "Everything: selected"
 msgstr ""
+
+#, fuzzy
+#| msgid "Accept"
+msgid "except"
+msgstr "Acceptér"
+
+#, fuzzy
+#| msgid "Execution"
+msgid "Exception"
+msgstr "Udførelse"
 
 msgid "Execution"
 msgstr "Udførelse"
@@ -3858,9 +4025,6 @@ msgstr "Udfyld udbyder, modelmønster og gyldige priser."
 msgid "Fill in the other required fields first."
 msgstr ""
 
-msgid "Filter"
-msgstr "Filter"
-
 #, fuzzy
 #| msgid "Edit skill"
 msgid "Filter by status"
@@ -3942,6 +4106,9 @@ msgstr "Standard"
 msgid "Follow source permissions"
 msgstr ""
 
+msgid "For everything that changes something, you decide: on its own, only with approval, or never. Reading is always allowed."
+msgstr ""
+
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr "For personlige noter: åbn en agent og skift til fanen \"Hukommelse\"."
 
@@ -3978,6 +4145,9 @@ msgstr ""
 
 msgid "Framework default"
 msgstr "Framework-standard"
+
+msgid "from"
+msgstr ""
 
 msgid "From"
 msgstr "Fra"
@@ -4025,6 +4195,11 @@ msgid "from the department"
 msgstr "fra afdelingen"
 
 #, fuzzy
+#| msgid "from their sign-in"
+msgid "from the starting point"
+msgstr "fra deres login"
+
+#, fuzzy
 #| msgid "from the department"
 msgid "From the template"
 msgstr "fra afdelingen"
@@ -4048,9 +4223,6 @@ msgstr "Fuld adgang til alle skærme og afdelinger. Fra betyder en standardbruge
 
 msgid "Full check"
 msgstr "Fuld kontrol"
-
-msgid "Function"
-msgstr "Funktion"
 
 #, fuzzy
 #| msgid "New credential"
@@ -4131,9 +4303,6 @@ msgstr "Guardrails"
 
 msgid "Guardrails (one per line)"
 msgstr "Guardrails (én pr. linje)"
-
-msgid "Guardrails decide what {name} may do. This decides whether it does it without asking a person first."
-msgstr ""
 
 msgid "Guardrails saved"
 msgstr "Guardrails gemt"
@@ -4227,6 +4396,11 @@ msgstr ""
 msgid "Hide chats"
 msgstr "Ny chat"
 
+#, fuzzy
+#| msgid "Deviations"
+msgid "Hide reading actions"
+msgstr "Afvigelser"
+
 msgid "Hide the text"
 msgstr "Skjul teksten"
 
@@ -4253,7 +4427,7 @@ msgstr ""
 msgid "How do you describe the endpoints?"
 msgstr ""
 
-msgid "how far it acts before asking"
+msgid "How far may your agent go on its own with {name} -- a change, a message it sends without asking first?"
 msgstr ""
 
 msgid "How hard this model thinks when neither the chat nor the agent sets a level. A custom value is forwarded to the provider as typed."
@@ -4268,6 +4442,9 @@ msgstr "Hvor mange tool-brugende trin denne agent må tage i én kørsel, før d
 #| msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the framework default (1536). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
 msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the server default (4096, or OC8_DEFAULT_MAX_TOKENS). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
 msgstr "Hvor meget en agent på denne model må skrive pr. tur, før oc8 afbryder den. Lad stå tom for framework-standarden (1536). Sæt den højere for reasoning-tunge modeller på store opgaver — skjulte reasoning-tokens tæller også med i dette budget."
+
+msgid "How oc8 checks this"
+msgstr ""
 
 msgid "How should I work on chats in this project?"
 msgstr ""
@@ -4301,6 +4478,11 @@ msgstr "Jeg har gemt dem"
 
 msgid "Icon"
 msgstr "Ikon"
+
+#, fuzzy
+#| msgid "info"
+msgid "if"
+msgstr "info"
 
 msgid "If nobody decides in time, the approval counts as rejected."
 msgstr ""
@@ -4344,8 +4526,8 @@ msgstr ""
 msgid "In use: local transcription (Whisper)"
 msgstr ""
 
-msgid "Included automatically: modifying requires read access."
-msgstr "Inkluderet automatisk: ændring kræver læseadgang."
+msgid "Independent"
+msgstr ""
 
 msgid "Index type"
 msgstr ""
@@ -4455,10 +4637,18 @@ msgstr "Ugyldig kode"
 msgid "Invite"
 msgstr ""
 
-msgid "It asks no approval for {names}, which the department requires."
+#, fuzzy
+#| msgid "fits"
+msgid "is"
+msgstr "passer"
+
+msgid "is none of"
 msgstr ""
 
-msgid "It changes things, which the department does not allow."
+msgid "is not"
+msgstr ""
+
+msgid "is one of"
 msgstr ""
 
 #, fuzzy
@@ -4466,19 +4656,13 @@ msgstr ""
 msgid "It has not worked yet."
 msgstr "Endnu intet forbrug registreret."
 
-msgid "It reaches all functions, including functions the department does not offer."
+msgid "it is incomplete or contradicts itself; change it or describe it differently."
 msgstr ""
 
-msgid "It reaches functions the department does not offer: {names}."
-msgstr ""
-
-msgid "It reads, which the department does not allow."
+msgid "it names a system or action this agent does not have."
 msgstr ""
 
 msgid "It takes effect when you publish this version."
-msgstr ""
-
-msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
@@ -4646,9 +4830,6 @@ msgstr ""
 msgid "Let the copilot draft this from a rough description"
 msgstr "Lad copiloten udarbejde dette ud fra en grov beskrivelse"
 
-msgid "Let the copilot read this agent's instructions and suggest guardrails"
-msgstr "Lad copiloten læse denne agents instruktioner og foreslå guardrails"
-
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
 msgstr "Lader et eksternt tool kalde oc8s Copilot via MCP som Dem, med Deres egne tilladelser."
 
@@ -4752,6 +4933,11 @@ msgid "Loading the rights…"
 msgstr "Indlæser rettighederne…"
 
 msgid "Loading the role…"
+msgstr "Indlæser rollen…"
+
+#, fuzzy
+#| msgid "Loading the role…"
+msgid "Loading the rules…"
 msgstr "Indlæser rollen…"
 
 #, fuzzy
@@ -4934,8 +5120,15 @@ msgstr "Maks. trin pr. kørsel"
 msgid "Maximum calls"
 msgstr ""
 
-msgid "May reach people outside without asking"
-msgstr ""
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "May not change anything"
+msgstr "Kunne ikke oprette skillen."
+
+#, fuzzy
+#| msgid "Not enabled"
+msgid "May not read"
+msgstr "Ikke aktiveret"
 
 msgid "May search the web on every run"
 msgstr ""
@@ -5135,9 +5328,6 @@ msgstr "Navn opdateret"
 msgid "Name your workspace"
 msgstr "Navngiv dit arbejdsområde"
 
-msgid "Narrowed"
-msgstr "Indsnævret"
-
 msgid "Needs a mail server. Set one up under Mail server first."
 msgstr ""
 
@@ -5160,8 +5350,10 @@ msgstr ""
 msgid "Needs your permission"
 msgstr ""
 
-msgid "never"
-msgstr ""
+#, fuzzy
+#| msgid "Never used"
+msgid "Never"
+msgstr "Aldrig brugt"
 
 msgid "Never expires"
 msgstr "Udløber aldrig"
@@ -5183,9 +5375,6 @@ msgstr "Aldrig brugt"
 msgid "never verified"
 msgstr "aldrig verificeret"
 
-msgid "Never without approval"
-msgstr ""
-
 #, fuzzy
 #| msgid "New key"
 msgid "new"
@@ -5202,6 +5391,9 @@ msgid "New agent"
 msgstr "Ansæt agent"
 
 msgid "New agent schedules run in this timezone unless they name another."
+msgstr ""
+
+msgid "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them."
 msgstr ""
 
 #, fuzzy
@@ -5243,9 +5435,6 @@ msgstr "Ny afdeling"
 
 msgid "New email"
 msgstr "Ny e-mail"
-
-msgid "New guardrail"
-msgstr "Ny guardrail"
 
 #, fuzzy
 #| msgid "New role"
@@ -5449,6 +5638,16 @@ msgstr ""
 msgid "No connection was created to test."
 msgstr "Endnu ingen MCP-forbindelser."
 
+#, fuzzy
+#| msgid "No tools yet — add one directly for this agent, or grant it to the whole department first."
+msgid "No connections yet — add one directly for this agent, or grant it to the whole department first."
+msgstr "Endnu ingen tools — tilføj et direkte til denne agent, eller giv det først til hele afdelingen."
+
+#, fuzzy
+#| msgid "No MCP connections yet."
+msgid "No connections yet."
+msgstr "Endnu ingen MCP-forbindelser."
+
 msgid "No contract bindings involve this department."
 msgstr ""
 
@@ -5473,6 +5672,11 @@ msgstr "Ingen data for dette filter."
 
 msgid "No data source you can open matches that."
 msgstr ""
+
+#, fuzzy
+#| msgid "Default"
+msgid "No default login"
+msgstr "Standard"
 
 msgid "No department"
 msgstr "Ingen afdeling"
@@ -5756,9 +5960,6 @@ msgstr ""
 msgid "No tools selected yet."
 msgstr "Endnu ingen tools aktiveret."
 
-msgid "No tools yet — add one directly for this agent, or grant it to the whole department first."
-msgstr "Endnu ingen tools — tilføj et direkte til denne agent, eller giv det først til hele afdelingen."
-
 #, fuzzy
 #| msgid "No usage metered yet for this tenant."
 msgid "No usage metered this month."
@@ -5811,11 +6012,8 @@ msgstr "Ingen (deaktivér)"
 msgid "None of the logins this assistant needs is available in your organisation."
 msgstr "Administrér brugerroller for Deres organisation."
 
-msgid "not allowed"
-msgstr "ikke tilladt"
-
-msgid "Not allowed"
-msgstr "Ikke tilladt"
+msgid "Not accepted yet – until then it counts strictly."
+msgstr ""
 
 #, fuzzy
 #| msgid "Not available: "
@@ -5829,6 +6027,9 @@ msgstr "Ikke tilgængelig: "
 #| msgid "Not available: "
 msgid "Not available."
 msgstr "Ikke tilgængelig: "
+
+msgid "not checkable → always with approval there"
+msgstr ""
 
 #, fuzzy
 #| msgid "No usage recorded yet."
@@ -5926,6 +6127,11 @@ msgstr ""
 msgid "Notes your Copilot keeps about you. Only you can see them."
 msgstr ""
 
+#, fuzzy
+#| msgid "No chunks found."
+msgid "Nothing found"
+msgstr "Ingen chunks fundet."
+
 msgid "Nothing has changed since the running version."
 msgstr ""
 
@@ -5933,6 +6139,9 @@ msgstr ""
 #| msgid "Nothing on either side."
 msgid "Nothing here"
 msgstr "Intet på nogen af siderne."
+
+msgid "Nothing here can be checked as a condition."
+msgstr ""
 
 #, fuzzy
 #| msgid "Nothing on either side."
@@ -6002,11 +6211,6 @@ msgstr "Ny nøgle"
 msgid "Now follows the default"
 msgstr ""
 
-#, fuzzy
-#| msgid "Decision"
-msgid "Now: {decision}"
-msgstr "Beslutning"
-
 msgid "Number"
 msgstr ""
 
@@ -6021,7 +6225,18 @@ msgstr "Observér reasoning-spor"
 msgid "oc8 calculated"
 msgstr "oc8 beregnet"
 
+msgid "oc8 cannot check this"
+msgstr ""
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "oc8 checks this"
+msgstr "Endnu intet forbrug registreret."
+
 msgid "oc8 object"
+msgstr ""
+
+msgid "oc8 reads it as a rule in the background."
 msgstr ""
 
 msgid "of which from cache"
@@ -6080,7 +6295,10 @@ msgstr ""
 msgid "On for everyone in your organisation."
 msgstr "Administrér brugerroller for Deres organisation."
 
-msgid "on its own"
+msgid "On its own"
+msgstr ""
+
+msgid "On its own, with approval or never."
 msgstr ""
 
 msgid "On-Demand"
@@ -6104,9 +6322,6 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr ""
 
-msgid "Only for an autonomous agent: sends, replies and forwards go out without anyone approving each message."
-msgstr ""
-
 msgid "Only for me"
 msgstr "Kun for mig"
 
@@ -6117,6 +6332,9 @@ msgstr ""
 #| msgid "Only for me"
 msgid "Only if: {text}"
 msgstr "Kun for mig"
+
+msgid "only internal recipients"
+msgstr ""
 
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr ""
@@ -6181,6 +6399,11 @@ msgstr ""
 msgid "Only:"
 msgstr "Kun:"
 
+#, fuzzy
+#| msgid "Only for me"
+msgid "Only: {tools}"
+msgstr "Kun for mig"
+
 msgid "Open"
 msgstr "Åbn"
 
@@ -6191,9 +6414,6 @@ msgstr "Åbne godkendelser"
 #| msgid "New guardrail"
 msgid "Open guardrails →"
 msgstr "Ny guardrail"
-
-msgid "Open in a larger editor"
-msgstr ""
 
 #, fuzzy
 #| msgid "Open approvals"
@@ -6245,11 +6465,6 @@ msgid "Open the agent"
 msgstr "Opret agent"
 
 #, fuzzy
-#| msgid "Save sampling settings"
-msgid "Open the autonomy setting"
-msgstr "Gem sampling-indstillinger"
-
-#, fuzzy
 #| msgid "Create agent"
 msgid "Open the full page"
 msgstr "Opret agent"
@@ -6282,9 +6497,6 @@ msgstr "(valgfri)"
 #| msgid "(optional)"
 msgid "Optional logins"
 msgstr "(valgfri)"
-
-msgid "optional, e.g. up to 100 units on its own, above that approval"
-msgstr "valgfrit, f.eks. op til 100 enheder selvstændigt, derover godkendelse"
 
 msgid "Options, separated by commas"
 msgstr ""
@@ -6364,8 +6576,14 @@ msgstr ""
 msgid "Output tokens"
 msgstr "Output-tokens"
 
+msgid "over"
+msgstr ""
+
 msgid "Over the budget: it stays in the transcript for the whole run. You can still import it — raise the budget above, or take it knowingly."
 msgstr "Over budgettet: den bliver i transskriptionen hele kørslen. Du kan stadig importere den — hæv budgettet ovenfor, eller tag den med vidende."
+
+msgid "Overridden: changes on {system} stay off"
+msgstr ""
 
 msgid "Oversight rules — reasoning & behavior"
 msgstr "Overvågningsregler — tænkning & adfærd"
@@ -6545,6 +6763,9 @@ msgstr "alle afdelinger"
 
 msgid "phase"
 msgstr "fase"
+
+msgid "Pick a department first: what the agent may do starts from its department."
+msgstr ""
 
 msgid "Pick a file to attach to your next message."
 msgstr ""
@@ -6726,6 +6947,11 @@ msgstr "Prøv igen"
 #, fuzzy
 #| msgid "Password changed"
 msgid "Proposed a change"
+msgstr "Adgangskode ændret"
+
+#, fuzzy
+#| msgid "Password changed"
+msgid "Proposed rules"
 msgstr "Adgangskode ændret"
 
 msgid "Provided by your oc8 platform. Choose a provider to override, or switch it off."
@@ -6943,6 +7169,9 @@ msgstr "Test en MCP-forbindelse"
 msgid "Reading is allowed for the rest of this chat. Every change asks you again."
 msgstr ""
 
+msgid "Reading is always allowed"
+msgstr ""
+
 #, fuzzy
 #| msgid "Couldn't save instructions"
 msgid "Reading its instructions"
@@ -6986,9 +7215,6 @@ msgstr "Seneste"
 
 msgid "Recommended"
 msgstr "Anbefalet"
-
-msgid "Recommended by this capa"
-msgstr "Anbefalet af denne capa"
 
 msgid "Reconciliation refreshed"
 msgstr "Afstemning opdateret"
@@ -7091,6 +7317,11 @@ msgid "Remove {name}"
 msgstr "Fjern parameter"
 
 #, fuzzy
+#| msgid "Remove seat"
+msgid "Remove condition"
+msgstr "Fjern plads"
+
+#, fuzzy
 #| msgid "Remove pricing?"
 msgid "Remove contract binding?"
 msgstr "Fjern pris?"
@@ -7103,6 +7334,16 @@ msgstr "Fjern udbyder"
 #, fuzzy
 #| msgid "Remove widget"
 msgid "Remove limit"
+msgstr "Fjern widget"
+
+#, fuzzy
+#| msgid "Remove widget"
+msgid "Remove old limits"
+msgstr "Fjern widget"
+
+#, fuzzy
+#| msgid "Remove widget"
+msgid "Remove old limits?"
 msgstr "Fjern widget"
 
 msgid "Remove parameter"
@@ -7144,6 +7385,11 @@ msgstr "Fjern webhook"
 msgid "Remove widget"
 msgstr "Fjern widget"
 
+#, fuzzy
+#| msgid "Remove"
+msgid "Removed"
+msgstr "Fjern"
+
 msgid "Removed account, please choose again"
 msgstr ""
 
@@ -7177,6 +7423,9 @@ msgid "Replaced by a newer proposal"
 msgstr ""
 
 msgid "Replaced by a newer proposal meanwhile."
+msgstr ""
+
+msgid "Replaces: {text}"
 msgstr ""
 
 msgid "Report exported"
@@ -7344,11 +7593,30 @@ msgstr "rum"
 msgid "Routes each turn to a configured tier model"
 msgstr ""
 
+msgid "Routine on its own, anything delicate with approval."
+msgstr ""
+
 msgid "rows"
 msgstr ""
 
 msgid "Rows"
 msgstr ""
+
+msgid "Rule {n}: "
+msgstr ""
+
+msgid "Rules"
+msgstr ""
+
+#, fuzzy
+#| msgid "Answer in your own words"
+msgid "Rules in your own words"
+msgstr "Svar med egne ord"
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Rules saved"
+msgstr "Preset gemt"
 
 msgid "run"
 msgstr "kørsel"
@@ -7445,9 +7713,6 @@ msgstr "Runtime nulstillet til den indbyggede standard"
 msgid "Runtime updated"
 msgstr "Runtime opdateret"
 
-msgid "Same as department"
-msgstr "Samme som afdeling"
-
 msgid "Sampling overrides"
 msgstr "Sampling-tilsidesættelser"
 
@@ -7465,6 +7730,11 @@ msgstr "Gem ændringer"
 
 msgid "Save current layout as preset"
 msgstr "Gem aktuelt layout som preset"
+
+#, fuzzy
+#| msgid "Saved presets"
+msgid "Save rules"
+msgstr "Gemte presets"
 
 msgid "Save sampling settings"
 msgstr "Gem sampling-indstillinger"
@@ -7490,6 +7760,9 @@ msgstr "Gemt"
 
 msgid "Saved"
 msgstr "Gemt"
+
+msgid "Saved as a personal approval – this action already has a rule"
+msgstr ""
 
 msgid "Saved by caching:"
 msgstr "Sparet ved caching:"
@@ -7611,6 +7884,11 @@ msgstr "Søg efter afdelinger, agenter, skills…"
 
 msgid "Search departments…"
 msgstr "Søg efter afdelinger…"
+
+#, fuzzy
+#| msgid "Search tools…"
+msgid "Search functions …"
+msgstr "Søg efter tools…"
 
 msgid "Search knowledge bases…"
 msgstr "Søg efter vidensbaser…"
@@ -7748,9 +8026,6 @@ msgstr "Vælg hvad der skal importeres"
 msgid "Select…"
 msgstr "Vælg…"
 
-msgid "Self-sufficient"
-msgstr "Selvforsynende"
-
 msgid "Send"
 msgstr "Send"
 
@@ -7835,6 +8110,11 @@ msgstr "Sættes automatisk ud fra den valgte model"
 #, fuzzy
 #| msgid "Same as department"
 msgid "Set by department"
+msgstr "Samme som afdeling"
+
+#, fuzzy
+#| msgid "Same as department"
+msgid "Set by the admin"
 msgstr "Samme som afdeling"
 
 #, fuzzy
@@ -7952,6 +8232,11 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Show all {n}"
+msgstr "Skift layout"
+
 msgid "Show archived"
 msgstr "Vis arkiverede"
 
@@ -7973,6 +8258,11 @@ msgstr "Vis deaktiverede"
 msgid "Show earlier"
 msgstr "Vis ældre"
 
+#, fuzzy
+#| msgid "Show older"
+msgid "Show fewer"
+msgstr "Vis ældre"
+
 msgid "Show older"
 msgstr "Vis ældre"
 
@@ -7983,6 +8273,9 @@ msgstr ""
 #| msgid "Questions"
 msgid "Show questions"
 msgstr "Spørgsmål"
+
+msgid "Show reading actions ({n})"
+msgstr ""
 
 #, fuzzy
 #| msgid "Search data sources…"
@@ -8271,9 +8564,6 @@ msgstr ""
 msgid "Standalone agents"
 msgstr "Enkeltstående agenter"
 
-msgid "Standard"
-msgstr ""
-
 msgid "standing system prompt"
 msgstr "fast systemprompt"
 
@@ -8307,6 +8597,11 @@ msgid "Started by hand"
 msgstr "Start chat"
 
 #, fuzzy
+#| msgid "waiting for task"
+msgid "Starting point"
+msgstr "venter på opgave"
+
+#, fuzzy
 #| msgid "Setting…"
 msgid "Starting…"
 msgstr "Indstiller…"
@@ -8315,6 +8610,11 @@ msgstr "Indstiller…"
 #| msgid "Start from"
 msgid "Starts after"
 msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Status"
+msgid "State"
+msgstr "Status"
 
 msgid "Statistics"
 msgstr "Statistik"
@@ -8340,6 +8640,11 @@ msgstr "Modeller er nu tilgængelige for agenter."
 
 msgid "Steps"
 msgstr ""
+
+#, fuzzy
+#| msgid "Skill assigned"
+msgid "Still being checked"
+msgstr "Skill tildelt"
 
 #, fuzzy
 #| msgid "Skill assigned"
@@ -8416,13 +8721,10 @@ msgstr "subjekt"
 msgid "success"
 msgstr "succes"
 
-msgid "Suggest from instructions"
-msgstr "Foreslå ud fra instruktioner"
-
 msgid "Suggested replies"
 msgstr ""
 
-msgid "Suggestion: {decision}"
+msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
 msgid "Summarise this"
@@ -8469,6 +8771,11 @@ msgstr "Skift til mørk tilstand"
 
 msgid "Switch to light mode"
 msgstr "Skift til lys tilstand"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switched off"
+msgstr "Skift layout"
 
 msgid "Sync"
 msgstr "Synkronisér"
@@ -8705,6 +9012,14 @@ msgid "The account's owner or an administrator can confirm it."
 msgstr ""
 
 #, fuzzy
+#| msgid "Save sampling settings"
+msgid "The admin's settings"
+msgstr "Gem sampling-indstillinger"
+
+msgid "the admin's settings cannot be changed here."
+msgstr ""
+
+#, fuzzy
 #| msgid "Cost per agent"
 msgid "the agent"
 msgstr "Omkostninger pr. agent"
@@ -8731,6 +9046,15 @@ msgstr ""
 #| msgid "Could not create user. Try again."
 msgid "The agent was not created. Try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
+
+msgid "The agent's basic setting asks for approval for this kind of action."
+msgstr ""
+
+msgid "The agent's guardrails never allow this action."
+msgstr ""
+
+msgid "The agent's guardrails require approval for this action."
+msgstr ""
 
 msgid "The agent's runtime cannot run skills."
 msgstr ""
@@ -8833,9 +9157,6 @@ msgstr ""
 
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
 msgstr ""
-
-msgid "The copilot found nothing in the instructions to restrict here."
-msgstr "Copiloten fandt intet i instruktionerne, der bør begrænses her."
 
 msgid "The copilot is still answering. Try again when it's done."
 msgstr ""
@@ -9047,6 +9368,16 @@ msgstr "Opgavetavlen kunne ikke indlæses"
 msgid "The role list could not be loaded."
 msgstr "Rollelisten kunne ikke indlæses."
 
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "The rules could not be loaded."
+msgstr "Rollelisten kunne ikke indlæses."
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "The rules could not be saved."
+msgstr "Rollelisten kunne ikke indlæses."
+
 msgid "The run finished before it read this"
 msgstr ""
 
@@ -9072,6 +9403,9 @@ msgid "The selection was empty at the last sync – its content is hidden and ca
 msgstr ""
 
 msgid "The server cannot be reached. Please check the address."
+msgstr ""
+
+msgid "the server refused it. Check the rule and try again."
 msgstr ""
 
 #, fuzzy
@@ -9151,6 +9485,9 @@ msgstr ""
 msgid "their own login"
 msgstr ""
 
+msgid "then"
+msgstr ""
+
 #, fuzzy
 #| msgid "No inline preview for this file type -- download it instead."
 msgid "There is no preview for this type of file."
@@ -9165,11 +9502,10 @@ msgstr "Disse fem roller følger med produktet, så ingen forespørgsels autoris
 msgid "These functions are counted separately: today's count starts again at 0."
 msgstr ""
 
-msgid "These guardrails let this agent reach people outside without approval in some cases, but it may still ask before each one until you make it autonomous and allow it to reach people outside."
-msgstr ""
-
-msgid "These guardrails let this agent reach people outside without approval, but it will still ask before each one until you make it autonomous and allow it to reach people outside."
-msgstr ""
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "They take effect once you publish this version."
+msgstr "Denne agent har endnu ikke produceret nogen filer."
 
 msgid "They will disappear from the users list and will not be able to sign in. Unused invite and reset links are spent so they cannot come back through an old mail."
 msgstr ""
@@ -9195,6 +9531,14 @@ msgid "This account belongs to a different organisation than the one connected b
 msgstr ""
 
 msgid "This account is already connected by someone else."
+msgstr ""
+
+#, fuzzy
+#| msgid "Last action"
+msgid "This action"
+msgstr "Sidste handling"
+
+msgid "This action deletes or cannot be undone. Really without approval?"
 msgstr ""
 
 msgid "This action is blocked by an OC8 security policy."
@@ -9295,6 +9639,9 @@ msgstr "Dette kan ikke fortrydes."
 msgid "This block couldn't be loaded"
 msgstr "Opgavetavlen kunne ikke indlæses"
 
+msgid "This blocks only this exact address. More robust: block the whole domain, or allow only certain recipients."
+msgstr ""
+
 msgid "This browser cannot use a passkey for this site."
 msgstr ""
 
@@ -9327,6 +9674,9 @@ msgstr ""
 
 msgid "This company has not defined any roles of its own. As long as everybody may do everything, you do not need any."
 msgstr "Denne virksomhed har ikke defineret nogen egne roller. Så længe alle må alt, har De ikke brug for nogen."
+
+msgid "This comparison is not allowed here: on an address it would let too much through."
+msgstr ""
 
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."
 msgstr ""
@@ -9416,8 +9766,8 @@ msgstr "Denne widget kunne ikke vises."
 msgid "This folder is empty."
 msgstr ""
 
-msgid "This function is read-only in the plugin's manifest; it has no modify action."
-msgstr "Denne funktion er skrivebeskyttet i pluginnets manifest; den har ingen ændringshandling."
+msgid "This goes beyond “Applies to” – please describe it more narrowly."
+msgstr ""
 
 msgid "This installation cannot render documents."
 msgstr ""
@@ -9492,9 +9842,6 @@ msgstr "brugt denne måned"
 #| msgid "This agent hasn't written any memories yet."
 msgid "This passkey is already registered."
 msgstr "Denne agent har endnu ikke skrevet nogen minder."
-
-msgid "This preset is looser than the department allows. Saving it will be refused until you change:"
-msgstr ""
 
 #, fuzzy
 #| msgid "This link is invalid or has expired."
@@ -9947,6 +10294,15 @@ msgstr "utildelt agent"
 msgid "Unchanged settings"
 msgstr "Gem sampling-indstillinger"
 
+msgid "under"
+msgstr ""
+
+msgid "Understood as …"
+msgstr ""
+
+msgid "Understood as {text}"
+msgstr ""
+
 #, fuzzy
 #| msgid "Connection error"
 msgid "Unknown columns"
@@ -9982,11 +10338,28 @@ msgstr ""
 msgid "unreadable"
 msgstr "Aktivér"
 
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "Unsaved changes. Saved rules take effect once you publish this version."
+msgstr "Denne agent har endnu ikke produceret nogen filer."
+
 msgid "unsupported file type"
 msgstr ""
 
 msgid "Untested"
 msgstr "Utestet"
+
+msgid "Until it is clarified, everything on {system} needs approval"
+msgstr ""
+
+msgid "Until it is settled, {system} needs approval for everything"
+msgstr ""
+
+msgid "up to"
+msgstr ""
+
+msgid "up to … €"
+msgstr ""
 
 msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
 msgstr ""
@@ -10448,6 +10821,11 @@ msgstr "Ugentlig overvågningsrapport"
 msgid "What a good answer does"
 msgstr ""
 
+#, fuzzy
+#| msgid "Hire an agent into it from the Agents page."
+msgid "What an agent may do is set on the agent."
+msgstr "Ansæt en agent til den fra siden Agenter."
+
 msgid "What are you working on for me?"
 msgstr ""
 
@@ -10479,10 +10857,21 @@ msgstr "Agenten venter på dit input."
 msgid "What is waiting on me?"
 msgstr "Hvad gør den?"
 
+msgid "What it may do there is set under \"What may it do?\"."
+msgstr ""
+
 msgid "what it may look up outside"
 msgstr ""
 
 msgid "What may I do?"
+msgstr "Hvad må jeg?"
+
+msgid "What may it do – or not? In your own words …"
+msgstr ""
+
+#, fuzzy
+#| msgid "What may I do?"
+msgid "What may it do?"
 msgstr "Hvad må jeg?"
 
 msgid "What needs approval?"
@@ -10564,6 +10953,9 @@ msgstr ""
 msgid "Which model should think?"
 msgstr ""
 
+msgid "which systems it uses"
+msgstr ""
+
 #, fuzzy
 #| msgid "What powers this agent?"
 msgid "Who is this agent?"
@@ -10590,19 +10982,26 @@ msgstr ""
 msgid "With a provider, a person can switch on “Web” for a message to the Copilot, and every agent whose own web search is on can search on its runs."
 msgstr ""
 
-msgid "With limits"
-msgstr "Med grænser"
-
-msgid "With recommendation"
-msgstr "Med anbefaling"
+#, fuzzy
+#| msgid "approval"
+msgid "With approval"
+msgstr "godkendelse"
 
 #, fuzzy
-#| msgid "With limits"
-msgid "within limits"
-msgstr "Med grænser"
+#| msgid "With recommendation"
+msgid "With approval under conditions"
+msgstr "Med anbefaling"
+
+msgid "within … days"
+msgstr ""
 
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."
 msgstr ""
+
+#, fuzzy
+#| msgid "Awaiting Approval"
+msgid "Without approval?"
+msgstr "Afventer godkendelse"
 
 msgid "Work"
 msgstr ""
@@ -10687,6 +11086,16 @@ msgstr "Ja, godkend"
 msgid "Yes, cancel batch"
 msgstr ""
 
+#, fuzzy
+#| msgid "Yes, approve"
+msgid "Yes, remove them"
+msgstr "Ja, godkend"
+
+#, fuzzy
+#| msgid "Yes, approve"
+msgid "Yes, without approval"
+msgstr "Ja, godkend"
+
 msgid "you"
 msgstr "De"
 
@@ -10705,6 +11114,9 @@ msgid "You are not assigned to a department"
 msgstr "Du er ikke tildelt en afdeling"
 
 msgid "You can attach up to 10 items."
+msgstr ""
+
+msgid "You can keep working."
 msgstr ""
 
 msgid "You can read every department, but decide in none — your role is read-only."
@@ -10760,6 +11172,11 @@ msgstr ""
 
 msgid "You hold no seat in any department."
 msgstr "De har ingen plads i nogen afdeling."
+
+#, fuzzy
+#| msgid "Could not restore the agent."
+msgid "You may not change this agent's rules."
+msgstr "Kunne ikke gendanne agenten."
 
 msgid "You may not decide this."
 msgstr ""

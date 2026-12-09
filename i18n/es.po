@@ -30,6 +30,12 @@ msgstr "— ninguno —"
 msgid "— required to reject"
 msgstr "— obligatorio para rechazar"
 
+msgid "· {n} rules"
+msgstr ""
+
+msgid "· 1 rule"
+msgstr ""
+
 #, fuzzy
 msgid "(empty)"
 msgstr "(vacío)"
@@ -99,6 +105,21 @@ msgid "{max} per {per}: {tools}"
 msgstr ""
 
 #, fuzzy
+msgid "{n} actions"
+msgstr "Acciones"
+
+#, fuzzy
+msgid "{n} connections"
+msgstr "Mis conexiones"
+
+msgid "{n} rules"
+msgstr ""
+
+#, fuzzy
+msgid "{n} rules were not saved"
+msgstr "Preajuste guardado"
+
+#, fuzzy
 msgid "{n} selected"
 msgstr "Todo: seleccionado"
 
@@ -125,10 +146,13 @@ msgstr ""
 msgid "{name} is still read by the data sources {sources}. Choose another credential there first, then delete it."
 msgstr ""
 
-msgid "{name} will send mail and messages to customers and partners without a person approving each one. Guardrails and usage limits still apply, so set a daily limit on each tool that sends, so a mistake can't send hundreds of messages."
+msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
+msgstr ""
+
+msgid "{tools} still carry old limits from before the rules. Agents with rules of their own don't use them; new agents start from them."
 msgstr ""
 
 msgid "{tools}: {name} can use it once the department turns it on in its tool settings."
@@ -156,8 +180,16 @@ msgid "+ count also…"
 msgstr ""
 
 #, fuzzy
+msgid "1 action"
+msgstr "Última acción"
+
+#, fuzzy
 msgid "1 block"
 msgstr "Bloquear"
+
+#, fuzzy
+msgid "1 connection"
+msgstr "Añadir conexión"
 
 #, fuzzy
 msgid "1 department"
@@ -166,6 +198,13 @@ msgstr "Sin departamento"
 #, fuzzy
 msgid "1 record"
 msgstr "Abrir registro"
+
+msgid "1 rule"
+msgstr ""
+
+#, fuzzy
+msgid "1 rule was not saved"
+msgstr "No se pudo guardar."
 
 #, fuzzy
 msgid "1 unpublished change"
@@ -234,6 +273,9 @@ msgstr ""
 msgid "A decision was made."
 msgstr "Se tomó una decisión."
 
+msgid "a deleting or irreversible action may only run on its own after you confirm it."
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
@@ -243,6 +285,12 @@ msgstr ""
 #, fuzzy
 msgid "a former member"
 msgstr "un antiguo miembro"
+
+msgid "A guardrail could not be checked for this call (a value is missing or unclear), so it needs approval."
+msgstr ""
+
+msgid "A guardrail for this action has not been checked yet, so it needs approval."
+msgstr ""
 
 #, fuzzy
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
@@ -331,20 +379,12 @@ msgid "Accept"
 msgstr "Aceptar"
 
 #, fuzzy
-msgid "Accept this suggestion to make it a live rule."
-msgstr "Acepta esta sugerencia para convertirla en una regla activa."
-
-#, fuzzy
 msgid "Access"
 msgstr "Acceso"
 
 #, fuzzy
 msgid "Access & roles"
 msgstr "Acceso y roles"
-
-#, fuzzy
-msgid "access and tools"
-msgstr "acceso y herramientas"
 
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr ""
@@ -417,6 +457,10 @@ msgstr "Feed de actividad"
 #, fuzzy
 msgid "Actor type"
 msgstr "Tipo de actor"
+
+#, fuzzy
+msgid "Acts on its own; deleting only with approval."
+msgstr "¿Qué necesita aprobación?"
 
 #, fuzzy
 msgid "Add"
@@ -511,6 +555,9 @@ msgstr "Añadir puesto"
 msgid "Add the {app} tools in the Tools step to use this trigger."
 msgstr ""
 
+msgid "Add them on the agent's page under \"What may it do?\"."
+msgstr ""
+
 msgid "Add to {name}"
 msgstr ""
 
@@ -531,6 +578,9 @@ msgid "Add…"
 msgstr "Añadir…"
 
 msgid "Additional trigger"
+msgstr ""
+
+msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
 msgstr ""
 
 #, fuzzy
@@ -563,6 +613,10 @@ msgstr "Avanzado: iniciar sesión como un sujeto/rol específico"
 #, fuzzy
 msgid "Advanced/Raw parameters (optional)"
 msgstr "Parámetros avanzados/sin procesar (opcional)"
+
+#, fuzzy
+msgid "after"
+msgstr "Enviar respuesta"
 
 #, fuzzy
 msgid "After a cheap answer, escalate once if a self-check looks uncertain."
@@ -690,10 +744,6 @@ msgid "All"
 msgstr "Todos"
 
 #, fuzzy
-msgid "All actions (base rights)"
-msgstr "Todas las acciones (derechos base)"
-
-#, fuzzy
 msgid "All agents"
 msgstr "Todos los agentes"
 
@@ -763,14 +813,6 @@ msgstr ""
 msgid "Allow this action?"
 msgstr "Solo estas superficies (opcional)"
 
-#, fuzzy
-msgid "allowed"
-msgstr "permitido"
-
-#, fuzzy
-msgid "Allowed"
-msgstr "Permitido"
-
 msgid "Allowed — the agent carries on."
 msgstr ""
 
@@ -813,12 +855,20 @@ msgid "Also update the {count} agents that use this skill"
 msgstr ""
 
 #, fuzzy
+msgid "Always allow"
+msgstr "Solo para mí"
+
+#, fuzzy
 msgid "Always allow for me"
 msgstr "Solo para mí"
 
 #, fuzzy
 msgid "Always allow web search"
 msgstr "Solo para mí"
+
+#, fuzzy
+msgid "Always with approval"
+msgstr "Esperando aprobación"
 
 #, fuzzy
 msgid "Always-allowed tools"
@@ -876,8 +926,16 @@ msgid "Analytics"
 msgstr "Analítica"
 
 #, fuzzy
+msgid "and"
+msgstr "Cambiar"
+
+#, fuzzy
 msgid "another agent"
 msgstr "otro agente"
+
+#, fuzzy
+msgid "another condition"
+msgstr "Conexiones"
 
 #, fuzzy
 msgid "Another tool already has this name."
@@ -971,25 +1029,12 @@ msgstr "Claves de API"
 msgid "App"
 msgstr "App"
 
-#, fuzzy
-msgid "Applied to the draft below, limits included. Save to keep it."
-msgstr "Aplica esta regla al borrador de abajo (aún no se guarda)"
-
-#, fuzzy
-msgid "Apply"
-msgstr "Aplicar"
-
-#, fuzzy
-msgid "Apply a preset"
-msgstr "Guardar como preajuste"
+msgid "Applies to"
+msgstr ""
 
 #, fuzzy
 msgid "Apply this change"
 msgstr "Cambios sin publicar"
-
-#, fuzzy
-msgid "Apply this rule to the draft below (doesn't save yet)"
-msgstr "Aplica esta regla al borrador de abajo (aún no se guarda)"
 
 #, fuzzy
 msgid "approval"
@@ -1012,12 +1057,12 @@ msgid "Approval expired"
 msgstr "Aprobación obligatoria"
 
 #, fuzzy
-msgid "approval for"
-msgstr "aprobación para"
-
-#, fuzzy
 msgid "Approval for:"
 msgstr "Aprobación para:"
+
+#, fuzzy
+msgid "Approval from {amount}"
+msgstr "Aprobación concedida"
 
 #, fuzzy
 msgid "Approval granted"
@@ -1042,14 +1087,6 @@ msgstr "Se necesita aprobación a partir de (€, opcional)"
 #, fuzzy
 msgid "Approval rejected"
 msgstr "Aprobación rechazada"
-
-#, fuzzy
-msgid "approval required"
-msgstr "aprobación obligatoria"
-
-#, fuzzy
-msgid "Approval required"
-msgstr "Aprobación obligatoria"
 
 #, fuzzy
 msgid "approval threshold"
@@ -1145,6 +1182,10 @@ msgid "As of"
 msgstr ""
 
 #, fuzzy
+msgid "as the starting point"
+msgstr "Elige un diseño inicial"
+
+#, fuzzy
 msgid "Ask an admin to allow this"
 msgstr "Pide a una persona administradora que lo permita"
 
@@ -1159,9 +1200,6 @@ msgstr "Pide a un administrador que instale o habilite nuevas Capas."
 #, fuzzy
 msgid "Ask anything …"
 msgstr "Pregunta lo que quieras …"
-
-msgid "Ask before every change"
-msgstr ""
 
 #, fuzzy
 msgid "Ask your admin to install it under Capas."
@@ -1191,9 +1229,8 @@ msgstr "Haciendo una pregunta"
 msgid "Asking for a decision"
 msgstr "Pidiendo una decisión"
 
-#, fuzzy
-msgid "asks first"
-msgstr "pregunta antes"
+msgid "Asks before every change."
+msgstr ""
 
 #, fuzzy
 msgid "Assign"
@@ -1257,7 +1294,22 @@ msgstr "Al menos 8 caracteres"
 msgid "at most"
 msgstr ""
 
+msgid "at most … per day"
+msgstr ""
+
 msgid "At most {n} entries."
+msgstr ""
+
+msgid "at most {n} per day"
+msgstr ""
+
+msgid "At most {n} per day"
+msgstr ""
+
+msgid "at most {n} per hour"
+msgstr ""
+
+msgid "At most {n} per hour"
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1333,17 +1385,6 @@ msgstr "Auto"
 #, fuzzy
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
 msgstr "El descubrimiento automático no está disponible para este proveedor: introduce la etiqueta del modelo manualmente."
-
-msgid "Autonomous"
-msgstr ""
-
-#, fuzzy
-msgid "Autonomy"
-msgstr "Auto"
-
-#, fuzzy
-msgid "Autonomy saved"
-msgstr "Instrucciones guardadas"
 
 #, fuzzy
 msgid "Available"
@@ -1446,6 +1487,14 @@ msgid "Basic details of your workspace."
 msgstr "Datos básicos de tu espacio de trabajo."
 
 #, fuzzy
+msgid "Basic setting"
+msgstr "Ajuste personalizado"
+
+#, fuzzy
+msgid "Basically"
+msgstr "Aspectos básicos"
+
+#, fuzzy
 msgid "Basics"
 msgstr "Aspectos básicos"
 
@@ -1473,6 +1522,20 @@ msgid "Batches could not be loaded."
 msgstr "No se pudo cargar esta ejecución."
 
 msgid "Becomes the next message when the answer is done"
+msgstr ""
+
+msgid "before"
+msgstr ""
+
+#, fuzzy
+msgid "being checked …"
+msgstr "Buscando en la web …"
+
+#, fuzzy
+msgid "being read …"
+msgstr "Leyendo el archivo…"
+
+msgid "between"
 msgstr ""
 
 msgid "Between 0 and 30. How long a member may still sign in without a second factor once it is required of them."
@@ -1638,6 +1701,9 @@ msgstr "Visibilidad"
 msgid "Capas"
 msgstr "Capas"
 
+msgid "Careful"
+msgstr ""
+
 #, fuzzy
 msgid "Carry out this plan"
 msgstr "Ejecutar este plan"
@@ -1657,6 +1723,10 @@ msgstr "Categoría"
 #, fuzzy
 msgid "Certificate copied."
 msgstr "Falló la verificación"
+
+#, fuzzy
+msgid "change"
+msgstr "Cambiar"
 
 #, fuzzy
 msgid "Change"
@@ -1717,9 +1787,6 @@ msgstr "Cambiar"
 msgid "Changes are waiting for your confirmation. Nothing below applies until you confirm it."
 msgstr ""
 
-msgid "Changes inside your systems run on their own. Anything that reaches people outside, deletes something or can't be undone waits for a person."
-msgstr ""
-
 #, fuzzy
 msgid "Changing something in {connection}"
 msgstr "Terminando la conexión …"
@@ -1768,16 +1835,15 @@ msgid "Chats in a project follow its instructions and see its pinned context."
 msgstr "Los chats de un proyecto siguen sus instrucciones y ven su contexto fijado."
 
 #, fuzzy
-msgid "Check a box to allow/deny it right away; ✓ interprets a Definition text into a structured rule you then Accept or Discard. Either way, use the panel's Save button to store your changes."
-msgstr "Marca una casilla para permitir o denegar al instante; ✓ convierte un texto de definición en una regla estructurada que luego aceptas o descartas. En cualquier caso, usa el botón Guardar del panel para almacenar tus cambios."
-
-#, fuzzy
 msgid "Check access →"
 msgstr "Comprobar acceso →"
 
 #, fuzzy
 msgid "Check connection"
 msgstr "Comprobar conexión"
+
+msgid "checkable"
+msgstr ""
 
 #, fuzzy
 msgid "Checked a colleague"
@@ -1857,10 +1923,6 @@ msgid "Choose a login for this assistant."
 msgstr ""
 
 #, fuzzy
-msgid "Choose a preset…"
-msgstr "Elige un agente…"
-
-#, fuzzy
 msgid "Choose a starting layout"
 msgstr "Elige un diseño inicial"
 
@@ -1871,9 +1933,6 @@ msgstr "Elige un agente…"
 #, fuzzy
 msgid "Choose at least one endpoint."
 msgstr "Elige al menos un endpoint."
-
-msgid "Choose Autonomous first. Until then every message to the outside waits for a person."
-msgstr ""
 
 #, fuzzy
 msgid "Choose from a data source"
@@ -1886,6 +1945,9 @@ msgstr "Elegir entre los modelos disponibles"
 #, fuzzy
 msgid "Choose from data source ›"
 msgstr "Elegir de la fuente de datos ›"
+
+msgid "Choose from the functions of {system}"
+msgstr ""
 
 msgid "Choose LLM"
 msgstr ""
@@ -1924,6 +1986,9 @@ msgstr ""
 #, fuzzy
 msgid "Clear the assignment — their token decides again"
 msgstr "Borra la asignación: vuelve a decidir su token"
+
+msgid "Click a state to change it"
+msgstr ""
 
 #, fuzzy
 msgid "Click Export to download the ZIP file."
@@ -2011,6 +2076,10 @@ msgstr "Comparar"
 
 msgid "Compare decision-model routing before using it"
 msgstr ""
+
+#, fuzzy
+msgid "Comparison"
+msgstr "Tu empresa"
 
 msgid "Complete it under Settings → Connections."
 msgstr ""
@@ -2209,6 +2278,17 @@ msgid "Connections"
 msgstr "Conexiones"
 
 #, fuzzy
+msgid "connections and logins"
+msgstr "Registro de conexión"
+
+#, fuzzy
+msgid "Connections saved"
+msgstr "Conexiones"
+
+msgid "contains"
+msgstr ""
+
+#, fuzzy
 msgid "Content"
 msgstr "contexto"
 
@@ -2346,6 +2426,9 @@ msgstr "No se pudo asignar el departamento."
 #, fuzzy
 msgid "could not be checked — the tamper-proofing key is unavailable"
 msgstr "no se pudo comprobar: la clave antimanipulación no está disponible"
+
+msgid "could not be read → always with approval there"
+msgstr ""
 
 #, fuzzy
 msgid "Could not build the archive."
@@ -2584,6 +2667,10 @@ msgid "Could not run the test"
 msgstr "No se pudo ejecutar la prueba"
 
 #, fuzzy
+msgid "Could not save"
+msgstr "No se pudo guardar."
+
+#, fuzzy
 msgid "Could not save budget"
 msgstr "No se pudo guardar el presupuesto"
 
@@ -2594,10 +2681,6 @@ msgstr "No se pudieron guardar los cambios."
 #, fuzzy
 msgid "Could not save department"
 msgstr "No se pudo guardar el departamento"
-
-#, fuzzy
-msgid "Could not save guardrails"
-msgstr "No se pudieron guardar las barreras de protección"
 
 #, fuzzy
 msgid "Could not save key"
@@ -2847,10 +2930,6 @@ msgid "Couldn't roll back"
 msgstr "No se pudo revertir"
 
 #, fuzzy
-msgid "Couldn't save autonomy"
-msgstr "No se pudieron guardar las instrucciones"
-
-#, fuzzy
 msgid "Couldn't save guardrails"
 msgstr "No se pudieron guardar las barreras de protección"
 
@@ -2893,10 +2972,6 @@ msgstr "No se pudo restaurar la habilidad."
 #, fuzzy
 msgid "Couldn't turn the skill on"
 msgstr "No se pudo restaurar la habilidad."
-
-#, fuzzy
-msgid "Couldn't understand that guardrail — try phrasing it differently."
-msgstr "No se entendió esa barrera de protección: prueba a formularla de otra manera."
 
 #, fuzzy
 msgid "Couldn't update runtime"
@@ -3219,6 +3294,10 @@ msgid "Default login"
 msgstr "Predeterminado"
 
 #, fuzzy
+msgid "Default login for {tool}"
+msgstr "Buscando una herramienta"
+
+#, fuzzy
 msgid "Default: in the user's context"
 msgstr "Predeterminado: en el contexto del usuario"
 
@@ -3232,10 +3311,6 @@ msgstr ""
 #, fuzzy
 msgid "Defined in code — not editable"
 msgstr "Definido en código: no editable"
-
-#, fuzzy
-msgid "Definition"
-msgstr "Definición"
 
 #, fuzzy
 msgid "Delegated"
@@ -3326,6 +3401,10 @@ msgid "Delete project?"
 msgstr "¿Eliminar el proyecto?"
 
 #, fuzzy
+msgid "Delete rule"
+msgstr "Eliminar archivo"
+
+#, fuzzy
 msgid "Delete this agent?"
 msgstr "¿Eliminar este agente?"
 
@@ -3364,7 +3443,7 @@ msgstr "Eliminado"
 msgid "Deleted when you leave it, at the latest after 24 hours."
 msgstr ""
 
-msgid "Deleting and other irreversible actions also run without asking, unless a guardrail requires approval. Reaching people outside still asks unless you allow it below."
+msgid "Deleting or irreversible actions always need approval."
 msgstr ""
 
 #, fuzzy
@@ -3381,10 +3460,6 @@ msgstr "Departamento"
 
 msgid "Department = inherited · Agent = additional"
 msgstr ""
-
-#, fuzzy
-msgid "Department allows (ceiling)"
-msgstr "El departamento permite (techo)"
 
 #, fuzzy
 msgid "Department archived"
@@ -3453,6 +3528,10 @@ msgstr "Nombre del departamento"
 #, fuzzy
 msgid "Departments saved."
 msgstr "Departamento archivado"
+
+#, fuzzy
+msgid "Describe it in your own words"
+msgstr "Responder con tus propias palabras"
 
 #, fuzzy
 msgid "Describe roughly what this agent should do"
@@ -3787,6 +3866,10 @@ msgid "Edit: {name}"
 msgstr "Editar modelo"
 
 #, fuzzy
+msgid "Editing"
+msgstr "Editar"
+
+#, fuzzy
 msgid "Efficiency"
 msgstr "Eficiencia"
 
@@ -3866,12 +3949,22 @@ msgid "Ends"
 msgstr "Termina"
 
 #, fuzzy
+msgid "ends with"
+msgstr "Compartido con el equipo"
+
+#, fuzzy
 msgid "Enforced by the platform — a hard limit pauses new tasks with budget_exceeded."
 msgstr "Aplicado por la plataforma: un límite estricto pausa las tareas nuevas con budget_exceeded."
 
 #, fuzzy
 msgid "Enrol somebody by their sign-in identity. They can also be added automatically the first time they sign in — this just lets you set them up (and assign a role) ahead of time."
 msgstr "Da de alta a alguien por su identidad de inicio de sesión. También se le puede añadir automáticamente la primera vez que inicie sesión; esto solo te permite configurarlo (y asignarle un rol) de antemano."
+
+msgid "Enter ↵ – oc8 reads this in the background."
+msgstr ""
+
+msgid "Enter ↵ adds the rule"
+msgstr ""
 
 #, fuzzy
 msgid "Enter a sign-in email or username."
@@ -3968,11 +4061,16 @@ msgid "Event to handoff"
 msgstr "De evento a traspaso"
 
 #, fuzzy
-msgid "Every action, every timestamp."
+msgid "Every action"
+msgstr "Todo"
+
+#, fuzzy
+msgid "Every action of {system}"
 msgstr "Cada acción, cada marca de tiempo."
 
-msgid "Every change and every message waits for a person to approve it."
-msgstr ""
+#, fuzzy
+msgid "Every action, every timestamp."
+msgstr "Cada acción, cada marca de tiempo."
 
 #, fuzzy
 msgid "Every day at {time}"
@@ -4027,9 +4125,35 @@ msgstr "Todo"
 msgid "Everything"
 msgstr "Todo"
 
+msgid "Everything that changes something"
+msgstr ""
+
+#, fuzzy
+msgid "Everything that deletes"
+msgstr "Todo: seleccionado"
+
+msgid "Everything that goes outward"
+msgstr ""
+
+#, fuzzy
+msgid "Everything that reads"
+msgstr "Todo: seleccionado"
+
+#, fuzzy
+msgid "Everything that writes"
+msgstr "Todo"
+
 #, fuzzy
 msgid "Everything: selected"
 msgstr "Todo: seleccionado"
+
+#, fuzzy
+msgid "except"
+msgstr "Aceptar"
+
+#, fuzzy
+msgid "Exception"
+msgstr "Ejecución"
 
 #, fuzzy
 msgid "Execution"
@@ -4197,10 +4321,6 @@ msgid "Fill in the other required fields first."
 msgstr "Rellena primero los demás campos obligatorios."
 
 #, fuzzy
-msgid "Filter"
-msgstr "Filtrar"
-
-#, fuzzy
 msgid "Filter by status"
 msgstr "Editar habilidad"
 
@@ -4284,6 +4404,9 @@ msgstr "predeterminado"
 msgid "Follow source permissions"
 msgstr "Necesita tu permiso"
 
+msgid "For everything that changes something, you decide: on its own, only with approval, or never. Reading is always allowed."
+msgstr ""
+
 #, fuzzy
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr "Para notas personales, abre un agente y cambia a la pestaña \"Memoria\"."
@@ -4325,6 +4448,9 @@ msgstr ""
 #, fuzzy
 msgid "Framework default"
 msgstr "Valor predeterminado del framework"
+
+msgid "from"
+msgstr ""
 
 #, fuzzy
 msgid "From"
@@ -4371,6 +4497,10 @@ msgid "from the department"
 msgstr "del departamento"
 
 #, fuzzy
+msgid "from the starting point"
+msgstr "de su inicio de sesión"
+
+#, fuzzy
 msgid "From the template"
 msgstr "del departamento"
 
@@ -4396,10 +4526,6 @@ msgstr "Acceso completo a todas las pantallas y departamentos. Desactivado signi
 #, fuzzy
 msgid "Full check"
 msgstr "Comprobación completa"
-
-#, fuzzy
-msgid "Function"
-msgstr "Función"
 
 #, fuzzy
 msgid "Further credentials"
@@ -4492,9 +4618,6 @@ msgstr "Barreras de protección"
 #, fuzzy
 msgid "Guardrails (one per line)"
 msgstr "Barreras de protección (una por línea)"
-
-msgid "Guardrails decide what {name} may do. This decides whether it does it without asking a person first."
-msgstr ""
 
 #, fuzzy
 msgid "Guardrails saved"
@@ -4590,6 +4713,10 @@ msgid "Hide chats"
 msgstr "Ocultar chats"
 
 #, fuzzy
+msgid "Hide reading actions"
+msgstr "delegación"
+
+#, fuzzy
 msgid "Hide the text"
 msgstr "Ocultar el texto"
 
@@ -4620,7 +4747,7 @@ msgstr ""
 msgid "How do you describe the endpoints?"
 msgstr "¿Cómo describes los endpoints?"
 
-msgid "how far it acts before asking"
+msgid "How far may your agent go on its own with {name} -- a change, a message it sends without asking first?"
 msgstr ""
 
 #, fuzzy
@@ -4634,6 +4761,9 @@ msgstr "Cuántos pasos con herramientas puede dar este agente en una ejecución 
 #, fuzzy
 msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the server default (4096, or OC8_DEFAULT_MAX_TOKENS). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
 msgstr "Cuánto puede escribir por turno un agente con este modelo antes de que oc8 lo corte. Déjalo en blanco para usar el valor predeterminado del servidor (4096, u OC8_DEFAULT_MAX_TOKENS). Súbelo para modelos de razonamiento intensivo en tareas grandes: los tokens de razonamiento ocultos también cuentan en este presupuesto."
+
+msgid "How oc8 checks this"
+msgstr ""
 
 #, fuzzy
 msgid "How should I work on chats in this project?"
@@ -4676,6 +4806,10 @@ msgstr "Los he guardado"
 #, fuzzy
 msgid "Icon"
 msgstr "Icono"
+
+#, fuzzy
+msgid "if"
+msgstr "Diferencias"
 
 msgid "If nobody decides in time, the approval counts as rejected."
 msgstr ""
@@ -4729,9 +4863,8 @@ msgstr "En el contexto del usuario"
 msgid "In use: local transcription (Whisper)"
 msgstr ""
 
-#, fuzzy
-msgid "Included automatically: modifying requires read access."
-msgstr "Se incluye automáticamente: modificar requiere acceso de lectura."
+msgid "Independent"
+msgstr ""
 
 #, fuzzy
 msgid "Index type"
@@ -4855,29 +4988,32 @@ msgstr "Código no válido"
 msgid "Invite"
 msgstr "Invitar"
 
-msgid "It asks no approval for {names}, which the department requires."
+#, fuzzy
+msgid "is"
+msgstr "encaja"
+
+msgid "is none of"
 msgstr ""
 
-msgid "It changes things, which the department does not allow."
+#, fuzzy
+msgid "is not"
+msgstr "sin nota"
+
+msgid "is one of"
 msgstr ""
 
 #, fuzzy
 msgid "It has not worked yet."
 msgstr "Aún no hay uso registrado."
 
-msgid "It reaches all functions, including functions the department does not offer."
+msgid "it is incomplete or contradicts itself; change it or describe it differently."
 msgstr ""
 
-msgid "It reaches functions the department does not offer: {names}."
-msgstr ""
-
-msgid "It reads, which the department does not allow."
-msgstr ""
+#, fuzzy
+msgid "it names a system or action this agent does not have."
+msgstr "Una habilidad necesita un sistema que este agente no tendría."
 
 msgid "It takes effect when you publish this version."
-msgstr ""
-
-msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
@@ -5066,10 +5202,6 @@ msgid "Let the copilot draft this from a rough description"
 msgstr "Deja que Copilot lo redacte a partir de una descripción aproximada"
 
 #, fuzzy
-msgid "Let the copilot read this agent's instructions and suggest guardrails"
-msgstr "Deja que Copilot lea las instrucciones de este agente y sugiera barreras de protección"
-
-#, fuzzy
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
 msgstr "Permite que una herramienta externa llame al Copilot de oc8 por MCP como tú, con tus propios permisos."
 
@@ -5198,6 +5330,10 @@ msgstr "Cargando los derechos…"
 
 #, fuzzy
 msgid "Loading the role…"
+msgstr "Cargando el rol…"
+
+#, fuzzy
+msgid "Loading the rules…"
 msgstr "Cargando el rol…"
 
 #, fuzzy
@@ -5402,8 +5538,13 @@ msgstr "Máx. de seguimientos activos por persona"
 msgid "Maximum calls"
 msgstr ""
 
-msgid "May reach people outside without asking"
-msgstr ""
+#, fuzzy
+msgid "May not change anything"
+msgstr "No se pudo crear la habilidad."
+
+#, fuzzy
+msgid "May not read"
+msgstr "No activado"
 
 msgid "May search the web on every run"
 msgstr ""
@@ -5634,10 +5775,6 @@ msgstr "Nombre actualizado"
 msgid "Name your workspace"
 msgstr "Ponle nombre a tu espacio de trabajo"
 
-#, fuzzy
-msgid "Narrowed"
-msgstr "Restringido"
-
 msgid "Needs a mail server. Set one up under Mail server first."
 msgstr ""
 
@@ -5661,7 +5798,7 @@ msgid "Needs your permission"
 msgstr "Necesita tu permiso"
 
 #, fuzzy
-msgid "never"
+msgid "Never"
 msgstr "nunca"
 
 #, fuzzy
@@ -5689,10 +5826,6 @@ msgid "never verified"
 msgstr "nunca verificado"
 
 #, fuzzy
-msgid "Never without approval"
-msgstr "Nunca sin aprobación"
-
-#, fuzzy
 msgid "new"
 msgstr "Más reciente"
 
@@ -5705,6 +5838,9 @@ msgid "New agent"
 msgstr "Agente nuevo"
 
 msgid "New agent schedules run in this timezone unless they name another."
+msgstr ""
+
+msgid "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them."
 msgstr ""
 
 #, fuzzy
@@ -5746,10 +5882,6 @@ msgstr "Departamento nuevo"
 #, fuzzy
 msgid "New email"
 msgstr "Correo electrónico nuevo"
-
-#, fuzzy
-msgid "New guardrail"
-msgstr "Barrera de protección nueva"
 
 #, fuzzy
 msgid "New hire"
@@ -5959,6 +6091,14 @@ msgid "No connection was created to test."
 msgstr "No se creó ninguna conexión para probar."
 
 #, fuzzy
+msgid "No connections yet — add one directly for this agent, or grant it to the whole department first."
+msgstr "Aún no hay herramientas: añade una directamente para este agente o concédela primero a todo el departamento."
+
+#, fuzzy
+msgid "No connections yet."
+msgstr "Aún no hay conexiones MCP."
+
+#, fuzzy
 msgid "No contract bindings involve this department."
 msgstr "Ningún vínculo de contrato afecta a este departamento."
 
@@ -5985,6 +6125,10 @@ msgstr "No hay datos para este filtro."
 #, fuzzy
 msgid "No data source you can open matches that."
 msgstr "Ninguna fuente de datos que puedas abrir coincide."
+
+#, fuzzy
+msgid "No default login"
+msgstr "Predeterminado"
 
 #, fuzzy
 msgid "No department"
@@ -6286,10 +6430,6 @@ msgid "No tools selected yet."
 msgstr "Aún no hay herramientas activadas."
 
 #, fuzzy
-msgid "No tools yet — add one directly for this agent, or grant it to the whole department first."
-msgstr "Aún no hay herramientas: añade una directamente para este agente o concédela primero a todo el departamento."
-
-#, fuzzy
 msgid "No usage metered this month."
 msgstr "Aún no se ha medido ningún uso de este inquilino."
 
@@ -6348,13 +6488,8 @@ msgstr "Ninguno (desactivar)"
 msgid "None of the logins this assistant needs is available in your organisation."
 msgstr "Esta función no está disponible para tu organización."
 
-#, fuzzy
-msgid "not allowed"
-msgstr "no permitido"
-
-#, fuzzy
-msgid "Not allowed"
-msgstr "No permitido"
+msgid "Not accepted yet – until then it counts strictly."
+msgstr ""
 
 #, fuzzy
 msgid "Not available"
@@ -6367,6 +6502,9 @@ msgstr "No disponible: "
 #, fuzzy
 msgid "Not available."
 msgstr "No disponible."
+
+msgid "not checkable → always with approval there"
+msgstr ""
 
 #, fuzzy
 msgid "Not checked yet"
@@ -6463,12 +6601,19 @@ msgid "Notes your Copilot keeps about you. Only you can see them."
 msgstr "Notas que tu Copilot guarda sobre ti. Solo tú puedes verlas."
 
 #, fuzzy
+msgid "Nothing found"
+msgstr "No se encontraron fragmentos."
+
+#, fuzzy
 msgid "Nothing has changed since the running version."
 msgstr "No ha cambiado nada desde la versión en ejecución."
 
 #, fuzzy
 msgid "Nothing here"
 msgstr "Aquí no hay nada."
+
+msgid "Nothing here can be checked as a condition."
+msgstr ""
 
 #, fuzzy
 msgid "Nothing here."
@@ -6547,10 +6692,6 @@ msgstr "Más reciente"
 msgid "Now follows the default"
 msgstr "No hay seguimientos programados."
 
-#, fuzzy
-msgid "Now: {decision}"
-msgstr "decisión"
-
 msgid "Number"
 msgstr ""
 
@@ -6567,8 +6708,19 @@ msgid "oc8 calculated"
 msgstr "calculado por oc8"
 
 #, fuzzy
+msgid "oc8 cannot check this"
+msgstr "No puedes decidir esto."
+
+#, fuzzy
+msgid "oc8 checks this"
+msgstr "Aún no hay uso registrado."
+
+#, fuzzy
 msgid "oc8 object"
 msgstr "objeto de oc8"
+
+msgid "oc8 reads it as a rule in the background."
+msgstr ""
 
 msgid "of which from cache"
 msgstr ""
@@ -6624,8 +6776,11 @@ msgid "On for everyone in your organisation."
 msgstr "Gestiona los roles de usuario de tu organización."
 
 #, fuzzy
-msgid "on its own"
+msgid "On its own"
 msgstr "por sí solo"
+
+msgid "On its own, with approval or never."
+msgstr ""
 
 #, fuzzy
 msgid "On-Demand"
@@ -6653,9 +6808,6 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr "Aquí solo cuenta una conexión de la organización. Una fuente de datos alimenta conocimiento que usa toda la organización, por eso nunca se usa tu inicio de sesión personal."
 
-msgid "Only for an autonomous agent: sends, replies and forwards go out without anyone approving each message."
-msgstr ""
-
 #, fuzzy
 msgid "Only for me"
 msgstr "Solo para mí"
@@ -6666,6 +6818,9 @@ msgstr ""
 #, fuzzy
 msgid "Only if: {text}"
 msgstr "Solo para mí"
+
+msgid "only internal recipients"
+msgstr ""
 
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr ""
@@ -6733,6 +6888,10 @@ msgid "Only:"
 msgstr "Solo:"
 
 #, fuzzy
+msgid "Only: {tools}"
+msgstr "Solo para mí"
+
+#, fuzzy
 msgid "Open"
 msgstr "Abrir"
 
@@ -6743,9 +6902,6 @@ msgstr "Aprobaciones abiertas"
 #, fuzzy
 msgid "Open guardrails →"
 msgstr "Abrir barreras de protección →"
-
-msgid "Open in a larger editor"
-msgstr ""
 
 #, fuzzy
 msgid "Open in approvals"
@@ -6791,10 +6947,6 @@ msgid "Open the agent"
 msgstr "Abrir el agente"
 
 #, fuzzy
-msgid "Open the autonomy setting"
-msgstr "Guardar ajustes de muestreo"
-
-#, fuzzy
 msgid "Open the full page"
 msgstr "Abrir el agente"
 
@@ -6825,10 +6977,6 @@ msgstr "(opcional)"
 #, fuzzy
 msgid "Optional logins"
 msgstr "(opcional)"
-
-#, fuzzy
-msgid "optional, e.g. up to 100 units on its own, above that approval"
-msgstr "opcional, p. ej. hasta 100 unidades por sí solo, por encima requiere aprobación"
 
 msgid "Options, separated by commas"
 msgstr ""
@@ -6912,9 +7060,15 @@ msgstr ""
 msgid "Output tokens"
 msgstr "Tokens de salida"
 
+msgid "over"
+msgstr ""
+
 #, fuzzy
 msgid "Over the budget: it stays in the transcript for the whole run. You can still import it — raise the budget above, or take it knowingly."
 msgstr "Supera el presupuesto: permanece en la transcripción durante toda la ejecución. Aún puedes importarlo: sube el presupuesto de arriba o asúmelo con conocimiento."
+
+msgid "Overridden: changes on {system} stay off"
+msgstr ""
 
 #, fuzzy
 msgid "Oversight rules — reasoning & behavior"
@@ -7105,6 +7259,9 @@ msgstr "todos los departamentos"
 #, fuzzy
 msgid "phase"
 msgstr "fase"
+
+msgid "Pick a department first: what the agent may do starts from its department."
+msgstr ""
 
 #, fuzzy
 msgid "Pick a file to attach to your next message."
@@ -7301,6 +7458,10 @@ msgstr "Proponer de nuevo"
 
 #, fuzzy
 msgid "Proposed a change"
+msgstr "Propuso un cambio"
+
+#, fuzzy
+msgid "Proposed rules"
 msgstr "Propuso un cambio"
 
 msgid "Provided by your oc8 platform. Choose a provider to override, or switch it off."
@@ -7532,6 +7693,9 @@ msgstr "Probar una conexión MCP"
 msgid "Reading is allowed for the rest of this chat. Every change asks you again."
 msgstr ""
 
+msgid "Reading is always allowed"
+msgstr ""
+
 #, fuzzy
 msgid "Reading its instructions"
 msgstr "Leyendo sus instrucciones"
@@ -7578,10 +7742,6 @@ msgstr "Reciente"
 #, fuzzy
 msgid "Recommended"
 msgstr "Recomendado"
-
-#, fuzzy
-msgid "Recommended by this capa"
-msgstr "Recomendado por esta Capa"
 
 #, fuzzy
 msgid "Reconciliation refreshed"
@@ -7695,6 +7855,10 @@ msgid "Remove {name}"
 msgstr "Quitar parámetro"
 
 #, fuzzy
+msgid "Remove condition"
+msgstr "Quitar puesto"
+
+#, fuzzy
 msgid "Remove contract binding?"
 msgstr "¿Eliminar el vínculo de contrato?"
 
@@ -7704,6 +7868,14 @@ msgstr "Quitar del proyecto"
 
 #, fuzzy
 msgid "Remove limit"
+msgstr "Quitar widget"
+
+#, fuzzy
+msgid "Remove old limits"
+msgstr "Quitar widget"
+
+#, fuzzy
+msgid "Remove old limits?"
 msgstr "Quitar widget"
 
 #, fuzzy
@@ -7751,6 +7923,10 @@ msgid "Remove widget"
 msgstr "Quitar widget"
 
 #, fuzzy
+msgid "Removed"
+msgstr "Quitar"
+
+#, fuzzy
 msgid "Removed account, please choose again"
 msgstr "Cuenta eliminada, elige de nuevo"
 
@@ -7791,6 +7967,9 @@ msgstr "Reemplazada por una propuesta más reciente"
 #, fuzzy
 msgid "Replaced by a newer proposal meanwhile."
 msgstr "Entretanto, la sustituyó una propuesta más reciente."
+
+msgid "Replaces: {text}"
+msgstr ""
 
 #, fuzzy
 msgid "Report exported"
@@ -7973,11 +8152,28 @@ msgstr "salas"
 msgid "Routes each turn to a configured tier model"
 msgstr "Dirige cada turno a un modelo de nivel configurado"
 
+msgid "Routine on its own, anything delicate with approval."
+msgstr ""
+
 msgid "rows"
 msgstr ""
 
 msgid "Rows"
 msgstr ""
+
+msgid "Rule {n}: "
+msgstr ""
+
+msgid "Rules"
+msgstr ""
+
+#, fuzzy
+msgid "Rules in your own words"
+msgstr "Responder con tus propias palabras"
+
+#, fuzzy
+msgid "Rules saved"
+msgstr "Preajuste guardado"
 
 #, fuzzy
 msgid "run"
@@ -8085,10 +8281,6 @@ msgid "Runtime updated"
 msgstr "Entorno de ejecución actualizado"
 
 #, fuzzy
-msgid "Same as department"
-msgstr "Igual que el departamento"
-
-#, fuzzy
 msgid "Sampling overrides"
 msgstr "Sobrescrituras de muestreo"
 
@@ -8111,6 +8303,10 @@ msgstr "Guardar cambios"
 #, fuzzy
 msgid "Save current layout as preset"
 msgstr "Guardar el diseño actual como preajuste"
+
+#, fuzzy
+msgid "Save rules"
+msgstr "Guardar título"
 
 #, fuzzy
 msgid "Save sampling settings"
@@ -8139,6 +8335,9 @@ msgstr "Guardado"
 #, fuzzy
 msgid "Saved"
 msgstr "Guardado"
+
+msgid "Saved as a personal approval – this action already has a rule"
+msgstr ""
 
 #, fuzzy
 msgid "Saved by caching:"
@@ -8266,6 +8465,10 @@ msgstr "Buscar departamentos, agentes, habilidades…"
 #, fuzzy
 msgid "Search departments…"
 msgstr "Buscar departamentos…"
+
+#, fuzzy
+msgid "Search functions …"
+msgstr "Buscar herramientas…"
 
 #, fuzzy
 msgid "Search knowledge bases…"
@@ -8417,10 +8620,6 @@ msgid "Select…"
 msgstr "Seleccionar…"
 
 #, fuzzy
-msgid "Self-sufficient"
-msgstr "Autosuficiente"
-
-#, fuzzy
 msgid "Send"
 msgstr "Enviar"
 
@@ -8504,6 +8703,10 @@ msgstr "Se define automáticamente a partir del modelo seleccionado"
 
 #, fuzzy
 msgid "Set by department"
+msgstr "Igual que el departamento"
+
+#, fuzzy
+msgid "Set by the admin"
 msgstr "Igual que el departamento"
 
 #, fuzzy
@@ -8627,6 +8830,10 @@ msgid "Show"
 msgstr ""
 
 #, fuzzy
+msgid "Show all {n}"
+msgstr "Cambiar diseño"
+
+#, fuzzy
 msgid "Show archived"
 msgstr "Mostrar archivados"
 
@@ -8647,6 +8854,10 @@ msgid "Show earlier"
 msgstr "Mostrar anteriores"
 
 #, fuzzy
+msgid "Show fewer"
+msgstr "Mostrar anteriores"
+
+#, fuzzy
 msgid "Show older"
 msgstr "Mostrar más antiguos"
 
@@ -8656,6 +8867,9 @@ msgstr ""
 #, fuzzy
 msgid "Show questions"
 msgstr "Mostrar preguntas"
+
+msgid "Show reading actions ({n})"
+msgstr ""
 
 #, fuzzy
 msgid "Show source"
@@ -8974,9 +9188,6 @@ msgstr ""
 msgid "Standalone agents"
 msgstr "Agentes independientes"
 
-msgid "Standard"
-msgstr ""
-
 #, fuzzy
 msgid "standing system prompt"
 msgstr "prompt de sistema permanente"
@@ -9008,12 +9219,20 @@ msgid "Started by hand"
 msgstr "Iniciado a mano"
 
 #, fuzzy
+msgid "Starting point"
+msgstr "esperando entrada"
+
+#, fuzzy
 msgid "Starting…"
 msgstr "Definiendo…"
 
 #, fuzzy
 msgid "Starts after"
 msgstr "Empezar desde"
+
+#, fuzzy
+msgid "State"
+msgstr "Estado"
 
 #, fuzzy
 msgid "Statistics"
@@ -9041,6 +9260,10 @@ msgstr "El detalle de pasos no está disponible para esta ejecución."
 #, fuzzy
 msgid "Steps"
 msgstr "Pasos"
+
+#, fuzzy
+msgid "Still being checked"
+msgstr "Habilidad asignada"
 
 #, fuzzy
 msgid "Still in use"
@@ -9117,14 +9340,10 @@ msgid "success"
 msgstr "correcto"
 
 #, fuzzy
-msgid "Suggest from instructions"
-msgstr "Sugerir a partir de las instrucciones"
-
-#, fuzzy
 msgid "Suggested replies"
 msgstr "Respuestas sugeridas"
 
-msgid "Suggestion: {decision}"
+msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
 #, fuzzy
@@ -9178,6 +9397,10 @@ msgstr "Cambiar a modo oscuro"
 #, fuzzy
 msgid "Switch to light mode"
 msgstr "Cambiar a modo claro"
+
+#, fuzzy
+msgid "Switched off"
+msgstr "Cambiar diseño"
 
 #, fuzzy
 msgid "Sync"
@@ -9436,6 +9659,13 @@ msgid "The account's owner or an administrator can confirm it."
 msgstr "El propietario de la cuenta o un administrador puede confirmarlo."
 
 #, fuzzy
+msgid "The admin's settings"
+msgstr "Guardar ajustes de muestreo"
+
+msgid "the admin's settings cannot be changed here."
+msgstr ""
+
+#, fuzzy
 msgid "the agent"
 msgstr "otro agente"
 
@@ -9463,6 +9693,15 @@ msgstr ""
 #, fuzzy
 msgid "The agent was not created. Try again."
 msgstr "No se creó el agente. Inténtalo de nuevo."
+
+msgid "The agent's basic setting asks for approval for this kind of action."
+msgstr ""
+
+msgid "The agent's guardrails never allow this action."
+msgstr ""
+
+msgid "The agent's guardrails require approval for this action."
+msgstr ""
 
 #, fuzzy
 msgid "The agent's runtime cannot run skills."
@@ -9580,10 +9819,6 @@ msgstr "La conexión del departamento que dejaste aún no se pudo eliminar. Se v
 #, fuzzy
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
 msgstr "No se pudo eliminar la conexión del departamento que dejaste. Elimínala desde la lista de conexiones."
-
-#, fuzzy
-msgid "The copilot found nothing in the instructions to restrict here."
-msgstr "Copilot no encontró nada en las instrucciones que restringir aquí."
 
 #, fuzzy
 msgid "The copilot is still answering. Try again when it's done."
@@ -9807,6 +10042,14 @@ msgid "The role list could not be loaded."
 msgstr "No se pudo cargar la lista de roles."
 
 #, fuzzy
+msgid "The rules could not be loaded."
+msgstr "No se pudo cargar la lista de roles."
+
+#, fuzzy
+msgid "The rules could not be saved."
+msgstr "No se pudo cargar la lista de roles."
+
+#, fuzzy
 msgid "The run finished before it read this"
 msgstr "La ejecución terminó antes de leer esto"
 
@@ -9840,6 +10083,10 @@ msgstr "La selección estaba vacía en la última sincronización – su conteni
 #, fuzzy
 msgid "The server cannot be reached. Please check the address."
 msgstr "No se puede acceder al servidor. Revisa la dirección."
+
+#, fuzzy
+msgid "the server refused it. Check the rule and try again."
+msgstr "No se pudo guardar el proyecto. Revisa el nombre e inténtalo de nuevo."
 
 #, fuzzy
 msgid "The setting could not be saved. Please try again."
@@ -9923,6 +10170,9 @@ msgstr "La opción habitual"
 msgid "their own login"
 msgstr "Sin acceso"
 
+msgid "then"
+msgstr ""
+
 #, fuzzy
 msgid "There is no preview for this type of file."
 msgstr "No hay vista previa integrada para este tipo de archivo: descárgalo en su lugar."
@@ -9938,11 +10188,9 @@ msgstr "Estos cinco roles vienen con el producto, de modo que la autorización d
 msgid "These functions are counted separately: today's count starts again at 0."
 msgstr ""
 
-msgid "These guardrails let this agent reach people outside without approval in some cases, but it may still ask before each one until you make it autonomous and allow it to reach people outside."
-msgstr ""
-
-msgid "These guardrails let this agent reach people outside without approval, but it will still ask before each one until you make it autonomous and allow it to reach people outside."
-msgstr ""
+#, fuzzy
+msgid "They take effect once you publish this version."
+msgstr "Este agente aún no tiene versiones publicadas."
 
 #, fuzzy
 msgid "They will disappear from the users list and will not be able to sign in. Unused invite and reset links are spent so they cannot come back through an old mail."
@@ -9975,6 +10223,13 @@ msgstr "Esta cuenta pertenece a una organización distinta de la conectada antes
 #, fuzzy
 msgid "This account is already connected by someone else."
 msgstr "Esta cuenta ya la conectó otra persona."
+
+#, fuzzy
+msgid "This action"
+msgstr "Última acción"
+
+msgid "This action deletes or cannot be undone. Really without approval?"
+msgstr ""
 
 #, fuzzy
 msgid "This action is blocked by an OC8 security policy."
@@ -10070,6 +10325,9 @@ msgstr "Esto no se puede deshacer."
 msgid "This block couldn't be loaded"
 msgstr "No se pudo cargar esta ejecución."
 
+msgid "This blocks only this exact address. More robust: block the whole domain, or allow only certain recipients."
+msgstr ""
+
 msgid "This browser cannot use a passkey for this site."
 msgstr ""
 
@@ -10103,6 +10361,9 @@ msgstr "Este chat ya no existe. Empieza uno nuevo."
 #, fuzzy
 msgid "This company has not defined any roles of its own. As long as everybody may do everything, you do not need any."
 msgstr "Esta empresa no ha definido ningún rol propio. Mientras todos puedan hacerlo todo, no necesitas ninguno."
+
+msgid "This comparison is not allowed here: on an address it would let too much through."
+msgstr ""
 
 #, fuzzy
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."
@@ -10196,9 +10457,8 @@ msgstr "No se pudo listar esta carpeta."
 msgid "This folder is empty."
 msgstr "Esta carpeta está vacía."
 
-#, fuzzy
-msgid "This function is read-only in the plugin's manifest; it has no modify action."
-msgstr "Esta función es de solo lectura en el manifiesto del plugin; no tiene acción de modificación."
+msgid "This goes beyond “Applies to” – please describe it more narrowly."
+msgstr ""
 
 msgid "This installation cannot render documents."
 msgstr ""
@@ -10275,9 +10535,6 @@ msgstr "usado este mes"
 #, fuzzy
 msgid "This passkey is already registered."
 msgstr "Este agente ya se creó."
-
-msgid "This preset is looser than the department allows. Saving it will be refused until you change:"
-msgstr ""
 
 #, fuzzy
 msgid "This proposal has expired."
@@ -10764,6 +11021,15 @@ msgstr "agente sin asignar"
 msgid "Unchanged settings"
 msgstr "Guardar ajustes de muestreo"
 
+msgid "under"
+msgstr ""
+
+msgid "Understood as …"
+msgstr ""
+
+msgid "Understood as {text}"
+msgstr ""
+
 #, fuzzy
 msgid "Unknown columns"
 msgstr "Error de conexión"
@@ -10801,12 +11067,28 @@ msgid "unreadable"
 msgstr "ilegible"
 
 #, fuzzy
+msgid "Unsaved changes. Saved rules take effect once you publish this version."
+msgstr "Este agente aún no tiene versiones publicadas."
+
+#, fuzzy
 msgid "unsupported file type"
 msgstr "tipo de archivo no compatible"
 
 #, fuzzy
 msgid "Untested"
 msgstr "Sin probar"
+
+msgid "Until it is clarified, everything on {system} needs approval"
+msgstr ""
+
+msgid "Until it is settled, {system} needs approval for everything"
+msgstr ""
+
+msgid "up to"
+msgstr ""
+
+msgid "up to … €"
+msgstr ""
 
 msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
 msgstr ""
@@ -11277,6 +11559,10 @@ msgid "What a good answer does"
 msgstr ""
 
 #, fuzzy
+msgid "What an agent may do is set on the agent."
+msgstr "Contrata un agente para este departamento desde la página Agentes."
+
+#, fuzzy
 msgid "What are you working on for me?"
 msgstr "¿En qué estás trabajando para mí?"
 
@@ -11309,11 +11595,21 @@ msgstr "¿Qué está esperando mi aprobación?"
 msgid "What is waiting on me?"
 msgstr "¿Qué está esperándome?"
 
+msgid "What it may do there is set under \"What may it do?\"."
+msgstr ""
+
 msgid "what it may look up outside"
 msgstr ""
 
 #, fuzzy
 msgid "What may I do?"
+msgstr "¿Qué puedo hacer?"
+
+msgid "What may it do – or not? In your own words …"
+msgstr ""
+
+#, fuzzy
+msgid "What may it do?"
 msgstr "¿Qué puedo hacer?"
 
 #, fuzzy
@@ -11401,6 +11697,9 @@ msgstr ""
 msgid "Which model should think?"
 msgstr ""
 
+msgid "which systems it uses"
+msgstr ""
+
 #, fuzzy
 msgid "Who is this agent?"
 msgstr "¿Qué impulsa a este agente?"
@@ -11431,19 +11730,22 @@ msgid "With a provider, a person can switch on “Web” for a message to the Co
 msgstr ""
 
 #, fuzzy
-msgid "With limits"
-msgstr "Con límites"
+msgid "With approval"
+msgstr "aprobación"
 
 #, fuzzy
-msgid "With recommendation"
+msgid "With approval under conditions"
 msgstr "Con recomendación"
 
-#, fuzzy
-msgid "within limits"
-msgstr "dentro de los límites"
+msgid "within … days"
+msgstr ""
 
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."
 msgstr ""
+
+#, fuzzy
+msgid "Without approval?"
+msgstr "Nunca sin aprobación"
 
 #, fuzzy
 msgid "Work"
@@ -11531,6 +11833,14 @@ msgid "Yes, cancel batch"
 msgstr ""
 
 #, fuzzy
+msgid "Yes, remove them"
+msgstr "Sí, aprobar"
+
+#, fuzzy
+msgid "Yes, without approval"
+msgstr "Nunca sin aprobación"
+
+#, fuzzy
 msgid "you"
 msgstr "tú"
 
@@ -11552,6 +11862,9 @@ msgstr "No tienes asignado ningún departamento"
 #, fuzzy
 msgid "You can attach up to 10 items."
 msgstr "Puedes adjuntar hasta 10 elementos."
+
+msgid "You can keep working."
+msgstr ""
 
 #, fuzzy
 msgid "You can read every department, but decide in none — your role is read-only."
@@ -11615,6 +11928,10 @@ msgstr ""
 #, fuzzy
 msgid "You hold no seat in any department."
 msgstr "No tienes ningún puesto en ningún departamento."
+
+#, fuzzy
+msgid "You may not change this agent's rules."
+msgstr "No puedes escribir en este agente."
 
 #, fuzzy
 msgid "You may not decide this."
