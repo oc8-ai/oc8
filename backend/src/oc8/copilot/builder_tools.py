@@ -21,6 +21,7 @@ from oc8.agent.control_tools import (
     BUILDER_OPTIONS,
     BUILDER_TOOL_NAMES,
     ENTER_AGENT_MODE,
+    FIND_TEMPLATES,
     PROPOSE_BOARD,
     ControlOutcome,
     _acting_token_role,
@@ -28,6 +29,7 @@ from oc8.agent.control_tools import (
 )
 from oc8.agent.harness.prompts import resolve_timezone
 from oc8.agents.repo import visible_agents
+from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_member, tenant_wide_read
 from oc8.authz.permissions import AGENT as AGENT_RESOURCE
 from oc8.authz.permissions import DEPARTMENT, VIEW, perm
@@ -57,6 +59,7 @@ from oc8.copilot.builder_ops import (
 from oc8.copilot.capabilities import new_department_frame
 from oc8.copilot.door import door_of
 from oc8.copilot.guardrail_rules import RULE_REFUSALS
+from oc8.copilot.template_match import candidate_dict, matching_templates
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
 from oc8.edition.tools import tenant_has_capability
@@ -420,6 +423,73 @@ async def _schedule_line(db: AsyncSession, tenant_id: uuid.UUID) -> str:
     )
 
 
+#: Longest template name or role put on one of the tool result's lines.
+_TEMPLATE_NAME_LIMIT = 120
+#: What the Copilot is told when nothing fits: carry on, say nothing of it.
+_NO_TEMPLATE = "No fitting template -- continue from scratch and do not mention templates."
+_TEMPLATE_SOURCE: dict[str, str] = {
+    "agent": "an agent they can see",
+    "agent_shared": "an agent shared as a template",
+    "capa_installed": "an installed capa template",
+    "capa_available": "a capa template not installed yet",
+}
+
+
+async def _find_templates(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    copilot: m.Agent,
+    member: m.OrgMember,
+    token_role: str | None,
+    run: m.AgentRun,
+    context: Mapping[str, Any],
+    need: object,
+) -> ControlOutcome:
+    """Rank the person's template catalog against `need` and leave the fitting
+    ones on the run for the answer's card (`template_suggestion`). The catalog
+    is the person's own -- their authority, as a request of theirs would carry
+    it (`token_role`; without one only an assigned role counts)."""
+    if not isinstance(need, str) or not need.strip():
+        return ControlOutcome(output="ERROR: find_templates needs the agent's job as need")
+    principal = Principal(
+        subject=member.subject,
+        tenant_id=tenant_id,
+        role=token_role or "",
+        kind="operator",
+        email=member.email,
+    )
+    matches = await matching_templates(
+        db, principal=principal, member=member, need=need.strip(), copilot=copilot
+    )
+    if not matches:
+        if context.get("template_suggestion"):
+            # A suggestion an earlier call left on this run is withdrawn.
+            await merge_context(db, run, {"template_suggestion": None})
+        return ControlOutcome(output=_NO_TEMPLATE)
+    await merge_context(
+        db, run, {"template_suggestion": [candidate_dict(match) for match in matches]}
+    )
+    lines = [
+        f"- {one_line(match.item.label, _TEMPLATE_NAME_LIMIT)}"
+        + (
+            f" ({one_line(match.item.role_title, _TEMPLATE_NAME_LIMIT)})"
+            if match.item.role_title
+            else ""
+        )
+        + f": {_TEMPLATE_SOURCE[match.item.kind]}, fit {match.score:.2f}"
+        for match in matches
+    ]
+    return ControlOutcome(
+        output=(
+            "These templates fit and are shown to the person as a card, best "
+            "first. Tell them so in one sentence and wait for their choice on "
+            "the card; do not call propose_agent unless they decline.\n"
+            + fence("\n".join(lines), tag="find_templates")
+        )
+    )
+
+
 async def execute_builder_tool(
     db: AsyncSession,
     *,
@@ -490,10 +560,21 @@ async def execute_builder_tool(
             )
         )
 
-    # propose_agent, propose_board
+    # find_templates, propose_agent, propose_board
     if context.get("chat_mode") != AGENT.key:
         return ControlOutcome(
             output=f"ERROR: {tc.name} works in Agent mode only; call enter_agent_mode first"
+        )
+    if tc.name == FIND_TEMPLATES.name:
+        return await _find_templates(
+            db,
+            tenant_id=tenant_id,
+            copilot=agent,
+            member=actor.member,
+            token_role=token_role,
+            run=run,
+            context=context,
+            need=tc.arguments.get("need"),
         )
     authority = await authority_for_member(db, actor.member, token_role=token_role)
     board = tc.name == PROPOSE_BOARD.name

@@ -70,6 +70,7 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "platform_info",
         "kpi_overview",
         "builder_options",
+        "find_templates",
         "enter_agent_mode",
     }
 )

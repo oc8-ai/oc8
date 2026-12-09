@@ -87,6 +87,11 @@ class CatalogItem:
     #: Agents with triggers: pins the trigger list a hire's `trigger_settings`
     #: name by position (`hire_copy.trigger_token`). None otherwise.
     trigger_token: str | None = None
+    #: The version the item's texts were read from: an agent's published
+    #: version id, an available capa's manifest version. None for an installed
+    #: capa (its capa id names it). Keys the Copilot's embedding cache; not
+    #: shown.
+    version: str | None = None
 
 
 def summary_of(text: str, limit: int = SUMMARY_MAX) -> str:
@@ -172,6 +177,7 @@ async def _capa_items(
                     skills_dropped=0,
                     requires_install=True,
                     can_install=manage,
+                    version=plugin.version,
                 )
             )
     return out
@@ -222,6 +228,7 @@ def _agent_item(
         requires_install=False,
         can_install=False,
         trigger_token=trigger_token(plan) if plan.triggers else None,
+        version=str(agent.current_version_id),
     )
 
 
