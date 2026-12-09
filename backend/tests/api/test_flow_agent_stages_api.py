@@ -355,6 +355,7 @@ async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFac
     assert stages["rate"]["timeoutMinutes"] is None
     assert (stages["later"]["retries"], stages["later"]["timeoutMinutes"]) == (2, 15)
     assert stages["later"]["attempt"] is None
+    assert stages["rate"]["lastAttemptError"] is None
     assert stages["ok"]["retries"] is None and stages["ok"]["attempt"] is None
     assert got.json()["status"] == "running"
     assert got.json()["startedBy"] == str(world.root)

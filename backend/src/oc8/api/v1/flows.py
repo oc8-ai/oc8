@@ -78,6 +78,8 @@ class FlowStageDTO(CamelModel):
     retries: int | None = None
     timeout_minutes: int | None = None
     attempt: int | None = None
+    #: Why the previous attempt failed, once a retry started.
+    last_attempt_error: str | None = None
 
 
 class FlowRunDTO(CamelModel):
@@ -506,6 +508,7 @@ def _stage_dto(run: m.FlowRun, stage_id: str, kind: str, **spec_fields: Any) -> 
         approval_id=_text(state.get("approval_id")),
         handoff_id=_text(state.get("handoff_id")),
         error=_text(state.get("error")),
+        last_attempt_error=_text(state.get("last_attempt_error")),
         fired_at=_text(state.get("fired_at")),
         attempt=attempt_of(state) if kind == "agent" and state.get("fired_at") else None,
         **spec_fields,

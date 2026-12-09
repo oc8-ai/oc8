@@ -931,7 +931,9 @@ async def test_failed_attempt_retries_then_fails(app_session: AppSessionFactory)
     rate = stage_state(run, "rate")
     assert rate["status"] == "running"
     assert rate["attempt"] == 2
-    assert rate["error"] == "The model is unavailable"
+    # The failure is kept as the last attempt's; `error` waits for the end.
+    assert rate["last_attempt_error"] == "The model is unavailable"
+    assert "error" not in rate
     assert run.status == "running"
     second = await _stage_run(app_session, run, "rate")
     assert second.id != first.id
@@ -967,7 +969,8 @@ async def test_timeout_cancels_and_retries(app_session: AppSessionFactory) -> No
     rate = stage_state(run, "rate")
     assert rate["status"] == "running"
     assert rate["attempt"] == 2
-    assert rate["error"] == "Timed out after 30 minutes"
+    assert rate["last_attempt_error"] == "Timed out after 30 minutes"
+    assert "error" not in rate
     assert rate["timed_out_run_id"] == str(first.id)
     second = await _stage_run(app_session, run, "rate")
     assert second.idempotency_key == f"flow:{run.id}:rate:2"
@@ -1073,3 +1076,85 @@ async def test_timeout_sweep_is_idempotent(app_session: AppSessionFactory) -> No
         live.context = {**live.context, "stages": stages}
     await _sweep(app_session, agent.tenant_id)
     assert stage_state(await _reload(app_session, run), "rate")["attempt"] == 1
+
+
+async def test_timed_out_error_reads_grammatically() -> None:
+    assert flow_agent_stage.timed_out_error(1) == "Timed out after 1 minute"
+    assert flow_agent_stage.timed_out_error(30) == "Timed out after 30 minutes"
+
+
+async def test_run_that_ends_at_the_deadline_keeps_its_result(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, run = await _start_with(app_session, retries=1, timeout_minutes=10)
+    agent_run = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, agent_run, RunState.RUNNING)
+    await _age_transitions(app_session, agent_run, 11)
+    # The run finishes as the sweep is about to time it out: its end is
+    # committed, not yet recorded on the stage.
+    await _end(app_session, agent_run, extra={"result": {"amount": 5}}, record=False)
+    async with app_session(agent.tenant_id) as db:
+        timed_out = await flow_agent_stage._time_out(
+            db, flow_run_id=run.id, stage_id="rate", run_id=agent_run.id, minutes=10
+        )
+    assert timed_out is False
+    assert await _cancellations(app_session, agent.tenant_id) == {}
+
+    await _sweep(app_session, agent.tenant_id)
+    run = await _reload(app_session, run)
+    rate = stage_state(run, "rate")
+    assert rate["status"] == "completed"
+    assert rate["result"] == {"amount": 5}
+    assert rate["attempt"] == 1
+    assert await _cancellations(app_session, agent.tenant_id) == {}
+
+
+async def test_cancelling_the_flow_stops_both_attempts(app_session: AppSessionFactory) -> None:
+    from oc8.collab.flow_engine import FLOW_CANCELLED_KIND, FLOW_TIMEOUT_KIND, cancel_flow_run
+
+    agent = await _make_agent(app_session, status="idle")
+    stage = _agent_stage("rate", agent.id)
+    stage["agent"].update(retries=2, timeout_minutes=5)
+    fallback = _agent_stage("fallback", agent.id, after="rate.failed")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        run = await _flow_run(
+            db,
+            agent,
+            _spec(agent.department_id, stage, fallback),
+            started_by=member.id,
+            customer="ACME",
+        )
+    await flow_agent_stage.wait_idle()
+    run = await _reload(app_session, run)
+    first = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, first, RunState.RUNNING)
+    await _age_transitions(app_session, first, 6)
+    await _sweep(app_session, agent.tenant_id)
+    run = await _reload(app_session, run)
+    second = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, second, RunState.RUNNING)
+    # Attempt 1 is still winding down (asked to stop, not stopped yet).
+    async with app_session(agent.tenant_id) as db:
+        assert (await db.get(m.AgentRun, first.id)).state == RunState.RUNNING.value  # type: ignore[union-attr]
+
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id, with_for_update=True)
+        assert live is not None
+        await cancel_flow_run(db, live)
+    await flow_agent_stage.wait_idle()
+    assert await _cancellations(app_session, agent.tenant_id) == {
+        first.id: FLOW_TIMEOUT_KIND,
+        second.id: FLOW_CANCELLED_KIND,
+    }
+
+    # Both runs end; nothing records, retries or fires afterwards.
+    await _transition(app_session, first, RunState.INTERRUPTED)
+    await _transition(app_session, second, RunState.INTERRUPTED)
+    await _sweep(app_session, agent.tenant_id)
+    run = await _reload(app_session, run)
+    assert run.status == "cancelled"
+    assert stage_state(run, "rate")["status"] == "skipped"
+    assert stage_state(run, "rate")["attempt"] == 2
+    assert stage_state(run, "fallback").get("status") in (None, "pending", "skipped")
+    assert len(await _runs(app_session, agent.tenant_id, FLOW_SOURCE)) == 2

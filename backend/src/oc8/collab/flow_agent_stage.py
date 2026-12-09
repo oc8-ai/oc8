@@ -80,6 +80,9 @@ START_GRACE = dt.timedelta(minutes=2)
 #: Stage-state key naming the run a timeout already stopped and counted as a
 #: failed attempt, so a later sweep does not count it twice.
 TIMED_OUT_KEY = "timed_out_run_id"
+#: Stage-state key holding why the previous attempt failed while a retry
+#: runs; `error` is only set once the stage itself fails.
+LAST_ATTEMPT_ERROR_KEY = "last_attempt_error"
 
 _TERMINAL_STATES = frozenset(state.value for state in TERMINAL)
 
@@ -93,7 +96,7 @@ def run_key(flow_run_id: uuid.UUID, stage_id: str, attempt: int = 1) -> str:
 
 
 def timed_out_error(minutes: int) -> str:
-    return f"Timed out after {minutes} minutes"
+    return f"Timed out after {minutes} minute{'' if minutes == 1 else 's'}"
 
 
 async def _rebind(db: AsyncSession, tenant_id: uuid.UUID) -> None:
@@ -421,13 +424,19 @@ async def _retries_of(db: AsyncSession, run: m.FlowRun, stage_id: str) -> int:
     return stage.agent.retries if stage is not None and stage.agent is not None else 0
 
 
-async def _spec_stage(db: AsyncSession, version_id: uuid.UUID, stage_id: str) -> Stage | None:
+async def _spec_of(db: AsyncSession, version_id: uuid.UUID) -> FlowSpec | None:
     version = await db.get(m.FlowVersion, version_id)
     if version is None:
         return None
     try:
-        spec = parse_flow_spec(version.spec)
+        return parse_flow_spec(version.spec)
     except FlowSpecError:
+        return None
+
+
+async def _spec_stage(db: AsyncSession, version_id: uuid.UUID, stage_id: str) -> Stage | None:
+    spec = await _spec_of(db, version_id)
+    if spec is None:
         return None
     return next((s for s in spec.stages if s.id == stage_id), None)
 
@@ -440,34 +449,41 @@ async def _settle_attempt(
     outcome: str,
     result: dict[str, Any] | None = None,
     error: str | None = None,
+    expected_run_id: str | None = None,
 ) -> None:
     """Record how the stage's current attempt ended. A failed attempt with
     attempts left starts the next one: under the flow run's lock the stage
     stays `running` with its attempt counted up, its run cleared, its firing
-    time reset and the failure as its error, and the new attempt's run is
-    started once the caller's transaction commits. Anything else settles the
-    stage (`record_outcome`). Flushes only."""
-    if outcome == "failed":
-        locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
-        if locked is not None and locked.status == "running":
-            state = stage_state(locked, stage_id)
-            attempt = attempt_of(state)
-            if state.get("status") == "running" and attempt <= await _retries_of(
-                db, locked, stage_id
-            ):
-                set_stage(
-                    locked,
-                    stage_id,
-                    attempt=attempt + 1,
-                    run_id=None,
-                    fired_at=dt.datetime.now(dt.UTC).isoformat(),
-                    error=error,
-                )
-                await db.flush()
-                _after_commit_start(
-                    db, tenant_id=locked.tenant_id, flow_run_id=flow_run_id, stage_id=stage_id
-                )
-                return
+    time reset and the failure kept as `last_attempt_error`, and the new
+    attempt's run is started once the caller's transaction commits.
+    Anything else settles the stage (`record_outcome`). With
+    `expected_run_id`, nothing happens unless the stage still names that run
+    under the lock. Flushes only."""
+    locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
+    if locked is None or locked.status != "running":
+        return
+    state = stage_state(locked, stage_id)
+    if expected_run_id is not None and state.get("run_id") != expected_run_id:
+        return
+    attempt = attempt_of(state)
+    if (
+        outcome == "failed"
+        and state.get("status") == "running"
+        and attempt <= await _retries_of(db, locked, stage_id)
+    ):
+        set_stage(
+            locked,
+            stage_id,
+            attempt=attempt + 1,
+            run_id=None,
+            fired_at=dt.datetime.now(dt.UTC).isoformat(),
+            **{LAST_ATTEMPT_ERROR_KEY: error},
+        )
+        await db.flush()
+        _after_commit_start(
+            db, tenant_id=locked.tenant_id, flow_run_id=flow_run_id, stage_id=stage_id
+        )
+        return
     await record_outcome(
         db, flow_run_id=flow_run_id, stage_id=stage_id, outcome=outcome, result=result, error=error
     )
@@ -595,15 +611,28 @@ def _start_due(fired_at: Any, now: dt.datetime) -> bool:
     return now - fired >= START_GRACE
 
 
-async def _running_since(db: AsyncSession, run_id: uuid.UUID) -> dt.datetime | None:
-    """When the run last entered state `running`, from its recorded state
-    changes; None when none is recorded."""
-    return await db.scalar(
-        select(func.max(m.RunStateTransition.at)).where(
-            m.RunStateTransition.run_id == run_id,
-            m.RunStateTransition.to_state == RunState.RUNNING.value,
+async def _running_since(
+    db: AsyncSession, run_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, dt.datetime]:
+    """When each run last entered state `running`, from its recorded state
+    changes, in one query; a run with none recorded is absent."""
+    if not run_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(m.RunStateTransition.run_id, func.max(m.RunStateTransition.at))
+            .where(
+                m.RunStateTransition.run_id.in_(run_ids),
+                m.RunStateTransition.to_state == RunState.RUNNING.value,
+            )
+            .group_by(m.RunStateTransition.run_id)
         )
-    )
+    ).all()
+    return {run_id: at for run_id, at in rows if at is not None}
+
+
+def _past_limit(since: dt.datetime | None, minutes: int, now: dt.datetime) -> bool:
+    return since is not None and now - since >= dt.timedelta(minutes=minutes)
 
 
 async def _time_out(
@@ -611,16 +640,17 @@ async def _time_out(
     *,
     flow_run_id: uuid.UUID,
     stage_id: str,
-    agent_run: m.AgentRun,
+    run_id: uuid.UUID,
     minutes: int,
 ) -> bool:
     """Stop the stage's run at its time limit and count its attempt as
     failed (retried while attempts are left). Under the flow run's lock, and
     only once per run: the stage remembers the run it timed out. The run is
-    asked to stop (it does so at its next step boundary) and woken should it
-    wait for an answer; its own end, later, is a stale attempt's and is
+    re-read under the lock, so one that ended (or left `running`) right at
+    the deadline keeps its own outcome. It is asked to stop and does so at
+    its next step boundary; its own end, later, is a stale attempt's and is
     ignored. Flushes only; True when it timed the run out."""
-    from oc8.runtime.cancellation import record_operator_cancel, wake_input_wait
+    from oc8.runtime.cancellation import record_operator_cancel
 
     locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
     if locked is None or locked.status != "running":
@@ -628,10 +658,17 @@ async def _time_out(
     state = stage_state(locked, stage_id)
     if (
         state.get("status") != "running"
-        or state.get("run_id") != str(agent_run.id)
-        or state.get(TIMED_OUT_KEY) == str(agent_run.id)
+        or state.get("run_id") != str(run_id)
+        or state.get(TIMED_OUT_KEY) == str(run_id)
     ):
         return False
+    agent_run = await db.get(m.AgentRun, run_id, populate_existing=True)
+    if agent_run is None or agent_run.state != RunState.RUNNING.value:
+        return False
+    since = (await _running_since(db, [run_id])).get(run_id)
+    if not _past_limit(since, minutes, dt.datetime.now(dt.UTC)):
+        return False
+    # Only a running run is timed out, so there is no answer wait to wake.
     await record_operator_cancel(
         db,
         run=agent_run,
@@ -641,8 +678,7 @@ async def _time_out(
         resource_extra={"flow_run_id": str(flow_run_id), "stage_id": stage_id},
         cancellation_kind=FLOW_TIMEOUT_KIND,
     )
-    await wake_input_wait(db, agent_run)
-    set_stage(locked, stage_id, **{TIMED_OUT_KEY: str(agent_run.id)})
+    set_stage(locked, stage_id, **{TIMED_OUT_KEY: str(run_id)})
     await db.flush()
     await _settle_attempt(
         db,
@@ -652,17 +688,6 @@ async def _time_out(
         error=timed_out_error(minutes),
     )
     return True
-
-
-async def _timeout_due(
-    db: AsyncSession, agent_run: m.AgentRun, timeout_minutes: int, now: dt.datetime
-) -> bool:
-    """Whether `agent_run` has been running for `timeout_minutes` since it
-    last entered state `running`."""
-    if agent_run.state != RunState.RUNNING.value:
-        return False
-    since = await _running_since(db, agent_run.id)
-    return since is not None and now - since >= dt.timedelta(minutes=timeout_minutes)
 
 
 async def sweep_flow_agent_stages(db: AsyncSession) -> None:
@@ -692,8 +717,26 @@ async def sweep_flow_agent_stages(db: AsyncSession) -> None:
             if run_id is None and not _start_due(state.get("fired_at"), now):
                 continue
             due.append((flow_run_id, tenant_id, version_id, stage_id, run_id))
-    #: Each stage's time limit, read from its flow version once per sweep.
-    limits: dict[tuple[uuid.UUID, str], int | None] = {}
+    # Each flow version's spec is parsed once per sweep, and when the stage
+    # runs that have a time limit last entered `running` is read in one query.
+    specs: dict[uuid.UUID, FlowSpec | None] = {}
+    limits: dict[tuple[uuid.UUID, str], int] = {}
+    for _flow_run_id, _tenant_id, version_id, stage_id, run_id in due:
+        if version_id not in specs:
+            specs[version_id] = await _spec_of(db, version_id)
+        spec = specs[version_id]
+        stage = next((s for s in spec.stages if s.id == stage_id), None) if spec else None
+        if run_id is not None and stage is not None and stage.agent is not None:
+            if stage.agent.timeout_minutes is not None:
+                limits[(version_id, stage_id)] = stage.agent.timeout_minutes
+    since = await _running_since(
+        db,
+        [
+            uuid.UUID(str(run_id))
+            for _f, _t, version_id, stage_id, run_id in due
+            if (version_id, stage_id) in limits
+        ],
+    )
     for flow_run_id, tenant_id, version_id, stage_id, run_id in due:
         try:
             if run_id is None:
@@ -701,7 +744,8 @@ async def sweep_flow_agent_stages(db: AsyncSession) -> None:
                     db, tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id
                 )
                 continue
-            agent_run = await db.get(m.AgentRun, uuid.UUID(str(run_id)), populate_existing=True)
+            agent_run_id = uuid.UUID(str(run_id))
+            agent_run = await db.get(m.AgentRun, agent_run_id, populate_existing=True)
             if agent_run is None:
                 await _settle_attempt(
                     db,
@@ -709,23 +753,23 @@ async def sweep_flow_agent_stages(db: AsyncSession) -> None:
                     stage_id=stage_id,
                     outcome="failed",
                     error=RUN_VANISHED,
+                    expected_run_id=str(run_id),
                 )
             elif agent_run.state in _TERMINAL_STATES:
                 await record_agent_run(db, agent_run)
             else:
-                if (version_id, stage_id) not in limits:
-                    stage = await _spec_stage(db, version_id, stage_id)
-                    limits[(version_id, stage_id)] = (
-                        stage.agent.timeout_minutes if stage and stage.agent else None
-                    )
-                minutes = limits[(version_id, stage_id)]
-                if minutes is None or not await _timeout_due(db, agent_run, minutes, now):
+                minutes = limits.get((version_id, stage_id))
+                if (
+                    minutes is None
+                    or agent_run.state != RunState.RUNNING.value
+                    or not _past_limit(since.get(agent_run_id), minutes, now)
+                ):
                     continue
                 if not await _time_out(
                     db,
                     flow_run_id=flow_run_id,
                     stage_id=stage_id,
-                    agent_run=agent_run,
+                    run_id=agent_run_id,
                     minutes=minutes,
                 ):
                     await db.rollback()
@@ -756,6 +800,7 @@ async def sweep_all_flow_agent_stages() -> None:
 
 __all__ = [
     "FINISH_LINE",
+    "LAST_ATTEMPT_ERROR_KEY",
     "NO_RESULT",
     "RESULT_KEY",
     "START_GRACE",
