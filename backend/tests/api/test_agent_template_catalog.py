@@ -497,6 +497,8 @@ async def test_preview_shows_published_mission_and_triggers(
         "triggerToken",
         "connectionsOptional",
         "dropped",
+        "modelConfigId",
+        "modelName",
     }
     assert body["name"] == "Bob's planner"
     assert body["roleTitle"] == "Bob's planner role"
@@ -510,6 +512,53 @@ async def test_preview_shows_published_mission_and_triggers(
     assert body["triggers"][1]["source"] == "github"
     assert body["triggers"][1]["eventType"] == _EVENT_TYPE
     assert body["dropped"] == {"knowledge": 0, "skills": 0}
+
+
+async def test_preview_names_the_model_the_copy_runs_on(
+    app_session: AppSessionFactory,
+) -> None:
+    """The source's published model when it can run an agent; the tenant
+    default (None) for one that cannot -- as the hire decides it."""
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        chat = m.ModelConfig(
+            tenant_id=w.tenant, provider="openai", model="gpt-test", display_name="GPT Test"
+        )
+        speech = m.ModelConfig(
+            tenant_id=w.tenant,
+            provider="openai",
+            model="whisper",
+            params={"capability": "speech_to_text"},
+        )
+        db.add_all([chat, speech])
+        await db.flush()
+        chat_id, speech_id = chat.id, speech.id
+        shared = await db.get(m.Agent, w.shared)
+        assert shared is not None
+        shared.model_config_id = chat_id
+        await publish_version(db, shared, origin="system")
+        # A draft change is not what the copy gets.
+        shared.model_config_id = speech_id
+    async with _http() as c:
+        r = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+        assert r.status_code == 200, r.text
+        assert (r.json()["modelConfigId"], r.json()["modelName"]) == (str(chat_id), "GPT Test")
+        hire = await c.post(
+            f"/api/v1/agents/{w.shared}/hire-copy",
+            json={"departmentId": str(w.ada_dept), "triggerToken": r.json()["triggerToken"]},
+            headers=_h(w.tenant, "ada"),
+        )
+        assert hire.status_code == 201, hire.text
+    async with app_session(w.tenant) as db:
+        copy = await db.get(m.Agent, uuid.UUID(hire.json()["agentId"]))
+        assert copy is not None and copy.model_config_id == chat_id
+        shared = await db.get(m.Agent, w.shared)
+        assert shared is not None
+        await publish_version(db, shared, origin="system")  # now the speech model
+    async with _http() as c:
+        r = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+    assert r.status_code == 200, r.text
+    assert (r.json()["modelConfigId"], r.json()["modelName"]) == (None, None)
 
 
 async def test_preview_after_unshare_404(app_session: AppSessionFactory) -> None:

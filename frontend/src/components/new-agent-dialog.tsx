@@ -399,8 +399,6 @@ export function NewAgentDialog({
   // The copy's name, role and instructions come with its preview: filled in
   // once, when it first arrives for the agent picked.
   const [prefillFor, setPrefillFor] = useState("");
-  // The model is the source's unless the person picks one.
-  const [llmPicked, setLlmPicked] = useState(false);
   const [initialApplied, setInitialApplied] = useState(false);
   const hirePersonal = useHirePersonalTemplate();
   const instantiate = useInstantiateAgentTemplate();
@@ -504,8 +502,10 @@ export function NewAgentDialog({
 
   // Default the model / department selection once the lists load.
   useEffect(() => {
-    if (!llm && models.length > 0) setLlm(models[0].id);
-  }, [models, llm]);
+    // A copy runs on its source's model, or the organisation's default
+    // when that is none ("" picks nothing): see the preview.
+    if (!llm && models.length > 0 && !copySource) setLlm(models[0].id);
+  }, [models, llm, copySource]);
   useEffect(() => {
     if (identity.departmentId || departments.length === 0) return;
     const preselected =
@@ -524,6 +524,8 @@ export function NewAgentDialog({
       role: preview.roleTitle,
       description: preview.mission,
     }));
+    // The model the copy runs on unless the person picks another.
+    setLlm(preview.modelConfigId ?? "");
   }, [preview, picked, prefillFor]);
 
   // Opened with a template picked: straight to its first wizard step, once
@@ -581,7 +583,6 @@ export function NewAgentDialog({
     setStep(0);
     setTemplateId("");
     setPrefillFor("");
-    setLlmPicked(false);
     setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     setTools([]);
     setRulesSet(NO_RULES);
@@ -741,10 +742,10 @@ export function NewAgentDialog({
       description: option.agent.mission,
       departmentId: departmentFor(option, prev.departmentId),
     }));
-    // Hiring from a personal template needs the personal department listed;
-    // a copy of a personal agent most likely goes into one's own as well.
-    const personalTarget = option.personal || option.copy?.scope === "personal";
-    if (personalTarget && mine?.enabled && !mine?.department) openMine.mutate();
+    // Hiring from a personal template needs the personal department listed.
+    // A copy goes where the person hiring chooses, whatever the source's
+    // department: its scope never opens one.
+    if (option.personal && !mine?.department) openMine.mutate();
   }
 
   function pickStart(capaId: string) {
@@ -752,9 +753,9 @@ export function NewAgentDialog({
       pickTemplate(capaId);
       return;
     }
+    setPrefillFor("");
     if (templateId) {
       setTemplateId("");
-      setPrefillFor("");
       setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     }
   }
@@ -812,14 +813,13 @@ export function NewAgentDialog({
     let triggersOff: TriggerOffDTO[] = [];
     try {
       if (picked.copy) {
-        // The source's model stays unless the person picked another one.
-        const { modelConfigId, ...rest } = overrides;
+        // The model shown: the source's as the preview named it, or the
+        // one the person picked; null is the organisation's default.
         const token = preview?.triggerToken ?? picked.copy.triggerToken;
         const hired = await hireCopy.mutateAsync({
           sourceId: picked.copy.id,
           departmentId: identity.departmentId,
-          ...rest,
-          ...(llmPicked ? { modelConfigId } : {}),
+          ...overrides,
           ...logins.body(),
           // Choosing one's own login for a personal agent is the consent.
           ...(isPersonalDept ? { confirmShare: true } : {}),
@@ -869,6 +869,9 @@ export function NewAgentDialog({
       // What the wizard showed of the agent is stale: back to the start.
       if (picked.copy && copyGone(err)) {
         setTemplateId("");
+        setPrefillFor("");
+        setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
+        setLlm("");
         setStep(0);
       }
       return;
@@ -1261,6 +1264,12 @@ export function NewAgentDialog({
   const progress = ((step + 1) / steps.length) * 100;
 
   const selectedModel = models.find((m) => m.id === llm);
+  // A copy on its source's model that is not listed here, or on the
+  // organisation's default: named as the preview names it.
+  const copyModelName =
+    copySource && preview && llm === (preview.modelConfigId ?? "")
+      ? (preview.modelName ?? t("Organisation default", "Standardmodell der Organisation"))
+      : "";
   const activeStep = steps[step];
   const StepIcon = activeStep.icon;
 
@@ -1408,11 +1417,24 @@ export function NewAgentDialog({
               models={models}
               providers={providers}
               selectedId={llm}
-              onSelect={(id) => {
-                setLlm(id);
-                setLlmPicked(true);
-              }}
+              onSelect={(id) => setLlm(id)}
             />
+          )}
+          {stepKey === "model" && copySource && preview && (
+            <p className="text-[11px] text-muted-foreground">
+              {preview.modelConfigId
+                ? fill(
+                    t(
+                      "Preselected: {model}, the model “{agent}” runs on.",
+                      "Vorgewählt: {model}, das Modell, mit dem „{agent}“ arbeitet.",
+                    ),
+                    { model: preview.modelName ?? "", agent: copySource.label },
+                  )
+                : t(
+                    "Unless you pick one, the copy runs on the organisation's default model.",
+                    "Wenn du keines wählst, arbeitet die Kopie mit dem Standardmodell der Organisation.",
+                  )}
+            </p>
           )}
 
           {stepKey === "tools" && template && (
@@ -1746,7 +1768,7 @@ export function NewAgentDialog({
                 role={identity.role}
                 description={identity.description}
                 avatarColor={AVATAR_COLORS[identity.avatarIdx]}
-                llm={selectedModel?.name ?? ""}
+                llm={selectedModel?.name ?? copyModelName}
                 provider={selectedModel?.provider ?? ""}
                 trigger={trigger}
                 triggerName={(() => {

@@ -376,15 +376,21 @@ def trigger_token(plan: CopyPlan) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
-async def _usable_model(db: AsyncSession, model_config_id: Any) -> uuid.UUID | None:
+async def usable_model(db: AsyncSession, model_config_id: Any) -> m.ModelConfig | None:
     """The source's model when it can run an agent here, else None (the
-    tenant default)."""
+    tenant default): what a copy runs on unless the hire picks another one
+    -- the hire and its preview both ask this."""
     if not model_config_id:
         return None
     mc = await db.get(m.ModelConfig, uuid.UUID(str(model_config_id)))
     if mc is None or not_a_chat_model(mc):
         return None
-    return mc.id
+    return mc
+
+
+async def _usable_model(db: AsyncSession, model_config_id: Any) -> uuid.UUID | None:
+    mc = await usable_model(db, model_config_id)
+    return mc.id if mc is not None else None
 
 
 async def hire_copy(

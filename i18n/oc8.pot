@@ -80,6 +80,12 @@ msgstr ""
 msgid "{from}–{to} of {total}"
 msgstr ""
 
+msgid "{knowledge} knowledge sources not carried over — no access"
+msgstr ""
+
+msgid "{knowledge} knowledge sources, {skills} skills not carried over — no access"
+msgstr ""
+
 msgid "{label} may write content to knowledge bases"
 msgstr ""
 
@@ -104,9 +110,6 @@ msgstr ""
 msgid "{n} selected"
 msgstr ""
 
-msgid "{n} skills"
-msgstr ""
-
 msgid "{n} skipped: {reasons}"
 msgstr ""
 
@@ -129,6 +132,9 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr ""
 
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
+msgid "{skills} skills not carried over — no access"
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
@@ -5531,6 +5537,9 @@ msgstr ""
 msgid "organisation account"
 msgstr ""
 
+msgid "Organisation default"
+msgstr ""
+
 msgid "Organisation ID"
 msgstr ""
 
@@ -5841,6 +5850,9 @@ msgid "Preparing a summary"
 msgstr ""
 
 msgid "Preparing the workspace"
+msgstr ""
+
+msgid "Preselected: {model}, the model “{agent}” runs on."
 msgstr ""
 
 msgid "Preset saved"
@@ -8742,6 +8754,9 @@ msgid "Unknown person"
 msgstr ""
 
 msgid "Unknown widget type"
+msgstr ""
+
+msgid "Unless you pick one, the copy runs on the organisation's default model."
 msgstr ""
 
 msgid "Unnamed department"

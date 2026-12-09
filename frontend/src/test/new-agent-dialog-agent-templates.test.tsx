@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
   post: vi.fn(),
   catalog: [] as unknown[],
   german: false,
+  openMine: vi.fn(),
   personalDept: null as null | Record<string, unknown>,
 }));
 
@@ -87,10 +88,17 @@ const IVY_PREVIEW = {
   triggerToken: "tt1",
   connectionsOptional: [ODOO],
   dropped: { knowledge: 2, skills: 1 },
+  modelConfigId: "m2",
+  modelName: "Claude",
 };
 
 vi.mock("@/lib/hooks", () => ({
-  useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
+  useModels: () => ({
+    data: [
+      { id: "m1", name: "GPT", provider: "OpenAI" },
+      { id: "m2", name: "Claude", provider: "Anthropic" },
+    ],
+  }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => ({ data: [] }),
   useTriggerEvents: () => ({ data: [] }),
@@ -108,7 +116,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateAgentTrigger: () => ({ mutateAsync: vi.fn() }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
   useMyPersonalDepartment: () => ({ data: { enabled: true, department: m.personalDept } }),
-  useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
+  useOpenMyPersonalDepartment: () => ({ mutate: m.openMine, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({
     data: [
@@ -149,6 +157,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: v
 
 import "./setup";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
+import { ApiError } from "@/lib/api";
 
 function renderDialog(props: Partial<Parameters<typeof NewAgentDialog>[0]> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -173,6 +182,8 @@ function pickLogin(name: RegExp) {
 beforeEach(() => {
   window.localStorage.clear();
   m.german = false;
+  m.openMine.mockReset();
+  m.createAgent.mockReset().mockResolvedValue({ id: "a-new", currentVersionNo: 1 });
   m.navigate.mockReset();
   m.instantiate.mockReset().mockResolvedValue({ agentId: "a-psy" });
   m.createAgent.mockReset();
@@ -191,6 +202,8 @@ beforeEach(() => {
         triggerToken: null,
         connectionsOptional: [],
         dropped: { knowledge: 0, skills: 0 },
+        modelConfigId: null,
+        modelName: null,
       };
     throw new Error(`unexpected GET ${path}`);
   });
@@ -267,6 +280,7 @@ describe("NewAgentDialog from an existing agent", () => {
         roleTitle: "Accounts clerk",
         mission: IVY_PREVIEW.mission,
         avatarColor: expect.any(String),
+        modelConfigId: "m2",
         optionalConnections: [{ integration: "odoo", credentialId: "o-odoo" }],
         triggerToken: "tt1",
       }),
@@ -294,6 +308,113 @@ describe("NewAgentDialog from an existing agent", () => {
       expect(m.post).toHaveBeenCalledWith(
         "/agents/ag2/hire-copy",
         expect.objectContaining({ departmentId: "p1", name: "Mail Max", confirmShare: true }),
+      ),
+    );
+  });
+
+  it("shows the model the copy runs on and sends exactly that one", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice Ivy/ }));
+    next();
+    await screen.findByDisplayValue(IVY_PREVIEW.mission);
+    next(); // -> model: the source's model is the one picked
+    expect(screen.getByRole("radio", { name: /Claude/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /GPT/ })).not.toBeChecked();
+    next(); // -> tools
+    next(); // -> launch
+    expect(screen.getByText("Claude")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith(
+        "/agents/ag1/hire-copy",
+        expect.objectContaining({ modelConfigId: "m2" }),
+      ),
+    );
+  });
+
+  it("sends the model the person picked instead", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice Ivy/ }));
+    next();
+    await screen.findByDisplayValue(IVY_PREVIEW.mission);
+    next();
+    fireEvent.click(screen.getByRole("radio", { name: /GPT/ }));
+    next();
+    next();
+    expect(screen.getByText("GPT")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith(
+        "/agents/ag1/hire-copy",
+        expect.objectContaining({ modelConfigId: "m1" }),
+      ),
+    );
+  });
+
+  it("runs a copy whose model cannot run here on the organisation's default", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
+    next();
+    await screen.findByDisplayValue("You sort the mailbox.");
+    next();
+    expect(screen.getByRole("radio", { name: /Claude/ })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /GPT/ })).not.toBeChecked();
+    next();
+    next();
+    expect(screen.getByText(/Organisation default/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith(
+        "/agents/ag2/hire-copy",
+        expect.objectContaining({ modelConfigId: null }),
+      ),
+    );
+  });
+
+  it("does not open a personal department for a colleague's shared personal agent", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
+    next();
+    await screen.findByDisplayValue("You sort the mailbox.");
+    expect(m.openMine).not.toHaveBeenCalled();
+  });
+
+  it("starts from scratch clean after the agent changed under the hire", async () => {
+    m.post.mockRejectedValue(
+      new ApiError("conflict", 409, { detail: { error: "source_changed" } }),
+    );
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice Ivy/ }));
+    next();
+    await screen.findByDisplayValue(IVY_PREVIEW.mission);
+    next();
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    // Back at the start, nothing of the agent left in the wizard.
+    const scratch = await screen.findByRole("button", { name: /From scratch/i });
+    fireEvent.click(scratch);
+    next();
+    expect(screen.queryByDisplayValue(IVY_PREVIEW.mission)).toBeNull();
+    expect(screen.queryByDisplayValue("Invoice Ivy")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/Nova, Atlas, Miro/i), {
+      target: { value: "Nora" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Customer service/i), {
+      target: { value: "Helper" },
+    });
+    next();
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "Nora", roleTitle: "Helper", mission: "" }),
       ),
     );
   });

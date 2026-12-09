@@ -1,6 +1,7 @@
 // Agents as templates: the template catalog (capa templates and agents one
 // may start a new agent from) and the hire of a copy of an agent.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { fill } from "@/components/connections/texts";
 import { ApiError, api } from "@/lib/api";
 import { errorCode } from "@/lib/hire-error";
 import type {
@@ -65,6 +66,10 @@ export interface AgentCopyPreviewDTO {
   /** Every login is optional; availability is for the department asked. */
   connectionsOptional: TemplateConnectionDTO[];
   dropped: { knowledge: number; skills: number };
+  /** The model the copy runs on unless the hire picks another; null is the
+   *  organisation's default. */
+  modelConfigId: string | null;
+  modelName: string | null;
 }
 
 const previewKey = (sourceId: string, departmentId: string) =>
@@ -119,18 +124,36 @@ function isNotFound(err: unknown): boolean {
   return err instanceof ApiError && err.status === 404;
 }
 
-/** "2 knowledge sources, 1 skill not carried over — no access", a zero part
- *  left out; "" when nothing is left out. */
+/** "2 knowledge sources, 1 skills not carried over — no access", a zero
+ *  part left out; "" when nothing is left out. */
 export function droppedNote(
   dropped: { knowledge: number; skills: number },
   t: (en: string, de?: string) => string,
 ): string {
-  const parts = [
-    dropped.knowledge > 0
-      ? t("{n} knowledge sources", "{n} Wissensquellen").replace("{n}", String(dropped.knowledge))
-      : "",
-    dropped.skills > 0 ? t("{n} skills", "{n} Skills").replace("{n}", String(dropped.skills)) : "",
-  ].filter(Boolean);
-  if (parts.length === 0) return "";
-  return `${parts.join(", ")} ${t("not carried over — no access", "nicht übernommen — kein Zugriff")}`;
+  const values = { knowledge: String(dropped.knowledge), skills: String(dropped.skills) };
+  if (dropped.knowledge > 0 && dropped.skills > 0)
+    return fill(
+      t(
+        "{knowledge} knowledge sources, {skills} skills not carried over — no access",
+        "{knowledge} Wissensquellen, {skills} Skills nicht übernommen — kein Zugriff",
+      ),
+      values,
+    );
+  if (dropped.knowledge > 0)
+    return fill(
+      t(
+        "{knowledge} knowledge sources not carried over — no access",
+        "{knowledge} Wissensquellen nicht übernommen — kein Zugriff",
+      ),
+      values,
+    );
+  if (dropped.skills > 0)
+    return fill(
+      t(
+        "{skills} skills not carried over — no access",
+        "{skills} Skills nicht übernommen — kein Zugriff",
+      ),
+      values,
+    );
+  return "";
 }

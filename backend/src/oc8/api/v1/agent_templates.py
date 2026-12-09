@@ -32,6 +32,7 @@ from oc8.agents.hire_copy import (
     offered_logins,
     published_payload,
     trigger_token,
+    usable_model,
 )
 from oc8.agents.repo import template_source
 from oc8.agents.template_catalog import CatalogItem, catalog_for
@@ -258,6 +259,11 @@ class HireCopyPreviewDTO(CamelModel):
     #: the department the preview names.
     connections_optional: list[TemplateConnectionDTO]
     dropped: DroppedDTO
+    #: The model the copy runs on unless the hire picks another: the
+    #: source's published one when it can run an agent here, else None (the
+    #: tenant default) -- as `hire_copy` decides it.
+    model_config_id: str | None = None
+    model_name: str | None = None
 
 
 def _trigger_dto(raw: dict[str, Any]) -> CopyTriggerPreviewDTO:
@@ -296,6 +302,7 @@ async def preview_hire_copy(
     except SourceNotCopyable as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": "source_not_copyable"}) from exc
     names = offered_logins(plan, await installed_integrations(db))
+    model = await usable_model(db, payload.get("model_config_id"))
     if dept.kind == DEPARTMENT_KIND_PERSONAL:
         connections = await template_connections(db, frame_tools=_frame_tools(dept), names=names)
     else:
@@ -321,6 +328,8 @@ async def preview_hire_copy(
             knowledge=plan.knowledge_total - plan.knowledge_kept,
             skills=plan.skills_total - plan.skills_kept,
         ),
+        model_config_id=str(model.id) if model is not None else None,
+        model_name=(model.display_name or model.model) if model is not None else None,
     )
 
 
