@@ -79,6 +79,9 @@ export interface AgentDetail {
   // runs may search the web when the organisation has a provider. Absent
   // reads as on, like on the server.
   webSearch?: boolean;
+  // `agent.shared_as_template`: offered to the organisation as a template.
+  // Not versioned; takes effect at once. Absent on older servers (reads off).
+  sharedAsTemplate?: boolean;
   /** Last successful Auto-router tier for this agent (fast|balanced|strong). */
   autoRouterAffinityTier?: string | null;
   // The version that actually runs. Mirrors lib/skills.ts's thin shape -- an id
@@ -163,6 +166,19 @@ export function useSetAgentWebSearch(agentId: string) {
   return useMutation({
     mutationFn: (body: { enabled: boolean }) =>
       api.put<AgentDetail>(`/agents/${encodeURIComponent(agentId)}/web-search`, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["agents", agentId] });
+      qc.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
+// PUT /agents/{id}/template-sharing expects { enabled } (AgentTemplateSharingRequest).
+export function useSetTemplateSharing(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { enabled: boolean }) =>
+      api.put<AgentDetail>(`/agents/${encodeURIComponent(agentId)}/template-sharing`, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["agents", agentId] });
       qc.invalidateQueries({ queryKey: ["agents"] });

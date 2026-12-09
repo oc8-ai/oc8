@@ -2333,6 +2333,9 @@ msgstr ""
 msgid "Couldn't save instructions"
 msgstr ""
 
+msgid "Couldn't save sharing"
+msgstr ""
+
 msgid "Couldn't save the test case"
 msgstr ""
 
@@ -5570,6 +5573,9 @@ msgstr ""
 msgid "Others"
 msgstr ""
 
+msgid "Others in your organisation see this agent as a template and can create a copy. They see its instructions and its persona — not your logins, your memory or your history. The published version is what gets copied."
+msgstr ""
+
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
 msgstr ""
 
@@ -6953,6 +6959,9 @@ msgstr ""
 msgid "Share account"
 msgstr ""
 
+msgid "Share as an agent template with the organisation"
+msgstr ""
+
 msgid "Share dashboard"
 msgstr ""
 
@@ -7530,6 +7539,9 @@ msgid "Temperature"
 msgstr ""
 
 msgid "Temperature must be a number"
+msgstr ""
+
+msgid "Template"
 msgstr ""
 
 msgid "Temporary — not saved"
@@ -9288,6 +9300,9 @@ msgid "Which model should think?"
 msgstr ""
 
 msgid "which systems it uses"
+msgstr ""
+
+msgid "who can start from this agent"
 msgstr ""
 
 msgid "Who is this agent?"
