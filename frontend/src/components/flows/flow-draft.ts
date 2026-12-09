@@ -143,7 +143,8 @@ const usableName = (name: string) => name !== "" && !/[.{}]/.test(name);
 
 /** `stages.<id>.result.<field>` for every named result field of an agent
  *  stage before `index`, and a for-each stage's table and counts: what a
- *  template there may read. A condition compares the counts, not the table. */
+ *  template there may read. A condition compares scalars only: a for-each
+ *  stage's counts, not its table, and no list result field. */
 export function resultPlaceholders(
   stages: StageDraft[],
   index: number,
@@ -156,6 +157,7 @@ export function resultPlaceholders(
       const names =
         s.kind === "agent"
           ? toResultFields(s.agent.fields)
+              .filter((f) => !(condition && f.type === "list"))
               .map((f) => f.name)
               .filter(usableName)
           : s.kind === "for_each"
@@ -416,6 +418,21 @@ export function flowProblems(
       problems.push(at(`the id '${s.id}' is used twice.`, `die ID '${s.id}' kommt zweimal vor.`));
     }
     seen.add(s.id);
+    // A condition compares scalars: never a list result field (`_check_condition`).
+    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.([^\s.]+)/g)) {
+      const source = form.stages.find((o) => o.id === m[1] && o.kind === "agent");
+      if (
+        source &&
+        toResultFields(source.agent.fields).some((f) => f.name === m[2] && f.type === "list")
+      ) {
+        problems.push(
+          at(
+            `the condition reads '${m[2]}', which is a list; compare a text, a number, a yes/no or a date.`,
+            `die Bedingung liest '${m[2]}', eine Liste; vergleiche einen Text, eine Zahl, ein Ja/Nein oder ein Datum.`,
+          ),
+        );
+      }
+    }
     // A condition compares a for-each stage's counts, never its table.
     for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.rows\b/g)) {
       if (form.stages.some((o) => o.id === m[1] && o.kind === "for_each")) {

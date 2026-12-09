@@ -356,3 +356,25 @@ def test_max_tokens_per_item_defaults_to_400k() -> None:
     body = parse_flow_spec(_spec(_agent("assess"), _for_each("check"))).stages[-1].for_each
     assert body is not None
     assert body.max_tokens_per_item == 400_000
+
+
+def test_condition_on_a_list_result_field_is_refused() -> None:
+    """A list is no scalar: comparing it would only fail once the run
+    reaches the stage."""
+    _refused(
+        _spec(
+            _agent("assess"),
+            _handoff(
+                "h", after="assess.completed", condition="$.stages.assess.result.positions > 0"
+            ),
+        ),
+        "'positions' is a list",
+    )
+    # Its scalar fields stay comparable.
+    parse_flow_spec(
+        _spec(
+            _agent("assess"),
+            _handoff("h", after="assess.completed", condition="$.stages.assess.result.risk > 0"),
+        ),
+        publishing=True,
+    )

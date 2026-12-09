@@ -260,7 +260,7 @@ class FlowSpec(BaseModel):
             # stored version loads: one stored before the check must still
             # run (the engine fails a stage whose condition it cannot read).
             if stage.condition is not None and publishing:
-                _check_condition(stage.id, stage.condition, by_id, fields)
+                _check_condition(stage.id, stage.condition, by_id, fields, lists)
         return self
 
 
@@ -457,7 +457,11 @@ def _is_literal(raw: str) -> bool:
 
 
 def _check_condition(
-    stage_id: str, condition: str, by_id: dict[str, Stage], fields: dict[str, set[str]]
+    stage_id: str,
+    condition: str,
+    by_id: dict[str, Stage],
+    fields: dict[str, set[str]],
+    lists: dict[str, dict[str, set[str]]],
 ) -> None:
     """A condition is `<path> <operator> <literal>`, its path starts with
     `$.`, and a stage result it reads exists: anything else would only fail
@@ -490,6 +494,11 @@ def _check_condition(
         raise ValueError(
             f"stage '{stage_id}': {where}: a condition can read only done, failed or total "
             f"of for-each stage '{parts[1]}'"
+        )
+    if len(parts) == 4 and parts[0] == "stages" and parts[3] in lists.get(parts[1], {}):
+        raise ValueError(
+            f"stage '{stage_id}': {where}: '{parts[3]}' is a list; a condition can compare "
+            "only a text, a number, a yes/no or a date"
         )
     _check_template_path(
         stage_id,

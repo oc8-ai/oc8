@@ -121,7 +121,9 @@ failed, a readable error.
   always `<path> <operator> <value>`: the operator is one of `>`, `<`, `>=`,
   `<=`, `==`, `!=`, and the value is a number, a quoted text (`'won'`) or a
   single word, never another path. Publishing refuses a condition that does
-  not fit, or that reads a stage or result field that does not exist. If a
+  not fit, that reads a stage or result field that does not exist, or that
+  reads a list result field or a for-each stage's `rows` (a list is no
+  single value to compare). If a
   condition cannot be checked when the run gets there (for example it
   compares a number with a text), its stage fails with the reason.
 

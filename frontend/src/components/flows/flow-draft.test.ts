@@ -182,6 +182,27 @@ describe("for-each validation", () => {
     expect(problems([assessStage(), forEachStage(), after])).toEqual([]);
   });
 
+  it("refuses a condition that reads a list result field", () => {
+    const after = newStageDraft("after");
+    after.handoff.toDepartmentId = "d-finance";
+    after.after = ["assess.completed"];
+    after.condition = "$.stages.assess.result.positions > 0";
+    expect(problems([assessStage(), after])).toEqual([
+      expect.stringContaining("'positions', which is a list"),
+    ]);
+    after.condition = "$.stages.assess.result.summary == done";
+    expect(problems([assessStage(), after])).toEqual([]);
+  });
+
+  it("offers no list result field as a condition chip", () => {
+    const after = newStageDraft("after");
+    const stages = [assessStage(), after];
+    expect(resultPlaceholders(stages, 1)).toContain("stages.assess.result.positions");
+    const conditions = resultPlaceholders(stages, 1, { condition: true });
+    expect(conditions).toContain("stages.assess.result.summary");
+    expect(conditions).not.toContain("stages.assess.result.positions");
+  });
+
   it("publishes tokens per item only when set, and refuses them out of range", () => {
     const set = forEachStage({ maxTokensPerItem: "250000" });
     const spec = buildFlowSpec({ id: "quote", ...form([assessStage(), set]) });
