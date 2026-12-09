@@ -6497,6 +6497,9 @@ msgstr ""
 msgid "Saved"
 msgstr ""
 
+msgid "Saved as a personal approval – this action already has a rule"
+msgstr ""
+
 msgid "Saved by caching:"
 msgstr ""
 

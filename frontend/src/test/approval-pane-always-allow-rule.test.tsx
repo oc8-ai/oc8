@@ -3,6 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
 
+const { toastSuccess, toastInfo } = vi.hoisted(() => ({
+  toastSuccess: vi.fn(),
+  toastInfo: vi.fn(),
+}));
+vi.mock("sonner", () => ({
+  toast: { success: toastSuccess, info: toastInfo, warning: vi.fn(), error: vi.fn() },
+}));
+
 import { ApprovalPane } from "@/components/dashboard/widgets/approvals-widget";
 import type { Approval } from "@/lib/hooks";
 
@@ -57,11 +65,14 @@ describe('"Immer erlauben" as a rule on the agent', () => {
 });
 
 describe("the inbox asks for the agent rule explicitly", () => {
-  async function decideWith(approval: Approval) {
+  async function decideWith(
+    approval: Approval,
+    response: Record<string, unknown> = { resumed: true },
+  ) {
     const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
     const { ApprovalsWidget } = await import("@/components/dashboard/widgets/approvals-widget");
     const hooks = await import("@/lib/hooks");
-    const mutateAsync = vi.fn().mockResolvedValue({ resumed: true });
+    const mutateAsync = vi.fn().mockResolvedValue(response);
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
       data: [{ ...approval, departmentId: "d1", createdAt: new Date().toISOString() }],
       isPending: false,
@@ -112,5 +123,26 @@ describe("the inbox asks for the agent rule explicitly", () => {
     });
     expect(web).toMatchObject({ alwaysAllow: true });
     expect(web).not.toHaveProperty("asRule");
+  });
+
+  it("says so when the rule asked for became a personal approval", async () => {
+    toastInfo.mockReset();
+    // An agent rule answers rulePending true/false; a personal approval none.
+    await decideWith(
+      { ...HELD, alwaysAllowOffered: true, alwaysAllowAsRule: true },
+      { resumed: true, rulePending: null },
+    );
+    expect(toastInfo).toHaveBeenCalledWith(
+      "Saved as a personal approval – this action already has a rule",
+    );
+  });
+
+  it("says nothing extra when the rule was added", async () => {
+    toastInfo.mockReset();
+    await decideWith(
+      { ...HELD, id: "a3", alwaysAllowOffered: true, alwaysAllowAsRule: true },
+      { resumed: true, rulePending: false },
+    );
+    expect(toastInfo).not.toHaveBeenCalled();
   });
 });

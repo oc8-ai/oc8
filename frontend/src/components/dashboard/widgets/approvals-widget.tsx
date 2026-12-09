@@ -327,6 +327,23 @@ export function ApprovalsWidgetBody({
           decision === "approve" ? t("Approved", "Zugestimmt") : t("Rejected", "Abgelehnt"),
         );
       }
+      // A rule was asked for, but the server made the person's own standing
+      // approval instead: an agent rule answers `rulePending` (true/false),
+      // a personal approval leaves it out.
+      if (
+        decision === "approve" &&
+        alwaysAllow &&
+        a.alwaysAllowAsRule &&
+        result != null &&
+        result.rulePending == null
+      ) {
+        toast.info(
+          t(
+            "Saved as a personal approval – this action already has a rule",
+            "Als persönliche Erlaubnis gespeichert – auf diese Aktion gibt es schon eine Regel",
+          ),
+        );
+      }
       const outcome = decision === "approve" ? "approved" : "rejected";
       haptic(decision === "approve" ? "success" : "warning");
       const index = filtered.findIndex((r) => r.id === a.id);
