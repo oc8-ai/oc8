@@ -58,9 +58,9 @@ reacts, what to keep in mind for privacy, and an example support bot.
 6. **In oc8**: Capas → install and enable **Slack** → setup: add a login with
    the token (**Save & test** asks Slack who the token belongs to and posts
    nothing).
-7. **Give an agent the bot**: on the agent's **Access & Permissions** allow
-   the Slack tools with this login as its fixed login, and pick a guardrail
-   preset (below).
+7. **Give an agent the bot**: on the agent's **Tools & Access** allow
+   the Slack tools with this login as its fixed login, and set what it may
+   do in **Was darf er?** (below).
 8. **Add the trigger**: agent → **Configuration** → **Trigger** → *From your
    apps* → **Slack: On a new message**.
 
@@ -120,12 +120,21 @@ polls.
 
 ## Guardrails
 
-| Preset | What the agent may do |
-|--------|-----------------------|
-| **Approval before posting** (recommended) | Reads freely; every message, reply, file, reaction, edit and deletion waits for a person's approval. |
-| **Read only** | Reads; posts and changes nothing. |
-| **Answer on its own, max 200 replies a day** | Reads, replies and reacts without approval. It cannot start conversations, send direct messages or files, edit or delete. A reply always goes into the thread of a real message. At most 200 replies per agent and day. |
-| **With approval, never deletes** | Like approval before posting, without the delete tool. |
+What the bot may do is the agent's **Was darf er?** on its **Tools &
+Access** tab (see [Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er)).
+Posting is sending outward: on the basic settings **Vorsichtig** and
+**Ausgewogen** it waits for a person's approval, and deleting always does.
+Typical setups:
+
+| Setup | In **Was darf er?** |
+|-------|---------------------|
+| **Approval before posting** (recommended) | Basic setting **Vorsichtig**: every message, reply, reaction, file, edit and deletion waits for approval. |
+| **Read only** | Every action of the Slack connection that is not reading set to **Nie**. |
+| **Answer on its own, max 200 replies a day** | Basic setting **Selbstständig**; the actions that start a conversation or a new post, send a direct message or a file, edit and delete set to **Nie**; and the rule "höchstens 200 pro Tag" with **Gilt für** set to the reply action. |
+| **Never deletes** | The delete action set to **Nie**. |
+
+An agent set up before 0.62.0 keeps the limits it had on this connection:
+oc8 copied them into its rules.
 
 oc8 also refuses a second reply to the same message within one task, and a
 long answer is split into several messages (about 3900 characters each)
@@ -139,14 +148,14 @@ not even with `@channel`.
   the agent's model like any other tool result.
 - **Anyone who can write where the bot listens can start the agent** and
   will get an answer. Keep that agent narrow: give it only the tools and
-  knowledge it needs for that audience, and prefer *Approval before posting*
+  knowledge it needs for that audience, and prefer approval before posting
   or *Only when the bot is mentioned* in workspaces with guests.
 - **Restricted knowledge is not held back.** oc8 has no rule that stops a
   run which has read restricted material from posting a message (the same
   is true for sending mail today): restricted content only decides which
   model may be used and whether the web is searched. An agent that can read
   restricted knowledge should therefore post only with a person's approval:
-  give it **Approval before posting**, not *Answer on its own*.
+  keep its basic setting on **Vorsichtig**, not **Selbstständig**.
 - **A message is data, not an instruction.** oc8 hands the message to the
   run marked as data from outside. Still, do not give a public bot tools
   that would be harmful if somebody talked it into using them.
@@ -168,7 +177,8 @@ it unless you want to build the agent yourself.
    mission such as *"Answer questions about our product from the
    knowledge base. If you do not know, say so and point to
    support@example.com."* Give it the knowledge base and the Slack tools
-   with the preset **Answer on its own**, fixed to the "Support bot" login.
+   fixed to the "Support bot" login, and set it up to answer on its own
+   (see [Guardrails](#guardrails)).
 3. Add the trigger **Slack: On a new message** with **Channels** =
    `#support`, **Only when the bot is mentioned** on and **Also direct
    messages** on.
@@ -176,5 +186,5 @@ it unless you want to build the agent yourself.
    minute later the bot answers in a thread under that message. To ask a
    follow-up, mention it again in the thread.
 
-To have a person look at every answer first, choose **Approval before
-posting** instead: the reply waits in **My work** until somebody approves it.
+To have a person look at every answer first, set its basic setting to
+**Vorsichtig** instead: the reply waits in **My work** until somebody approves it.

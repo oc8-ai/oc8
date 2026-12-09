@@ -107,21 +107,28 @@ There is no claim step in case B. The ticket is already out of the inbox, and
 the answer itself clears the field, so the window in which a second run could
 pick up the same conversation is one run long.
 
-## Autonomy, and how to take it away
+## How much it does on its own, and how to take it away
 
+What Sina may do without asking is her **Was darf er?** (agent → **Tools &
+Access**; see [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)).
 The department frame grants the `odoo` connection with **no approval
-threshold**: Sina answers customers and moves tickets without asking. To require
-a human for every outward action instead, set in the frame:
+threshold**, and a hire copies the frame's limits into her rules, so with the
+template as shipped her basic setting decides what she does alone. To require
+a human before every change and every reply, set her basic setting to
+**Vorsichtig**, or set the Odoo actions that reply to customers to **Mit
+Freigabe**.
+
+The frame threshold still works for agents hired after you set it:
 
 ```toml
 [plugin.department_template.frame.tools.odoo]
 approval_eur = 0
 ```
 
-€0 means "every send needs approval". A *positive* threshold would never fire
-here, because a ticket reply carries no monetary value at all — which is why the
-policy engine treats an unreadable value as zero rather than as exempt. That one
-line is the whole difference between a pilot that drafts and a pilot that sends.
+becomes a rule that holds every call on the connection for approval, reads
+included. A *positive* threshold asks too when a call carries no amount, as
+a ticket reply does: a value oc8 cannot read is doubt, and doubt means
+approval.
 
 ## Where the rules live, and why
 

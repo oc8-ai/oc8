@@ -80,7 +80,7 @@ For running the API and worker outside Compose (fast iteration on backend code):
 |-----------|----------|
 | Understand vocabulary (department, capa, frame, …) | [Key concepts](key-concepts.mdx) |
 | Day-to-day operator workflow | [Daily workflow](daily-workflow.md) |
-| Approvals and autonomy | [Governance and approvals](governance-and-approvals.md) |
+| Approvals and rules | [Governance and approvals](governance-and-approvals.md) |
 | Install on a server | [Install and maintain](install-and-maintain/index.md) |
 | Build an integration | [Developer: first capa](../developer/tutorial-first-plugin.md) |
 

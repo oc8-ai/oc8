@@ -1,56 +1,221 @@
 # Governance and approvals
 
 oc8 is built so **consequential actions can pause for a human** before they
-execute. This page explains how autonomy, thresholds, and audit fit together.
+execute. This page explains how an agent's rules ("Was darf er?"),
+approvals and audit fit together.
 
 ## Layers of control
 
 ```text
-Capa guardrail presets (defaults per tool category)
+Connections the agent has (department + agent, on/off and login)
         ↓
-Department frame (tool policies for the team)
+The agent's rules: "Was darf er?" (basic setting, rows, rules)
         ↓
-Agent settings (narrowing, autonomy level)
+Outer floor: admin limits on personal agents, skill value thresholds
         ↓
-Policy engine (authorizes every tool call at runtime)
+Fixed safety mechanisms (no controls)
         ↓
 Approval inbox / messenger (human decision when required)
 ```
 
 Every external tool call goes through the **MCP gateway**. The agent never
-calls Odoo, email, or Slack directly.
+calls Odoo, email, or Slack directly. oc8 checks each call against these
+layers **before** it runs, deterministically: no model decides at run time
+whether a call passes.
 
 In the UI, the inbox is **[My work](ui/my-work.md)** — there is no separate
 Approvals menu.
 
-## Autonomy levels
+## What may this agent do? ("Was darf er?")
 
-Agents have a configured autonomy boundary — how far they may proceed without
-asking. Exact labels depend on your UI version; conceptually:
+Each agent has one place that decides what it may do: the section **Was darf
+er?** ("What may it do?"). You find it in the hire wizard (its own step
+after the tools), on the agent page under **Tools & Zugriff** ("Tools &
+Access"), and on Copilot's proposal card. It is the same section in all
+three places. Whoever may edit the agent may edit its rules, and like other
+agent changes they take effect when you publish the agent's version.
 
-| Level | Behaviour |
-|-------|-----------|
-| Supervised | Most writes and sends require approval |
-| Balanced | Low-risk reads auto; writes/sends over threshold ask |
-| Autonomous | Only always-ask rules and high thresholds block |
+### Three states
 
-Start **supervised** for new agents and integrations; loosen after you trust
-behaviour in audit.
+Every action the agent can take has one of three states:
 
-## Value thresholds
+| State | Meaning |
+|-------|---------|
+| **Selbstständig** (on its own) | The call runs without asking. |
+| **Mit Freigabe** (with approval) | The run pauses and an approval card appears. |
+| **Nie** (never) | The call is refused. |
 
-Tool calls can carry a **monetary value** (from capa-supplied semantics). If
-the value exceeds the agent's or department's threshold, the run **waits for
-approval**.
+**Reading is always allowed** and has no control in the basic setting. A
+single read action can still be set to **Nie**: reading rows offer only that
+state ("Lesen ist immer erlaubt").
 
-Examples: invoice amount, order total, refund size. Reads typically have zero
-value and pass unless on an always-ask list.
+### The basic setting
 
-## Always-ask rules
+At the top are three tiles (**Ausgangspunkt**, the starting point). The tile
+decides every action you have not set yourself:
 
-Some actions always require approval regardless of value — e.g. delete record,
-send external email, change permissions. Capas ship **guardrail presets** with
-sensible defaults; you can tighten further per department or agent.
+| Basic setting | Read | Change (write) | Send outward | Delete / irreversible |
+|---------------|------|----------------|--------------|-----------------------|
+| **Vorsichtig** | on its own | approval | approval | approval |
+| **Ausgewogen** | on its own | on its own | approval | approval |
+| **Selbstständig** | on its own | on its own | on its own | approval |
+
+- New agents start on **Ausgewogen**.
+- The tile is live. Changing it later changes every action that follows
+  it, including tools and actions the agent gets later.
+- No tile makes deleting or irreversible actions run on their own. You can
+  do that only on a single action row, after a warning ("Ohne Freigabe?").
+
+### The action list
+
+Below the rules, the agent's actions are listed by connection. Each row
+has a state pill (✓ Selbstständig / ✋ Mit Freigabe / ✕ Nie) and a rule
+counter. A row that follows the basic setting shows its state muted, with
+"aus Grundeinstellung". Click the pill to set the row yourself; "wie
+Grundeinstellung" puts it back. Only the rows you set are stored as your
+own, and they stay when you change the tile. "Lesende Aktionen ausblenden"
+hides the reading rows.
+
+### Rules in your own words
+
+Write what the agent may do, or may not, as you would tell a colleague, in
+the field "Was soll er dürfen – oder nicht? In eigenen Worten …". The chips
+("bis … €", "nur interne Empfänger", "höchstens … pro Tag") give you a
+start. Examples: "Rechnungen bis 5.000 € selbstständig, darüber fragen",
+"Mails nur an interne Empfänger", "höchstens 50 pro Tag".
+
+- **Instant recognition.** Common shapes are read at once, in the browser,
+  while you type: amounts and ranges, recipient domains, "per day / per
+  hour" counts and the plain state words. You see the result as
+  **Verstanden als …** ("Understood as …") and add it with **Übernehmen**
+  ("Accept").
+- **The background interpreter.** Everything else is translated in the
+  background by a small model. The card shows "wird übersetzt …" and you
+  can keep working or move on. When the proposal arrives, it appears as
+  "Verstanden als …" for you to accept.
+- **Edit mode.** **Bearbeiten** opens the structured form of a rule: its
+  base state, conditions "wenn [Feld] [Vergleich] [Wert] dann [Zustand]",
+  "+ weitere Bedingung", and "So prüft oc8 das" (how oc8 checks it). The
+  comparisons depend on the field: amounts "über, unter, zwischen"; text and
+  addresses "ist, endet auf, enthält"; choices "ist einer von"; dates "vor,
+  nach, innerhalb von … Tagen".
+- **"Gilt für"** ("Applies to") sets a rule's scope: one action
+  ("Diese Aktion"), every action of a connection ("Alle Aktionen von …"), a
+  kind of action ("Alles, was nach außen geht", "Alles, was etwas ändert",
+  "Alles, was löscht", …) or every action ("Alle Aktionen"). The parser or
+  interpreter proposes a scope; you can change it.
+
+oc8 only offers fields it can really check: fields the capa declares (such
+as the amount of an invoice) and the arguments the action takes. The model
+never reports a value; oc8 reads it from the call itself.
+
+### Statuses
+
+Each rule shows a small status:
+
+| Status | Meaning |
+|--------|---------|
+| ⏳ **wird geprüft …** | The check is still running. |
+| ✅ **prüfbar** | oc8 can check this rule on every call. |
+| ⚠️ **nicht prüfbar** | oc8 cannot check it here, for example because the field it needs is not available for that action. **The action then always needs approval** ("dort immer mit Freigabe"). |
+
+A rule takes effect only once you have accepted it **and** its check has
+passed. Until then it counts in its strict form: approval (or **Nie**, if it
+says never). Saving never waits for a check. When an accepted rule's check
+passes after you published, it takes effect without another publish, and
+oc8 records that in the audit trail.
+
+### Which rule wins
+
+1. **"Nie" always wins.** No other rule, condition or row can lift a never
+   that applies.
+2. **The more specific rule wins.** A rule on one action beats one on a
+   connection, which beats one on a kind of action or on every action; a
+   row you set beats the basic setting; and a condition that matches beats
+   the base state of its row. When a broader rule's condition meets a
+   narrower row you set, the stricter of the two wins.
+3. **Between rules that are equally specific, the stricter one wins.**
+4. **Any doubt means approval:** a value oc8 cannot read, a field of the
+   wrong type, a rule not yet accepted or checked.
+
+### Admin limits ("Vom Admin festgelegt")
+
+On a member's personal agent, the limits the tenant admin set for that
+member's personal department still apply. They appear in **Was darf er?** as
+locked rows marked **Vom Admin festgelegt** ("Set by the admin"), under
+"Vorgaben des Admins". You cannot change them there, and no rule of the
+agent loosens them. The department approver step after the person approves
+also stays.
+
+A **shared department** no longer sets a ceiling for its agents' tools: its
+connections tab only switches connections on or off and names their default
+login ("Was ein Agent darf, legst du beim Agenten fest."). When oc8 0.62.0
+was installed, each shared department's old limits were copied into the
+rules of every agent in it. New agents hired into such a department,
+including from a template, start from those old limits until an admin
+removes them with **Alte Grenzen entfernen** on the department's tools tab.
+
+### "Immer erlauben" on an approval card
+
+- If you may edit the agent, **Immer erlauben** ("Always allow") adds an
+  ordinary rule to the agent, visible in its list: this action runs on its
+  own from now on, for everyone. It is offered only for a change (never for
+  sending outward or deleting), and only on a card the basic setting or a
+  plain row raised. Conditions and **Nie** still hold. If you may publish
+  the agent and nothing else is waiting, the rule is published at once;
+  otherwise it waits in the working copy, and you are not asked again in
+  the meantime.
+- Otherwise it stays a personal standing approval for you only,
+  **Immer erlauben (für mich)**, as before. Review and revoke these under
+  **Profile → Always-allowed tools**. Standing approvals created before
+  0.62.0 are kept.
+
+Neither ever skips an approval a condition, a **Nie** or an admin limit
+requires.
+
+### Copilot
+
+Copilot proposes the basic setting and rules from the conversation ("ab
+jetzt bis 3.000 €"), through the same parser, interpreter and checks. Its
+card shows them with their statuses, and lists any rule it would remove or
+replace in readable words. Nothing changes until you confirm the card.
+Copilot only removes or replaces rules it created itself, or ones you
+accepted in the same conversation; rules you wrote yourself stay yours. It
+refuses a rule it could not understand that has no clear scope.
+
+### Skills
+
+A skill's **value threshold** stays in force as an outer floor, outside the
+agent's rules: a call above it still waits for approval, whatever the rules
+say, and **Was darf er?** does not show it. A skill's written guardrails
+(prose in its instructions) are guidance for the model, not enforced. A
+limit on what the agent may do belongs in its rules.
+
+### Fixed safety mechanisms
+
+These run for every agent and have no controls: the records-per-run cap,
+read before write, one outward message per recipient, per-host web consent
+(see [Agents — Web search](ui/agents.md#web-search)), idempotency, and token
+budgets.
+
+### Known limits
+
+- **A never on one exact address** catches that address and its `+tag`
+  subaddresses (`bob+news@firma.de`), not other aliases, `-tag` forms or
+  mailbox aliases. The robust form is to block the whole domain, or to
+  allow only certain recipients. oc8 shows this hint when you write such a
+  rule.
+- **Rules migrated from older settings** compare text, choices and
+  addresses without regard to letter case, surrounding spaces or address
+  form (display name, trailing dot). An old condition such as "not
+  `acme.com`" therefore also holds for `ACME.com`.
+- **Instant recognition is deliberately conservative.** A word it does not
+  know might restrict or narrow the rule, so many sentences go to the
+  interpreter rather than being read at once.
+- **Not available yet:** conditions on a record the call is about (for
+  example "send invoice 123" judged by the invoice's total), your own
+  actions ("Angebote bestätigen"), and rule suggestions learned from your
+  approvals. These come in later stages.
 
 ## Roles and permissions
 

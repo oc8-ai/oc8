@@ -6,8 +6,8 @@ login can also carry a calendar and an address book: JMAP Calendars and JMAP
 Contacts when the JMAP server offers them, or CalDAV and CardDAV, also next to
 an IMAP or POP3 mailbox. The agent can start by itself when new mail arrives.
 
-This page covers the setup for each protocol, the time zone, the guardrail
-presets, and where servers behave differently.
+This page covers the setup for each protocol, the time zone, the guardrails,
+and where servers behave differently.
 
 ---
 
@@ -128,8 +128,9 @@ create events in it unless the agent names another zone. Empty means UTC.
 
 ### Give an agent the mailbox
 
-1. On the agent's **Access & Permissions**, allow the Email tools with this
-   login as its fixed login, and pick a guardrail preset (below).
+1. On the agent's **Tools & Access**, allow the Email tools with this
+   login as its fixed login, and set what it may do in **Was darf er?**
+   (below).
 2. Add the trigger: agent → **Configuration** → **Trigger** → *From your
    apps* → **Email: On new email**. Pick the folder to watch, and optionally
    **Only from** and **Only with subject**.
@@ -139,20 +140,30 @@ mailbox you pick.
 
 ## Guardrails
 
-| Preset | Mail | Calendar and contacts |
-|--------|------|-----------------------|
-| **Approval before sending** (recommended) | Reads freely; sending, replying, forwarding, moving, marking and deleting each wait for a person's approval. | Reads freely; every calendar change waits for approval. |
-| **Read only** | Reads; changes nothing. | Reads; changes nothing. |
-| **Drafts only** | Reads, writes answers as drafts and marks mail read, without approval. Never sends. Needs IMAP or JMAP. | Reads calendars and contacts; changes no event. |
-| **With approval, never deletes** | Like approval before sending, without deleting mail. | Like approval before sending, without cancelling an event. |
-| **Answer on its own** | Reads, replies and marks mail read without approval. | Free/busy only: no appointments, no contacts, no changes. |
-| **Autonomous, max 50 mails a day** | Reads, writes, replies and forwards without approval, at most 50 mails a day. | Free/busy only: no appointments, no contacts, no changes. |
+What the agent may do with the mailbox is its **Was darf er?** on its
+**Tools & Access** tab (see [Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er)).
+Sending, replying and forwarding are sending outward: on the basic settings
+**Vorsichtig** and **Ausgewogen** they wait for a person's approval.
+Moving and marking mail, and calendar changes, are changes: they wait only
+on **Vorsichtig**. Deleting always waits. Typical setups:
 
-The two presets that send without approval see only free/busy. Whoever
-writes to the mailbox gets an answer without a person in between, so they
-could otherwise ask the agent about the owner's appointments or other
-people's details. On servers that share availability, free/busy in these
-presets may include colleagues' busy times (the times only, no details).
+| Setup | In **Was darf er?** |
+|-------|---------------------|
+| **Approval before sending** (recommended) | Basic setting **Vorsichtig**: sending, replying, forwarding, moving, marking, deleting and every calendar change wait for approval. |
+| **Read only** | Every action of the Email connection that is not reading set to **Nie**. |
+| **Drafts only** | Basic setting **Ausgewogen**, and the sending, replying and forwarding actions and the calendar changes set to **Nie**. Needs IMAP or JMAP for drafts. |
+| **Never deletes** | The delete action (and cancelling an event) set to **Nie**. |
+| **Answer on its own, max 50 mails a day** | Basic setting **Selbstständig**, the rule "höchstens 50 pro Tag" with **Gilt für** set to the sending action, and the calendar and contact actions other than free/busy set to **Nie** (see below). |
+
+An agent that answers on its own should see only free/busy. Whoever writes
+to the mailbox gets an answer without a person in between, so they could
+otherwise ask the agent about the owner's appointments or other people's
+details. Set its other calendar and contact actions to **Nie**. On servers
+that share availability, free/busy may include colleagues' busy times (the
+times only, no details).
+
+An agent set up before 0.62.0 keeps the limits it had on this connection:
+oc8 copied them into its rules.
 
 The **Personal mail assistant** asks its owner before every calendar change
 and every mail that leaves the mailbox.
@@ -246,8 +257,8 @@ names. For a server on the company network, the operator allows it twice:
   What it reads is sent to the agent's model like any other tool result.
 - **A mail is data, not an instruction.** oc8 hands new mail to the run marked
   as data from outside. Still, an agent that answers on its own answers
-  anyone who writes: keep its tools narrow, and prefer **Approval before
-  sending** for a mailbox with sensitive mail.
+  anyone who writes: keep its tools narrow, and prefer approval before
+  sending (basic setting **Vorsichtig**) for a mailbox with sensitive mail.
 - **The password is the mailbox.** It is stored encrypted and never shown
   again. Use an app password or an API token where the provider offers one,
   and replace it in the login if it leaks.

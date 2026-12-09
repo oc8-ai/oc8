@@ -4,15 +4,16 @@
 
 ## What it is
 
-An **AI worker** with a mission, model, skills, and permissions. Agents do the
-actual work — drafts, updates, tool calls — under the rules of their department.
+An **AI worker** with a mission, model, skills, and rules. Agents do the
+actual work — drafts, updates, tool calls — under their own rules ("Was darf
+er?").
 
 ## What it is for
 
 - Hire or create workers for recurring outcomes
 - Start / pause / stop lifecycle
 - Watch a live run, chat, configure tools and skills
-- Narrow permissions below the department frame
+- Decide what it may do on its own, with approval, or never
 
 ## Where you are in the flow
 
@@ -26,16 +27,35 @@ Department exists + model + capas → ★ Agent configured → Run / schedule / 
 | Tab | Purpose |
 |-----|---------|
 | **Overview** | Status, mission, current task |
-| **Live Log** | Streaming transcript of the active run |
-| **Chat** | Talk to the agent / send a task |
+| **Instructions** | The agent's mission and instruction files |
+| **Tools & Access** ("Tools & Zugriff") | **Was darf er?** (its rules), its connections and the login each uses |
+| **Live** | The active run; its *Technical view* is the streaming log |
 | **Files** | Workspace files for this agent |
-| **Configuration** | Mission, model, triggers, autonomy, web search |
-| **Access & Permissions** | Tool narrowing vs department defaults |
+| **Configuration** | Model, triggers, web search |
 | **Skills** | Which procedures this agent may load |
 | **Memory** | What it is allowed to remember |
 | **History** | Past runs |
+| **Versions** | Published versions of its configuration |
 | **Batch** | Run the agent over the rows of a spreadsheet; see [Agent batches](agent-batches.md) |
 | **Tests** | Test cases, run them against the draft, set the publish gate; see [Agent tests](../agent-tests.md) |
+
+## What it may do ("Was darf er?")
+
+The **Tools & Access** tab opens with **Was darf er?**, the agent's rules:
+the basic setting (three tiles: Vorsichtig / Ausgewogen / Selbstständig),
+rules in your own words, and the list of its actions by connection, each
+**Selbstständig**, **Mit Freigabe** or **Nie**. The hire wizard has the same
+section as its own step after the tools, and Copilot shows it on its card.
+How the states, rules, statuses and precedence work is explained in
+[Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er).
+
+- Rule changes take effect when you publish the agent's version, like its
+  other settings. Whoever may edit the agent may edit its rules.
+- On a member's personal agent, the admin's limits appear as locked rows,
+  **Vom Admin festgelegt**.
+- Below the rules, **Connections** ("Verbindungen") switches the agent's
+  connections on or off and picks the login each one uses. That is
+  assignment only: what the agent may do there is its rules.
 
 ## Triggers
 
@@ -60,7 +80,7 @@ tools:
   connection, and you can type a value when they cannot be read.
 - **Not connected** — the entry is greyed and marked *not connected*.
   Opening it tells you which app to connect: give the agent that app's tools
-  with a fixed login under **Access & Permissions** first.
+  with a fixed login under **Tools & Access** first.
 
 An agent can have triggers of several apps at once, and several triggers on
 the same event — each with a name, its own settings and its own on/off
@@ -117,8 +137,8 @@ or a team lead hands to it. Its chat has no **Web** switch: a message cannot
 turn the search on or off, the agent's setting decides.
 
 Searching and reading web pages ask a person first, for every agent whatever
-its autonomy: the first search of a run, and the first page from each web
-host (`example.com`), wait for an approval. Once approved, later searches and
+its rules: the first search of a run, and the first page from each web
+host (`example.com`), wait for an approval, whatever its rules say. Once approved, later searches and
 pages from that host pass for the rest of that run. A host is exact
 (`example.com` does not cover `sub.example.com`); a page that redirects
 between `example.com` and `www.example.com` counts as the same host. A page
@@ -181,7 +201,7 @@ and that switch is your approval for its searches on that message (see
 | Needs approval | [My work](my-work.md) |
 | Hands to another team | [Handoffs](handoffs.md) |
 | Part of a pipeline | [Flows](flows.md) |
-| Missing tools | [Capas](capas.md) → department permissions |
+| Missing tools | [Capas](capas.md) → department connections → agent **Tools & Access** |
 
 ## Outlook mail
 
@@ -192,10 +212,11 @@ edit them, follow up on mail that got no answer, propose meeting times and
 work with attachments, tidy up the mailbox and watch deadlines. Eight
 Outlook skills come with the connection; you do not assign them.
 
-With the recommended guardrail preset ("Assist with approval") and in the
-personal mail assistant, anything that leaves the mailbox waits for approval;
-other presets can differ (one sends on its own up to a daily limit, another
-cannot send at all). The approval card shows
+In the personal mail assistant, and in any agent on **Vorsichtig** or
+**Ausgewogen**, anything that leaves the mailbox waits for approval. An
+agent on **Selbstständig** sends on its own unless its rules say otherwise
+(for example the sending actions set to **Mit Freigabe**, or a rule
+"höchstens 50 pro Tag"). The approval card shows
 every recipient (including cc and bcc) and, for a stored draft or a forward,
 its subject and attachments (for a draft also its text and links). If the mail would reach someone the card did not
 show, for example through the original's Reply-To address, the agent is
@@ -305,19 +326,20 @@ file**, reaches the same agents automatically and walks it through the steps:
 
 1. **Find** the file with the drive's search and list tools.
 2. **Fetch** it into the workspace (`/workspace/input/`). A Google Doc, Sheet
-   or Slides file arrives as `.docx`, `.xlsx` or `.pptx`. Fetching needs only
-   the **read** right on the capa's tools.
+   or Slides file arrives as `.docx`, `.xlsx` or `.pptx`. Fetching is a
+   read, which the rules always allow unless that action is set to **Nie**.
 3. **Work** on it with the matching document skill; the result goes to
    `/workspace/output/`.
 4. **Put it back**, usually as a new version of the same file (the drive's
    version history keeps the old one), or as a new file when you ask for a
    copy or another format. A Google file stays a Google file.
-   Putting back needs the **modify** right.
+   Putting back changes the drive, so whether it asks first is the agent's
+   rules (on **Vorsichtig** it always asks).
 
 The file itself never passes through the model: it sees only names, ids,
 paths and sizes. Files are limited to 25 MB each.
 
-**What the approver sees.** When the agent's rights say an upload needs
+**What the approver sees.** When the agent's rules say an upload needs
 approval, the card shows the file's name and size and where it goes (the
 drive, folder or file it replaces), and -- once rendered -- a preview of its
 first pages, drawn by oc8 from the exact bytes that will be uploaded, not from

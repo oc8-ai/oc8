@@ -8,6 +8,13 @@ Reusable **procedures** — playbooks an agent can load during a run (instructio
 required tools, guardrails). Skills are how you encode “how we do X here”
 without rewriting every agent.
 
+A skill's guardrails are of two kinds. A **value threshold** is enforced: a
+call above it waits for approval, as an outer floor that the agent's rules
+("Was darf er?") cannot loosen and do not show. **Written guardrails** in the
+skill's text ("never promise a refund") are guidance for the model, not
+enforced. A limit on what the agent may do belongs in its rules, see
+[Governance and approvals](../governance-and-approvals.md#skills).
+
 ## What it is for
 
 - Standardise steps (triage, draft reply, escalate billing, …)

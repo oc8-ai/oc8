@@ -113,8 +113,8 @@ process restart.
 ```text
 Capas → install & enable (accept consent)
      → finish connection setup (OAuth, URL, secrets)
-Departments → Integrations & Permissions → allow tools for the team
-Agents → Access & Permissions → narrow if needed
+Departments → Integrations & Permissions → switch on connections for the team
+Agents → Tools & Access → "Was darf er?": what it may do alone, with approval, never
 Run a task → risky steps land in My work (or a messenger capa)
 ```
 
@@ -122,8 +122,9 @@ Run a task → risky steps land in My work (or a messenger capa)
 |------|--------|
 | Install / enable | [Capas](../ui/capas.md) |
 | Reusable secrets | [Credentials](../ui/credentials.md) |
-| Team tool ceiling | [Departments](../ui/departments.md) |
-| Agent narrowing | [Agents](../ui/agents.md) |
+| Team connections | [Departments](../ui/departments.md) |
+| What an agent may do | [Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er) |
+| Agent connections and logins | [Agents](../ui/agents.md) |
 | Approvals | [My work](../ui/my-work.md) |
 
 User accounts: **[Users](../ui/users.md)** · **[Access & roles](../ui/access-and-roles.md)**

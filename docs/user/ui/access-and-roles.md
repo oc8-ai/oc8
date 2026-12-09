@@ -33,7 +33,7 @@ This is **governance setup**, not the live approval inbox ([My work](my-work.md)
 | Goal | Next |
 |------|------|
 | Assign a person | [Users](users.md) |
-| Agent tool rights | Department Integrations + Agent Access tabs |
+| Agent tool rights | Department connections + the agent's **Tools & Access** tab ("Was darf er?") |
 | Live approvals | [My work](my-work.md) |
 
 ## Related
