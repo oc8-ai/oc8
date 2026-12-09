@@ -10,7 +10,6 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from dataclasses import replace
 from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
@@ -55,10 +54,9 @@ from oc8.boards.spec import (
 )
 from oc8.capas.discovery import (
     find_plugin,
-    resolve_tool_pack_connection,
 )
 from oc8.capas.lifecycle import disable_plugin, enable_plugin
-from oc8.capas.manifest import TRIGGER_CONFIG_VALUE_MAX, GuardrailAttribute, parse_manifest
+from oc8.capas.manifest import TRIGGER_CONFIG_VALUE_MAX, parse_manifest
 from oc8.capas.service import (
     PluginError,
     SetupValidationError,
@@ -66,14 +64,17 @@ from oc8.capas.service import (
     install_with_dependencies,
     validate_setup_values,
 )
-from oc8.connections.limit_tools import connection_tool_names, unknown_limit_tools
-from oc8.connections.tool_connection import not_retired
-from oc8.connections.value_spec import check_agent_narrowing
-from oc8.copilot.guardrail_interpret import (
-    GuardrailNotUnderstood,
-    attributes_for_function,
-    parse_conditions,
+from oc8.copilot.guardrail_rules import (
+    MAX_RULES,
+    RuleInput,
+    RulesInput,
+    apply_rules,
+    distinct_ids,
 )
+from oc8.guardrails.legacy import guardrails_json
+from oc8.guardrails.model import BasicSetting
+from oc8.guardrails.save import seed_statuses, starting_rules
+from oc8.guardrails.validate import RuleRefused
 from oc8.modelrouter.speech import not_a_chat_model
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
@@ -231,11 +232,23 @@ class DepartmentRestore(_Operation):
 
 
 class AgentCreate(_Operation):
+    """A new agent. It starts from its department's rules, as a hired one
+    does (`guardrails.save.starting_rules`); `guardrails` adds the
+    Copilot's basic setting and rules on top."""
+
     type: Literal["agent.create"]
     departmentId: uuid.UUID
     name: str = Field(min_length=1, max_length=200)
     roleTitle: str = Field(default="", max_length=200)
     mission: str = Field(default="", max_length=10_000)
+    guardrails: RulesInput | None = None
+
+    @field_validator("guardrails")
+    @classmethod
+    def _distinct_rules(cls, value: RulesInput | None) -> RulesInput | None:
+        if value is not None:
+            distinct_ids(value.rules)
+        return value
 
 
 class AgentRename(_Operation):
@@ -296,55 +309,31 @@ class AgentSkillAssign(_Operation):
     skillVersionId: uuid.UUID
 
 
-class GuardrailConditionInput(BaseModel):
-    """One `payload.conditions[]` entry for `GuardrailSet` -- field-for-field
-    the same shape as `authz.pdp.Condition`/`ConditionDTO`, kept a distinct
-    model (rather than importing the API-layer `ConditionWriteDTO`) because
-    this module never imports from `api/v1/*`. Validated for real by
-    `guardrail_interpret.parse_conditions` at apply time, against the
-    connection's actual declared `GuardrailAttribute`s -- this model only
-    checks shape, not whether `attribute` exists or `value` matches its
-    datatype.
-    """
+class AgentGuardrailsSet(_Operation):
+    """An agent's rules, changed: its basic setting, rules added or changed
+    by id (`upsert`) and rules removed by id (`remove`). Each rule is the
+    shared rule model (`copilot.guardrail_rules.RuleInput`); free text is
+    read by the parser and the interpreter when the change is proposed, and
+    the change is saved exactly as the agent's page saves rules."""
 
-    model_config = ConfigDict(extra="forbid")
-    attribute: str = Field(min_length=1, max_length=200)
-    datatype: str
-    operator: str
-    value: Any = None
-    then: str
-
-
-class GuardrailUsageLimitInput(BaseModel):
-    """`payload.usageLimit` for `GuardrailSet`: "at most `max` calls of `tools`
-    per `per`" (`authz.pdp.UsageLimit`). `tools` defaults to the operation's
-    own function and must name it; at apply time every name is checked
-    against the connection's real tool list."""
-
-    model_config = ConfigDict(extra="forbid")
-    tools: list[str] = Field(default_factory=list, max_length=50)
-    max: int = Field(ge=0, le=1_000_000)
-    per: Literal["day", "hour"] = "day"
-
-
-class GuardrailSet(_Operation):
-    """Same 4-state decision the manual editor and the free-text interpreter
-    both write (`self_sufficient`/`with_limits`/`approval_required`/
-    `not_allowed`) -- one policy model, three authoring paths. `conditions`
-    is only meaningful (and required non-empty) when `decision ==
-    "with_limits"`; it is the generic `Condition` list, never a euro-only
-    field."""
-
-    type: Literal["agent.guardrail.set"]
+    type: Literal["agent.guardrails.set"]
     agentId: uuid.UUID
-    connectionName: str = Field(min_length=1, max_length=200)
-    function: str = Field(min_length=1, max_length=200)
-    decision: Literal["self_sufficient", "with_limits", "approval_required", "not_allowed"]
-    conditions: list[GuardrailConditionInput] = Field(default_factory=list, max_length=20)
-    #: Optionally a usage limit on this function (and the tools it names with
-    #: it), replacing any limit on exactly those tools and period. Only with a
-    #: decision that lets the function run.
-    usageLimit: GuardrailUsageLimitInput | None = None
+    basic: BasicSetting | None = None
+    upsert: list[RuleInput] = Field(default_factory=list, max_length=MAX_RULES)
+    remove: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(
+        default_factory=list, max_length=MAX_RULES
+    )
+
+    @model_validator(mode="after")
+    def _one_change_per_rule(self) -> AgentGuardrailsSet:
+        distinct_ids(self.upsert)
+        if set(self.remove) & {r.id for r in self.upsert} or len(set(self.remove)) != len(
+            self.remove
+        ):
+            raise ValueError("a rule is changed once")
+        if self.basic is None and not self.upsert and not self.remove:
+            raise ValueError("an empty change")
+        return self
 
 
 #: The pydantic error type a refused board spec becomes. Its message is fixed:
@@ -431,7 +420,7 @@ Operation = (
     | AgentRuntimeAssign
     | AgentModelSwitch
     | AgentSkillAssign
-    | GuardrailSet
+    | AgentGuardrailsSet
     | BoardCreate
     | BoardUpdate
 )
@@ -491,15 +480,9 @@ def operation_label(operation_type: str) -> str:
 def operation_references(data: dict[str, Any]) -> dict[str, str]:
     """Audit/response safe references only; never return textual configuration.
 
-    `connectionName`/`function`/`decision` (GuardrailSet) are schema values
-    the operator themselves chose from a closed set, not tenant free-text --
-    surfacing them lets a human reviewing the proposal actually see which
-    guardrail is proposed, the same way `agentId` etc. do for every other
-    operation. `conditions` is deliberately excluded: its `value` entries are
-    tenant-chosen comparison data (an order-value threshold, an enum member,
-    ...), not a closed schema choice -- the proposal review surface shows
-    `decision` only, same as how `mission`/`taskText` are excluded for other
-    operations."""
+    `basic` (AgentGuardrailsSet) is a closed schema choice. The rules
+    themselves are not references: their text and comparison values are
+    tenant data; the proposal card shows them with their statuses."""
     refs: dict[str, str] = {}
     for key in (
         "agentId",
@@ -508,9 +491,7 @@ def operation_references(data: dict[str, Any]) -> dict[str, str]:
         "configurationRef",
         "departmentId",
         "boardId",
-        "connectionName",
-        "function",
-        "decision",
+        "basic",
     ):
         value = data.get(key)
         if value is not None:
@@ -611,7 +592,7 @@ async def target_revision(
         (
             MissionSet,
             TriggerCreate,
-            GuardrailSet,
+            AgentGuardrailsSet,
             AgentRename,
             AgentLifecycleSet,
             AgentNarrowingSet,
@@ -993,11 +974,11 @@ async def apply_operation(
         if target_dept is None or target_dept.deleted_at is not None:
             raise InvalidOperation()
         _refuse_personal(target_dept)
-        # Deliberately minimal (name/department/mission only, no narrowing,
-        # no model, no runtime override): the Copilot bootstraps a starting
-        # point, same as everywhere else in this module -- a human fills in
-        # tools/model/guardrails afterward through the normal Hire/agent-
-        # detail flow, not through Copilot.
+        # Deliberately minimal (name/department/mission and its rules, no
+        # narrowing, no model, no runtime override): the Copilot bootstraps a
+        # starting point, same as everywhere else in this module -- a human
+        # fills in tools/model afterward through the normal Hire/agent-detail
+        # flow, or the agent builder adds them as its own steps.
         gated = await require_hire_approval(db, tenant_id=tenant_id)
         agent = m.Agent(
             id=uuid.uuid4(),
@@ -1014,6 +995,12 @@ async def apply_operation(
         await db.flush()
         db.add(m.MemoryStore(tenant_id=tenant_id, tier="agent", owner_id=agent.id))
         await db.flush()
+        # Its department's rules, as a hired agent's; then the Copilot's on top.
+        await start_new_agent_rules(db, agent, target_dept)
+        if operation.guardrails is not None:
+            await add_new_agent_rules(
+                db, agent, operation.guardrails, actor_member_id=actor_member_id
+            )
         # v1 in the same transaction as the create, like every other creation
         # path (api/v1/agents_write.py::create_agent): runs are pinned to a
         # version, and an agent without one would run off its live row.
@@ -1064,31 +1051,7 @@ async def apply_operation(
         if agent is None or agent.deleted_at is not None:
             raise InvalidOperation()
         dept = await db.get(m.Department, agent.department_id)
-        frame = dept.frame if dept else {}
-        # The same check as PUT /agents/{id}/narrowing: a threshold on a
-        # connection with no value_spec is judged against the frame and then
-        # dropped, never refused (E2E F3) -- see `connections.value_spec`.
-        try:
-            checked = await check_agent_narrowing(
-                db,
-                tenant_id=tenant_id,
-                frame=frame,
-                narrowing=operation.narrowing,
-                stored=agent.narrowing,
-            )
-        except ValueError as exc:  # e.g. a malformed usage limit
-            raise InvalidOperation() from exc
-        if checked.violations:
-            raise InvalidOperation("system_outside_frame")
-        if checked.unenforceable:
-            raise InvalidOperation("system_no_amount_limit")
-        narrowing = checked.narrowing
-        if await unknown_limit_tools(
-            db,
-            tenant_id=agent.tenant_id,
-            tools=narrowing.get("tools", {}) if isinstance(narrowing, dict) else {},
-        ):
-            raise InvalidOperation()
+        frame = (dept.frame if dept else None) or {}
         # Deferred import: `oc8.api.v1`'s package __init__ eagerly aggregates
         # every route module for the router, including `copilot.py`, which
         # imports back from this module -- a top-level import here would make
@@ -1098,8 +1061,23 @@ async def apply_operation(
         # time, after this module has finished loading, sidesteps that
         # without weakening the layering exception -- this remains the one
         # and only place `capabilities.py` depends on `api/v1/*`.
-        from oc8.api.v1.agents_write import enforce_narrowing_logins
+        from oc8.api.v1.agents_write import (
+            assignment_narrowing,
+            enforce_narrowing_logins,
+            refuse_assignment_beyond_frame,
+        )
 
+        # The same checks as PUT /agents/{id}/narrowing: assignment only --
+        # what the agent may do there is its rules (`agent.guardrails.set`) --
+        # and never a connection the department switched off.
+        try:
+            narrowing = assignment_narrowing(operation.narrowing, frame)
+        except HTTPException as exc:
+            raise InvalidOperation("guardrails_moved") from exc
+        try:
+            refuse_assignment_beyond_frame(dept, narrowing)
+        except HTTPException as exc:
+            raise InvalidOperation("system_outside_frame") from exc
         # Read BEFORE `enforce_narrowing_logins`: it records the override in
         # `narrowing_overridden_keys`, a versioned column, so reading after it
         # always saw a draft and never published the Copilot's change.
@@ -1263,13 +1241,9 @@ async def apply_operation(
         )
         await db.flush()
         return None
-    if isinstance(operation, GuardrailSet):
-        await _apply_guardrail_set(
-            db,
-            tenant_id=tenant_id,
-            operation=operation,
-            actor_member_id=actor_member_id,
-            publish=publish,
+    if isinstance(operation, AgentGuardrailsSet):
+        await _apply_agent_guardrails_set(
+            db, operation=operation, actor_member_id=actor_member_id, publish=publish
         )
         return None
     if isinstance(operation, BoardCreate):
@@ -1423,216 +1397,79 @@ async def _apply_board_update(
     )
 
 
-def _connection_tool_names(conn: m.McpConnection) -> frozenset[str]:
-    """The real, manifest-declared function catalog for `conn` -- the same
-    catalog `GET /mcp/connections/{name}/tool-names` serves the frontend.
-    Empty (never raises) when the plugin was removed from disk or ships no
-    tool pack: callers must treat that as "no known function", the same
-    fail-closed default as an unrecognised name."""
-    return connection_tool_names(conn)
+def _refused(exc: RuleRefused) -> InvalidOperation:
+    """A refused rule as this module's value-free refusal: its fixed code."""
+    return InvalidOperation(exc.code)
 
 
-def _connection_guardrail_attributes(conn: m.McpConnection) -> list[GuardrailAttribute]:
-    """This connection's declared `GuardrailAttribute`s -- the same closed
-    catalog `agents_write.py`'s `_connection_guardrail_attributes` resolves
-    for the free-text interpreter, read here too so a Copilot-proposed
-    `with_limits` guardrail can only ever reference an attribute the CAPA
-    actually declares, never an invented one."""
-    cfg = conn.config if isinstance(conn.config, dict) else {}
-    plugin_name = cfg.get("_plugin_name")
-    connection_key = cfg.get("_connection_key")
-    if not isinstance(plugin_name, str) or not isinstance(connection_key, str):
-        return []
-    manifest_conn = resolve_tool_pack_connection(plugin_name, connection_key)
-    return manifest_conn.guardrail_attributes if manifest_conn is not None else []
-
-
-async def _apply_guardrail_set(
+async def _apply_agent_guardrails_set(
     db: AsyncSession,
     *,
-    tenant_id: uuid.UUID,
-    operation: GuardrailSet,
+    operation: AgentGuardrailsSet,
     actor_member_id: uuid.UUID | None,
     publish: bool = True,
 ) -> None:
-    """The one Copilot capability that touches real authorization: translates
-    a single (connection, function, decision) triple into the same
-    `ToolPolicy` fields the manual editor and the free-text interpreter both
-    write, per the mapping this operation is built against --
-
-        not_allowed        -> function absent from `only`
-        self_sufficient     -> function in `only`, absent from `approval_actions`,
-                               no conditions for this function
-        with_limits          -> function in `only`, absent from `approval_actions`,
-                               `conditions` set for this function
-        approval_required   -> function in `only` AND in `approval_actions`
-                               (unconditional -- every call needs a human)
-
-    Never invents a new enforcement path: `authz/pdp.py`'s exact-match
-    `only`/`approval_actions`/`conditions` semantics are untouched, and
-    `narrowing_within_frame` (the same write-time ceiling check
-    `PUT /agents/{id}/narrowing` uses) is reused verbatim so this can never
-    widen an agent past its department frame. A `with_limits` decision's
-    `conditions` are validated by `guardrail_interpret.parse_conditions` --
-    the exact same validator the free-text interpreter uses -- so the
-    Copilot cannot write a condition the manual editor's own interpret
-    endpoint would refuse.
-    """
+    """The person's confirmed change to an agent's rules, saved through the
+    rule save path (`guardrail_rules.apply_rules`) and published like every
+    other Copilot change to a versioned field."""
     agent = await db.get(m.Agent, operation.agentId)
-    if agent is None or agent.deleted_at is not None:
+    if agent is None or agent.deleted_at is not None or agent.is_tenant_assistant:
         raise InvalidOperation()
-    dept = await db.get(m.Department, agent.department_id)
-    frame = dept.frame if dept else {}
-
-    # `credential_id.is_(None)` picks the manifest row, never a per-login row
-    # sharing this same tenant-global name -- same pattern as `agents_write.py`'s
-    # `set_narrowing` and `api/v1/mcp.py`'s tool-names lookup.
-    conn = (
-        await db.execute(
-            select(m.McpConnection)
-            .where(
-                m.McpConnection.tenant_id == tenant_id,
-                m.McpConnection.name == operation.connectionName,
-                m.McpConnection.credential_id.is_(None),
-                not_retired(),
-            )
-            .order_by(m.McpConnection.created_at)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if conn is None:
-        raise InvalidOperation()
-    tool_names = _connection_tool_names(conn)
-    if operation.function not in tool_names:
-        # Fail-closed: an unrecognised function must never silently produce a
-        # broken or no-op guardrail.
-        raise InvalidOperation()
-
-    narrowing = dict(agent.narrowing) if isinstance(agent.narrowing, dict) else {}
-    tools = dict(narrowing.get("tools", {}))
-    existing_raw = tools.get(operation.connectionName)
-    try:
-        existing = (
-            pdp.ToolPolicy.from_json(existing_raw, strict=True)
-            if existing_raw is not None
-            else None
-        )
-    except ValueError as exc:
-        # A malformed stored policy: editing it would silently replace it.
-        raise InvalidOperation() from exc
-    current = (
-        existing
-        if existing is not None
-        # No prior narrowing entry for this connection means "no additional
-        # restriction" (see `effective_tool_policies`'s `no is None` branches) --
-        # a freshly-created entry must start from that same permissive baseline,
-        # not the ToolPolicy dataclass's all-False defaults, or introducing this
-        # one guardrail would silently disable the connection outright.
-        else pdp.ToolPolicy(enabled=True, read=True, modify=True)
-    )
-
-    # Only this function's own conditions are ever replaced -- every other
-    # function's `with_limits` rule on this same connection must survive an
-    # unrelated `GuardrailSet`, so conditions are scoped by the attribute
-    # keys this function's declared `GuardrailAttribute`s actually cover
-    # (mirroring the frontend's `stripConditionsForFunction`), not dropped
-    # wholesale.
-    function_attributes = attributes_for_function(
-        _connection_guardrail_attributes(conn), operation.function
-    )
-    function_attribute_keys = {a.key for a in function_attributes}
-    kept_conditions = tuple(
-        c for c in current.conditions if c.attribute not in function_attribute_keys
-    )
-    if operation.decision == "with_limits":
-        try:
-            new_conditions = parse_conditions(
-                [c.model_dump(mode="json") for c in operation.conditions], function_attributes
-            )
-        except GuardrailNotUnderstood as exc:
-            raise InvalidOperation() from exc
-        conditions = kept_conditions + tuple(new_conditions)
-    else:
-        if operation.conditions:
-            # A non-"with_limits" decision must never carry conditions --
-            # there is no ambiguity to resolve silently here.
-            raise InvalidOperation()
-        conditions = kept_conditions
-
-    # Materialise `only` into an explicit allowlist the first time a function
-    # is denied: an unset `only` (None) means "every tool", so removing just
-    # one function requires starting from the full known catalog rather than
-    # an empty set.
-    base_only = set(current.only) if current.only is not None else set(tool_names)
-    approval_actions = set(current.approval_actions)
-    if operation.decision == "not_allowed":
-        base_only.discard(operation.function)
-        approval_actions.discard(operation.function)
-    elif operation.decision == "approval_required":
-        base_only.add(operation.function)
-        approval_actions.add(operation.function)
-    else:
-        # self_sufficient / with_limits: the function itself is allowed;
-        # `with_limits` conditions are evaluated per-call by
-        # `evaluate_conditions`, never as an unconditional approval gate.
-        base_only.add(operation.function)
-        approval_actions.discard(operation.function)
-
-    limits = current.limits
-    if operation.usageLimit is not None:
-        if operation.decision == "not_allowed":
-            # A function that never runs has nothing to count.
-            raise InvalidOperation()
-        try:
-            limit = pdp.UsageLimit.from_json(
-                {
-                    "tools": operation.usageLimit.tools or [operation.function],
-                    "max": operation.usageLimit.max,
-                    "per": operation.usageLimit.per,
-                }
-            )
-        except ValueError as exc:
-            raise InvalidOperation() from exc
-        if not limit.covers(operation.function) or not set(limit.tools) <= set(tool_names):
-            raise InvalidOperation()
-        limits = (
-            *(lim for lim in current.limits if (lim.key, lim.per) != (limit.key, limit.per)),
-            limit,
-        )
-
-    # `replace`, never a field-by-field rebuild: every field this operation
-    # does not decide (limits, a pinned login, ...) must survive it.
-    updated = replace(
-        current,
-        approval_actions=frozenset(approval_actions),
-        only=frozenset(base_only),
-        conditions=conditions,
-        limits=limits,
-    )
-    tools[operation.connectionName] = updated.to_json()
-    narrowing["tools"] = tools
-
-    # The same check as PUT /agents/{id}/narrowing (`connections.value_spec`):
-    # a stored narrowing carries no threshold on a connection without a value
-    # spec, and its absence must not read as removing the frame's.
-    checked = await check_agent_narrowing(
-        db, tenant_id=agent.tenant_id, frame=frame, narrowing=narrowing, stored=agent.narrowing
-    )
-    if checked.violations or checked.unenforceable:
-        raise InvalidOperation()
-
     had_no_draft = await _has_no_draft(db, agent)
-    agent.narrowing = checked.narrowing
-    overridden = list(agent.narrowing_overridden_keys or [])
-    if operation.connectionName not in overridden:
-        overridden.append(operation.connectionName)
-    agent.narrowing_overridden_keys = overridden
+    try:
+        await apply_rules(
+            db,
+            agent,
+            basic=operation.basic,
+            upsert=operation.upsert,
+            remove=operation.remove,
+            actor_member_id=actor_member_id,
+        )
+    except RuleRefused as exc:
+        raise _refused(exc) from exc
     await db.flush()
     await _publish_copilot_change(
         db,
         agent,
         had_no_draft=had_no_draft,
-        what="guardrail",
+        what="rules",
         published_by=actor_member_id,
         publish=publish,
     )
+
+
+async def start_new_agent_rules(db: AsyncSession, agent: m.Agent, dept: m.Department) -> None:
+    """A new agent's rules: its department's, converted as hire converts
+    them (`guardrails.save.starting_rules`) -- never an empty set."""
+    converted = starting_rules(
+        dict(dept.frame or {}),
+        narrowing_tools={},
+        agent_threshold_eur=None,
+        personal=dept.kind == DEPARTMENT_KIND_PERSONAL,
+    )
+    agent.guardrails = guardrails_json(converted)
+    seed_statuses(db, agent, converted)
+    await db.flush()
+
+
+async def add_new_agent_rules(
+    db: AsyncSession,
+    agent: m.Agent,
+    rules: RulesInput,
+    *,
+    actor_member_id: uuid.UUID | None,
+) -> None:
+    """`agent.create`'s own rules, merged over the ones it starts from."""
+    if rules.basic is None and not rules.rules:
+        return
+    try:
+        await apply_rules(
+            db,
+            agent,
+            basic=rules.basic,
+            upsert=rules.rules,
+            remove=[],
+            actor_member_id=actor_member_id,
+        )
+    except RuleRefused as exc:
+        raise _refused(exc) from exc

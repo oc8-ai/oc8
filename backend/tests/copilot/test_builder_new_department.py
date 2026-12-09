@@ -343,6 +343,7 @@ async def test_only_a_leading_department_the_agent_goes_into_is_accepted() -> No
             "name": "A",
             "roleTitle": "",
             "mission": "",
+            "guardrails": None,
             "departmentRef": "$d",
         },
     ]

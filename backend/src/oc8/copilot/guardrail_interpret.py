@@ -23,10 +23,6 @@ never accepted, and "Verstanden als …" is worded from the validated rule
 accepts what runs. A call that fails or takes longer than
 `INTERPRET_TIMEOUT_S` raises `InterpreterUnavailable` (the rule stays
 pending, which counts strictly). No model is ever in the enforcement path.
-
-`parse_conditions` (and `attributes_for_function`) are the Copilot's
-older guardrail operation's validation (`copilot.capabilities`), until Task
-9 replaces it.
 """
 
 from __future__ import annotations
@@ -43,8 +39,6 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.authz.pdp import Condition, ConditionDatatype, ConditionOperator, Effect
-from oc8.capas.manifest import GuardrailAttribute
 from oc8.config import get_settings
 from oc8.copilot.redaction import redact_text
 from oc8.guardrails.addresses import ascii_lower
@@ -65,8 +59,6 @@ from oc8.runtime.fencing import fence
 
 logger = logging.getLogger(__name__)
 
-_OPERATORS = tuple(o.value for o in ConditionOperator)
-_THEN_VALUES = (Effect.REQUIRE_APPROVAL.value, Effect.DENY.value)
 
 #: How long the model may take before the rule stays pending.
 INTERPRET_TIMEOUT_S: Final = 10.0
@@ -88,73 +80,6 @@ class GuardrailNotUnderstood(ValueError):
 class InterpreterUnavailable(GuardrailNotUnderstood):
     """No answer: no model to ask, the budget is spent, the call failed or
     timed out. Try again later; until then the rule stays pending."""
-
-
-def attributes_for_function(
-    attributes: list[GuardrailAttribute], function: str
-) -> list[GuardrailAttribute]:
-    return [a for a in attributes if not a.tools or function in a.tools]
-
-
-def _coerce_value(raw: Any, datatype: str, operator: str) -> Any:
-    is_set_op = operator in (ConditionOperator.IN.value, ConditionOperator.NOT_IN.value)
-    if is_set_op:
-        if not isinstance(raw, list) or not raw:
-            raise GuardrailNotUnderstood()
-        return [_coerce_scalar(v, datatype) for v in raw]
-    return _coerce_scalar(raw, datatype)
-
-
-def _coerce_scalar(raw: Any, datatype: str) -> Any:
-    if datatype == ConditionDatatype.NUMBER.value:
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            raise GuardrailNotUnderstood()
-        return raw
-    if datatype == ConditionDatatype.BOOLEAN.value:
-        if not isinstance(raw, bool):
-            raise GuardrailNotUnderstood()
-        return raw
-    # string / enum
-    if not isinstance(raw, str) or not raw:
-        raise GuardrailNotUnderstood()
-    return raw
-
-
-def parse_conditions(raw_conditions: Any, attributes: list[GuardrailAttribute]) -> list[Condition]:
-    if not isinstance(raw_conditions, list) or not raw_conditions:
-        raise GuardrailNotUnderstood()
-    by_key = {a.key: a for a in attributes}
-    out: list[Condition] = []
-    for raw in raw_conditions:
-        if not isinstance(raw, dict):
-            raise GuardrailNotUnderstood()
-        attribute = raw.get("attribute")
-        operator = raw.get("operator")
-        then = raw.get("then")
-        if (
-            not isinstance(attribute, str)
-            or attribute not in by_key
-            or operator not in _OPERATORS
-            or then not in _THEN_VALUES
-        ):
-            raise GuardrailNotUnderstood()
-        spec = by_key[attribute]
-        if spec.datatype == ConditionDatatype.ENUM.value:
-            values = raw.get("value")
-            candidates = values if isinstance(values, list) else [values]
-            if any(v not in spec.enum_values for v in candidates):
-                raise GuardrailNotUnderstood()
-        value = _coerce_value(raw.get("value"), spec.datatype, operator)
-        out.append(
-            Condition(
-                attribute=attribute,
-                datatype=spec.datatype,
-                operator=operator,
-                value=tuple(value) if isinstance(value, list) else value,
-                then=Effect(then),
-            )
-        )
-    return out
 
 
 # -- interpret_rule_text -----------------------------------------------------------

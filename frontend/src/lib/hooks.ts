@@ -3,6 +3,7 @@
 
 import { errorCode } from "@/lib/hire-error";
 import type { ConnectionRequiredInfo, ToolDeniedInfo, ToolNoticeInfo } from "@/lib/connections";
+import type { BuilderRuleDTO } from "@/lib/agent-builder-api";
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -4214,6 +4215,8 @@ export interface CopilotOperationRef {
   // a flat {agentId|pluginId|integrationId|configurationRef: string} record,
   // never an array.
   references: Record<string, string>;
+  /** The rules it sets, with ⏳ / ✅ / ⚠️ and "Verstanden als …". */
+  rules?: BuilderRuleDTO[];
 }
 
 export interface CopilotProposal {

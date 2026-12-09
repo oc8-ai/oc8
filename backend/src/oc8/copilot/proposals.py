@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,19 +13,28 @@ from oc8 import models as m
 from oc8.agents.hire import create_hire_request
 from oc8.audit import append_event
 from oc8.auth import Principal
+from oc8.authz.authority import resolve_authority
 from oc8.authz.scope import scope_for_principal
 from oc8.copilot.capabilities import (
     AWAITING_PUBLISH_KEY,
     BOARD_OPERATION_TYPES,
+    AgentCreate,
+    AgentGuardrailsSet,
     InvalidOperation,
+    Operation,
     apply_operation,
     operation_data,
     operation_label,
     operation_references,
     parse_operations,
+    refuse_personal_agent,
     target_revision,
 )
+from oc8.copilot.guardrail_rules import STATUSES_KEY, catalog_for, prepare_rules
 from oc8.copilot.models import CopilotOperation, CopilotProposal
+from oc8.guardrails.catalog import internal_domains
+from oc8.guardrails.status import agent_catalog
+from oc8.guardrails.validate import RuleRefused
 
 
 class ProposalRejected(ValueError):
@@ -63,32 +73,139 @@ async def create_proposal(
         # Boards reach a tenant only through builder proposals, which apply the
         # department rule (apply, or ask for approval); this path has none.
         raise InvalidOperation("board_builder_only")
-    proposal = CopilotProposal(tenant_id=actor.tenant_id, created_by=actor.subject,
-                               idempotency_key=idempotency_key or uuid.uuid4())
+    parsed, statuses = await _read_rules(db, actor.tenant_id, parsed)
+    proposal = CopilotProposal(
+        tenant_id=actor.tenant_id,
+        created_by=actor.subject,
+        idempotency_key=idempotency_key or uuid.uuid4(),
+        result={STATUSES_KEY: statuses} if statuses else {},
+    )
     db.add(proposal)
     await db.flush()
     for ordinal, operation in enumerate(parsed):
-        db.add(CopilotOperation(tenant_id=actor.tenant_id, proposal_id=proposal.id, ordinal=ordinal,
-                                 operation_type=operation_label(operation.type),
-                                 configuration=operation_data(operation),
-                                 target_revision=await target_revision(db, operation)))
+        db.add(
+            CopilotOperation(
+                tenant_id=actor.tenant_id,
+                proposal_id=proposal.id,
+                ordinal=ordinal,
+                operation_type=operation_label(operation.type),
+                configuration=operation_data(operation),
+                target_revision=await target_revision(db, operation),
+            )
+        )
     await db.flush()
     # From the actor, not hardcoded: an agent (the tenant Assistant) can create a
     # proposal now, and an audit line that calls that an operator is simply
     # false. `Principal.kind` is the same vocabulary actor_type already uses.
-    await append_event(db, tenant_id=actor.tenant_id, actor_type=actor.kind, actor_id=None,
-                       category="copilot", action="proposal.created",
-                       resource={"proposal_id": str(proposal.id), "operation_count": len(parsed)},
-                       principal=actor)
+    await append_event(
+        db,
+        tenant_id=actor.tenant_id,
+        actor_type=actor.kind,
+        actor_id=None,
+        category="copilot",
+        action="proposal.created",
+        resource={"proposal_id": str(proposal.id), "operation_count": len(parsed)},
+        principal=actor,
+    )
     return proposal
 
 
+async def _read_rules(
+    db: AsyncSession, tenant_id: uuid.UUID, parsed: list[Operation]
+) -> tuple[list[Operation], dict[str, dict[str, Any]]]:
+    """The rules the operations propose as the person will confirm them,
+    each with its status (`guardrail_rules.prepare_rules`): free text read by
+    the parser, else the interpreter, against the agent's actions. A rule id
+    is used once in a proposal."""
+    out: list[Operation] = []
+    statuses: dict[str, dict[str, Any]] = {}
+    for operation in parsed:
+        if isinstance(operation, AgentGuardrailsSet) and operation.upsert:
+            agent = await db.get(m.Agent, operation.agentId)
+            if agent is None or agent.deleted_at is not None or agent.is_tenant_assistant:
+                raise InvalidOperation()
+            await refuse_personal_agent(db, operation)
+            rules, model_agent = operation.upsert, agent
+            catalog = await agent_catalog(db, agent)
+        elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
+            dept = await db.get(m.Department, operation.departmentId)
+            if dept is None or dept.deleted_at is not None:
+                raise InvalidOperation()
+            rules, model_agent = operation.guardrails.rules, None
+            catalog = await catalog_for(
+                db, tenant_id=tenant_id, frame=dict(dept.frame or {}), narrowing={}
+            )
+        else:
+            out.append(operation)
+            continue
+        if statuses.keys() & {rule.id for rule in rules}:
+            raise InvalidOperation("invalid_rule")
+        try:
+            read, found = await prepare_rules(
+                db,
+                rules,
+                tenant_id=tenant_id,
+                model_agent=model_agent,
+                catalog=catalog,
+                internal=await internal_domains(db, tenant_id=tenant_id),
+            )
+        except RuleRefused as exc:
+            raise InvalidOperation(exc.code) from exc
+        statuses.update(found)
+        if isinstance(operation, AgentGuardrailsSet):
+            out.append(operation.model_copy(update={"upsert": read}))
+        else:
+            assert isinstance(operation, AgentCreate) and operation.guardrails is not None
+            guardrails = operation.guardrails.model_copy(update={"rules": read})
+            out.append(operation.model_copy(update={"guardrails": guardrails}))
+    return out, statuses
+
+
 async def _is_stale(db: AsyncSession, operation: CopilotOperation) -> bool:
-    parsed = parse_operations([operation.configuration])[0]
     try:
+        # A stored operation this registry no longer knows (the retired
+        # `agent.guardrail.set`) is refused, never applied: fail closed.
+        parsed = parse_operations([operation.configuration])[0]
         return operation.target_revision != await target_revision(db, parsed, lock_for_apply=True)
     except InvalidOperation:
         return True
+
+
+async def _may_write_rules(
+    db: AsyncSession, operations: list[CopilotOperation], actor: Principal
+) -> bool:
+    """Whether `actor` may edit every agent whose rules the proposal changes
+    -- the agent-write rule `PUT /agents/{id}/guardrails` enforces
+    (`api.deps.agent_write_allowed`)."""
+    from oc8.api.deps import agent_write_allowed
+
+    targets = [
+        o.configuration.get("agentId")
+        for o in operations
+        if o.operation_type == "agent.guardrails.set"
+    ]
+    if not targets:
+        return True
+    try:
+        _member, scope = await scope_for_principal(db, actor)
+    except PermissionError:
+        return False
+    authority = await resolve_authority(db, actor)
+    for raw in targets:
+        try:
+            agent = await db.get(m.Agent, uuid.UUID(str(raw)))
+        except ValueError:
+            return False
+        dept = await db.get(m.Department, agent.department_id) if agent is not None else None
+        if (
+            agent is None
+            or dept is None
+            or not agent_write_allowed(
+                kind=dept.kind, department_id=dept.id, scope=scope, authority=authority
+            )
+        ):
+            return False
+    return True
 
 
 async def reject_proposal(
@@ -119,9 +236,17 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
     proposal = await db.get(CopilotProposal, proposal_id)
     if proposal is None or proposal.status != "draft" or proposal.kind != "operations":
         raise ProposalRejected()
-    operations = (await db.execute(select(CopilotOperation).where(
-        CopilotOperation.proposal_id == proposal.id).order_by(CopilotOperation.ordinal)
-    )).scalars().all()
+    operations = (
+        (
+            await db.execute(
+                select(CopilotOperation)
+                .where(CopilotOperation.proposal_id == proposal.id)
+                .order_by(CopilotOperation.ordinal)
+            )
+        )
+        .scalars()
+        .all()
+    )
     if any(operation.operation_type in BOARD_OPERATION_TYPES for operation in operations):
         # `create_proposal` never stores one; a row that does is refused, not applied.
         proposal.status = "rejected"
@@ -132,6 +257,10 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
         proposal.status = "expired"
         await db.flush()
         raise ProposalRejected()
+    if not await _may_write_rules(db, list(operations), actor):
+        # Not the applier's to decide: the proposal stays open for somebody
+        # who may edit that agent.
+        raise ProposalRejected("not_allowed")
     try:
         actor_member, _scope = await scope_for_principal(db, actor, upsert=True)
     except PermissionError:
@@ -174,16 +303,23 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
             "awaitingPublish": [str(agent_id) for agent_id in awaiting],
         }
     await db.flush()
-    await append_event(db, tenant_id=actor.tenant_id, actor_type="operator", actor_id=None,
-                       category="copilot", action="proposal.applied",
-                       resource={
-                           "proposal_id": str(proposal.id),
-                           "operations": [
-                               {
-                                   "label": operation.operation_type,
-                                   "references": operation_references(operation.configuration),
-                               }
-                               for operation in operations
-                           ],
-                       }, principal=actor)
+    await append_event(
+        db,
+        tenant_id=actor.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="copilot",
+        action="proposal.applied",
+        resource={
+            "proposal_id": str(proposal.id),
+            "operations": [
+                {
+                    "label": operation.operation_type,
+                    "references": operation_references(operation.configuration),
+                }
+                for operation in operations
+            ],
+        },
+        principal=actor,
+    )
     return ApplyResult(proposal.id, proposal.status, awaiting)

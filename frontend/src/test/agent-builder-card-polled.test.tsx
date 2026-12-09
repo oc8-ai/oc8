@@ -51,7 +51,7 @@ const card: AgentBuilderDTO = {
     },
   ],
   systems: [],
-  limits: [],
+  rules: [],
   expiresAt: null,
   mayCreate: true,
   mayRequest: true,

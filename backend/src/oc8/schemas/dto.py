@@ -1807,10 +1807,23 @@ class BuilderTriggerDTO(CamelModel):
     precondition: str | None = None
 
 
-class BuilderLimitDTO(CamelModel):
-    connection_name: str
-    function: str
-    decision: str
+class BuilderRuleDTO(CamelModel):
+    """One rule a Copilot proposal sets, as the card shows it: its status
+    (`pending` ⏳, `checkable` ✅, `uncheckable` ⚠️) and what it was
+    understood as, worded from the rule itself."""
+
+    id: str
+    connection: str | None = None
+    tool: str | None = None
+    kind: str | None = None
+    state: str | None = None
+    #: What the person or the Copilot wrote, for a rule read from text.
+    text: str | None = None
+    #: "Verstanden als …": {"de": …, "en": …}; None while it is not understood.
+    understood_as: dict[str, str] | None = None
+    check: str = "pending"
+    #: Why it is not ✅ yet, e.g. "not_understood".
+    reason: str | None = None
 
 
 class BuilderAgentDTO(CamelModel):
@@ -1858,7 +1871,9 @@ class AgentBuilderDTO(CamelModel):
     skills: list[BuilderChoiceDTO] = []
     triggers: list[BuilderTriggerDTO] = []
     systems: list[str] = []
-    limits: list[BuilderLimitDTO] = []
+    #: The agent's basic setting, when the proposal sets one.
+    basic: str | None = None
+    rules: list[BuilderRuleDTO] = []
     expires_at: str | None = None
     #: The caller may press "Anlegen" now.
     may_create: bool = False

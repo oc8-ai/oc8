@@ -61,7 +61,45 @@ const draft: AgentBuilderDTO = {
     },
   ],
   systems: ["odoo"],
-  limits: [{ connectionName: "odoo", function: "post_invoice", decision: "approval_required" }],
+  basic: "vorsichtig",
+  rules: [
+    {
+      id: "r1",
+      connection: "odoo",
+      tool: null,
+      kind: null,
+      state: "approval",
+      text: "nur mit Freigabe",
+      understoodAs: {
+        de: "Alle Aktionen von odoo: mit Freigabe",
+        en: "Every action of odoo: with approval",
+      },
+      check: "checkable",
+      reason: null,
+    },
+    {
+      id: "r2",
+      connection: null,
+      tool: null,
+      kind: null,
+      state: null,
+      text: "Sei nett zu Kunden",
+      understoodAs: null,
+      check: "uncheckable",
+      reason: "not_understood",
+    },
+    {
+      id: "r3",
+      connection: "odoo",
+      tool: null,
+      kind: null,
+      state: null,
+      text: "höchstens 20 pro Tag",
+      understoodAs: { de: "odoo: höchstens 20 pro Tag", en: "odoo: at most 20 a day" },
+      check: "pending",
+      reason: null,
+    },
+  ],
   expiresAt: "2026-11-16T09:00:00Z",
   mayCreate: true,
   mayRequest: true,
@@ -85,7 +123,7 @@ const boardDraft: AgentBuilderDTO = {
   skills: [],
   triggers: [],
   systems: [],
-  limits: [],
+  rules: [],
   board: {
     boardId: null,
     mode: "create",
@@ -130,6 +168,23 @@ describe("AgentBuilderCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create this agent" }));
     expect(m.apply).toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Send for approval" })).not.toBeInTheDocument();
+  });
+
+  it("shows each proposed rule with its status and what it was understood as", () => {
+    m.card = draft;
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(screen.getByText("Careful", { selector: "dd" })).toBeInTheDocument();
+    expect(screen.getByText("nur mit Freigabe")).toBeInTheDocument();
+    expect(
+      screen.getByText("Understood as: Every action of odoo: with approval"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "oc8 checks this" })).toHaveTextContent("✅");
+    expect(
+      screen.getByRole("img", { name: "Not understood -- it will not take effect" }),
+    ).toHaveTextContent("⚠️");
+    expect(screen.getByRole("img", { name: "Still being checked" })).toHaveTextContent("⏳");
+    // Nothing is accepted until the person creates the agent.
+    expect(m.apply).not.toHaveBeenCalled();
   });
 
   it("says when the agent goes into a new department", () => {

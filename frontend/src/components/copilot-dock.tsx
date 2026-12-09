@@ -23,6 +23,7 @@ import { mostRecentSession } from "@/lib/chat-sessions";
 import { useChatSessions } from "@/lib/hooks-chat";
 import { useLiveConnectionStatus } from "@/lib/live/provider";
 import { ChatTitleText } from "@/components/conversation/chat-title";
+import { ProposedRules } from "@/components/conversation/proposed-rules";
 import { useTemporaryChatText } from "@/components/conversation/new-chat-label";
 import { TemporaryChatLease } from "@/components/conversation/temporary-chat";
 import { SessionPicker } from "@/components/conversation/session-picker";
@@ -166,6 +167,11 @@ export function PendingProposals({ de }: { de: boolean }) {
                       {label}: <code>{reference}</code>
                     </span>
                   ))}
+                  {operation.rules && operation.rules.length > 0 && (
+                    <div className="mt-1">
+                      <ProposedRules rules={operation.rules} />
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

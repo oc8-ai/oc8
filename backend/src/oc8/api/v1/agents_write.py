@@ -687,7 +687,7 @@ def assignment_narrowing(submitted: Any, frame: dict[str, Any]) -> dict[str, Any
     return narrowing
 
 
-def _refuse_assignment_beyond_frame(dept: m.Department | None, narrowing: dict[str, Any]) -> None:
+def refuse_assignment_beyond_frame(dept: m.Department | None, narrowing: dict[str, Any]) -> None:
     """422 `narrowing_exceeds_frame` for a connection the department
     switched off (it stays off for every agent) or, in a personal
     department, one its closed frame does not list."""
@@ -737,7 +737,7 @@ async def set_narrowing(
     # Assignment only: what the agent may do on a connection is its rules
     # (`PUT /agents/{id}/guardrails`), never its narrowing.
     narrowing = assignment_narrowing(body.narrowing, frame)
-    _refuse_assignment_beyond_frame(dept, narrowing)
+    refuse_assignment_beyond_frame(dept, narrowing)
 
     await enforce_narrowing_logins(
         db,
@@ -1578,7 +1578,7 @@ async def rollback_agent_version(
         # a connection the department switched off can exceed.
         restored = payload.get("narrowing")
         tools = restored.get("tools") if isinstance(restored, dict) else None
-        _refuse_assignment_beyond_frame(
+        refuse_assignment_beyond_frame(
             dept,
             {"tools": {k: v for k, v in (tools or {}).items() if isinstance(v, dict)}},
         )

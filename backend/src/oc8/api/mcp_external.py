@@ -54,8 +54,9 @@ from oc8.authz.permissions import (
     perm,
 )
 from oc8.authz.scope import DepartmentScope, scope_for_principal
+from oc8.connections.limit_tools import connection_tool_names
 from oc8.connections.tool_connection import not_retired
-from oc8.copilot.capabilities import InvalidOperation, _connection_tool_names, operation_references
+from oc8.copilot.capabilities import InvalidOperation, operation_references
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import (
     ProposalNotRejectable,
@@ -354,7 +355,8 @@ _TOOLS: list[dict[str, Any]] = [
         "name": "copilot_list_connection_tools",
         "description": (
             "List the real function names a named MCP connection exposes -- use this before "
-            "agent.guardrail.set to find a valid `function` value for a given `connectionName`."
+            "agent.guardrails.set to find a valid `scope.tool` for a rule on a given "
+            "`connectionName`."
         ),
         "inputSchema": {
             "type": "object",
@@ -587,8 +589,7 @@ async def _call_tool(
         connection_name = str(arguments.get("connectionName") or "")
         if not connection_name:
             return _tool_result("connectionName is required", is_error=True)
-        # `credential_id.is_(None)` picks the manifest row -- same pattern as
-        # `copilot/capabilities.py`'s `_apply_guardrail_set`.
+        # `credential_id.is_(None)` picks the manifest row, never a login's.
         conn = (
             await db.execute(
                 select(m.McpConnection)
@@ -604,8 +605,8 @@ async def _call_tool(
         ).scalar_one_or_none()
         if conn is None:
             return _tool_result("connection not found", is_error=True)
-        payload = {"connectionName": connection_name, "tools": sorted(_connection_tool_names(conn))}
-        return _tool_result(json.dumps(payload))
+        tools = sorted(connection_tool_names(conn))
+        return _tool_result(json.dumps({"connectionName": connection_name, "tools": tools}))
 
     raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown tool: {name}")
 

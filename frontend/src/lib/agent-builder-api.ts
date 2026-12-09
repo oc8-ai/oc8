@@ -40,10 +40,19 @@ export interface BuilderTriggerSettingDTO {
   value: string;
 }
 
-export interface BuilderLimitDTO {
-  connectionName: string;
-  function: string;
-  decision: string;
+/** One rule a Copilot proposal sets (`BuilderRuleDTO`): its status --
+ *  "pending" ⏳, "checkable" ✅, "uncheckable" ⚠️ -- and what it was understood
+ *  as, worded from the rule itself. */
+export interface BuilderRuleDTO {
+  id: string;
+  connection: string | null;
+  tool: string | null;
+  kind: string | null;
+  state: string | null;
+  text: string | null;
+  understoodAs: { de: string; en: string } | null;
+  check: "pending" | "checkable" | "uncheckable";
+  reason: string | null;
 }
 
 export interface BuilderDatasetDTO {
@@ -79,7 +88,9 @@ export interface AgentBuilderDTO {
   skills: BuilderChoiceDTO[];
   triggers: BuilderTriggerDTO[];
   systems: string[];
-  limits: BuilderLimitDTO[];
+  /** The agent's basic setting, when the proposal sets one. */
+  basic?: string | null;
+  rules: BuilderRuleDTO[];
   expiresAt: string | null;
   mayCreate: boolean;
   mayRequest: boolean;
@@ -396,5 +407,17 @@ export function builderRefusalText(
         "The agent was not created. Try again.",
         "Der Agent wurde nicht angelegt. Versuch es noch einmal.",
       );
+  }
+}
+
+/** A proposal's basic setting in the person's words ("Vorsichtig" / …). */
+export function builderBasicText(basic: string, t: (en: string, de?: string) => string): string {
+  switch (basic) {
+    case "vorsichtig":
+      return t("Careful", "Vorsichtig");
+    case "selbststaendig":
+      return t("On its own", "Selbstständig");
+    default:
+      return t("Balanced", "Ausgewogen");
   }
 }

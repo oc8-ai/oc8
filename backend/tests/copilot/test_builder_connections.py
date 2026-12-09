@@ -235,8 +235,18 @@ async def test_a_proposal_may_use_an_organisation_login_without_a_frame_entry(
         )
         assert not outcome.output.startswith("ERROR"), outcome.output
         narrowing = (await _stored_steps(db))[-1]["narrowing"]
-        # No frame entry: read on, writes stay off (agent-exclusive grant).
-        assert narrowing == {"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}}
+        # No frame entry: read on, changes stay off (agent-exclusive grant) --
+        # a rule of its own, since a narrowing only assigns.
+        assert narrowing == {"tools": {"odoo": {"enabled": True, "read": True, "modify": True}}}
+        create = (await _stored_steps(db))[0]
+        assert create["guardrails"]["rules"][0]["scope"] == {
+            "connection": "odoo",
+            "kind": "change",
+            "tool": None,
+            "except_tools": [],
+            "own_action": None,
+        }
+        assert create["guardrails"]["rules"][0]["state"] == "never"
         assert (await db.execute(select(CopilotProposal))).scalars().all()
 
 
@@ -323,7 +333,7 @@ async def test_an_agent_with_an_integration_skill_and_a_schedule_is_created(
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         assert agent.narrowing == {
-            "tools": {"odoo": {"enabled": True, "read": True, "modify": False}}
+            "tools": {"odoo": {"enabled": True, "read": True, "modify": True}}
         }
         assigned = (
             (
@@ -468,7 +478,7 @@ async def test_a_builder_agent_runs_with_the_integration_it_was_created_with(
         run = await _manual_run(db, agent)
         pinned = await resolve_version(db, run, agent)
         assert pinned["narrowing"] == {
-            "tools": {"odoo": {"enabled": True, "read": True, "modify": False}}
+            "tools": {"odoo": {"enabled": True, "read": True, "modify": True}}
         }
         assert pinned["model_config_id"] == str(office.model_id)
 
@@ -480,7 +490,19 @@ async def test_a_builder_agent_runs_with_the_integration_it_was_created_with(
 
         policies = effective_tool_policies(dept.frame, pinned["narrowing"])
         assert _odoo_decision(policies, "search_records", odoo) is Effect.ALLOW
-        assert _odoo_decision(policies, "create_record", odoo) is Effect.DENY
+        # Writing stays off: the published rules say `never` for its changes.
+        from oc8.guardrails.evaluate import static_state
+        from oc8.guardrails.model import parse_guardrails
+
+        rules = parse_guardrails(pinned["guardrails"], strict=False)
+        verdict = static_state(
+            rules, {}, connection="odoo", tool="create_record", tier="write", right="modify"
+        )
+        assert verdict.state == "never"
+        reading = static_state(
+            rules, {}, connection="odoo", tool="search_records", tier="read", right="read"
+        )
+        assert reading.state == "auto"
 
         # The schedule was saved against the version that runs.
         trigger = (

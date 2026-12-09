@@ -47,7 +47,7 @@ REF_TARGETS: Final = frozenset(
         "agent.model.switch",
         "agent.skill.assign",
         "trigger.create",
-        "agent.guardrail.set",
+        "agent.guardrails.set",
         "agent.narrowing.set",
         "board.create",
         "board.update",
@@ -316,14 +316,13 @@ FLAT_FIELDS: Final = frozenset(
         "precondition",
         "taskText",
         "systems",
-        "limits",
+        "basic",
+        "rules",
         "board",
     }
 )
 #: A flat `board`'s own keys: the new agent's dashboard.
 _BOARD_KEYS: Final = frozenset({"title", "description", "spec"})
-#: A flat limit's own keys; `system` is the guardrail's `connectionName`.
-_LIMIT_KEYS: Final = {"system": "connectionName"}
 
 
 def _given(value: object) -> bool:
@@ -342,22 +341,23 @@ def _listed(value: object) -> list[object]:
     raise BuilderInvalid("invalid")
 
 
-def _system_policy(frame: Mapping[str, Any] | None, system: str) -> dict[str, Any]:
-    """The narrowing entry that lets the new agent use `system` as far as the
-    department's frame allows -- the frame's own rights, never more, so it can
-    not widen anything (`pdp.narrowing_within_frame`). A system the frame does
-    not list is an agent-exclusive grant: reading on, writing off (a write
-    stays something a person grants on the agent's page). Without a frame
-    (unknown department) nothing is granted; the proposal is refused anyway."""
+_ASSIGNED: Final = {"enabled": True, "read": True, "modify": True}
+
+
+def _lists(frame: Mapping[str, Any] | None, system: str) -> bool:
     tools = (frame or {}).get("tools")
-    raw = tools.get(system) if isinstance(tools, dict) else None
-    if frame is not None and system not in (tools if isinstance(tools, dict) else {}):
-        return {"enabled": True, "read": True, "modify": False}
-    policy = raw if isinstance(raw, dict) else {}
+    return isinstance(tools, Mapping) and system in tools
+
+
+def _no_change_rule(system: str) -> dict[str, Any]:
+    """A system the department's frame does not list is an agent-exclusive
+    grant: reading on, changing off -- a change stays something a person
+    allows on the agent's page. As a rule, since a narrowing only assigns
+    (`guardrails.assignment`)."""
     return {
-        "enabled": True,
-        "read": bool(policy.get("read")),
-        "modify": bool(policy.get("modify")),
+        "id": f"system-{system}-change"[:100],
+        "scope": {"connection": system, "kind": "change"},
+        "state": "never",
     }
 
 
@@ -367,9 +367,10 @@ def flat_operations(
     """The ordered builder operations one flat proposal stands for:
     agent.create (ref "$new"), then the model, each skill, the schedule and/or
     event trigger, the systems as one narrowing and each limit as a guardrail,
-    every one with agentRef "$new", and last the agent's board. `frame` is the
-    chosen department's frame; it only decides which rights a named system
-    keeps."""
+    every one with agentRef "$new", and last the agent's board. `basic` and
+    `rules` become the agent's own rules (`agent.create`'s `guardrails`).
+    `frame` is the chosen department's frame; a named system it does not list
+    gets a rule that keeps changes off there."""
     unknown = set(fields) - FLAT_FIELDS
     if unknown:
         raise BuilderInvalid("unknown_field")
@@ -428,19 +429,24 @@ def flat_operations(
             **settings,
             taskText=task,
         )
+    rules = _listed(fields.get("rules"))
+    if not all(isinstance(rule, Mapping) for rule in rules):
+        raise BuilderInvalid("invalid", ops.index(create))
     systems = _listed(fields.get("systems"))
     if systems:
         if not all(isinstance(s, str) for s in systems):
             raise BuilderInvalid("invalid", len(ops))
-        tools = {str(s): _system_policy(frame, str(s)) for s in systems}
+        # An assignment entry (`guardrails.assignment.assignment_entry`): on,
+        # with its rights on, so the assignment layer withholds nothing the
+        # rules allow.
+        tools = {str(s): dict(_ASSIGNED) for s in systems}
         follow("agent.narrowing.set", narrowing={"tools": tools})
-    for limit in _listed(fields.get("limits")):
-        if not isinstance(limit, dict):
-            raise BuilderInvalid("invalid", len(ops))
-        follow(
-            "agent.guardrail.set",
-            **{_LIMIT_KEYS.get(str(key), str(key)): value for key, value in limit.items()},
-        )
+        rules += [_no_change_rule(str(s)) for s in systems if not _lists(frame, str(s))]
+    if _given(fields.get("basic")) or rules:
+        guardrails: dict[str, Any] = {"rules": rules}
+        if _given(fields.get("basic")):
+            guardrails["basic"] = fields["basic"]
+        create["guardrails"] = guardrails
     board = fields.get("board")
     if _given(board):
         if not isinstance(board, Mapping) or set(board) - _BOARD_KEYS:
