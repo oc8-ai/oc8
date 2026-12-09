@@ -3,8 +3,8 @@
 An owner may share an agent as an organisation-wide template. The flag is an
 operational setting like `test_gate`: it is not part of an agent version.
 
-Revision ID: 0163
-Revises: 0162
+Revision ID: 0167
+Revises: 0166
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0163"
-down_revision: str | None = "0162"
+revision: str = "0167"
+down_revision: str | None = "0166"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
