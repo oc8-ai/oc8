@@ -13,12 +13,18 @@ Sound, not complete: anything it cannot prove counts as looser.
   one none names), and every tier and right a call can have, the state the
   rules give without looking at a call's arguments (`evaluate.static_state`:
   basic setting, rows, scopes, risk floor) is not milder now.
-- **Conditions, limits, yielding.** Every rule that has conditions or a
-  limit, or yields to conditions, and was confirmed is still there exactly
-  (same `rule_hash`) -- or only its thresholds moved to hold more calls,
-  whether or not it is still accepted. A rule of that kind that is new, or
-  accepted since, must not have a condition that loosens (`then` milder
-  than its own state, or `auto`).
+- **Conditions, limits, yielding, own actions.** Every rule that has
+  conditions or a limit, yields to conditions, or is scoped to an own
+  action, and was confirmed is still there exactly (same `rule_hash`) --
+  or only its thresholds moved to hold more calls, whether or not it is
+  still accepted. A rule of that kind that is new, or accepted since, must
+  not loosen: no condition whose `then` is milder than its own state or
+  `auto`, and no own-action rule that says `auto` (it would rank above the
+  generic tool's row). The static view leaves own-action rules out
+  (`evaluate.static_state`), so this is where they are judged. An own
+  action's id pins its signature, so a changed signature is a changed
+  scope: new content. A confirmed rule whose own action was missing (a
+  doubt floor) counts as new once its own action is there.
 - **Status is not content** (ruling I2). Both sides are judged with every
   accepted rule in effect: a check that passes later never breaks a
   confirmation, and a pending rule is never milder at run time.
@@ -92,10 +98,17 @@ def _read(part: Mapping[str, Any]) -> tuple[GuardrailSet, dict[str, RuleStatus]]
 
 
 def _conditional(rule: GuardrailRule) -> bool:
-    return bool(rule.conditions) or rule.limit is not None or rule.yields_to_conditions
+    return (
+        bool(rule.conditions)
+        or rule.limit is not None
+        or rule.yields_to_conditions
+        or rule.scope.own_action is not None
+    )
 
 
 def _loosening_condition(rule: GuardrailRule) -> bool:
+    if rule.scope.own_action is not None and rule.state == "auto":
+        return True
     for cond in rule.conditions:
         if cond.then is None:
             continue
@@ -237,10 +250,15 @@ def rules_loosenings(
             out.add(where(rule))
     # A new conditional rule, or one accepted since, judged on its own.
     was = {(r.id, rule_hash(r)): r for r in conf[0].rules}
+    conf_own = {a.id for a in conf[0].own_actions}
+    cur_own = {a.id for a in cur[0].own_actions}
     for rule in cur[0].rules:
         if not _conditional(rule) or not judged_rule(rule) or not rule.accepted:
             continue
         before = was.get((rule.id, rule_hash(rule)))
-        if (before is None or not before.accepted) and _loosening_condition(rule):
+        # A rule that dangled when confirmed held every call: new content now.
+        ref = rule.scope.own_action
+        regained = ref is not None and ref in cur_own and ref not in conf_own
+        if (before is None or not before.accepted or regained) and _loosening_condition(rule):
             out.add(where(rule))
     return sorted(out)

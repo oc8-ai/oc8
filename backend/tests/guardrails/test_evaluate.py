@@ -26,7 +26,7 @@ from oc8.guardrails.evaluate import (
     static_state,
     stricter,
 )
-from oc8.guardrails.facts import CallFacts, call_facts
+from oc8.guardrails.facts import CallFacts, call_facts, field_key
 from oc8.guardrails.model import (
     STATE_RANK,
     BasicSetting,
@@ -34,9 +34,12 @@ from oc8.guardrails.model import (
     FieldRef,
     GuardrailRule,
     GuardrailSet,
+    JsonScalar,
+    OwnAction,
     RuleScope,
     RuleStatus,
     State,
+    own_action_id,
     rule_hash,
 )
 
@@ -940,3 +943,233 @@ def test_a_loosening_domain_rule_pins_the_exact_domain() -> None:
         rule("a", ACTION, "approval", conditions=[to_cond("ends_with", ".firma.de", "auto")])
     )
     assert run(dotted, _to("x@mail.firma.de")).state == "auto"
+
+
+# --- Stage 2: own actions and record values ---------------------------------
+
+M: dict[str, JsonScalar] = {"model": "sale.order", "method": "action_confirm"}
+CONFIRM = OwnAction(
+    id=own_action_id("odoo", "call_method", M),
+    label="Angebote bestätigen",
+    connection="odoo",
+    tool="call_method",
+    match=M,
+)
+GENERIC = {"connection": "odoo", "tool": "call_method"}
+OWN = {**GENERIC, "own_action": CONFIRM.id}
+
+
+def own_set(*rules: GuardrailRule, basic: BasicSetting = "ausgewogen") -> GuardrailSet:
+    return GuardrailSet(basic=basic, rules=list(rules), own_actions=[CONFIRM])
+
+
+def odoo(
+    tier: RiskTier = "write",
+    *,
+    own: frozenset[str] = frozenset({CONFIRM.id}),
+    values: dict[tuple[str, str], FieldValue] | None = None,
+) -> CallFacts:
+    return CallFacts(
+        connection="odoo",
+        tool="call_method",
+        tier=tier,
+        right="modify",
+        values=values or {},
+        own_actions=own,
+    )
+
+
+def test_specificity_of_an_own_action_is_above_a_tool_row() -> None:
+    assert specificity(RuleScope.model_validate(OWN)) == 5
+
+
+def test_rule_applies_to_an_own_action() -> None:
+    r = rule("o", OWN, "auto")
+    kinds = frozenset({"change", "write"})
+    known = frozenset({CONFIRM.id})
+    base = {"connection": "odoo", "tool": "call_method", "kinds": kinds}
+    assert rule_applies(r, **base, own_actions=known, known_own=known)
+    assert not rule_applies(r, **base, own_actions=frozenset(), known_own=known)
+    # An own action the set does not know applies by connection and tool.
+    assert rule_applies(r, **base, own_actions=frozenset(), known_own=frozenset())
+    assert not rule_applies(
+        r, connection="odoo", tool="other", kinds=kinds, own_actions=known, known_own=known
+    )
+
+
+def test_own_action_beats_generic_tool_row() -> None:
+    gs = own_set(rule("g", GENERIC, "approval"), rule("o", OWN, "auto"))
+    v = run(gs, odoo())
+    assert (v.state, v.source, v.rule_id) == ("auto", "own_action", "o")
+    gs = own_set(rule("g", GENERIC, "auto"), rule("o", OWN, "approval"))
+    assert (run(gs, odoo()).state, run(gs, odoo()).source) == ("approval", "own_action")
+
+
+def test_generic_never_beats_own_action_auto() -> None:
+    gs = own_set(rule("g", GENERIC, "never"), rule("o", OWN, "auto"))
+    assert run(gs, odoo()).state == "never"
+    gs = own_set(rule("c", {"connection": "odoo"}, "never"), rule("o", OWN, "auto"))
+    assert run(gs, odoo()).state == "never"
+    gs = own_set(
+        rule("k", {"kind": "write"}, None, conditions=[value_cond("gt", 100, "never")]),
+        rule("o", OWN, "auto"),
+    )
+    assert run(gs, odoo(values=money(500))).state == "never"
+
+
+def test_a_matched_generic_condition_against_an_own_action_auto_goes_stricter() -> None:
+    gs = own_set(
+        rule("g", GENERIC, None, conditions=[value_cond("gt", 100, "approval")]),
+        rule("o", OWN, "auto"),
+    )
+    assert run(gs, odoo(values=money(500))).state == "approval"
+    assert run(gs, odoo(values=money(50))).state == "auto"
+
+
+def test_own_action_rule_does_not_apply_to_other_calls() -> None:
+    gs = own_set(rule("g", GENERIC, "approval"), rule("o", OWN, "auto"))
+    v = run(gs, odoo(own=frozenset()))
+    assert (v.state, v.rule_id) == ("approval", "g")
+    gs = own_set(rule("o", OWN, "never"))
+    assert run(gs, odoo(own=frozenset())).state == "auto"  # ausgewogen, write
+
+
+def test_unknown_own_action_floors_at_approval() -> None:
+    missing = {**GENERIC, "own_action": "oa_missing"}
+    gs = own_set(rule("o", missing, "auto"), basic="selbststaendig")
+    for own in (frozenset(), frozenset({"oa_missing"}), frozenset({CONFIRM.id})):
+        v = run(gs, odoo(own=own))
+        assert (v.state, v.source) == ("approval", "doubt")
+    # Dropped from the set (lenient parsing): the same.
+    gs = GuardrailSet(rules=[rule("o", OWN, "auto")])
+    v = run(gs, odoo())
+    assert (v.state, v.source) == ("approval", "doubt")
+    v = run(GuardrailSet(rules=[rule("o", missing, "never")]), odoo(own=frozenset()))
+    assert (v.state, v.rule_id) == ("never", "o")
+
+
+def test_an_own_action_rule_on_another_tool_than_its_own_action_dangles() -> None:
+    """A stored rule whose scope differs from its own action's signature
+    (refused on save, kept by lenient parsing) is doubt, not silently
+    ignored."""
+    shifted = {"connection": "odoo", "tool": "write_record", "own_action": CONFIRM.id}
+    gs = own_set(rule("o", shifted, "auto"), basic="selbststaendig")
+    v = evaluate_rules(
+        gs,
+        all_ok(gs),
+        CallFacts("odoo", "write_record", "write", "modify", {}, frozenset()),
+        today=TODAY,
+    )
+    assert (v.state, v.source) == ("approval", "doubt")
+
+
+def test_a_pending_own_action_rule_counts_strict() -> None:
+    gs = own_set(rule("g", GENERIC, "auto"), rule("o", OWN, "auto"))
+    v = run(gs, odoo(), statuses={"g": ok(gs.rules[0])})
+    assert (v.state, v.source) == ("approval", "strict")
+    v = run(gs, odoo(own=frozenset()), statuses={"g": ok(gs.rules[0])})
+    assert (v.state, v.rule_id) == ("auto", "g")
+
+
+@pytest.mark.parametrize("tier", ["destructive", "irreversible"])
+def test_destructive_own_action_auto_needs_risk_ack(tier: RiskTier) -> None:
+    gs = own_set(rule("o", OWN, "auto"))
+    v = run(gs, odoo(tier))
+    assert (v.state, v.source) == ("approval", "risk_floor")
+    gs = own_set(rule("o", OWN, "auto", risk_acknowledged=True))
+    v = run(gs, odoo(tier))
+    assert (v.state, v.source) == ("auto", "own_action")
+    # A generic row's acknowledgement does not clear an own action.
+    gs = own_set(rule("g", GENERIC, "auto", risk_acknowledged=True), rule("o", OWN, "auto"))
+    assert run(gs, odoo(tier)).state == "approval"
+
+
+def test_the_admin_floor_holds_against_an_own_action_auto() -> None:
+    facts = odoo()
+    rules = run(own_set(rule("o", OWN, "auto")), facts)
+    assert rules.state == "auto"
+    frame = {"closed": True, "tools": {"odoo": {"enabled": True, "read": True, "modify": False}}}
+    floor = floor_verdict(
+        admin_frame=frame, skill_thresholds=(), facts=facts, value_eur=None, attributes={}
+    )
+    assert floor is not None and combine(rules, floor).state == floor.state != "auto"
+
+
+def test_static_state_ignores_known_own_action_rules() -> None:
+    gs = own_set(rule("o", OWN, "never"))
+    v = static_state(
+        gs, all_ok(gs), connection="odoo", tool="call_method", tier="write", right="modify"
+    )
+    assert (v.state, v.source) == ("auto", "basic")
+
+
+def test_static_state_for_an_own_action_row() -> None:
+    gs = own_set(rule("g", GENERIC, "approval"), rule("o", OWN, "auto"))
+    kw: dict[str, Any] = {
+        "connection": "odoo",
+        "tool": "call_method",
+        "tier": "write",
+        "right": "modify",
+    }
+    v = static_state(gs, all_ok(gs), own_action=CONFIRM.id, **kw)
+    assert (v.state, v.source) == ("auto", "own_action")
+    assert static_state(gs, all_ok(gs), **kw).state == "approval"
+    gs = own_set(rule("g", GENERIC, "never"), rule("o", OWN, "auto"))
+    assert static_state(gs, all_ok(gs), own_action=CONFIRM.id, **kw).state == "never"
+
+
+REC_PATH = CheckPath(
+    read_tool="read_record",
+    from_call={"record_id": "id"},
+    id_arg="record_id",
+    response_id="id",
+    field="amount_total",
+)
+REC = FieldRef(source="record", check_path=REC_PATH)
+
+
+def rec_cond(op: str, value: Any, then: State | None) -> dict[str, Any]:
+    return {
+        "field": REC.model_dump(mode="json", exclude_defaults=True),
+        "type": "number",
+        "op": op,
+        "value": value,
+        "then": then,
+    }
+
+
+def rec_facts(fv: FieldValue | None) -> CallFacts:
+    return call_facts(
+        connection="odoo",
+        tool="call_method",
+        tier="write",
+        right="modify",
+        arguments={"id": 7},
+        input_schema=None,
+        value_spec=None,
+        attribute_specs=[],
+        refs=[REC],
+        record_values={} if fv is None else {field_key(REC): fv},
+    )
+
+
+def test_record_condition_uses_record_values() -> None:
+    gs = gset(rule("r", GENERIC, "auto", conditions=[rec_cond("gt", 2000, "approval")]))
+    v = run(gs, rec_facts(FieldValue(True, True, 3240.0)))
+    assert (v.state, v.source) == ("approval", "condition")
+    assert run(gs, rec_facts(FieldValue(True, True, 120.0))).state == "auto"
+    # Not applicable to this call (another entity): neither holds nor loosens.
+    assert run(gs, rec_facts(FieldValue(False, False, None))).state == "auto"
+
+
+def test_record_condition_without_value_is_doubt() -> None:
+    tightening = gset(rule("r", GENERIC, "auto", conditions=[rec_cond("gt", 2000, "approval")]))
+    v = run(tightening, rec_facts(None))
+    assert (v.state, v.source) == ("approval", "doubt")
+    loosening = gset(rule("r", GENERIC, "approval", conditions=[rec_cond("lt", 2000, "auto")]))
+    v = run(loosening, rec_facts(None))
+    assert (v.state, v.source) == ("approval", "row")
+    # A list (an Odoo many2one) is doubt too, never a match.
+    v = run(loosening, rec_facts(FieldValue(True, True, [1000])))
+    assert v.state == "approval"
+    assert run(loosening, rec_facts(FieldValue(True, True, 1000.0))).state == "auto"

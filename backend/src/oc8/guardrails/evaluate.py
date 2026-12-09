@@ -5,9 +5,10 @@ the call values first; check statuses come in as a mapping.
 
 Precedence, as the owner approved it:
 
-1. `never` always wins -- from any applicable rule, in effect or not.
-2. The most specific rule wins (tool 4, connection with kind 3, connection
-   or kind 2, all 1, the basic setting 0).
+1. `never` always wins -- from any applicable rule, in effect or not, the
+   generic tool's row included when the call is an own action.
+2. The most specific rule wins (own action 5, tool 4, connection with kind
+   3, connection or kind 2, all 1, the basic setting 0).
 3. A matched condition beats a base state of the same or a narrower scope.
 4. A broader matched condition against a narrower row's explicit state: the
    stricter one wins.
@@ -18,13 +19,23 @@ Precedence, as the owner approved it:
    value) that would loosen the rule counts as not matched; one that would
    tighten it counts as matched with its `then`. A rule that is not in
    effect (unaccepted, unchecked, uncheckable or stale) and could tighten
-   (a text-only rule could say anything, so it could), and a Stage 2
-   `own_action` rule, floor the result at approval (or `never`) whatever
-   their specificity; one that could only loosen counts as approval at its
-   own specificity.
+   (a text-only rule could say anything, so it could) floors the result at
+   approval (or `never`) whatever its specificity; one that could only
+   loosen counts as approval at its own specificity.
+
+Own actions. A rule on an own action of the set applies only to a call that
+is that own action (`CallFacts.own_actions`, an exact signature match), and
+there it ranks above the generic tool's row. A rule whose own action the set
+lacks (dropped by lenient parsing, never saved) or whose scope names another
+connection or tool than its own action dangles: it is never a match, and it
+floors every call of its connection and tool at approval (or `never`),
+whatever its specificity. The static view (`static_state`, offering a tool
+and showing its row) ignores the rules of known own actions, unless it is
+asked for one own action's row.
 
 On a destructive or irreversible call no rule says `auto` unless it is a
-tool row the owner acknowledged the risk on; the basic setting never does.
+tool or own-action row the owner acknowledged the risk on; the basic setting
+never does.
 A broken set (lenient parsing dropped a rule) needs approval for every call,
 reads included, unless a kept `never` rule applies.
 
@@ -58,7 +69,17 @@ from oc8.guardrails.model import (
 )
 
 Source = Literal[
-    "basic", "row", "rule", "condition", "strict", "doubt", "admin", "skill", "risk_floor", "broken"
+    "basic",
+    "row",
+    "own_action",
+    "rule",
+    "condition",
+    "strict",
+    "doubt",
+    "admin",
+    "skill",
+    "risk_floor",
+    "broken",
 ]
 
 _RISKY: frozenset[str] = frozenset({"destructive", "irreversible"})
@@ -107,6 +128,8 @@ def kinds_of(tier: RiskTier, right: str) -> frozenset[ActionKind]:
 
 
 def specificity(scope: RuleScope) -> int:
+    if scope.own_action is not None:
+        return 5
     if scope.tool is not None:
         return 4
     if scope.connection is not None and scope.kind is not None:
@@ -127,8 +150,18 @@ def in_effect(rule: GuardrailRule, status: RuleStatus | None) -> bool:
 
 
 def rule_applies(
-    rule: GuardrailRule, *, connection: str, tool: str, kinds: frozenset[ActionKind]
+    rule: GuardrailRule,
+    *,
+    connection: str,
+    tool: str,
+    kinds: frozenset[ActionKind],
+    own_actions: frozenset[str] = frozenset(),
+    known_own: frozenset[str] = frozenset(),
 ) -> bool:
+    """Whether the rule speaks for a call of `tool` on `connection`. A rule
+    on an own action in `known_own` applies only when the call is that own
+    action (`own_actions`); one on an unknown own action applies by its
+    connection and tool (it dangles: doubt)."""
     scope = rule.scope
     if scope.connection is not None and scope.connection != connection:
         return False
@@ -136,6 +169,8 @@ def rule_applies(
         return False
     if scope.kind is not None and scope.kind not in kinds:
         return False
+    if scope.own_action is not None and scope.own_action in known_own:
+        return scope.own_action in own_actions
     return tool not in scope.except_tools
 
 
@@ -146,7 +181,7 @@ class _Candidate:
     state: State
     rule: GuardrailRule
     source: Source
-    #: Holds at every scope (a pending tightening rule, a Stage 2 slot).
+    #: Holds at every scope (a pending tightening rule, a dangling own-action rule).
     floor: bool = False
 
     def verdict(self) -> Verdict:
@@ -159,7 +194,10 @@ _Judge = Callable[[RuleCondition, bool], Outcome | None]
 
 
 def _base_source(rule: GuardrailRule) -> Source:
-    return "row" if specificity(rule.scope) == 4 else "rule"
+    spec = specificity(rule.scope)
+    if spec == 5:
+        return "own_action"
+    return "row" if spec == 4 else "rule"
 
 
 def _loosens(then: State, rule: GuardrailRule) -> bool:
@@ -180,16 +218,20 @@ def _can_tighten(rule: GuardrailRule) -> bool:
 
 
 def _risk_cleared(rule: GuardrailRule) -> bool:
-    """Whether the rule may say `auto` on a destructive or irreversible call."""
-    return specificity(rule.scope) == 4 and rule.risk_acknowledged
+    """Whether the rule may say `auto` on a destructive or irreversible call:
+    a tool or own-action row the owner acknowledged the risk on."""
+    return specificity(rule.scope) >= 4 and rule.risk_acknowledged
 
 
-def _own(rule: GuardrailRule, effective: bool, judge: _Judge, *, risky: bool) -> _Candidate | None:
+def _own(
+    rule: GuardrailRule, effective: bool, judge: _Judge, *, risky: bool, dangling: bool
+) -> _Candidate | None:
     """One applicable rule's own verdict, before precedence. On a risky call
     an `auto` condition of a rule not cleared for it does not match: it
-    would be capped anyway, and as a match it would outrank other rows."""
+    would be capped anyway, and as a match it would outrank other rows. A
+    dangling own-action rule is a doubt floor, never a match."""
     spec = specificity(rule.scope)
-    if rule.scope.own_action is not None:
+    if dangling:
         state = stricter("approval", rule.state or "approval")
         return _Candidate(spec, False, state, rule, "doubt", floor=True)
     outcomes = [
@@ -231,6 +273,7 @@ _SOURCE_ORDER: dict[str, int] = {
     "strict": 2,
     "risk_floor": 3,
     "row": 4,
+    "own_action": 4,
     "rule": 5,
 }
 
@@ -261,6 +304,18 @@ def _cap_risk(c: _Candidate) -> _Candidate:
     return _Candidate(c.spec, c.matched, "approval", c.rule, "risk_floor", c.floor)
 
 
+def _known_own(gs: GuardrailSet, rule: GuardrailRule) -> frozenset[str]:
+    """The rule's own action, when the set has it on the rule's own
+    connection and tool; empty otherwise (the rule dangles)."""
+    ref = rule.scope.own_action
+    for action in gs.own_actions:
+        if action.id == ref:
+            if (action.connection, action.tool) == (rule.scope.connection, rule.scope.tool):
+                return frozenset({ref})
+            break
+    return frozenset()
+
+
 def _resolve(
     gs: GuardrailSet,
     statuses: Mapping[str, RuleStatus],
@@ -270,13 +325,28 @@ def _resolve(
     tier: RiskTier,
     right: str,
     judge: _Judge,
+    own_actions: frozenset[str],
 ) -> Verdict:
     kinds = kinds_of(tier, right)
     cands: list[_Candidate] = []
     for rule in gs.rules:
-        if not rule_applies(rule, connection=connection, tool=tool, kinds=kinds):
+        known = _known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
+        if not rule_applies(
+            rule,
+            connection=connection,
+            tool=tool,
+            kinds=kinds,
+            own_actions=own_actions,
+            known_own=known,
+        ):
             continue
-        cand = _own(rule, in_effect(rule, statuses.get(rule.id)), judge, risky=tier in _RISKY)
+        cand = _own(
+            rule,
+            in_effect(rule, statuses.get(rule.id)),
+            judge,
+            risky=tier in _RISKY,
+            dangling=rule.scope.own_action is not None and not known,
+        )
         if cand is not None:
             cands.append(cand)
 
@@ -303,7 +373,8 @@ def _resolve(
     if best.rule.yields_to_conditions:
         for c in matched:
             best = _pick(best, c)
-    # Pending tightening rules and Stage 2 slots hold whatever their scope.
+    # Pending tightening rules and dangling own-action rules hold whatever
+    # their scope.
     for c in cands:
         if c.floor:
             best = _pick(best, c)
@@ -333,6 +404,7 @@ def evaluate_rules(
         tier=facts.tier,
         right=facts.right,
         judge=judge,
+        own_actions=facts.own_actions,
     )
 
 
@@ -344,10 +416,14 @@ def static_state(
     tool: str,
     tier: RiskTier,
     right: str,
+    own_action: str | None = None,
 ) -> Verdict:
     """The verdict from the unconditional parts only, for offering a tool
     and showing its row: conditions are ignored, so a `never` that depends
-    on the call's arguments does not hide the tool."""
+    on the call's arguments does not hide the tool. The rules of known own
+    actions are ignored too (an own action is a subset of the tool's
+    calls), except `own_action`'s: with it, the row of that own action (a
+    call of `tool` that is that own action)."""
     return _resolve(
         gs,
         statuses,
@@ -356,6 +432,7 @@ def static_state(
         tier=tier,
         right=right,
         judge=lambda _cond, _loosens: None,
+        own_actions=frozenset() if own_action is None else frozenset({own_action}),
     )
 
 
