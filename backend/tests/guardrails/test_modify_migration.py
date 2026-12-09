@@ -447,9 +447,11 @@ async def test_a_confirmation_holds_where_nothing_was_lifted(conn: AsyncConnecti
     assert await _holds(db, world)
 
 
-async def test_the_chain_ends_at_0166() -> None:
+async def test_the_chain_runs_through_0166() -> None:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(Config(str(_VERSIONS.parents[1] / "alembic.ini")))
-    assert script.get_heads() == ["0166"]
+    heads = script.get_heads()
+    assert len(heads) == 1
+    assert "0166" in {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}

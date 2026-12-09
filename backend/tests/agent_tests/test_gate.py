@@ -185,6 +185,7 @@ async def _version_count(app_session: AppSessionFactory, agent_id: uuid.UUID) ->
 #: own `origin` through; its callers are listed as well.
 _EXPECTED_ORIGINS = {
     "agent/assistant.py": ["system", "system", "system"],
+    "agents/hire_copy.py": ["person"],
     "api/v1/agents_write.py": ["<origin>", "person", "person", "rollback", "system"],
     "capas/service.py": ["system", "system"],
     "copilot/builder.py": ["person"],
