@@ -127,9 +127,11 @@ export function WasDarfErSection({
   const [editing, setEditing] = useState<string | null>(null);
   const [interpreting, setInterpreting] = useState<ReadonlySet<string>>(new Set());
   const [proposals, setProposals] = useState<Record<string, RuleDraft | "not_understood">>({});
-  // The status each changed rule had when it changed: until a new one
-  // arrives, the old one is about an earlier version.
-  const [changedAt, setChangedAt] = useState<Record<string, RuleStatus | null>>({});
+  // The `statuses` map that was current when each rule changed: until a
+  // new map arrives (the save's answer, a poll), its entry is about an
+  // earlier version of the rule. By the map, not the entry: an answer may
+  // share an unchanged entry structurally.
+  const [changedAt, setChangedAt] = useState<Record<string, Record<string, RuleStatus>>>({});
   const [confirm, setConfirm] = useState<{
     next: GuardrailSet;
     ruleId: string;
@@ -145,13 +147,12 @@ export function WasDarfErSection({
   const markChanged = (ids: string[]) =>
     setChangedAt((prev) => {
       const next = { ...prev };
-      for (const id of ids) next[id] = statuses[id] ?? null;
+      for (const id of ids) next[id] = statuses;
       return next;
     });
 
   /** Whether the status of rule `id` is about an earlier version of it. */
-  const isStale = (id: string) =>
-    changedAt[id] !== undefined && (statuses[id] ?? null) === changedAt[id];
+  const isStale = (id: string) => changedAt[id] === statuses;
 
   /** Hands `next` on, unless `rule` now lets a deleting action run on its
    *  own: then only after the warning. `changed` are the rules whose
@@ -338,10 +339,11 @@ export function WasDarfErSection({
                   onCancelEdit={() => setEditing(null)}
                   onSave={(next) => {
                     setEditing(null);
-                    commit(replaceRule(rule.id, next), next, [rule.id]);
+                    const own: GuardrailRule = { ...next, origin: "user" };
+                    commit(replaceRule(rule.id, own), own, [rule.id]);
                   }}
                   onAccept={() => {
-                    const next = { ...rule, accepted: true };
+                    const next: GuardrailRule = { ...rule, accepted: true, origin: "user" };
                     commit(replaceRule(rule.id, next), next);
                   }}
                   onAcceptProposal={(draft) => {
@@ -351,7 +353,10 @@ export function WasDarfErSection({
                       text: rule.text,
                       understoodAs: draft.understoodAsDe,
                       accepted: true,
-                      origin: rule.origin,
+                      // The person's acceptance: theirs, and never with a
+                      // risk acknowledgement they did not give.
+                      origin: "user",
+                      riskAcknowledged: false,
                     };
                     setProposals((prev) => {
                       const out = { ...prev };
@@ -361,7 +366,7 @@ export function WasDarfErSection({
                     commit(replaceRule(rule.id, next), next, [rule.id]);
                   }}
                   onScopeChange={(scope) => {
-                    const next = { ...rule, scope };
+                    const next: GuardrailRule = { ...rule, scope, origin: "user" };
                     commit(replaceRule(rule.id, next), next, [rule.id]);
                     if (isTextOnly(rule)) interpret(next);
                   }}
@@ -441,6 +446,7 @@ export function WasDarfErSection({
             <AlertDialogAction
               onClick={() => {
                 if (!confirm) return;
+                markChanged(confirm.changed);
                 onChange({
                   ...confirm.next,
                   rules: confirm.next.rules.map((r) =>

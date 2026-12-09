@@ -14,6 +14,7 @@ import {
   offeredOps,
   opLabel,
   scopeFields,
+  UI_OPS_BY_TYPE,
   understoodAs,
   type ConnectionActions,
   type FieldOption,
@@ -35,6 +36,9 @@ interface Draft {
   value: string;
   value2: string;
   then: State;
+  /** A stored comparison the form does not offer (a migrated `lte`): kept
+   *  while it and its field stay as they are. */
+  legacy?: { op: Op; field: string };
 }
 
 let nextKey = 0;
@@ -58,7 +62,17 @@ function draftOf(cond: RuleCondition, ruleState: State | null): Draft {
     value: between ? toText((cond.value as unknown[])[0]) : toText(cond.value),
     value2: between ? toText((cond.value as unknown[])[1]) : "",
     then: cond.then ?? ruleState ?? "approval",
+    legacy: UI_OPS_BY_TYPE[cond.type].includes(cond.op)
+      ? undefined
+      : { op: cond.op, field: fieldKey(cond.field) },
   };
+}
+
+/** Whether row `d` may keep its comparison: one the form offers for its
+ *  field, its then and the base state -- or its unchanged legacy one. */
+function opAllowed(d: Draft, field: FieldOption, state: State | null): boolean {
+  if (d.legacy && d.legacy.op === d.op && d.legacy.field === d.field) return true;
+  return offeredOps(field, d.then, state).includes(d.op);
 }
 
 const INPUT =
@@ -127,6 +141,7 @@ export function RuleEditForm({
   const built = rows.map((d) => {
     const field = byKey.get(d.field);
     if (!field) return null;
+    if (!opAllowed(d, field, state)) return null;
     const value = conditionValue(d, field);
     if (value === undefined) return null;
     const cond: RuleCondition = {
@@ -149,6 +164,8 @@ export function RuleEditForm({
       state,
       conditions: built as RuleCondition[],
       accepted: true,
+      // The person's edit: theirs from now on.
+      origin: "user",
     };
     next.understoodAs = understoodAs(next, catalog)[0];
     onDone(next);
@@ -287,6 +304,17 @@ export function RuleEditForm({
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden />
               </button>
+              {field && !opAllowed(d, field, state) && (
+                <span
+                  className="basis-full text-[11px] sm:pl-[7.5rem]"
+                  style={{ color: "var(--status-warning)" }}
+                >
+                  {t(
+                    "This comparison is not allowed here: on an address it would let too much through.",
+                    "Dieser Vergleich ist hier nicht erlaubt: bei einer Adresse ließe er zu viel durch.",
+                  )}
+                </span>
+              )}
             </div>
           );
         })}

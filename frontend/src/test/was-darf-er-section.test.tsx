@@ -55,12 +55,12 @@ function Harness({
   );
 }
 
+function withLang(node: React.ReactNode) {
+  return <LanguageProvider>{node}</LanguageProvider>;
+}
+
 function renderSection(props: HarnessProps) {
-  return render(
-    <LanguageProvider>
-      <Harness {...props} />
-    </LanguageProvider>,
-  );
+  return render(withLang(<Harness {...props} />));
 }
 
 function row(tool: string): HTMLElement {
@@ -108,7 +108,7 @@ describe("WasDarfErSection", () => {
       expect(screen.getByRole("button", { name: chip })).toBeInTheDocument();
     }
     expect(screen.getByText("Lesen ist immer erlaubt")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Aktion/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Aktion" })).toBeInTheDocument();
   });
 
   it("renders in English with locale en", async () => {
@@ -179,8 +179,8 @@ describe("WasDarfErSection", () => {
   it("read rows offer only 'Nie'", async () => {
     renderSection({ initial: { basic: "ausgewogen", rules: [] } });
     await screen.findByText("Was darf er?");
-    fireEvent.click(screen.getByRole("button", { name: /Aktion/ }));
-    fireEvent.click(await screen.findByRole("option", { name: /Mail lesen/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail lesen/ }));
     const read = row("mail_read");
     expect(within(read).getByRole("radio", { name: /Nie/ })).toBeInTheDocument();
     expect(within(read).queryByRole("radio", { name: /Selbstständig/ })).toBeNull();
@@ -384,6 +384,210 @@ describe("WasDarfErSection", () => {
     expect(within(screen.getByTestId("rule-card-x")).getByText(/wird geprüft/)).toBeInTheDocument();
   });
 
+  it("a new status map ends 'wird geprüft', even with the same status object", async () => {
+    const checkable: RuleStatus = { check: "checkable", detail: {} };
+    const props: HarnessProps = {
+      initial: {
+        basic: "ausgewogen",
+        rules: [
+          rule({
+            id: "x",
+            scope: { connection: "email", kind: "outward" },
+            state: "never",
+            text: "x",
+          }),
+        ],
+      },
+      statuses: { x: checkable },
+    };
+    const { rerender } = renderSection(props);
+    const card = await screen.findByTestId("rule-card-x");
+    fireEvent.click(within(card).getByRole("button", { name: "Bearbeiten" }));
+    fireEvent.click(within(card).getByRole("radio", { name: /Mit Freigabe/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Fertig" }));
+    expect(within(screen.getByTestId("rule-card-x")).getByText(/wird geprüft/)).toBeInTheDocument();
+    // The save's answer: a new map, its entry shared structurally.
+    rerender(withLang(<Harness {...props} statuses={{ x: checkable }} />));
+    const after = screen.getByTestId("rule-card-x");
+    expect(within(after).queryByText(/wird geprüft/)).toBeNull();
+    expect(within(after).getByText(/prüfbar/)).toBeInTheDocument();
+  });
+
+  it("editing a migrated rule makes it the person's own", async () => {
+    const onChange = vi.fn();
+    renderSection({
+      initial: {
+        basic: "ausgewogen",
+        rules: [
+          rule({
+            id: "m",
+            scope: { connection: "email", kind: "outward" },
+            state: "never",
+            origin: "migrated",
+          }),
+        ],
+      },
+      onChange,
+    });
+    const card = await screen.findByTestId("rule-card-m");
+    fireEvent.click(within(card).getByRole("button", { name: "Bearbeiten" }));
+    fireEvent.click(within(card).getByRole("radio", { name: /Mit Freigabe/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Fertig" }));
+    expect(lastSet(onChange).rules[0]).toMatchObject({ state: "approval", origin: "user" });
+  });
+
+  it("accepting a rule or changing its scope makes it the person's own", async () => {
+    const onChange = vi.fn();
+    renderSection({
+      initial: {
+        basic: "ausgewogen",
+        rules: [
+          rule({
+            id: "c",
+            scope: { connection: "email", kind: "outward" },
+            state: "approval",
+            origin: "copilot",
+            accepted: false,
+          }),
+        ],
+      },
+      onChange,
+    });
+    const card = await screen.findByTestId("rule-card-c");
+    fireEvent.click(within(card).getByRole("button", { name: "Übernehmen" }));
+    expect(lastSet(onChange).rules[0]).toMatchObject({ accepted: true, origin: "user" });
+  });
+
+  it("accepting a proposal for an approval-card rule makes it the person's own", async () => {
+    const onChange = vi.fn();
+    renderSection({
+      initial: {
+        basic: "ausgewogen",
+        rules: [
+          rule({
+            id: "t1",
+            scope: { connection: "email" },
+            text: "nur werktags",
+            accepted: false,
+            origin: "approval_card",
+          }),
+        ],
+      },
+      statuses: {
+        t1: {
+          check: "pending",
+          detail: {},
+          interpretation: {
+            rule: {
+              id: "r-x",
+              scope: { connection: "email", tool: "mail_send" },
+              state: "approval",
+              conditions: [],
+              accepted: false,
+              origin: "approval_card",
+            },
+            understood_as_de: "Mail senden (E-Mail): mit Freigabe",
+            understood_as_en: "Mail senden (E-Mail): with approval",
+            via: "model",
+            hints: [],
+          },
+        },
+      },
+      onChange,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Übernehmen" }));
+    expect(lastSet(onChange).rules[0]).toMatchObject({
+      id: "t1",
+      state: "approval",
+      accepted: true,
+      origin: "user",
+    });
+  });
+
+  it("a proposal never brings its own risk acknowledgement", async () => {
+    const onChange = vi.fn();
+    renderSection({
+      initial: {
+        basic: "ausgewogen",
+        rules: [
+          rule({ id: "t1", scope: { connection: "email" }, text: "löschen ok", accepted: false }),
+        ],
+      },
+      statuses: {
+        t1: {
+          check: "pending",
+          detail: {},
+          interpretation: {
+            rule: {
+              id: "r-x",
+              scope: { connection: "email", tool: "mail_delete" },
+              state: "auto",
+              conditions: [],
+              accepted: false,
+              origin: "user",
+              risk_acknowledged: true,
+            },
+            understood_as_de: "Mail löschen (E-Mail): selbstständig",
+            understood_as_en: "Mail löschen (E-Mail): on its own",
+            via: "model",
+            hints: [],
+          },
+        },
+      },
+      onChange,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Übernehmen" }));
+    expect(
+      await screen.findByText(
+        "Diese Aktion löscht oder ist nicht umkehrbar. Wirklich ohne Freigabe?",
+      ),
+    ).toBeInTheDocument();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("a change confirmed in the warning is checked again", async () => {
+    const onChange = vi.fn();
+    renderSection({
+      initial: {
+        basic: "ausgewogen",
+        rules: [
+          rule({
+            id: "d",
+            scope: { connection: "email", tool: "mail_delete" },
+            state: "never",
+            text: "d",
+          }),
+        ],
+      },
+      statuses: { d: { check: "checkable", detail: {} } },
+      onChange,
+    });
+    const card = await screen.findByTestId("rule-card-d");
+    fireEvent.click(within(card).getByRole("button", { name: "Bearbeiten" }));
+    fireEvent.click(within(card).getByRole("radio", { name: /Selbstständig/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Fertig" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ja, ohne Freigabe" }));
+    expect(lastSet(onChange).rules[0]).toMatchObject({ state: "auto", riskAcknowledged: true });
+    expect(within(screen.getByTestId("rule-card-d")).getByText(/wird geprüft/)).toBeInTheDocument();
+  });
+
+  it("the tiles move with the arrow keys", async () => {
+    const onChange = vi.fn();
+    renderSection({ initial: { basic: "ausgewogen", rules: [] }, onChange });
+    const tiles = await screen.findByRole("radiogroup", { name: "Ausgangspunkt" });
+    const balanced = within(tiles).getByRole("radio", { name: /Ausgewogen/ });
+    expect(balanced).toHaveAttribute("tabindex", "0");
+    expect(within(tiles).getByRole("radio", { name: /Vorsichtig/ })).toHaveAttribute(
+      "tabindex",
+      "-1",
+    );
+    fireEvent.keyDown(balanced, { key: "ArrowRight" });
+    expect(lastSet(onChange).basic).toBe("selbststaendig");
+    expect(within(tiles).getByRole("radio", { name: /Selbstständig/ })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(lastSet(onChange).basic).toBe("vorsichtig");
+  });
+
   it("an unread scoped rule says the system needs approval for everything", async () => {
     renderSection({
       initial: {
@@ -550,8 +754,8 @@ describe("WasDarfErSection", () => {
   it("'In eigenen Worten beschreiben' focuses the free text for that system", async () => {
     renderSection({ initial: { basic: "ausgewogen", rules: [] } });
     await screen.findByText("Was darf er?");
-    fireEvent.click(screen.getByRole("button", { name: /Aktion/ }));
-    fireEvent.click(await screen.findByRole("option", { name: /In eigenen Worten beschreiben/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
+    fireEvent.click(await screen.findByRole("button", { name: /In eigenen Worten beschreiben/ }));
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: /Was soll er dürfen/ })).toHaveFocus(),
     );

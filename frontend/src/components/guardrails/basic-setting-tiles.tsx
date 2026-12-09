@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { BasicSetting } from "@/lib/guardrail-rules";
@@ -15,6 +16,7 @@ export function BasicSettingTiles({
   readonly?: boolean;
 }) {
   const t = useT();
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const tiles: { value: BasicSetting; label: string; hint: string }[] = [
     {
       value: "vorsichtig",
@@ -48,7 +50,7 @@ export function BasicSettingTiles({
         aria-label={t("Starting point", "Ausgangspunkt")}
         className="grid gap-2 sm:grid-cols-3"
       >
-        {tiles.map((tile) => {
+        {tiles.map((tile, index) => {
           const on = tile.value === value;
           const body = (
             <>
@@ -84,7 +86,25 @@ export function BasicSettingTiles({
               type="button"
               role="radio"
               aria-checked={on}
+              // A radio group: one tab stop, the arrow keys move and pick.
+              tabIndex={on ? 0 : -1}
+              ref={(el) => {
+                buttons.current[index] = el;
+              }}
               onClick={() => onChange(tile.value)}
+              onKeyDown={(e) => {
+                const step =
+                  e.key === "ArrowRight" || e.key === "ArrowDown"
+                    ? 1
+                    : e.key === "ArrowLeft" || e.key === "ArrowUp"
+                      ? -1
+                      : 0;
+                if (step === 0) return;
+                e.preventDefault();
+                const next = (index + step + tiles.length) % tiles.length;
+                onChange(tiles[next].value);
+                buttons.current[next]?.focus();
+              }}
               className={cn(className, "cursor-pointer hover:bg-accent/40")}
             >
               {body}

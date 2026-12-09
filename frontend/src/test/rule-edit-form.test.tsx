@@ -90,6 +90,36 @@ describe("RuleEditForm", () => {
     expect(options()).toEqual(["ist", "endet auf"]);
   });
 
+  it("blocks Fertig when a stricter base state makes 'enthält' on an address loosen", async () => {
+    renderForm(
+      rule({
+        id: "c",
+        scope: { connection: "email", tool: "mail_send" },
+        state: "auto",
+        conditions: [
+          {
+            field: { source: "arg", path: "to" },
+            type: "text",
+            op: "contains",
+            value: "firma",
+            then: "approval",
+          },
+        ],
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("radio", { name: /Nie/ }));
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
+    open("Vergleich");
+    expect(options()).toEqual(["ist", "endet auf"]);
+  });
+
+  it("keeps an unchanged legacy comparison, but not a changed one back to it", async () => {
+    const { onDone } = renderForm(AMOUNT_RULE);
+    fireEvent.click(screen.getByRole("button", { name: "Fertig" }));
+    expect((onDone.mock.calls[0][0] as GuardrailRule).conditions[0].op).toBe("lte");
+  });
+
   it("offers only the checkable fields of the scope", async () => {
     renderForm(AMOUNT_RULE);
     open("Feld");

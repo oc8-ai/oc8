@@ -29,14 +29,40 @@ describe("ActionList", () => {
     window.localStorage.setItem("oc8-lang", "de");
   });
 
-  it("groups the actions by connection, reads left out until added", async () => {
+  it("groups the actions by connection and counts all of them, reads collapsed", async () => {
     renderList();
     const mail = await screen.findByTestId("action-group-email");
     expect(within(mail).getByText("E-Mail")).toBeInTheDocument();
+    expect(within(mail).getByText("4 Aktionen")).toBeInTheDocument();
     expect(within(mail).getByText("Mail senden")).toBeInTheDocument();
     expect(within(mail).queryByText("Mail lesen")).toBeNull();
+    fireEvent.click(within(mail).getByRole("button", { name: "Lesende Aktionen anzeigen (1)" }));
+    const read = within(mail).getByTestId("action-row-email-mail_read");
+    expect(within(read).getByRole("radio", { name: /Nie/ })).toBeInTheDocument();
     const odoo = screen.getByTestId("action-group-odoo");
     expect(within(odoo).getByText("Rechnung senden")).toBeInTheDocument();
+  });
+
+  it("shows the first rows of a large system and 'Alle N anzeigen' for the rest", async () => {
+    const big: ConnectionActions = {
+      ...MAIL,
+      connection: "big",
+      label: "Groß",
+      actions: Array.from({ length: 15 }, (_, i) => ({
+        tool: `w${String(i).padStart(2, "0")}`,
+        label: `Schreiben ${i}`,
+        kind: "write" as const,
+        tier: "write" as const,
+        right: "modify",
+        fields: [],
+      })),
+    };
+    renderList({ catalog: [big] });
+    const group = await screen.findByTestId("action-group-big");
+    expect(within(group).getByText("15 Aktionen")).toBeInTheDocument();
+    expect(within(group).queryByTestId("action-row-big-w14")).toBeNull();
+    fireEvent.click(within(group).getByRole("button", { name: "Alle 15 anzeigen" }));
+    expect(within(group).getByTestId("action-row-big-w14")).toBeInTheDocument();
   });
 
   it("shows a read row once a rule names it", async () => {
@@ -63,24 +89,26 @@ describe("ActionList", () => {
     expect(within(send).getByText("· 1 Regel")).toBeInTheDocument();
   });
 
-  it("+ Aktion lists the functions not shown yet, searchable, and adds one", async () => {
+  it("+ Aktion lists the functions not shown yet, searchable, and reveals one", async () => {
     renderList();
-    fireEvent.click(screen.getByRole("button", { name: /Aktion/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
     expect(await screen.findByText("Aus den Funktionen von E-Mail wählen")).toBeInTheDocument();
     expect(screen.getByText("Aus den Funktionen von Odoo wählen")).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /Mail senden/ })).toBeNull();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Mail senden/ })).toBeNull();
     fireEvent.change(screen.getByPlaceholderText("Funktion suchen …"), {
       target: { value: "kontakt" },
     });
-    expect(screen.queryByRole("option", { name: /Mail lesen/ })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: /Kontakt lesen/ }));
+    expect(screen.queryByRole("button", { name: /Mail lesen/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Kontakt lesen/ }));
     expect(await screen.findByTestId("action-row-odoo-partner_read")).toBeInTheDocument();
   });
 
   it("'In eigenen Worten beschreiben' hands over to the free text", async () => {
     const { onDescribe } = renderList({ catalog: [MAIL] });
-    fireEvent.click(screen.getByRole("button", { name: /Aktion/ }));
-    fireEvent.click(await screen.findByRole("option", { name: /In eigenen Worten beschreiben/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
+    fireEvent.click(await screen.findByRole("button", { name: /In eigenen Worten beschreiben/ }));
     expect(onDescribe).toHaveBeenCalledWith({ connection: "email" });
   });
 

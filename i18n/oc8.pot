@@ -3725,6 +3725,9 @@ msgstr ""
 msgid "Hide chats"
 msgstr ""
 
+msgid "Hide reading actions"
+msgstr ""
+
 msgid "Hide the text"
 msgstr ""
 
@@ -6959,6 +6962,9 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
+msgid "Show all {n}"
+msgstr ""
+
 msgid "Show archived"
 msgstr ""
 
@@ -6974,6 +6980,9 @@ msgstr ""
 msgid "Show earlier"
 msgstr ""
 
+msgid "Show fewer"
+msgstr ""
+
 msgid "Show older"
 msgstr ""
 
@@ -6981,6 +6990,9 @@ msgid "Show organisation-wide documents to everyone"
 msgstr ""
 
 msgid "Show questions"
+msgstr ""
+
+msgid "Show reading actions ({n})"
 msgstr ""
 
 msgid "Show source"
@@ -8151,6 +8163,9 @@ msgid "This chat no longer exists. Start a new one."
 msgstr ""
 
 msgid "This company has not defined any roles of its own. As long as everybody may do everything, you do not need any."
+msgstr ""
+
+msgid "This comparison is not allowed here: on an address it would let too much through."
 msgstr ""
 
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."

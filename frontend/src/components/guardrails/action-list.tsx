@@ -15,38 +15,61 @@ import {
 import { StatePill, StateWord } from "@/components/guardrails/state-meta";
 import { STATES } from "@/components/guardrails/state-words";
 
-/** At most this many changing actions of a system show without being
- *  added; a larger system shows only the rows a rule names. */
-const DEFAULT_ROWS = 12;
+/** A large system shows this many changing actions until "Alle N
+ *  anzeigen"; rows a rule names show anyway. */
+const FIRST_ROWS = 12;
 
-function rowKey(connection: string, tool: string): string {
-  return `${connection}\u0000${tool}`;
+/** Whether a rule names the action, or the admin holds it: such a row is
+ *  always shown. */
+function pinned(set: GuardrailSet, connection: string, action: ActionEntry): boolean {
+  return (
+    Boolean(action.locked) ||
+    set.rules.some((r) => r.scope.connection === connection && r.scope.tool === action.tool)
+  );
 }
 
-/** Which actions show: every changing one (of a system that is not too
- *  large), every one a rule names, and every one the person added. */
-function shownActions(
+interface Group {
+  conn: ConnectionActions;
+  changing: ActionEntry[];
+  reads: ActionEntry[];
+  /** The rows shown now. */
+  rows: ActionEntry[];
+  /** The rows "+ Aktion" can reveal. */
+  hidden: ActionEntry[];
+}
+
+function group(
   set: GuardrailSet,
   conn: ConnectionActions,
-  added: ReadonlySet<string>,
-): ActionEntry[] {
+  showAll: boolean,
+  showReads: boolean,
+): Group {
   const changing = conn.actions.filter((a) => a.kind !== "read");
-  const small = changing.length <= DEFAULT_ROWS;
-  return conn.actions.filter((a) => {
-    if (added.has(rowKey(conn.connection, a.tool))) return true;
-    const row = rowState(set, conn.connection, a);
-    if (row.source === "row" || a.locked) return true;
-    if (set.rules.some((r) => r.scope.connection === conn.connection && r.scope.tool === a.tool)) {
-      return true;
-    }
-    return small && a.kind !== "read";
+  const reads = conn.actions.filter((a) => a.kind === "read");
+  const first = new Set(changing.slice(0, FIRST_ROWS));
+  const rows = conn.actions.filter((a) => {
+    if (pinned(set, conn.connection, a)) return true;
+    if (a.kind === "read") return showReads;
+    return showAll || first.has(a);
   });
+  const shown = new Set(rows);
+  return { conn, changing, reads, rows, hidden: conn.actions.filter((a) => !shown.has(a)) };
+}
+
+function toggled(prev: ReadonlySet<string>, key: string, on: boolean): Set<string> {
+  const next = new Set(prev);
+  if (on) next.add(key);
+  else next.delete(key);
+  return next;
 }
 
 /** The actions of the agent's systems, grouped by system: each row's state
  *  as three pills (a read row offers only "Nie"), muted with "aus
- *  Grundeinstellung" while it follows the basic setting. "+ Aktion" adds a
- *  function not shown yet, or hands over to the free text. */
+ *  Grundeinstellung" while it follows the basic setting. A large system
+ *  shows its first rows and "Alle N anzeigen"; the reading actions are
+ *  collapsed until opened. Which rows are open is only the view: every
+ *  setting lives in `set`. "+ Aktion" reveals a function not shown yet, or
+ *  hands over to the free text. */
 export function ActionList({
   set,
   catalog,
@@ -62,19 +85,30 @@ export function ActionList({
   onDescribe: (scope: RuleScope) => void;
 }) {
   const t = useT();
-  const [added, setAdded] = useState<Set<string>>(new Set());
+  const [showAll, setShowAll] = useState<ReadonlySet<string>>(new Set());
+  const [showReads, setShowReads] = useState<ReadonlySet<string>>(new Set());
   const groups = useMemo(
-    () => catalog.map((conn) => ({ conn, rows: shownActions(set, conn, added) })),
-    [catalog, set, added],
-  );
-  const hidden = useMemo(
     () =>
-      catalog.map((conn) => {
-        const shown = new Set(groups.find((g) => g.conn === conn)?.rows.map((a) => a.tool));
-        return { conn, actions: conn.actions.filter((a) => !shown.has(a.tool)) };
-      }),
-    [catalog, groups],
+      catalog.map((conn) =>
+        group(
+          set,
+          conn,
+          readonly || showAll.has(conn.connection),
+          readonly || showReads.has(conn.connection),
+        ),
+      ),
+    [catalog, set, readonly, showAll, showReads],
   );
+
+  const reveal = (connection: string, action: ActionEntry) => {
+    if (action.kind === "read") setShowReads((prev) => toggled(prev, connection, true));
+    else setShowAll((prev) => toggled(prev, connection, true));
+    requestAnimationFrame(() =>
+      document
+        .querySelector(`[data-testid="action-row-${connection}-${action.tool}"]`)
+        ?.scrollIntoView?.({ block: "nearest" }),
+    );
+  };
 
   return (
     <div>
@@ -89,33 +123,72 @@ export function ActionList({
         )}
       </div>
       <div className="overflow-hidden rounded-md border border-border/70">
-        {groups.map(({ conn, rows }) => (
-          <div key={conn.connection} data-testid={`action-group-${conn.connection}`}>
-            <div className="flex items-center gap-2 border-b border-border/70 bg-background/30 px-3 py-2 text-[11px] uppercase tracking-wider text-muted-foreground">
-              <span className="grid h-5 w-5 place-items-center rounded-md bg-primary/15 text-primary">
-                <Plug className="h-3 w-3" aria-hidden />
-              </span>
-              <span className="text-xs font-medium normal-case tracking-normal text-foreground">
-                {conn.label}
-              </span>
-              <span className="ml-auto normal-case tracking-normal">
-                {rows.length === 1
-                  ? t("1 action", "1 Aktion")
-                  : t("{n} actions", "{n} Aktionen").replace("{n}", String(rows.length))}
-              </span>
+        {groups.map(({ conn, changing, reads, rows }) => {
+          const all = showAll.has(conn.connection);
+          const readsOpen = showReads.has(conn.connection);
+          return (
+            <div key={conn.connection} data-testid={`action-group-${conn.connection}`}>
+              <div className="flex items-center gap-2 border-b border-border/70 bg-background/30 px-3 py-2 text-[11px] uppercase tracking-wider text-muted-foreground">
+                <span className="grid h-5 w-5 place-items-center rounded-md bg-primary/15 text-primary">
+                  <Plug className="h-3 w-3" aria-hidden />
+                </span>
+                <span className="text-xs font-medium normal-case tracking-normal text-foreground">
+                  {conn.label}
+                </span>
+                <span className="ml-auto normal-case tracking-normal">
+                  {conn.actions.length === 1
+                    ? t("1 action", "1 Aktion")
+                    : t("{n} actions", "{n} Aktionen").replace("{n}", String(conn.actions.length))}
+                </span>
+              </div>
+              {rows.map((action) => (
+                <ActionRow
+                  key={action.tool}
+                  set={set}
+                  connection={conn.connection}
+                  action={action}
+                  readonly={readonly}
+                  onSetRow={onSetRow}
+                />
+              ))}
+              {!readonly && (changing.length > FIRST_ROWS || reads.length > 0) && (
+                <div className="flex flex-wrap gap-3 border-b border-border/60 px-3 py-2 text-xs">
+                  {changing.length > FIRST_ROWS && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAll((prev) => toggled(prev, conn.connection, !all))}
+                      className="text-primary hover:underline"
+                    >
+                      {all
+                        ? t("Show fewer", "Weniger anzeigen")
+                        : t("Show all {n}", "Alle {n} anzeigen").replace(
+                            "{n}",
+                            String(changing.length),
+                          )}
+                    </button>
+                  )}
+                  {reads.length > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={readsOpen}
+                      onClick={() =>
+                        setShowReads((prev) => toggled(prev, conn.connection, !readsOpen))
+                      }
+                      className="text-primary hover:underline"
+                    >
+                      {readsOpen
+                        ? t("Hide reading actions", "Lesende Aktionen ausblenden")
+                        : t(
+                            "Show reading actions ({n})",
+                            "Lesende Aktionen anzeigen ({n})",
+                          ).replace("{n}", String(reads.length))}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-            {rows.map((action) => (
-              <ActionRow
-                key={action.tool}
-                set={set}
-                connection={conn.connection}
-                action={action}
-                readonly={readonly}
-                onSetRow={onSetRow}
-              />
-            ))}
-          </div>
-        ))}
+          );
+        })}
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
         <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -124,10 +197,8 @@ export function ActionList({
         </p>
         {!readonly && (
           <AddAction
-            hidden={hidden}
-            onAdd={(connection, tool) =>
-              setAdded((prev) => new Set(prev).add(rowKey(connection, tool)))
-            }
+            hidden={groups.map((g) => ({ conn: g.conn, actions: g.hidden }))}
+            onAdd={reveal}
             onDescribe={onDescribe}
           />
         )}
@@ -239,7 +310,7 @@ function AddAction({
   onDescribe,
 }: {
   hidden: { conn: ConnectionActions; actions: ActionEntry[] }[];
-  onAdd: (connection: string, tool: string) => void;
+  onAdd: (connection: string, action: ActionEntry) => void;
   onDescribe: (scope: RuleScope) => void;
 }) {
   const t = useT();
@@ -280,7 +351,7 @@ function AddAction({
             className="flex h-9 w-full bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
           />
         </div>
-        <div role="listbox" className="max-h-56 overflow-y-auto py-1">
+        <div className="max-h-56 overflow-y-auto py-1">
           {hidden.map(({ conn, actions }) => {
             const found = actions.filter(match);
             return (
@@ -300,10 +371,8 @@ function AddAction({
                   <button
                     key={a.tool}
                     type="button"
-                    role="option"
-                    aria-selected={false}
                     onClick={() => {
-                      onAdd(conn.connection, a.tool);
+                      onAdd(conn.connection, a);
                       setOpen(false);
                       setQuery("");
                     }}
@@ -321,8 +390,6 @@ function AddAction({
         <div className="p-1">
           <button
             type="button"
-            role="option"
-            aria-selected={false}
             onClick={() => {
               setOpen(false);
               onDescribe(describeScope);
