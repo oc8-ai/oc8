@@ -104,9 +104,6 @@ msgstr ""
 msgid "{n} rules were not saved"
 msgstr ""
 
-msgid "{n} knowledge sources"
-msgstr ""
-
 msgid "{n} selected"
 msgstr ""
 
@@ -5168,9 +5165,6 @@ msgstr ""
 msgid "not checkable → always with approval there"
 msgstr ""
 
-msgid "not carried over — no access"
-msgstr ""
-
 msgid "Not checked yet"
 msgstr ""
 
@@ -7442,9 +7436,6 @@ msgstr ""
 msgid "Suggested template"
 msgstr ""
 
-msgid "Suggestion: {decision}"
-msgstr ""
-
 msgid "Summarise this"
 msgstr ""
 
@@ -9368,13 +9359,10 @@ msgstr ""
 msgid "With approval under conditions"
 msgstr ""
 
-msgid "within … days"
-msgstr ""
-
 msgid "With triggers"
 msgstr ""
 
-msgid "within limits"
+msgid "within … days"
 msgstr ""
 
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."
@@ -9455,10 +9443,10 @@ msgstr ""
 msgid "Yes, remove them"
 msgstr ""
 
-msgid "Yes, without approval"
+msgid "Yes, use as template"
 msgstr ""
 
-msgid "Yes, use as template"
+msgid "Yes, without approval"
 msgstr ""
 
 msgid "you"
