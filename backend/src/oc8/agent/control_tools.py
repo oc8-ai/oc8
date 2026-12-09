@@ -1164,7 +1164,17 @@ FIND_TEMPLATES = NeutralTool(
                     "What the agent should do, in one or two sentences: its job, "
                     "the systems it works with, its result."
                 ),
-            }
+            },
+            "keywords_en": {
+                "type": "string",
+                "maxLength": 500,
+                "description": (
+                    "The need's key terms in English, a few words separated by "
+                    "spaces (e.g. 'invoice reminder accounting odoo'), also when "
+                    "the need is in English. Many templates are written in "
+                    "English; these words help find them."
+                ),
+            },
         },
         "required": ["need"],
     },

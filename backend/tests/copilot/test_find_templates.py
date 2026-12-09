@@ -421,11 +421,11 @@ def test_mode_prompt_mentions_find_templates_before_propose_agent() -> None:
     assert text.index("find_templates") < text.index("propose_agent")
 
 
-def _item(label: str, summary: str = "") -> Any:
+def _item(label: str, summary: str = "", kind: str = "agent") -> Any:
     from oc8.agents.template_catalog import CatalogItem
 
     return CatalogItem(
-        kind="agent",
+        kind=kind,  # type: ignore[arg-type]
         id=uuid.uuid4(),
         label=label,
         role_title="",
@@ -446,10 +446,46 @@ def _item(label: str, summary: str = "") -> Any:
 def test_the_prefilter_keeps_the_items_sharing_the_most_words() -> None:
     from oc8.copilot.template_match import _shortlist
 
-    filler = [_item(f"Helper {i}", "Waters plants") for i in range(PREFILTER_SIZE + 5)]
-    fitting = _item("Invoice checker", "Checks incoming supplier invoices")
+    filler = [
+        _item(f"Helper {i}", "Waters plants", kind="capa_available")
+        for i in range(PREFILTER_SIZE + 5)
+    ]
+    fitting = _item("Invoice checker", "Checks incoming supplier invoices", kind="capa_available")
     shortlist = _shortlist([*filler, fitting], NEED)
     assert len(shortlist) == PREFILTER_SIZE
     assert shortlist[0] is fitting
     small = filler[:3]
     assert _shortlist(small, NEED) == small, "a short catalog is embedded whole"
+
+
+def test_english_keywords_shortlist_an_english_capa_for_a_german_need() -> None:
+    """A German need shares no words with an English capa text; the need's
+    English key terms the Copilot adds (`keywords_en`) do."""
+    from oc8.copilot.template_match import _shortlist
+
+    german = "ein Agent, der eingehende Lieferantenrechnungen prüft"
+    filler = [
+        _item(f"Helper {i}", "Waters plants", kind="capa_available")
+        for i in range(PREFILTER_SIZE + 5)
+    ]
+    fitting = _item("Invoice checker", "Checks incoming supplier invoices", kind="capa_available")
+    catalog = [*filler, fitting]
+    assert fitting not in _shortlist(catalog, german), "words alone miss it"
+    assert fitting in _shortlist(catalog, german, "supplier invoice check")
+
+
+def test_agents_are_always_shortlisted_up_to_their_cap() -> None:
+    from oc8.copilot.template_match import AGENT_SHORTLIST_SIZE, _shortlist
+
+    capas = [
+        _item(f"Invoice helper {i}", "Checks incoming supplier invoices", kind="capa_installed")
+        for i in range(PREFILTER_SIZE + 5)
+    ]
+    agents = [_item(f"Colleague {i}", "Waters plants") for i in range(3)]
+    shortlist = _shortlist([*capas, *agents], NEED)
+    assert all(agent in shortlist for agent in agents), "word overlap never pushes agents out"
+    assert sum(1 for i in shortlist if i.kind == "capa_installed") == PREFILTER_SIZE
+    many = [_item(f"Colleague {i}", "Waters plants") for i in range(AGENT_SHORTLIST_SIZE + 5)]
+    fitting = _item("Invoice colleague", "Checks incoming supplier invoices")
+    capped = _shortlist([*many, fitting], NEED)
+    assert len(capped) == AGENT_SHORTLIST_SIZE and fitting in capped

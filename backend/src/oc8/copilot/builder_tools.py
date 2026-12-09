@@ -445,6 +445,7 @@ async def _find_templates(
     run: m.AgentRun,
     context: Mapping[str, Any],
     need: object,
+    keywords: object = None,
 ) -> ControlOutcome:
     """Rank the person's template catalog against `need` and leave the fitting
     ones on the run for the answer's card (`template_suggestion`). The catalog
@@ -460,7 +461,13 @@ async def _find_templates(
         email=member.email,
     )
     matches = await matching_templates(
-        db, principal=principal, member=member, need=need.strip(), copilot=copilot
+        db,
+        principal=principal,
+        member=member,
+        need=need.strip(),
+        copilot=copilot,
+        # The need's English key terms (optional): only a string counts.
+        keywords=keywords.strip()[:500] if isinstance(keywords, str) else "",
     )
     if not matches:
         if context.get("template_suggestion"):
@@ -575,6 +582,7 @@ async def execute_builder_tool(
             run=run,
             context=context,
             need=tc.arguments.get("need"),
+            keywords=tc.arguments.get("keywords_en"),
         )
     authority = await authority_for_member(db, actor.member, token_role=token_role)
     board = tc.name == PROPOSE_BOARD.name

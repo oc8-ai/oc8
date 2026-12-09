@@ -9,8 +9,12 @@ installed yet. The catalog decides who sees what; nothing here widens it.
 
 Ranked in two steps, because capa templates on disk have no stored vector and
 the catalog may be hundreds long: a cheap word-overlap prefilter keeps the
-best `PREFILTER_SIZE`, and only those are embedded (`agent_match.rank_texts`,
-cached per text and per version). At most `TEMPLATE_MATCH_LIMIT`, each at
+best `PREFILTER_SIZE` capa templates, and only those are embedded
+(`agent_match.rank_texts`, cached per text and per version). The prefilter
+reads the need together with its English key terms (`keywords`): a German
+need shares no words with an English capa text. Agents (the person's own
+and shared ones) never compete in the prefilter: up to
+`AGENT_SHORTLIST_SIZE` of them are always ranked. At most `TEMPLATE_MATCH_LIMIT`, each at
 least `TEMPLATE_MATCH_THRESHOLD`, best first. No embeddings, no candidates:
 the Copilot continues from scratch rather than push an unranked template.
 """
@@ -34,6 +38,7 @@ if TYPE_CHECKING:
     from oc8.auth import Principal
 
 __all__ = [
+    "AGENT_SHORTLIST_SIZE",
     "PREFILTER_SIZE",
     "TEMPLATE_MATCH_LIMIT",
     "TEMPLATE_MATCH_THRESHOLD",
@@ -47,8 +52,13 @@ TEMPLATE_MATCH_LIMIT = 3
 #: The lowest cosine similarity at which a template counts as fitting -- the
 #: same bar as an existing agent for a request.
 TEMPLATE_MATCH_THRESHOLD: float = MATCH_THRESHOLD
-#: How many catalog items the word prefilter hands to the embeddings.
+#: How many capa templates the word prefilter hands to the embeddings.
 PREFILTER_SIZE = 40
+#: How many agents (`agent`, `agent_shared`) are ranked at most, beside the
+#: prefiltered capa templates; past it, the prefilter picks among them too.
+AGENT_SHORTLIST_SIZE = 20
+
+_AGENT_KINDS = frozenset({"agent", "agent_shared"})
 
 _WORD = re.compile(r"\w{3,}", re.UNICODE)
 
@@ -67,13 +77,23 @@ def _text(item: CatalogItem) -> str:
     return f"{item.label}\n{item.role_title}\n{item.summary}"
 
 
-def _shortlist(items: list[CatalogItem], need: str) -> list[CatalogItem]:
-    """The `PREFILTER_SIZE` items sharing the most words with `need`; ties
-    keep the catalog's order (`sorted` is stable)."""
-    if len(items) <= PREFILTER_SIZE:
+def _best(items: list[CatalogItem], wanted: set[str], size: int) -> list[CatalogItem]:
+    """The `size` items sharing the most words with `wanted`; ties keep the
+    catalog's order (`sorted` is stable)."""
+    if len(items) <= size:
         return items
-    wanted = _words(need)
-    return sorted(items, key=lambda item: -len(wanted & _words(_text(item))))[:PREFILTER_SIZE]
+    return sorted(items, key=lambda item: -len(wanted & _words(_text(item))))[:size]
+
+
+def _shortlist(items: list[CatalogItem], need: str, keywords: str = "") -> list[CatalogItem]:
+    """What the embeddings rank: up to `AGENT_SHORTLIST_SIZE` agents and the
+    `PREFILTER_SIZE` capa templates sharing the most words with the need and
+    its keywords; agents first. A short list of either is kept whole, in
+    the catalog's order."""
+    wanted = _words(need) | _words(keywords)
+    agents = _best([i for i in items if i.kind in _AGENT_KINDS], wanted, AGENT_SHORTLIST_SIZE)
+    capas = _best([i for i in items if i.kind not in _AGENT_KINDS], wanted, PREFILTER_SIZE)
+    return [*agents, *capas]
 
 
 async def _installed_versions(db: AsyncSession, items: list[CatalogItem]) -> dict[str, str]:
@@ -97,20 +117,23 @@ async def matching_templates(
     member: m.OrgMember,
     need: str,
     copilot: m.Agent,
+    keywords: str = "",
 ) -> list[TemplateMatch]:
     """The person's catalog items that fit `need`, best first, at most
     `TEMPLATE_MATCH_LIMIT`, each at least `TEMPLATE_MATCH_THRESHOLD`. Empty
-    when nothing fits or embeddings are unavailable."""
+    when nothing fits or embeddings are unavailable. `keywords` (the need's
+    English key terms) widen only the word prefilter; the embeddings rank
+    against the need and its keywords together."""
     if not need.strip():
         return []
     items = await catalog_for(db, principal=principal, member=member, view="all", query=None)
-    shortlist = _shortlist(items, need)
+    shortlist = _shortlist(items, need, keywords)
     if not shortlist:
         return []
     installed = await _installed_versions(db, shortlist)
     scores = await rank_texts(
         db,
-        request=need,
+        request=f"{need}\n{keywords}" if keywords.strip() else need,
         texts=[(_cache_tag(item, installed), _text(item)) for item in shortlist],
         copilot=copilot,
     )
