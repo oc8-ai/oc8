@@ -61,16 +61,16 @@ def typed_tool_entry(raw: Any, *, grant_legacy: bool) -> Any:
     """A frame tool entry without the legacy rights words, which the write
     side refuses (`ToolPolicyWriteDTO` forbids unknown keys). With
     `grant_legacy` (a template being instantiated, whose author meant "may
-    change") either word set grants `modify`; without it (a frame already
-    stored, which the runtime reads with `modify` off) they are dropped and
-    nothing is loosened. Anything that is no object is returned unchanged."""
+    change") either word set grants `modify` where the entry does not say
+    `modify` itself -- an explicit `modify` stays, as migration 0166 reads
+    them; without it (a frame already stored, which the runtime reads with
+    `modify` off) they are dropped and nothing is loosened. Anything that is
+    no object is returned unchanged."""
     if not isinstance(raw, dict) or not any(k in raw for k in LEGACY_RIGHTS):
         return raw
     entry = {k: v for k, v in raw.items() if k not in LEGACY_RIGHTS}
-    if grant_legacy and any(raw.get(k) is True for k in LEGACY_RIGHTS):
-        entry["modify"] = True
-    elif "modify" not in entry:
-        entry["modify"] = bool(raw.get("modify", False))
+    if "modify" not in entry:
+        entry["modify"] = grant_legacy and any(raw.get(k) is True for k in LEGACY_RIGHTS)
     return entry
 
 
