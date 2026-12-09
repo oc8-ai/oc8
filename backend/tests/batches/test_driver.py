@@ -650,6 +650,22 @@ async def test_sweep_recovers_a_missed_hook_and_a_stall(app_session: AppSessionF
     assert [r.status for r in rows] == ["waiting", "failed", "running"]
 
 
+async def test_failed_run_without_an_error_keeps_its_output_as_the_row_error(
+    app_session: AppSessionFactory,
+) -> None:
+    """A run the engine ended `failed` says why in its output, not in an
+    `error`: the row (and its export's Error column) says the same, not
+    just "failed"."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end(
+        app_session, first, state=RunState.FAILED, output="Auto model router misconfigured: x"
+    )
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].error) == ("failed", "Auto model router misconfigured: x")
+
+
 async def test_one_notification_per_batch(app_session: AppSessionFactory) -> None:
     agent, member_id, batch_id = await _setup(app_session, 3)
     await _start(app_session, agent, batch_id)

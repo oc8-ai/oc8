@@ -766,7 +766,7 @@ async def record_run(db: AsyncSession, run_id: uuid.UUID) -> None:
         row.tokens += run_tokens(ctx.get("stepTimings") or [])
     elif run.state in _TERMINAL_STATES:
         row.status = "failed"
-        row.error = str(ctx.get("error") or ctx.get("cancellation_kind") or run.state)
+        row.error = _failure(run)
         row.tokens += run_tokens(ctx.get("stepTimings") or [])
     else:
         # Resumed already (queued or running again): its end records it.
@@ -776,6 +776,20 @@ async def record_run(db: AsyncSession, run_id: uuid.UUID) -> None:
     await db.flush()
     await _advance(db, batch)
     await _commit(db, batch)
+
+
+def _failure(run: m.AgentRun) -> str:
+    """Why a run that ended without its result failed, for its row: its
+    error, or -- a run the engine ended `failed` says why in its output --
+    that output, or how it was cancelled; its state only when it says
+    nothing else."""
+    ctx = run.context or {}
+    if ctx.get("error"):
+        return str(ctx["error"])
+    output = ctx.get("output")
+    if run.state == RunState.FAILED.value and isinstance(output, str) and output.strip():
+        return output.strip()[:500]
+    return str(ctx.get("cancellation_kind") or run.state)
 
 
 async def pause(db: AsyncSession, batch: m.AgentBatch) -> None:
