@@ -1833,6 +1833,9 @@ class BuilderRuleDTO(CamelModel):
     reason: str | None = None
     #: "Ersetzt": the rule of the same id it replaces, as it reads today.
     replaces: BuilderRuleReadingDTO | None = None
+    #: A `never` of the same proposal outranks it (the builder's "changes stay
+    #: off" rule on a system the department's frame does not list).
+    overridden: bool = False
 
 
 class BuilderAgentDTO(CamelModel):

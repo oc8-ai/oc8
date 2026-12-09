@@ -79,7 +79,7 @@ const draft: AgentBuilderDTO = {
     },
     {
       id: "r2",
-      connection: null,
+      connection: "odoo",
       tool: null,
       kind: null,
       state: null,
@@ -176,15 +176,37 @@ describe("AgentBuilderCard", () => {
     expect(screen.getByText("Careful", { selector: "dd" })).toBeInTheDocument();
     expect(screen.getByText("nur mit Freigabe")).toBeInTheDocument();
     expect(
-      screen.getByText("Understood as: Every action of odoo: with approval"),
+      screen.getByText("Understood as Every action of odoo: with approval"),
     ).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "oc8 checks this" })).toHaveTextContent("✅");
     expect(
-      screen.getByRole("img", { name: "Not understood -- it will not take effect" }),
+      screen.getByRole("img", {
+        name: "Until it is clarified, everything on odoo needs approval",
+      }),
     ).toHaveTextContent("⚠️");
     expect(screen.getByRole("img", { name: "Still being checked" })).toHaveTextContent("⏳");
     // Nothing is accepted until the person creates the agent.
     expect(m.apply).not.toHaveBeenCalled();
+  });
+
+  it("says what an unread rule on a system really does", () => {
+    m.card = {
+      ...draft,
+      rules: [{ ...draft.rules[1], check: "pending", reason: "interpreter_unavailable" }],
+    };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(
+      screen.getAllByText("Until it is clarified, everything on odoo needs approval").length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("shows a rule oc8's never outranks as overridden, not checked", () => {
+    m.card = { ...draft, rules: [{ ...draft.rules[0], overridden: true }] };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(
+      screen.getByRole("img", { name: "Overridden: changes on odoo stay off" }),
+    ).toHaveTextContent("⚠️");
+    expect(screen.queryByRole("img", { name: "oc8 checks this" })).not.toBeInTheDocument();
   });
 
   it("lists every rule it removes and labels a replaced rule", () => {

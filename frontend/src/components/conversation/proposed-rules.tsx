@@ -8,13 +8,33 @@ import { useLang, useT } from "@/lib/i18n";
 
 const ICON: Record<string, string> = { pending: "⏳", checkable: "✅", uncheckable: "⚠️" };
 
-function statusLabel(rule: BuilderRuleDTO, t: (en: string, de?: string) => string): string {
-  if (rule.check === "checkable") return t("oc8 checks this", "oc8 prüft das");
-  if (rule.check === "uncheckable") {
-    return rule.reason === "not_understood"
-      ? t("Not understood -- it will not take effect", "Nicht verstanden -- gilt so nicht")
-      : t("oc8 cannot check this", "oc8 kann das nicht prüfen");
+type T = (en: string, de?: string) => string;
+
+/** What really happens to a rule nobody could read yet: its scope needs
+ *  approval for everything until it is clarified (`evaluate`). */
+function unreadLabel(rule: BuilderRuleDTO, t: T): string {
+  const system = rule.tool ? `${rule.connection ?? ""} · ${rule.tool}` : (rule.connection ?? "");
+  return t(
+    "Until it is clarified, everything on {system} needs approval",
+    "Bis es geklärt ist, braucht {system} für alles eine Freigabe",
+  ).replace("{system}", () => system);
+}
+
+function statusLabel(rule: BuilderRuleDTO, t: T): string {
+  if (rule.overridden) {
+    return t(
+      "Overridden: changes on {system} stay off",
+      "Überstimmt: Änderungen in {system} bleiben aus",
+    ).replace("{system}", () => rule.connection ?? "");
   }
+  if (
+    !rule.understoodAs &&
+    (rule.reason === "not_understood" || rule.reason === "interpreter_unavailable")
+  ) {
+    return unreadLabel(rule, t);
+  }
+  if (rule.check === "checkable") return t("oc8 checks this", "oc8 prüft das");
+  if (rule.check === "uncheckable") return t("oc8 cannot check this", "oc8 kann das nicht prüfen");
   return t("Still being checked", "Wird noch geprüft");
 }
 
@@ -64,7 +84,7 @@ export function ProposedRules({
           return (
             <li key={rule.id} className="flex gap-1.5">
               <span role="img" aria-label={statusLabel(rule, t)} title={statusLabel(rule, t)}>
-                {ICON[rule.check] ?? ICON.pending}
+                {rule.overridden ? "⚠️" : (ICON[rule.check] ?? ICON.pending)}
               </span>
               <span className="min-w-0">
                 {old && (
@@ -73,14 +93,15 @@ export function ProposedRules({
                   </span>
                 )}
                 {rule.text && <span className="block">{rule.text}</span>}
-                {read ? (
+                {read && (
                   <span className="block text-xs text-muted-foreground">
-                    {t("Understood as: {text}", "Verstanden als: {text}").replace(
+                    {t("Understood as {text}", "Verstanden als {text}").replace(
                       "{text}",
                       () => read,
                     )}
                   </span>
-                ) : (
+                )}
+                {(!read || rule.overridden) && (
                   <span className="block text-xs text-status-warning">{statusLabel(rule, t)}</span>
                 )}
               </span>

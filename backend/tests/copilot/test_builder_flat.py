@@ -186,7 +186,7 @@ def test_a_system_the_frame_does_not_list_may_read_but_not_change(
     assert ops[0]["guardrails"] == {
         "rules": [
             {
-                "id": "system-odoo-change",
+                "id": "oc8-system-odoo-change",
                 "scope": {"connection": "odoo", "kind": "change"},
                 "state": "never",
             }

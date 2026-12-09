@@ -39,6 +39,7 @@ from oc8.copilot.capabilities import (
     operation_data,
     parse_operations,
 )
+from oc8.copilot.guardrail_rules import system_rule
 
 #: The operations that may follow `agent.create` and point at it.
 REF_TARGETS: Final = frozenset(
@@ -349,18 +350,6 @@ def _lists(frame: Mapping[str, Any] | None, system: str) -> bool:
     return isinstance(tools, Mapping) and system in tools
 
 
-def _no_change_rule(system: str) -> dict[str, Any]:
-    """A system the department's frame does not list is an agent-exclusive
-    grant: reading on, changing off -- a change stays something a person
-    allows on the agent's page. As a rule, since a narrowing only assigns
-    (`guardrails.assignment`)."""
-    return {
-        "id": f"system-{system}-change"[:100],
-        "scope": {"connection": system, "kind": "change"},
-        "state": "never",
-    }
-
-
 def flat_operations(
     fields: Mapping[str, Any], *, frame: Mapping[str, Any] | None = None
 ) -> list[dict[str, Any]]:
@@ -370,7 +359,8 @@ def flat_operations(
     every one with agentRef "$new", and last the agent's board. `basic` and
     `rules` become the agent's own rules (`agent.create`'s `guardrails`).
     `frame` is the chosen department's frame; a named system it does not list
-    gets a rule that keeps changes off there."""
+    gets oc8's rule that keeps changes off there (`guardrail_rules.system_rule`,
+    a `never` no rule of the proposal can lift)."""
     unknown = set(fields) - FLAT_FIELDS
     if unknown:
         raise BuilderInvalid("unknown_field")
@@ -441,7 +431,7 @@ def flat_operations(
         # rules allow.
         tools = {str(s): dict(_ASSIGNED) for s in systems}
         follow("agent.narrowing.set", narrowing={"tools": tools})
-        rules += [_no_change_rule(str(s)) for s in systems if not _lists(frame, str(s))]
+        rules += [system_rule(str(s)) for s in systems if not _lists(frame, str(s))]
     if _given(fields.get("basic")) or rules:
         guardrails: dict[str, Any] = {"rules": rules}
         if _given(fields.get("basic")):

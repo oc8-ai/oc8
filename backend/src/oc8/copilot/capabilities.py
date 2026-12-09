@@ -480,10 +480,12 @@ def operation_label(operation_type: str) -> str:
 def operation_references(data: dict[str, Any]) -> dict[str, str]:
     """Audit/response safe references only; never return textual configuration.
 
-    `basic` (AgentGuardrailsSet) is a closed schema choice, and the ids of
-    the rules it upserts and removes are names the Copilot chose. The rules
-    themselves are not references: their text and comparison values are
-    tenant data; the proposal card shows them with their statuses."""
+    Ids and closed schema choices only: `basic` (AgentGuardrailsSet), and the
+    ids of the rules it upserts (a replace keeps its id) and removes -- names
+    the Copilot chose, so a reviewer and the audit see what a change
+    touched. A rule's text and comparison values are tenant data and never
+    a reference; the proposal card shows them, with each rule's status, what
+    it replaces and what it removes (`guardrail_rules.rule_cards`)."""
     refs: dict[str, str] = {}
     for key in (
         "agentId",

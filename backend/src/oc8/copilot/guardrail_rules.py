@@ -37,6 +37,7 @@ reading of every rule it replaces, is recorded when it is proposed
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
@@ -51,7 +52,7 @@ from oc8.copilot.guardrail_interpret import (
     interpret_rule_text,
 )
 from oc8.guardrails.catalog import ConnectionActions, action_catalog
-from oc8.guardrails.instant import parse_instant, understood_as
+from oc8.guardrails.instant import RuleDraft, parse_instant, understood_as
 from oc8.guardrails.model import (
     BasicSetting,
     GuardrailRule,
@@ -62,14 +63,47 @@ from oc8.guardrails.model import (
     State,
     is_text_only,
     parse_guardrails,
+    rule_hash,
 )
 from oc8.guardrails.runtime import assigned_policies
 from oc8.guardrails.save import save_guardrails
-from oc8.guardrails.status import check_rule
-from oc8.guardrails.validate import RuleRefused, parse_for_save
+from oc8.guardrails.status import MAX_INTERPRETED, check_rule, stored_statuses
+from oc8.guardrails.validate import RuleRefused, check_against, parse_for_save
+from oc8.runtime.fencing import one_line
 
 #: The most rules one operation upserts or removes.
 MAX_RULES: Final = 30
+#: How long a proposal waits for the interpreter, all its calls together.
+INTERPRET_DEADLINE_S: Final = 15.0
+NOT_UNDERSTOOD: Final = "not_understood"
+UNAVAILABLE: Final = "interpreter_unavailable"
+#: Ids only oc8 gives: the builder's "changes stay off" rule (`system_rule`).
+SYSTEM_RULE_PREFIX: Final = "oc8-system-"
+#: What the Copilot is told for each refused rule: value-free, actionable.
+RULE_REFUSALS: Final[dict[str, str]] = {
+    "unknown_connection": "a rule names a system the agent does not have; use one it has",
+    "unknown_tool": "a rule names an action its system does not offer",
+    "scope_too_wide": "a rule that lets actions run on their own must name its system",
+    "rule_needs_system": (
+        "a rule's text could not be read; name the system it is about (scope.connection) "
+        "or say it more plainly"
+    ),
+    "risk_not_acknowledged": (
+        "a rule lets a deleting or irreversible action run on its own; propose "
+        "approval instead -- only the person allows that, on the agent's page"
+    ),
+    "rule_uncheckable": (
+        "oc8 cannot check that rule (a field or action the system does not offer); "
+        "write it as text in the person's words instead"
+    ),
+    "invalid_rule": "a rule does not match the rule model; write it as text instead",
+    "stage_not_available": "that kind of rule is not available yet; leave it out",
+    "unknown_rule": "a rule to remove does not exist; use the ids agent_status lists",
+    "rule_not_copilots": (
+        "only rules you proposed yourself can be changed or removed; tell the person to "
+        'change or remove that rule in "Was darf er?" on the agent\'s page'
+    ),
+}
 #: The only origin whose rules the Copilot may change or remove.
 _COPILOTS: Final = "copilot"
 #: The proposal result key holding each rule's status, by rule id.
@@ -100,13 +134,40 @@ class RuleInput(BaseModel):
         if self.risk_acknowledged:
             # A person acknowledges a risk on the agent's page, after its warning.
             raise ValueError("the Copilot cannot acknowledge a risk")
+        if self.id.startswith(SYSTEM_RULE_PREFIX) and not self._is_system_rule():
+            # Only oc8's own "changes stay off" rule, exactly: a `never`.
+            raise ValueError("a reserved rule id")
         self.rule(accepted=False)  # says something, and its scope is valid
         return self
+
+    def _is_system_rule(self) -> bool:
+        system = self.scope.connection
+        return (
+            system is not None
+            and self.id == system_rule(system)["id"]
+            and self.scope == RuleScope(connection=system, kind="change")
+            and self.state == "never"
+            and not self.conditions
+            and self.limit is None
+            and not self.yields_to_conditions
+        )
 
     def rule(self, *, accepted: bool) -> GuardrailRule:
         return GuardrailRule.model_validate(
             {**self.model_dump(mode="json"), "origin": "copilot", "accepted": accepted}
         )
+
+
+def system_rule(system: str) -> dict[str, Any]:
+    """A system the department's frame does not list is an agent-exclusive
+    grant: reading on, changing off until a person allows it on the agent's
+    page. As a rule, since a narrowing only assigns; a `never`, so it wins
+    over every other rule on that system, the Copilot's included."""
+    return {
+        "id": f"{SYSTEM_RULE_PREFIX}{system}-change"[:100],
+        "scope": {"connection": system, "kind": "change"},
+        "state": "never",
+    }
 
 
 class RulesInput(BaseModel):
@@ -150,43 +211,17 @@ def _status(check: str, **detail: Any) -> dict[str, Any]:
     return {"check": check, **detail}
 
 
-async def _read_text(
-    db: AsyncSession,
-    item: RuleInput,
-    *,
-    tenant_id: uuid.UUID,
-    model_agent: m.Agent | None,
-    catalog: Sequence[ConnectionActions],
-    internal: Sequence[str],
+def _unread(item: RuleInput, check: str, reason: str) -> tuple[RuleInput, dict[str, Any]]:
+    """A text-only rule kept as the person's words: until it is read it
+    holds its scope at approval (`evaluate`), never in effect."""
+    return item.model_copy(update={"understood_as": None}), _status(
+        check, reason=reason, text=item.text
+    )
+
+
+def _read(
+    item: RuleInput, draft: RuleDraft, catalog: Sequence[ConnectionActions]
 ) -> tuple[RuleInput, dict[str, Any]]:
-    """A text-only rule read by the parser, else the interpreter; kept as
-    text when neither reads it, or when what they read is wider than the
-    Copilot may propose."""
-    text = item.text or ""
-    hint = item.scope if item.scope != RuleScope() else None
-    draft = parse_instant(text, catalog=catalog, scope_hint=hint, internal_domains=internal)
-    if draft is None:
-        try:
-            draft = await interpret_rule_text(
-                db,
-                tenant_id=tenant_id,
-                model_agent=model_agent,
-                text=text,
-                catalog=catalog,
-                scope_hint=hint,
-            )
-        except InterpreterUnavailable:
-            # Not read yet: it stays text-only (strict) and is read again
-            # in the background once saved.
-            return item.model_copy(update={"understood_as": None}), _status(
-                "pending", reason="interpreter_unavailable", text=text
-            )
-        except GuardrailNotUnderstood:
-            draft = None
-    if draft is None or too_wide(draft.rule):
-        return item.model_copy(update={"understood_as": None}), _status(
-            "uncheckable", reason="not_understood", text=text
-        )
     rule = draft.rule
     read = RuleInput(
         id=item.id,
@@ -194,7 +229,7 @@ async def _read_text(
         state=rule.state,
         conditions=rule.conditions,
         limit=rule.limit,
-        text=text,
+        text=item.text,
         understood_as=draft.understood_as_de,
         yields_to_conditions=rule.yields_to_conditions,
     )
@@ -203,9 +238,62 @@ async def _read_text(
         found.check,
         understoodAs={"de": draft.understood_as_de, "en": draft.understood_as_en},
         via=draft.via,
-        text=text,
+        text=item.text,
         hints=list(draft.hints),
     )
+
+
+def _hint(item: RuleInput) -> RuleScope | None:
+    return item.scope if item.scope != RuleScope() else None
+
+
+async def _interpret_all(
+    items: Sequence[RuleInput],
+    *,
+    tenant_id: uuid.UUID,
+    model_agent: m.Agent | None,
+    catalog: Sequence[ConnectionActions],
+) -> list[RuleDraft | str]:
+    """The interpreter's reading of each text, or why there is none
+    ("not_understood", "interpreter_unavailable"). At most `MAX_INTERPRETED`
+    calls, all at once, each on a session of its own -- never the
+    caller's -- under one deadline (`INTERPRET_DEADLINE_S`); what is not read
+    by then stays unread."""
+    from oc8.db.session import tenant_session
+
+    async def _one(item: RuleInput) -> RuleDraft:
+        async with tenant_session(tenant_id) as own:
+            return await interpret_rule_text(
+                own,
+                tenant_id=tenant_id,
+                model_agent=model_agent,
+                text=item.text or "",
+                catalog=catalog,
+                scope_hint=_hint(item),
+            )
+
+    tasks = [asyncio.create_task(_one(item)) for item in items[:MAX_INTERPRETED]]
+    if tasks:
+        _done, late = await asyncio.wait(tasks, timeout=INTERPRET_DEADLINE_S)
+        for task in late:
+            task.cancel()
+        await asyncio.gather(*late, return_exceptions=True)
+    out: list[RuleDraft | str] = []
+    for index in range(len(items)):
+        slot = tasks[index] if index < len(tasks) else None
+        if slot is None or slot.cancelled():
+            out.append(UNAVAILABLE)
+            continue
+        error = slot.exception()
+        if error is None:
+            out.append(slot.result())
+        elif isinstance(error, GuardrailNotUnderstood) and not isinstance(
+            error, InterpreterUnavailable
+        ):
+            out.append(NOT_UNDERSTOOD)
+        else:
+            out.append(UNAVAILABLE)
+    return out
 
 
 async def prepare_rules(
@@ -219,40 +307,69 @@ async def prepare_rules(
 ) -> tuple[list[RuleInput], dict[str, dict[str, Any]]]:
     """The rules as the card shows them and apply saves them, and each
     one's status by id (module docstring). Raises `RuleRefused` (`index`:
-    the rule) for a structured rule the Copilot may not propose."""
+    the rule) for a rule the Copilot may not propose -- among them text on
+    no system that nobody could read (`rule_needs_system`): unread, it
+    would hold every action of the agent at approval."""
+    del db  # the model calls run on sessions of their own
     names = {c.connection for c in catalog}
-    out: list[RuleInput] = []
-    statuses: dict[str, dict[str, Any]] = {}
+    drafts: dict[int, RuleDraft | None] = {}
     for index, item in enumerate(rules):
         rule = item.rule(accepted=False)
         if rule.scope.connection is not None and rule.scope.connection not in names:
             raise RuleRefused("unknown_connection", index, rule.scope.connection)
         if is_text_only(rule):
-            read, found = await _read_text(
-                db,
-                item,
-                tenant_id=tenant_id,
-                model_agent=model_agent,
-                catalog=catalog,
-                internal=internal,
+            drafts[index] = parse_instant(
+                item.text or "", catalog=catalog, scope_hint=_hint(item), internal_domains=internal
             )
-            out.append(read)
-            statuses[item.id] = found
             continue
         if too_wide(rule):
             raise RuleRefused("scope_too_wide", index, rule.id)
         try:
             parse_for_save({"rules": [rule.model_dump(mode="json")]}, stored=GuardrailSet())
+            check_against(
+                GuardrailSet(rules=[rule]), assigned=names, catalog=list(catalog), locked={}
+            )
         except RuleRefused as exc:
             raise RuleRefused(exc.code, index, exc.detail) from exc
-        checked = check_rule(rule, catalog)
-        if checked.check == "uncheckable":
-            raise RuleRefused("rule_uncheckable", index, str(checked.detail.get("reason", "")))
-        de, en = understood_as(rule, catalog)
-        out.append(item.model_copy(update={"understood_as": de}))
-        statuses[item.id] = _status(
-            checked.check, understoodAs={"de": de, "en": en}, via="copilot", text=item.text
+        if check_rule(rule, catalog).check == "uncheckable":
+            raise RuleRefused("rule_uncheckable", index, rule.id)
+    unread = [i for i, draft in drafts.items() if draft is None]
+    answers = dict(
+        zip(
+            unread,
+            await _interpret_all(
+                [rules[i] for i in unread],
+                tenant_id=tenant_id,
+                model_agent=model_agent,
+                catalog=catalog,
+            ),
+            strict=True,
         )
+    )
+    out: list[RuleInput] = []
+    statuses: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(rules):
+        if index in drafts:
+            answer: RuleDraft | str | None = drafts[index] or answers.get(index)
+            if isinstance(answer, RuleDraft) and too_wide(answer.rule):
+                answer = NOT_UNDERSTOOD
+            if not isinstance(answer, RuleDraft):
+                if item.scope.connection is None:
+                    raise RuleRefused("rule_needs_system", index, item.id)
+                check = "pending" if answer == UNAVAILABLE else "uncheckable"
+                read, found = _unread(item, check, str(answer))
+            else:
+                read, found = _read(item, answer, catalog)
+        else:
+            rule = item.rule(accepted=False)
+            checked = check_rule(rule, catalog)
+            de, en = understood_as(rule, catalog)
+            read = item.model_copy(update={"understood_as": de})
+            found = _status(
+                checked.check, understoodAs={"de": de, "en": en}, via="copilot", text=item.text
+            )
+        out.append(read)
+        statuses[item.id] = found
     return out, statuses
 
 
@@ -393,6 +510,7 @@ def rule_cards(
                 "check": check if check in ("pending", "checkable", "uncheckable") else "pending",
                 "reason": reason if isinstance(reason, str) else None,
                 "replaces": _old_reading(old),
+                "overridden": found.get("overridden") is True,
             }
         )
     return out
@@ -439,6 +557,29 @@ def removal_cards(removals: Any, ids: Sequence[str]) -> list[dict[str, Any]]:
                 "check": "checkable",
                 "reason": None,
                 "replaces": None,
+                "overridden": False,
             }
         )
     return out
+
+
+async def copilot_rule_lines(db: AsyncSession, agent: m.Agent) -> list[str]:
+    """The agent's rules the Copilot wrote -- `origin="copilot"` only, never
+    a person's, migrated, card or admin rule -- as `id | status | reading`,
+    so a later conversation changes its own rule by id instead of stacking
+    a second one."""
+    from oc8.guardrails.status import agent_catalog
+
+    gs = parse_guardrails(agent.guardrails or None, strict=False)
+    own = [rule for rule in gs.rules if rule.origin == _COPILOTS]
+    if not own:
+        return []
+    catalog = await agent_catalog(db, agent)
+    rows = await stored_statuses(db, agent_id=agent.id)
+    lines: list[str] = []
+    for rule in own:
+        row = rows.get((rule.id, rule_hash(rule)))
+        said = reading(rule, catalog)["understoodAs"]
+        text = said["en"] if said else (rule.text or "")
+        lines.append(f"- {rule.id} | {row.check if row else 'pending'} | {one_line(text, 200)}")
+    return lines

@@ -24,6 +24,7 @@ import { useChatSessions } from "@/lib/hooks-chat";
 import { useLiveConnectionStatus } from "@/lib/live/provider";
 import { ChatTitleText } from "@/components/conversation/chat-title";
 import { ProposedRules } from "@/components/conversation/proposed-rules";
+import { builderBasicText } from "@/lib/agent-builder-api";
 import { useTemporaryChatText } from "@/components/conversation/new-chat-label";
 import { TemporaryChatLease } from "@/components/conversation/temporary-chat";
 import { SessionPicker } from "@/components/conversation/session-picker";
@@ -64,6 +65,7 @@ function untitledChatText(de: boolean): string {
 // existed and had zero call sites, so every proposal the Assistant made --
 // over the web or over Telegram -- simply sat in the database.
 export function PendingProposals({ de }: { de: boolean }) {
+  const t = useT();
   const can = useCan();
   const { data: proposals } = useCopilotProposals({ poll: true, enabled: can("copilot:view") });
   const apply = useApplyCopilotProposal();
@@ -162,11 +164,19 @@ export function PendingProposals({ de }: { de: boolean }) {
               {proposal.operations.map((operation, index) => (
                 <li key={`${operation.label}-${index}`}>
                   <span className="font-mono text-foreground">{operation.label}</span>
-                  {Object.entries(operation.references).map(([label, reference]) => (
-                    <span key={label} className="ml-2 text-muted-foreground">
-                      {label}: <code>{reference}</code>
+                  {Object.entries(operation.references)
+                    .filter(([label]) => label !== "basic")
+                    .map(([label, reference]) => (
+                      <span key={label} className="ml-2 text-muted-foreground">
+                        {label}: <code>{reference}</code>
+                      </span>
+                    ))}
+                  {operation.references.basic && (
+                    <span className="ml-2 text-muted-foreground">
+                      {t("Basic setting", "Grundeinstellung")}:{" "}
+                      {builderBasicText(operation.references.basic, t)}
                     </span>
-                  ))}
+                  )}
                   {((operation.rules?.length ?? 0) > 0 || (operation.removed?.length ?? 0) > 0) && (
                     <div className="mt-1">
                       <ProposedRules

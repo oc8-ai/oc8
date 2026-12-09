@@ -141,7 +141,11 @@ async def test_proposal_interprets_text_and_records_statuses(
                                 "scope": {"connection": "email"},
                             },
                             # Neither reads it: kept as text, ⚠️.
-                            {"id": "nice", "text": "Sei nett zu Kunden"},
+                            {
+                                "id": "nice",
+                                "text": "Sei nett zu Kunden",
+                                "scope": {"connection": "email"},
+                            },
                             # Structured: strict parse and check.
                             {
                                 "id": "send",
@@ -177,6 +181,7 @@ async def test_proposal_interprets_text_and_records_statuses(
         "reason": "not_understood",
         "text": "Sei nett zu Kunden",
     }
+    assert stored["nice"]["scope"]["connection"] == "email"
     assert stored["send"]["understood_as"] != "darf alles"
     assert statuses["send"]["check"] == "checkable"
 
@@ -591,7 +596,7 @@ async def test_builder_card_shows_statuses_and_the_flat_shape(
                 "basic": "ausgewogen",
                 "rules": [
                     {"id": "ask", "text": "nur mit Freigabe", "scope": {"connection": "email"}},
-                    {"id": "nice", "text": "Sei nett"},
+                    {"id": "nice", "text": "Sei nett", "scope": {"connection": "email"}},
                 ],
             },
             frame=dept.frame,
@@ -606,6 +611,14 @@ async def test_builder_card_shows_statuses_and_the_flat_shape(
             read_only=False,
             show_mission=True,
         )
+        hidden = await builder_dto(
+            db,
+            proposal,
+            await load_steps(db, proposal),
+            may_create=False,
+            read_only=True,
+            show_mission=False,
+        )
     by_id = {r.id: r for r in card.rules}
     assert card.basic == "ausgewogen"
     assert by_id["ask"].check == "checkable"
@@ -614,6 +627,9 @@ async def test_builder_card_shows_statuses_and_the_flat_shape(
         "en": "Every action of email: with approval",
     }
     assert by_id["nice"].check == "uncheckable" and by_id["nice"].reason == "not_understood"
+    # A reader who may not see the member's words sees scope and status only.
+    assert all(r.text is None and r.understood_as is None for r in hidden.rules)
+    assert {r.check for r in hidden.rules} == {r.check for r in card.rules}
 
 
 async def test_a_builder_rule_outside_the_new_agents_systems_is_refused(
@@ -644,3 +660,238 @@ async def test_a_builder_proposal_removes_nothing(app_session: AppSessionFactory
         with pytest.raises(BuilderInvalid) as caught:
             await propose_as_admin(db, office, ops, now=NOW)
         assert caught.value.code == "rule_not_copilots"
+
+
+def _slow(seconds: float, calls: list[int] | None = None) -> Any:
+    """The interpreter's model answers after `seconds`, without a rule."""
+    import asyncio
+
+    from oc8.modelrouter.types import CompletionResult, Usage
+
+    async def _complete(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        if calls is not None:
+            calls.append(1)
+        await asyncio.sleep(seconds)
+        return CompletionResult(
+            text="",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="end_turn",
+            provider="anthropic",
+            model="claude-haiku",
+        )
+
+    return patch("oc8.copilot.guardrail_interpret.complete_with_fallback", _complete)
+
+
+def _texts(count: int) -> list[dict[str, Any]]:
+    return [
+        {"id": f"t{i}", "text": f"Etwas Unklares Nummer {i}", "scope": {"connection": "email"}}
+        for i in range(count)
+    ]
+
+
+async def test_the_interpreter_is_capped_per_proposal(
+    app_session: AppSessionFactory,
+) -> None:
+    """At most `MAX_INTERPRETED` model calls; the rest stay pending, unread."""
+    from oc8.guardrails.status import MAX_INTERPRETED
+
+    tenant = uuid.uuid4()
+    calls: list[int] = []
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        with _slow(0, calls):
+            proposal = await create_proposal(
+                db, _admin(tenant), [_set(agent.id, upsert=_texts(30))]
+            )
+        statuses = proposal.result[STATUSES_KEY]
+    assert len(calls) == MAX_INTERPRETED
+    checks = [(s["check"], s["reason"]) for s in statuses.values()]
+    assert checks.count(("uncheckable", "not_understood")) == MAX_INTERPRETED
+    assert checks.count(("pending", "interpreter_unavailable")) == 30 - MAX_INTERPRETED
+
+
+async def test_the_interpreter_finishes_within_one_deadline(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    monkeypatch.setattr("oc8.copilot.guardrail_rules.INTERPRET_DEADLINE_S", 0.3)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        started = time.monotonic()
+        with _slow(5):
+            proposal = await create_proposal(
+                db, _admin(tenant), [_set(agent.id, upsert=_texts(30))]
+            )
+        took = time.monotonic() - started
+        statuses = proposal.result[STATUSES_KEY]
+    assert took < 3
+    assert {(s["check"], s["reason"]) for s in statuses.values()} == {
+        ("pending", "interpreter_unavailable")
+    }
+
+
+async def test_unread_text_on_no_system_is_refused(app_session: AppSessionFactory) -> None:
+    """Unread, it would hold every action of the agent at approval: the
+    Copilot is told to name the system, and nothing is saved."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        with _not_understood(), pytest.raises(InvalidOperation) as caught:
+            await create_proposal(
+                db, _admin(tenant), [_set(agent.id, upsert=[{"id": "x", "text": "Sei nett"}])]
+            )
+        assert caught.value.reason == "rule_needs_system"
+        assert (await db.execute(select(CopilotProposal))).scalars().all() == []
+
+
+async def test_an_unread_rule_stays_pending_and_out_of_effect(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.guardrails.evaluate import in_effect
+    from oc8.guardrails.model import RuleStatus
+
+    monkeypatch.setattr("oc8.copilot.guardrail_rules.INTERPRET_DEADLINE_S", 0.1)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        with _slow(2):
+            proposal = await create_proposal(db, _admin(tenant), [_set(agent.id, upsert=_texts(1))])
+        assert proposal.result[STATUSES_KEY]["t0"]["check"] == "pending"
+        assert (await apply_proposal(db, proposal.id, _admin(tenant))).status == "applied"
+        rule = (await _published_rules(db, agent))["t0"]
+        row = (
+            await db.execute(
+                select(m.AgentGuardrailRuleStatus).where(
+                    m.AgentGuardrailRuleStatus.agent_id == agent.id
+                )
+            )
+        ).scalar_one()
+    assert rule.accepted and rule.state is None and rule.text
+    assert row.check == "pending"
+    status = RuleStatus(rule_hash=row.rule_hash, check=row.check, detail=row.detail)
+    assert not in_effect(rule, status)
+
+
+async def test_a_basic_only_change(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        await _propose_and_apply(db, tenant, _set(agent.id, basic="selbststaendig"))
+        gs = parse_guardrails(agent.guardrails, strict=False)
+    assert gs.basic == "selbststaendig" and gs.rules == []
+
+
+async def test_an_applier_who_may_not_edit_the_agent_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        proposal = await create_proposal(db, _admin(tenant), [_set(agent.id, basic="vorsichtig")])
+        viewer = Principal(subject="viewer", tenant_id=tenant, role="member")
+        with pytest.raises(ProposalRejected) as caught:
+            await apply_proposal(db, proposal.id, viewer)
+        assert caught.value.reason == "not_allowed"
+        assert proposal.status == "draft"
+
+
+async def test_a_stale_rule_change_expires(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        proposal = await create_proposal(db, _admin(tenant), [_set(agent.id, basic="vorsichtig")])
+        agent.mission = "Etwas anderes."
+        await db.flush()
+        with pytest.raises(ProposalRejected):
+            await apply_proposal(db, proposal.id, _admin(tenant))
+        assert proposal.status == "expired"
+        assert parse_guardrails(agent.guardrails, strict=False).basic == "ausgewogen"
+
+
+async def test_the_copilot_reads_only_its_own_rules_back(app_session: AppSessionFactory) -> None:
+    """So a later conversation changes its own rule by id, never stacks a
+    second one -- and never sees anybody else's rule to touch."""
+    from oc8.copilot.guardrail_rules import copilot_rule_lines
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        await _propose_and_apply(
+            db,
+            tenant,
+            _set(
+                agent.id,
+                upsert=[{"id": "mine", "scope": {"connection": "email"}, "state": "approval"}],
+            ),
+        )
+        rules = list(agent.guardrails["rules"])
+        for origin in ("user", "migrated", "approval_card"):
+            rules.append(
+                {
+                    "id": f"other-{origin}",
+                    "scope": {"connection": "email"},
+                    "state": "never",
+                    "accepted": True,
+                    "origin": origin,
+                }
+            )
+        agent.guardrails = {**agent.guardrails, "rules": rules}
+        await db.flush()
+        lines = await copilot_rule_lines(db, agent)
+    assert lines == ["- mine | checkable | Every action of email: with approval"]
+
+
+async def test_a_reserved_rule_id_is_only_oc8s_own(app_session: AppSessionFactory) -> None:
+    from oc8.copilot.guardrail_rules import system_rule
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        forged = {**system_rule("email"), "state": "auto", "scope": {"connection": "email"}}
+        with pytest.raises(InvalidOperation):
+            await create_proposal(db, _admin(tenant), [_set(agent.id, upsert=[forged])])
+
+
+async def test_a_rule_the_systems_never_outranks_shows_as_overridden(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.api.v1.copilot_builder import builder_dto
+    from oc8.copilot.builder import load_steps
+    from oc8.copilot.builder_ops import flat_operations
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _book_keeping(db, tenant)
+        ops = flat_operations(
+            {
+                "departmentId": str(office.department_id),
+                "name": "Mara",
+                "mission": "Beantwortet Mails.",
+                "systems": ["email"],
+                "rules": [
+                    {
+                        "id": "send",
+                        "scope": {"connection": "email", "tool": "mail_send"},
+                        "state": "approval",
+                    }
+                ],
+            },
+            # A frame that does not list email: its changes stay off.
+            frame={"tools": {}},
+        )
+        proposal = await propose_as_admin(db, office, ops, now=NOW)
+        card = await builder_dto(
+            db,
+            proposal,
+            await load_steps(db, proposal),
+            may_create=True,
+            read_only=False,
+            show_mission=True,
+        )
+    by_id = {r.id: r for r in card.rules}
+    assert by_id["send"].overridden is True
+    assert by_id["oc8-system-email-change"].overridden is False

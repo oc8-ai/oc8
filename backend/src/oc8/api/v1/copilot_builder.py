@@ -318,6 +318,10 @@ async def builder_dto(
                 BuilderRuleDTO(**card)
                 for card in removal_cards(result.get(REMOVALS_KEY), op.remove)
             ]
+    if not show_mission:
+        # A rule's words are the member's own content, like the mission.
+        rules = [_wordless(rule) for rule in rules]
+        removed = [_wordless(rule) for rule in removed]
     agent_dto: BuilderAgentDTO | None = None
     if agent is not None:
         agent_dto = BuilderAgentDTO(id=str(agent.id), name=agent.name, status=agent.status)
@@ -358,6 +362,12 @@ async def builder_dto(
         kind="agent",
         board=await _board_dto(db, proposal, steps, sees),
     )
+
+
+def _wordless(rule: BuilderRuleDTO) -> BuilderRuleDTO:
+    """A rule without its words -- text and readings -- for a reader who may
+    not see the member's content: its scope, state and status stay."""
+    return rule.model_copy(update={"text": None, "understood_as": None, "replaces": None})
 
 
 async def _board_only_dto(

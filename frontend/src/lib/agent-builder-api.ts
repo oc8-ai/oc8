@@ -55,6 +55,8 @@ export interface BuilderRuleDTO {
   reason: string | null;
   /** "Ersetzt": the rule of the same id it replaces, as it reads today. */
   replaces?: { text: string | null; understoodAs: { de: string; en: string } | null } | null;
+  /** oc8's "changes stay off" `never` on its system outranks it. */
+  overridden?: boolean;
 }
 
 export interface BuilderDatasetDTO {

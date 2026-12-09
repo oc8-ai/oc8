@@ -959,9 +959,6 @@ msgstr ""
 msgid "Asking for a decision"
 msgstr ""
 
-msgid "asks first"
-msgstr ""
-
 msgid "Assign"
 msgstr ""
 
@@ -1154,6 +1151,9 @@ msgstr ""
 msgid "Basic details of your workspace."
 msgstr ""
 
+msgid "Basic setting"
+msgstr ""
+
 msgid "Basics"
 msgstr ""
 
@@ -1299,6 +1299,9 @@ msgid "Capability"
 msgstr ""
 
 msgid "Capas"
+msgstr ""
+
+msgid "Careful"
 msgstr ""
 
 msgid "Carry out this plan"
@@ -4409,9 +4412,6 @@ msgstr ""
 msgid "Needs your permission"
 msgstr ""
 
-msgid "never"
-msgstr ""
-
 msgid "Never expires"
 msgstr ""
 
@@ -4428,9 +4428,6 @@ msgid "Never used"
 msgstr ""
 
 msgid "never verified"
-msgstr ""
-
-msgid "Never without approval"
 msgstr ""
 
 msgid "new"
@@ -5102,6 +5099,12 @@ msgstr ""
 msgid "oc8 calculated"
 msgstr ""
 
+msgid "oc8 cannot check this"
+msgstr ""
+
+msgid "oc8 checks this"
+msgstr ""
+
 msgid "oc8 object"
 msgstr ""
 
@@ -5147,7 +5150,7 @@ msgstr ""
 msgid "On for everyone in your organisation."
 msgstr ""
 
-msgid "on its own"
+msgid "On its own"
 msgstr ""
 
 msgid "On-Demand"
@@ -5382,6 +5385,9 @@ msgid "Output tokens"
 msgstr ""
 
 msgid "Over the budget: it stays in the transcript for the whole run. You can still import it — raise the budget above, or take it knowingly."
+msgstr ""
+
+msgid "Overridden: changes on {system} stay off"
 msgstr ""
 
 msgid "Oversight rules — reasoning & behavior"
@@ -5685,6 +5691,9 @@ msgid "Propose again"
 msgstr ""
 
 msgid "Proposed a change"
+msgstr ""
+
+msgid "Proposed rules"
 msgstr ""
 
 msgid "Provided by your oc8 platform. Choose a provider to override, or switch it off."
@@ -6035,6 +6044,9 @@ msgstr ""
 msgid "Remove widget"
 msgstr ""
 
+msgid "Removed"
+msgstr ""
+
 msgid "Removed account, please choose again"
 msgstr ""
 
@@ -6066,6 +6078,9 @@ msgid "Replaced by a newer proposal"
 msgstr ""
 
 msgid "Replaced by a newer proposal meanwhile."
+msgstr ""
+
+msgid "Replaces: {text}"
 msgstr ""
 
 msgid "Report exported"
@@ -6213,6 +6228,9 @@ msgid "rows"
 msgstr ""
 
 msgid "Rows"
+msgstr ""
+
+msgid "Rules"
 msgstr ""
 
 msgid "run"
@@ -7038,6 +7056,9 @@ msgid "Step detail is not available for this run."
 msgstr ""
 
 msgid "Steps"
+msgstr ""
+
+msgid "Still being checked"
 msgstr ""
 
 msgid "Still in use"
@@ -8399,6 +8420,9 @@ msgstr ""
 msgid "Unchanged settings"
 msgstr ""
 
+msgid "Understood as {text}"
+msgstr ""
+
 msgid "Unknown columns"
 msgstr ""
 
@@ -8430,6 +8454,9 @@ msgid "unsupported file type"
 msgstr ""
 
 msgid "Untested"
+msgstr ""
+
+msgid "Until it is clarified, everything on {system} needs approval"
 msgstr ""
 
 msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
@@ -8934,9 +8961,6 @@ msgid "With limits"
 msgstr ""
 
 msgid "With recommendation"
-msgstr ""
-
-msgid "within limits"
 msgstr ""
 
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."

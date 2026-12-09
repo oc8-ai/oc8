@@ -73,6 +73,7 @@ from oc8.copilot.capabilities import (
 )
 from oc8.copilot.guardrail_rules import (
     STATUSES_KEY,
+    SYSTEM_RULE_PREFIX,
     RuleInput,
     RulesInput,
     catalog_for,
@@ -82,7 +83,7 @@ from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.redaction import carries_secret_value
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
-from oc8.guardrails.catalog import internal_domains
+from oc8.guardrails.catalog import ConnectionActions, internal_domains
 from oc8.guardrails.validate import RuleRefused
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.runtime.fencing import one_line
@@ -639,7 +640,35 @@ async def read_rules(
             raise BuilderInvalid(exc.code, index) from exc
         statuses.update(found)
         out.append(_with_rules(step, read))
+    _mark_overridden(out, statuses, catalog)
     return out, statuses
+
+
+def _mark_overridden(
+    steps: list[BuilderStep],
+    statuses: dict[str, dict[str, Any]],
+    catalog: list[ConnectionActions],
+) -> None:
+    """A rule of the proposal that would let a system's changes run where
+    oc8's "changes stay off" rule (`guardrail_rules.system_rule`) says
+    `never` shows as overridden, not ✅: the `never` wins."""
+    rules = [rule for step in steps for rule in _step_rules(step.operation)]
+    off = {
+        rule.scope.connection
+        for rule in rules
+        if rule.id.startswith(SYSTEM_RULE_PREFIX) and rule.scope.connection
+    }
+    reads = {(c.connection, a.tool) for c in catalog for a in c.actions if a.right == "read"}
+    for rule in rules:
+        if (
+            rule.scope.connection in off
+            and not rule.id.startswith(SYSTEM_RULE_PREFIX)
+            and rule.state != "never"
+            and rule.scope.kind != "read"
+            and (rule.scope.connection, rule.scope.tool) not in reads
+            and rule.id in statuses
+        ):
+            statuses[rule.id] = {**statuses[rule.id], "overridden": True}
 
 
 async def _check_skill_systems(

@@ -56,6 +56,7 @@ from oc8.copilot.builder_ops import (
 )
 from oc8.copilot.capabilities import new_department_frame
 from oc8.copilot.door import door_of
+from oc8.copilot.guardrail_rules import RULE_REFUSALS
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
 from oc8.edition.tools import tenant_has_capability
@@ -133,23 +134,8 @@ _REFUSALS: dict[str, str] = {
     "currency_changed": "keep every field's currency; add a new field instead",
     "board_unknown_field": "use only these fields: " + ", ".join(sorted(_BOARD_FIELDS)),
     "missing_board_target": "pass agentId to create a dashboard or boardId to change one",
-    "unknown_connection": "a rule names a system the new agent would not have; add it to systems",
-    "unknown_tool": "a rule names an action its system does not offer",
-    "scope_too_wide": "a rule that lets actions run on their own must name its system",
-    "risk_not_acknowledged": (
-        "a rule lets a deleting or irreversible action run on its own; propose "
-        "approval instead -- only the person allows that, on the agent's page"
-    ),
-    "rule_uncheckable": (
-        "oc8 cannot check that rule (a field or action the system does not offer); "
-        "write it as text in the person's words instead"
-    ),
-    "invalid_rule": "a rule does not match the rule model; write it as text instead",
-    "stage_not_available": "that kind of rule is not available yet; leave it out",
-    "rule_not_copilots": (
-        "only rules you proposed yourself can be changed or removed; tell the person to "
-        'change or remove that rule in "Was darf er?" on the agent\'s page'
-    ),
+    # The rule refusals, worded once (`guardrail_rules.RULE_REFUSALS`).
+    **RULE_REFUSALS,
 }
 
 #: Losing the open-proposal race to a concurrent call is not the model's fault.
