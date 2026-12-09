@@ -49,7 +49,6 @@ from oc8.guardrails.model import (
     OPS_BY_TYPE,
     GuardrailRule,
     RuleScope,
-    StageNotAvailable,
     parse_guardrails,
 )
 from oc8.modelrouter.fallback import complete_with_fallback
@@ -271,7 +270,7 @@ def _rule_from_call(arguments: dict[str, Any], text: str) -> GuardrailRule:
     }
     try:
         parsed = parse_guardrails({"rules": [rule]}, strict=True)
-    except (ValidationError, StageNotAvailable, ValueError) as exc:
+    except (ValidationError, ValueError) as exc:
         raise GuardrailNotUnderstood() from exc
     [found] = parsed.rules
     if not (found.state is not None or found.conditions or found.limit is not None):

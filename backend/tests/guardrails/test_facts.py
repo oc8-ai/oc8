@@ -8,7 +8,7 @@ from typing import Any
 
 from oc8.guardrails.compare import FieldValue, condition_outcome
 from oc8.guardrails.facts import CallFacts, call_facts, field_key
-from oc8.guardrails.model import FieldRef, RuleCondition
+from oc8.guardrails.model import CheckPath, FieldRef, RuleCondition
 
 SCHEMA = {"type": "object", "properties": {"to": {"type": "array"}, "subject": {"type": "string"}}}
 VALUE_SPEC = {"direct_fields": ["amount_total"]}
@@ -157,5 +157,12 @@ def test_value_eur_is_rounded_to_cents() -> None:
 
 
 def test_record_field_is_doubt() -> None:
-    ref = FieldRef(source="record", check_path={"model": "res.partner"})
+    check_path = CheckPath(
+        read_tool="get_record",
+        from_call={"record_id": "id"},
+        id_arg="record_id",
+        response_id="id",
+        field="partner_id",
+    )
+    ref = FieldRef(source="record", check_path=check_path)
     assert value(facts([ref], {}), ref) == FieldValue(True, False, None)

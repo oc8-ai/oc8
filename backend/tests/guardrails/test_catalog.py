@@ -247,11 +247,15 @@ def test_an_unchanged_migrated_doubt_condition_does_not_block_a_save() -> None:
         parse_for_save({**raw, "rules": [changed]}, stored=stored)
 
 
-def test_stage2_slots_and_duplicate_ids_are_refused() -> None:
+def test_bad_own_action_scopes_and_duplicate_ids_are_refused() -> None:
     own = {"id": "a", "scope": {"own_action": "x"}, "state": "never"}
     with pytest.raises(RuleRefused) as exc:
         parse_for_save({"rules": [own]}, stored=GuardrailSet())
-    assert exc.value.code == "stage_not_available"
+    assert (exc.value.code, exc.value.index) == ("invalid_rule", 0)
+    dangling = {"id": "a", "scope": {"connection": "mail", "tool": "t", "own_action": "x"}}
+    with pytest.raises(RuleRefused) as exc:
+        parse_for_save({"rules": [{**dangling, "state": "never"}]}, stored=GuardrailSet())
+    assert (exc.value.code, exc.value.index) == ("unknown_own_action", 0)
     dup = {"id": "a", "scope": {}, "state": "never"}
     with pytest.raises(RuleRefused) as exc:
         parse_for_save({"rules": [dup, dup]}, stored=GuardrailSet())

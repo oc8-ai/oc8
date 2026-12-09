@@ -238,24 +238,33 @@ def test_check_rule_unknown_tool(rule: dict[str, Any]) -> None:
     "rule",
     [
         pytest.param(
-            {"scope": {"connection": "email", "own_action": "x"}, "state": "never"}, id="own-action"
-        ),
-        pytest.param(
             {
-                "scope": {"connection": "email"},
-                "state": None,
-                "conditions": [
-                    _cond({"source": "record", "check_path": {"a": 1}}, "eq", "x", "never", "text")
-                ],
+                "scope": {"connection": "email", "tool": "mail_send", "own_action": "x"},
+                "state": "never",
             },
-            id="check-path",
+            id="own-action",
         ),
         pytest.param(
             {
                 "scope": {"connection": "email"},
                 "state": None,
                 "conditions": [
-                    _cond({"source": "record", "key": "partner"}, "eq", "x", "never", "text")
+                    _cond(
+                        {
+                            "source": "record",
+                            "check_path": {
+                                "read_tool": "mail_read",
+                                "from_call": {"id": "message_id"},
+                                "id_arg": "id",
+                                "response_id": "id",
+                                "field": "subject",
+                            },
+                        },
+                        "eq",
+                        "x",
+                        "never",
+                        "text",
+                    )
                 ],
             },
             id="record-field",

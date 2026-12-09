@@ -30,6 +30,7 @@ from oc8.guardrails.facts import CallFacts, call_facts
 from oc8.guardrails.model import (
     STATE_RANK,
     BasicSetting,
+    CheckPath,
     FieldRef,
     GuardrailRule,
     GuardrailSet,
@@ -554,7 +555,14 @@ def test_yields_to_a_condition_that_lost_on_specificity() -> None:
 
 
 def test_stage2_slots_are_doubt() -> None:
-    record_ref = FieldRef(source="record", check_path={"m": "x"})
+    check_path = CheckPath(
+        read_tool="get_record",
+        from_call={"record_id": "id"},
+        id_arg="record_id",
+        response_id="id",
+        field="state",
+    )
+    record_ref = FieldRef(source="record", check_path=check_path)
     record = {"field": record_ref.model_dump(), "type": "text", "op": "eq", "value": "a"}
     facts = call_facts(
         connection="mail",
@@ -572,7 +580,7 @@ def test_stage2_slots_are_doubt() -> None:
     assert (v.state, v.source) == ("approval", "doubt")
     gs = gset(rule("a", ACTION, "approval", conditions=[{**record, "then": "auto"}]))
     assert run(gs, facts).state == "approval"
-    own = {"connection": "mail", "own_action": "big_order"}
+    own = {"connection": "mail", "tool": "mail_send", "own_action": "big_order"}
     gs = gset(rule("o", own, "auto"), basic="selbststaendig")
     v = run(gs, call("write"))
     assert (v.state, v.source) == ("approval", "doubt")

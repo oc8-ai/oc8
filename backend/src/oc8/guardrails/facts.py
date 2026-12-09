@@ -51,7 +51,8 @@ def field_key(ref: FieldRef) -> tuple[str, str]:
         return ("arg", ref.path or "")
     if ref.source == "capa":
         return ("capa", ref.key or "")
-    return ("record", json.dumps(ref.check_path, sort_keys=True, default=str))
+    path = ref.check_path.model_dump(mode="json") if ref.check_path is not None else None
+    return ("record", json.dumps(path, sort_keys=True))
 
 
 def _dig(obj: Any, parts: Sequence[str]) -> Any:
