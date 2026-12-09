@@ -1093,9 +1093,11 @@ connections themselves.
     **Never prune `agent_guardrail_legacy`**: confirmation fingerprints read
     it for as long as a confirmation from before this upgrade exists, and the
     downgrade needs it.
-  - **Migration 0166** (`guardrail_write_send_modify`) gives CRM and
-    helpdesk template departments instantiated before their change rights
-    back. Their frames carried the template's old `write`/`send`, which
+  - **Migration 0166** (`guardrail_write_send_modify`) gives any
+    department frame or agent narrowing that still carries the legacy
+    `write`/`send` keys (in practice: departments from the CRM and helpdesk
+    templates) its change rights back. Those entries carried the old
+    `write`/`send`, which
     oc8 has read as "modify off" since those fields were merged, so 0164
     copied a **Nie** for change actions into their agents' rules. 0166
     sets `modify` from `write`/`send` wherever `modify` is not set (an
@@ -1142,7 +1144,7 @@ connections themselves.
       may change data again (migration 0166); a person re-confirms their
       connections.
     - Picking **Selbstständig** for an agent with an Email connection (hire
-      wizard, agent page, Copilot) proposes rules that keep every calendar
+      wizard, onboarding, agent page, Copilot) proposes rules that keep every calendar
       and contact action but free/busy at **Nie**, as the old "Answer on
       its own" preset did. A capa declares such proposals in its manifest
       (`selbststaendig_suggestions` on a tool-pack connection; email 1.5.1).
