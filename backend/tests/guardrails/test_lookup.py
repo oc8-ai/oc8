@@ -10,7 +10,7 @@ import datetime as dt
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -26,6 +26,7 @@ from oc8.guardrails.facts import call_facts, field_key
 from oc8.guardrails.lookup import (
     LOOKUP_EVENT,
     LookupResult,
+    ReadCaller,
     audit_lookups,
     lookup_permitted,
     planned,
@@ -86,7 +87,12 @@ UPDATE = {"connection": "odoo", "tool": "update_record"}
 READ = {"connection": "odoo", "tool": "get_record"}
 
 
-def ctx_of(*rules: dict[str, Any], own_actions: list[dict[str, Any]] | None = None) -> Any:
+def ctx_of(
+    *rules: dict[str, Any],
+    own_actions: list[dict[str, Any]] | None = None,
+    frame: dict[str, Any] | None = None,
+    unchecked: tuple[str, ...] = (),
+) -> Any:
     p = {
         "guardrails": {
             "schema_version": 1,
@@ -102,8 +108,9 @@ def ctx_of(*rules: dict[str, Any], own_actions: list[dict[str, Any]] | None = No
             rule_hash=rule_hash(GuardrailRule.model_validate(r)), check="checkable", detail={}
         )
         for r in rules
+        if r["id"] not in unchecked
     }
-    return context_from(payload=p, frame={}, statuses=statuses, agent_threshold_eur=None)
+    return context_from(payload=p, frame=frame or {}, statuses=statuses, agent_threshold_eur=None)
 
 
 DEFAULT_CTX = ctx_of(rule("r1", UPDATE, "auto", conditions=[rec_cond(PATH)]))
@@ -140,6 +147,7 @@ async def resolve(
     scopes: Mapping[str, Any] | None = None,
     config: Mapping[str, Any] | None = None,
     annotations: Mapping[str, Any] | None = READ_ONLY,
+    attribute_specs: Sequence[Mapping[str, Any]] = (),
     tenant_id: uuid.UUID = TENANT,
     agent_id: uuid.UUID = AGENT,
 ) -> tuple[dict[tuple[str, str], FieldValue], list[LookupResult], Reader]:
@@ -156,6 +164,8 @@ async def resolve(
         scopes=SCOPES if scopes is None else scopes,
         config=config,
         annotations_of=lambda _tool: annotations,
+        value_spec=None,
+        attribute_specs=attribute_specs,
         call_read=reader,
     )
     return vals, res, reader
@@ -406,6 +416,9 @@ def test_permitted_for_a_plain_read() -> None:
         scopes=SCOPES,
         config=None,
         annotations=READ_ONLY,
+        arguments={"record_id": 1},
+        value_spec=None,
+        attribute_specs=(),
     )
     # Another connection the agent does not have.
     assert not lookup_permitted(
@@ -415,6 +428,9 @@ def test_permitted_for_a_plain_read() -> None:
         scopes=SCOPES,
         config=None,
         annotations=READ_ONLY,
+        arguments={"record_id": 1},
+        value_spec=None,
+        attribute_specs=(),
     )
 
 
@@ -635,3 +651,174 @@ async def test_datetime_value_compares_as_date() -> None:
     )
     verdict = evaluate_rules(ctx.rules, ctx.statuses, facts, today=dt.date(2026, 12, 10))
     assert (verdict.state, verdict.source) == ("approval", "condition")
+
+
+# ------------------------------------------------------------------ fix round 1
+
+MODEL_SPEC: dict[str, Any] = {"key": "model", "datatype": "string", "extract": {"field": "model"}}
+
+
+async def test_admin_frame_condition_on_the_read_refuses_the_lookup() -> None:
+    """The lookup passes the agent's real gate: a closed admin frame that
+    denies reading `hr.employee` refuses a lookup of an employee record."""
+    frame = {
+        "closed": True,
+        "tools": {
+            "odoo": {
+                **OPEN,
+                "conditions": [
+                    {
+                        "attribute": "model",
+                        "datatype": "string",
+                        "operator": "==",
+                        "value": "hr.employee",
+                        "then": "deny",
+                    }
+                ],
+            }
+        },
+    }
+    employee = path(fixed={"model": "hr.employee"})
+    ctx = ctx_of(rule("r1", UPDATE, "auto", conditions=[rec_cond(employee)]), frame=frame)
+    _, res, reader = await resolve(
+        args={"record_id": 412}, ctx=ctx, reply=GOOD, attribute_specs=[MODEL_SPEC]
+    )
+    assert res[0].status == "refused" and reader.reads == []
+    # The same frame lets an invoice be read.
+    invoice = ctx_of(rule("r1", UPDATE, "auto", conditions=[rec_cond(PATH)]), frame=frame)
+    _, res, reader = await resolve(
+        args={"record_id": 412}, ctx=invoice, reply=GOOD, attribute_specs=[MODEL_SPEC]
+    )
+    assert res[0].status == "ok" and len(reader.reads) == 1
+
+
+def _stubborn(late: float) -> ReadCaller:
+    """A read that swallows its cancellation and answers `late` s later."""
+
+    async def read(_tool: str, _args: dict[str, Any]) -> str:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            await asyncio.sleep(late)
+        return json.dumps(GOOD)
+
+    return read
+
+
+async def test_a_read_that_swallows_cancellation_still_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lookup, "LOOKUP_TIMEOUT_S", 0.1)
+    reader = Reader()
+    stubborn = _stubborn(0.3)
+
+    async def call(tool: str, args: dict[str, Any]) -> str:
+        reader.reads.append((tool, args))
+        return await stubborn(tool, args)
+
+    started = time.monotonic()
+    vals, res, _ = await resolve(args={"record_id": 412}, reader=call)  # type: ignore[arg-type]
+    assert time.monotonic() - started < 0.1 + 0.1
+    assert res[0].status == "timeout" and vals[KEY] == DOUBT
+    await asyncio.sleep(0.4)  # let the stubborn read finish in the background
+
+
+async def test_the_budget_is_a_wall_for_a_stubborn_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lookup, "LOOKUP_BUDGET_S", 0.1)
+    started = time.monotonic()
+    vals, res, _ = await resolve(args={"record_id": 412}, reader=_stubborn(0.3))  # type: ignore[arg-type]
+    assert time.monotonic() - started < 0.1 + 0.1
+    assert res[0].status == "timeout" and vals[KEY] == DOUBT
+    await asyncio.sleep(0.4)
+
+
+def _four_paths() -> tuple[list[CheckPath], Any]:
+    paths = [path(f"record.f{i}", fixed={"model": "account.move", "n": i}) for i in range(4)]
+    return paths, ctx_of(rule("r1", UPDATE, "auto", conditions=[rec_cond(cp) for cp in paths]))
+
+
+async def test_four_slow_reads_stop_at_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lookup, "LOOKUP_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(lookup, "LOOKUP_BUDGET_S", 0.15)
+    _, ctx = _four_paths()
+    reader = Reader(GOOD, sleep=10)
+    started = time.monotonic()
+    vals, res, _ = await resolve(args={"record_id": 412}, ctx=ctx, reader=reader)
+    assert time.monotonic() - started < 0.15 + 0.1
+    assert [r.status for r in res] == ["timeout", "timeout", "skipped", "skipped"]
+    assert len(reader.reads) == 2
+    assert all(v == DOUBT for v in vals.values())
+
+
+async def test_four_slow_reads_stop_at_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lookup, "LOOKUP_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(lookup, "LOOKUP_BUDGET_S", 1.0)
+    _, ctx = _four_paths()
+    reader = Reader(GOOD, sleep=10)
+    started = time.monotonic()
+    _, res, _ = await resolve(args={"record_id": 412}, ctx=ctx, reader=reader)
+    assert time.monotonic() - started < 3 * 0.05 + 0.15
+    assert [r.status for r in res] == ["timeout", "timeout", "timeout", "skipped"]
+    assert len(reader.reads) == 3
+
+
+@pytest.mark.parametrize("why", ["unaccepted", "unchecked"])
+async def test_a_rule_not_in_effect_reads_nothing(why: str) -> None:
+    r = rule("r1", UPDATE, "auto", conditions=[rec_cond(PATH)])
+    if why == "unaccepted":
+        r["accepted"] = False
+    ctx = ctx_of(r, unchecked=("r1",) if why == "unchecked" else ())
+    kw: dict[str, Any] = {
+        "connection": "odoo",
+        "tool": "update_record",
+        "tier": "write",
+        "right": "modify",
+    }
+    assert planned(ctx, arguments={"record_id": 412}, **kw) == []
+    vals, res, reader = await resolve(args={"record_id": 412}, ctx=ctx, reply=GOOD)
+    assert reader.reads == [] and res == [] and vals == {}
+
+
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity"])
+def test_read_value_rejects_non_finite_numbers(raw: str) -> None:
+    out = f'{{"record": {{"id": 1, "amount_total": {raw}}}}}'
+    assert read_value(PATH, out, 1) == (DOUBT, "unparseable")
+
+
+async def test_audit_caps_the_record_id(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    long = LookupResult(
+        key=KEY,
+        value=DOUBT,
+        status="id_mismatch",
+        read_tool="get_record",
+        record_id="x" * 500,
+        duration_ms=1,
+        rule_ids=("r1",),
+    )
+    async with app_session(tenant) as db:
+        await audit_lookups(
+            db,
+            [long],
+            tenant_id=tenant,
+            agent_id=AGENT,
+            run_id=None,
+            connection="odoo",
+            tool="update_record",
+        )
+    async with app_session(tenant) as db:
+        event = (
+            await db.execute(select(m.AuditEvent).where(m.AuditEvent.action == LOOKUP_EVENT))
+        ).scalar_one()
+    assert event.resource["record_id"] == "x" * 64
+
+
+async def test_a_failed_read_logs_only_its_kind(caplog: pytest.LogCaptureFixture) -> None:
+    async def fail(_tool: str, _args: dict[str, Any]) -> str:
+        raise RuntimeError("password=SECRET-CRED")
+
+    with caplog.at_level("INFO", logger="oc8.guardrails.lookup"):
+        _, res, _ = await resolve(args={"record_id": 412}, reader=fail)  # type: ignore[arg-type]
+    assert res[0].status == "error"
+    assert "RuntimeError" in caplog.text and "get_record" in caplog.text
+    assert "SECRET" not in caplog.text

@@ -312,7 +312,7 @@ def _cap_risk(c: _Candidate) -> _Candidate:
     return _Candidate(c.spec, c.matched, "approval", c.rule, "risk_floor", c.floor)
 
 
-def _known_own(gs: GuardrailSet, rule: GuardrailRule) -> frozenset[str]:
+def known_own(gs: GuardrailSet, rule: GuardrailRule) -> frozenset[str]:
     """The rule's own action, when the set has it on the rule's own
     connection and tool; empty otherwise (the rule dangles)."""
     ref = rule.scope.own_action
@@ -338,7 +338,7 @@ def _resolve(
     kinds = kinds_of(tier, right)
     cands: list[_Candidate] = []
     for rule in gs.rules:
-        known = _known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
+        known = known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
         if not rule_applies(
             rule,
             connection=connection,

@@ -20,21 +20,30 @@ Safety properties:
   connection's config as outward, destructive or irreversible at all (an
   outward skip spec does not qualify it). And the agent must be able to run
   that read on its own: `runtime.offers`, `static_state` `auto`, and the
-  rules' verdict on this very read -- its arguments matched against the
-  set's own actions, which `static_state` ignores -- an ALLOW. Anything else
-  is refused, and a write or outward tool is never called.
+  real gate's verdict on this very read an ALLOW -- `decide_connection_call`
+  with the read's arguments matched against the set's own actions (which
+  `static_state` ignores) and the attributes and value the connection's
+  specs extract from them (so an admin frame's condition on the read
+  holds), as `b_authorize` decides a call. Anything else is refused, and a
+  write or outward tool is never called.
 - **Strict limits.** `LOOKUP_TIMEOUT_S` per read, `LOOKUP_BUDGET_S` per
-  call, at most `MAX_LOOKUPS_PER_CALL` distinct reads per call. Reads run
-  one after the other, each under `asyncio.timeout`, which cancels the read
-  when it fires. Several check paths sharing one read request (same tool,
-  same arguments) share one read. Reads past the cap or the budget are
+  call as a hard wall, at most `MAX_LOOKUPS_PER_CALL` reads sent per call.
+  Reads run one after the other; each read, and the usage count before it,
+  runs as a task the executor waits for no longer than its deadline. On the
+  deadline the task is cancelled and not awaited, so a read that swallows
+  its cancellation cannot hold the call; an answer after the deadline is a
+  `timeout`. Several check paths sharing one read request (same tool, same
+  arguments) share one read. Reads past the cap or the budget are
   `skipped`.
+- **In effect only.** Only rules in effect (accepted and checked for this
+  version) read anything. A rule not in effect only ever tightens (its
+  record fields stay doubt), so reading for it could only loosen it.
 - **Doubt.** Every failure is doubt (`FieldValue(True, False, None)`):
   refused, usage limit full, timeout, error, a response that is not JSON
   (prose around JSON included), a record id that is absent or differs from
   the requested one, a list where one record or one value was expected
   (`ambiguous`), a missing field (`None`, or `False`, an Odoo-style empty
-  field, unless a boolean condition reads it). The evaluator's M3 rule
+  field, unless a boolean condition reads it), a non-finite number. The evaluator's M3 rule
   applies unchanged: doubt never loosens, a tightening condition in doubt
   matches. A `call_guard` that the call carries with another value of the
   same type means the rule's record is not this call's
@@ -50,7 +59,8 @@ Safety properties:
   only the compared field's value leaves this module, as a `FieldValue`.
   `audit_lookups` stores the read tool, the record id, the rule ids, the
   status, the duration and -- only when the read succeeded -- the compared
-  value; never the response, other arguments or credentials.
+  value; never the response, other arguments or credentials. A failed read
+  logs only the exception's type, the read tool and the connection.
 - **TOCTOU residual risk (owner decision).** Exactly one read per call,
   immediately before `authorize`, with the record id checked against the
   response. There is no second read before the call is dispatched, so the
@@ -62,6 +72,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import time
 import uuid
@@ -72,11 +83,18 @@ from typing import Any, Final, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
-from oc8.agent.harness.stages.b_usage_limit import reserve_usage
+from oc8.agent.harness.stages.b_usage_limit import UsageHold, reserve_usage
+from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.authz import pdp
 from oc8.authz.pdp import Effect
 from oc8.guardrails.compare import FieldValue
-from oc8.guardrails.evaluate import _known_own, kinds_of, rule_applies, static_state
+from oc8.guardrails.evaluate import (
+    in_effect,
+    kinds_of,
+    known_own,
+    rule_applies,
+    static_state,
+)
 from oc8.guardrails.facts import call_facts, dig, field_key
 from oc8.guardrails.model import CheckPath, FieldRef
 from oc8.guardrails.own_actions import matching
@@ -86,6 +104,8 @@ from oc8.guardrails.runtime import (
     offers,
     usage_limits,
 )
+
+logger = logging.getLogger(__name__)
 
 LOOKUP_TIMEOUT_S: Final = 4.0
 LOOKUP_BUDGET_S: Final = 8.0
@@ -119,6 +139,11 @@ _NOT_APPLICABLE = FieldValue(applicable=False, present=False, value=None)
 _NOT_READ_LISTS = ("outward_tools", "destructive_tools", "irreversible_tools")
 #: Nothing at a path (`_at`).
 _ABSENT = object()
+#: The most of a record id the audit keeps.
+_AUDIT_ID_MAX = 64
+#: Tasks cancelled at their deadline and not awaited: kept referenced until
+#: they end, so they are not collected while still running.
+_ABANDONED: set[asyncio.Future[Any]] = set()
 
 
 @dataclass(frozen=True)
@@ -170,8 +195,10 @@ def planned(
     """The check paths of every applicable rule's record conditions, in rule
     order, deduplicated: each with the ids of the rules that read it and
     whether any condition reading it is a `boolean` one. Own actions are
-    matched as `call_facts` matches them; a rule whose own action dangles is
-    a doubt floor whose conditions are never judged, so it reads nothing."""
+    matched as `call_facts` matches them. A rule not in effect reads
+    nothing (its record fields stay doubt: it only ever tightens), nor does
+    one whose own action dangles (a doubt floor whose conditions are never
+    judged)."""
     gs = ctx.rules
     kinds = kinds_of(tier, right)
     own = matching(gs.own_actions, connection=connection, tool=tool, arguments=arguments)
@@ -180,7 +207,9 @@ def planned(
     rules: dict[tuple[str, str], list[str]] = {}
     boolean: dict[tuple[str, str], bool] = {}
     for rule in gs.rules:
-        known = _known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
+        if not in_effect(rule, ctx.statuses.get(rule.id)):
+            continue
+        known = known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
         if rule.scope.own_action is not None and not known:
             continue
         if not rule_applies(
@@ -235,7 +264,7 @@ def read_value(
     cp: CheckPath, output: str, record_id: str | int, *, boolean: bool = False
 ) -> tuple[FieldValue, LookupStatus]:
     """The compared field from a read's text output, or doubt with why:
-    `unparseable` (not JSON as a whole), `ambiguous` (a list or object where
+    `unparseable` (not JSON as a whole, or a non-finite number), `ambiguous` (a list or object where
     one id or one value was expected), `id_mismatch` (the response's id is
     absent or not the requested one, compared as text), `missing` (no value,
     or `False` -- an empty Odoo-style field -- unless `boolean`: a boolean
@@ -254,6 +283,8 @@ def read_value(
         return _DOUBT, "ambiguous"
     if value is None or (value is False and not boolean):
         return _DOUBT, "missing"
+    if isinstance(value, float) and not math.isfinite(value):
+        return _DOUBT, "unparseable"
     return FieldValue(applicable=True, present=True, value=value), "ok"
 
 
@@ -265,12 +296,14 @@ def lookup_permitted(
     scopes: Mapping[str, Any] | None,
     config: Mapping[str, Any] | None,
     annotations: Mapping[str, Any] | None,
-    arguments: Mapping[str, Any] | None = None,
+    arguments: Mapping[str, Any],
+    value_spec: Mapping[str, Any] | None,
+    attribute_specs: Sequence[Mapping[str, Any]],
 ) -> bool:
-    """Whether a lookup may call `read_tool` on `connection`; see the module
-    docstring. `arguments`: the read's arguments, matched against the set's
-    own actions; None leaves them unknown, so any own-action rule on the
-    read tool holds it (doubt)."""
+    """Whether a lookup may call `read_tool` on `connection` with
+    `arguments`; see the module docstring. `value_spec` and
+    `attribute_specs`: the connection's, as the gate reads a call with
+    them."""
     cfg = dict(config or {})
     if any(read_tool in (cfg.get(name) or []) for name in _NOT_READ_LISTS):
         return False
@@ -285,7 +318,7 @@ def lookup_permitted(
         scopes=dict(scopes) if scopes is not None else None,
         config=cfg,
         annotations=dict(annotations) if annotations is not None else None,
-        arguments=dict(arguments or {}),
+        arguments=dict(arguments),
         core=False,
     )
     if tier != "read":
@@ -299,20 +332,32 @@ def lookup_permitted(
     )
     if static.state != "auto":
         return False
+    args = dict(arguments)
+    specs = [dict(spec) for spec in attribute_specs]
+    applicable = [spec for spec in specs if not spec.get("tools") or read_tool in spec["tools"]]
     facts = call_facts(
         connection=connection,
         tool=read_tool,
         tier="read",
         right="read",
-        arguments=dict(arguments or {}),
+        arguments=args,
         input_schema=None,
-        value_spec=None,
-        attribute_specs=(),
+        value_spec=value_spec,
+        attribute_specs=specs,
+        # A record condition on the read tool itself is doubt here (no
+        # lookup for a lookup), so a tightening one refuses it.
         refs=[cond.field for rule in gs.rules for cond in rule.conditions],
-        own_actions=gs.own_actions if arguments is not None else None,
+        own_actions=gs.own_actions,
     )
     decision = decide_connection_call(
-        ctx, facts=facts, skill_thresholds=(), value_eur=None, attributes={}
+        ctx,
+        facts=facts,
+        # A skill threshold is a floor on a call's value; a read moves no
+        # value, and the gate holds the call itself under the run's skills
+        # anyway, so a lookup that passes here loosens nothing they hold.
+        skill_thresholds=(),
+        value_eur=extract_value(args, dict(value_spec) if value_spec is not None else None),
+        attributes=extract_attributes(args, applicable),
     )
     return decision.effect is Effect.ALLOW
 
@@ -345,6 +390,40 @@ def _result(
     )
 
 
+class _Late(Exception):
+    """A step did not finish before its deadline."""
+
+
+def _abandon(task: asyncio.Future[Any]) -> None:
+    """Cancel `task` without waiting for it; keep it referenced until it
+    ends and retrieve its outcome then, so nothing is logged as lost."""
+    task.cancel()
+    _ABANDONED.add(task)
+
+    def done(t: asyncio.Future[Any]) -> None:
+        _ABANDONED.discard(t)
+        if not t.cancelled():
+            t.exception()
+
+    task.add_done_callback(done)
+
+
+async def _within[T](aw: Awaitable[T], deadline: float) -> T:
+    """`aw`'s result if it has one by `deadline` (`time.monotonic`); else
+    cancel it without awaiting and raise `_Late`. An outcome that arrives
+    after the deadline is late too."""
+    task = asyncio.ensure_future(aw)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=max(deadline - time.monotonic(), 0))
+    except BaseException:
+        _abandon(task)
+        raise
+    if not done or time.monotonic() > deadline:
+        _abandon(task)
+        raise _Late
+    return task.result()
+
+
 async def _one_read(
     ctx: GuardrailContext,
     read: _Read,
@@ -355,18 +434,22 @@ async def _one_read(
     scopes: Mapping[str, Any] | None,
     config: Mapping[str, Any] | None,
     annotations_of: AnnotationsOf,
+    value_spec: Mapping[str, Any] | None,
+    attribute_specs: Sequence[Mapping[str, Any]],
     call_read: ReadCaller,
-    remaining: float,
+    deadline: float,
 ) -> tuple[LookupStatus, str | None, int]:
-    """Make one read: (status, output on `ok`, duration in ms). Never raises."""
+    """Make one read by `deadline` (the call's budget): (status, output on
+    `ok`, duration in ms). Never raises."""
     req = read.request
     started = time.monotonic()
+    hold: UsageHold | None = None
 
     def ms() -> int:
         return int((time.monotonic() - started) * 1000)
 
     try:
-        if not lookup_permitted(
+        permitted = lookup_permitted(
             ctx,
             connection=connection,
             read_tool=req.read_tool,
@@ -374,29 +457,46 @@ async def _one_read(
             config=config,
             annotations=annotations_of(req.read_tool),
             arguments=req.arguments,
-        ):
+            value_spec=value_spec,
+            attribute_specs=attribute_specs,
+        )
+        if time.monotonic() > deadline:
+            return "skipped", None, ms()
+        if not permitted:
             return "refused", None, ms()
-        hold = await reserve_usage(
-            tenant_id=tenant_id,
-            agent_id=agent_id,
-            tool_key=connection,
-            limits=usage_limits(
-                ctx, connection=connection, tool=req.read_tool, tier="read", right="read"
+        hold = await _within(
+            reserve_usage(
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                tool_key=connection,
+                limits=usage_limits(
+                    ctx, connection=connection, tool=req.read_tool, tier="read", right="read"
+                ),
             ),
+            deadline,
         )
         if hold.refusal is not None:
             return "limit", None, ms()
-        left = remaining - (time.monotonic() - started)
-        if left <= 0:
-            # Counted but not sent: give the count back.
-            await hold.settle(succeeded=False)
+        if time.monotonic() >= deadline:
+            # Counted but not sent: give the count back, within what is
+            # left (nothing: it finishes on its own, unawaited).
+            try:
+                await _within(hold.settle(succeeded=False), deadline)
+            except _Late:
+                pass
             return "skipped", None, ms()
         # Sent from here on: the count is kept, whatever happens.
-        async with asyncio.timeout(min(LOOKUP_TIMEOUT_S, left)):
-            output = await call_read(req.read_tool, dict(req.arguments))
-    except TimeoutError:
+        read_deadline = min(time.monotonic() + LOOKUP_TIMEOUT_S, deadline)
+        output = await _within(call_read(req.read_tool, dict(req.arguments)), read_deadline)
+    except _Late:
         return "timeout", None, ms()
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "guardrail lookup failed: %s reading %s on %s",
+            type(exc).__name__,
+            req.read_tool,
+            connection,
+        )
         return "error", None, ms()
     if not isinstance(output, str):
         return "unparseable", None, ms()
@@ -416,13 +516,15 @@ async def resolve_record_facts(
     scopes: Mapping[str, Any] | None,
     config: Mapping[str, Any] | None,
     annotations_of: AnnotationsOf,
+    value_spec: Mapping[str, Any] | None,
+    attribute_specs: Sequence[Mapping[str, Any]],
     call_read: ReadCaller,
 ) -> tuple[dict[tuple[str, str], FieldValue], list[LookupResult]]:
     """Look up every record field the call's applicable rules compare; see
     the module docstring. Returns the values by `field_key` (for
     `call_facts(record_values=...)`) and one result per check path, in plan
     order. Never raises: anything unexpected is doubt."""
-    started = time.monotonic()
+    deadline = time.monotonic() + LOOKUP_BUDGET_S
     values: dict[tuple[str, str], FieldValue] = {}
     results: list[LookupResult] = []
     try:
@@ -450,8 +552,7 @@ async def resolve_record_facts(
     made = 0
     for read in reads.values():
         req = read.request
-        remaining = LOOKUP_BUDGET_S - (time.monotonic() - started)
-        if made >= MAX_LOOKUPS_PER_CALL or remaining <= 0:
+        if made >= MAX_LOOKUPS_PER_CALL or time.monotonic() >= deadline:
             status: LookupStatus = "skipped"
             output: str | None = None
             duration = 0
@@ -465,8 +566,10 @@ async def resolve_record_facts(
                 scopes=scopes,
                 config=config,
                 annotations_of=annotations_of,
+                value_spec=value_spec,
+                attribute_specs=attribute_specs,
                 call_read=call_read,
-                remaining=remaining,
+                deadline=deadline,
             )
             if status in ("ok", "timeout", "error", "unparseable"):
                 made += 1
@@ -519,7 +622,11 @@ async def audit_lookups(
             "connection": connection,
             "tool": tool,
             "read_tool": result.read_tool,
-            "record_id": result.record_id,
+            "record_id": (
+                result.record_id[:_AUDIT_ID_MAX]
+                if isinstance(result.record_id, str)
+                else result.record_id
+            ),
             "rule_ids": list(result.rule_ids),
             "status": result.status,
             "duration_ms": result.duration_ms,
