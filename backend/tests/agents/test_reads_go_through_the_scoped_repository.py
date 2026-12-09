@@ -51,6 +51,14 @@ ALLOWED: dict[str, str] = {
         "anything else"
     ),
     "api/v1/catalog.py": "a different permission (catalog:view), id-only reads",
+    "guardrails/card_rule.py": (
+        "loads the agent of a card its caller already decided (load_for_actor) "
+        "and checks agent_write_allowed before writing any rule to it"
+    ),
+    "api/v1/_always_allow.py": (
+        "loads the agent of a card the caller may already see (load_for_actor, "
+        "visible_approvals) only to run authorize_agent_write / agent_write_allowed"
+    ),
     "guardrails/validate.py": (
         "checks a rule set against the department of an agent its caller was "
         "already authorized to write (authorize_agent_write runs first)"
