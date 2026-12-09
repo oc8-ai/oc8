@@ -599,6 +599,11 @@ class HireReport:
     """What a hire did that the person hiring should be told."""
 
     triggers_off: list[TriggerOff] = dataclass_field(default_factory=list)
+    #: A copy of an agent (`agents.hire_copy`): the knowledge grants and skill
+    #: assignments of the source left out because the person hiring may not
+    #: read or use them.
+    dropped_knowledge: int = 0
+    dropped_skills: int = 0
 
 
 def template_triggers(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -654,13 +659,20 @@ async def _create_template_triggers(
     `config` for that trigger: what the person hiring filled in. Either way
     they are checked like any trigger's. Ones that are well-formed but not
     enough yet -- a trigger that would watch nothing -- do not fail the hire:
-    the trigger is created switched off and named in `report`."""
+    the trigger is created switched off and named in `report`.
+
+    A copy of an agent (`agents.hire_copy`) passes its source's triggers in
+    the same shape, and two things a template's never carry (its manifest
+    forbids them): a `webhook` trigger, created with a fresh URL token
+    `create_trigger` mints, and a trigger's `name`, `precondition` and
+    cron `timezone`."""
     from oc8.triggers.service import polled_event_target
 
     created: list[Trigger] = []
     for index, trig in enumerate(triggers):
         try:
             task_text = _substitute_template_values(str(trig.get("task_text", "")), config)
+            name = str(trig["name"]) if trig.get("name") else None
             if trig.get("kind", "cron") == "cron":
                 created.append(
                     await create_trigger_row(
@@ -672,8 +684,25 @@ async def _create_template_triggers(
                         cron_expression=_substitute_template_values(
                             str(trig.get("cron_expression", "")), config
                         ),
+                        timezone=str(trig["timezone"]) if trig.get("timezone") else None,
+                        name=name,
                         created_by_member_id=hired_by,
                         acts_for_creator=hired_by is not None,
+                    )
+                )
+                continue
+            if trig.get("kind") == "webhook":
+                # Anyone who reaches its URL fires it: never through the
+                # creator's own account by default.
+                created.append(
+                    await create_trigger_row(
+                        db,
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        kind="webhook",
+                        task_text=task_text,
+                        name=name,
+                        created_by_member_id=hired_by,
                     )
                 )
                 continue
@@ -705,6 +734,8 @@ async def _create_template_triggers(
                 created_by_member_id=hired_by,
                 acts_for_creator=hired_by is not None,
                 incomplete_off=True,
+                name=name,
+                precondition=str(trig["precondition"]) if trig.get("precondition") else None,
             )
             created.append(trigger)
             if trigger.last_skip_reason == SETTINGS_INCOMPLETE:

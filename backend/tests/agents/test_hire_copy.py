@@ -1,0 +1,541 @@
+"""`agents.hire_copy`: start a new agent from an existing one.
+
+A copy carries the source's PUBLISHED behaviour and its live presentation,
+skills, knowledge and triggers -- and never anything private to the source:
+its logins, its memory, its runs, its team relations, its sharing flag."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agents.hire import set_require_hire_approval
+from oc8.agents.hire_copy import SourceNotCopyable, copy_plan, hire_copy
+from oc8.agents.versioning import publish_version
+from oc8.auth.principal import Principal
+from oc8.connections.integrations import Integration
+from oc8.departments.personal_hire import HireBinding
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.triggers.service import create_trigger
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+_POLICY = {"enabled": True, "read": True, "modify": False}
+_FRAME = {"tools": {"github_mcp": dict(_POLICY)}}
+# Namespaced so no other test's inbound event matches a leftover trigger.
+_EVENT_TYPE = "github.issues.opened.test-hire-copy"
+
+
+@dataclass
+class World:
+    tenant: uuid.UUID
+    dept: m.Department
+    hirer: m.OrgMember
+    other: m.OrgMember
+    source: m.Agent
+    principal: Principal
+
+
+async def _member(db: AsyncSession, tenant: uuid.UUID, name: str) -> m.OrgMember:
+    subject = f"{name}-{uuid.uuid4().hex[:8]}"
+    member = m.OrgMember(
+        tenant_id=tenant, subject=subject, subject_uuid=uuid.uuid4(), display_name=name
+    )
+    db.add(member)
+    await db.flush()
+    return member
+
+
+async def _world(
+    db: AsyncSession, tenant: uuid.UUID, *, role: str = "org_admin", **agent: Any
+) -> World:
+    db.add(
+        m.Organization(
+            id=tenant,
+            slug=f"t{tenant.hex[:8]}",
+            name="T",
+            tier="standard",
+            region="eu",
+            settings={},
+        )
+    )
+    dept = m.Department(tenant_id=tenant, name="Sales", frame=dict(_FRAME))
+    db.add(dept)
+    await db.flush()
+    hirer = await _member(db, tenant, "hirer")
+    other = await _member(db, tenant, "other")
+    fields: dict[str, Any] = {
+        "name": "Quoter",
+        "role_title": "Sales rep",
+        "mission": "A",
+        "definition": {
+            "persona": "friendly",
+            "skills": ["quotes"],
+            "max_steps": 7,
+            "web_search": True,
+            "reports_to": "Boss",
+        },
+        "narrowing": {"tools": {"github_mcp": dict(_POLICY)}},
+        "runtime_ref": "oc8-native",
+        "presentation": {"prompt_starters": ["Make a quote"], "avatar_color": "teal"},
+        "is_team_lead": True,
+        "test_gate": "block",
+        "shared_as_template": True,
+    }
+    fields.update(agent)
+    source = m.Agent(tenant_id=tenant, department_id=dept.id, **fields)
+    db.add(source)
+    await db.flush()
+    db.add(m.MemoryStore(tenant_id=tenant, tier="agent", owner_id=source.id))
+    await db.flush()
+    await publish_version(db, source, origin="system")
+    principal = Principal(subject=hirer.subject, tenant_id=tenant, role=role)
+    return World(tenant, dept, hirer, other, source, principal)
+
+
+async def _copy(db: AsyncSession, w: World, **kw: Any) -> m.Agent:
+    kw.setdefault("department_id", w.dept.id)
+    return await hire_copy(
+        db, tenant_id=w.tenant, source=w.source, hirer=w.hirer, principal=w.principal, **kw
+    )
+
+
+async def _skill(db: AsyncSession, w: World, name: str, owner: uuid.UUID | None) -> uuid.UUID:
+    skill = m.Skill(tenant_id=w.tenant, name=name, owner_user_id=owner)
+    db.add(skill)
+    await db.flush()
+    version = m.SkillVersion(
+        tenant_id=w.tenant,
+        skill_id=skill.id,
+        semver="1.0.0",
+        definition={"name": name},
+        artifact_hash=b"x",
+    )
+    db.add(version)
+    await db.flush()
+    skill.current_version_id = version.id
+    db.add(m.SkillAssignment(tenant_id=w.tenant, agent_id=w.source.id, skill_version_id=version.id))
+    await db.flush()
+    return version.id
+
+
+async def test_copies_published_not_draft(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        w.source.mission = "B"  # the working copy, never published
+        w.source.role_title = "Draft role"
+        await db.flush()
+        copy = await _copy(db, w)
+        assert copy.mission == "A"
+        assert copy.role_title == "Sales rep"
+        assert copy.current_version_id is not None
+
+
+async def test_copies_definition_narrowing_runtime_presentation(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        copy = await _copy(db, w)
+        for key in ("persona", "skills", "max_steps", "web_search"):
+            assert copy.definition[key] == w.source.definition[key]
+        assert "reports_to" not in copy.definition  # a team relation
+        assert copy.narrowing == w.source.narrowing
+        assert copy.runtime_ref == "oc8-native"
+        assert copy.presentation["prompt_starters"] == ["Make a quote"]
+        assert copy.presentation["avatar_color"] == "teal"
+        assert copy.department_id == w.dept.id
+        assert copy.id != w.source.id
+
+
+async def test_overrides_apply(app_session: AppSessionFactory) -> None:
+    from oc8.capas.service import HireOverrides
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        copy = await _copy(
+            db,
+            w,
+            name="Mine",
+            overrides=HireOverrides(role_title="R", mission="M", avatar_color="red"),
+        )
+        assert (copy.name, copy.role_title, copy.mission) == ("Mine", "R", "M")
+        assert copy.presentation["avatar_color"] == "red"
+
+
+async def test_never_copies_private_parts(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=w.tenant, agent_id=w.source.id, tool_key="github_mcp", mode="user"
+            )
+        )
+        await db.flush()
+        copy = await _copy(db, w)
+        access = await db.scalar(
+            select(func.count())
+            .select_from(m.AgentToolAccess)
+            .where(m.AgentToolAccess.agent_id == copy.id)
+        )
+        assert access == 0
+        stores = (
+            (
+                await db.execute(
+                    select(m.MemoryStore).where(m.MemoryStore.owner_id.in_([copy.id, w.source.id]))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        mine = [s for s in stores if s.owner_id == copy.id]
+        assert len(mine) == 1 and mine[0].tier == "agent"
+        assert mine[0].id not in {s.id for s in stores if s.owner_id == w.source.id}
+        runs = await db.scalar(
+            select(func.count()).select_from(m.AgentRun).where(m.AgentRun.agent_id == copy.id)
+        )
+        assert runs == 0
+        versions = await db.scalar(
+            select(func.count())
+            .select_from(m.AgentVersion)
+            .where(m.AgentVersion.agent_id == copy.id)
+        )
+        assert versions == 1
+        assert copy.shared_as_template is False
+        assert copy.test_gate == "warn"
+        assert copy.is_team_lead is False
+        assert copy.confirmed_skills is None
+
+
+async def test_knowledge_filtered_by_hirer_access(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        shared = m.KnowledgeBase(tenant_id=w.tenant, name="Prices", embedding_model="e")
+        # A chat's own base: no person reads it as knowledge (`knowledge:view`
+        # covers shared bases only), so it never reaches a copy.
+        private = m.KnowledgeBase(
+            tenant_id=w.tenant,
+            name="Chat",
+            embedding_model="e",
+            kind="chat",
+            chat_session_id=uuid.uuid4(),
+        )
+        db.add_all([shared, private])
+        await db.flush()
+        for kb in (shared, private):
+            db.add(
+                m.KnowledgeGrant(
+                    tenant_id=w.tenant, kb_id=kb.id, grantee_type="agent", grantee_id=w.source.id
+                )
+            )
+        await db.flush()
+        plan = await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
+        assert (plan.knowledge_total, plan.knowledge_kept) == (2, 1)
+        from oc8.capas.service import HireReport
+
+        report = HireReport()
+        copy = await _copy(db, w, report=report)
+        kb_ids = (
+            (
+                await db.execute(
+                    select(m.KnowledgeGrant.kb_id).where(
+                        m.KnowledgeGrant.grantee_type == "agent",
+                        m.KnowledgeGrant.grantee_id == copy.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert list(kb_ids) == [shared.id]
+        assert report.dropped_knowledge == 1
+        version = await db.get(m.AgentVersion, copy.current_version_id)
+        assert version is not None
+        assert version.payload["knowledge_grants"] == [str(shared.id)]
+
+
+async def test_knowledge_dropped_without_knowledge_view(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant, role="member")
+        kb = m.KnowledgeBase(tenant_id=w.tenant, name="Prices", embedding_model="e")
+        db.add(kb)
+        await db.flush()
+        db.add(
+            m.KnowledgeGrant(
+                tenant_id=w.tenant, kb_id=kb.id, grantee_type="agent", grantee_id=w.source.id
+            )
+        )
+        await db.flush()
+        plan = await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
+        assert (plan.knowledge_total, plan.knowledge_kept) == (1, 0)
+        # Without the hirer's own token, nothing is assumed: fails closed.
+        plan = await copy_plan(db, source=w.source, hirer=w.hirer)
+        assert plan.knowledge_kept == 0
+
+
+async def test_personal_skill_of_other_dropped(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        org = await _skill(db, w, "quotes", None)
+        own = await _skill(db, w, "mine", w.hirer.id)
+        await _skill(db, w, "theirs", w.other.id)
+        plan = await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
+        assert (plan.skills_total, plan.skills_kept) == (3, 2)
+        from oc8.capas.service import HireReport
+
+        report = HireReport()
+        copy = await _copy(db, w, report=report)
+        assigned = (
+            (
+                await db.execute(
+                    select(m.SkillAssignment.skill_version_id).where(
+                        m.SkillAssignment.agent_id == copy.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert set(assigned) == {org, own}
+        assert report.dropped_skills == 1
+
+
+async def _triggers(db: AsyncSession, w: World) -> None:
+    await create_trigger(
+        db,
+        tenant_id=w.tenant,
+        agent_id=w.source.id,
+        kind="cron",
+        task_text="daily",
+        cron_expression="0 9 * * *",
+    )
+    await create_trigger(
+        db,
+        tenant_id=w.tenant,
+        agent_id=w.source.id,
+        kind="event",
+        task_text="on issue",
+        event_source="github",
+        event_type=_EVENT_TYPE,
+    )
+    await create_trigger(
+        db, tenant_id=w.tenant, agent_id=w.source.id, kind="webhook", task_text="on hook"
+    )
+    db.add(
+        m.Trigger(
+            tenant_id=w.tenant,
+            agent_id=w.source.id,
+            kind="once",
+            task_text="follow up",
+            next_run_at=func.now(),
+        )
+    )
+    await db.flush()
+
+
+def _github_binding() -> HireBinding:
+    integration = Integration(
+        name="github",
+        label="GitHub",
+        summary="",
+        tool_key="github",
+        connection_key="github",
+        kind="credential",
+        provider=None,
+        credential_type="github_token",
+        credential_env_fields={},
+    )
+    return HireBinding(
+        integration=integration, credential_id=None, oauth_connection_id=None, organisation=True
+    )
+
+
+async def _copy_triggers(db: AsyncSession, agent_id: uuid.UUID) -> list[m.Trigger]:
+    rows = await db.execute(
+        select(m.Trigger).where(m.Trigger.agent_id == agent_id).order_by(m.Trigger.kind)
+    )
+    return list(rows.scalars())
+
+
+async def test_triggers_cron_event_webhook_once(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        await _triggers(db, w)
+        source_hook = await db.scalar(
+            select(m.Trigger.webhook_token).where(
+                m.Trigger.agent_id == w.source.id, m.Trigger.kind == "webhook"
+            )
+        )
+        plan = await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
+        assert [t["kind"] for t in plan.triggers] == ["cron", "event", "webhook"]
+        assert plan.triggers[1]["source"] == "github"
+        assert all("webhook_token" not in t for t in plan.triggers)
+
+        # No login for github: the event trigger is dropped.
+        copy = await _copy(db, w)
+        rows = await _copy_triggers(db, copy.id)
+        assert [t.kind for t in rows] == ["cron", "webhook"]
+        cron = rows[0]
+        assert (cron.cron_expression, cron.task_text) == ("0 9 * * *", "daily")
+        assert cron.next_run_at is not None
+        hook = rows[1]
+        assert hook.webhook_token and hook.webhook_token != source_hook
+
+        # The hirer's own login for github: the event trigger is kept, and it
+        # never listens on the source's login.
+        copy = await _copy(db, w, bindings=[_github_binding()])
+        rows = await _copy_triggers(db, copy.id)
+        assert [t.kind for t in rows] == ["cron", "event", "webhook"]
+        event = rows[1]
+        assert (event.event_source, event.event_type) == ("github", _EVENT_TYPE)
+        assert event.event_target_credential_id is None
+        assert event.event_target_oauth_connection_id is None
+
+
+async def test_disabled_source_trigger_not_copied(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        trig = await create_trigger(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.source.id,
+            kind="cron",
+            task_text="off",
+            cron_expression="0 9 * * *",
+        )
+        trig.enabled = False
+        await db.flush()
+        plan = await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
+        assert plan.triggers == []
+
+
+async def test_systems_from_tool_access(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        db.add_all(
+            [
+                m.AgentToolAccess(
+                    tenant_id=w.tenant, agent_id=w.source.id, tool_key="odoo", mode="user"
+                ),
+                m.AgentToolAccess(
+                    tenant_id=w.tenant, agent_id=w.source.id, tool_key="github_mcp", mode="fixed"
+                ),
+            ]
+        )
+        await db.flush()
+        plan = await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
+        assert plan.systems == ["github_mcp", "odoo"]
+
+
+@pytest.mark.parametrize("state", ["archived", "unpublished", "awaiting_hire"])
+async def test_not_copyable_states(app_session: AppSessionFactory, state: str) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        if state == "archived":
+            w.source.deleted_at = func.now()
+        elif state == "unpublished":
+            w.source.current_version_id = None
+        else:
+            w.source.status = "pending_approval"
+        await db.flush()
+        await db.refresh(w.source)
+        with pytest.raises(SourceNotCopyable):
+            await _copy(db, w)
+        with pytest.raises(SourceNotCopyable):
+            await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
+
+
+async def test_paused_is_copyable(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant, status="paused")
+        copy = await _copy(db, w)
+        assert copy.status == "idle"
+
+
+async def test_hire_gate_applies(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        await set_require_hire_approval(db, tenant_id=w.tenant, enabled=True)
+        copy = await _copy(db, w)
+        assert copy.status == "pending_approval"
+        request = await db.scalar(
+            select(m.ApprovalRequest).where(
+                m.ApprovalRequest.agent_id == copy.id,
+                m.ApprovalRequest.action_type == "hire_agent",
+            )
+        )
+        assert request is not None
+
+        personal = m.Department(
+            tenant_id=w.tenant,
+            name="Mine",
+            kind=DEPARTMENT_KIND_PERSONAL,
+            owner_member_id=w.hirer.id,
+            frame={**_FRAME, "closed": True},
+        )
+        db.add(personal)
+        await db.flush()
+        mine = await _copy(db, w, department_id=personal.id, owner_hire=True)
+        assert mine.status == "idle"
+
+
+async def test_personal_department_needs_its_owner(app_session: AppSessionFactory) -> None:
+    from oc8.capas.service import PluginError
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        theirs = m.Department(
+            tenant_id=w.tenant,
+            name="Theirs",
+            kind=DEPARTMENT_KIND_PERSONAL,
+            owner_member_id=w.other.id,
+            frame={**_FRAME, "closed": True},
+        )
+        db.add(theirs)
+        await db.flush()
+        with pytest.raises(PluginError):
+            await _copy(db, w, department_id=theirs.id, owner_hire=True)
+        with pytest.raises(PluginError):
+            await _copy(db, w, department_id=theirs.id)
+
+
+async def test_personal_copy_creates_triggers_as_the_owner(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        await _triggers(db, w)
+        personal = m.Department(
+            tenant_id=w.tenant,
+            name="Mine",
+            kind=DEPARTMENT_KIND_PERSONAL,
+            owner_member_id=w.hirer.id,
+            frame={**_FRAME, "closed": True},
+        )
+        db.add(personal)
+        await db.flush()
+        copy = await _copy(db, w, department_id=personal.id, owner_hire=True)
+        rows = await _copy_triggers(db, copy.id)
+        assert [t.kind for t in rows] == ["cron", "webhook"]
+        assert {t.created_by_member_id for t in rows} == {w.hirer.id}
+        assert next(t for t in rows if t.kind == "webhook").acts_for_creator is False
