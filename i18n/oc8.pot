@@ -98,7 +98,13 @@ msgstr ""
 msgid "{n} rules were not saved"
 msgstr ""
 
+msgid "{n} knowledge sources"
+msgstr ""
+
 msgid "{n} selected"
+msgstr ""
+
+msgid "{n} skills"
 msgstr ""
 
 msgid "{n} skipped: {reasons}"
@@ -210,6 +216,9 @@ msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool 
 msgstr ""
 
 msgid "A cell has more than 2,000 characters."
+msgstr ""
+
+msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
 msgstr ""
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
@@ -1359,6 +1368,9 @@ msgid "Capa exported"
 msgstr ""
 
 msgid "Capa name"
+msgstr ""
+
+msgid "Capa templates"
 msgstr ""
 
 msgid "Capability"
@@ -3266,6 +3278,9 @@ msgstr ""
 msgid "execution environment"
 msgstr ""
 
+msgid "Existing agents"
+msgstr ""
+
 msgid "Existing personal departments"
 msgstr ""
 
@@ -3513,6 +3528,9 @@ msgid "From scratch"
 msgstr ""
 
 msgid "From scratch or from a template?"
+msgstr ""
+
+msgid "From scratch or one of {count} agents"
 msgstr ""
 
 msgid "From scratch or one of {count} templates"
@@ -3948,6 +3966,9 @@ msgid "Items"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its instructions, persona, tools and triggers, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
 msgstr ""
 
 msgid "its model configuration"
@@ -4721,10 +4742,16 @@ msgstr ""
 msgid "No activity yet for this agent."
 msgstr ""
 
+msgid "No agent matches your search."
+msgstr ""
+
 msgid "No agents match your filters."
 msgstr ""
 
 msgid "No agents outside a selected department."
+msgstr ""
+
+msgid "No agents yet that you can use as a template."
 msgstr ""
 
 msgid "No API keys yet."
@@ -5103,6 +5130,9 @@ msgid "Not available."
 msgstr ""
 
 msgid "not checkable → always with approval there"
+msgstr ""
+
+msgid "not carried over — no access"
 msgstr ""
 
 msgid "Not checked yet"
@@ -6926,6 +6956,9 @@ msgstr ""
 msgid "Share your account with this agent?"
 msgstr ""
 
+msgid "Shared"
+msgstr ""
+
 msgid "Shared memory & private stores."
 msgstr ""
 
@@ -8069,6 +8102,9 @@ msgstr ""
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
+msgid "This agent changed while you were looking at it. Please review it again."
+msgstr ""
+
 msgid "This agent has no published versions yet."
 msgstr ""
 
@@ -8082,6 +8118,9 @@ msgid "This agent hasn't written any memories yet."
 msgstr ""
 
 msgid "This agent is archived."
+msgstr ""
+
+msgid "This agent is no longer available as a template."
 msgstr ""
 
 msgid "This agent only"
@@ -9093,6 +9132,9 @@ msgid "Webhook created"
 msgstr ""
 
 msgid "Webhook removed"
+msgstr ""
+
+msgid "Webhook, with a new address"
 msgstr ""
 
 msgid "Week"

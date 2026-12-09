@@ -123,7 +123,9 @@ export function TemplateTriggerList({
               <Zap className="h-3.5 w-3.5 text-primary" />{" "}
               {row.trigger.kind === "event"
                 ? `${row.trigger.taskText} (${row.trigger.source ?? ""}: ${row.trigger.eventType ?? ""})`
-                : `${row.trigger.taskText} (${row.trigger.cronExpression ?? ""})`}
+                : row.trigger.kind === "webhook"
+                  ? `${row.trigger.taskText} (${t("Webhook, with a new address", "Webhook, mit neuer Adresse")})`
+                  : `${row.trigger.taskText} (${row.trigger.cronExpression ?? ""})`}
             </li>
           ))}
       </ul>

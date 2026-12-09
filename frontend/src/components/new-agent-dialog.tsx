@@ -35,7 +35,7 @@ import { CronBuilder } from "@/components/cron-builder";
 import { LoginSelect } from "@/components/login-select";
 import { CredentialPicker } from "@/components/credential-picker";
 import type { LoginOwner } from "@/lib/login-options";
-import { AgentTemplateGallery } from "@/components/agent-template-gallery";
+import { AgentTemplateGallery, type GalleryView } from "@/components/agent-template-gallery";
 import {
   CapaTriggerChoices,
   capaTriggerDraft,
@@ -76,6 +76,16 @@ import {
   useTemplateLogins,
 } from "@/components/personal-template-logins";
 import { hireErrorText } from "@/lib/personal-hire";
+import { ApiError } from "@/lib/api";
+import { errorCode } from "@/lib/hire-error";
+import {
+  type CatalogItemDTO,
+  type CatalogKind,
+  droppedNote,
+  useAgentCopyPreview,
+  useHireCopy,
+  useTemplateCatalog,
+} from "@/lib/hooks-agent-templates";
 import { useSetAgentNarrowing } from "@/lib/hooks-agent-detail";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
 import { useLang, useT } from "@/lib/i18n";
@@ -114,6 +124,29 @@ interface TemplateOption {
   /** Set for a department template that connects to capas: the organisation
    *  logins it needs. */
   connections?: TemplateLoginSource;
+  /** Set for an existing agent: a copy of it is hired (`/hire-copy`). */
+  copy?: CatalogItemDTO;
+}
+
+/** The gallery key of an agent to copy: never mistaken for a capa id. */
+const copyKey = (agentId: string) => `agent:${agentId}`;
+
+/** Where the start step's switch was left, per browser. */
+const VIEW_KEY = "oc8-hire-template-view";
+
+function storedView(): GalleryView {
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === "agents" ? "agents" : "capas";
+  } catch {
+    return "capas";
+  }
+}
+
+/** The template a dialog opens with, past the start step: an installed capa
+ *  template (`capa_installed`) or an agent to copy. */
+export interface InitialTemplate {
+  kind: CatalogKind;
+  id: string;
 }
 
 /** A new agent's rules before the person sets any: the Ausgewogen tile. */
@@ -177,6 +210,7 @@ export function NewAgentDialog({
   open,
   onOpenChange,
   defaultDepartmentId,
+  initialTemplate,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -185,6 +219,9 @@ export function NewAgentDialog({
   // department happens to load first -- still just a default, the picker
   // itself stays open to change.
   defaultDepartmentId?: string;
+  /** Opens with this template picked, past the start step (the Copilot's
+   *  suggestion). A capa template not installed yet is installed first. */
+  initialTemplate?: InitialTemplate;
 }) {
   const { data: allModels = [] } = useModels();
   // A speech model never runs an agent (spec 2026-11-27 §9), nor is it the
@@ -241,7 +278,34 @@ export function NewAgentDialog({
   // used up: it stays here for the next hire.
   const { data: personalTemplates } = usePersonalTemplates(open && !!mine?.enabled);
   const { data: deptTemplates } = useAgentTemplates(open && may("plugin:manage"));
-  const templateOptions: TemplateOption[] = useMemo(
+  // The start step's switch: capa templates, or the agents the person sees
+  // and those shared as templates (a copy of one is hired).
+  const initialCopy = !!initialTemplate && initialTemplate.kind !== "capa_installed";
+  const [view, setViewState] = useState<GalleryView>(() => (initialCopy ? "agents" : storedView()));
+  function setView(next: GalleryView) {
+    setViewState(next);
+    try {
+      window.localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      /* noop */
+    }
+  }
+  const agentCatalog = useTemplateCatalog("agents", open && (view === "agents" || initialCopy));
+  const copyOptions: TemplateOption[] = useMemo(
+    () =>
+      (Array.isArray(agentCatalog.data) ? agentCatalog.data : [])
+        .filter((item) => item.kind === "agent" || item.kind === "agent_shared")
+        .map((item) => ({
+          capaId: copyKey(item.id),
+          label: item.label,
+          summary: item.summary,
+          // Filled from the preview once picked.
+          agent: { name: item.label, roleTitle: item.roleTitle, mission: "", triggers: [] },
+          copy: item,
+        })),
+    [agentCatalog.data],
+  );
+  const capaOptions: TemplateOption[] = useMemo(
     () => [
       ...(Array.isArray(personalTemplates) ? personalTemplates : []).map((tpl) => ({
         capaId: tpl.capaId,
@@ -269,19 +333,57 @@ export function NewAgentDialog({
     ],
     [personalTemplates, deptTemplates],
   );
-  const template = templateOptions.find((o) => o.capaId === templateId) ?? null;
-  // A template brings its own settings and its hire takes no rules: its
-  // rules are set on the agent's page once it is hired.
+  const templateOptions = useMemo(
+    () => [...capaOptions, ...copyOptions],
+    [capaOptions, copyOptions],
+  );
+  const picked = templateOptions.find((o) => o.capaId === templateId) ?? null;
+  // A copy of an agent: what it fills the wizard with, for the department
+  // picked (the logins it may bind there).
+  const copyPreview = useAgentCopyPreview(picked?.copy?.id ?? null, identity.departmentId);
+  const preview = picked?.copy ? copyPreview.data : undefined;
+  const template: TemplateOption | null = useMemo(() => {
+    if (!picked?.copy) return picked;
+    return {
+      ...picked,
+      agent: preview
+        ? {
+            name: preview.name,
+            roleTitle: preview.roleTitle,
+            mission: preview.mission,
+            triggers: preview.triggers,
+          }
+        : picked.agent,
+      connections: {
+        // Other department, other logins on offer: the choices start over.
+        capaId: `${picked.capaId}@${identity.departmentId}`,
+        connectionsAny: [],
+        connectionsOptional: preview?.connectionsOptional ?? [],
+      },
+    };
+  }, [picked, preview, identity.departmentId]);
+  const copySource = template?.copy ?? null;
+  // A template or a copy brings its own settings and its hire takes no
+  // rules: its rules are set on the agent's page once it is hired.
   const steps = wizardSteps(t).filter((s) => s.key !== "rules" || !template);
   const personalTemplate = template?.personal ?? null;
   // A personal template is hired into the personal department, a
   // department template into any other one; from scratch, anywhere.
+  // A copy goes where the person hiring may hire, whatever department the
+  // agent is in: a standard department, or their own personal one while
+  // personal departments are on.
+  const copyTargets = useMemo(
+    () => departments.filter((d) => d.kind !== "personal" || !!mine?.enabled),
+    [departments, mine?.enabled],
+  );
   const departmentChoices = useMemo(
     () =>
       !template
         ? departments
-        : departments.filter((d) => (d.kind === "personal") === !!template.personal),
-    [departments, template],
+        : template.copy
+          ? copyTargets
+          : departments.filter((d) => (d.kind === "personal") === !!template.personal),
+    [departments, template, copyTargets],
   );
   const openMine = useOpenMyPersonalDepartment();
   // An administrator may hand their own personal assistant any tool: what
@@ -293,6 +395,13 @@ export function NewAgentDialog({
   const loginSource = personalTemplate ?? template?.connections ?? null;
   const logins = useTemplateLogins(loginSource ?? NO_TEMPLATE, isAdmin && !!personalTemplate);
   const qc = useQueryClient();
+  const hireCopy = useHireCopy();
+  // The copy's name, role and instructions come with its preview: filled in
+  // once, when it first arrives for the agent picked.
+  const [prefillFor, setPrefillFor] = useState("");
+  // The model is the source's unless the person picks one.
+  const [llmPicked, setLlmPicked] = useState(false);
+  const [initialApplied, setInitialApplied] = useState(false);
   const hirePersonal = useHirePersonalTemplate();
   const instantiate = useInstantiateAgentTemplate();
   const [llm, setLlm] = useState<string>("");
@@ -406,6 +515,35 @@ export function NewAgentDialog({
     setIdentity((prev) => ({ ...prev, departmentId: preselected }));
   }, [departments, identity.departmentId, defaultDepartmentId]);
 
+  useEffect(() => {
+    if (!preview || !picked?.copy || prefillFor !== picked.capaId) return;
+    setPrefillFor("");
+    setIdentity((prev) => ({
+      ...prev,
+      name: preview.name,
+      role: preview.roleTitle,
+      description: preview.mission,
+    }));
+  }, [preview, picked, prefillFor]);
+
+  // Opened with a template picked: straight to its first wizard step, once
+  // the template is listed.
+  useEffect(() => {
+    if (!open) {
+      setInitialApplied(false);
+      return;
+    }
+    if (!initialTemplate || initialApplied) return;
+    const key =
+      initialTemplate.kind === "capa_installed" ? initialTemplate.id : copyKey(initialTemplate.id);
+    if (!templateOptions.some((o) => o.capaId === key)) return;
+    setInitialApplied(true);
+    pickTemplate(key);
+    setStep(1);
+    // `pickTemplate` is a new function each render; the options say when to run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialTemplate, initialApplied, templateOptions]);
+
   // Deterministic-ish avatar color based on name
   useEffect(() => {
     if (!identity.name) return;
@@ -442,6 +580,8 @@ export function NewAgentDialog({
   function reset() {
     setStep(0);
     setTemplateId("");
+    setPrefillFor("");
+    setLlmPicked(false);
     setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     setTools([]);
     setRulesSet(NO_RULES);
@@ -591,17 +731,20 @@ export function NewAgentDialog({
     setChecked({});
     setCredentialId({});
     setCredentialOwner({});
-    const picked = templateOptions.find((o) => o.capaId === capaId);
-    if (!picked) return;
+    const option = templateOptions.find((o) => o.capaId === capaId);
+    if (!option) return;
+    setPrefillFor(option.copy ? capaId : "");
     setIdentity((prev) => ({
       ...prev,
-      name: picked.agent.name,
-      role: picked.agent.roleTitle,
-      description: picked.agent.mission,
-      departmentId: departmentFor(picked, prev.departmentId),
+      name: option.agent.name,
+      role: option.agent.roleTitle,
+      description: option.agent.mission,
+      departmentId: departmentFor(option, prev.departmentId),
     }));
-    // Hiring from a personal template needs the personal department listed.
-    if (picked.personal && !mine?.department) openMine.mutate();
+    // Hiring from a personal template needs the personal department listed;
+    // a copy of a personal agent most likely goes into one's own as well.
+    const personalTarget = option.personal || option.copy?.scope === "personal";
+    if (personalTarget && mine?.enabled && !mine?.department) openMine.mutate();
   }
 
   function pickStart(capaId: string) {
@@ -611,6 +754,7 @@ export function NewAgentDialog({
     }
     if (templateId) {
       setTemplateId("");
+      setPrefillFor("");
       setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     }
   }
@@ -620,6 +764,13 @@ export function NewAgentDialog({
   // was opened from, or the first standard department.
   function departmentFor(picked: TemplateOption, current: string): string {
     if (picked.personal) return mine?.department?.id ?? current;
+    if (picked.copy) {
+      if (copyTargets.some((d) => d.id === current)) return current;
+      if (defaultDepartmentId && copyTargets.some((d) => d.id === defaultDepartmentId)) {
+        return defaultDepartmentId;
+      }
+      return copyTargets[0]?.id ?? "";
+    }
     const standard = departments.filter((d) => d.kind !== "personal");
     if (standard.some((d) => d.id === current)) return current;
     if (defaultDepartmentId && standard.some((d) => d.id === defaultDepartmentId)) {
@@ -660,7 +811,24 @@ export function NewAgentDialog({
     let agentId: string;
     let triggersOff: TriggerOffDTO[] = [];
     try {
-      if (picked.personal) {
+      if (picked.copy) {
+        // The source's model stays unless the person picked another one.
+        const { modelConfigId, ...rest } = overrides;
+        const token = preview?.triggerToken ?? picked.copy.triggerToken;
+        const hired = await hireCopy.mutateAsync({
+          sourceId: picked.copy.id,
+          departmentId: identity.departmentId,
+          ...rest,
+          ...(llmPicked ? { modelConfigId } : {}),
+          ...logins.body(),
+          // Choosing one's own login for a personal agent is the consent.
+          ...(isPersonalDept ? { confirmShare: true } : {}),
+          ...changed,
+          ...(token ? { triggerToken: token } : {}),
+        });
+        agentId = hired.agentId;
+        triggersOff = hired.triggersOff ?? [];
+      } else if (picked.personal) {
         let hireToken = picked.personal.hireToken;
         const missing = logins.frameToolKeys();
         if (missing.length > 0) {
@@ -692,8 +860,17 @@ export function NewAgentDialog({
       }
     } catch (err) {
       toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
-        description: picked.personal ? hireErrorText(err, t) : String(err),
+        description: picked.copy
+          ? copyErrorText(err)
+          : picked.personal
+            ? hireErrorText(err, t)
+            : String(err),
       });
+      // What the wizard showed of the agent is stale: back to the start.
+      if (picked.copy && copyGone(err)) {
+        setTemplateId("");
+        setStep(0);
+      }
       return;
     }
     if (trigger === "schedule" && cronExpression.trim()) {
@@ -795,6 +972,32 @@ export function NewAgentDialog({
         duration: Infinity,
         closeButton: true,
       },
+    );
+  }
+
+  /** Why a copy could not be hired, readably. */
+  function copyErrorText(err: unknown): string {
+    const code = errorCode(err);
+    if (code === "source_changed")
+      return t(
+        "This agent changed while you were looking at it. Please review it again.",
+        "Dieser Agent hat sich geändert, während du ihn angesehen hast. Bitte prüfe ihn erneut.",
+      );
+    if (code === "source_not_copyable" || (err instanceof ApiError && err.status === 404))
+      return t(
+        "This agent is no longer available as a template.",
+        "Dieser Agent ist nicht mehr als Vorlage verfügbar.",
+      );
+    return hireErrorText(err, t);
+  }
+
+  /** The hire refused the copy because the agent changed or is gone. */
+  function copyGone(err: unknown): boolean {
+    const code = errorCode(err);
+    return (
+      code === "source_changed" ||
+      code === "source_not_copyable" ||
+      (err instanceof ApiError && err.status === 404)
     );
   }
 
@@ -1043,13 +1246,16 @@ export function NewAgentDialog({
   }
 
   const stepKey = steps[step].key;
+  // A copy waits for its preview: what it fills in and the logins it offers.
+  const copyReady = !copySource || !!preview;
   const canProceed =
     stepKey === "identity"
-      ? identity.name.trim().length > 0 &&
+      ? copyReady &&
+        identity.name.trim().length > 0 &&
         identity.role.trim().length > 0 &&
         departmentChoices.some((d) => d.id === identity.departmentId)
       : stepKey === "tools" && loginSource
-        ? logins.ready
+        ? copyReady && logins.ready
         : true;
 
   const progress = ((step + 1) / steps.length) * 100;
@@ -1146,14 +1352,19 @@ export function NewAgentDialog({
         >
           {stepKey === "start" && (
             <AgentTemplateGallery
-              templates={templateOptions.map((o) => ({
+              templates={(view === "agents" ? copyOptions : capaOptions).map((o) => ({
                 capaId: o.capaId,
                 label: o.label,
                 summary: o.summary,
-                personal: !!o.personal,
+                personal: !!o.personal || (o.copy?.kind === "agent" && o.copy.scope === "personal"),
+                shared: o.copy?.kind === "agent_shared",
+                avatarSeed: o.copy?.avatarSeed,
               }))}
               selected={templateId}
               onSelect={pickStart}
+              view={view}
+              onViewChange={setView}
+              loading={view === "agents" && agentCatalog.isLoading}
             />
           )}
 
@@ -1164,7 +1375,21 @@ export function NewAgentDialog({
                 onChange={setIdentity}
                 departments={departmentChoices}
               />
-              {template && (
+              {copySource && copyPreview.isError && (
+                <p className="text-[11px] text-destructive">{copyErrorText(copyPreview.error)}</p>
+              )}
+              {copySource && !copyPreview.isError && (
+                <p className="text-[11px] text-muted-foreground">
+                  {fill(
+                    t(
+                      "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it.",
+                      "Eine Kopie von „{agent}“: Name, Rolle und Anweisungen kommen aus seiner veröffentlichten Version — ändere sie nach Belieben. Seine Logins, sein Gedächtnis und seine Verläufe bleiben bei ihm.",
+                    ),
+                    { agent: copySource.label },
+                  )}
+                </p>
+              )}
+              {template && !copySource && (
                 <p className="text-[11px] text-muted-foreground">
                   {fill(
                     t(
@@ -1183,19 +1408,33 @@ export function NewAgentDialog({
               models={models}
               providers={providers}
               selectedId={llm}
-              onSelect={(id) => setLlm(id)}
+              onSelect={(id) => {
+                setLlm(id);
+                setLlmPicked(true);
+              }}
             />
           )}
 
           {stepKey === "tools" && template && (
             <TemplateToolsStep
               template={template}
+              dropped={
+                copySource
+                  ? droppedNote(
+                      preview?.dropped ?? {
+                        knowledge: copySource.knowledgeDropped,
+                        skills: copySource.skillsDropped,
+                      },
+                      t,
+                    )
+                  : ""
+              }
               loginsSection={
                 loginSource ? (
                   <TemplateLoginFields
                     logins={logins}
                     departmentId={identity.departmentId}
-                    organisationOnly={!personalTemplate}
+                    organisationOnly={copySource ? !isPersonalDept : !personalTemplate}
                   />
                 ) : null
               }
@@ -1697,9 +1936,12 @@ function Row({
  *  uses. Further tools are added on the agent's page once it is hired. */
 function TemplateToolsStep({
   template,
+  dropped,
   loginsSection,
 }: {
   template: TemplateOption;
+  /** For a copy: what it leaves out, "" for nothing. */
+  dropped: string;
   loginsSection: ReactNode;
 }) {
   const t = useT();
@@ -1710,7 +1952,17 @@ function TemplateToolsStep({
         <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           {t("What the template gives this agent", "Was die Vorlage diesem Agenten gibt")}
         </h3>
-        {grants ? (
+        {template.copy ? (
+          <>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t(
+                "Its instructions, persona, tools and triggers, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound.",
+                "Seine Anweisungen, Persona, Tools und Auslöser, die Skills, die du nutzen darfst, und das Wissen, das du lesen darfst. Jeder Zugang ist optional: Ohne einen bleiben die Tools dieses Systems ungebunden.",
+              )}
+            </p>
+            {dropped && <p className="mt-2 text-xs text-amber-600">{dropped}</p>}
+          </>
+        ) : grants ? (
           <>
             <p className="mt-2 text-xs text-muted-foreground">{t("Tools", "Tools")}</p>
             {grants.tools.length === 0 ? (

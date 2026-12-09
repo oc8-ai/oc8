@@ -1,0 +1,311 @@
+// The hire wizard can start from an existing agent: a switch above the
+// gallery shows the capa templates (default) or the agents the person sees
+// and those shared as templates. Picking one fills the wizard from the
+// agent's published version (`/hire-copy/preview`), lists the systems it uses
+// as optional logins, says what the copy leaves out, and the hire goes to
+// `POST /agents/{id}/hire-copy`.
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const m = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  instantiate: vi.fn(),
+  createAgent: vi.fn(),
+  get: vi.fn(),
+  post: vi.fn(),
+  catalog: [] as unknown[],
+  german: false,
+  personalDept: null as null | Record<string, unknown>,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-router")>();
+  return { ...actual, useNavigate: () => m.navigate };
+});
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { ...actual.api, get: m.get, post: m.post, put: vi.fn() } };
+});
+
+const SALES = { id: "d1", name: "Sales", kind: "standard" };
+const PERSONAL = { id: "p1", name: "Ada Lovelace", kind: "personal" };
+
+const ODOO = {
+  integration: "odoo",
+  label: "Odoo",
+  kind: "credential",
+  provider: null,
+  credentialType: "odoo_api",
+  available: true,
+  toolKey: "odoo",
+  installed: true,
+};
+
+const IVY = {
+  kind: "agent",
+  id: "ag1",
+  label: "Invoice Ivy",
+  roleTitle: "Accounts clerk",
+  summary: "Checks every incoming invoice",
+  avatarSeed: "Invoice Ivy",
+  scope: "department",
+  departmentName: "Finance",
+  sharedBy: null,
+  systems: ["odoo"],
+  hasTriggers: true,
+  knowledgeDropped: 2,
+  skillsDropped: 1,
+  requiresInstall: false,
+  canInstall: false,
+  triggerToken: "tt1",
+};
+const MAX = {
+  ...IVY,
+  kind: "agent_shared",
+  id: "ag2",
+  label: "Mail Max",
+  roleTitle: "Mail helper",
+  summary: "Sorts the mailbox",
+  avatarSeed: "Mail Max",
+  scope: "personal",
+  departmentName: null,
+  sharedBy: "Grace Hopper",
+  systems: [],
+  hasTriggers: false,
+  knowledgeDropped: 0,
+  skillsDropped: 0,
+  triggerToken: null,
+};
+
+const IVY_PREVIEW = {
+  name: "Invoice Ivy",
+  roleTitle: "Accounts clerk",
+  mission: "You check every incoming invoice against its purchase order, line by line.",
+  triggers: [{ kind: "cron", taskText: "Check the invoices", cronExpression: "0 8 * * 1-5" }],
+  triggerToken: "tt1",
+  connectionsOptional: [ODOO],
+  dropped: { knowledge: 2, skills: 1 },
+};
+
+vi.mock("@/lib/hooks", () => ({
+  useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
+  useModelProviders: () => ({ data: [] }),
+  useMcpConnections: () => ({ data: [] }),
+  useTriggerEvents: () => ({ data: [] }),
+  useCredentialTypes: () => ({ data: [] }),
+  useCredentials: (type?: string) => ({
+    data: [
+      { id: "o-odoo", name: "Odoo org login", credentialType: "odoo_api", allDepartments: true },
+    ].filter((c) => c.credentialType === type),
+  }),
+  useCreateCredential: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCreateMcpLogin: () => ({ mutateAsync: vi.fn() }),
+  useDepartmentTools: () => ({ data: { tools: {} } }),
+  useDepartments: () => ({ data: { items: [SALES], totalCount: 1 } }),
+  useCreateAgent: () => ({ mutateAsync: m.createAgent, isPending: false }),
+  useCreateAgentTrigger: () => ({ mutateAsync: vi.fn() }),
+  useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
+  useMyPersonalDepartment: () => ({ data: { enabled: true, department: m.personalDept } }),
+  useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
+  usePersonalTemplates: () => ({ data: [] }),
+  useAgentTemplates: () => ({
+    data: [
+      {
+        capaId: "c-psy",
+        name: "academic_psychologist",
+        label: "Psychologist",
+        summary: "Human behaviour",
+        agent: { name: "Psychologist", roleTitle: "Psychologist", mission: "Coach.", triggers: [] },
+      },
+    ],
+  }),
+  useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: m.instantiate, isPending: false }),
+}));
+
+// German where a test checks the exact German copy, English elsewhere.
+vi.mock("@/lib/i18n", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/i18n")>();
+  const t = (en: string, de?: string) => (m.german ? (de ?? en) : en);
+  return { ...actual, useT: () => t };
+});
+vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
+vi.mock("@/lib/connections", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/connections")>();
+  return { ...actual, useMyConnections: () => ({ data: [] }) };
+});
+vi.mock("@/components/connections/connect-dialog", () => ({ ConnectDialog: () => null }));
+vi.mock("@/lib/hooks-agent-detail", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hooks-agent-detail")>();
+  return { ...actual, useSetAgentNarrowing: () => ({ mutateAsync: vi.fn() }) };
+});
+vi.mock("@/lib/agent-versions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agent-versions")>();
+  return { ...actual, usePublishHireFollowUps: () => ({ mutateAsync: vi.fn() }) };
+});
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+
+import "./setup";
+import { NewAgentDialog } from "@/components/new-agent-dialog";
+
+function renderDialog(props: Partial<Parameters<typeof NewAgentDialog>[0]> = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={qc}>
+      <NewAgentDialog open onOpenChange={() => {}} defaultDepartmentId="d1" {...props} />
+    </QueryClientProvider>,
+  );
+}
+
+const next = () => fireEvent.click(screen.getByRole("button", { name: /^Next/i }));
+const catalogCalls = () =>
+  m.get.mock.calls.map((c) => String(c[0])).filter((p) => p.startsWith("/agent-templates/catalog"));
+
+function pickLogin(name: RegExp) {
+  const trigger = screen.getByRole("combobox", { name: /Login for Odoo/i });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(screen.getByRole("option", { name }));
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  m.german = false;
+  m.navigate.mockReset();
+  m.instantiate.mockReset().mockResolvedValue({ agentId: "a-psy" });
+  m.createAgent.mockReset();
+  m.catalog = [IVY, MAX];
+  m.personalDept = null;
+  m.get.mockReset().mockImplementation(async (path: string) => {
+    if (path.startsWith("/agent-templates/catalog")) return m.catalog;
+    if (path.startsWith("/agents/ag1/hire-copy/preview")) return IVY_PREVIEW;
+    if (path.startsWith("/agents/ag2/hire-copy/preview"))
+      return {
+        ...IVY_PREVIEW,
+        name: "Mail Max",
+        roleTitle: "Mail helper",
+        mission: "You sort the mailbox.",
+        triggers: [],
+        triggerToken: null,
+        connectionsOptional: [],
+        dropped: { knowledge: 0, skills: 0 },
+      };
+    throw new Error(`unexpected GET ${path}`);
+  });
+  m.post.mockReset().mockResolvedValue({
+    agentId: "a-copy",
+    triggersOff: [],
+    dropped: { knowledge: 2, skills: 1 },
+  });
+});
+
+describe("NewAgentDialog from an existing agent", () => {
+  it("switches between capa templates (default) and existing agents", async () => {
+    m.german = true;
+    renderDialog();
+    const capas = screen.getByRole("radio", { name: "Capa-Vorlagen" });
+    const agents = screen.getByRole("radio", { name: "Bestehende Agenten" });
+    expect(capas).toBeChecked();
+    expect(agents).not.toBeChecked();
+    expect(screen.getByRole("button", { name: /Psychologist/ })).toBeInTheDocument();
+    expect(catalogCalls()).toEqual([]);
+
+    fireEvent.click(agents);
+    await screen.findByRole("button", { name: /Invoice Ivy/ });
+    expect(catalogCalls()).toEqual(["/agent-templates/catalog?view=agents"]);
+    expect(screen.queryByRole("button", { name: /Psychologist/ })).toBeNull();
+    // A shared agent is tagged; From scratch still leads the grid.
+    expect(screen.getByRole("button", { name: /Mail Max/ })).toHaveTextContent(/Geteilt/);
+    expect(screen.getByRole("button", { name: /Invoice Ivy/ })).not.toHaveTextContent(/Geteilt/);
+    const scratch = screen.getByRole("button", { name: /Von Grund auf/i });
+    expect(scratch.parentElement?.firstElementChild).toBe(scratch);
+  });
+
+  it("says so when there is no agent to start from", async () => {
+    m.catalog = [];
+    m.german = true;
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Bestehende Agenten" }));
+    expect(
+      await screen.findByText("Noch keine Agenten, die du als Vorlage nutzen kannst."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Von Grund auf/i })).toBeInTheDocument();
+  });
+
+  it("fills the wizard from the agent, offers its systems as optional logins and hires a copy", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice Ivy/ }));
+    next();
+    // The full published mission, not the tile's summary.
+    expect(await screen.findByDisplayValue(IVY_PREVIEW.mission)).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Invoice Ivy")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Customer service/i)).toHaveValue("Accounts clerk");
+    expect(m.get).toHaveBeenCalledWith("/agents/ag1/hire-copy/preview?departmentId=d1");
+    // The target follows the hirer: standard departments (personal one not opened).
+    expect(screen.getByRole("option", { name: "Sales" })).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("Invoice Ivy"), { target: { value: "Ivy 2" } });
+    next(); // -> model
+    next(); // -> tools
+    // What the copy leaves out.
+    expect(
+      screen.getByText(/2 knowledge sources, 1 skills not carried over — no access/),
+    ).toBeInTheDocument();
+    // Every login is optional: the wizard may go on without one.
+    expect(screen.getByRole("button", { name: /^Next/i })).toBeEnabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Odoo/ }));
+    pickLogin(/Odoo org login/);
+    next(); // -> launch
+    expect(screen.getByText(/Check the invoices/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith("/agents/ag1/hire-copy", {
+        departmentId: "d1",
+        name: "Ivy 2",
+        roleTitle: "Accounts clerk",
+        mission: IVY_PREVIEW.mission,
+        avatarColor: expect.any(String),
+        optionalConnections: [{ integration: "odoo", credentialId: "o-odoo" }],
+        triggerToken: "tt1",
+      }),
+    );
+    expect(m.instantiate).not.toHaveBeenCalled();
+    expect(m.createAgent).not.toHaveBeenCalled();
+    expect(m.navigate).toHaveBeenCalledWith({ to: "/agents/$id", params: { id: "a-copy" } });
+  });
+
+  it("hires a copy into the hirer's own personal department as an owner hire", async () => {
+    m.personalDept = PERSONAL;
+    renderDialog({ defaultDepartmentId: "p1" });
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
+    next();
+    expect(await screen.findByDisplayValue("You sort the mailbox.")).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Ada Lovelace" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Sales" })).toBeInTheDocument();
+    next();
+    next();
+    expect(screen.queryByText(/not carried over/)).toBeNull();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith(
+        "/agents/ag2/hire-copy",
+        expect.objectContaining({ departmentId: "p1", name: "Mail Max", confirmShare: true }),
+      ),
+    );
+  });
+
+  it("opens past the gallery with an initial agent template picked", async () => {
+    renderDialog({ initialTemplate: { kind: "agent_shared", id: "ag2" } });
+    expect(await screen.findByDisplayValue("You sort the mailbox.")).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Existing agents" })).toBeNull();
+  });
+
+  it("opens past the gallery with an initial capa template picked", () => {
+    renderDialog({ initialTemplate: { kind: "capa_installed", id: "c-psy" } });
+    expect(screen.getByDisplayValue("Coach.")).toBeInTheDocument();
+  });
+});
