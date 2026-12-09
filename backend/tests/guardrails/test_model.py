@@ -477,6 +477,8 @@ def test_check_path_defaults_do_not_change_the_hash() -> None:
         }
     )
     assert rule_hash(explicit) == rule_hash(implicit)
+    hashed = gm._hash_input(explicit)["conditions"][0]["field"]["check_path"]
+    assert "fixed" not in hashed and "call_guard" not in hashed
 
 
 def test_own_action_scope_changes_the_hash() -> None:
@@ -590,6 +592,38 @@ def test_own_action_with_wrong_shape_is_refused(overrides: dict[str, Any]) -> No
         parse_guardrails(_with_own_action(**overrides), strict=True)
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"read_tool": ""}, id="read-tool"),
+        pytest.param({"id_arg": "", "from_call": {"": "id"}}, id="id-arg"),
+        pytest.param({"from_call": {"record_id": "", "model": "model"}}, id="from-call-path"),
+        pytest.param({"fixed": {"": 1}}, id="fixed-key"),
+        pytest.param({"call_guard": {"": "x"}}, id="call-guard-key"),
+        pytest.param({"response_id": ""}, id="response-id"),
+        pytest.param({"field": ""}, id="field"),
+    ],
+)
+def test_check_path_strings_are_not_empty(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        CheckPath.model_validate({**CHECK_PATH_JSON, **overrides})
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        pytest.param({"connection": ""}, id="connection"),
+        pytest.param({"tool": ""}, id="tool"),
+        pytest.param({"match": {"": "x"}}, id="match-key"),
+    ],
+)
+def test_own_action_strings_are_not_empty(signature: dict[str, Any]) -> None:
+    raw = {**OWN_ACTION_JSON, **signature}
+    raw["id"] = own_action_id(raw["connection"], raw["tool"], raw["match"])
+    with pytest.raises(ValueError):
+        OwnAction.model_validate(raw)
+
+
 def test_own_action_with_wrong_id_is_refused() -> None:
     with pytest.raises(ValueError):
         OwnAction.model_validate({**OWN_ACTION_JSON, "id": "oa_x"})
@@ -638,16 +672,49 @@ def test_lenient_parse_keeps_rule_with_unknown_own_action() -> None:
     assert gs.rules[0].scope.own_action == "oa_missing" and not gs.broken
 
 
-def test_lenient_parse_breaks_on_invalid_own_action() -> None:
-    raw = {**SET_WITH_RECORD_AND_OWN_ACTION, "own_actions": [{**OWN_ACTION_JSON, "id": "oa_bad"}]}
+READ_NEVER_RULE_JSON: dict[str, Any] = {
+    "id": "no-read",
+    "scope": {"connection": "odoo", "tool": "get_record"},
+    "state": "never",
+}
+
+
+def test_lenient_parse_drops_an_invalid_own_action_and_keeps_never() -> None:
+    raw = {
+        **SET_WITH_RECORD_AND_OWN_ACTION,
+        "own_actions": [{**OWN_ACTION_JSON, "id": "oa_bad"}],
+        "rules": [READ_NEVER_RULE_JSON, OWN_RULE_JSON],
+    }
     gs = parse_guardrails(raw, strict=False)
-    assert gs.broken and gs.basic == "vorsichtig" and gs.rules == []
+    assert gs.broken and gs.basic == "ausgewogen"
+    assert gs.own_actions == []
+    assert [(r.id, r.state) for r in gs.rules] == [("no-read", "never"), ("own", "auto")]
+    # The rule on the dropped own action dangles: the evaluator floors it.
+    assert len(own_action_problems(gs)) == 1
+
+
+def test_lenient_parse_keeps_valid_own_actions_beside_an_invalid_one() -> None:
+    raw = {
+        **SET_WITH_RECORD_AND_OWN_ACTION,
+        "own_actions": [{"label": "kaputt"}, OWN_ACTION_JSON, OWN_ACTION_JSON],
+    }
+    gs = parse_guardrails(raw, strict=False)
+    assert gs.broken
+    assert [a.id for a in gs.own_actions] == [OWN_ID]
+    assert len(gs.rules) == 2
+
+
+def test_lenient_parse_drops_own_actions_that_are_not_a_list() -> None:
+    raw = {**SET_WITH_RECORD_AND_OWN_ACTION, "own_actions": {"x": 1}}
+    gs = parse_guardrails(raw, strict=False)
+    assert gs.broken and gs.own_actions == [] and len(gs.rules) == 2
 
 
 def test_an_unknown_set_key_breaks_the_whole_set() -> None:
-    """The rollback guarantee: 0.62's envelope forbids unknown keys, so it
-    reads a set holding `own_actions` as broken (empty, `vorsichtig`:
-    approval everywhere), never as looser. Same mechanism, pinned here."""
+    """An unknown envelope key fails the whole set: empty, `vorsichtig`,
+    every `never` rule lost (it degrades to approval). This is what 0.62,
+    which does not know `own_actions`, does with a set that has some: the
+    rollback caveat."""
     gs = parse_guardrails({**SET_WITH_RECORD_AND_OWN_ACTION, "future_key": []}, strict=False)
     assert gs.broken and gs.basic == "vorsichtig" and gs.rules == []
 

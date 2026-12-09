@@ -33,13 +33,18 @@ kept as an unconditional `never` on its scope (when the scope itself is
 valid), any other invalid rule is dropped, and the set is marked
 `broken=True`. Only an invalid envelope (`rules` not a list, an unknown
 `basic` or `schema_version`, an unknown key) fails the whole set: it comes
-back empty, `vorsichtig` and `broken`. The own actions are part of the
-envelope, so an invalid one fails the whole set too: a set is never read
-looser than it was written. (The same rule makes 0.62, which does not know
-`own_actions`, read a set that has some as broken; a dump leaves the key out
-when there are none.) Locator/value mismatches and a
-rule naming an own action the set lacks are kept; the evaluator treats such
-a rule as doubt.
+back empty, `vorsichtig` and `broken`, so every `never` rule is lost and
+degrades to approval. Own actions are validated one at a time like rules:
+an invalid one, or a later duplicate id, is dropped and the set marked
+`broken`; the rules, `never` included, are kept, and a rule naming a
+dropped own action dangles. Locator/value mismatches and a rule naming an
+own action the set lacks are kept; the evaluator treats such a rule as
+doubt.
+
+Rollback caveat: 0.62 does not know `own_actions`, so to it the key is an
+unknown envelope key and a set that has own actions fails as a whole there
+(`never` degrades to approval). A dump leaves the key out when there are
+none, so a set without own actions reads on 0.62 as before.
 
 `rule_hash` covers only what a rule DOES, so editing its text or accepting
 it does not invalidate a check status keyed by it.
@@ -58,7 +63,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -126,6 +131,9 @@ _LIST_OPS: frozenset[Op] = frozenset({"one_of", "not_one_of"})
 #: compare against, exactly and type-strict.
 type JsonScalar = str | int | float | bool
 
+#: A name, path or key that must not be empty.
+NonEmpty = Annotated[str, Field(min_length=1)]
+
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -139,14 +147,14 @@ class CheckPath(_Strict):
     response's `response_id` is the id the call named (`id_arg`); compare
     `field`."""
 
-    read_tool: str = Field(min_length=1)
-    from_call: dict[str, str] = Field(min_length=1)
+    read_tool: NonEmpty
+    from_call: dict[NonEmpty, NonEmpty] = Field(min_length=1)
     #: The `from_call` key whose value is the record id.
-    id_arg: str
-    fixed: dict[str, Any] = Field(default_factory=dict)
-    call_guard: dict[str, JsonScalar] = Field(default_factory=dict)
-    response_id: str
-    field: str
+    id_arg: NonEmpty
+    fixed: dict[NonEmpty, Any] = Field(default_factory=dict)
+    call_guard: dict[NonEmpty, JsonScalar] = Field(default_factory=dict)
+    response_id: NonEmpty
+    field: NonEmpty
 
     @model_validator(mode="after")
     def _arguments(self) -> CheckPath:
@@ -271,11 +279,11 @@ class OwnAction(_Strict):
     `tool` on `connection` whose arguments carry every `match` value (dotted
     path -> JSON scalar). `id` is `own_action_id` of that signature."""
 
-    id: str
+    id: NonEmpty
     label: str = Field(min_length=1, max_length=120)
-    connection: str
-    tool: str
-    match: dict[str, JsonScalar] = Field(min_length=1)
+    connection: NonEmpty
+    tool: NonEmpty
+    match: dict[NonEmpty, JsonScalar] = Field(min_length=1)
 
     @model_validator(mode="after")
     def _id_pins_signature(self) -> OwnAction:
@@ -446,11 +454,36 @@ def _salvage(item: Any, index: int) -> GuardrailRule | None:
     )
 
 
+def _own_actions_lenient(raw: Any) -> tuple[list[OwnAction], bool]:
+    """The stored own actions that validate, first of each id, and whether
+    any was dropped. A rule on a dropped one dangles (doubt)."""
+    if not isinstance(raw, list):
+        _log_broken_once(raw, ValueError("own_actions is a list"))
+        return [], True
+    kept: list[OwnAction] = []
+    seen: set[str] = set()
+    broken = False
+    for item in raw:
+        try:
+            action = OwnAction.model_validate(item)
+        except ValidationError as exc:
+            broken = True
+            _log_broken_once(item, exc)
+            continue
+        if action.id in seen:
+            broken = True
+            _log_broken_once(item, ValueError(f"duplicate own action id {action.id!r}"))
+            continue
+        seen.add(action.id)
+        kept.append(action)
+    return kept, broken
+
+
 def _parse_lenient(raw: Any) -> GuardrailSet:
     if not isinstance(raw, Mapping):
         _log_broken_once(raw, ValueError("a guardrail set is an object"))
         return GuardrailSet(basic="vorsichtig", broken=True)
-    envelope = {k: v for k, v in raw.items() if k != "rules"}
+    envelope = {k: v for k, v in raw.items() if k not in ("rules", "own_actions")}
     items = raw.get("rules", [])
     try:
         if not isinstance(items, list):
@@ -462,8 +495,8 @@ def _parse_lenient(raw: Any) -> GuardrailSet:
         _log_broken_once(raw, exc)
         return GuardrailSet(basic="vorsichtig", broken=True)
 
+    own_actions, broken = _own_actions_lenient(raw.get("own_actions", []))
     rules: list[GuardrailRule] = []
-    broken = False
     for index, item in enumerate(items):
         try:
             rules.append(GuardrailRule.model_validate(item))
@@ -474,7 +507,7 @@ def _parse_lenient(raw: Any) -> GuardrailSet:
         salvaged = _salvage(item, index)
         if salvaged is not None:
             rules.append(salvaged)
-    return parsed.model_copy(update={"rules": rules, "broken": broken})
+    return parsed.model_copy(update={"rules": rules, "own_actions": own_actions, "broken": broken})
 
 
 def parse_guardrails(raw: Mapping[str, Any] | None, *, strict: bool) -> GuardrailSet:
