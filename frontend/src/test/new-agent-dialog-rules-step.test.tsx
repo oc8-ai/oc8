@@ -322,6 +322,61 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
     expect(body.guardrails.rules[0]).not.toHaveProperty("status");
   });
 
+  it("proposes free/busy-only rules for 'Independent' with email and hires with them", async () => {
+    g.catalog.mockReturnValue({
+      data: {
+        actions: [
+          {
+            ...ODOO_ACTIONS,
+            actions: [
+              ...ODOO_ACTIONS.actions,
+              {
+                tool: "contacts_get",
+                label: "Read contact card",
+                kind: "read",
+                tier: "read",
+                right: "read",
+                fields: [],
+              },
+            ],
+            selbststaendigSuggestions: [
+              {
+                key: "free_busy_only",
+                state: "never",
+                tools: ["contacts_get", "calendar_get_event"],
+                reasonEn: "So it never tells strangers about appointments or contacts",
+                reasonDe: "Damit er Fremden keine Termin- oder Kontaktdaten verrät",
+              },
+            ],
+          },
+        ],
+        internalDomains: [],
+      },
+    });
+    renderDialog();
+    await screen.findByText("Hire a new agent");
+    goToRules();
+    const tiles = screen.getByRole("radiogroup", { name: "Starting point" });
+    fireEvent.click(within(tiles).getByRole("radio", { name: /Independent/ }));
+    const reason = "So it never tells strangers about appointments or contacts";
+    expect(await screen.findByText(new RegExp(reason))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(createAgentMock).toHaveBeenCalled());
+    const body = createAgentMock.mock.calls[0][0];
+    expect(body.guardrails.basic).toBe("selbststaendig");
+    expect(body.guardrails.rules).toEqual([
+      expect.objectContaining({
+        scope: { connection: "Odoo", tool: "contacts_get" },
+        state: "never",
+        accepted: false,
+        origin: "user",
+        text: reason,
+      }),
+    ]);
+  });
+
   it("hires with the basic setting the person picked", async () => {
     renderDialog();
     await screen.findByText("Hire a new agent");

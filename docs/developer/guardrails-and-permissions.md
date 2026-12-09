@@ -254,6 +254,21 @@ the conversion never loosens, against a frozen copy of the old posture
 choice and address comparisons ignore case, surrounding spaces and address
 form.
 
+## Suggestions for "Selbstständig"
+
+A tool-pack connection may declare `selbststaendig_suggestions` in its
+manifest (`capas.manifest.SelbststaendigSuggestion`: `key`, `state`
+`never` or `approval`, `tools`, `reason_en`, `reason_de`). The catalog
+(`catalog.Suggestion`, `ConnectionActionsDTO.selbststaendigSuggestions`)
+carries them with the tools the connection lists. When a person picks the
+Selbstständig tile, "Was darf er?" adds one unaccepted rule per tool
+(`withSelbststaendigSuggestions`), which counts strictly until the person
+accepts or deletes it; a tool a rule already covers on exactly that scope
+is left alone. The Copilot adds the same rules to a proposal that sets
+Selbstständig (`copilot.guardrail_rules.with_selbststaendig_rules`), saved
+on the person's click like its other rules. Nothing enforces them beyond
+what the person keeps. The email capa declares `free_busy_only`.
+
 ## Skills
 
 A skill's `value_threshold` stays outside the rule model: it is enforced in

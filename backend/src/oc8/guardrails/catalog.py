@@ -23,6 +23,12 @@ those of every action in scope; on a scope without a connection, only the
 fields every connection in scope offers -- strict, so a rule wider than a
 connection never silently does nothing where a field is missing.
 
+Suggestions (`suggestions`): the rules a connection's manifest proposes
+when a person picks "Selbstständig" (`selbststaendig_suggestions`, e.g. the
+email capa's free/busy-only), each with the tools of it this connection
+lists. The browser and the Copilot add them as visible rules; nothing here
+enforces them.
+
 Admin rows (`admin_rows`) are a personal agent's closed department frame,
 shown locked as "Vom Admin festgelegt": the floor no agent rule loosens
 (`evaluate.floor_verdict`). Each row's `note` is a short code the browser
@@ -112,12 +118,24 @@ class ActionEntry:
 
 
 @dataclass(frozen=True)
+class Suggestion:
+    """Rules proposed for "Selbstständig": `state` on each of `tools`."""
+
+    key: str
+    state: State
+    tools: tuple[str, ...]
+    reason_en: str
+    reason_de: str
+
+
+@dataclass(frozen=True)
 class ConnectionActions:
     connection: str
     label: str
     actions: tuple[ActionEntry, ...]
     connection_fields: tuple[FieldOption, ...]
     schema_known: bool
+    suggestions: tuple[Suggestion, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -228,10 +246,12 @@ def build_connection_actions(
     guardrail_attributes: Sequence[Any],
     value_spec: bool,
     listing: Sequence[Any] | None,
+    suggestions: Sequence[Any] = (),
 ) -> ConnectionActions:
     """One connection's actions (pure); see the module docstring. `listing`
     is a warm session's tool listing (objects with `name`, `parameters`,
-    `annotations`), or None."""
+    `annotations`), or None. `suggestions`: the manifest's
+    `selbststaendig_suggestions`."""
     names: set[str] = set()
     if isinstance(scopes, Mapping):
         for right in pdp.RIGHTS:
@@ -280,12 +300,26 @@ def build_connection_actions(
     connection_fields = [f for f in capa if not capa_tools.get(f.ref.key or "")]
     if value_spec:
         connection_fields.append(_value_eur_field())
+    offered = []
+    for raw in suggestions:
+        tools = tuple(t for t in (str(x) for x in _get(raw, "tools") or ()) if t in names)
+        if tools:
+            offered.append(
+                Suggestion(
+                    key=str(_get(raw, "key")),
+                    state="approval" if _get(raw, "state") == "approval" else "never",
+                    tools=tools,
+                    reason_en=str(_get(raw, "reason_en") or ""),
+                    reason_de=str(_get(raw, "reason_de") or ""),
+                )
+            )
     return ConnectionActions(
         connection=connection,
         label=label,
         actions=tuple(actions),
         connection_fields=tuple(connection_fields),
         schema_known=listing is not None,
+        suggestions=tuple(offered),
     )
 
 
@@ -387,6 +421,7 @@ async def action_catalog(
                 # What the runtime extracts the amount by (`engine._mcp_auth`).
                 value_spec=bool(cfg.get("value_spec")),
                 listing=warm_tools(row.id) if row is not None else None,
+                suggestions=manifest.selbststaendig_suggestions if manifest is not None else (),
             )
         )
     return out

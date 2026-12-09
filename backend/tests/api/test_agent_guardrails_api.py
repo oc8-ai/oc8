@@ -513,6 +513,33 @@ async def test_catalog_and_get_return_internal_domains(
     assert {a["stateSource"] for a in email["actions"]} == {"basic"}
 
 
+async def test_catalog_and_get_carry_the_email_selbststaendig_suggestion(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    """The email capa's manifest proposes free/busy-only for "Selbstständig":
+    the wizard's catalog and the agent's page both carry it."""
+    tenant, dept_id, agent_id = await _seed(app_session)
+    async with _http() as c:
+        cat = await c.post(
+            "/api/v1/guardrails/catalog",
+            json={"connections": ["email"], "departmentId": str(dept_id)},
+            headers=_h(tenant),
+        )
+        got = await c.get(f"/api/v1/agents/{agent_id}/guardrails", headers=_h(tenant))
+    assert cat.status_code == 200, cat.text
+    for body in (cat.json(), got.json()):
+        [email] = body["actions"]
+        [suggestion] = email["selbststaendigSuggestions"]
+        assert suggestion["key"] == "free_busy_only"
+        assert suggestion["state"] == "never"
+        assert "calendar_check_free_busy" not in suggestion["tools"]
+        assert {"calendar_get_event", "contacts_search"} <= set(suggestion["tools"])
+        assert suggestion["reasonDe"] == "Damit er Fremden keine Termin- oder Kontaktdaten verrät"
+        assert (
+            suggestion["reasonEn"] == "So it never tells strangers about appointments or contacts"
+        )
+
+
 async def test_check_is_stateless(app_session: AppSessionFactory, _capas: None) -> None:
     tenant, dept_id, _agent = await _seed(app_session)
     rules = [

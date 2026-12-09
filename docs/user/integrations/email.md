@@ -158,7 +158,13 @@ on **Vorsichtig**. Deleting always waits. Typical setups:
 An agent that answers on its own should see only free/busy. Whoever writes
 to the mailbox gets an answer without a person in between, so they could
 otherwise ask the agent about the owner's appointments or other people's
-details. Set its other calendar and contact actions to **Nie**. On servers
+details. When you pick **Selbstständig** for an agent with an Email
+connection, in the hire wizard or on its page, oc8 proposes exactly that:
+a rule set to **Nie** for each calendar and contact action other than
+free/busy, worded "Damit er Fremden keine Termin- oder Kontaktdaten
+verrät". They hold at once; keep them with **Übernehmen** or delete the
+ones you do not want. The Copilot adds them too when it sets
+**Selbstständig**. On servers
 that share availability, free/busy may include colleagues' busy times (the
 times only, no details).
 

@@ -103,6 +103,33 @@ export const ODOO: ConnectionActions = {
   ],
 };
 
+/** The email capa with a calendar and contacts, and what it proposes for
+ *  "Selbstständig" (`selbststaendig_suggestions`: free/busy only). The
+ *  suggestion also names a tool this catalog does not list. */
+export const MAIL_WITH_CALENDAR: ConnectionActions = {
+  ...MAIL,
+  actions: [
+    ...MAIL.actions,
+    ...["calendar_check_free_busy", "calendar_get_event", "contacts_get"].map((tool) => ({
+      tool,
+      label: tool,
+      kind: "read" as const,
+      tier: "read" as const,
+      right: "read",
+      fields: [],
+    })),
+  ],
+  selbststaendigSuggestions: [
+    {
+      key: "free_busy_only",
+      state: "never",
+      tools: ["calendar_get_event", "calendar_list_events", "contacts_get"],
+      reasonEn: "So it never tells strangers about appointments or contacts",
+      reasonDe: "Damit er Fremden keine Termin- oder Kontaktdaten verrät",
+    },
+  ],
+};
+
 export function rule(partial: Partial<GuardrailRule>): GuardrailRule {
   return {
     id: "r-1",

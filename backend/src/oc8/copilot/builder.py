@@ -80,12 +80,14 @@ from oc8.copilot.guardrail_rules import (
     catalog_for,
     mark_overridden,
     prepare_batches,
+    with_selbststaendig_rules,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.redaction import carries_secret_value
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
 from oc8.guardrails.catalog import internal_domains
+from oc8.guardrails.validate import RuleRefused
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.runtime.fencing import one_line
 
@@ -583,6 +585,15 @@ def _step_rules(operation: Operation) -> list[RuleInput]:
     return []
 
 
+def _step_basic(operation: Operation) -> str | None:
+    """The basic setting a step proposes, if any."""
+    if isinstance(operation, AgentCreate) and operation.guardrails is not None:
+        return operation.guardrails.basic
+    if isinstance(operation, AgentGuardrailsSet):
+        return operation.basic
+    return None
+
+
 def _with_rules(step: BuilderStep, rules: list[RuleInput]) -> BuilderStep:
     operation = step.operation
     if isinstance(operation, AgentCreate) and operation.guardrails is not None:
@@ -613,11 +624,23 @@ async def read_rules(
             # The new agent has no rule of the Copilot's yet: whatever a
             # removal names is its department's, never the Copilot's to drop.
             raise BuilderInvalid("rule_not_copilots", index)
-    if not any(_step_rules(step.operation) for step in steps):
+    selbst = [i for i, step in enumerate(steps) if _step_basic(step.operation) == "selbststaendig"]
+    if not selbst and not any(_step_rules(step.operation) for step in steps):
         return steps, {}
     catalog = await catalog_for(
         db, tenant_id=tenant_id, frame=dict(department.frame or {}), narrowing=narrowing
     )
+    # "Selbstständig" with what the new agent's connections propose for it.
+    steps = list(steps)
+    for index in selbst:
+        taken = [rule for step in steps for rule in _step_rules(step.operation)]
+        try:
+            rules = with_selbststaendig_rules(
+                "selbststaendig", _step_rules(steps[index].operation), catalog, held=taken
+            )
+        except RuleRefused as exc:
+            raise BuilderInvalid(exc.code, index) from exc
+        steps[index] = _with_rules(steps[index], rules)
     internal = await internal_domains(db, tenant_id=tenant_id)
     # Every step's rules under ONE interpreter budget for the whole proposal.
     at = [i for i, step in enumerate(steps) if _step_rules(step.operation)]

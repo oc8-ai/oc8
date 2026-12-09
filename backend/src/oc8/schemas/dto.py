@@ -3127,12 +3127,25 @@ class ActionDTO(CamelModel):
     fields: list[FieldOptionDTO] = []
 
 
+class SuggestionDTO(CamelModel):
+    """Rules a connection proposes for "Selbstständig"
+    (`guardrails.catalog.Suggestion`): `state` on each of `tools`."""
+
+    key: str
+    state: str
+    tools: list[str]
+    reason_en: str
+    reason_de: str
+
+
 class ConnectionActionsDTO(CamelModel):
     connection: str
     label: str
     actions: list[ActionDTO] = []
     connection_fields: list[FieldOptionDTO] = []
     schema_known: bool = False
+    #: Rules proposed when a person picks "Selbstständig".
+    selbststaendig_suggestions: list[SuggestionDTO] = []
 
 
 class AdminRowDTO(CamelModel):

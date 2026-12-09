@@ -11,7 +11,7 @@ import type {
   RuleScope,
   RuleStatus,
 } from "@/lib/guardrail-rules";
-import { MAIL, ODOO, rule } from "./guardrail-fixtures";
+import { MAIL, MAIL_WITH_CALENDAR, ODOO, rule } from "./guardrail-fixtures";
 
 type Interpret = (text: string, scopeHint?: RuleScope) => Promise<RuleDraft | null>;
 
@@ -863,5 +863,73 @@ describe("WasDarfErSection", () => {
     expect(screen.getByRole("combobox", { name: "Gilt für" })).toHaveTextContent(
       "Alle Aktionen von E-Mail",
     );
+  });
+});
+
+describe("WasDarfErSection: what 'Selbstständig' proposes", () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView ??= () => {};
+    window.localStorage.setItem("oc8-lang", "de");
+  });
+
+  const REASON = "Damit er Fremden keine Termin- oder Kontaktdaten verrät";
+
+  async function tile(name: RegExp): Promise<HTMLElement> {
+    const tiles = await screen.findByRole("radiogroup", { name: "Ausgangspunkt" });
+    return within(tiles).getByRole("radio", { name });
+  }
+
+  it("adds the connection's suggestions as rules the person keeps or deletes", async () => {
+    const onChange = vi.fn();
+    renderSection({
+      initial: { basic: "ausgewogen", rules: [] },
+      catalog: [MAIL_WITH_CALENDAR],
+      onChange,
+    });
+    fireEvent.click(await tile(/Selbstständig/));
+    const next = lastSet(onChange);
+    expect(next.basic).toBe("selbststaendig");
+    // One never per listed tool; free/busy stays usable, an unlisted tool is skipped.
+    expect(next.rules.map((r) => [r.scope, r.state, r.accepted, r.text])).toEqual([
+      [{ connection: "email", tool: "calendar_get_event" }, "never", false, REASON],
+      [{ connection: "email", tool: "contacts_get" }, "never", false, REASON],
+    ]);
+    // Visible, not yet accepted: each card offers "Übernehmen".
+    const [first, second] = next.rules;
+    const card = await screen.findByTestId(`rule-card-${first.id}`);
+    expect(within(card).getByText(new RegExp(REASON))).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Übernehmen" }));
+    expect(lastSet(onChange).rules.find((r) => r.id === first.id)?.accepted).toBe(true);
+    // And deletable.
+    const other = screen.getByTestId(`rule-card-${second.id}`);
+    fireEvent.click(within(other).getByRole("button", { name: "Regel löschen" }));
+    expect(lastSet(onChange).rules.map((r) => r.id)).toEqual([first.id]);
+  });
+
+  it("leaves a tool the person already decided and adds nothing for another tile", async () => {
+    const onChange = vi.fn();
+    const own = rule({
+      id: "r-own",
+      scope: { connection: "email", tool: "contacts_get" },
+      state: "approval",
+    });
+    renderSection({
+      initial: { basic: "ausgewogen", rules: [own] },
+      catalog: [MAIL_WITH_CALENDAR],
+      onChange,
+    });
+    fireEvent.click(await tile(/Vorsichtig/));
+    expect(lastSet(onChange).rules).toEqual([own]);
+    fireEvent.click(await tile(/Selbstständig/));
+    const rules = lastSet(onChange).rules;
+    expect(rules[0]).toEqual(own);
+    expect(rules.slice(1).map((r) => r.scope.tool)).toEqual(["calendar_get_event"]);
+  });
+
+  it("proposes nothing on a connection without suggestions", async () => {
+    const onChange = vi.fn();
+    renderSection({ initial: { basic: "ausgewogen", rules: [] }, catalog: [MAIL], onChange });
+    fireEvent.click(await tile(/Selbstständig/));
+    expect(lastSet(onChange)).toEqual({ basic: "selbststaendig", rules: [] });
   });
 });

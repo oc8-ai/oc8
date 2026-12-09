@@ -86,6 +86,7 @@ from oc8.schemas.dto import (
     RuleDTO,
     RuleStatusDTO,
     RuleStatusInfoDTO,
+    SuggestionDTO,
 )
 from oc8.schemas.requests import (
     GuardrailCatalogRequest,
@@ -194,6 +195,16 @@ def _connection_dto(
         ],
         connection_fields=[_field_dto(f) for f in catalog.connection_fields],
         schema_known=catalog.schema_known,
+        selbststaendig_suggestions=[
+            SuggestionDTO(
+                key=s.key,
+                state=s.state,
+                tools=list(s.tools),
+                reason_en=s.reason_en,
+                reason_de=s.reason_de,
+            )
+            for s in catalog.suggestions
+        ],
     )
 
 

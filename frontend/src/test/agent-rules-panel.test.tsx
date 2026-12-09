@@ -8,7 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentGuardrails } from "@/lib/guardrail-rules";
-import { MAIL } from "./guardrail-fixtures";
+import { MAIL, MAIL_WITH_CALENDAR } from "./guardrail-fixtures";
 
 const api = vi.hoisted(() => ({
   get: vi.fn(),
@@ -158,6 +158,39 @@ describe("the agent page's 'Tools & Zugriff' tab", () => {
       },
     ]);
     expect(api.put.mock.calls.some(([p]) => String(p).endsWith("/narrowing"))).toBe(false);
+  });
+
+  it("proposes free/busy-only rules when 'Independent' is picked on an agent with email", async () => {
+    serve({ ...RULES, actions: [MAIL_WITH_CALENDAR] });
+    api.put.mockImplementation((path: string, body: unknown) =>
+      Promise.resolve({ ...RULES, ...(body as object), rules: RULES.rules }),
+    );
+    await openTab("guardrails");
+    const tiles = await screen.findByRole("radiogroup", { name: "Starting point" });
+    fireEvent.click(within(tiles).getByRole("radio", { name: /Independent/ }));
+    // Shown as rules to keep or delete, not saved behind the person's back.
+    const reason = "So it never tells strangers about appointments or contacts";
+    expect(await screen.findAllByText(new RegExp(reason))).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Accept" }).length).toBeGreaterThanOrEqual(2);
+    expect(api.put).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }));
+    await waitFor(() => expect(api.put).toHaveBeenCalled());
+    const [, body] = api.put.mock.calls[0];
+    expect(body.basic).toBe("selbststaendig");
+    expect(body.rules.slice(1)).toEqual([
+      expect.objectContaining({
+        scope: { connection: "email", tool: "calendar_get_event" },
+        state: "never",
+        accepted: false,
+        text: reason,
+      }),
+      expect.objectContaining({
+        scope: { connection: "email", tool: "contacts_get" },
+        state: "never",
+        accepted: false,
+        text: reason,
+      }),
+    ]);
   });
 
   it("offers no save to someone who may not edit the agent", async () => {

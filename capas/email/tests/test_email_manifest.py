@@ -49,7 +49,7 @@ def _toml(relative: str) -> dict[str, Any]:
 def test_the_capa_is_a_tool_pack_at_version_one() -> None:
     manifest = _manifest()
     assert manifest.name == "email"
-    assert manifest.version == "1.5.0"
+    assert manifest.version == "1.5.1"
     assert manifest.type == "tool_pack"
     assert manifest.entry_points == {"event_sources": "events.source:register"}
 
@@ -442,6 +442,21 @@ def test_a_preset_that_sends_on_its_own_sees_free_busy_only(tools: ModuleType) -
         assert seen == {"calendar_check_free_busy"}, key
         assert "free" in preset["summary"] and "contacts" in preset["summary"], key
     assert unasked_senders == 2  # answer_on_its_own, autonomous_with_limit
+
+
+def test_selbststaendig_suggests_free_busy_only() -> None:
+    """Presets are no longer offered on hire or on the agent's page: picking
+    "Selbstständig" proposes the same narrowing as rules instead -- of the
+    calendar and contacts only free/busy stays usable."""
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    (suggestion,) = manifest.tool_pack.connections[0].selbststaendig_suggestions
+    assert suggestion.key == "free_busy_only"
+    assert suggestion.state == "never"
+    every = set(CALENDAR_AND_CONTACTS_READS + CALENDAR_WRITES)
+    assert set(suggestion.tools) == every - {"calendar_check_free_busy"}
+    assert suggestion.reason_en == "So it never tells strangers about appointments or contacts"
+    assert suggestion.reason_de == "Damit er Fremden keine Termin- oder Kontaktdaten verrät"
 
 
 def test_the_approval_presets_offer_the_calendar_and_contacts() -> None:

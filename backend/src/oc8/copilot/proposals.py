@@ -38,6 +38,7 @@ from oc8.copilot.guardrail_rules import (
     describe_changes,
     mark_overridden,
     prepare_batches,
+    with_selbststaendig_rules,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.guardrails.catalog import internal_domains
@@ -138,20 +139,26 @@ async def _read_rules(
     stored: list[list[GuardrailRule]] = []
     seen: set[str] = set()
     for index, operation in enumerate(parsed):
-        if isinstance(operation, AgentGuardrailsSet) and (operation.upsert or operation.remove):
+        if isinstance(operation, AgentGuardrailsSet) and (
+            operation.upsert or operation.remove or operation.basic == "selbststaendig"
+        ):
             agent = await db.get(m.Agent, operation.agentId)
             if agent is None or agent.deleted_at is not None or agent.is_tenant_assistant:
                 raise InvalidOperation()
             await refuse_personal_agent(db, operation)
-            rules, model_agent = operation.upsert, agent
+            model_agent = agent
             catalog = await agent_catalog(db, agent)
             held = parse_guardrails(agent.guardrails or None, strict=False)
             held_rules = list(held.rules)
             # Nothing changes unseen: what it replaces and removes, as read now.
             try:
+                # "Selbstständig" with what its connections propose for it.
+                rules = with_selbststaendig_rules(
+                    operation.basic, operation.upsert, catalog, held=held_rules
+                )
                 replaced, gone = describe_changes(
                     held,
-                    upsert=[rule.id for rule in operation.upsert],
+                    upsert=[rule.id for rule in rules],
                     remove=operation.remove,
                     catalog=catalog,
                 )
@@ -163,11 +170,17 @@ async def _read_rules(
             dept = await db.get(m.Department, operation.departmentId)
             if dept is None or dept.deleted_at is not None:
                 raise InvalidOperation()
-            rules, model_agent = operation.guardrails.rules, None
+            model_agent = None
             held_rules = []
             catalog = await catalog_for(
                 db, tenant_id=tenant_id, frame=dict(dept.frame or {}), narrowing={}
             )
+            try:
+                rules = with_selbststaendig_rules(
+                    operation.guardrails.basic, operation.guardrails.rules, catalog
+                )
+            except RuleRefused as exc:
+                raise InvalidOperation(exc.code) from exc
         else:
             continue
         ids = {rule.id for rule in rules}

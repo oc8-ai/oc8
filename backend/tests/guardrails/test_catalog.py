@@ -298,3 +298,28 @@ def test_a_misfit_is_exempt_only_under_its_own_id() -> None:
     stored = GuardrailSet(rules=[GuardrailRule.model_validate(doubt)])
     with pytest.raises(RuleRefused):
         parse_for_save({"rules": [{**doubt, "id": "copy"}]}, stored=stored)
+
+
+def test_suggestions_keep_only_the_tools_the_connection_lists() -> None:
+    suggestion = {
+        "key": "quiet",
+        "state": "never",
+        "tools": ["mail_delete", "not_a_tool"],
+        "reason_en": "Why",
+        "reason_de": "Warum",
+    }
+    gone = {**suggestion, "key": "gone", "tools": ["not_a_tool"]}
+    catalog = build_connection_actions(
+        "mail",
+        label="Mail",
+        scopes=SCOPES,
+        config={},
+        tool_labels={},
+        guardrail_attributes=[],
+        value_spec=False,
+        listing=None,
+        suggestions=[suggestion, gone],
+    )
+    [kept] = catalog.suggestions
+    assert (kept.key, kept.state, kept.tools) == ("quiet", "never", ("mail_delete",))
+    assert (kept.reason_en, kept.reason_de) == ("Why", "Warum")

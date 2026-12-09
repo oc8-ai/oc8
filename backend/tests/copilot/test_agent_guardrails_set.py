@@ -780,9 +780,104 @@ async def test_a_basic_only_change(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent = await _mail_agent(db, tenant)
+        await _propose_and_apply(db, tenant, _set(agent.id, basic="vorsichtig"))
+        gs = parse_guardrails(agent.guardrails, strict=False)
+    assert gs.basic == "vorsichtig" and gs.rules == []
+
+
+#: What "Selbstständig" proposes on the email capa: of the calendar and the
+#: contacts, only free/busy stays usable (its manifest's suggestion).
+FREE_BUSY_ONLY = {
+    "calendar_list_calendars",
+    "calendar_list_events",
+    "calendar_get_event",
+    "calendar_create_event",
+    "calendar_update_event",
+    "calendar_cancel_event",
+    "calendar_respond_to_invite",
+    "contacts_search",
+    "contacts_get",
+}
+REASON_DE = "Damit er Fremden keine Termin- oder Kontaktdaten verrät"
+
+
+async def test_selbststaendig_on_email_proposes_free_busy_only(
+    app_session: AppSessionFactory,
+) -> None:
+    """Picking "Selbstständig" for an agent with email puts the email
+    capa's free/busy-only rules on the card; the click keeps them as
+    ordinary rules the person can delete."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        proposal = await create_proposal(
+            db, _admin(tenant), [_set(agent.id, basic="selbststaendig")]
+        )
+        [operation] = (
+            (
+                await db.execute(
+                    select(CopilotOperation).where(CopilotOperation.proposal_id == proposal.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        proposed = {r["scope"]["tool"]: r for r in operation.configuration["upsert"]}
+        assert set(proposed) == FREE_BUSY_ONLY
+        assert {r["state"] for r in proposed.values()} == {"never"}
+        assert {r["text"] for r in proposed.values()} == {REASON_DE}
+        statuses = proposal.result[STATUSES_KEY]
+        assert {statuses[r["id"]]["check"] for r in proposed.values()} == {"checkable"}
+        assert (await apply_proposal(db, proposal.id, _admin(tenant))).status == "applied"
+        published = await _published_rules(db, agent)
+    gs = parse_guardrails(agent.guardrails, strict=False)
+    assert gs.basic == "selbststaendig"
+    kept = {r.scope.tool: r for r in published.values()}
+    assert set(kept) == FREE_BUSY_ONLY
+    assert all(r.accepted and r.origin == "copilot" and r.state == "never" for r in kept.values())
+
+
+async def test_selbststaendig_leaves_a_tool_the_person_decided(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _mail_agent(db, tenant)
+        own = {
+            "id": "r-own",
+            "scope": {"connection": "email", "tool": "calendar_check_free_busy"},
+            "state": "approval",
+            "accepted": True,
+            "origin": "user",
+        }
+        mine = {**own, "id": "r-mine", "scope": {"connection": "email", "tool": "contacts_get"}}
+        agent.guardrails = {"schema_version": 1, "basic": "ausgewogen", "rules": [own, mine]}
+        await db.flush()
+        await publish_version(db, agent, origin="system")
         await _propose_and_apply(db, tenant, _set(agent.id, basic="selbststaendig"))
         gs = parse_guardrails(agent.guardrails, strict=False)
-    assert gs.basic == "selbststaendig" and gs.rules == []
+    by_tool = {r.scope.tool: r for r in gs.rules}
+    assert set(by_tool) == FREE_BUSY_ONLY | {"calendar_check_free_busy"}
+    # The person's own rule on contacts_get stays theirs.
+    assert (by_tool["contacts_get"].id, by_tool["contacts_get"].state) == ("r-mine", "approval")
+
+
+async def test_a_builder_agent_on_selbststaendig_gets_free_busy_only(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _book_keeping(db, tenant)
+        ops = invoice_checker_ops(office)
+        ops[0]["guardrails"] = {"basic": "selbststaendig", "rules": []}
+        proposal = await propose_as_admin(db, office, ops, now=NOW)
+        agent_id = await _apply_builder(db, office, proposal.id)
+        agent = await db.get(m.Agent, agent_id)
+        published = await _published_rules(db, agent)
+    gs = parse_guardrails(agent.guardrails, strict=False)
+    assert gs.basic == "selbststaendig"
+    suggested = {r.scope.tool for r in published.values() if r.origin == "copilot"}
+    assert suggested == FREE_BUSY_ONLY
 
 
 async def test_an_applier_who_may_not_edit_the_agent_is_refused(

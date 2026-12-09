@@ -11,7 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { useT } from "@/lib/i18n";
+import { useLang, useT } from "@/lib/i18n";
 import {
   currentStatus,
   draftFromInterpretation,
@@ -20,6 +20,7 @@ import {
   isTextOnly,
   newRuleId,
   scopeWithin,
+  withSelbststaendigSuggestions,
   type ActionEntry,
   type AdminRow,
   type ConnectionActions,
@@ -124,6 +125,7 @@ export function WasDarfErSection({
   internalDomains: string[];
 }) {
   const t = useT();
+  const { lang } = useLang();
   const readonly = mode === "readonly" || !mayEdit;
   const [editing, setEditing] = useState<string | null>(null);
   const [interpreting, setInterpreting] = useState<ReadonlySet<string>>(new Set());
@@ -270,7 +272,19 @@ export function WasDarfErSection({
         <BasicSettingTiles
           value={value.basic}
           readonly={readonly}
-          onChange={(basic) => onChange({ ...latest.current, basic })}
+          onChange={(basic) => {
+            const next = { ...latest.current, basic };
+            // Picking "Selbstständig" brings what the agent's connections
+            // propose for it (e.g. email: free/busy only), as rules the
+            // person keeps ("Übernehmen") or deletes.
+            onChange(
+              basic === "selbststaendig" && latest.current.basic !== "selbststaendig"
+                ? withSelbststaendigSuggestions(next, catalog, (s) =>
+                    lang === "de" ? s.reasonDe : s.reasonEn,
+                  )
+                : next,
+            );
+          }}
         />
 
         {!readonly && (

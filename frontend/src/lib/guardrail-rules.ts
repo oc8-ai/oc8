@@ -130,12 +130,24 @@ export interface ActionEntry {
   locked?: boolean;
 }
 
+/** Rules a connection proposes when a person picks "Selbstständig"
+ *  (`catalog.Suggestion`, from its manifest's `selbststaendig_suggestions`):
+ *  `state` on each of `tools`, with the reason in both languages. */
+export interface SelbststaendigSuggestion {
+  key: string;
+  state: "never" | "approval";
+  tools: string[];
+  reasonEn: string;
+  reasonDe: string;
+}
+
 export interface ConnectionActions {
   connection: string;
   label: string;
   actions: ActionEntry[];
   connectionFields: FieldOption[];
   schemaKnown: boolean;
+  selbststaendigSuggestions?: SelbststaendigSuggestion[];
 }
 
 export interface AdminRow {
@@ -876,6 +888,52 @@ export function ruleForSave(rule: GuardrailRule | RuleWithStatus): GuardrailRule
   if (rule.riskAcknowledged) out.riskAcknowledged = true;
   if (rule.yieldsToConditions) out.yieldsToConditions = true;
   return out;
+}
+
+/** `set` with the rules its connections propose for "Selbstständig" added
+ *  at the end, NOT accepted: the person sees each as a rule card, keeps it
+ *  ("Übernehmen") or deletes it; until then it counts strictly. One rule
+ *  per suggested tool the catalog lists, its reason (`reason`) as its
+ *  words. A tool a rule already covers on exactly that scope is left to
+ *  that rule. The same set when nothing is added. */
+export function withSelbststaendigSuggestions(
+  set: GuardrailSet,
+  catalog: readonly ConnectionActions[],
+  reason: (suggestion: SelbststaendigSuggestion) => string,
+): GuardrailSet {
+  const key = (connection: string, tool: string) => `${connection}\u0000${tool}`;
+  const taken = new Set(
+    set.rules
+      .filter(
+        (r) =>
+          r.scope.connection != null &&
+          r.scope.tool != null &&
+          r.scope.kind == null &&
+          (r.scope.exceptTools ?? []).length === 0 &&
+          r.scope.ownAction == null,
+      )
+      .map((r) => key(r.scope.connection as string, r.scope.tool as string)),
+  );
+  const added: GuardrailRule[] = [];
+  for (const conn of catalog) {
+    for (const suggestion of conn.selbststaendigSuggestions ?? []) {
+      for (const tool of suggestion.tools) {
+        if (!conn.actions.some((a) => a.tool === tool)) continue;
+        if (taken.has(key(conn.connection, tool))) continue;
+        taken.add(key(conn.connection, tool));
+        added.push({
+          id: newRuleId(),
+          scope: { connection: conn.connection, tool },
+          state: suggestion.state,
+          conditions: [],
+          text: reason(suggestion),
+          accepted: false,
+          origin: "user",
+        });
+      }
+    }
+  }
+  return added.length === 0 ? set : { ...set, rules: [...set.rules, ...added] };
 }
 
 /** A new rule id, as the backend writes them (`r-<12 hex>`). */

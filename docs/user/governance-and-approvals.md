@@ -63,6 +63,11 @@ decides every action you have not set yourself:
 - New agents start on **Ausgewogen**.
 - The tile is live. Changing it later changes every action that follows
   it, including tools and actions the agent gets later.
+- Picking **Selbstständig** can bring rules a connection proposes for it,
+  shown as rules not yet accepted: on Email, every calendar and contact
+  action but free/busy set to **Nie**, so the agent never tells strangers
+  about appointments or contacts. Until you keep them (**Übernehmen**) or
+  delete them they count strictly.
 - No tile makes deleting or irreversible actions run on their own. You can
   do that only on a single action row, after a warning ("Ohne Freigabe?").
 

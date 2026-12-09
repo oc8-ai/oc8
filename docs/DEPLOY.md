@@ -1141,6 +1141,11 @@ connections themselves.
     - Agents of CRM and helpdesk template departments instantiated before
       may change data again (migration 0166); a person re-confirms their
       connections.
+    - Picking **Selbstständig** for an agent with an Email connection (hire
+      wizard, agent page, Copilot) proposes rules that keep every calendar
+      and contact action but free/busy at **Nie**, as the old "Answer on
+      its own" preset did. A capa declares such proposals in its manifest
+      (`selbststaendig_suggestions` on a tool-pack connection; email 1.5.1).
     - Known limits: a never on one exact address catches its `+tag`
       subaddresses only (block the domain or allow-list recipients for the
       robust form); migrated text and address conditions ignore case,

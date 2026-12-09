@@ -30,6 +30,13 @@ a migrated, an approval card's or the admin's rule is refused
 (`rule_not_copilots`) and the person changes it in "Was darf er?". The
 admin's locked rows stay as they are (`validate.validate_for_agent`).
 
+"Selbstständig" carries its suggestions. When a proposal sets that basic
+setting, the rules the agent's connections propose for it
+(`selbststaendig_rules`, from the manifests' `selbststaendig_suggestions`,
+e.g. the email capa's free/busy-only) join the proposal as ordinary
+Copilot rules, so the card lists them and the person's click keeps them;
+a tool a rule already covers on exactly that scope is left to that rule.
+
 Nothing is changed unseen: every rule a proposal removes, and the old
 reading of every rule it replaces, is recorded when it is proposed
 (`describe_changes`) and listed on the card ("Wird entfernt", "Ersetzt").
@@ -100,6 +107,10 @@ RULE_REFUSALS: Final[dict[str, str]] = {
     "invalid_rule": "a rule does not match the rule model; write it as text instead",
     "stage_not_available": "that kind of rule is not available yet; leave it out",
     "unknown_rule": "a rule to remove does not exist; use the ids agent_status lists",
+    "too_many_rules": (
+        f"a change holds at most {MAX_RULES} rules, including those Selbstständig "
+        "proposes; split it into two changes"
+    ),
     "rule_not_copilots": (
         "only rules you proposed yourself can be changed or removed; tell the person to "
         'change or remove that rule in "Was darf er?" on the agent\'s page'
@@ -169,6 +180,64 @@ def system_rule(system: str) -> dict[str, Any]:
         "scope": {"connection": system, "kind": "change"},
         "state": "never",
     }
+
+
+def selbststaendig_rules(
+    catalog: Sequence[ConnectionActions],
+    *,
+    taken: Sequence[GuardrailRule | RuleInput],
+) -> list[RuleInput]:
+    """The rules `catalog`'s connections propose for "Selbstständig"
+    (`catalog.Suggestion`): one per tool, its reason as the rule's words. A
+    tool a rule in `taken` already covers on exactly that scope -- or
+    whose suggested id `taken` uses -- is left out: the existing rule
+    stays the person's (or the proposal's) decision."""
+    scopes = {(r.scope.connection, r.scope.tool) for r in taken if _tool_scope(r.scope)}
+    ids = {r.id for r in taken}
+    out: list[RuleInput] = []
+    for conn in catalog:
+        for suggestion in conn.suggestions:
+            for tool in suggestion.tools:
+                rule_id = f"s-{suggestion.key}-{conn.connection}-{tool}"[:100]
+                if (conn.connection, tool) in scopes or rule_id in ids:
+                    continue
+                out.append(
+                    RuleInput(
+                        id=rule_id,
+                        scope=RuleScope(connection=conn.connection, tool=tool),
+                        state=suggestion.state,
+                        text=suggestion.reason_de,
+                    )
+                )
+                ids.add(rule_id)
+    return out
+
+
+def with_selbststaendig_rules(
+    basic: BasicSetting | None,
+    rules: Sequence[RuleInput],
+    catalog: Sequence[ConnectionActions],
+    *,
+    held: Sequence[GuardrailRule | RuleInput] = (),
+) -> list[RuleInput]:
+    """`rules`, and when `basic` is "Selbstständig" the rules its connections
+    propose for it (`selbststaendig_rules`) after them. Raises `RuleRefused`
+    (`too_many_rules`) when they do not fit one change."""
+    if basic != "selbststaendig":
+        return list(rules)
+    extra = selbststaendig_rules(catalog, taken=[*held, *rules])
+    if len(rules) + len(extra) > MAX_RULES:
+        raise RuleRefused("too_many_rules", None, str(len(rules) + len(extra)))
+    return [*rules, *extra]
+
+
+def _tool_scope(scope: RuleScope) -> bool:
+    return (
+        scope.tool is not None
+        and scope.kind is None
+        and not scope.except_tools
+        and scope.own_action is None
+    )
 
 
 class RulesInput(BaseModel):
