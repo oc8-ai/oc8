@@ -18,7 +18,7 @@ Three layers, outermost first:
 
    A shared (open) department frame is no longer intersected as a ceiling:
    it is dormant for guardrails, as the owner decided for Stage 1. Its
-   restrictions were copied into each agent's rules by migration 0162 (and
+   restrictions were copied into each agent's rules by migration 0164 (and
    `guardrails_of` copies them for a payload from before rules); a ceiling
    the department holds over its agents returns in a later stage. Only
    assignment survives: a connection the frame switched off stays off for
@@ -189,7 +189,7 @@ def _published(gs: GuardrailSet, rows: Iterable[tuple[str, RuleStatus]]) -> dict
 def _legacy_statuses(gs: GuardrailSet) -> dict[str, RuleStatus]:
     """A payload from before rules: its rules are exactly what the old
     settings decided (`rules_from_legacy`, never looser), so they count as
-    checked, as migration 0162 marks them."""
+    checked, as migration 0164 marks them."""
     return {
         rule.id: RuleStatus(rule_hash=rule_hash(rule), check="checkable", detail={"legacy": True})
         for rule in gs.rules

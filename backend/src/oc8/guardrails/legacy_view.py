@@ -1,14 +1,14 @@
-"""A payload as it read before migration 0163 took the old guardrail
+"""A payload as it read before migration 0165 took the old guardrail
 settings out of it, for a person's confirmation only.
 
 A confirmation's fingerprint (`connections.confirmation`, `connections.
 access.binding_fingerprint`) hashes the version's definition and judges
-its narrowing's tool policies. 0163 took `autonomy`, `b5_grants` and the
+its narrowing's tool policies. 0165 took `autonomy`, `b5_grants` and the
 narrowing's guardrail fields out, which would change every fingerprint and
 break every confirmation, though nothing was loosened: the rules hold all
 of it, and the grant judges them (`guardrails.tightening`). So the
 fingerprint reads the row as it was (`legacy_strip.restore` against the
-backup 0163 kept in `agent_guardrail_legacy`): a version 0163 changed by
+backup 0165 kept in `agent_guardrail_legacy`): a version 0165 changed by
 its own backup, any other payload of the agent -- its working copy, a
 version published since -- by the agent's. Nothing enforces these values;
 an agent without a backup reads as it is.

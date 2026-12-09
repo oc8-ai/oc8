@@ -1,4 +1,4 @@
-"""FROZEN: migration 0163 imports this. Change only with a new migration.
+"""FROZEN: migration 0165 imports this. Change only with a new migration.
 
 Taking the old guardrail settings out of a narrowing and a definition once
 the runtimes read rules, and putting them back.
@@ -11,7 +11,7 @@ frame's rights and threshold. Every key the narrowing had stays, switched
 off ones included: dropping one would hand the connection back to the
 department's frame. Every other narrowing key (`memory`, `kbs`, ...) stays
 as it is. The definition loses `autonomy` and `b5_grants`; the rules'
-basic setting holds them since migration 0162.
+basic setting holds them since migration 0164.
 
 `restore` is the inverse against the stored backup: an entry still as the
 strip left it gets its whole old self back; one somebody changed since

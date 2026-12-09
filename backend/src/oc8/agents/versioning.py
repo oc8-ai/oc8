@@ -658,13 +658,13 @@ async def apply_payload(db: AsyncSession, agent: m.Agent, payload: dict[str, Any
     strip every skill and grant the agent holds.
 
     One exception to "absent is left alone": a payload with a `narrowing`
-    but no `guardrails` is from before rules (migration 0162 converted every
-    version it found), so its guardrail settings are converted the way 0162
+    but no `guardrails` is from before rules (migration 0164 converted every
+    version it found), so its guardrail settings are converted the way 0164
     converts them -- `agent.guardrails` from its narrowing and definition
     under the current department frame, plus a `checkable` status for each
     migrated rule. The narrowing itself is restored as it is. A payload with
     neither says nothing about the rules: the working copy's stay. Never for
-    the tenant Assistant, which 0162 skips too.
+    the tenant Assistant, which 0164 skips too.
 
     Does NOT publish, validate against the department frame or any other live
     constraint, check `missing_references`, or audit. The caller owns all of
@@ -699,7 +699,7 @@ async def apply_payload(db: AsyncSession, agent: m.Agent, payload: dict[str, Any
 
 async def _convert_legacy_guardrails(db: AsyncSession, agent: m.Agent) -> None:
     """`apply_payload` of a payload from before rules: the narrowing and
-    definition it just restored become rules, as migration 0162 does it."""
+    definition it just restored become rules, as migration 0164 does it."""
     department = (
         await db.get(m.Department, agent.department_id) if agent.department_id is not None else None
     )

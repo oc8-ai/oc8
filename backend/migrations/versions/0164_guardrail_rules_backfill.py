@@ -26,7 +26,7 @@ its current version still agree, and no agent shows an unpublished change.
 What a payload was before is kept in its `_meta` (`guardrails_backfill`:
 whether `guardrails` was absent or `{}`, the old hash, the old `_meta`),
 which no hash covers. The status rows it inserts carry `detail`
-`{"backfill": "0162"}`. Downgrade puts every payload and hash back exactly,
+`{"backfill": "0164"}`. Downgrade puts every payload and hash back exactly,
 resets to `{}` only an agent whose rules are non-empty and exactly what its
 settings convert to (rules changed since stay, and so does a rule-less set
 that may be the agent's own), and deletes only the status rows it inserted.
@@ -36,8 +36,8 @@ can run twice.
 The migration role owns the tables and bypasses row-level security; the
 writes still set `app.tenant_id` per tenant.
 
-Revision ID: 0162
-Revises: 0161
+Revision ID: 0164
+Revises: 0163
 """
 
 from __future__ import annotations
@@ -55,8 +55,8 @@ from oc8.agents.versioning import payload_hash
 from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
 from oc8.guardrails.model import GuardrailSet, rule_hash
 
-revision: str = "0162"
-down_revision: str | None = "0161"
+revision: str = "0164"
+down_revision: str | None = "0163"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -66,7 +66,7 @@ _META_KEY = "_meta"
 _MARKER = "guardrails_backfill"
 #: The `detail` of every status row this revision inserts, so the downgrade
 #: removes those and no other.
-_STATUS_DETAIL = {"backfill": "0162"}
+_STATUS_DETAIL = {"backfill": "0164"}
 
 _TENANTS = sa.text("SELECT DISTINCT tenant_id FROM agent ORDER BY tenant_id")
 _AGENTS = sa.text("""
@@ -261,4 +261,4 @@ def downgrade() -> None:
             ),
             {"t": tenant, "d": json.dumps(_STATUS_DETAIL)},
         )
-    logger.info("0162 downgrade: migrated guardrail rules removed, payloads restored")
+    logger.info("0164 downgrade: migrated guardrail rules removed, payloads restored")

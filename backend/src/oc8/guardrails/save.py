@@ -11,7 +11,7 @@ row per rule version (`status.upsert_statuses`), the audit event
 already decided that the caller may edit the agent.
 
 `starting_rules` is what a new agent starts from: its department's
-settings, converted exactly as migration 0162 converted every existing
+settings, converted exactly as migration 0164 converted every existing
 agent's (`legacy.rules_from_legacy`), plus a `never` for every connection
 the department switched off -- so a new agent is never looser than its
 colleagues. The hire route and the Copilot's `agent.create` both use it;
@@ -145,7 +145,7 @@ def starting_rules(
 
 def seed_statuses(db: AsyncSession, agent: m.Agent, converted: GuardrailSet) -> None:
     """Status rows for `converted`'s rules: exactly the old settings, so
-    checked as such (as 0162 marks them). The caller flushes."""
+    checked as such (as 0164 marks them). The caller flushes."""
     for rule in converted.rules:
         db.add(
             m.AgentGuardrailRuleStatus(

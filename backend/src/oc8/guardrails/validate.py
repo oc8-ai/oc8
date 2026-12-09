@@ -5,7 +5,7 @@ Shared by `PUT /agents/{id}/guardrails` and the Copilot. Two steps:
 1. `parse_for_save` -- the strict parse, rule by rule, so a refusal names
    the rule (`invalid_rule`, `stage_not_available`). A rule that would fail
    only the strict value check but is unchanged from the stored working
-   copy (same id and `rule_hash`) is accepted: migration 0162 wrote some old
+   copy (same id and `rule_hash`) is accepted: migration 0164 wrote some old
    conditions as always doubt, and those must not block an unrelated save.
    Such a rule "needs re-confirm" (`needs_reconfirm`); a new or changed
    rule is parsed strictly, and may not claim the origin `migrated` or
@@ -39,7 +39,7 @@ from oc8.guardrails.model import (
 )
 from oc8.guardrails.runtime import assigned_policies
 
-#: Origins only migration 0162 (`migrated`) and the approval card
+#: Origins only migration 0164 (`migrated`) and the approval card
 #: (`approval_card`) write; a save keeps such a rule unchanged or not at all.
 _RESERVED_ORIGINS: frozenset[str] = frozenset({"migrated", "approval_card"})
 
@@ -134,7 +134,7 @@ def check_against(
     for index, rule in enumerate(gs.rules):
         conn = rule.scope.connection
         # A stored rule kept as it is may name a connection the agent does
-        # not have: the department's "off" (hire, 0162) is such a `never`.
+        # not have: the department's "off" (hire, 0164) is such a `never`.
         if (
             conn is not None
             and conn not in assigned

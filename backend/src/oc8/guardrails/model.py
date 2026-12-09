@@ -277,7 +277,7 @@ def _value_fits(cond: RuleCondition) -> bool:
 
 def rule_misfits(rule: GuardrailRule) -> list[str]:
     """One rule's locators and values that do not fit; refused on write
-    only. A rule migration 0162 wrote as always doubt has one."""
+    only. A rule migration 0164 wrote as always doubt has one."""
     found: list[str] = []
     for i, cond in enumerate(rule.conditions):
         ref = cond.field

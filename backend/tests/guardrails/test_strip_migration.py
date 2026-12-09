@@ -1,6 +1,6 @@
-"""Migration 0163 takes the old guardrail settings out of the narrowing and
+"""Migration 0165 takes the old guardrail settings out of the narrowing and
 definition -- on the agent row, its versions and its test suites -- once
-0162 put them into rules. It keeps every confirmation holding, keeps a
+0164 put them into rules. It keeps every confirmation holding, keeps a
 tested agent tested, and its downgrade restores every row exactly. Each
 test runs inside a transaction that is rolled back."""
 
@@ -97,7 +97,7 @@ def _payload(agent: m.Agent) -> dict[str, Any]:
 
 async def _seed(db: AsyncSession, tenant: uuid.UUID) -> dict[str, Any]:
     """An agent from before rules with a version, a suite of that version,
-    a suite of its own and a confirmed binding; then 0162's rules."""
+    a suite of its own and a confirmed binding; then 0164's rules."""
     dept = m.Department(tenant_id=tenant, name=f"D-{uuid.uuid4().hex}", frame=FRAME)
     db.add(dept)
     await db.flush()
@@ -168,7 +168,7 @@ async def test_strip_leaves_assignment_and_keeps_versions_and_suites_in_step(
 ) -> None:
     db = AsyncSession(bind=conn, expire_on_commit=False)
     world = await _seed(db, uuid.uuid4())
-    await conn.run_sync(_run("0162", "upgrade"))
+    await conn.run_sync(_run("0164", "upgrade"))
     await _refresh(db, world)
     agent, version = world["agent"], world["version"]
     assert agent.guardrails["rules"]
@@ -177,7 +177,7 @@ async def test_strip_leaves_assignment_and_keeps_versions_and_suites_in_step(
     assert await draft_suite(db, agent) is not None
     rules_before = copy.deepcopy(agent.guardrails)
 
-    await conn.run_sync(_run("0163", "upgrade"))
+    await conn.run_sync(_run("0165", "upgrade"))
     await _refresh(db, world)
 
     assert agent.narrowing == {
@@ -212,7 +212,7 @@ async def test_strip_keeps_every_confirmation_holding(conn: AsyncConnection) -> 
 
     db = AsyncSession(bind=conn, expire_on_commit=False)
     world = await _seed(db, uuid.uuid4())
-    await conn.run_sync(_run("0162", "upgrade"))
+    await conn.run_sync(_run("0164", "upgrade"))
     await _refresh(db, world)
     agent, version, access = world["agent"], world["version"], world["access"]
     before = {v: await _fingerprints(db, agent, v) for v in (version.id, None)}
@@ -226,7 +226,7 @@ async def test_strip_keeps_every_confirmation_holding(conn: AsyncConnection) -> 
         db, agent, "mail", version_id=version.id, digest=before[version.id][2], split=split
     )
 
-    await conn.run_sync(_run("0163", "upgrade"))
+    await conn.run_sync(_run("0165", "upgrade"))
     await _refresh(db, world)
 
     assert agent.definition == {"max_steps": 7}
@@ -245,7 +245,7 @@ async def test_strip_keeps_every_confirmation_holding(conn: AsyncConnection) -> 
 async def test_downgrade_restores_every_row_exactly(conn: AsyncConnection) -> None:
     db = AsyncSession(bind=conn, expire_on_commit=False)
     world = await _seed(db, uuid.uuid4())
-    await conn.run_sync(_run("0162", "upgrade"))
+    await conn.run_sync(_run("0164", "upgrade"))
     await _refresh(db, world)
     access = world["access"]
     access.binding_split = {"v": 1, "core": "c", "grant": {"tools": {}}}
@@ -261,11 +261,11 @@ async def test_downgrade_restores_every_row_exactly(conn: AsyncConnection) -> No
         )
 
     before = state()
-    await conn.run_sync(_run("0163", "upgrade"))
+    await conn.run_sync(_run("0165", "upgrade"))
     await _refresh(db, world)
     assert state() != before
     assert "rules" in access.binding_split["grant"]
-    await conn.run_sync(_run("0163", "downgrade"))
+    await conn.run_sync(_run("0165", "downgrade"))
     await _refresh(db, world)
     assert state() == before
     has_table = (
@@ -277,7 +277,7 @@ async def test_downgrade_restores_every_row_exactly(conn: AsyncConnection) -> No
 async def test_an_agent_without_rules_keeps_its_settings(conn: AsyncConnection) -> None:
     db = AsyncSession(bind=conn, expire_on_commit=False)
     world = await _seed(db, uuid.uuid4())
-    await conn.run_sync(_run("0163", "upgrade"))  # 0162 has not run: no rules
+    await conn.run_sync(_run("0165", "upgrade"))  # 0164 has not run: no rules
     await _refresh(db, world)
     assert world["agent"].narrowing == NARROWING
     assert world["agent"].definition == DEFINITION
@@ -311,12 +311,12 @@ def test_restore_inverts_strip_and_keeps_later_changes() -> None:
     }
 
 
-async def test_the_chain_ends_at_0163() -> None:
+async def test_the_chain_ends_at_0165() -> None:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(Config(str(_VERSIONS.parents[1] / "alembic.ini")))
-    assert script.get_heads() == ["0163"]
+    assert script.get_heads() == ["0165"]
 
 
 async def test_a_null_narrowing_is_backed_up_and_restored_as_null(conn: AsyncConnection) -> None:
@@ -324,7 +324,7 @@ async def test_a_null_narrowing_is_backed_up_and_restored_as_null(conn: AsyncCon
     strip and its downgrade, and its hash with it."""
     db = AsyncSession(bind=conn, expire_on_commit=False)
     world = await _seed(db, uuid.uuid4())
-    await conn.run_sync(_run("0162", "upgrade"))
+    await conn.run_sync(_run("0164", "upgrade"))
     await _refresh(db, world)
     version = world["version"]
     payload = {**version.payload, "narrowing": None}
@@ -333,12 +333,12 @@ async def test_a_null_narrowing_is_backed_up_and_restored_as_null(conn: AsyncCon
     await db.flush()
     before = (copy.deepcopy(version.payload), bytes(version.payload_hash))
 
-    await conn.run_sync(_run("0163", "upgrade"))
+    await conn.run_sync(_run("0165", "upgrade"))
     await db.refresh(version)
     assert version.payload["narrowing"] is None
     assert "autonomy" not in version.payload["definition"]
     stored = {k: v for k, v in version.payload.items() if k != "_meta"}
     assert version.payload_hash == payload_hash(stored)
-    await conn.run_sync(_run("0163", "downgrade"))
+    await conn.run_sync(_run("0165", "downgrade"))
     await db.refresh(version)
     assert (version.payload, bytes(version.payload_hash)) == before

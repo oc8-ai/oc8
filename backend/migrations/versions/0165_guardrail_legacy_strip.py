@@ -1,6 +1,6 @@
 """Guardrail rules: take the old guardrail settings out of the narrowing.
 
-Both runtimes decide by the rules now (0162 wrote them), so the old
+Both runtimes decide by the rules now (0164 wrote them), so the old
 settings stop being a second place that seems to decide:
 
 1. For every agent that is not deleted and not the tenant Assistant, and
@@ -8,11 +8,11 @@ settings stop being a second place that seems to decide:
    definition loses `autonomy` and `b5_grants`
    (`oc8.guardrails.legacy_strip.strip`) -- on the agent row, on every
    version payload with rules and on every test suite payload with rules.
-   A payload without rules (none should be left after 0162) is left alone:
+   A payload without rules (none should be left after 0164) is left alone:
    its old settings are what its rules are converted from.
 2. Version and suite `payload_hash` are recomputed over the payload without
    `_meta`. A suite that carried a version's hash gets that version's new
-   hash, any other the hash of its new payload, as in 0162 -- so an agent
+   hash, any other the hash of its new payload, as in 0164 -- so an agent
    tested before is tested after, and a working copy that matched its
    version still does.
 3. Every confirmation stamp with a split (`agent_tool_access.binding_split`,
@@ -20,7 +20,7 @@ settings stop being a second place that seems to decide:
    (`guardrails.tightening`): the rules of the agent's published version,
    content only (every accepted rule counted in effect; a check status is
    not part of a confirmation). The person confirmed under the old
-   settings, and 0162's rules are never looser.
+   settings, and 0164's rules are never looser.
 
 Every changed row's old narrowing, definition and hash go into
 `agent_guardrail_legacy` first (a null kept as null). DO NOT PRUNE that
@@ -40,8 +40,8 @@ rules.
 The migration role owns the tables and bypasses row-level security; the
 writes still set `app.tenant_id` per tenant.
 
-Revision ID: 0163
-Revises: 0162
+Revision ID: 0165
+Revises: 0164
 """
 
 from __future__ import annotations
@@ -59,8 +59,8 @@ from oc8.agents.versioning import payload_hash
 from oc8.guardrails.legacy import guardrails_of
 from oc8.guardrails.legacy_strip import restore, strip
 
-revision: str = "0163"
-down_revision: str | None = "0162"
+revision: str = "0165"
+down_revision: str | None = "0164"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -405,4 +405,4 @@ def downgrade() -> None:
                 {"t": tenant},
             )
     op.execute(f"DROP TABLE IF EXISTS {_TABLE}")
-    logger.info("0163 downgrade: old guardrail settings restored from %s", _TABLE)
+    logger.info("0165 downgrade: old guardrail settings restored from %s", _TABLE)

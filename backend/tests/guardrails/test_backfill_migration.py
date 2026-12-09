@@ -1,4 +1,4 @@
-"""Migration 0162 adds rules from every agent's old guardrail settings -- on
+"""Migration 0164 adds rules from every agent's old guardrail settings -- on
 the agent row, on every version a run may be pinned to and on every test
 suite's frozen payload -- and leaves the old settings where they are. A
 rollback to a version from before it converts the same way. The upgrade runs
@@ -34,7 +34,7 @@ _PATH = (
     Path(__file__).resolve().parents[2]
     / "migrations"
     / "versions"
-    / "0162_guardrail_rules_backfill.py"
+    / "0164_guardrail_rules_backfill.py"
 )
 
 FRAME = {
@@ -81,7 +81,7 @@ def _expected(narrowing: dict[str, Any] = NARROWING) -> dict[str, Any]:
 
 
 def _module() -> Any:
-    spec = importlib.util.spec_from_file_location("oc8_migration_0162", _PATH)
+    spec = importlib.util.spec_from_file_location("oc8_migration_0164", _PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -273,7 +273,7 @@ async def test_an_agent_tested_before_is_still_tested_after(conn: AsyncConnectio
     agent.mission = "edited draft"
     await db.flush()
     draft = await snapshot_agent(db, agent)
-    del draft["guardrails"]  # frozen before 0161 added it
+    del draft["guardrails"]  # frozen before 0163 added it
     draft_suite_row = await _suite(db, agent, draft, payload_hash(draft))
     assert await draft_suite(db, agent) is None  # the draft carries `guardrails: {}`
 
@@ -481,7 +481,7 @@ async def test_confirmations_stamped_before_hold_after_backfill_and_rollback(
     conn: AsyncConnection,
 ) -> None:
     """A confirmation stamped on a pre-rules payload (`guardrails` absent
-    from the version, `{}` on the row) still holds once 0162 added rules and
+    from the version, `{}` on the row) still holds once 0164 added rules and
     once a rollback converted a pre-rules payload: both the split
     fingerprint and the legacy digest, for the pinned version and for the
     working copy."""

@@ -1063,7 +1063,7 @@ connections themselves.
   approval or never, with a basic setting (Vorsichtig / Ausgewogen /
   Selbstständig) and rules in plain words. They replace autonomy levels,
   presets, the agent's narrowing rights and the shared department ceiling
-  in the UI. Migrations 0161–0163 change the schema and rewrite stored
+  in the UI. Migrations 0163–0165 change the schema and rewrite stored
   settings, and the backend and worker must both be rebuilt. The Helm
   chart's values are unchanged (chart 0.17.0, `appVersion` 0.62.0). See
   [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)
@@ -1074,10 +1074,10 @@ connections themselves.
     hashes), but a version published after the upgrade has no backup: it
     stays as it is and loses its old settings, so the old code would run it
     without its rules.
-  - **Migration 0161** (`guardrail_rules`) adds `agent.guardrails`, the
+  - **Migration 0163** (`guardrail_rules`) adds `agent.guardrails`, the
     agent's rules, versioned and published with the agent, and the table
     `agent_guardrail_rule_status` (one check status per rule version).
-  - **Migration 0162** (`guardrail_rules_backfill`) converts every agent's
+  - **Migration 0164** (`guardrail_rules_backfill`) converts every agent's
     old settings into rules that are at least as strict: its department
     frame, narrowing, euro thresholds, conditions, `only` lists, usage
     limits, autonomy and its own approval threshold. It does the same for
@@ -1085,7 +1085,7 @@ connections themselves.
     behaviour, and for every test-suite payload, and recomputes their
     hashes. Every migrated rule is accepted and marked checkable. The tenant
     Assistant is left alone. Nothing is removed yet.
-  - **Migration 0163** (`guardrail_legacy_strip`) reduces each narrowing to
+  - **Migration 0165** (`guardrail_legacy_strip`) reduces each narrowing to
     connection assignment (which connections, which login), and removes
     `autonomy` and `b5_grants` from agent definitions. It copies every row
     it changes into `agent_guardrail_legacy` first, and adds the rules to
@@ -1128,7 +1128,7 @@ connections themselves.
       department (in the UI: **Alte Grenzen entfernen** on its tools tab,
       which also drops the department's other old limits) and set the
       affected agents' change actions from **Nie** back in their "Was darf
-      er?", where 0162 copied the limit.
+      er?", where 0164 copied the limit.
     - Known limits: a never on one exact address catches its `+tag`
       subaddresses only (block the domain or allow-list recipients for the
       robust form); migrated text and address conditions ignore case,

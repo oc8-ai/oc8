@@ -1,11 +1,11 @@
-"""FROZEN: migration 0162 imports this. Change only with a new migration.
+"""FROZEN: migration 0164 imports this. Change only with a new migration.
 
 The old guardrail settings as rules. Before rules, an agent's guardrails were
 its department frame intersected with its own narrowing (`tools.<key>`:
 `enabled`, `read`, `modify`, `only`, `approval_eur`, `approval_actions`,
 `conditions`, `limits`), its own `approval_value_eur` and its autonomy
 (`definition.autonomy`, `b5_grants`). `rules_from_legacy` turns them into a
-`GuardrailSet` that is never looser than that decision. Migration 0162
+`GuardrailSet` that is never looser than that decision. Migration 0164
 only adds the rules: the old fields stay until the runtimes read rules.
 `assignment_only` is what the narrowing will be reduced to then (a later
 revision), which connections the agent has.
@@ -41,9 +41,9 @@ The old policy semantics (`ToolPolicy.from_json`, the intersection,
 a migration must keep doing what it did when it ran, whatever the PDP
 becomes.
 
-Alembic app-import risk: migration 0162 imports this module, and through it
+Alembic app-import risk: migration 0164 imports this module, and through it
 `oc8.guardrails.model` (and `oc8.agents.versioning.payload_hash`). Those are
-application code, not frozen with the migration. If they change, 0162 writes
+application code, not frozen with the migration. If they change, 0164 writes
 something else on a database it has not run on yet, or fails to import --
 which breaks `alembic upgrade head` for every revision. Keep this module and
 what it imports backward-compatible, or replace the import with a copy.
@@ -522,7 +522,7 @@ def guardrails_of(
     agent_threshold_eur: float | None,
 ) -> GuardrailSet:
     """A version payload's rules: its stored set, or -- for a payload from
-    before migration 0162, which has none -- the rules its own narrowing and
+    before migration 0164, which has none -- the rules its own narrowing and
     definition convert to under `frame`."""
     stored = payload.get("guardrails")
     if stored:

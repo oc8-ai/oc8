@@ -103,7 +103,7 @@ export interface RuleStatus {
 
 export interface RuleWithStatus extends GuardrailRule {
   status: RuleStatus;
-  /** The admin's (a personal frame's limit copied by migration 0162). */
+  /** The admin's (a personal frame's limit copied by migration 0164). */
   locked?: boolean;
 }
 

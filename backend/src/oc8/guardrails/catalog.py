@@ -29,7 +29,7 @@ shown locked as "Vom Admin festgelegt": the floor no agent rule loosens
 words: `off`, `no_read`, `no_change`, `only:<tools>`, `approval_from_eur:<n>`,
 `approval`, `condition`, `limit:<max>/<per>`.
 
-Migrated admin rules. Migration 0162 copied a personal frame's usage
+Migrated admin rules. Migration 0164 copied a personal frame's usage
 limits into the agent's rules (`origin="migrated"`) without marking them
 as the admin's. They are told apart by where they came from
 (`admin_rule_ids`): a migrated limit rule on a connection whose closed

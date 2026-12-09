@@ -212,7 +212,7 @@ async def _plan(
     ):
         raise _not_eligible("only someone who may edit the agent adds a rule to it")
     if not agent.guardrails:
-        # Rules from before 0162 (`guardrails_of` derives them): writing a set
+        # Rules from before 0164 (`guardrails_of` derives them): writing a set
         # over them would drop what they hold.
         raise _not_eligible("the agent's rules are not converted yet")
     stored = parse_guardrails(agent.guardrails, strict=False)

@@ -1,4 +1,4 @@
-"""Guardrail rule check statuses: `agent_guardrail_rule_status` (migration 0161).
+"""Guardrail rule check statuses: `agent_guardrail_rule_status` (migration 0163).
 
 The rules themselves live versioned on the agent (`agent.guardrails`). Their
 check status lives here, beside the version rather than inside it, so a check
@@ -50,7 +50,7 @@ class AgentGuardrailRuleStatus(Base, PkMixin, TenantMixin, TimestampMixin):
 
 
 class AgentGuardrailLegacy(Base, PkMixin, TenantMixin, TimestampMixin):
-    """What migration 0163 took out of an agent's narrowing and definition
+    """What migration 0165 took out of an agent's narrowing and definition
     once the runtimes read rules (`read`, `modify`, `only`, thresholds,
     conditions, limits; `autonomy`, `b5_grants`), per row it changed: the
     agent's working copy (`source` `agent`), a version (`agent_version`) or
@@ -61,7 +61,7 @@ class AgentGuardrailLegacy(Base, PkMixin, TenantMixin, TimestampMixin):
     the strip keeps holding: its fingerprint is taken over the row as it
     was (`guardrails.legacy_view`). Nothing enforces these values. A null
     narrowing or definition is kept as JSON null. Never prune this table:
-    a confirmation stamped before 0163 reads it for as long as it exists."""
+    a confirmation stamped before 0165 reads it for as long as it exists."""
 
     __tablename__ = "agent_guardrail_legacy"
 

@@ -340,7 +340,7 @@ class Agent(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
     is_team_lead: Mapped[bool] = mapped_column(nullable=False, default=False)
     # What the agent may do on its own, with approval or never: an
-    # `oc8.guardrails.model.GuardrailSet` as JSON (migration 0161). Versioned
+    # `oc8.guardrails.model.GuardrailSet` as JSON (migration 0163). Versioned
     # like `narrowing`; `{}` is the default set.
     guardrails: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"

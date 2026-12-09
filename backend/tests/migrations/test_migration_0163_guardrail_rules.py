@@ -1,4 +1,4 @@
-"""Migration 0161: `agent.guardrails` defaults to `{}` and the rule status
+"""Migration 0163: `agent.guardrails` defaults to `{}` and the rule status
 table keeps one row per rule version with a known check. Downgrading drops
 both. Runs inside a transaction and rolls back."""
 
@@ -15,13 +15,13 @@ from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy.exc import IntegrityError
 
-_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0161_guardrail_rules.py"
+_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0163_guardrail_rules.py"
 
 _TENANT = uuid.uuid4()
 
 
 def _module() -> Any:
-    spec = importlib.util.spec_from_file_location("oc8_migration_0161", _PATH)
+    spec = importlib.util.spec_from_file_location("oc8_migration_0163", _PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -88,8 +88,8 @@ _POLICY_KEYS: Final = frozenset(
 )
 
 #: Version payload keys judged in `grant` (or not consent at all), not `core`.
-#: `guardrails` joined the payload after confirmations were stamped (0161),
-#: and migration 0162 fills it from the narrowing the grant already judges:
+#: `guardrails` joined the payload after confirmations were stamped (0163),
+#: and migration 0164 fills it from the narrowing the grant already judges:
 #: in `core` it would break every existing confirmation.
 _OUT_OF_CORE: Final = frozenset(
     {"narrowing_overridden_keys", "skill_assignments", "guardrails", META_KEY}
@@ -127,7 +127,7 @@ async def _version_view(
     """The payload a run of `version_id` executes (`resolved_payload`, as
     `resolve_version` reads it) and the parts of `core` that say which one
     it is."""
-    # As the payload read before migration 0163 took the old guardrail
+    # As the payload read before migration 0165 took the old guardrail
     # settings out (`guardrails.legacy_view`): the rules hold them now.
     if version_id is not None:
         payload = await resolved_payload(db, agent, version_id)

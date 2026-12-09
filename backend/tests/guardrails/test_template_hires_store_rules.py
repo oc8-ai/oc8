@@ -6,7 +6,7 @@ template's narrowing, converted exactly as `POST /agents` converts them
 the runtime read the live shared frame (`legacy.guardrails_of`) instead,
 so a later frame edit changed it without a publish, and the first save in
 "Was darf er?" dropped the department's limits. The tenant Assistant is the
-one agent without rules (as migrations 0162/0163 leave it)."""
+one agent without rules (as migrations 0164/0165 leave it)."""
 
 from __future__ import annotations
 

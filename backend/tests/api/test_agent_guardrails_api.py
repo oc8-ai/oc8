@@ -631,7 +631,7 @@ async def test_autonomy_route_is_gone(app_session: AppSessionFactory) -> None:
 async def test_a_new_agent_starts_from_its_departments_settings(
     app_session: AppSessionFactory, _capas: None
 ) -> None:
-    """Migration 0162 copied each department's restrictions into its
+    """Migration 0164 copied each department's restrictions into its
     agents' rules; a new agent starts from the same, never looser than its
     colleagues. The person hiring may still change them deliberately."""
     tenant, dept_id, _agent = await _seed(app_session)
@@ -960,7 +960,7 @@ async def test_hire_never_checks_a_rule_on_an_unknown_action(
 async def test_an_unchanged_rule_on_a_switched_off_connection_does_not_block_a_save(
     app_session: AppSessionFactory, _capas: None
 ) -> None:
-    """Hire and 0162 keep a department's "off" as a `never` rule on a
+    """Hire and 0164 keep a department's "off" as a `never` rule on a
     connection the agent does not have; saving the set unchanged with it
     must not read as naming an unknown connection."""
     off = _rule("m-off", {"connection": "hubspot"}, "never", origin="migrated")

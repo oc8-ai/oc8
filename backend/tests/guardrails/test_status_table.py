@@ -1,4 +1,4 @@
-"""`AgentGuardrailRuleStatus` maps onto the table migration 0161 creates:
+"""`AgentGuardrailRuleStatus` maps onto the table migration 0163 creates:
 one row per rule version, `detail` defaults to `{}`, and a second row for
 the same rule version is refused."""
 

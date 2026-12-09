@@ -220,23 +220,23 @@ narrow sends the text to the interpreter instead of being dropped.
 
 ## Migrations
 
-- **0161** (`0161_guardrail_rules.py`) adds `agent.guardrails` (versioned
+- **0163** (`0163_guardrail_rules.py`) adds `agent.guardrails` (versioned
   with the agent) and `agent_guardrail_rule_status`.
-- **0162** (`0162_guardrail_rules_backfill.py`) converts every agent's old
+- **0164** (`0164_guardrail_rules_backfill.py`) converts every agent's old
   settings (department frame, narrowing, thresholds, conditions, `only`
   lists, usage limits, autonomy and `b5_grants`, its own
   `approval_value_eur`) into rules that are at least as strict
   (`legacy.rules_from_legacy`), for the agent row, every version payload
   and every test-suite payload, and recomputes their hashes. Each migrated
   rule is accepted and `checkable`.
-- **0163** (`0163_guardrail_legacy_strip.py`) reduces the narrowing to
+- **0165** (`0165_guardrail_legacy_strip.py`) reduces the narrowing to
   assignment and drops `autonomy` and `b5_grants`, after a backup of every
   changed row into `agent_guardrail_legacy`. It also adds the `rules` part
   to every confirmation stamp. **Never prune `agent_guardrail_legacy`**:
   confirmation fingerprints read old rows through `legacy_view`, and the
   downgrade needs it.
 
-`legacy.py` is **frozen**: 0162 imports it. Change it only together with a
+`legacy.py` is **frozen**: 0164 imports it. Change it only together with a
 new migration. `tests/guardrails/test_legacy_at_least_as_strict.py` proves
 the conversion never loosens, against a frozen copy of the old posture
 (`legacy_oracle.py`). The one owner-approved exception: migrated text,
@@ -258,7 +258,7 @@ longer decide what an agent may do: the hire wizard and the agent page do
 not offer them. They are still read for the admin's editor of a member's
 personal department frame (the outer limit on that member's personal
 agents), and agents that carried a preset before the upgrade had it copied
-into their rules by migration 0162.
+into their rules by migration 0164.
 
 ### Two shapes, one folder
 

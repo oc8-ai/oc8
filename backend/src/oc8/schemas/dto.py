@@ -3086,7 +3086,7 @@ class RuleStatusInfoDTO(CamelModel):
 
 class RuleDTO(CamelModel):
     """One rule as `agent.guardrails` stores it, plus its status. `locked`:
-    the admin's (a personal frame's limit copied by migration 0162)."""
+    the admin's (a personal frame's limit copied by migration 0164)."""
 
     id: str
     scope: GuardrailScopeDTO

@@ -375,7 +375,7 @@ async def _hire_guardrails(
 ) -> tuple[GuardrailSet, GuardrailSet]:
     """The new agent's rules and its narrowing as assignment only, written
     onto `agent`. The agent starts from its department's settings, converted
-    exactly as migration 0162 converted every existing agent's
+    exactly as migration 0164 converted every existing agent's
     (`legacy.rules_from_legacy` over the department frame and the hire
     narrowing; a connection the department switched off is `never`), so a
     new agent is never looser than its colleagues. Submitted rules are
@@ -423,7 +423,7 @@ async def _hire_statuses(
     db: DbSession, agent: m.Agent, hired: tuple[GuardrailSet, GuardrailSet]
 ) -> None:
     """Status rows for the hire's rules: the converted ones are exactly the
-    old settings and checked as such (as 0162 marks them), the submitted
+    old settings and checked as such (as 0164 marks them), the submitted
     ones go through the check."""
     submitted, converted = hired
     ids = {rule.id for rule in submitted.rules}

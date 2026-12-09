@@ -440,13 +440,13 @@ async def binding_fingerprint(
 
 async def _confirmed_snapshot(db: AsyncSession, agent: m.Agent) -> dict[str, Any]:
     """The working copy as the digest has always hashed it: without
-    `guardrails`, which joined the snapshot later (0161) and is filled by
-    migration 0162 -- with it, every stored digest would break."""
+    `guardrails`, which joined the snapshot later (0163) and is filled by
+    migration 0164 -- with it, every stored digest would break."""
     from oc8.guardrails.legacy_view import legacy_view
 
     snapshot = await snapshot_agent(db, agent)
     snapshot.pop("guardrails", None)
-    # And as it read before migration 0163 took the old guardrail settings
+    # And as it read before migration 0165 took the old guardrail settings
     # out of the narrowing and definition (`guardrails.legacy_view`).
     return await legacy_view(db, agent, snapshot, None)
 
