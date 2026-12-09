@@ -3,7 +3,7 @@ name: oc8
 description: Self-hosted oc8 — AI agent platform (Community Edition)
 type: application
 version: 0.17.0
-appVersion: "0.61.0"
+appVersion: "0.62.0"
 kubeVersion: ">=1.24.0-0"
 home: https://oc8.ai
 sources:

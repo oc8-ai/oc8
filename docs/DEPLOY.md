@@ -1058,6 +1058,20 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.62.0:** flow for-each stages, retries and timeouts.
+  **Migration 0163** adds `agent_batch.flow_run_id` and `flow_stage_id` and
+  makes the batch's `source_key`, `source_filename` and `source_content_type`
+  nullable (a flow batch has no uploaded file). The Helm chart is unchanged
+  (chart 0.17.0, `appVersion` 0.62.0).
+  - **Flow batches** (a for-each stage runs as a batch) show up in the agent's
+    Batch tab, labelled `Flow '<name>', stage <id>`. They can only be
+    cancelled: pause, resume, retry and the token-cap edit answer 409, and
+    no `batch.finished` notification is sent.
+  - **Cancellation kind `flow_timeout`:** a run cancelled by a stage's timeout
+    is recorded with this kind (watch for it in run reports).
+  - **New route:** `GET /flow-runs/{id}/stages/{stage}/table` serves the
+    whole table of a for-each stage as CSV (default) or XLSX (`?format=xlsx`) under the `flow:view`
+    permission; no new setting is needed.
 - **Upgrading to 0.61.0:** people stay signed in on a device. **Migration
   0162** adds the `member_session` table (a rotating, hashed record per
   device) and `org_member.sessions_revoked_at` (the member's revocation
