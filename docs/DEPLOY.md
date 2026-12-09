@@ -1067,6 +1067,10 @@ connections themselves.
     Batch tab, labelled `Flow '<name>', stage <id>`. They can only be
     cancelled: pause, resume, retry and the token-cap edit answer 409, and
     no `batch.finished` notification is sent.
+  - **For-each token cap:** a for-each stage's batch may spend its stage's
+    `max_tokens_per_item` (10,000 to 2,000,000, default 400,000) times its
+    items, at most 100,000,000 tokens. It is checked between items, so one
+    item may overshoot it, as with any batch. Budgets still apply.
   - **Cancellation kind `flow_timeout`:** a run cancelled by a stage's timeout
     is recorded with this kind (watch for it in run reports).
   - **New route:** `GET /flow-runs/{id}/stages/{stage}/table` serves the

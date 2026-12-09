@@ -182,6 +182,23 @@ describe("for-each validation", () => {
     expect(problems([assessStage(), forEachStage(), after])).toEqual([]);
   });
 
+  it("publishes tokens per item only when set, and refuses them out of range", () => {
+    const set = forEachStage({ maxTokensPerItem: "250000" });
+    const spec = buildFlowSpec({ id: "quote", ...form([assessStage(), set]) });
+    const body = (spec.stages as { for_each: Record<string, unknown> }[])[1].for_each;
+    expect(body.max_tokens_per_item).toBe(250_000);
+    const unset = buildFlowSpec({ id: "quote", ...form([assessStage(), forEachStage()]) });
+    expect(
+      (unset.stages as { for_each: Record<string, unknown> }[])[1].for_each,
+    ).not.toHaveProperty("max_tokens_per_item");
+    for (const raw of ["9999", "2000001", "1.5", "x"]) {
+      expect(problems([assessStage(), forEachStage({ maxTokensPerItem: raw })])).toEqual([
+        expect.stringContaining("10,000 to 2,000,000"),
+      ]);
+    }
+    expect(problems([assessStage(), forEachStage({ maxTokensPerItem: "10000" })])).toEqual([]);
+  });
+
   it("refuses a result field named task or named like an item field", () => {
     expect(problems([assessStage(), forEachStage({ fields: [field("Task")] })])).toEqual([
       expect.stringContaining("'task' is reserved"),

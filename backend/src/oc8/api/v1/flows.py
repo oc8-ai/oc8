@@ -88,6 +88,9 @@ class FlowStageDTO(CamelModel):
     #: a fired agent stage the attempt it is on (1 for the first).
     retries: int | None = None
     timeout_minutes: int | None = None
+    #: A for-each stage's tokens per item (its batch's cap is this times
+    #: its items, at most the batch ceiling).
+    max_tokens_per_item: int | None = None
     attempt: int | None = None
     #: Why the previous attempt failed, once a retry started.
     last_attempt_error: str | None = None
@@ -770,11 +773,15 @@ def _stage_dto(
 
 
 def _retry_fields(stage: Stage) -> dict[str, int | None]:
-    """An agent or for-each stage's `retries` and `timeout_minutes`."""
+    """An agent or for-each stage's `retries` and `timeout_minutes`, and a
+    for-each stage's `max_tokens_per_item`."""
     body = stage.agent or stage.for_each
     if body is None:
         return {}
-    return {"retries": body.retries, "timeout_minutes": body.timeout_minutes}
+    fields = {"retries": body.retries, "timeout_minutes": body.timeout_minutes}
+    if stage.for_each is not None:
+        fields["max_tokens_per_item"] = stage.for_each.max_tokens_per_item
+    return fields
 
 
 def _stage_dtos(

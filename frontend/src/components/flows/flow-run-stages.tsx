@@ -8,7 +8,7 @@ import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Download } from "lucide-react";
 import { MyWorkSheet } from "@/components/my-work-sheet";
-import { kindLabel } from "@/components/flows/flow-draft";
+import { DEFAULT_TOKENS_PER_ITEM, kindLabel } from "@/components/flows/flow-draft";
 import { downloadFlowStageTable } from "@/lib/api";
 import { pausedText, stageStatusColor } from "@/lib/flows";
 import type { FlowStageDTO, FlowStageStatus, FlowTableRow } from "@/lib/hooks";
@@ -137,6 +137,12 @@ function Attempts({ stage }: { stage: FlowStageDTO }) {
       ? t(
           `Up to ${stage.retries} retries per item`,
           `Bis zu ${stage.retries} Wiederholungen pro Eintrag`,
+        )
+      : null,
+    perItem && stage.maxTokensPerItem && stage.maxTokensPerItem !== DEFAULT_TOKENS_PER_ITEM
+      ? t(
+          `Up to ${stage.maxTokensPerItem.toLocaleString("en")} tokens per item`,
+          `Bis zu ${stage.maxTokensPerItem.toLocaleString("de")} Tokens pro Eintrag`,
         )
       : null,
   ].filter((line): line is string => line !== null);

@@ -882,6 +882,10 @@ describe("CreateFlowDialog: for-each stages", () => {
     fireEvent.change(screen.getByLabelText("Stage 2 time limit (minutes)"), {
       target: { value: "30" },
     });
+    const tokens = screen.getByLabelText("Stage 2 max tokens per item") as HTMLInputElement;
+    // Empty shows the default, which the server applies.
+    expect(tokens.placeholder).toBe("400000");
+    fireEvent.change(tokens, { target: { value: "250000" } });
 
     // Not yet waiting for its source: refused before the server is asked.
     fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
@@ -902,6 +906,7 @@ describe("CreateFlowDialog: for-each stages", () => {
         instruction: "{{item.article}}",
         result_fields: [{ name: "price", description: "", type: "string" }],
         retries: 2,
+        max_tokens_per_item: 250000,
         timeout_minutes: 30,
       },
     });

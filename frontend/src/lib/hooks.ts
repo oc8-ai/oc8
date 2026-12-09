@@ -2822,6 +2822,9 @@ export interface FlowStageDTO {
    *  attempt, per item), and for a fired agent stage the attempt it is on. */
   retries?: number | null;
   timeoutMinutes?: number | null;
+  /** A for-each stage's tokens per item: its batch's cap is this times its
+   *  items. */
+  maxTokensPerItem?: number | null;
   attempt?: number | null;
   /** Why the previous attempt failed, once a retry started. */
   lastAttemptError?: string | null;

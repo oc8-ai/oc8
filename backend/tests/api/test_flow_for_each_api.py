@@ -190,6 +190,38 @@ async def test_settled_stage_shows_its_table(app_session: AppSessionFactory) -> 
     assert (stage["batchStatus"], stage["pausedReason"]) == ("completed", None)
 
 
+async def test_publish_refuses_tokens_per_item_out_of_range(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        for value in (9_999, 2_000_001):
+            stage = _for_each("check", world.agent)
+            stage["for_each"]["max_tokens_per_item"] = value
+            refused = await client.post(
+                "/api/v1/flows",
+                json={"spec": _spec(world, stage)},
+                headers=_h(world, "root"),
+            )
+            assert refused.status_code == 400, refused.text
+            assert "max_tokens_per_item" in refused.text
+
+
+async def test_stage_shows_its_tokens_per_item_and_its_batch_caps_by_it(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    stage = _for_each("check", world.agent)
+    stage["for_each"]["max_tokens_per_item"] = 250_000
+    run = await _started(app_session, world, _spec(world, stage), leads=["a", "b"])
+    shown = await _stage(world, run, "check")
+    assert shown["maxTokensPerItem"] == 250_000
+    async with app_session(world.tenant) as db:
+        batch = await db.get(m.AgentBatch, _batch_id(run, "check"))
+        assert batch is not None
+        assert batch.token_cap == 2 * 250_000
+
+
 async def test_non_for_each_stages_carry_no_table_fields(app_session: AppSessionFactory) -> None:
     world = await _world(app_session)
     run = await _started(

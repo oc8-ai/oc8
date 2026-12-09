@@ -4226,6 +4226,9 @@ msgstr ""
 msgid "Max tokens must be a positive whole number"
 msgstr ""
 
+msgid "Max tokens per item"
+msgstr ""
+
 msgid "Max. active follow-ups per person"
 msgstr ""
 
@@ -7725,6 +7728,9 @@ msgid "The skill needs a system this agent does not have. Add the system or leav
 msgstr ""
 
 msgid "The source did not answer. Try again."
+msgstr ""
+
+msgid "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over."
 msgstr ""
 
 msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."

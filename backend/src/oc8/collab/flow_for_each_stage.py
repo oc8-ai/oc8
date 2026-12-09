@@ -64,8 +64,6 @@ logger = logging.getLogger(__name__)
 
 #: The most items one for-each stage runs.
 MAX_ITEMS = 1000
-#: Tokens per item a for-each stage's batch may spend (as the batch route).
-TOKENS_PER_ITEM = 50_000
 #: The first rows of the table the flow context keeps; the batch holds all.
 TABLE_ROWS = 50
 #: The longest text a kept row carries per value.
@@ -348,7 +346,7 @@ async def _start(
             columns=columns,
             rows=rows,
             result_columns=result_columns,
-            token_cap=TOKENS_PER_ITEM * len(rows),
+            token_cap=token_cap(body.max_tokens_per_item, len(rows)),
             flow_run_id=flow_run_id,
             flow_stage_id=stage_id,
         )
@@ -375,6 +373,15 @@ async def _start(
         await _fail(db, tenant_id, flow_run_id, stage_id, _start_refusal(exc))
         return
     await _rebind(db, tenant_id)
+
+
+def token_cap(tokens_per_item: int, items: int) -> int:
+    """A for-each stage's batch token cap: its tokens per item times its
+    items, at most the ceiling of any batch. Checked between items, as for
+    every batch: the item running when the cap is reached may overshoot."""
+    from oc8.schemas.requests import MAX_BATCH_TOKEN_CAP
+
+    return min(tokens_per_item * items, MAX_BATCH_TOKEN_CAP)
 
 
 def _start_refusal(exc: Exception) -> str:
@@ -641,7 +648,6 @@ __all__ = [
     "MAX_ITEMS",
     "TABLE_ROWS",
     "TABLE_TEXT_CHARS",
-    "TOKENS_PER_ITEM",
     "fire_for_each_stage",
     "item_limits",
     "record_batch_end",
@@ -652,4 +658,5 @@ __all__ = [
     "start_for_each_stage",
     "sweep_all_flow_for_each_stages",
     "sweep_flow_for_each_stages",
+    "token_cap",
 ]

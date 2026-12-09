@@ -27,6 +27,7 @@ from oc8.config import get_settings
 from oc8.runtime.executor import execute_run
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.states import RunState
+from oc8.schemas.requests import MAX_BATCH_TOKEN_CAP
 from tests.batches.test_driver import (
     _BUDGET_PAUSED,
     _UNPAUSED,
@@ -189,7 +190,8 @@ async def test_for_each_runs_each_item_and_collects_table(
     assert batch.name.endswith("', stage check") and batch.name.startswith("Flow 'Deals ")
     assert batch.instruction == "{{task}}"
     assert batch.columns == ["task", "article", "qty"]
-    assert batch.token_cap == 2 * 50_000
+    # 400k tokens per item by default: a tool-using agent needs 150k-200k.
+    assert batch.token_cap == 2 * 400_000
     assert batch.status == "running"
     rows = await _rows(app_session, agent.tenant_id, batch.id, rehearsal=False)
     assert [r.input for r in rows] == [
@@ -308,11 +310,13 @@ async def test_token_cap_ends_stage_failed_with_partial_table(
 ) -> None:
     agent, _member, run = await _start(
         app_session,
-        _check(),
+        _check(max_tokens_per_item=50_000),
         lambda agent_id: _agent_stage("handle", uuid.uuid4(), after="check.failed"),
         leads=["a", "b", "c"],
     )
     batch = await _batch_of(app_session, run, "check")
+    # The stage's own tokens per item, times its items.
+    assert batch.token_cap == 3 * 50_000
     (first,) = await _runs(app_session, agent.tenant_id)
     await _end_and_settle(app_session, first, result={"price": 1}, tokens=150_001)
 
@@ -527,7 +531,8 @@ async def test_large_table_is_truncated_in_context_and_exported_whole(
     leads = [f"{i:03d} " + "x" * 600 for i in range(300)]
     agent, _member, run = await _start(app_session, _check(), leads=leads)
     batch = await _batch_of(app_session, run, "check")
-    assert batch.token_cap == 300 * 50_000
+    # 300 x 400k is over any batch's ceiling: capped at it.
+    assert batch.token_cap == MAX_BATCH_TOKEN_CAP
     (first,) = await _runs(app_session, agent.tenant_id)
     # Every other row ran already; the first one ends last.
     async with app_session(agent.tenant_id) as db:

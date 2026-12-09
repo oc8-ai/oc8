@@ -28,6 +28,11 @@ export const DEFAULT_EXPIRY_HOURS = 72;
 export const MAX_RETRIES = 3;
 export const MIN_TIMEOUT_MINUTES = 1;
 export const MAX_TIMEOUT_MINUTES = 1440;
+/** Tokens one item of a for-each stage may spend (`max_tokens_per_item`):
+ *  its batch's cap is this times the items. */
+export const DEFAULT_TOKENS_PER_ITEM = 400_000;
+export const MIN_TOKENS_PER_ITEM = 10_000;
+export const MAX_TOKENS_PER_ITEM = 2_000_000;
 /** What a for-each stage hands later stages (`FOR_EACH_RESULT`): its table
  *  and its counts; a condition compares the counts only (`FOR_EACH_COUNTS`). */
 export const FOR_EACH_COUNTS = ["done", "failed", "total"];
@@ -78,6 +83,8 @@ export interface StageDraft {
     itemsFromStart: boolean;
     instruction: string;
     fields: ResultFieldDraft[];
+    /** Tokens per item as typed; empty for the default. */
+    maxTokensPerItem: string;
   } & RetryDraft;
   approval: { departmentId: string; title: string; detail: string; expiresAfterHours: number };
 }
@@ -110,6 +117,7 @@ export function newStageDraft(id: string): StageDraft {
       fields: [emptyResultField()],
       retries: 0,
       timeoutMinutes: "",
+      maxTokensPerItem: "",
     },
     approval: { departmentId: "", title: "", detail: "", expiresAfterHours: DEFAULT_EXPIRY_HOURS },
   };
@@ -314,6 +322,20 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
       );
     }
   }
+  const tokens = fe.maxTokensPerItem.trim();
+  if (
+    tokens !== "" &&
+    (!/^\d+$/.test(tokens) ||
+      Number(tokens) < MIN_TOKENS_PER_ITEM ||
+      Number(tokens) > MAX_TOKENS_PER_ITEM)
+  ) {
+    problems.push(
+      at(
+        "tokens per item are empty or 10,000 to 2,000,000.",
+        "Tokens pro Eintrag sind leer oder 10.000 bis 2.000.000.",
+      ),
+    );
+  }
   const fields = toResultFields(fe.fields);
   if (!resultFieldsValid(fields) || fields.some((f) => f.type === "list")) {
     problems.push(
@@ -504,6 +526,10 @@ function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown
       instruction: stage.forEach.instruction,
       result_fields: toResultFields(stage.forEach.fields),
       ...retrySpec(stage.forEach),
+      // Left out when empty: the server's default applies.
+      ...(stage.forEach.maxTokensPerItem.trim()
+        ? { max_tokens_per_item: Number(stage.forEach.maxTokensPerItem.trim()) }
+        : {}),
     };
   } else {
     out.approval = {

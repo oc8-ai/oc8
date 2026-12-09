@@ -66,6 +66,12 @@ ITEM = "item"
 TASK_COLUMN = "task"
 MAX_RETRIES = 3
 MAX_TIMEOUT_MINUTES = 1440
+#: Tokens one item of a for-each stage may spend: its batch's token cap is
+#: this times the items (at most the batch route's ceiling). A tool-using
+#: agent spends 150k-200k on an ordinary item.
+DEFAULT_TOKENS_PER_ITEM = 400_000
+MIN_TOKENS_PER_ITEM = 10_000
+MAX_TOKENS_PER_ITEM = 2_000_000
 
 
 class StageAgent(BaseModel):
@@ -94,6 +100,10 @@ class StageForEach(BaseModel):
     retries: int = Field(default=0, ge=0, le=MAX_RETRIES)
     #: Per item: minutes its run may spend running.
     timeout_minutes: int | None = Field(default=None, ge=1, le=MAX_TIMEOUT_MINUTES)
+    #: Per item: tokens it may spend, on average (the cap is the batch's).
+    max_tokens_per_item: int = Field(
+        default=DEFAULT_TOKENS_PER_ITEM, ge=MIN_TOKENS_PER_ITEM, le=MAX_TOKENS_PER_ITEM
+    )
 
 
 class StageApproval(BaseModel):

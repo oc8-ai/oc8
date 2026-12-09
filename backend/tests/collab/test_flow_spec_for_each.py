@@ -331,3 +331,28 @@ def test_instruction_limit_rises_only_for_agent_stages_after_a_for_each() -> Non
         # A for-each item's instruction keeps the small limit.
         "again": 2000,
     }
+
+
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        (10_000, True),
+        (2_000_000, True),
+        (9_999, False),
+        (2_000_001, False),
+    ],
+)
+def test_max_tokens_per_item_bounds(value: int, ok: bool) -> None:
+    spec = _spec(_agent("assess"), _for_each("check", max_tokens_per_item=value))
+    if ok:
+        body = parse_flow_spec(spec, publishing=True).stages[-1].for_each
+        assert body is not None
+        assert body.max_tokens_per_item == value
+    else:
+        _refused(spec, "max_tokens_per_item")
+
+
+def test_max_tokens_per_item_defaults_to_400k() -> None:
+    body = parse_flow_spec(_spec(_agent("assess"), _for_each("check"))).stages[-1].for_each
+    assert body is not None
+    assert body.max_tokens_per_item == 400_000

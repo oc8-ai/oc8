@@ -211,9 +211,12 @@ handover     handoff   after: [check_each.failed]
 
 ## Limits and pauses of for-each
 
-- 1 to 1,000 items per stage; the agent's token cap is 50,000 tokens per item.
-  If it is reached the stage ends `failed` ("token cap reached") and keeps the
-  partial table.
+- 1 to 1,000 items per stage. The batch's token cap is **Max tokens per item**
+  (10,000 to 2,000,000, default 400,000; a tool-using agent often needs
+  150,000 to 200,000 per item) times the items, at most 100,000,000. It is
+  checked between items, as for every batch, so the item running when the cap
+  is reached may go over it. If it is reached the stage ends `failed` ("token
+  cap reached") and keeps the partial table.
 - If the agent is paused, the organisation is inactive or a budget is used up,
   the batch waits ("paused: <reason>" in the run view) and resumes by itself
   once the cause is gone.

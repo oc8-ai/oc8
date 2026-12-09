@@ -15,11 +15,14 @@ import {
 } from "@/components/ui/dialog";
 import { ResultFieldsEditor } from "@/components/result-fields-editor";
 import {
+  DEFAULT_TOKENS_PER_ITEM,
   MAX_EXPIRY_HOURS,
   MAX_RETRIES,
   MAX_TIMEOUT_MINUTES,
+  MAX_TOKENS_PER_ITEM,
   MIN_EXPIRY_HOURS,
   MIN_TIMEOUT_MINUTES,
+  MIN_TOKENS_PER_ITEM,
   buildFlowSpec,
   flowProblems,
   itemPlaceholders,
@@ -566,6 +569,26 @@ function StageEditor({
             value={stage.forEach}
             onChange={(over) => set("forEach", over)}
           />
+          <label className="grid gap-1.5">
+            <span>{t("Max tokens per item", "Höchstens Tokens pro Eintrag")}</span>
+            <input
+              type="number"
+              aria-label={label("max tokens per item", "Höchstens Tokens pro Eintrag")}
+              min={MIN_TOKENS_PER_ITEM}
+              max={MAX_TOKENS_PER_ITEM}
+              step={10_000}
+              value={stage.forEach.maxTokensPerItem}
+              placeholder={String(DEFAULT_TOKENS_PER_ITEM)}
+              onChange={(e) => set("forEach", { maxTokensPerItem: e.target.value })}
+              className={`${FIELD} sm:w-1/2`}
+            />
+            <span className="text-[11px] text-muted-foreground">
+              {t(
+                "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over.",
+                "Die Stufe stoppt, sobald ihre Einträge im Schnitt so viele Tokens verbraucht haben (Standard 400.000, von 10.000 bis 2.000.000); der gerade laufende Eintrag kann darüber gehen.",
+              )}
+            </span>
+          </label>
         </>
       )}
 
