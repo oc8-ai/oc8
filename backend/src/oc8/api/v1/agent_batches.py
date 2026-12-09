@@ -242,6 +242,7 @@ async def _batch_dtos(
     for batch in batches:
         creator = members.get(batch.created_by)
         mine = batch.created_by == actor.member.id
+        flow = driver.is_flow_batch(batch)
         first_rows: list[dict[str, str]] = []
         if preview:
             first_rows = [
@@ -287,12 +288,16 @@ async def _batch_dtos(
                     name=(creator.display_name or creator.subject) if creator else "",
                 ),
                 may_control=mine or cancel_all,
-                may_resume=mine and startable,
-                may_edit=mine and startable and batch.status in _CAP_EDITABLE,
+                # A flow's batch runs by itself: nobody resumes, retries or
+                # re-caps it (the routes answer 409 `flow_batch`).
+                may_resume=mine and startable and not flow,
+                may_edit=mine and startable and batch.status in _CAP_EDITABLE and not flow,
                 created_at=batch.created_at.isoformat(),
                 started_at=batch.started_at.isoformat() if batch.started_at else None,
                 finished_at=batch.finished_at.isoformat() if batch.finished_at else None,
                 preview=first_rows,
+                flow_run_id=str(batch.flow_run_id) if flow else None,
+                has_source=batch.source_key is not None,
             )
         )
     return out

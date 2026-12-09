@@ -48,10 +48,15 @@ function pauseText(batch: AgentBatch, t: Tr): string | null {
         "Pausiert: Diese Organisation kann gerade keine Agenten ausführen.",
       );
     case "agent_paused":
-      return t(
-        "Paused: this agent's budget is used up. Raise the budget, then resume.",
-        "Pausiert: Das Budget dieses Agenten ist aufgebraucht. Erhöhe das Budget und setze dann fort.",
-      );
+      return batch.flowRunId
+        ? t(
+            "Paused: this agent's budget is used up. Raise the budget; the flow then resumes it by itself.",
+            "Pausiert: Das Budget dieses Agenten ist aufgebraucht. Erhöhe das Budget; der Flow setzt dann von selbst fort.",
+          )
+        : t(
+            "Paused: this agent's budget is used up. Raise the budget, then resume.",
+            "Pausiert: Das Budget dieses Agenten ist aufgebraucht. Erhöhe das Budget und setze dann fort.",
+          );
     default:
       return t("Paused by a person.", "Von einer Person pausiert.");
   }
@@ -174,6 +179,9 @@ export function AgentBatchDetail({
   const inputColumns = showAllInputs ? batch.columns : batch.columns.slice(0, INPUT_COLUMNS_SHOWN);
   const hiddenInputs = batch.columns.length - INPUT_COLUMNS_SHOWN;
   const busy = act.isPending || update.isPending;
+  // A flow's batch runs by itself: it can only be cancelled (the server
+  // answers pause, resume, retry and a new cap with 409 `flow_batch`).
+  const ownRun = !batch.flowRunId;
 
   return (
     <div className="space-y-4">
@@ -214,25 +222,28 @@ export function AgentBatchDetail({
           {`${batch.tokensUsed.toLocaleString("en-US")} / ${batch.tokenCap.toLocaleString("en-US")} ${t("tokens", "Token")}`}
         </div>
         {pause && <p className="text-sm text-amber-600">{pause}</p>}
-        {batch.status === "paused" && batch.pauseReason === "token_cap" && batch.mayEdit && (
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              aria-label={t("Token cap", "Token-Limit")}
-              inputMode="numeric"
-              className="h-8 w-36 rounded-md border border-border bg-background px-2 text-sm"
-              placeholder={String(batch.tokenCap)}
-              value={capText}
-              onChange={(e) => setCapText(e.target.value)}
-            />
-            <Button
-              size="sm"
-              disabled={busy || !capText}
-              onClick={() => void raiseCap(batch.tokenCap)}
-            >
-              {t("Raise cap and resume", "Limit erhöhen und fortsetzen")}
-            </Button>
-          </div>
-        )}
+        {ownRun &&
+          batch.status === "paused" &&
+          batch.pauseReason === "token_cap" &&
+          batch.mayEdit && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                aria-label={t("Token cap", "Token-Limit")}
+                inputMode="numeric"
+                className="h-8 w-36 rounded-md border border-border bg-background px-2 text-sm"
+                placeholder={String(batch.tokenCap)}
+                value={capText}
+                onChange={(e) => setCapText(e.target.value)}
+              />
+              <Button
+                size="sm"
+                disabled={busy || !capText}
+                onClick={() => void raiseCap(batch.tokenCap)}
+              >
+                {t("Raise cap and resume", "Limit erhöhen und fortsetzen")}
+              </Button>
+            </div>
+          )}
         {onlyWaiting && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span>
@@ -260,18 +271,26 @@ export function AgentBatchDetail({
               {t("Continue setup", "Einrichtung fortsetzen")}
             </Button>
           )}
-          {batch.mayControl && batch.status === "running" && (
+          {ownRun && batch.mayControl && batch.status === "running" && (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("pause")}>
               <Pause className="mr-1 h-4 w-4" />
               {t("Pause", "Pausieren")}
             </Button>
           )}
-          {batch.mayResume && batch.status === "paused" && batch.pauseReason !== "token_cap" && (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("resume")}>
-              <Play className="mr-1 h-4 w-4" />
-              {t("Resume", "Fortsetzen")}
-            </Button>
-          )}
+          {ownRun &&
+            batch.mayResume &&
+            batch.status === "paused" &&
+            batch.pauseReason !== "token_cap" && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void run("resume")}
+              >
+                <Play className="mr-1 h-4 w-4" />
+                {t("Resume", "Fortsetzen")}
+              </Button>
+            )}
           {batch.mayControl &&
             (batch.status === "running" || batch.status === "paused") &&
             (confirmCancel ? (
@@ -303,7 +322,8 @@ export function AgentBatchDetail({
                 {t("Cancel batch", "Batch abbrechen")}
               </Button>
             ))}
-          {batch.mayResume &&
+          {ownRun &&
+            batch.mayResume &&
             c.failed > 0 &&
             (batch.status === "paused" || batch.status === "completed") && (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("retry")}>
@@ -331,13 +351,15 @@ export function AgentBatchDetail({
               </Button>
             </>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => void download(() => downloadBatchSource(agentId, batchId))}
-          >
-            {t("Original file", "Originaldatei")}
-          </Button>
+          {batch.hasSource && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void download(() => downloadBatchSource(agentId, batchId))}
+            >
+              {t("Original file", "Originaldatei")}
+            </Button>
+          )}
         </div>
       </Panel>
 

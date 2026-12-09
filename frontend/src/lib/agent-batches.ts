@@ -76,6 +76,11 @@ export interface AgentBatch {
   startedAt: string | null;
   finishedAt: string | null;
   preview: Record<string, string>[];
+  /** The flow run of a flow's batch: it runs by itself and can only be
+   *  cancelled. Null for an uploaded batch. */
+  flowRunId: string | null;
+  /** Whether a file was uploaded for it ("Original file"); a flow's has none. */
+  hasSource: boolean;
 }
 
 export interface AgentBatches {
@@ -346,6 +351,11 @@ export function describeBatchError(err: unknown, t: Tr): string {
       return t(
         "This batch can no longer be changed.",
         "Dieser Batch kann nicht mehr geändert werden.",
+      );
+    case "flow_batch":
+      return t(
+        "A flow runs this batch: it resumes by itself and can only be cancelled.",
+        "Ein Flow führt diesen Batch aus: Er setzt von selbst fort und kann nur abgebrochen werden.",
       );
     case "not_your_batch":
       return t(

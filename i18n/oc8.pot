@@ -209,6 +209,9 @@ msgstr ""
 msgid "A field's type can't change; add a new field instead."
 msgstr ""
 
+msgid "A flow runs this batch: it resumes by itself and can only be cancelled."
+msgstr ""
+
 msgid "a former member"
 msgstr ""
 
@@ -5505,6 +5508,9 @@ msgid "Paused: the organisation can't run agents right now"
 msgstr ""
 
 msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
+msgstr ""
+
+msgid "Paused: this agent's budget is used up. Raise the budget; the flow then resumes it by itself."
 msgstr ""
 
 msgid "Paused: this organisation can't run agents right now."

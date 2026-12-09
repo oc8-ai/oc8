@@ -3012,6 +3012,12 @@ class AgentBatchDTO(CamelModel):
     finished_at: str | None = None
     #: The first rows of the sheet; filled on upload and on the detail.
     preview: list[dict[str, str]] = []
+    #: The flow run a flow's batch belongs to: it runs by itself, so it can
+    #: only be cancelled (no pause, resume, retry or cap edit).
+    flow_run_id: str | None = None
+    #: Whether a file was uploaded for it ("Original file"); a flow's batch
+    #: has none.
+    has_source: bool = True
 
 
 class AgentBatchesDTO(CamelModel):

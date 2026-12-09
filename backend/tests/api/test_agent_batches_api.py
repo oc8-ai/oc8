@@ -686,6 +686,8 @@ async def test_a_batch_without_a_file_has_no_source(app_session: AppSessionFacto
         assert res.json()["detail"] == {"error": "source_missing"}
         shown = await client.get(base, headers=_h(world, "vera"))
         assert shown.status_code == 200, shown.text
+        # The Batch tab offers no "Original file" for it.
+        assert shown.json()["hasSource"] is False
         listed = await client.get(
             f"/api/v1/agents/{world.agent}/batches", headers=_h(world, "vera")
         )
@@ -843,6 +845,12 @@ async def test_flow_batch_cannot_be_paused_resumed_or_retried(
         )
     url = f"/api/v1/agents/{world.agent}/batches/{bid}"
     async with _http() as client:
+        # The Batch tab knows it for a flow's and offers none of them.
+        shown = await client.get(url, headers=_h(world, "anna"))
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["flowRunId"] is not None
+        assert (shown.json()["mayResume"], shown.json()["mayEdit"]) == (False, False)
+        assert shown.json()["hasSource"] is True
         for path in ("pause", "resume", "retry"):
             res = await client.post(f"{url}/{path}", headers=_h(world, "anna"))
             assert res.status_code == 409, (path, res.text)

@@ -40,6 +40,8 @@ const aBatch = (over: Partial<AgentBatch> = {}): AgentBatch => ({
   startedAt: "2026-12-01T10:01:00Z",
   finishedAt: null,
   preview: [],
+  flowRunId: null,
+  hasSource: true,
   ...over,
 });
 
@@ -228,6 +230,35 @@ describe("AgentBatchDetail", () => {
     await screen.findByText("Leads Q1");
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel batch" })).toBeNull();
+  });
+
+  it("offers a flow's batch only cancel, as the flow runs it by itself", async () => {
+    // The server says nobody may resume or re-cap it; pause is hidden here.
+    setup(aBatch({ flowRunId: "f1", hasSource: false, mayResume: false }));
+    expect(await screen.findByRole("button", { name: "Cancel batch" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Original file" })).toBeNull();
+  });
+
+  it("hides pause and the cap editor of a paused flow batch even for its creator", async () => {
+    setup(
+      aBatch({
+        flowRunId: "f1",
+        status: "paused",
+        pauseReason: "token_cap",
+        mayEdit: true,
+        counts: { queued: 1, running: 0, waiting: 0, done: 3, failed: 1, skipped: 0 },
+      }),
+    );
+    expect(await screen.findByRole("button", { name: "Cancel batch" })).toBeTruthy();
+    expect(screen.queryByLabelText("Token cap")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry failed rows" })).toBeNull();
+  });
+
+  it("offers the original file of an uploaded batch", async () => {
+    setup(aBatch());
+    expect(await screen.findByRole("button", { name: "Original file" })).toBeTruthy();
   });
 
   it("asks before cancelling", async () => {
