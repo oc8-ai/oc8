@@ -53,3 +53,26 @@ def test_parse_addresses() -> None:
     ]
     assert parse_addresses("Evil <x@evil.com> a@firma.de") is None
     assert parse_addresses("") is None
+
+
+@pytest.mark.parametrize(
+    ("domain", "free"),
+    [
+        ("gmail.com", True),
+        ("GoogleMail.com", True),
+        ("@outlook.com", True),
+        ("hotmail.de", True),
+        ("yahoo.co.uk", True),
+        ("gmx.net", True),
+        ("web.de", True),
+        ("t-online.de", True),
+        ("proton.me", True),
+        ("firma.de", False),
+        ("mygmail.com", False),
+        ("web.de.firma.com", False),
+    ],
+)
+def test_public_mail_providers(domain: str, free: bool) -> None:
+    from oc8.guardrails.addresses import is_free_mail
+
+    assert is_free_mail(domain) is free

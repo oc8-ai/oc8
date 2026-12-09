@@ -90,7 +90,14 @@ async def _seed(
                 },
             )
         )
-        for subject, email in (("a", "a@Firma.de"), ("b", "b@firma.de"), ("c", "c@tochter.de")):
+        for subject, email in (
+            ("a", "a@Firma.de"),
+            ("b", "b@firma.de"),
+            ("c", "c@tochter.de"),
+            # A public provider is never internal.
+            ("d", "d@gmail.com"),
+            ("e", "e@gmx.net"),
+        ):
             db.add(
                 m.OrgMember(
                     tenant_id=tenant,
@@ -898,3 +905,53 @@ async def test_interpret_endpoint_drops_a_field_the_catalog_does_not_offer(
                 headers=_h(tenant),
             )
     assert r.status_code == 422
+
+
+async def _hired_statuses(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: str) -> Any:
+    async with app_session(tenant) as db:
+        rows = (
+            await db.execute(
+                select(m.AgentGuardrailRuleStatus).where(
+                    m.AgentGuardrailRuleStatus.agent_id == uuid.UUID(agent_id)
+                )
+            )
+        ).scalars()
+        return {r.rule_id: r.check for r in rows}
+
+
+async def test_hire_checks_rules_against_the_agents_catalog(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    tenant, dept_id, _agent = await _seed(app_session)
+    rule = _rule("r1", {"connection": "email", "tool": "mail_send"}, "never")
+    async with _http() as c:
+        r = await _hire(
+            c, tenant, dept_id, narrowing={"tools": {"email": MAIL}}, guardrails=_set(rule)
+        )
+        assert r.status_code == 201, r.text
+        misspelt = await _hire(
+            c,
+            tenant,
+            dept_id,
+            name="Max",
+            narrowing={"tools": {"email": MAIL}},
+            guardrails=_set(_rule("r2", {"connection": "email", "tool": "mail_sendd"}, "never")),
+        )
+    assert await _hired_statuses(app_session, tenant, r.json()["id"]) == {"r1": "checkable"}
+    # The catalog knows the connection: a misspelt tool is refused outright.
+    assert misspelt.status_code == 422
+    assert misspelt.json()["detail"]["error"] == "unknown_tool"
+
+
+async def test_hire_never_checks_a_rule_on_an_unknown_action(
+    app_session: AppSessionFactory,
+) -> None:
+    # Without the capa the catalog lists no actions: nothing to check against.
+    tenant, dept_id, _agent = await _seed(app_session)
+    rule = _rule("r2", {"connection": "email", "tool": "mail_sendd"}, "never")
+    async with _http() as c:
+        r = await _hire(
+            c, tenant, dept_id, narrowing={"tools": {"email": MAIL}}, guardrails=_set(rule)
+        )
+    assert r.status_code == 201, r.text
+    assert await _hired_statuses(app_session, tenant, r.json()["id"]) == {"r2": "pending"}

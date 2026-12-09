@@ -21,8 +21,9 @@ currency is not an amount):
 - "nur (an) @dom / nur an dom.tld / only to dom / nur an a@dom" ->
   recipient `ends_with "@dom"` (`eq` for a whole address) -> auto, state
   approval; "nur interne Empfänger / only internal recipients" the same
-  once per internal domain (none known: None);
-- "nie / nicht an @dom / never to a@dom" -> recipient -> never, state
+  once per internal domain, public mail providers left out (none left:
+  None);
+- "nie an @dom / never to a@dom" -> recipient -> never, state
   None. A whole address only catches its `+tag` subaddresses, so the draft
   carries the hint `exact_address_deny` (a domain or an allow-list is the
   robust form);
@@ -30,10 +31,17 @@ currency is not an amount):
   `limit {max N, per}` on a connection, state None;
 - the state words alone: "nie / niemals / never" -> never, "nur mit
   Freigabe / always ask / only with approval" -> approval, "selbstständig /
-  on its own" -> auto. With an allow shape "nie" makes the state never
-  ("bis 5000 € selbst, darüber nie"). A negated "on its own" ("nicht
-  selbstständig", "nie ohne Freigabe") means approval; with an allow shape
-  it is unclear which side it negates, so None.
+  on its own" -> auto. A negated "on its own" ("nicht selbstständig", "nie
+  ohne Freigabe") means approval.
+
+Restrictions are never inverted. With an allow shape (bis, unter,
+zwischen, nur an, nur interne) the text before an otherwise-marker
+("darüber", "sonst", "ansonsten", "otherwise", "above that", "else") may
+only say "on its own"; a never or approval word there ("bis 5000 € fragen",
+"unter 100 € nie") is None. After the marker it says what holds the rest
+("bis 5000 € selbst, darüber nie"; a bare "nicht" there means never). A
+bare negation ("nicht", "keine", "not", "no") anywhere else is None. An
+amount above `MAX_AMOUNT` is None.
 
 Fields. The amount is the scope's only capa number field (`value_eur`
 first, else exactly one capa number attribute). The recipient is the text
@@ -59,12 +67,18 @@ import unicodedata
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
-from oc8.guardrails.addresses import ascii_lower, has_at_lookalike, normalised_address
+from oc8.guardrails.addresses import (
+    ascii_lower,
+    has_at_lookalike,
+    is_free_mail,
+    normalised_address,
+)
 from oc8.guardrails.catalog import ConnectionActions, FieldOption, scope_actions, scope_fields
 from oc8.guardrails.facts import VALUE_EUR
 from oc8.guardrails.model import (
+    STATE_RANK,
     ActionKind,
     GuardrailRule,
     Op,
@@ -76,6 +90,9 @@ from oc8.guardrails.model import (
 
 #: The hint on a deny of a whole address (decision 7).
 EXACT_ADDRESS_DENY = "exact_address_deny"
+
+#: The largest amount a rule names; above it is no amount but a typo.
+MAX_AMOUNT: Final = 1e12
 
 #: The longest text the parser reads; longer text goes to the interpreter.
 _MAX_TEXT = 500
@@ -168,7 +185,14 @@ _AUTO_PHRASES = re.compile(
     r"\b(?:ohne freigabe|without approval|ohne zu fragen|without asking|on its own|by itself)\b",
     _I,
 )
-_NEVER_WORDS = re.compile(r"\b(?:nie|niemals|never|nicht|not|keine?|no)\b", _I)
+_NEVER_WORDS = re.compile(r"\b(?:nie|niemals|never)\b", _I)
+#: Negations that are no state on their own: only an otherwise-marker binds
+#: them ("darüber nicht"); anywhere else the interpreter decides.
+_NEGATIONS = re.compile(r"\b(?:nicht|not|kein|keine|keinen|keinem|keiner|keines|no)\b", _I)
+_OTHERWISE = re.compile(
+    r"\b(?:darüber|darueber|drüber|sonst|ansonsten|andernfalls|otherwise|above that|else)\b",
+    _I,
+)
 _APPROVAL_WORDS = re.compile(
     r"\b(?:freigabe|fragen|frag|nachfragen|rückfrage|ask|approval|genehmigung)\b", _I
 )
@@ -211,6 +235,8 @@ def _number(raw: str) -> float | int | None:
         value = float(text)
     except ValueError:
         return None
+    if not value <= MAX_AMOUNT:
+        return None  # no real amount; the interpreter decides
     return int(value) if value.is_integer() else value
 
 
@@ -309,12 +335,39 @@ def _without(text: str, shape: _Shape | None) -> str:
     return text[: shape.start] + " " + text[shape.end :]
 
 
+#: What `_States.one` returns when a text names two states.
+_CONFLICT: Final = "conflict"
+
+
 @dataclass(frozen=True)
 class _States:
     never: bool
     approval: bool
     auto: bool
-    negated_auto: bool
+    #: A bare "nicht", "keine", "not", "no" the phrases did not take up.
+    negation: bool
+
+    def one(self, *, negation_is_never: bool = False) -> Any:
+        """The one state named: a `State`, None for none, `_CONFLICT`."""
+        never = self.never or (negation_is_never and self.negation)
+        flags: tuple[tuple[State, bool], ...] = (
+            ("never", never),
+            ("approval", self.approval),
+            ("auto", self.auto),
+        )
+        named = [state for state, on in flags if on]
+        if len(named) > 1:
+            return _CONFLICT
+        return named[0] if named else None
+
+
+def _split_otherwise(rest: str) -> tuple[str, str | None]:
+    """The text before an otherwise-marker ("darüber", "sonst", ...) and
+    after it; None after when there is none."""
+    found = _OTHERWISE.search(rest)
+    if found is None:
+        return rest, None
+    return rest[: found.start()], rest[found.end() :]
 
 
 def _states(rest: str) -> _States:
@@ -326,9 +379,9 @@ def _states(rest: str) -> _States:
     rest = _AUTO_PHRASES.sub(" ", rest)
     return _States(
         never=bool(_NEVER_WORDS.search(rest)),
-        approval=approval or bool(_APPROVAL_WORDS.search(rest)),
+        approval=approval or negated_auto or bool(_APPROVAL_WORDS.search(rest)),
         auto=auto or bool(_AUTO_WORDS.search(rest)),
-        negated_auto=negated_auto,
+        negation=bool(_NEGATIONS.search(rest)),
     )
 
 
@@ -571,6 +624,8 @@ def _conditions(
         values = []
         for domain in internal_domains:
             clean = ascii_lower(domain.strip()).removeprefix("@")
+            if is_free_mail(clean):
+                continue  # a public provider is never internal
             if normalised_address(f"x@{clean}") is None:
                 return None
             if f"@{clean}" not in values:
@@ -618,65 +673,67 @@ def parse_instant(
     rest = _without(norm, shape)
     if re.search(_CUR, rest, _I) or "@" in rest or _PER_PERIOD.search(rest):
         return None
-    says = _states(rest)
-    if says.negated_auto and shape is not None and shape.kind in _ALLOW_SHAPES:
-        return None  # "bis 5000 € nicht selbstständig": which side?
-    if says.negated_auto:
-        says = _States(says.never, True, says.auto, False)
+    head, tail = _split_otherwise(rest)
+    first = _states(head)
+    other = _states(tail) if tail is not None else None
+    if first.negation or (other is not None and other.negation and shape is None):
+        return None  # a bare "nicht" / "keine": which way?
 
     scope: RuleScope | None
     limit: RuleLimit | None = None
     conditions: list[RuleCondition] = []
     state: State | None
-    if shape is not None and shape.kind == "limit":
-        found = _limit_scope(norm, catalog, scope_hint)
-        if found is None or sum((says.never, says.approval, says.auto)) > 1:
+    if shape is None or shape.kind == "limit":
+        if other is not None:
+            return None  # "sonst …" needs something it is the otherwise of
+        said = first.one()
+        if said is _CONFLICT:
             return None
-        scope, tools = found
-        limit = RuleLimit(max=int(shape.values[0]), per=shape.values[1], tools=tools)
-        state = (
-            "never"
-            if says.never
-            else "approval"
-            if says.approval
-            else "auto"
-            if says.auto
-            else None
-        )
+        if shape is None:
+            if said is None:
+                return None
+            scope = scope_hint if scope_hint is not None else _named_scope(norm, catalog)
+            if scope is None:
+                return None
+            state = said
+        else:
+            found = _limit_scope(norm, catalog, scope_hint)
+            if found is None:
+                return None
+            scope, tools = found
+            limit = RuleLimit(max=int(shape.values[0]), per=shape.values[1], tools=tools)
+            state = said
     else:
         scope = scope_hint if scope_hint is not None else _named_scope(norm, catalog)
         if scope is None:
             return None
         fields = scope_fields(scope, catalog)
-        if shape is None:
-            if sum((says.never, says.approval, says.auto)) != 1:
+        otherwise = other.one(negation_is_never=True) if other is not None else None
+        if otherwise is _CONFLICT:
+            return None
+        if shape.kind in _ALLOW_SHAPES:
+            # What runs on its own under the condition; only an explicit
+            # "darüber / sonst …" may say what holds the rest.
+            if first.never or first.approval:
                 return None
-            state = "never" if says.never else "approval" if says.approval else "auto"
-        elif shape.kind in _ALLOW_SHAPES:
-            state = "never" if says.never else "approval"
-            found_conditions = _conditions(shape, fields, "auto", internal_domains)
-            if found_conditions is None:
+            if otherwise == "auto":
                 return None
-            conditions = found_conditions
+            state = otherwise or "approval"
+            then: State = "auto"
         else:  # lower, deny: what holds the call, and what else runs
-            if shape.kind == "deny" and not says.never:
-                return None  # "an @firma.de" alone says neither only nor never
-            if says.never:
-                then: State = "never"
-            elif says.approval or not says.auto:
-                then = "approval" if shape.kind == "lower" else "never"
-            else:
+            said = first.one()
+            if said is _CONFLICT or said == "auto":
                 return None  # "über 1.000 € selbstständig": which way?
-            if says.auto and (says.never or says.approval):
-                state = "auto"  # "über 1.000 € fragen, sonst selbstständig"
-            elif says.never and says.approval:
-                state = "approval"  # "über 10.000 € nie, sonst mit Freigabe"
-            else:
-                state = None
-            found_conditions = _conditions(shape, fields, then, internal_domains)
-            if found_conditions is None:
-                return None
-            conditions = found_conditions
+            if shape.kind == "deny" and said != "never":
+                return None  # "an @firma.de" alone says neither only nor never
+            then = said or "approval"
+            if otherwise is not None and STATE_RANK[otherwise] >= STATE_RANK[then]:
+                return None  # the rest held at least as strictly: which way?
+            state = otherwise
+        found_conditions = _conditions(shape, fields, then, internal_domains)
+        if found_conditions is None:
+            return None
+        conditions = found_conditions
     try:
         rule = GuardrailRule(
             id=_new_id(),

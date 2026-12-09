@@ -2580,37 +2580,6 @@ class VapidPublicKeyDTO(CamelModel):
     public_key: str
 
 
-class GuardrailInterpretationDTO(CamelModel):
-    """The free-text interpreter's structured suggestion -- one of the same
-    4 states the manual editor writes (`self_sufficient`/`with_limits`/
-    `approval_required`/`not_allowed`), plus `conditions` when `decision ==
-    "with_limits"`. This IS the artifact the operator reviews and must
-    explicitly accept before it is merged into the draft policy; no euro-
-    only shape survives here -- see `ConditionDTO`."""
-
-    decision: str
-    conditions: list[ConditionDTO] = []
-
-
-class FunctionGuardrailInterpretationDTO(GuardrailInterpretationDTO):
-    """One function's entry in a `GuardrailBatchInterpretationDTO` -- same
-    shape as a single free-text interpretation, plus which function it's
-    for."""
-
-    function: str
-
-
-class GuardrailBatchInterpretationDTO(CamelModel):
-    """The instruction-driven interpreter's suggestions for a whole
-    connection in one call -- one entry per function it decided to restrict.
-    A function absent here got no suggestion (`self_sufficient`, i.e. leave
-    it at whatever the department/inherited policy already allows); the
-    operator still reviews and accepts each entry individually, exactly like
-    a single `GuardrailInterpretationDTO`."""
-
-    results: list[FunctionGuardrailInterpretationDTO] = []
-
-
 class WidgetInstanceDTO(CamelModel):
     """Write-path shape (`PutDashboardLayoutRequest`, the dashboard
     templates below): `type` is validated against the currently known

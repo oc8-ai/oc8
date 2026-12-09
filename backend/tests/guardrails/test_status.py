@@ -16,6 +16,7 @@ from oc8 import models as m
 from oc8.agents.versioning import publish_version, version_payload
 from oc8.copilot import guardrail_interpret as gi
 from oc8.guardrails import status as st
+from oc8.guardrails.catalog import ConnectionActions
 from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.evaluate import evaluate_rules, in_effect
 from oc8.guardrails.facts import CallFacts
@@ -91,7 +92,6 @@ def test_check_rule_field_not_offered_is_uncheckable() -> None:
             id="capa-key-undeclared",
         ),
         pytest.param("mail_odoo", EUR, {}, id="every-action-but-email-has-no-amount"),
-        pytest.param("odoo", EUR, {"connection": "unknown"}, id="unknown-connection"),
     ],
 )
 def test_check_rule_fields_the_scope_does_not_offer(
@@ -133,6 +133,41 @@ def test_check_rule_an_argument_of_an_unlisted_connection_waits() -> None:
         conditions=[_cond({"source": "arg", "path": "partner"}, "eq", "x", "never", "text")],
     )
     assert check_rule(mail, _catalog("mail")).detail["reason"] == "field_not_offered"
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param({"connection": "email", "tool": "mail_sendd"}, id="misspelt-tool"),
+        pytest.param({"connection": "e-mail"}, id="unknown-connection"),
+        pytest.param(
+            {"connection": "e-mail", "tool": "mail_send"}, id="tool-of-unknown-connection"
+        ),
+    ],
+)
+def test_a_never_rule_on_something_unknown_is_never_checkable(scope: dict[str, Any]) -> None:
+    found = check_rule(_rule(scope=scope, state="never"), _catalog("mail"))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "unknown_tool")
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        pytest.param([], id="empty-catalog"),
+        pytest.param(
+            [ConnectionActions("email", "E-Mail", (), (), False)], id="connection-without-actions"
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "scope",
+    [{"connection": "email", "tool": "mail_sendd"}, {"connection": "email"}, {}],
+)
+def test_an_unknown_catalog_leaves_the_rule_pending(
+    catalog: list[ConnectionActions], scope: dict[str, Any]
+) -> None:
+    found = check_rule(_rule(scope=scope, state="never"), catalog)
+    assert found.check == "pending"
 
 
 def test_check_rule_a_field_of_the_wrong_type_is_not_offered() -> None:
@@ -284,7 +319,7 @@ async def _agent(
         )
         db.add(agent)
         await db.flush()
-        await upsert_statuses(db, agent=agent, gs=gs, catalog=[])
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=_catalog("mail_odoo"))
         if publish:
             await publish_version(db, agent, origin="system")
         return tenant, agent.id
@@ -603,3 +638,72 @@ def test_schedule_refresh_waits_for_the_commit() -> None:
         [(_db, factory)] = [c.args for c in after.call_args_list]
         asyncio.run(factory())
     assert len(started) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_that_stays_pending_is_not_stale(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [UP_TO])
+
+    async def _cold(db: Any, agent: Any) -> Any:
+        return []  # the catalog is not known here: the check stays pending
+
+    monkeypatch.setattr(st, "agent_catalog", _cold)
+    await _refresh(app_session, tenant, agent_id)  # pending, detail catalog_unknown
+    async with app_session(tenant) as db:
+        row = (await db.execute(select(m.AgentGuardrailRuleStatus))).scalar_one()
+        row.updated_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5)
+    await _refresh(app_session, tenant, agent_id)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        row = (await db.execute(select(m.AgentGuardrailRuleStatus))).scalar_one()
+        assert row.check == "pending"
+        assert await needs_refresh(db, agent) is False
+
+
+@pytest.mark.asyncio
+async def test_at_most_five_rules_are_interpreted_per_run(app_session: AppSessionFactory) -> None:
+    vague = [{**TEXT_ONLY, "id": f"t{i}", "text": f"Sei vernünftig {i}"} for i in range(7)]
+    tenant, agent_id = await _agent(app_session, vague)
+    calls: list[Any] = []
+
+    async def _count(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        calls.append(kwargs)
+        return await _model_answer(None)(db, router, **kwargs)
+
+    with patch.object(gi, "complete_with_fallback", _count):
+        await _refresh(app_session, tenant, agent_id)
+    assert len(calls) == 5
+    rows = await _rows(app_session, tenant)
+    assert sorted(r.check for r in rows.values()) == ["pending"] * 2 + ["uncheckable"] * 5
+
+
+@pytest.mark.asyncio
+async def test_given_proposals_the_refresh_asks_no_model(app_session: AppSessionFactory) -> None:
+    vague = {**TEXT_ONLY, "text": "Sei vernünftig"}
+    tenant, agent_id = await _agent(app_session, [vague])
+
+    async def _never(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        raise AssertionError("no model call while the refresh writes")
+
+    with patch.object(gi, "complete_with_fallback", _never):
+        async with app_session(tenant) as db:
+            await refresh_statuses(db, tenant_id=tenant, agent_id=agent_id, proposals={})
+    assert (await _rows(app_session, tenant))["t1"].check == "pending"
+
+
+@pytest.mark.asyncio
+async def test_the_scheduled_job_interprets_before_it_writes(
+    app_session: AppSessionFactory,
+) -> None:
+    vague = {**TEXT_ONLY, "text": "Sei vernünftig"}
+    tenant, agent_id = await _agent(app_session, [vague])
+    jobs: list[Any] = []
+    with patch.object(st, "_spawn", jobs.append):
+        st.schedule_refresh(tenant, agent_id)
+    [job] = jobs
+    with patch.object(gi, "complete_with_fallback", _model_answer(None)):
+        await job()
+    assert (await _rows(app_session, tenant))["t1"].detail == {"reason": "not_understood"}

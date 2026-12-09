@@ -70,7 +70,9 @@ def _deny(value: str = "@konkurrenz.de", **over: Any) -> dict[str, Any]:
 
 
 async def _interpret(
-    app_session: AppSessionFactory, fake: FakeRouter, text: str = "keine Post an die Konkurrenz"
+    app_session: AppSessionFactory,
+    fake: FakeRouter,
+    text: str = "keine Post an die Konkurrenz (konkurrenz.de)",
 ) -> Any:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -99,7 +101,7 @@ async def test_interpret_rule_text_returns_a_validated_draft(
     assert draft.rule.state is None
     [cond] = draft.rule.conditions
     assert (cond.op, cond.value, cond.then) == ("ends_with", "@konkurrenz.de", "never")
-    assert draft.rule.text == "keine Post an die Konkurrenz"
+    assert draft.rule.text == "keine Post an die Konkurrenz (konkurrenz.de)"
     # Worded from the rule, never from the model's prose.
     assert (
         draft.understood_as_de
@@ -210,10 +212,170 @@ async def test_the_call_is_metered(app_session: AppSessionFactory) -> None:
                 db,
                 tenant_id=tenant,
                 model_agent=None,
-                text="keine Post an die Konkurrenz",
+                text="keine Post an die Konkurrenz (konkurrenz.de)",
                 catalog=_catalog("mail"),
                 scope_hint=None,
             )
     async with app_session(tenant) as db:
         rows = (await db.execute(select(m.TokenUsageRecord))).scalars().all()
     assert [(r.provider, r.tokens_in, r.tokens_out) for r in rows] == [("anthropic", 50, 20)]
+
+
+async def _interpret_with(
+    app_session: AppSessionFactory,
+    arguments: dict[str, Any] | None,
+    *,
+    text: str,
+    hint: RuleScope | None,
+    catalog: str = "mail",
+    members: tuple[str, ...] = (),
+) -> Any:
+    from oc8.authz.scope import subject_uuid_for
+
+    tenant = uuid.uuid4()
+    fake = FakeRouter(_result(arguments))
+    async with app_session(tenant) as db:
+        for i, email in enumerate(members):
+            db.add(
+                m.OrgMember(
+                    tenant_id=tenant,
+                    subject=f"s{i}",
+                    subject_uuid=subject_uuid_for(f"s{i}"),
+                    email=email,
+                )
+            )
+        await db.flush()
+        with patch.object(gi, "complete_with_fallback", fake):
+            draft = await interpret_rule_text(
+                db,
+                tenant_id=tenant,
+                model_agent=None,
+                text=text,
+                catalog=_catalog(catalog),
+                scope_hint=hint,
+            )
+    return draft, fake
+
+
+SEND = RuleScope(connection="email", tool="mail_send")
+
+
+@pytest.mark.parametrize(
+    ("hint", "scope"),
+    [
+        pytest.param(SEND, {"connection": "email"}, id="connection-wider-than-action"),
+        pytest.param(RuleScope(connection="email"), {}, id="all-wider-than-connection"),
+        pytest.param(RuleScope(kind="outward"), {}, id="all-wider-than-kind"),
+        pytest.param(
+            RuleScope(connection="email", kind="outward"),
+            {"connection": "email"},
+            id="connection-wider-than-its-kind",
+        ),
+        pytest.param(
+            RuleScope(connection="email", kind="outward"),
+            {"connection": "email", "tool": "mail_read"},
+            id="an-action-outside-the-kind",
+        ),
+    ],
+)
+async def test_a_proposal_wider_than_the_scope_is_dropped(
+    app_session: AppSessionFactory, hint: RuleScope, scope: dict[str, Any]
+) -> None:
+    answer = {**_deny(), "scope": scope, "conditions": [], "state": "never"}
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(app_session, answer, text="nie", hint=hint)
+
+
+async def test_a_proposal_as_narrow_as_the_scope_is_kept(app_session: AppSessionFactory) -> None:
+    answer = {**_deny(), "scope": {"connection": "email", "tool": "mail_send"}}
+    draft, _ = await _interpret_with(
+        app_session,
+        answer,
+        text="keine Post an die Konkurrenz (konkurrenz.de)",
+        hint=RuleScope(kind="outward"),
+    )
+    assert draft.rule.scope == SEND
+
+
+async def test_invented_domains_are_dropped(app_session: AppSessionFactory) -> None:
+    allow = {
+        **_deny(value="@firma.de"),
+        "state": "approval",
+    }
+    allow["conditions"][0]["then"] = "auto"
+    # No internal domain, and the text names none: the model invented it.
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(app_session, allow, text="nur an Leute im Haus", hint=SEND)
+    # The text names it.
+    draft, _ = await _interpret_with(
+        app_session, allow, text="nur an Leute von firma.de", hint=SEND
+    )
+    assert draft.rule.conditions[0].value == "@firma.de"
+    # An internal domain (a public provider never is one).
+    draft, fake = await _interpret_with(
+        app_session,
+        allow,
+        text="nur an Leute im Haus",
+        hint=SEND,
+        members=("a@firma.de", "b@gmail.com"),
+    )
+    assert draft.rule.conditions[0].value == "@firma.de"
+    prompt = fake.calls[0]["messages"][0].content
+    assert "firma.de" in prompt and "gmail.com" not in prompt
+
+
+async def test_internal_recipients_without_domains_are_declined(
+    app_session: AppSessionFactory,
+) -> None:
+    allow = {**_deny(value="@gmail.com"), "state": "approval"}
+    allow["conditions"][0]["then"] = "auto"
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session, allow, text="nur interne Empfänger", hint=SEND, members=("x@gmail.com",)
+        )
+
+
+async def test_the_prompt_says_to_decline_internal_without_domains(
+    app_session: AppSessionFactory,
+) -> None:
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(app_session, None, text="nur interne Empfänger", hint=SEND)
+    fake = FakeRouter(_result(None))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        with (
+            patch.object(gi, "complete_with_fallback", fake),
+            pytest.raises(GuardrailNotUnderstood),
+        ):
+            await interpret_rule_text(
+                db,
+                tenant_id=tenant,
+                model_agent=None,
+                text="nur interne Empfänger",
+                catalog=_catalog("mail"),
+                scope_hint=SEND,
+            )
+    prompt = fake.calls[0]["messages"][0].content
+    assert "No internal domain is known" in prompt
+
+
+async def test_a_huge_amount_is_dropped(app_session: AppSessionFactory) -> None:
+    answer = {
+        "scope": {"connection": "odoo"},
+        "state": "inherit",
+        "conditions": [
+            {
+                "field": {"source": "capa", "key": "value_eur"},
+                "type": "number",
+                "op": "gt",
+                "value": 5e12,
+                "then": "approval",
+            }
+        ],
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session, answer, text="riesig", hint=RuleScope(connection="odoo"), catalog="odoo"
+        )

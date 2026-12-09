@@ -1262,6 +1262,7 @@
       "catalog_ref": "mail",
       "internal_domains": [
         "firma.de",
+        "gmail.com",
         "tochter.de"
       ],
       "expected": {
@@ -1579,26 +1580,8 @@
       },
       "catalog_ref": "mail",
       "internal_domains": [],
-      "expected": {
-        "scope": {
-          "connection": "email",
-          "tool": "mail_send"
-        },
-        "state": null,
-        "conditions": [
-          {
-            "field": {
-              "source": "arg",
-              "path": "to"
-            },
-            "type": "text",
-            "op": "ends_with",
-            "value": "@x.de",
-            "then": "never"
-          }
-        ],
-        "limit": null
-      }
+      "expected": null,
+      "note": "a bare negation goes to the interpreter"
     },
     {
       "text": "höchstens 500 € pro Tag",
@@ -1746,6 +1729,111 @@
         "conditions": [],
         "limit": null
       }
+    },
+    {
+      "text": "bis 5000 € nur mit Freigabe",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € fragen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "keine Zahlungen bis 5000 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "bis 5000 € darf er nicht",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "unter 100 € nie",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "zwischen 100 und 500 € nie",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "nur an @firma.de mit Freigabe",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "bis 2.000.000.000.000 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an amount above 1e12"
+    },
+    {
+      "text": "über 5000 € nicht",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a restriction word without an otherwise-marker: the interpreter decides"
+    },
+    {
+      "text": "nur interne Empfänger",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [
+        "gmail.com",
+        "web.de"
+      ],
+      "expected": null,
+      "note": "free-mail domains are not internal"
     }
   ]
 }

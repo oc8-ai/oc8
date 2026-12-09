@@ -85,3 +85,29 @@ def parse_addresses(text: str) -> list[str] | None:
                 return None
             found.append(normalised)
     return found or None
+
+
+#: Public mail providers: a member's address there says nothing about who is
+#: internal, so "nur interne Empfänger" never allows them.
+_FREE_MAIL_EXACT: frozenset[str] = frozenset(
+    {
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "live.com",
+        "web.de",
+        "t-online.de",
+        "icloud.com",
+        "me.com",
+        "proton.me",
+        "protonmail.com",
+    }
+)
+#: Providers with a domain per country (`hotmail.de`, `yahoo.co.uk`, `gmx.net`).
+_FREE_MAIL_PREFIXES: tuple[str, ...] = ("hotmail.", "yahoo.", "gmx.")
+
+
+def is_free_mail(domain: str) -> bool:
+    """Whether `domain` belongs to a public mail provider."""
+    d = ascii_lower(domain.strip()).removeprefix("@").removesuffix(".")
+    return d in _FREE_MAIL_EXACT or d.startswith(_FREE_MAIL_PREFIXES)

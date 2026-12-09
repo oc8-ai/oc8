@@ -66,6 +66,9 @@ async def _office(db: AsyncSession, tenant: uuid.UUID, guardrails: dict[str, Any
         server_url="",
         transport="stdio",
         config={"outward_tools": ["mail_send"], "destructive_tools": ["mail_delete"]},
+        # The catalog knows the actions only from the scopes: a rule on an
+        # unknown action is never checked.
+        scopes={"read": ["mail_read"], "modify": ["mail_draft", "mail_send", "mail_delete"]},
     )
     editor = m.OrgMember(tenant_id=tenant, subject="ed", subject_uuid=subject_uuid_for("ed"))
     approver = m.OrgMember(tenant_id=tenant, subject="ap", subject_uuid=subject_uuid_for("ap"))

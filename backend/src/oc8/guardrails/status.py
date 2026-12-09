@@ -9,16 +9,19 @@ rule is `uncheckable` (`detail.reason`) when:
 
 - `stage_not_available`: it uses a Stage 2 slot (`scope.own_action`, a
   record field or `check_path`);
-- `unknown_tool`: it names a tool its connection does not offer (scope,
-  `except_tools` or the limit's tools), where the catalog knows the
-  connection's actions;
+- `unknown_tool`: it names a connection the agent's catalog does not
+  hold, or a tool its connection does not offer (scope, `except_tools` or
+  the limit's tools);
 - `limit_scope_unsupported`: it has a limit on a kind or on every action;
 - `field_not_offered`: **any** condition's field is not one the scope
   offers with that type (`catalog.scope_fields`) -- a capa key the
   connection's capa does not declare, the amount on a connection without a
   value spec, an argument the action does not take.
 
-A text-only rule is `pending` (nothing to check yet), and so is a rule
+A rule is `pending` while the catalog is not known: none at all, or a
+connection in scope without actions (`detail.reason` `catalog_unknown`) --
+never `checkable` on a guess. A text-only rule is `pending` (nothing to
+check yet), and so is a rule
 whose only missing fields are arguments of a connection whose tool listing
 this process does not hold (`schema_known` false, `detail.reason`
 `schema_unknown`): the listing is per process, so a later refresh decides.
@@ -32,13 +35,18 @@ with conditions, a limit or only text -- and `schedule_refresh` starts
 `refresh_statuses` in the background after the save commits:
 
 1. a text-only rule is read (`instant.parse_instant`, else the
-   interpreter with a 10 s timeout); the proposal is stored as
+   interpreter with a 10 s timeout, at most `MAX_INTERPRETED` per run, and
+   never while the refresh's own transaction is open:
+   `interpret_pending` reads on a session it closes first); the proposal
+   is stored as
    `interpretation` and the rule stays `pending` until the person accepts
    it. Text the interpreter cannot turn into a valid rule becomes
    `uncheckable` (`not_understood`, "konnte nicht übersetzt werden"); a
    timeout or a failed call leaves it `pending`, which counts strictly;
 2. every rule not yet `checkable` is checked against the agent's
-   connections (a `checkable` row keeps its verdict: the hash pins it);
+   connections (a `checkable` row keeps its verdict: the hash pins it); a
+   row that stays `pending` is touched, so `GET` waits `STALE_AFTER`
+   before it schedules again;
 3. each accepted rule of the **published** version that is now
    `checkable` and has not taken effect gets `effective_since` and an
    `agent.guardrail_rule.took_effect` audit event -- without a republish.
@@ -137,8 +145,15 @@ def check_rule(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> Rul
     if is_text_only(rule):
         return RuleStatus(digest, "pending", {})
     scope = rule.scope
+    if not catalog:
+        return RuleStatus(digest, "pending", {"reason": "catalog_unknown"})
     conn = next((c for c in catalog if c.connection == scope.connection), None)
-    if conn is not None and conn.actions:
+    if scope.connection is not None and conn is None:
+        return _uncheckable(digest, "unknown_tool", connection=scope.connection)
+    in_scope = [conn] if conn is not None else list(catalog)
+    if any(not c.actions for c in in_scope):
+        return RuleStatus(digest, "pending", {"reason": "catalog_unknown"})
+    if conn is not None:
         offered = {a.tool for a in conn.actions}
         named = ([scope.tool] if scope.tool else []) + list(scope.except_tools)
         if rule.limit is not None and rule.limit.tools:
@@ -367,80 +382,123 @@ def _draft_json(draft: RuleDraft) -> dict[str, Any]:
     }
 
 
-async def _interpret(
-    db: AsyncSession,
-    agent: m.Agent,
-    rule: GuardrailRule,
-    catalog: Sequence[ConnectionActions],
-    domains: Sequence[str],
-) -> RuleDraft | str | None:
-    """A proposal for a text-only rule; `"not_understood"` when there is
-    none; None when the interpreter did not answer (try again later)."""
+#: The most text-only rules one refresh hands to the model; the rest wait
+#: for the next refresh (pending, strict).
+MAX_INTERPRETED: Final = 5
+
+Proposals = Mapping[tuple[str, str], "RuleDraft | str | None"]
+
+
+def _all_rules(
+    working: GuardrailSet, published: GuardrailSet | None
+) -> dict[tuple[str, str], GuardrailRule]:
+    rules: dict[tuple[str, str], GuardrailRule] = {}
+    for rule in [*working.rules, *(published.rules if published else [])]:
+        rules.setdefault((rule.id, rule_hash(rule)), rule)
+    return rules
+
+
+def _wants_proposal(rule: GuardrailRule, row: m.AgentGuardrailRuleStatus | None) -> bool:
+    return is_text_only(rule) and (
+        row is None or (row.check == "pending" and row.interpretation is None)
+    )
+
+
+async def interpret_pending(
+    tenant_id: uuid.UUID, agent_id: uuid.UUID
+) -> dict[tuple[str, str], RuleDraft | str | None]:
+    """Proposals for the agent's text-only rules that have none, by (rule
+    id, hash): a draft, `"not_understood"`, or None (no answer; try again
+    later). Reads in a session it closes before any model call; each call
+    runs on its own short session. At most `MAX_INTERPRETED` model calls."""
     from oc8.copilot.guardrail_interpret import (
         GuardrailNotUnderstood,
         InterpreterUnavailable,
         interpret_rule_text,
     )
+    from oc8.db.session import tenant_session
+    from oc8.guardrails.catalog import internal_domains
     from oc8.guardrails.instant import parse_instant
 
-    hint = rule.scope if rule.scope != RuleScope() else None
-    text = rule.text or ""
-    draft = parse_instant(text, catalog=catalog, scope_hint=hint, internal_domains=domains)
-    if draft is None:
-        try:
-            draft = await interpret_rule_text(
-                db,
-                tenant_id=agent.tenant_id,
-                model_agent=agent,
-                text=text,
-                catalog=catalog,
-                scope_hint=hint,
-            )
-        except InterpreterUnavailable:
-            return None
-        except GuardrailNotUnderstood:
-            return "not_understood"
-    # Accepting the proposal replaces the text-only rule in place.
-    return replace(draft, rule=draft.rule.model_copy(update={"id": rule.id}))
+    async with tenant_session(tenant_id) as db:
+        agent = await db.get(m.Agent, agent_id)
+        if agent is None or agent.tenant_id != tenant_id or agent.deleted_at is not None:
+            return {}
+        working = parse_guardrails(agent.guardrails or None, strict=False)
+        published = await _published(db, agent)
+        rules = _all_rules(working, published[2] if published else None)
+        known = await stored_statuses(db, agent_id=agent.id)
+        wanted = {k: r for k, r in rules.items() if _wants_proposal(r, known.get(k))}
+        if not wanted:
+            return {}
+        catalog = await agent_catalog(db, agent)
+        domains = await internal_domains(db, tenant_id=tenant_id)
+        # Detached: only what the model choice and metering read.
+        who = m.Agent(
+            id=agent.id,
+            tenant_id=agent.tenant_id,
+            department_id=agent.department_id,
+            model_config_id=agent.model_config_id,
+        )
+    out: dict[tuple[str, str], RuleDraft | str | None] = {}
+    asked = 0
+    for key, rule in wanted.items():
+        hint = rule.scope if rule.scope != RuleScope() else None
+        text = rule.text or ""
+        draft = parse_instant(text, catalog=catalog, scope_hint=hint, internal_domains=domains)
+        if draft is None:
+            if asked >= MAX_INTERPRETED:
+                continue
+            asked += 1
+            try:
+                async with tenant_session(tenant_id) as db:
+                    draft = await interpret_rule_text(
+                        db,
+                        tenant_id=tenant_id,
+                        model_agent=who,
+                        text=text,
+                        catalog=catalog,
+                        scope_hint=hint,
+                    )
+            except InterpreterUnavailable:
+                out[key] = None
+                continue
+            except GuardrailNotUnderstood:
+                out[key] = "not_understood"
+                continue
+        # Accepting the proposal replaces the text-only rule in place.
+        out[key] = replace(draft, rule=draft.rule.model_copy(update={"id": rule.id}))
+    return out
 
 
 async def refresh_statuses(
-    db: AsyncSession, *, tenant_id: uuid.UUID, agent_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    proposals: Proposals | None = None,
 ) -> list[str]:
     """Interpret, check and put into effect; see the module docstring.
-    Returns the ids of the rules that took effect."""
-    from oc8.guardrails.catalog import internal_domains
+    Returns the ids of the rules that took effect. Without `proposals` the
+    text-only rules are interpreted first (`interpret_pending`, on sessions
+    of its own); `db` is used only to write."""
     from oc8.guardrails.instant import RuleDraft
 
+    if proposals is None:
+        proposals = await interpret_pending(tenant_id, agent_id)
     agent = await db.get(m.Agent, agent_id)
     if agent is None or agent.tenant_id != tenant_id or agent.deleted_at is not None:
         return []
     working = parse_guardrails(agent.guardrails or None, strict=False)
     published = await _published(db, agent)
-    rules: dict[tuple[str, str], GuardrailRule] = {}
-    for rule in [*working.rules, *(published[2].rules if published else [])]:
-        rules.setdefault((rule.id, rule_hash(rule)), rule)
+    rules = _all_rules(working, published[2] if published else None)
     if not rules:
         return []
     catalog = await agent_catalog(db, agent)
-    known = await stored_statuses(db, agent_id=agent.id)
 
-    # 1. The model calls first, before this transaction writes anything.
-    proposals: dict[tuple[str, str], RuleDraft | str | None] = {}
-    domains: list[str] | None = None
-    for key, rule in rules.items():
-        row = known.get(key)
-        if not is_text_only(rule):
-            continue
-        if row is not None and (row.check != "pending" or row.interpretation is not None):
-            continue
-        if domains is None:
-            domains = await internal_domains(db, tenant_id=agent.tenant_id)
-        proposals[key] = await _interpret(db, agent, rule, catalog, domains)
-
-    # 2. Rows, proposals and checks.
+    had = await stored_statuses(db, agent_id=agent.id)
     await _insert(
-        db, agent, [(r, _first_status(r, catalog)) for k, r in rules.items() if k not in known]
+        db, agent, [(r, _first_status(r, catalog)) for k, r in rules.items() if k not in had]
     )
     known = await stored_statuses(db, agent_id=agent.id)
     now = dt.datetime.now(dt.UTC)
@@ -448,7 +506,9 @@ async def refresh_statuses(
         row = known.get(key)
         if row is None:
             continue
-        if key in proposals:
+        if is_text_only(rule):
+            if key not in proposals or not _wants_proposal(rule, row):
+                continue
             found = proposals[key]
             if isinstance(found, RuleDraft):
                 row.interpretation = _draft_json(found)
@@ -458,7 +518,7 @@ async def refresh_statuses(
             else:
                 row.updated_at = now  # tried; GET tries again after STALE_AFTER
             continue
-        if is_text_only(rule) or row.check == "checkable":
+        if row.check == "checkable":
             continue
         if (row.detail or {}).get("reason") in _FINAL_REASONS:
             continue
@@ -466,9 +526,11 @@ async def refresh_statuses(
         if status.check != row.check or dict(status.detail) != dict(row.detail or {}):
             row.check = status.check
             row.detail = dict(status.detail)
+        if status.check == "pending":
+            row.updated_at = now  # checked again; GET waits STALE_AFTER
     await db.flush()
 
-    # 3. What the published version now puts in effect.
+    # What the published version now puts in effect.
     if published is None:
         return []
     version, payload, gs = published
@@ -544,8 +606,13 @@ def schedule_refresh(
     async def _job() -> None:
         from oc8.db.session import tenant_session
 
+        # The model calls first, on sessions of their own; then one short
+        # transaction writes.
+        proposals = await interpret_pending(tenant_id, agent_id)
         async with tenant_session(tenant_id) as session:
-            await refresh_statuses(session, tenant_id=tenant_id, agent_id=agent_id)
+            await refresh_statuses(
+                session, tenant_id=tenant_id, agent_id=agent_id, proposals=proposals
+            )
 
     if db is None:
         _spawn(_job)

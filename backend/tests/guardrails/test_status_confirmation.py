@@ -60,6 +60,17 @@ async def test_status_flip_keeps_the_confirmation(app_session: AppSessionFactory
         live = await db.get(m.Agent, agent.id)
         assert dept is not None and live is not None
         dept.frame = {"tools": {"t": dict(RW)}}
+        # The manifest row the catalog reads the connection's actions from.
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="t",
+                server_url="",
+                transport="stdio",
+                config={},
+                scopes={"read": ["t_read"], "modify": ["t_write"]},
+            )
+        )
         await db.flush()
         await write_tool_access(
             db,

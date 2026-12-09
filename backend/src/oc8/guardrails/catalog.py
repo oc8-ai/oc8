@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.authz import pdp
+from oc8.guardrails.addresses import is_free_mail
 from oc8.guardrails.evaluate import kinds_of
 from oc8.guardrails.facts import VALUE_EUR, field_key
 from oc8.guardrails.model import (
@@ -392,8 +393,9 @@ async def action_catalog(
 
 
 async def internal_domains(db: AsyncSession, *, tenant_id: uuid.UUID) -> list[str]:
-    """The e-mail domains of the tenant's members, sorted: what "nur interne
-    Empfänger" means."""
+    """The e-mail domains of the tenant's members, sorted, without public
+    mail providers (`addresses.is_free_mail`): what "nur interne Empfänger"
+    means."""
     domain = func.lower(func.split_part(m.OrgMember.email, "@", 2))
     rows = (
         await db.execute(
@@ -406,7 +408,9 @@ async def internal_domains(db: AsyncSession, *, tenant_id: uuid.UUID) -> list[st
             .distinct()
         )
     ).scalars()
-    return sorted({d.strip() for d in rows if isinstance(d, str) and d.strip()})
+    return sorted(
+        {d.strip() for d in rows if isinstance(d, str) and d.strip() and not is_free_mail(d)}
+    )
 
 
 # -- the admin's rows ------------------------------------------------------------
