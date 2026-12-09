@@ -9,26 +9,16 @@ import { guardrailKeys, setForSave } from "@/lib/guardrails-api";
 import { useT } from "@/lib/i18n";
 import { useDepartmentTools, useMcpConnections, useSetDepartmentTools } from "@/lib/hooks";
 import { useQueryClient } from "@tanstack/react-query";
-
-/** A frame entry as assignment only: on, all rights, its default login
- *  kept. A shared department's frame takes no limits any more
- *  (`guardrails_live_on_agents`); each agent's rules hold them. */
-function assignment(raw: Record<string, unknown> | undefined, enabled: boolean) {
-  const login = raw?.default_connection_id;
-  return {
-    enabled,
-    read: true,
-    modify: true,
-    default_connection_id: typeof login === "string" && login ? login : null,
-  };
-}
+import { keptEntry } from "@/lib/frame-entry";
 
 /** Switches a just-connected tool on for the department and asks how far
  * the agent just hired may go on its own: the "Was darf er?" basic setting
  * (Vorsichtig / Ausgewogen / Selbstständig), saved on the agent's rules and
  * published with the hire. Single actions and own words are set later on
  * the agent's page. Without an agent (a resumed onboarding) it only
- * switches the tool on.
+ * switches the tool on. Every other tool's entry is sent back as stored, so
+ * old limits of a shared frame survive (only the department page removes
+ * them, on purpose).
  *
  * `PUT /departments/{id}/tools` REPLACES the entire `tools` dict server-side
  * -- it does not merge/patch. So `save` below spreads the existing
@@ -119,12 +109,10 @@ export function GuardrailsStep({
   }
 
   const save = async () => {
+    // Every other tool exactly as stored (its old limits included, which the
+    // backend accepts unchanged); the new one switched on.
     const current = existing?.tools ?? {};
-    const merged: Record<string, Record<string, unknown>> = {};
-    for (const [key, raw] of Object.entries(current)) {
-      merged[key] = assignment(raw, Boolean(raw?.enabled));
-    }
-    merged[connection.name] = assignment(current[connection.name], true);
+    const merged = { ...current, [connection.name]: keptEntry(current[connection.name], true) };
     setSaving(true);
     try {
       await setTools.mutateAsync(merged);
@@ -157,15 +145,16 @@ export function GuardrailsStep({
   return (
     <Panel className="space-y-4 p-6">
       <p className="text-sm text-muted-foreground">
-        {agent
+        {(agent
           ? t(
-              `How far may your agent go on its own with ${connection.name} -- a change, a message it sends without asking first?`,
-              `Wie weit darf dein Agent mit ${connection.name} selbstständig gehen -- eine Änderung, eine Nachricht, die er ohne Rückfrage verschickt?`,
+              "How far may your agent go on its own with {name} -- a change, a message it sends without asking first?",
+              "Wie weit darf dein Agent mit {name} selbstständig gehen -- eine Änderung, eine Nachricht, die er ohne Rückfrage verschickt?",
             )
           : t(
-              `${connection.name} is switched on for the department. What each agent may do there is set on the agent's page.`,
-              `${connection.name} wird für die Abteilung eingeschaltet. Was ein Agent dort darf, legst du auf seiner Seite fest.`,
-            )}
+              "{name} is switched on for the department. What each agent may do there is set on the agent's page.",
+              "{name} wird für die Abteilung eingeschaltet. Was ein Agent dort darf, legst du auf seiner Seite fest.",
+            )
+        ).replace("{name}", connection.name)}
       </p>
       {agent && <BasicSettingTiles value={basic} onChange={setBasic} />}
       <button

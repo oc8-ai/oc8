@@ -650,7 +650,9 @@ function AgentDetail() {
       {tab === "guardrails" && agent.departmentId && (
         <>
           {agent.contentHidden && <PrivateContentNotice />}
-          <AgentRulesPanel agentId={agent.id} mayManage={mayManage} />
+          {/* A personal agent's rules are its owner's alone: the API answers
+              them with a 404 for anybody else. */}
+          {!agent.contentHidden && <AgentRulesPanel agentId={agent.id} mayManage={mayManage} />}
           <AgentConnectionsPanel agent={agent} mayManage={mayManage} />
           <AgentToolAccessPanel
             agentId={agent.id}

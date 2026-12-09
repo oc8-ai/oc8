@@ -8,6 +8,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const setToolsMutate = vi.fn();
+const GITHUB = vi.hoisted(() => ({
+  enabled: true,
+  read: true,
+  modify: false,
+  approval_eur: 50,
+  approval_actions: ["merge_pr"],
+  only: [],
+  conditions: [],
+  limits: [],
+  default_connection_id: null as string | null,
+}));
 const LOGIN_ID = "6f1c0a52-3c3e-4e0b-9a55-2f6f9b3f9a10";
 vi.mock("@/lib/hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/hooks")>();
@@ -17,17 +28,7 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
       data: {
         tools: {
           // A shared frame from before the rules: its limits are dormant.
-          github: {
-            enabled: true,
-            read: true,
-            modify: false,
-            approval_eur: 50,
-            approval_actions: ["merge_pr"],
-            only: [],
-            conditions: [],
-            limits: [],
-            default_connection_id: null,
-          },
+          github: GITHUB,
           odoo: { enabled: false, read: true, modify: true },
         },
         deviationCounts: { github: 3 },
@@ -94,12 +95,28 @@ describe("DepartmentGuardrailsPanel on a shared department", () => {
     expect(screen.queryByRole("button", { name: /^Edit$/ })).toBeNull();
   });
 
-  it("switches a connection off with on/off only", async () => {
+  it("switches a connection off and keeps its dormant limits", async () => {
     renderPanel();
     fireEvent.click(screen.getByRole("switch", { name: "github" }));
     await waitFor(() => expect(setToolsMutate).toHaveBeenCalled());
     expect(setToolsMutate.mock.calls[0][0]).toEqual({
-      github: { enabled: false, read: true, modify: true, default_connection_id: null },
+      github: { ...GITHUB, enabled: false },
+      odoo: { enabled: false, read: true, modify: true },
+    });
+  });
+
+  it("removes the old limits only through the explicit action, after a warning", async () => {
+    renderPanel();
+    expect(screen.getByText(/github still carry old limits/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove old limits" }));
+    expect(setToolsMutate).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/New agents, including ones hired from templates, will no longer get/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, remove them" }));
+    await waitFor(() => expect(setToolsMutate).toHaveBeenCalled());
+    expect(setToolsMutate.mock.calls[0][0]).toEqual({
+      github: { enabled: true, read: true, modify: true, default_connection_id: null },
       odoo: { enabled: false, read: true, modify: true, default_connection_id: null },
     });
   });
@@ -112,7 +129,6 @@ describe("DepartmentGuardrailsPanel on a shared department", () => {
       enabled: true,
       read: true,
       modify: true,
-      default_connection_id: null,
     });
   });
 
@@ -123,9 +139,7 @@ describe("DepartmentGuardrailsPanel on a shared department", () => {
     });
     await waitFor(() => expect(setToolsMutate).toHaveBeenCalled());
     expect(setToolsMutate.mock.calls[0][0].github).toEqual({
-      enabled: true,
-      read: true,
-      modify: true,
+      ...GITHUB,
       default_connection_id: LOGIN_ID,
     });
     expect(screen.getByRole("option", { name: "Team GitHub" })).toBeInTheDocument();

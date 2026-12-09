@@ -8,6 +8,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import "./setup";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 import type { ConnectionActions } from "@/lib/guardrail-rules";
+import { toast } from "sonner";
 
 const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
 
@@ -373,5 +374,54 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
     expect(apiPutMock.mock.invocationCallOrder[0]).toBeLessThan(
       publishHireMock.mock.invocationCallOrder[0],
     );
+  });
+
+  it("names every rule it could not save when the late grant fails, until dismissed", async () => {
+    departmentToolsMock.mockReturnValue({ data: { tools: {} } });
+    setNarrowingMock.mockRejectedValueOnce(new Error("refused"));
+    renderDialog();
+    await screen.findByText("Hire a new agent");
+    goToRules();
+    setRow("invoice_send", /Never/);
+    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+        "1 rule was not saved",
+        expect.objectContaining({ duration: Infinity }),
+      ),
+    );
+    const call = vi
+      .mocked(toast.error)
+      .mock.calls.find(([title]) => title === "1 rule was not saved");
+    expect(String(call![1]!.description)).toContain("Send invoice");
+    expect(apiPutMock.mock.calls.some(([path]) => path === "/agents/new-agent-id/guardrails")).toBe(
+      false,
+    );
+  });
+
+  it("drops a check answer that arrives after a newer one", async () => {
+    let first: (v: unknown) => void = () => {};
+    g.check
+      .mockImplementationOnce(() => new Promise((resolve) => (first = resolve)))
+      .mockImplementation(async ({ rules }: { rules: { id: string }[] }) =>
+        rules.map((r) => ({ id: r.id, check: "uncheckable", detail: {} })),
+      );
+    renderDialog();
+    await screen.findByText("Hire a new agent");
+    goToRules();
+    setRow("invoice_send", /Never/);
+    await waitFor(() => expect(g.check).toHaveBeenCalledTimes(1));
+    const firstRules = g.check.mock.calls[0][0].rules as { id: string }[];
+    // A second change; its answer arrives first.
+    fireEvent.click(screen.getByRole("radio", { name: /Careful/ }));
+    setRow("invoice_send", /With approval/);
+    await waitFor(() => expect(g.check).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/not checkable/)).toBeInTheDocument();
+    // The old answer, for the old rules, comes in late and is ignored.
+    first(firstRules.map((r) => ({ id: r.id, check: "checkable", detail: {} })));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText(/not checkable/)).toBeInTheDocument();
+    expect(screen.queryByText(/✅ checkable/)).toBeNull();
   });
 });

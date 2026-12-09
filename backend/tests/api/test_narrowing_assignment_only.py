@@ -178,3 +178,71 @@ async def test_personal_department_frame_still_editable(app_session: AppSessionF
         )
     assert resp.status_code == 200, resp.text
     assert resp.json()["tools"]["mail"]["approval_actions"] == ["read"]
+
+
+#: A shared frame written before the rules: its limits are dormant, but a
+#: template-hired agent without rules still reads them through
+#: `legacy.guardrails_of`, and new hires are seeded from them.
+DORMANT = {
+    "enabled": True,
+    "read": True,
+    "modify": False,
+    "approval_actions": ["mail_send"],
+    "limits": [{"tools": ["mail_send"], "max": 3, "per": "day"}],
+}
+
+
+async def test_shared_department_keeps_unchanged_dormant_limits_on_toggle(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, dept_id, _agent = await _seed(app_session, {"tools": {"mail": DORMANT}})
+    async with _http() as c:
+        # Switching it off (and back on) sends the stored limits unchanged.
+        for enabled in (False, True):
+            ok = await c.put(
+                f"/api/v1/departments/{dept_id}/tools",
+                json=_tools(mail={**DORMANT, "enabled": enabled}),
+                headers=_h(tenant),
+            )
+            assert ok.status_code == 200, ok.text
+            stored = ok.json()["tools"]["mail"]
+            assert stored["enabled"] is enabled
+            assert stored["modify"] is False
+            assert stored["approval_actions"] == ["mail_send"]
+            assert stored["limits"] == [{"tools": ["mail_send"], "max": 3, "per": "day"}]
+        # A changed limit is still refused.
+        refused = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(mail={**DORMANT, "approval_actions": ["mail_reply"]}),
+            headers=_h(tenant),
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["violations"] == [
+            {"tool": "mail", "fields": ["approval_actions"]}
+        ]
+        # A limit on a tool that had none is refused too.
+        new = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(mail=DORMANT, odoo={**OPEN, "modify": False}),
+            headers=_h(tenant),
+        )
+        assert new.status_code == 422, new.text
+        assert new.json()["detail"]["violations"] == [{"tool": "odoo", "fields": ["modify"]}]
+
+
+async def test_shared_department_drops_dormant_limits_only_when_asked(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, dept_id, _agent = await _seed(app_session, {"tools": {"mail": DORMANT}})
+    async with _http() as c:
+        cleared = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(mail=OPEN),
+            headers=_h(tenant),
+        )
+    assert cleared.status_code == 200, cleared.text
+    stored = cleared.json()["tools"]["mail"]
+    assert stored["modify"] is True
+    assert stored["approval_eur"] is None
+    assert stored["approval_actions"] == []
+    assert stored["limits"] == []

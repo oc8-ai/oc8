@@ -89,9 +89,9 @@ const RULES: AgentGuardrails = {
   internalDomains: ["acme.de"],
 };
 
-function serve(guardrails: AgentGuardrails = RULES) {
+function serve(guardrails: AgentGuardrails = RULES, agent: object = AGENT) {
   api.get.mockImplementation((path: string) => {
-    if (path === `/agents/${AGENT_ID}`) return Promise.resolve(AGENT);
+    if (path === `/agents/${AGENT_ID}`) return Promise.resolve(agent);
     if (path === "/governance") return Promise.resolve(GOVERNANCE);
     if (path === `/agents/${AGENT_ID}/guardrails`) return Promise.resolve(guardrails);
     return Promise.resolve([]);
@@ -166,6 +166,14 @@ describe("the agent page's 'Tools & Zugriff' tab", () => {
     await screen.findByText("What may it do?");
     expect(screen.queryByRole("radio", { name: /Careful/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save rules" })).toBeNull();
+  });
+
+  it("asks nobody but the owner for a personal agent's rules", async () => {
+    serve(RULES, { ...AGENT, contentHidden: true });
+    await openTab("guardrails");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("What may it do?")).toBeNull();
+    expect(api.get.mock.calls.some(([p]) => p === `/agents/${AGENT_ID}/guardrails`)).toBe(false);
   });
 
   it("switches a connection off as assignment only", async () => {

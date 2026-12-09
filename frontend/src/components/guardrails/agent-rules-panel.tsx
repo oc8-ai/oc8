@@ -69,7 +69,13 @@ function describeRuleSaveError(error: unknown, t: T): string {
           )
         );
       default:
-        return which + detail.error;
+        return (
+          which +
+          t(
+            "the server refused it. Check the rule and try again.",
+            "der Server hat sie abgelehnt. Prüfe die Regel und versuche es erneut.",
+          )
+        );
     }
   }
   return error instanceof Error && error.message

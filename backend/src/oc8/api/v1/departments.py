@@ -50,7 +50,7 @@ from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
-from oc8.authz.pdp import ConditionDatatype, ConditionOperator, Effect, UsageLimit
+from oc8.authz.pdp import ConditionDatatype, ConditionOperator, Effect, ToolPolicy, UsageLimit
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.boards.lifecycle import archive_department_boards, restore_department_boards
@@ -573,19 +573,49 @@ async def _caller_owns(db: AsyncSession, principal: Principal, dept: m.Departmen
     return member is not None and member.id == dept.owner_member_id
 
 
-def _refuse_guardrails_on_shared(dept: m.Department, tools: dict[str, dict[str, Any]]) -> None:
+#: `guardrail_fields` names -> the `ToolPolicy` attribute each reads as.
+_POLICY_ATTR = {
+    "read": "read",
+    "modify": "modify",
+    "approval_eur": "approval_eur",
+    "approval_actions": "approval_actions",
+    "only": "only",
+    "conditions": "conditions",
+    "limits": "limits",
+}
+
+
+def _unchanged(field: str, raw: dict[str, Any], old: Any) -> bool:
+    """Whether `raw` sets `field` exactly as the stored entry `old` does
+    (compared as `ToolPolicy` reads both, so shape differences don't count)."""
+    if not isinstance(old, dict):
+        return False
+    attr = _POLICY_ATTR[field]
+    return bool(
+        getattr(ToolPolicy.from_json(dict(raw)), attr)
+        == getattr(ToolPolicy.from_json(dict(old)), attr)
+    )
+
+
+def _refuse_guardrails_on_shared(
+    dept: m.Department, tools: dict[str, dict[str, Any]], old_tools: dict[str, Any]
+) -> None:
     """422 `guardrails_live_on_agents` for a shared department's tool entry
-    that narrows beyond on/off: a shared frame is dormant for guardrails,
-    which live in each agent's rules. Only what the request sets counts (a
-    right left out is not a right taken away). A personal department's
-    closed frame is the admin's limit and keeps every field."""
+    that narrows beyond on/off with a new or changed value: a shared frame
+    is dormant for guardrails, which live in each agent's rules. Only what
+    the request sets counts (a right left out is not a right taken away).
+    A dormant limit sent back unchanged passes, so switching a connection
+    or its default login keeps it (agents hired without rules still read
+    the frame, `legacy.guardrails_of`, and new hires are seeded from it);
+    leaving it out removes it. A personal department's closed frame is the
+    admin's limit and keeps every field."""
     if dept.kind == DEPARTMENT_KIND_PERSONAL:
         return
-    moved = [
-        {"tool": key, "fields": fields}
-        for key, raw in sorted(tools.items())
-        if (fields := guardrail_fields(raw))
-    ]
+    moved = []
+    for key, raw in sorted(tools.items()):
+        changed = [f for f in guardrail_fields(raw) if not _unchanged(f, raw, old_tools.get(key))]
+        if changed:
+            moved.append({"tool": key, "fields": changed})
     if moved:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -606,7 +636,9 @@ async def set_department_tools(
 ) -> DepartmentToolsDTO:
     dept = await _get_department(db, dept_id)
     _refuse_guardrails_on_shared(
-        dept, {key: policy.model_dump(exclude_unset=True) for key, policy in body.tools.items()}
+        dept,
+        {key: policy.model_dump(exclude_unset=True) for key, policy in body.tools.items()},
+        dict((dept.frame or {}).get("tools") or {}),
     )
     await lock_owned_frame(db, dept)
     change = await owners_change_begins(

@@ -95,6 +95,9 @@ msgstr ""
 msgid "{n} rules"
 msgstr ""
 
+msgid "{n} rules were not saved"
+msgstr ""
+
 msgid "{n} selected"
 msgstr ""
 
@@ -119,7 +122,13 @@ msgstr ""
 msgid "{name} is still read by the data sources {sources}. Choose another credential there first, then delete it."
 msgstr ""
 
+msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
+msgstr ""
+
+msgid "{tools} still carry old limits from before the rules. Agents with rules of their own don't use them; new agents start from them."
 msgstr ""
 
 msgid "{tools}: {name} can use it once the department turns it on in its tool settings."
@@ -159,6 +168,9 @@ msgid "1 record"
 msgstr ""
 
 msgid "1 rule"
+msgstr ""
+
+msgid "1 rule was not saved"
 msgstr ""
 
 msgid "1 unpublished change"
@@ -441,6 +453,9 @@ msgid "Add stage"
 msgstr ""
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
+msgstr ""
+
+msgid "Add them on the agent's page under \"What may it do?\" once its tools are granted."
 msgstr ""
 
 msgid "Add to {name}"
@@ -3677,6 +3692,9 @@ msgstr ""
 msgid "How do you describe the endpoints?"
 msgstr ""
 
+msgid "How far may your agent go on its own with {name} -- a change, a message it sends without asking first?"
+msgstr ""
+
 msgid "How hard this model thinks when neither the chat nor the agent sets a level. A custom value is forwarded to the provider as typed."
 msgstr ""
 
@@ -4530,6 +4548,9 @@ msgid "New agent"
 msgstr ""
 
 msgid "New agent schedules run in this timezone unless they name another."
+msgstr ""
+
+msgid "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them."
 msgstr ""
 
 msgid "New approval requested"
@@ -5642,6 +5663,9 @@ msgstr ""
 msgid "phase"
 msgstr ""
 
+msgid "Pick a department first: what the agent may do starts from its department."
+msgstr ""
+
 msgid "Pick a file to attach to your next message."
 msgstr ""
 
@@ -6111,6 +6135,12 @@ msgid "Remove from project"
 msgstr ""
 
 msgid "Remove limit"
+msgstr ""
+
+msgid "Remove old limits"
+msgstr ""
+
+msgid "Remove old limits?"
 msgstr ""
 
 msgid "Remove parameter"
@@ -7832,6 +7862,9 @@ msgstr ""
 msgid "The server cannot be reached. Please check the address."
 msgstr ""
 
+msgid "the server refused it. Check the rule and try again."
+msgstr ""
+
 msgid "The setting could not be saved. Please try again."
 msgstr ""
 
@@ -9216,6 +9249,9 @@ msgid "Yes, approve"
 msgstr ""
 
 msgid "Yes, cancel batch"
+msgstr ""
+
+msgid "Yes, remove them"
 msgstr ""
 
 msgid "Yes, without approval"

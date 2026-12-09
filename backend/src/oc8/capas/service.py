@@ -43,6 +43,7 @@ from oc8.departments.personal import (
     ensure_personal_capacity,
 )
 from oc8.departments.repo import live_department
+from oc8.guardrails.save import start_template_rules
 from oc8.models import (
     Agent,
     AgentToolAccess,
@@ -973,6 +974,8 @@ async def instantiate_agent(
     )
     db.add(agent)
     await db.flush()
+    # Its rules before its v1: the department's and the template's.
+    await start_template_rules(db, agent, dept)
     if gated:
         await create_hire_request(db, agent=agent)
     db.add(MemoryStore(tenant_id=tenant_id, tier="agent", owner_id=agent.id))
@@ -1108,6 +1111,7 @@ async def instantiate_department(
         )
         db.add(agent)
         await db.flush()
+        await start_template_rules(db, agent, dept)
         if gated:
             await create_hire_request(db, agent=agent)
         db.add(MemoryStore(tenant_id=tenant_id, tier="agent", owner_id=agent.id))

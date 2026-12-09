@@ -82,6 +82,7 @@ import { useLang, useT } from "@/lib/i18n";
 import { WasDarfErSection } from "@/components/guardrails/was-darf-er-section";
 import {
   ruleForSave,
+  understoodAs,
   type AgentGuardrails,
   type GuardrailRule,
   type GuardrailSet,
@@ -520,9 +521,13 @@ export function NewAgentDialog({
   }
 
   // Adds tools to the personal department's frame (an administrator hiring
-  // into their own one), so the hire stays within it. The frame grants the
-  // tool; what the agent may do on it is its rules (the "Was darf er?"
-  // step). The owner's own write applies at once.
+  // into their own one), so the hire stays within it. The owner's own write
+  // applies at once. The entry is written open (read and modify on, no
+  // threshold, no lists): this frame is the admin floor for the owner's own
+  // agents only, the admin is choosing to hand the tool over here, and what
+  // the new agent may do on it is its rules -- the "Was darf er?" step,
+  // Ausgewogen unless changed. A capa's recommended preset is no longer
+  // copied in: it would only be a second, hidden place deciding.
   async function widenPersonalFrame(keys: string[]) {
     if (keys.length === 0) return;
     const path = `/departments/${encodeURIComponent(identity.departmentId)}/tools`;
@@ -740,6 +745,13 @@ export function NewAgentDialog({
     navigate({ to: "/agents/$id", params: { id: agentId } });
   }
 
+  /** A rule as the person set it: their words, else what it does. */
+  function ruleWords(rule: GuardrailRule): string {
+    if (rule.text) return rule.text;
+    const [de, en] = understoodAs(rule, catalog.data?.actions ?? []);
+    return lang === "de" ? de : en;
+  }
+
   // The rules on tools granted after the hire, added to the new agent's
   // rules (its department's and the hire's) before the hire is published.
   async function addRules(agentId: string, rules: GuardrailRule[]) {
@@ -859,6 +871,29 @@ export function NewAgentDialog({
               description: `${Object.keys(agentOnly).join(", ")}: ${err instanceof Error ? err.message : String(err)}`,
             },
           );
+          // Their rules could not be saved either: say which, until the
+          // person has read it.
+          if (laterRules.length > 0) {
+            toast.error(
+              laterRules.length === 1
+                ? t("1 rule was not saved", "1 Regel wurde nicht gespeichert")
+                : t("{n} rules were not saved", "{n} Regeln wurden nicht gespeichert").replace(
+                    "{n}",
+                    String(laterRules.length),
+                  ),
+              {
+                description: [
+                  ...laterRules.map((r) => `• ${ruleWords(r)}`),
+                  t(
+                    'Add them on the agent\'s page under "What may it do?" once its tools are granted.',
+                    "Lege sie auf der Seite des Agenten unter „Was darf er?“ an, sobald seine Tools freigegeben sind.",
+                  ),
+                ].join("\n"),
+                duration: Infinity,
+                closeButton: true,
+              },
+            );
+          }
         }
       }
 
@@ -1303,6 +1338,14 @@ export function NewAgentDialog({
             />
           )}
 
+          {stepKey === "rules" && !rulesTarget && (
+            <p className="rounded-md border border-dashed border-border/70 p-4 text-center text-sm text-muted-foreground">
+              {t(
+                "Pick a department first: what the agent may do starts from its department.",
+                "Wähle zuerst eine Abteilung: Was der Agent darf, beginnt bei seiner Abteilung.",
+              )}
+            </p>
+          )}
           {stepKey === "rules" && rulesTarget && (
             <WasDarfErSection
               value={rulesSet}

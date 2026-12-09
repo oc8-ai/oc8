@@ -6,6 +6,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { GuardrailsStep } from "@/components/onboarding/guardrails-step";
+import { LanguageProvider } from "@/lib/i18n";
 
 const { getTools, putTools, getConnections, getRules, putRules, post } = vi.hoisted(() => ({
   getTools: vi.fn(),
@@ -75,18 +76,15 @@ describe("GuardrailsStep", () => {
     post.mockResolvedValue({});
   });
 
-  it("merges into the existing frame instead of replacing it, as assignment only", async () => {
-    getTools.mockResolvedValue({
-      tools: {
-        "existing-connection-id": {
-          enabled: true,
-          read: true,
-          modify: false,
-          approval_eur: 100,
-          default_connection_id: null,
-        },
-      },
-    });
+  it("merges into the existing frame, keeping the other tools' entries as stored", async () => {
+    const existing = {
+      enabled: true,
+      read: true,
+      modify: false,
+      approval_eur: 100,
+      default_connection_id: null,
+    };
+    getTools.mockResolvedValue({ tools: { "existing-connection-id": existing } });
     const onDone = vi.fn();
     renderWithClient(
       <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={onDone} />,
@@ -96,22 +94,44 @@ describe("GuardrailsStep", () => {
 
     await waitFor(() => expect(putTools).toHaveBeenCalled());
     const [, body] = putTools.mock.calls[0];
-    // The other tool stays, without the limit a shared frame no longer takes.
-    expect(body.tools["existing-connection-id"]).toEqual({
-      enabled: true,
-      read: true,
-      modify: true,
-      default_connection_id: null,
-    });
+    // The other tool stays exactly as stored: its old limits survive.
+    expect(body.tools["existing-connection-id"]).toEqual(existing);
     // Keyed by the connection's name, the key the runtime reads.
-    expect(body.tools["Odoo CRM"]).toEqual({
-      enabled: true,
-      read: true,
-      modify: true,
-      default_connection_id: null,
-    });
+    expect(body.tools["Odoo CRM"]).toEqual({ enabled: true, read: true, modify: true });
     expect(body.tools).not.toHaveProperty("new-connection-id");
     await waitFor(() => expect(onDone).toHaveBeenCalled());
+  });
+
+  it("switches an already-named connection on without touching its limits", async () => {
+    const stored = { enabled: false, read: true, modify: false };
+    getTools.mockResolvedValue({ tools: { "Odoo CRM": stored } });
+    renderWithClient(
+      <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={vi.fn()} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /continue/i }));
+    await waitFor(() => expect(putTools).toHaveBeenCalled());
+    expect(putTools.mock.calls[0][1].tools["Odoo CRM"]).toEqual({ ...stored, enabled: true });
+  });
+
+  it("names the connection in German too", async () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    try {
+      renderWithClient(
+        <LanguageProvider>
+          <GuardrailsStep
+            departmentId="dept-1"
+            connectionId="new-connection-id"
+            agent={{ id: "a1", currentVersionNo: 1 }}
+            onDone={vi.fn()}
+          />
+        </LanguageProvider>,
+      );
+      expect(
+        await screen.findByText(/Wie weit darf dein Agent mit Odoo CRM selbstständig gehen/),
+      ).toBeInTheDocument();
+    } finally {
+      window.localStorage.removeItem("oc8-lang");
+    }
   });
 
   it("offers the basic setting tiles, Ausgewogen first", async () => {

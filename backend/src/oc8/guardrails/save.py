@@ -14,7 +14,8 @@ already decided that the caller may edit the agent.
 settings, converted exactly as migration 0162 converted every existing
 agent's (`legacy.rules_from_legacy`), plus a `never` for every connection
 the department switched off -- so a new agent is never looser than its
-colleagues. The hire route and the Copilot's `agent.create` both use it.
+colleagues. The hire route and the Copilot's `agent.create` both use it;
+a template hire through `start_template_rules`.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope, parse_guardrails, rule_hash
 from oc8.guardrails.status import schedule_refresh, upsert_statuses
 from oc8.guardrails.validate import parse_for_save, validate_for_agent
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
 
 def rule_changes(before: GuardrailSet, after: GuardrailSet) -> dict[str, list[str]]:
@@ -155,3 +157,28 @@ def seed_statuses(db: AsyncSession, agent: m.Agent, converted: GuardrailSet) -> 
                 detail={"converted": "hire"},
             )
         )
+
+
+async def start_template_rules(db: AsyncSession, agent: m.Agent, dept: m.Department) -> None:
+    """The rules of an agent a template hires (`capas.service`, the
+    personal-template hire included), written onto `agent` before its v1 is
+    published: its department's settings and the template's narrowing,
+    converted as `POST /agents` converts a hire (`starting_rules`), with a
+    status row each. The template's narrowing is left as it is: its limits
+    are now also rules, and at the assignment layer they only ever hold
+    more back (`runtime.assigned_policies`). Never an empty set: an agent
+    without rules would read the live department frame instead
+    (`legacy.guardrails_of`). `agent` is flushed (it needs its id)."""
+    frame = dict(dept.frame or {})
+    narrowing = dict(agent.narrowing) if isinstance(agent.narrowing, dict) else {}
+    raw = narrowing.get("tools")
+    raw_tools: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    converted = starting_rules(
+        frame,
+        narrowing_tools=raw_tools,
+        agent_threshold_eur=None,
+        personal=dept.kind == DEPARTMENT_KIND_PERSONAL,
+    )
+    agent.guardrails = guardrails_json(converted)
+    seed_statuses(db, agent, converted)
+    await db.flush()

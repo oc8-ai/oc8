@@ -1,32 +1,28 @@
 // A shared department's connections: which its agents get (on/off) and the
 // login they use when an agent has none of its own (`default_connection_id`).
 // Nothing about what an agent may do there: a shared frame is dormant for
-// guardrails (`PUT /departments/{id}/tools` refuses them,
+// guardrails (`PUT /departments/{id}/tools` refuses new ones,
 // `guardrails_live_on_agents`), each agent's rules decide ("Was darf er?").
-import { useMemo } from "react";
+// Old limits are kept unless removed on purpose (`lib/frame-entry.ts`).
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { hasLimits, keptEntry, withoutLimits } from "@/lib/frame-entry";
 import { describeGuardrailSaveError } from "@/components/tool-guardrail-table";
 import { useCredentials, useMcpConnections, useMcpLogins } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
 type FrameTools = Record<string, Record<string, unknown>>;
-
-/** A frame entry as assignment only: on or off, all rights (the agent's
- *  rules narrow them), its default login kept. A dormant limit from before
- *  the rules is not sent again: the backend would refuse it. */
-function assignmentEntry(
-  raw: Record<string, unknown> | undefined,
-  enabled: boolean,
-): Record<string, unknown> {
-  const login = raw?.default_connection_id;
-  return {
-    enabled,
-    read: true,
-    modify: true,
-    default_connection_id: typeof login === "string" && login ? login : null,
-  };
-}
 
 export function DepartmentConnectionsPanel({
   departmentId,
@@ -54,18 +50,29 @@ export function DepartmentConnectionsPanel({
     return [...named, ...Array.from(new Set(others))];
   }, [tools, connections]);
 
-  function save(key: string, enabled: boolean, login?: string | null) {
-    const next: FrameTools = {};
-    for (const k of new Set([...Object.keys(tools), key])) {
-      const raw = tools[k];
-      const entry = assignmentEntry(raw, k === key ? enabled : Boolean(raw?.enabled));
-      if (k === key && login !== undefined) entry.default_connection_id = login;
-      next[k] = entry;
-    }
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const withLimits = Object.keys(tools).filter((k) => hasLimits(tools[k]));
+
+  function write(next: FrameTools, description: string) {
     saveTools(next).then(
-      () => toast.success(t("Connections saved", "Verbindungen gespeichert"), { description: key }),
+      () => toast.success(t("Connections saved", "Verbindungen gespeichert"), { description }),
       (error: unknown) => toast.error(describeGuardrailSaveError(error, t)),
     );
+  }
+
+  /** Switches `key` (or its default login); every other entry as stored. */
+  function save(key: string, enabled: boolean, login?: string | null) {
+    const next: FrameTools = { ...tools };
+    next[key] = keptEntry(tools[key], enabled, login);
+    write(next, key);
+  }
+
+  /** "Alte Grenzen entfernen": every entry without its old limits. */
+  function removeLimits() {
+    const next: FrameTools = {};
+    for (const [k, raw] of Object.entries(tools))
+      next[k] = withoutLimits(raw, Boolean(raw?.enabled));
+    write(next, withLimits.join(", "));
   }
 
   return (
@@ -126,6 +133,50 @@ export function DepartmentConnectionsPanel({
           );
         })}
       </div>
+      {withLimits.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/70 bg-background/30 p-3 text-xs text-muted-foreground">
+          <span>
+            {t(
+              "{tools} still carry old limits from before the rules. Agents with rules of their own don't use them; new agents start from them.",
+              "{tools} tragen noch alte Grenzen aus der Zeit vor den Regeln. Agenten mit eigenen Regeln nutzen sie nicht; neue Agenten starten mit ihnen.",
+            ).replace("{tools}", withLimits.join(", "))}
+          </span>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => setConfirmRemove(true)}
+            className="rounded-md border border-border px-2.5 py-1 font-medium text-foreground transition hover:bg-accent disabled:opacity-60"
+          >
+            {t("Remove old limits", "Alte Grenzen entfernen")}
+          </button>
+        </div>
+      )}
+      <AlertDialog open={confirmRemove} onOpenChange={setConfirmRemove}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("Remove old limits?", "Alte Grenzen entfernen?")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(
+                "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them.",
+                "Neue Agenten, auch aus Vorlagen, bekommen diese Grenzen dann nicht mehr, und Agenten, die noch ohne eigene Regeln laufen, verlieren sie sofort. Agenten mit eigenen Regeln behalten sie.",
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("Cancel", "Abbrechen")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmRemove(false);
+                removeLimits();
+              }}
+            >
+              {t("Yes, remove them", "Ja, entfernen")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
