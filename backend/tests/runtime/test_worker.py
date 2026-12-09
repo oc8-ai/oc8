@@ -162,6 +162,89 @@ async def test_housekeeping_runs_before_the_worker_takes_work(redis_url: str) ->
     assert swept == 1
 
 
+async def test_housekeeping_runs_while_the_consumer_is_busy(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Flow time limits and stranded runs are swept on the timer, not between
+    runs: with every worker inside a long run, a 1-minute timeout used to
+    fire only once one of them freed up -- or never, if none did."""
+    from oc8.runtime import worker
+
+    monkeypatch.setattr(worker, "_HOUSEKEEPING_SECONDS", 0.05)
+    q = RunQueue(redis_url, key=f"test:{uuid.uuid4()}")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    swept_during_run = 0
+    swept = 0
+
+    async def long_run(msg: RunMessage) -> None:
+        started.set()
+        await release.wait()
+
+    async def housekeeping() -> None:
+        nonlocal swept, swept_during_run
+        swept += 1
+        if started.is_set() and not release.is_set():
+            swept_during_run += 1
+
+    try:
+        await q.enqueue(run_id=uuid.uuid4(), tenant_id=uuid.uuid4())
+        task = asyncio.create_task(run_worker(q, handler=long_run, housekeeping=housekeeping))
+        await asyncio.wait_for(started.wait(), timeout=10)
+        for _ in range(100):
+            if swept_during_run >= 3:
+                break
+            await asyncio.sleep(0.05)
+        assert swept_during_run >= 3, (swept, swept_during_run)
+        release.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        # Stopping the worker stops its timer too.
+        after = swept
+        await asyncio.sleep(0.2)
+        assert swept == after
+    finally:
+        release.set()
+        await q.close()
+
+
+async def test_a_slow_sweep_is_not_run_twice_at_once(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One tick at a time: a sweep slower than the cadence is not started
+    again until it returns."""
+    from oc8.runtime import worker
+
+    monkeypatch.setattr(worker, "_HOUSEKEEPING_SECONDS", 0.01)
+    q = RunQueue(redis_url, key=f"test:{uuid.uuid4()}")
+    running = 0
+    most = 0
+    ticks = 0
+
+    async def housekeeping() -> None:
+        nonlocal running, most, ticks
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        ticks += 1
+
+    try:
+        task = asyncio.create_task(run_worker(q, handler=_noop, housekeeping=housekeeping))
+        for _ in range(100):
+            if ticks >= 3:
+                break
+            await asyncio.sleep(0.05)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert ticks >= 3
+        assert most == 1
+    finally:
+        await q.close()
+
+
 async def test_a_failing_sweep_does_not_stop_the_worker(redis_url: str) -> None:
     """Housekeeping is never the reason work stops being picked up."""
     q = RunQueue(redis_url, key=f"test:{uuid.uuid4()}")

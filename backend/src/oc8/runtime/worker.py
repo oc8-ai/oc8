@@ -180,21 +180,39 @@ async def _process(
         logger.warning("could not ack entry %s; it will be reclaimed", message["entry_id"])
 
 
-#: How often the worker sweeps for runs nothing is running any more. Cheap when
-#: there is nothing to close, and a minute of delay on a run already abandoned
-#: for an hour changes nothing.
+#: How often the worker sweeps for runs nothing is running any more, flow
+#: stages past their time limit, batches nobody moved on, and the rest of
+#: `runtime.housekeeping`. Cheap when there is nothing to do.
 #:
-#: A ceiling, not a promise: the sweep runs at the top of the loop, and the loop
-#: is inside `_process` for as long as a run takes -- which since 2026-08-02 is
-#: legitimately unbounded. A deployment with as many long runs as workers sweeps
-#: nothing until one of them frees up. Left as it is on purpose: the sweep and a
-#: run would then be two writers in one process reaching for the same rows
-#: (the executor holds the agent's run slot and its run row for the whole of an
-#: in-process run; the sweep locks run rows, then writes their agents), and
-#: buying an earlier sweep with lock waits inside one process is a poor trade. Nothing
-#: is lost by the delay -- an abandoned run stays abandoned, and its worker being
-#: busy is proof this host is not the one that died.
+#: The sweep runs on a timer of its own (`_keep_house`), beside the consumer,
+#: not at the top of the consumer's loop. It used to run there, and the loop
+#: is inside `_process` for as long as a run takes -- legitimately unbounded
+#: since 2026-08-02 -- so with every worker inside a run nothing was swept: a
+#: flow stage's 1-minute time limit fired after 3-4 minutes, or never while
+#: every worker stayed busy, and a stranded run waited as long. Running beside
+#: a run in the same process puts two writers in one process on the same rows
+#: (the executor holds its run's row; the sweeps lock runs, batches and flow
+#: runs), but that is the situation every deployment with two workers is in
+#: already, one worker's sweep against the other's run: each sweep takes its
+#: own session and re-checks what it changes under the row's lock, so a sweep
+#: that meets a held row waits for it -- now on its own task, never holding
+#: up the consumer -- and two workers' ticks running at once change each row
+#: once.
 _HOUSEKEEPING_SECONDS = 60.0
+
+
+async def _keep_house(housekeeping: Callable[[], Awaitable[Any]]) -> None:
+    """Run `housekeeping` every `_HOUSEKEEPING_SECONDS`, one tick at a time
+    (a tick slower than that starts the next one when it returns), until
+    cancelled. A failing tick is logged and the timer goes on."""
+    loop = asyncio.get_running_loop()
+    while True:
+        next_tick = loop.time() + _HOUSEKEEPING_SECONDS
+        try:
+            await housekeeping()
+        except Exception:
+            logger.exception("unhandled error in worker housekeeping")
+        await asyncio.sleep(max(0.0, next_tick - loop.time()))
 
 
 async def run_worker(
@@ -226,8 +244,7 @@ async def run_worker(
     # socket, and giving a second one root-equivalent access to answer a
     # bookkeeping question would be a poor trade. It is also where the container
     # reaper already runs, and this is that sweep's exact inverse.
-    loop = asyncio.get_running_loop()
-    next_housekeeping = 0.0
+    housekeeper: asyncio.Task[None] | None = None
     try:
         while True:
             # Drain stale (unacked) entries first -- cheap when the PEL is empty --
@@ -253,12 +270,14 @@ async def run_worker(
             for reclaimed in stale:
                 await _process(queue, reclaimed, recovery, runtime_composition)
 
-            if housekeeping is not None and loop.time() >= next_housekeeping:
-                next_housekeeping = loop.time() + _HOUSEKEEPING_SECONDS
+            # After the first reclaim (see above), then on its own timer.
+            if housekeeping is not None and once:
                 try:
                     await housekeeping()
                 except Exception:
                     logger.exception("unhandled error in worker housekeeping")
+            elif housekeeping is not None and housekeeper is None:
+                housekeeper = asyncio.create_task(_keep_house(housekeeping))
 
             try:
                 message = await queue.dequeue(timeout=5.0)
@@ -272,4 +291,8 @@ async def run_worker(
             if once:
                 return
     finally:
+        if housekeeper is not None:
+            housekeeper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await housekeeper
         shutdown_observability()
