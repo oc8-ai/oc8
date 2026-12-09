@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
   openMineAsync: vi.fn(),
   personalDept: null as null | Record<string, unknown>,
   departments: [] as unknown[],
+  events: [] as unknown[],
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -103,7 +104,8 @@ vi.mock("@/lib/hooks", () => ({
   }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => ({ data: [] }),
-  useTriggerEvents: () => ({ data: [] }),
+  useTriggerEvents: () => ({ data: m.events }),
+  useTriggerSettingOptions: () => ({ data: undefined, isLoading: false }),
   useCredentialTypes: () => ({ data: [] }),
   useCredentials: (type?: string) => ({
     data: [
@@ -185,8 +187,13 @@ beforeEach(() => {
   window.localStorage.clear();
   m.german = false;
   m.openMine.mockReset();
-  m.openMineAsync.mockReset().mockResolvedValue({ enabled: true, department: PERSONAL });
+  m.openMineAsync.mockReset().mockImplementation(async () => {
+    // As the hook does: the opened department is now the member's own.
+    m.personalDept = PERSONAL;
+    return { enabled: true, department: PERSONAL };
+  });
   m.departments = [SALES];
+  m.events = [];
   m.createAgent.mockReset().mockResolvedValue({ id: "a-new", currentVersionNo: 1 });
   m.navigate.mockReset();
   m.instantiate.mockReset().mockResolvedValue({ agentId: "a-psy" });
@@ -284,6 +291,7 @@ describe("NewAgentDialog from an existing agent", () => {
         departmentId: "d1",
         name: "Ivy 2",
         roleTitle: "Accounts clerk",
+        // Never seen before opening: filled from the preview.
         mission: IVY_PREVIEW.mission,
         avatarColor: expect.any(String),
         modelConfigId: "m2",
@@ -390,61 +398,6 @@ describe("NewAgentDialog from an existing agent", () => {
     expect(m.openMineAsync).not.toHaveBeenCalled();
   });
 
-  it("offers the personal department before it is opened, and opens it only on hire", async () => {
-    renderDialog();
-    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
-    next();
-    await screen.findByDisplayValue("You sort the mailbox.");
-    const mine = screen.getByRole("option", { name: "My personal department" });
-    fireEvent.change(mine.closest("select") as HTMLSelectElement, {
-      target: { value: "personal:new" },
-    });
-    expect(m.openMineAsync).not.toHaveBeenCalled();
-    next();
-    next();
-    next();
-    expect(m.openMineAsync).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
-    await waitFor(() =>
-      expect(m.post).toHaveBeenCalledWith(
-        "/agents/ag2/hire-copy",
-        expect.objectContaining({
-          departmentId: "p1",
-          mission: "You sort the mailbox.",
-          confirmShare: true,
-        }),
-      ),
-    );
-    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
-    expect(m.get).toHaveBeenCalledWith("/agents/ag2/hire-copy/preview?departmentId=p1");
-    expect(m.openMine).not.toHaveBeenCalled();
-  });
-
-  it("copies into the personal department when it is the only target, keeping the source's instructions", async () => {
-    m.departments = [];
-    renderDialog({ defaultDepartmentId: undefined });
-    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
-    next();
-    expect(
-      await screen.findByText(/Your personal department is opened when you hire/),
-    ).toBeInTheDocument();
-    expect(m.get.mock.calls.some((c) => String(c[0]).includes("hire-copy/preview"))).toBe(false);
-    next();
-    next();
-    next();
-    expect(m.openMineAsync).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
-    await waitFor(() => expect(m.post).toHaveBeenCalled());
-    const [path, body] = m.post.mock.calls[0];
-    expect(path).toBe("/agents/ag2/hire-copy");
-    expect(body).toMatchObject({ departmentId: "p1", name: "Mail Max", confirmShare: true });
-    // Never shown, so never overwritten: the source's instructions stay.
-    expect(body.mission).toBeUndefined();
-    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
-  });
-
   it("starts from scratch clean after the agent changed under the hire", async () => {
     m.post.mockRejectedValue(
       new ApiError("conflict", 409, { detail: { error: "source_changed" } }),
@@ -489,7 +442,151 @@ describe("NewAgentDialog from an existing agent", () => {
     expect(screen.queryByRole("radio", { name: "Existing agents" })).toBeNull();
   });
 
-  it("hires the Copilot card's agent into a personal department it opens on hire", async () => {
+  it("offers the personal department before it is opened, and opens it only on the last step", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
+    next();
+    await screen.findByDisplayValue("You sort the mailbox.");
+    const mine = screen.getByRole("option", { name: "My personal department" });
+    fireEvent.change(mine.closest("select") as HTMLSelectElement, {
+      target: { value: "personal:new" },
+    });
+    next();
+    next();
+    next();
+    expect(m.openMineAsync).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Open my personal department/i }));
+    // Opened, the target moved there, its preview shown -- not hired yet.
+    expect(await screen.findByText(/Your personal department is open\. Check/)).toBeInTheDocument();
+    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
+    expect(m.get).toHaveBeenCalledWith("/agents/ag2/hire-copy/preview?departmentId=p1");
+    expect(m.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith(
+        "/agents/ag2/hire-copy",
+        expect.objectContaining({
+          departmentId: "p1",
+          mission: "You sort the mailbox.",
+          confirmShare: true,
+        }),
+      ),
+    );
+    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
+    expect(m.openMine).not.toHaveBeenCalled();
+  });
+
+  it("shows a copy's triggers after opening the personal department and hires only on confirm", async () => {
+    m.departments = [];
+    m.events = [
+      {
+        source: "odoo",
+        type: "odoo.message_received",
+        label: "New message",
+        labelTranslations: {},
+        description: "",
+        descriptionTranslations: {},
+        polled: true,
+        toolKey: "odoo",
+        config: [
+          {
+            key: "contains",
+            label: "Only messages containing",
+            labelTranslations: {},
+            kind: "text",
+            default: "",
+            defaultFrom: "",
+          },
+        ],
+        editorLabel: "On a new message",
+        editorLabelTranslations: {},
+        sourceLabel: "Odoo",
+        sourceLabelTranslations: {},
+      },
+    ];
+    const P1_PREVIEW = {
+      ...IVY_PREVIEW,
+      triggers: [
+        ...IVY_PREVIEW.triggers,
+        {
+          kind: "event",
+          taskText: "Answer the message",
+          source: "odoo",
+          eventType: "odoo.message_received",
+          precondition: "only invoices",
+        },
+      ],
+      triggerToken: "tt-p1",
+    };
+    const fallback = m.get.getMockImplementation()!;
+    m.get.mockImplementation(async (path: string) =>
+      path === "/agents/ag1/hire-copy/preview?departmentId=p1" ? P1_PREVIEW : fallback(path),
+    );
+    renderDialog({ defaultDepartmentId: undefined });
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice Ivy/ }));
+    next();
+    expect(
+      await screen.findByText(/Your personal department is opened at the last step/),
+    ).toBeInTheDocument();
+    expect(m.get.mock.calls.some((c) => String(c[0]).includes("hire-copy/preview"))).toBe(false);
+    next();
+    next();
+    next();
+    // Before opening: no trigger of the source is listed, and nothing is hired.
+    expect(screen.queryByText(/Check the invoices/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Open my personal department/i }));
+    expect(await screen.findByText(/Check the invoices/)).toBeInTheDocument();
+    expect(m.post).not.toHaveBeenCalled();
+    // The confirm step shows what the copy leaves out, its logins and model.
+    expect(screen.getByText(/1 rules not carried over/)).toBeInTheDocument();
+    expect(screen.getByText("Model: Claude")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Odoo/ }));
+    pickLogin(/Odoo org login/);
+    expect(await screen.findByText("Only if: only invoices")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Only messages containing/), {
+      target: { value: "invoice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(m.post).toHaveBeenCalledTimes(1));
+    const [path, body] = m.post.mock.calls[0];
+    expect(path).toBe("/agents/ag1/hire-copy");
+    expect(body).toMatchObject({
+      departmentId: "p1",
+      triggerToken: "tt-p1",
+      // Never seen before opening: filled from the preview.
+      mission: IVY_PREVIEW.mission,
+      modelConfigId: "m2",
+      confirmShare: true,
+      optionalConnections: [{ integration: "odoo", credentialId: "o-odoo" }],
+      triggerSettings: [{ trigger: 1, settings: expect.objectContaining({ contains: "invoice" }) }],
+    });
+    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the opened personal department selected after a failed hire", async () => {
+    m.departments = [];
+    m.post.mockRejectedValue(new Error("boom"));
+    renderDialog({ defaultDepartmentId: undefined });
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
+    next();
+    next();
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: /Open my personal department/i }));
+    await screen.findByText(/Your personal department is open\. Check/);
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(m.post).toHaveBeenCalledTimes(1));
+    // Still the real department: a retry hires, it does not open again.
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(m.post).toHaveBeenCalledTimes(2));
+    expect(m.post.mock.calls[1][1]).toMatchObject({ departmentId: "p1" });
+    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("hires the Copilot card's agent into a personal department opened at the last step", async () => {
     // The card's "Ja" opens this dialog with the agent picked and no department.
     m.departments = [];
     renderDialog({
@@ -497,12 +594,15 @@ describe("NewAgentDialog from an existing agent", () => {
       defaultDepartmentId: undefined,
     });
     expect(
-      await screen.findByText(/Your personal department is opened when you hire/),
+      await screen.findByText(/Your personal department is opened at the last step/),
     ).toBeInTheDocument();
+    next();
+    next();
+    next();
     expect(m.openMineAsync).not.toHaveBeenCalled();
-    next();
-    next();
-    next();
+    fireEvent.click(screen.getByRole("button", { name: /Open my personal department/i }));
+    await screen.findByText(/Your personal department is open\. Check/);
+    expect(m.post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() =>
       expect(m.post).toHaveBeenCalledWith(

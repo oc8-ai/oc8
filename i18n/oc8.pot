@@ -1754,6 +1754,9 @@ msgstr ""
 msgid "Confirm rollback"
 msgstr ""
 
+msgid "Confirm the copy"
+msgstr ""
+
 msgid "Confirm your sign-in"
 msgstr ""
 
@@ -4488,6 +4491,9 @@ msgid "Model tag"
 msgstr ""
 
 msgid "Model updated"
+msgstr ""
+
+msgid "Model: {model}"
 msgstr ""
 
 msgid "models"
@@ -7829,6 +7835,9 @@ msgstr ""
 msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
 msgstr ""
 
+msgid "The copy brings no triggers."
+msgstr ""
+
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr ""
 
@@ -9656,7 +9665,13 @@ msgstr ""
 msgid "Your password"
 msgstr ""
 
-msgid "Your personal department is opened when you hire. Unless you write your own instructions, the copy keeps those of “{agent}”; logins can be added on its page afterwards."
+msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."
+msgstr ""
+
+msgid "Your personal department is open. Loading what the copy brings there …"
+msgstr ""
+
+msgid "Your personal department is opened at the last step. Then you see what the copy of “{agent}” brings there — its triggers, logins and instructions — and confirm the hire."
 msgstr ""
 
 msgid "Your pins were not saved. Try again."

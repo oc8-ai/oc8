@@ -8,8 +8,8 @@
 // (the channels a bot can see) are read through the login chosen for the
 // capa, and typed where that login cannot be asked.
 import { Zap } from "lucide-react";
-import { fill } from "@/components/connections/texts";
 
+import { fill } from "@/components/connections/texts";
 import { eventSourceName } from "@/components/polled-event-trigger";
 import {
   type TriggerSettings,

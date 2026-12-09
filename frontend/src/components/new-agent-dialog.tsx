@@ -80,7 +80,6 @@ import { ApiError } from "@/lib/api";
 import { errorCode } from "@/lib/hire-error";
 import {
   type CatalogItemDTO,
-  type AgentCopyPreviewDTO,
   type CatalogKind,
   droppedNote,
   useAgentCopyPreview,
@@ -425,6 +424,9 @@ export function NewAgentDialog({
   // The copy's name, role and instructions come with its preview: filled in
   // once, when it first arrives for the agent picked.
   const [prefillFor, setPrefillFor] = useState("");
+  // The personal department was opened on hire (R14/R17): the person now
+  // confirms the copy with that department's preview.
+  const [confirmMine, setConfirmMine] = useState(false);
   const [initialApplied, setInitialApplied] = useState(false);
   const hirePersonal = useHirePersonalTemplate();
   const instantiate = useInstantiateAgentTemplate();
@@ -554,6 +556,19 @@ export function NewAgentDialog({
     setLlm(preview.modelConfigId ?? "");
   }, [preview, picked, prefillFor]);
 
+  // Once the personal department is opened, its preview fills what the
+  // person could not see before: the instructions (unless they wrote their
+  // own) and the model (unless they picked one).
+  const [filledMine, setFilledMine] = useState(false);
+  useEffect(() => {
+    if (!confirmMine || filledMine || !preview) return;
+    setFilledMine(true);
+    setIdentity((prev) =>
+      prev.description.trim() ? prev : { ...prev, description: preview.mission },
+    );
+    setLlm((prev) => prev || (preview.modelConfigId ?? ""));
+  }, [confirmMine, filledMine, preview]);
+
   // Opened with a template picked: straight to its first wizard step, once
   // the template is listed.
   useEffect(() => {
@@ -609,6 +624,8 @@ export function NewAgentDialog({
     setStep(0);
     setTemplateId("");
     setPrefillFor("");
+    setConfirmMine(false);
+    setFilledMine(false);
     setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     setTools([]);
     setRulesSet(NO_RULES);
@@ -839,33 +856,32 @@ export function NewAgentDialog({
     let triggersOff: TriggerOffDTO[] = [];
     try {
       if (picked.copy) {
-        // The model shown: the source's as the preview named it, or the
-        // one the person picked; null is the organisation's default.
-        let token = preview?.triggerToken ?? picked.copy.triggerToken;
-        let departmentId = identity.departmentId;
         if (toMine) {
-          // Hiring into a personal department not opened yet: opened now,
-          // and the trigger list pinned for it.
+          // A personal department not opened yet: the first click opens it
+          // and moves the target there. Its preview -- triggers, logins,
+          // what is left out -- is shown for the person to confirm; the copy
+          // is hired only with the second click.
           const opened = await openMine.mutateAsync();
           if (!opened.department) throw new Error("personal department not opened");
-          departmentId = opened.department.id;
-          const fresh = await api.get<AgentCopyPreviewDTO>(
-            `/agents/${encodeURIComponent(picked.copy.id)}/hire-copy/preview?departmentId=${encodeURIComponent(departmentId)}`,
-          );
-          token = fresh.triggerToken ?? token;
+          const openedId = opened.department.id;
+          setIdentity((prev) => ({ ...prev, departmentId: openedId }));
+          setConfirmMine(true);
+          return;
         }
+        // Never without a preview for the department hired into: its trigger
+        // list is what the person confirmed, and its token pins it.
+        if (!preview) return;
+        // The model shown: the source's as the preview named it, or the
+        // one the person picked; null is the organisation's default.
         const hired = await hireCopy.mutateAsync({
           sourceId: picked.copy.id,
-          departmentId,
+          departmentId: identity.departmentId,
           ...overrides,
-          // Instructions never shown (no preview yet) stay the source's
-          // unless the person wrote their own.
-          ...(!preview && !identity.description.trim() ? { mission: undefined } : {}),
           ...logins.body(),
           // Choosing one's own login for a personal agent is the consent.
           ...(isPersonalDept ? { confirmShare: true } : {}),
           ...changed,
-          ...(token ? { triggerToken: token } : {}),
+          ...(preview.triggerToken ? { triggerToken: preview.triggerToken } : {}),
         });
         agentId = hired.agentId;
         triggersOff = hired.triggersOff ?? [];
@@ -1309,6 +1325,9 @@ export function NewAgentDialog({
         ? copyReady && logins.ready
         : true;
 
+  // A copy is hired only with its preview for the department hired into;
+  // an unopened personal department is opened first (no hire yet).
+  const hireReady = !copySource || toMine || (!!preview && (!loginSource || logins.ready));
   const progress = ((step + 1) / steps.length) * 100;
 
   const selectedModel = models.find((m) => m.id === llm);
@@ -1450,8 +1469,8 @@ export function NewAgentDialog({
                 <p className="text-[11px] text-muted-foreground">
                   {fill(
                     t(
-                      "Your personal department is opened when you hire. Unless you write your own instructions, the copy keeps those of “{agent}”; logins can be added on its page afterwards.",
-                      "Deine persönliche Abteilung wird beim Einstellen geöffnet. Wenn du keine eigenen Anweisungen schreibst, übernimmt die Kopie die von „{agent}“; Zugänge kannst du danach auf seiner Seite hinzufügen.",
+                      "Your personal department is opened at the last step. Then you see what the copy of “{agent}” brings there — its triggers, logins and instructions — and confirm the hire.",
+                      "Deine persönliche Abteilung wird im letzten Schritt geöffnet. Dann siehst du, was die Kopie von „{agent}“ dort mitbringt — Auslöser, Zugänge und Anweisungen — und bestätigst das Einstellen.",
                     ),
                     { agent: copySource.label },
                   )}
@@ -1695,6 +1714,58 @@ export function NewAgentDialog({
           {stepKey === "launch" && (
             <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,320px)]">
               <div className="space-y-4">
+                {copySource && confirmMine && (
+                  <section
+                    aria-label={t("Confirm the copy", "Kopie bestätigen")}
+                    className="space-y-3 rounded-md border border-primary/40 bg-primary/5 p-3 text-sm"
+                  >
+                    {!preview ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t(
+                          "Your personal department is open. Loading what the copy brings there …",
+                          "Deine persönliche Abteilung ist geöffnet. Was die Kopie dort mitbringt, wird geladen …",
+                        )}
+                      </p>
+                    ) : (
+                      <>
+                        <p className="text-xs">
+                          {t(
+                            "Your personal department is open. Check the triggers, logins and model below, then hire the agent.",
+                            "Deine persönliche Abteilung ist geöffnet. Prüfe Auslöser, Zugänge und Modell unten, dann stelle den Agenten ein.",
+                          )}
+                        </p>
+                        {templateRows.length === 0 && (
+                          <p className="text-xs text-muted-foreground">
+                            {t(
+                              "The copy brings no triggers.",
+                              "Die Kopie bringt keine Auslöser mit.",
+                            )}
+                          </p>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {fill(t("Model: {model}", "Modell: {model}"), {
+                            model:
+                              copyModelName ||
+                              (selectedModel?.name ??
+                                t("Organisation default", "Standardmodell der Organisation")),
+                          })}
+                        </p>
+                        {droppedNote(preview.dropped, t) && (
+                          <p className="text-xs text-amber-600">
+                            {droppedNote(preview.dropped, t)}
+                          </p>
+                        )}
+                        {loginSource && (
+                          <TemplateLoginFields
+                            logins={logins}
+                            departmentId={targetId}
+                            organisationOnly={false}
+                          />
+                        )}
+                      </>
+                    )}
+                  </section>
+                )}
                 {template && templateRows.length > 0 && (
                   <Field label={t("From the template", "Aus der Vorlage")}>
                     <TemplateTriggerList
@@ -1870,9 +1941,18 @@ export function NewAgentDialog({
           ) : (
             <button
               onClick={finish}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 glow-teal"
+              disabled={!hireReady}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-sm font-medium transition",
+                hireReady
+                  ? "bg-primary text-primary-foreground hover:brightness-110 glow-teal"
+                  : "cursor-not-allowed bg-background/40 text-muted-foreground",
+              )}
             >
-              <Check className="h-4 w-4" /> {t("Hire agent", "Agent einstellen")}
+              <Check className="h-4 w-4" />{" "}
+              {toMine
+                ? t("Open my personal department", "Meine persönliche Abteilung öffnen")
+                : t("Hire agent", "Agent einstellen")}
             </button>
           )}
         </footer>
