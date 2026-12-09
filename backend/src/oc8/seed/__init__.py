@@ -29,6 +29,8 @@ from oc8.audit import append_event
 from oc8.authz.permissions import role_kind
 from oc8.config import get_settings
 from oc8.constants import ACME_TENANT_ID, GLOBEX_TENANT_ID
+from oc8.guardrails.legacy import guardrails_json
+from oc8.guardrails.save import seed_statuses, starting_rules
 from oc8.modelrouter.registry import canonical_provider, supports_reasoning_for
 from oc8.seed.demo_i18n import (
     ACTIVITY_DE,
@@ -885,6 +887,22 @@ def _narrow_json(agent_slug: str) -> dict[str, Any]:
     return {"tools": {k: _tool(*v) for k, v in n.items()}}
 
 
+def _add_agent(session: AsyncSession, agent: m.Agent, frame: dict[str, Any]) -> None:
+    """Add `agent` with the rules a hire starts from (`starting_rules`: its
+    department's `frame` and its own narrowing) and a status row each, so the
+    seeded agents run on the stored-rule path like every new agent."""
+    raw = (agent.narrowing or {}).get("tools")
+    converted = starting_rules(
+        frame,
+        narrowing_tools=raw if isinstance(raw, dict) else {},
+        agent_threshold_eur=None,
+        personal=False,
+    )
+    agent.guardrails = guardrails_json(converted)
+    session.add(agent)
+    seed_statuses(session, agent, converted)
+
+
 async def _seed_acme(session: AsyncSession) -> None:
     tid = ACME_TENANT_ID
     # Disposable test tenants monkeypatch `ACME_TENANT_ID` but must not collide
@@ -1034,7 +1052,8 @@ async def _seed_acme(session: AsyncSession) -> None:
             is_lead,
         ) = a
         model_name = LLM_TO_MODEL.get(llm)
-        session.add(
+        _add_agent(
+            session,
             m.Agent(
                 id=det(tid, "agent", slug),
                 tenant_id=tid,
@@ -1062,7 +1081,8 @@ async def _seed_acme(session: AsyncSession) -> None:
                     "slug": slug,
                     "i18n": de_block(AGENTS_DE.get(slug)),
                 },
-            )
+            ),
+            _frame_json(tid, dept_slug, dept_kbs.get(dept_slug, [])),
         )
         session.add(
             m.MemoryStore(
@@ -1353,7 +1373,8 @@ async def _seed_globex(session: AsyncSession) -> None:
             presentation={"icon": "support", "slug": "ops"},
         )
     )
-    session.add(
+    _add_agent(
+        session,
         m.Agent(
             id=det(tid, "agent", "gx1"),
             tenant_id=tid,
@@ -1375,7 +1396,8 @@ async def _seed_globex(session: AsyncSession) -> None:
                 "avatar_color": "oklch(0.7 0.1 200)",
                 "slug": "gx1",
             },
-        )
+        ),
+        {"tools": {}, "kbs": [], "memory": {}},
     )
     await seed_department_templates(session, tenant_id=tid)
 

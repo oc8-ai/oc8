@@ -17,6 +17,7 @@ from pathlib import Path
 from oc8 import models as m
 from oc8.auth.provider import get_identity_provider
 from oc8.db.session import tenant_session
+from oc8.guardrails.save import starting_rules
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
 from oc8_evals import stack
 
@@ -70,16 +71,26 @@ async def _seed() -> tuple[uuid.UUID, uuid.UUID, str]:
         "OC8_EVAL_STATE_FILE": str(STATE),
     }
     async with tenant_session(tenant_id) as db:
+        frame = {
+            "tools": {
+                "desk": {"enabled": True, "read": True, "modify": True},
+                "archive": {"enabled": True, "read": True, "modify": True},
+                "dead": {"enabled": True, "read": True, "modify": True},
+            }
+        }
+        # The probe sends without parking: the old "autonomous" with the
+        # outward grant, mapped to Selbstständig as migration 0164 maps it.
+        rules = starting_rules(
+            frame,
+            narrowing_tools={},
+            agent_threshold_eur=None,
+            personal=False,
+            definition={"autonomy": "autonomous", "b5_grants": ["outward"]},
+        )
         dept = m.Department(
             tenant_id=tenant_id,
             name=f"EVAL harness probe {uuid.uuid4().hex[:6]}",
-            frame={
-                "tools": {
-                    "desk": {"enabled": True, "read": True, "modify": True},
-                    "archive": {"enabled": True, "read": True, "modify": True},
-                    "dead": {"enabled": True, "read": True, "modify": True},
-                }
-            },
+            frame=frame,
         )
         db.add(dept)
         await db.flush()
@@ -90,18 +101,14 @@ async def _seed() -> tuple[uuid.UUID, uuid.UUID, str]:
             role_title="Office agent",
             status="running",
             narrowing={},
-            definition={
-                "max_steps": 8,
-                "autonomy": "autonomous",
-                "clarify_before_irreversible": False,
-                "b5_grants": ["outward"],
-            },
+            definition={"max_steps": 8, "clarify_before_irreversible": False},
             presentation={},
             runtime_ref=BUILTIN_ISOLATED_RUNTIME_REF,
             model_config_id=MODEL,
         )
         db.add(agent)
         await db.flush()
+        stack.store_starting_rules(db, agent, rules)
 
         def _conn(name: str, role: str | None, *, dead: bool = False) -> None:
             if dead:

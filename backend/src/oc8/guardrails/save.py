@@ -127,14 +127,18 @@ def starting_rules(
     narrowing_tools: Mapping[str, Any],
     agent_threshold_eur: Any,
     personal: bool,
+    definition: Mapping[str, Any] | None = None,
 ) -> GuardrailSet:
     """The rules a new agent starts from (module docstring): `frame` its
     department's, `narrowing_tools` the tools of the narrowing it is hired
-    with, `personal` whether the department is a personal one."""
+    with, `personal` whether the department is a personal one. `definition`
+    only for a fixture still written in the old `autonomy`/`b5_grants`
+    words (the eval suites): its basic setting is mapped from them as
+    migration 0164 maps them; a hire has none and starts at the default."""
     converted = rules_from_legacy(
         frame=frame,
         narrowing={"tools": dict(narrowing_tools)},
-        definition={},
+        definition=dict(definition or {}),
         agent_threshold_eur=agent_threshold_eur,
         admin_frame=personal,
     )
