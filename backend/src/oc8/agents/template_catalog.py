@@ -30,12 +30,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.agents.hire_copy import CopyPlan, copy_plans, is_copyable, trigger_token
+from oc8.agents.hire_copy import (
+    CopyPlan,
+    copy_plans,
+    is_copyable,
+    offered_logins,
+    trigger_token,
+)
 from oc8.agents.repo import TemplateSource, template_sources
 from oc8.agents.versioning import version_payload
 from oc8.authz.authority import resolve_authority, tenant_wide_read
 from oc8.authz.permissions import AGENT, DEPARTMENT_OWN, MANAGE, PLUGIN, VIEW, perm
 from oc8.authz.scope import scope_for_principal
+from oc8.connections.integrations import installed_integrations
 
 if TYPE_CHECKING:
     from oc8.api.v1.capas import AgentTemplateDTO
@@ -195,6 +202,7 @@ def _agent_item(
     payload: dict[str, object],
     plan: CopyPlan,
     shared_by: str | None,
+    systems: list[str],
 ) -> CatalogItem:
     agent = source.agent
     return CatalogItem(
@@ -207,7 +215,7 @@ def _agent_item(
         scope="personal" if source.personal else "department",
         department_name=source.department_name,
         shared_by=shared_by if source.shared else None,
-        systems=list(plan.systems),
+        systems=systems,
         has_triggers=bool(plan.triggers),
         knowledge_dropped=plan.knowledge_total - plan.knowledge_kept,
         skills_dropped=plan.skills_total - plan.skills_kept,
@@ -242,12 +250,14 @@ async def _agent_items(
     names = await _display_names(
         db, {s.owner_member_id for s in sources if s.shared and s.owner_member_id is not None}
     )
+    installed = await installed_integrations(db) if plans else []
     return [
         _agent_item(
             s,
             payloads[s.agent.id],
             plans[s.agent.id],
             names.get(s.owner_member_id) if s.owner_member_id is not None else None,
+            offered_logins(plans[s.agent.id], installed),
         )
         for s in sources
         if s.agent.id in payloads and s.agent.id in plans

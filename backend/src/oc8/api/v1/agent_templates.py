@@ -16,13 +16,23 @@ from __future__ import annotations
 
 import hmac
 import uuid
-from typing import Annotated, Literal
+from dataclasses import replace
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import ConfigDict, Field, StringConstraints
 
+from oc8 import models as m
 from oc8.agents.hire import unusable_model_reason
-from oc8.agents.hire_copy import SourceNotCopyable, copy_plan, hire_copy, is_copyable, trigger_token
+from oc8.agents.hire_copy import (
+    SourceNotCopyable,
+    copy_plan,
+    hire_copy,
+    is_copyable,
+    offered_logins,
+    published_payload,
+    trigger_token,
+)
 from oc8.agents.repo import template_source
 from oc8.agents.template_catalog import CatalogItem, catalog_for
 from oc8.api.deps import (
@@ -34,7 +44,10 @@ from oc8.api.deps import (
 from oc8.api.v1._template_preview import (
     HireConnection,
     HireTriggerSettingsList,
+    TemplateConnectionDTO,
+    TemplateTriggerPreviewDTO,
     TriggerOffDTO,
+    connection_dtos,
     trigger_settings_by_position,
     triggers_off_dtos,
 )
@@ -50,6 +63,7 @@ from oc8.departments.personal_hire import (
     HireBindingRefused,
     resolve_department_bindings,
     resolve_hire_bindings,
+    template_connections,
 )
 from oc8.departments.repo import live_department
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -146,10 +160,10 @@ class HireCopyRequest(CamelModel):
     #: any login in a personal department, as for the personal hire.
     confirm_share: bool = False
     #: Settings for the source's event triggers, by position in its trigger
-    #: list as the catalog showed it ...
+    #: list as the catalog or the preview showed it ...
     trigger_settings: HireTriggerSettingsList = Field(default_factory=list)
-    #: ... which this pins: the catalog item's `triggerToken`. Required with
-    #: any `trigger_settings`.
+    #: ... which this pins: the catalog item's or the preview's
+    #: `triggerToken`. Required whenever the source has triggers.
     trigger_token: Annotated[str, StringConstraints(max_length=128)] | None = None
 
 
@@ -172,6 +186,149 @@ def _copy_wording(text: str) -> str:
     return text.replace("of the template", "of the agent").replace("the template", "the agent")
 
 
+async def _source_and_department(
+    request: Request,
+    db: DbSession,
+    actor: HumanActor,
+    source_id: uuid.UUID,
+    department_id: uuid.UUID,
+) -> tuple[m.Agent, m.Department]:
+    """The source and target of a hire of a copy, each refused exactly as the
+    hire refuses it -- the preview and the hire share this, so the preview
+    tells nobody more than the hire would.
+
+    Source: one the caller sees, or one shared as a template that can be
+    copied; anything else 404, the same for all. One the caller sees that
+    cannot be copied: 409 `source_not_copyable`. Target: as `POST /agents`
+    refuses it (`authorize_agent_write`, 400 "unknown department"); a
+    personal department only the caller's own, and not while the tenant has
+    personal departments switched off."""
+    tenant_id = actor.principal.tenant_id
+    authority = await authority_for_principal(request, db, actor.principal)
+    source = await template_source(
+        db,
+        tenant_id=tenant_id,
+        scope=actor.scope,
+        tenant_wide=tenant_wide_read(authority, perm(AGENT, VIEW)),
+        member_id=actor.member.id,
+        agent_id=source_id,
+    )
+    if source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _SOURCE_NOT_FOUND)
+    if not is_copyable(source):
+        raise HTTPException(status.HTTP_409_CONFLICT, {"error": "source_not_copyable"})
+    unknown = HTTPException(status.HTTP_400_BAD_REQUEST, "unknown department")
+    dept = await live_department(db, tenant_id=tenant_id, department_id=department_id)
+    if dept is None:
+        raise unknown
+    await authorize_agent_write(request, db, actor, dept.id, not_found=unknown)
+    if (
+        dept.kind == DEPARTMENT_KIND_PERSONAL
+        and not (await personal_defaults(db, tenant_id=tenant_id)).enabled
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {"error": "personal_departments_disabled"})
+    return source, dept
+
+
+def _frame_tools(dept: m.Department) -> dict[str, Any]:
+    tools = (dept.frame or {}).get("tools")
+    return dict(tools) if isinstance(tools, dict) else {}
+
+
+class CopyTriggerPreviewDTO(TemplateTriggerPreviewDTO):
+    """One of the source's triggers as the copy would start with it. Its
+    position in `triggers` is what `triggerSettings` name."""
+
+    name: str | None = None
+    timezone: str | None = None
+
+
+class HireCopyPreviewDTO(CamelModel):
+    """What the hire wizard fills in for a copy of one agent: the source's
+    PUBLISHED name, role and mission, its triggers, the logins a hire may add
+    for the chosen department, and what it leaves out for this caller."""
+
+    name: str
+    role_title: str
+    mission: str
+    triggers: list[CopyTriggerPreviewDTO]
+    #: Send it back as the hire's `triggerToken`.
+    trigger_token: str
+    #: The systems a login may be chosen for, all optional; `available` for
+    #: the department the preview names.
+    connections_optional: list[TemplateConnectionDTO]
+    dropped: DroppedDTO
+
+
+def _trigger_dto(raw: dict[str, Any]) -> CopyTriggerPreviewDTO:
+    config = raw.get("config")
+    return CopyTriggerPreviewDTO(
+        kind=str(raw.get("kind")),
+        task_text=str(raw.get("task_text") or ""),
+        cron_expression=raw.get("cron_expression"),
+        source=raw.get("source"),
+        event_type=raw.get("event_type"),
+        config={str(k): str(v) for k, v in config.items()} if isinstance(config, dict) else None,
+        name=raw.get("name"),
+        timezone=raw.get("timezone"),
+    )
+
+
+@router.get(
+    "/agents/{source_id}/hire-copy/preview",
+    response_model=HireCopyPreviewDTO,
+)
+async def preview_hire_copy(
+    source_id: uuid.UUID,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+    department_id: Annotated[uuid.UUID, Query(alias="departmentId")],
+) -> HireCopyPreviewDTO:
+    """The hire wizard's start for a copy of `source_id` into `departmentId`.
+    The same door and the same refusals as the hire
+    (`POST /agents/{id}/hire-copy`). For a shared agent this shows its
+    instructions in full, as sharing it says; nothing else of it."""
+    source, dept = await _source_and_department(request, db, actor, source_id, department_id)
+    try:
+        plan = await copy_plan(db, source=source, hirer=actor.member, principal=actor.principal)
+        payload = await published_payload(db, source)
+    except SourceNotCopyable as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, {"error": "source_not_copyable"}) from exc
+    names = offered_logins(plan, await installed_integrations(db))
+    if dept.kind == DEPARTMENT_KIND_PERSONAL:
+        connections = await template_connections(db, frame_tools=_frame_tools(dept), names=names)
+    else:
+        # As `resolve_department_bindings` admits a login: installed and
+        # enabled, and not switched off by the department's frame.
+        frame = _frame_tools(dept)
+        connections = [
+            replace(
+                c,
+                available=c.available
+                and not (c.tool_key in frame and not _tool_switched_on(frame, c.tool_key)),
+            )
+            for c in await template_connections(db, frame_tools=None, names=names)
+        ]
+    return HireCopyPreviewDTO(
+        name=source.name,
+        role_title=str(payload.get("role_title") or ""),
+        mission=str(payload.get("mission") or ""),
+        triggers=[_trigger_dto(t) for t in plan.triggers],
+        trigger_token=trigger_token(plan),
+        connections_optional=connection_dtos(connections),
+        dropped=DroppedDTO(
+            knowledge=plan.knowledge_total - plan.knowledge_kept,
+            skills=plan.skills_total - plan.skills_kept,
+        ),
+    )
+
+
+def _tool_switched_on(frame_tools: dict[str, Any], tool_key: str) -> bool:
+    policy = frame_tools.get(tool_key)
+    return isinstance(policy, dict) and policy.get("enabled") is True
+
+
 @router.post(
     "/agents/{source_id}/hire-copy",
     response_model=HireCopyResponse,
@@ -186,29 +343,8 @@ async def hire_copy_of_agent(
 ) -> HireCopyResponse:
     principal = actor.principal
     tenant_id = principal.tenant_id
-    authority = await authority_for_principal(request, db, principal)
-    source = await template_source(
-        db,
-        tenant_id=tenant_id,
-        scope=actor.scope,
-        tenant_wide=tenant_wide_read(authority, perm(AGENT, VIEW)),
-        member_id=actor.member.id,
-        agent_id=source_id,
-    )
-    if source is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, _SOURCE_NOT_FOUND)
-    if not is_copyable(source):
-        raise HTTPException(status.HTTP_409_CONFLICT, {"error": "source_not_copyable"})
-
-    # The target, exactly as `POST /agents` refuses it.
-    unknown = HTTPException(status.HTTP_400_BAD_REQUEST, "unknown department")
-    dept = await live_department(db, tenant_id=tenant_id, department_id=body.department_id)
-    if dept is None:
-        raise unknown
-    await authorize_agent_write(request, db, actor, dept.id, not_found=unknown)
+    source, dept = await _source_and_department(request, db, actor, source_id, body.department_id)
     personal = dept.kind == DEPARTMENT_KIND_PERSONAL
-    if personal and not (await personal_defaults(db, tenant_id=tenant_id)).enabled:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, {"error": "personal_departments_disabled"})
 
     unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
     if body.model_config_id is not None:
@@ -217,30 +353,28 @@ async def hire_copy_of_agent(
             raise HTTPException(unprocessable, reason)
     settings = trigger_settings_by_position(body.trigger_settings)
     plan = await copy_plan(db, source=source, hirer=actor.member, principal=principal)
-    # Settings name the source's triggers by position: they apply only to
-    # the list the caller was shown.
-    if (settings or body.trigger_token is not None) and not hmac.compare_digest(
+    # The copy starts with the source's triggers, and settings name them by
+    # position: a source with triggers is copied only with the token of the
+    # trigger list the caller was shown (catalog or preview).
+    if (plan.triggers or settings or body.trigger_token is not None) and not hmac.compare_digest(
         body.trigger_token or "", trigger_token(plan)
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": "source_changed"})
 
-    # The logins: each for a system the source uses (or an event trigger of it
-    # listens on), every one checked before anything is written.
-    systems = set(plan.systems)
-    offered = {
-        item.integration.name
-        for item in await installed_integrations(db)
-        if item.integration.name in systems or item.integration.tool_key in systems
-    } | {str(t["source"]) for t in plan.triggers if t.get("kind") == "event" and t.get("source")}
-    spec = TemplateAgent(name=source.name, connections_optional=sorted(offered))
+    # The logins: each for a system the source uses or an event trigger of it
+    # listens on (`offered_logins`), every one checked before anything is
+    # written.
+    spec = TemplateAgent(
+        name=source.name,
+        connections_optional=offered_logins(plan, await installed_integrations(db)),
+    )
     chosen = [c.chosen() for c in body.optional_connections]
     try:
         if personal:
-            frame_tools = (dept.frame or {}).get("tools")
             bindings = await resolve_hire_bindings(
                 db,
                 member=actor.member,
-                frame_tools=dict(frame_tools) if isinstance(frame_tools, dict) else {},
+                frame_tools=_frame_tools(dept),
                 spec=spec,
                 connection=None,
                 optional=chosen,

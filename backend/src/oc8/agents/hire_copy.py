@@ -53,6 +53,7 @@ from oc8.models.knowledge import KB_KIND_SHARED
 
 if TYPE_CHECKING:
     from oc8.auth import Principal
+    from oc8.connections.integrations import InstalledIntegration
     from oc8.departments.personal_hire import HireBinding
 
 __all__ = [
@@ -62,6 +63,8 @@ __all__ = [
     "copy_plans",
     "hire_copy",
     "is_copyable",
+    "offered_logins",
+    "published_payload",
     "trigger_token",
 ]
 
@@ -111,7 +114,7 @@ def _require_copyable(source: m.Agent) -> None:
         raise SourceNotCopyable(f"agent {source.id} cannot be copied")
 
 
-async def _published(db: AsyncSession, source: m.Agent) -> dict[str, Any]:
+async def published_payload(db: AsyncSession, source: m.Agent) -> dict[str, Any]:
     """The configuration of the source's published version."""
     version = await db.get(m.AgentVersion, source.current_version_id)
     if version is None or version.agent_id != source.id:
@@ -347,6 +350,24 @@ async def copy_plan(
     return (await copy_plans(db, sources=[source], hirer=hirer, principal=principal))[source.id]
 
 
+def offered_logins(plan: CopyPlan, installed: Sequence[InstalledIntegration]) -> list[str]:
+    """The systems a hire of the copy offers logins for, as integration names,
+    sorted: each system the source's tools are bound for (by the integration
+    of that name or tool key; else the system as is, which no hire can bind),
+    and the source of each of its event triggers -- without a login there an
+    event trigger is not created. The catalog's `systems`, the preview's
+    connections and the hire's offered logins are this one list."""
+    by_key: dict[str, str] = {}
+    for item in installed:
+        by_key.setdefault(item.integration.tool_key, item.integration.name)
+        by_key[item.integration.name] = item.integration.name
+    names = {by_key.get(system, system) for system in plan.systems}
+    names |= {
+        str(t["source"]) for t in plan.triggers if t.get("kind") == "event" and t.get("source")
+    }
+    return sorted(names)
+
+
 def trigger_token(plan: CopyPlan) -> str:
     """What pins the plan's trigger list: `trigger_settings` name triggers by
     position, so a hire that names any confirms it was shown this list
@@ -403,7 +424,7 @@ async def hire_copy(
         owner_member_id=hirer.id,
     )
     report = report if report is not None else HireReport()
-    payload = await _published(db, source)
+    payload = await published_payload(db, source)
     triggers = await _triggers(db, source)
     bound = {binding.integration.name for binding in bindings}
     settings = dict(trigger_settings or {})

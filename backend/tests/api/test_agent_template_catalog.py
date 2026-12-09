@@ -441,3 +441,159 @@ async def test_catalog_query_filters(app_session: AppSessionFactory) -> None:
         )
     assert r.status_code == 200, r.text
     assert [i["id"] for i in r.json()] == [str(w.shared)]
+
+
+# ------------------------------------------------------------- Task 3b: preview
+
+_EVENT_TYPE = "github.issues.opened.test-template-catalog"
+
+
+def _preview_url(source: uuid.UUID, dept: uuid.UUID) -> str:
+    return f"/api/v1/agents/{source}/hire-copy/preview?departmentId={dept}"
+
+
+async def _with_triggers(app_session: AppSessionFactory, w: World) -> None:
+    from oc8.triggers.service import create_trigger
+
+    async with app_session(w.tenant) as db:
+        await create_trigger(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.shared,
+            kind="cron",
+            task_text="plan the week",
+            cron_expression="0 9 * * 1",
+        )
+        await create_trigger(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.shared,
+            kind="event",
+            task_text="on issue",
+            event_source="github",
+            event_type=_EVENT_TYPE,
+        )
+
+
+async def test_preview_shows_published_mission_and_triggers(
+    app_session: AppSessionFactory,
+) -> None:
+    w = await _world(app_session)
+    await _with_triggers(app_session, w)
+    async with app_session(w.tenant) as db:
+        shared = await db.get(m.Agent, w.shared)
+        assert shared is not None
+        published = shared.mission
+        shared.mission = "An unpublished draft"
+    async with _http() as c:
+        r = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {
+        "name",
+        "roleTitle",
+        "mission",
+        "triggers",
+        "triggerToken",
+        "connectionsOptional",
+        "dropped",
+    }
+    assert body["name"] == "Bob's planner"
+    assert body["roleTitle"] == "Bob's planner role"
+    assert body["mission"] == published  # in full, and never the draft
+    assert len(body["mission"]) > 160
+    assert [(t["kind"], t["taskText"]) for t in body["triggers"]] == [
+        ("cron", "plan the week"),
+        ("event", "on issue"),
+    ]
+    assert body["triggers"][0]["cronExpression"] == "0 9 * * 1"
+    assert body["triggers"][1]["source"] == "github"
+    assert body["triggers"][1]["eventType"] == _EVENT_TYPE
+    assert body["dropped"] == {"knowledge": 0, "skills": 0}
+
+
+async def test_preview_after_unshare_404(app_session: AppSessionFactory) -> None:
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        shared = await db.get(m.Agent, w.shared)
+        assert shared is not None
+        shared.shared_as_template = False
+    async with _http() as c:
+        r = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+        hire = await c.post(
+            f"/api/v1/agents/{w.shared}/hire-copy",
+            json={"departmentId": str(w.ada_dept)},
+            headers=_h(w.tenant, "ada"),
+        )
+    assert r.status_code == 404, r.text
+    assert r.json() == hire.json()
+
+
+async def test_event_trigger_source_is_an_offered_login(app_session: AppSessionFactory) -> None:
+    w = await _world(app_session)
+    await _with_triggers(app_session, w)
+    async with _http() as c:
+        preview = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+        items = await _catalog(c, w.tenant, "ada", "agents")
+    assert preview.status_code == 200, preview.text
+    connections = preview.json()["connectionsOptional"]
+    assert [c["integration"] for c in connections] == ["github"]
+    # Not installed in this tenant: shown, and not available.
+    assert connections[0]["available"] is False
+    shared = next(i for i in items if i["id"] == str(w.shared))
+    assert shared["systems"] == ["github"]
+
+
+async def test_preview_token_is_the_one_the_hire_checks(app_session: AppSessionFactory) -> None:
+    w = await _world(app_session)
+    await _with_triggers(app_session, w)
+    async with _http() as c:
+        preview = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+        token = preview.json()["triggerToken"]
+        items = await _catalog(c, w.tenant, "ada", "agents")
+        assert next(i for i in items if i["id"] == str(w.shared))["triggerToken"] == token
+        r = await c.post(
+            f"/api/v1/agents/{w.shared}/hire-copy",
+            json={"departmentId": str(w.ada_dept), "triggerToken": token},
+            headers=_h(w.tenant, "ada"),
+        )
+    assert r.status_code == 201, r.text
+
+
+async def test_hire_copy_requires_token_when_source_has_triggers(
+    app_session: AppSessionFactory,
+) -> None:
+    w = await _world(app_session)
+    async with _http() as c:
+        preview = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+        stale = preview.json()["triggerToken"]  # shown before the source had triggers
+    await _with_triggers(app_session, w)
+    async with _http() as c:
+        for extra in ({}, {"triggerToken": stale}):
+            r = await c.post(
+                f"/api/v1/agents/{w.shared}/hire-copy",
+                json={"departmentId": str(w.ada_dept), **extra},
+                headers=_h(w.tenant, "ada"),
+            )
+            assert r.status_code == 409, r.text
+            assert r.json()["detail"] == {"error": "source_changed"}
+    async with app_session(w.tenant) as db:
+        count = len(
+            (await db.execute(select(m.Agent).where(m.Agent.department_id == w.ada_dept))).all()
+        )
+    assert count == 1  # nothing was hired
+
+
+async def test_preview_refuses_department_like_the_hire(app_session: AppSessionFactory) -> None:
+    w = await _world(app_session)
+    async with _http() as c:
+        for target in (w.sales, w.bob_dept, uuid.uuid4()):
+            preview = await c.get(_preview_url(w.shared, target), headers=_h(w.tenant, "ada"))
+            hire = await c.post(
+                f"/api/v1/agents/{w.shared}/hire-copy",
+                json={"departmentId": str(target)},
+                headers=_h(w.tenant, "ada"),
+            )
+            assert preview.status_code in (400, 403, 404), preview.text
+            assert preview.status_code == hire.status_code, (preview.text, hire.text)
+            assert preview.json() == hire.json()
