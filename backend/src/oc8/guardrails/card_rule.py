@@ -348,7 +348,7 @@ async def rule_from_approval(
             "by": member.subject if member is not None else None,
         },
     )
-    schedule_refresh(tenant_id, agent_id)
+    schedule_refresh(tenant_id, agent_id, db=db)
     return rule
 
 

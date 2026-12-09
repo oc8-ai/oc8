@@ -17,10 +17,11 @@ Precedence, as the owner approved it:
 6. Doubt never loosens. A condition in doubt (its field has no readable
    value) that would loosen the rule counts as not matched; one that would
    tighten it counts as matched with its `then`. A rule that is not in
-   effect (unaccepted, unchecked, uncheckable or stale) and could tighten,
-   and a Stage 2 `own_action` rule, floor the result at approval (or
-   `never`) whatever their specificity; one that could only loosen counts
-   as approval at its own specificity.
+   effect (unaccepted, unchecked, uncheckable or stale) and could tighten
+   (a text-only rule could say anything, so it could), and a Stage 2
+   `own_action` rule, floor the result at approval (or `never`) whatever
+   their specificity; one that could only loosen counts as approval at its
+   own specificity.
 
 On a destructive or irreversible call no rule says `auto` unless it is a
 tool row the owner acknowledged the risk on; the basic setting never does.
@@ -52,6 +53,7 @@ from oc8.guardrails.model import (
     RuleScope,
     RuleStatus,
     State,
+    is_text_only,
     rule_hash,
 )
 
@@ -167,10 +169,13 @@ def _loosens(then: State, rule: GuardrailRule) -> bool:
 
 
 def _can_tighten(rule: GuardrailRule) -> bool:
+    """Whether the rule could hold a call. A text-only rule could say
+    anything, so it counts as one that could."""
     return (
         rule.state in ("approval", "never")
         or any(c.then in ("approval", "never") for c in rule.conditions)
         or rule.limit is not None
+        or is_text_only(rule)
     )
 
 

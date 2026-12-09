@@ -86,7 +86,7 @@ from oc8.departments.personal import (
 from oc8.guardrails.assignment import assignment_entry, guardrail_fields
 from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope, rule_hash
-from oc8.guardrails.status import upsert_statuses
+from oc8.guardrails.status import schedule_refresh, upsert_statuses
 from oc8.guardrails.validate import RuleRefused, parse_for_save, validate_for_agent
 from oc8.modelrouter.speech import not_a_chat_model
 from oc8.modelrouter.subscription_guard import (
@@ -471,6 +471,8 @@ async def _hire_statuses(
             )
     await db.flush()
     await upsert_statuses(db, agent=agent, gs=submitted, catalog=[])
+    # A submitted rule with conditions or a limit is checked in the background.
+    schedule_refresh(agent.tenant_id, agent.id, db=db)
 
 
 @router.post(

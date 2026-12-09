@@ -59,6 +59,11 @@ ALLOWED: dict[str, str] = {
         "loads the agent of a card the caller may already see (load_for_actor, "
         "visible_approvals) only to run authorize_agent_write / agent_write_allowed"
     ),
+    "guardrails/status.py": (
+        "the background status refresh loads the agent a save, a card rule or a "
+        "GET already authorized, and its department for the connections it has; "
+        "there is no human caller"
+    ),
     "guardrails/validate.py": (
         "checks a rule set against the department of an agent its caller was "
         "already authorized to write (authorize_agent_write runs first)"

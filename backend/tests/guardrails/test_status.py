@@ -1,0 +1,605 @@
+"""Rule statuses: the Stage 1 check (`check_rule`), the background refresh
+(`refresh_statuses`) and when a rule takes effect."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import uuid
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.agents.versioning import publish_version, version_payload
+from oc8.copilot import guardrail_interpret as gi
+from oc8.guardrails import status as st
+from oc8.guardrails.compare import FieldValue
+from oc8.guardrails.evaluate import evaluate_rules, in_effect
+from oc8.guardrails.facts import CallFacts
+from oc8.guardrails.legacy import guardrails_json
+from oc8.guardrails.model import GuardrailRule, GuardrailSet, parse_guardrails, rule_hash
+from oc8.guardrails.runtime import load_guardrail_context
+from oc8.guardrails.status import check_rule, needs_refresh, refresh_statuses, upsert_statuses
+from oc8.modelrouter.types import CompletionResult, ToolCall, Usage
+from tests.conftest import AppSessionFactory
+from tests.guardrails.test_instant import _catalog
+
+EUR = {"source": "capa", "key": "value_eur"}
+TO = {"source": "arg", "path": "to"}
+RW = {"enabled": True, "read": True, "modify": True}
+
+
+def _rule(**raw: Any) -> GuardrailRule:
+    return GuardrailRule.model_validate({"id": "r1", "accepted": True, **raw})
+
+
+def _cond(
+    field: dict[str, Any], op: str, value: Any, then: str, type_: str = "number"
+) -> dict[str, Any]:
+    return {"field": field, "type": type_, "op": op, "value": value, "then": then}
+
+
+# -- check_rule ---------------------------------------------------------------------
+
+
+def test_check_rule_unconditional_is_checkable() -> None:
+    found = check_rule(_rule(scope={"connection": "email"}, state="never"), _catalog("mail"))
+    assert found.check == "checkable"
+    assert found.detail["how"] == "Gilt für jeden Aufruf, ohne Bedingung"
+    assert found.rule_hash == rule_hash(_rule(scope={"connection": "email"}, state="never"))
+
+
+def test_check_rule_says_how_it_checks() -> None:
+    rule = _rule(
+        scope={"connection": "email", "tool": "mail_send"},
+        state="approval",
+        conditions=[_cond(TO, "ends_with", "@firma.de", "auto", "text")],
+    )
+    found = check_rule(rule, _catalog("mail"))
+    assert found.check == "checkable"
+    assert found.detail["how"] == "Feld 'Empfänger' aus dem Aufruf"
+    assert found.detail["how_en"] == "Field 'Empfänger' from the call"
+
+
+def test_check_rule_field_not_offered_is_uncheckable() -> None:
+    # Any field not offered, not every: one offered field does not carry it.
+    rule = _rule(
+        scope={"connection": "email", "tool": "mail_send"},
+        state="approval",
+        conditions=[
+            _cond(TO, "ends_with", "@firma.de", "auto", "text"),
+            _cond({"source": "arg", "path": "bcc"}, "ends_with", "@firma.de", "auto", "text"),
+        ],
+    )
+    found = check_rule(rule, _catalog("mail"))
+    assert found.check == "uncheckable"
+    assert found.detail["reason"] == "field_not_offered"
+    assert found.detail["field"] == {"source": "arg", "path": "bcc"}
+
+
+@pytest.mark.parametrize(
+    ("catalog", "field", "scope"),
+    [
+        pytest.param("mail", EUR, {"connection": "email"}, id="value-eur-without-value-spec"),
+        pytest.param(
+            "odoo",
+            {"source": "capa", "key": "undeclared"},
+            {"connection": "odoo"},
+            id="capa-key-undeclared",
+        ),
+        pytest.param("mail_odoo", EUR, {}, id="every-action-but-email-has-no-amount"),
+        pytest.param("odoo", EUR, {"connection": "unknown"}, id="unknown-connection"),
+    ],
+)
+def test_check_rule_fields_the_scope_does_not_offer(
+    catalog: str, field: dict[str, Any], scope: dict[str, Any]
+) -> None:
+    rule = _rule(scope=scope, state=None, conditions=[_cond(field, "gt", 100, "approval")])
+    found = check_rule(rule, _catalog(catalog))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
+
+
+def test_check_rule_an_argument_of_an_unlisted_connection_waits() -> None:
+    """The tool listing is per process: where it is missing, an argument
+    field is decided by a later refresh, and counts strictly until then."""
+    rule = _rule(
+        scope={"connection": "odoo", "tool": "create_record"},
+        state="approval",
+        conditions=[_cond({"source": "arg", "path": "partner"}, "eq", "x", "auto", "text")],
+    )
+    found = check_rule(rule, _catalog("odoo"))  # schema_known: false
+    assert (found.check, found.detail) == ("pending", {"reason": "schema_unknown"})
+    # A capa field the connection lacks is not waiting for anything.
+    rule2 = rule.model_copy(
+        update={
+            "conditions": [
+                *rule.conditions,
+                *_rule(
+                    scope={},
+                    state=None,
+                    conditions=[_cond({"source": "capa", "key": "nope"}, "gt", 1, "never")],
+                ).conditions,
+            ]
+        }
+    )
+    assert check_rule(rule2, _catalog("odoo")).detail["reason"] == "field_not_offered"
+    # Where the listing is known, a missing argument is not offered.
+    mail = _rule(
+        scope={"connection": "email", "tool": "mail_send"},
+        state=None,
+        conditions=[_cond({"source": "arg", "path": "partner"}, "eq", "x", "never", "text")],
+    )
+    assert check_rule(mail, _catalog("mail")).detail["reason"] == "field_not_offered"
+
+
+def test_check_rule_a_field_of_the_wrong_type_is_not_offered() -> None:
+    rule = _rule(
+        scope={"connection": "odoo"},
+        state=None,
+        conditions=[_cond(EUR, "eq", "x", "approval", "text")],
+    )
+    assert check_rule(rule, _catalog("odoo")).detail["reason"] == "field_not_offered"
+
+
+def test_check_rule_amount_on_every_action_of_odoo_alone_is_checkable() -> None:
+    rule = _rule(scope={}, state=None, conditions=[_cond(EUR, "gt", 100, "approval")])
+    assert check_rule(rule, _catalog("odoo")).check == "checkable"
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param({"kind": "outward"}, id="kind"),
+        pytest.param({}, id="all"),
+        pytest.param({"connection": "email", "kind": "outward"}, id="connection-and-kind"),
+    ],
+)
+def test_check_rule_kind_limit_uncheckable(scope: dict[str, Any]) -> None:
+    rule = _rule(scope=scope, state=None, limit={"max": 5, "per": "day"})
+    found = check_rule(rule, _catalog("mail"))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "limit_scope_unsupported")
+
+
+def test_check_rule_connection_limit_is_checkable() -> None:
+    rule = _rule(scope={"connection": "email"}, state=None, limit={"max": 5, "per": "hour"})
+    found = check_rule(rule, _catalog("mail"))
+    assert found.check == "checkable"
+    assert found.detail["how"] == "Zählt die Aufrufe pro Stunde"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        pytest.param(
+            {"scope": {"connection": "email", "tool": "mail_fly"}, "state": "never"}, id="scope"
+        ),
+        pytest.param(
+            {"scope": {"connection": "email", "except_tools": ["mail_fly"]}, "state": "never"},
+            id="except-tools",
+        ),
+        pytest.param(
+            {
+                "scope": {"connection": "email"},
+                "state": None,
+                "limit": {"max": 1, "per": "day", "tools": ["mail_fly"]},
+            },
+            id="limit-tools",
+        ),
+    ],
+)
+def test_check_rule_unknown_tool(rule: dict[str, Any]) -> None:
+    found = check_rule(_rule(**rule), _catalog("mail"))
+    assert (found.check, found.detail["reason"], found.detail["tool"]) == (
+        "uncheckable",
+        "unknown_tool",
+        "mail_fly",
+    )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        pytest.param(
+            {"scope": {"connection": "email", "own_action": "x"}, "state": "never"}, id="own-action"
+        ),
+        pytest.param(
+            {
+                "scope": {"connection": "email"},
+                "state": None,
+                "conditions": [
+                    _cond({"source": "record", "check_path": {"a": 1}}, "eq", "x", "never", "text")
+                ],
+            },
+            id="check-path",
+        ),
+        pytest.param(
+            {
+                "scope": {"connection": "email"},
+                "state": None,
+                "conditions": [
+                    _cond({"source": "record", "key": "partner"}, "eq", "x", "never", "text")
+                ],
+            },
+            id="record-field",
+        ),
+    ],
+)
+def test_check_rule_stage_2_is_uncheckable(rule: dict[str, Any]) -> None:
+    found = check_rule(_rule(**rule), _catalog("mail"))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "stage_not_available")
+
+
+def test_check_rule_text_only_is_pending() -> None:
+    rule = _rule(scope={}, state=None, text="Mach nichts Dummes", accepted=False)
+    assert check_rule(rule, _catalog("mail")).check == "pending"
+
+
+def test_a_text_only_rule_needs_its_text_and_hashes_it() -> None:
+    with pytest.raises(ValueError):
+        _rule(scope={}, state=None, text="  ")
+    a = _rule(scope={}, state=None, text="eins")
+    b = _rule(scope={}, state=None, text="zwei")
+    assert rule_hash(a) != rule_hash(b)
+    # A structured rule's hash still ignores its text.
+    c = _rule(scope={}, state="never", text="eins")
+    d = _rule(scope={}, state="never", text="zwei")
+    assert rule_hash(c) == rule_hash(d)
+
+
+# -- in the database ----------------------------------------------------------------
+
+#: Accepted: "bis 5.000 € selbstständig, sonst mit Freigabe" on Odoo.
+UP_TO = {
+    "id": "up-to",
+    "scope": {"connection": "odoo"},
+    "state": "approval",
+    "conditions": [_cond(EUR, "lte", 5000, "auto")],
+    "accepted": True,
+}
+
+
+async def _agent(
+    app_session: AppSessionFactory, rules: list[dict[str, Any]], *, publish: bool = True
+) -> tuple[uuid.UUID, uuid.UUID]:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept = m.Department(
+            tenant_id=tenant, name="Buchhaltung", frame={"tools": {"odoo": RW, "email": RW}}
+        )
+        db.add(dept)
+        await db.flush()
+        gs = parse_guardrails(
+            {"schema_version": 1, "basic": "ausgewogen", "rules": rules}, strict=True
+        )
+        agent = m.Agent(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Bea",
+            narrowing={"tools": {"odoo": RW, "email": RW}},
+            definition={},
+            guardrails=guardrails_json(gs),
+        )
+        db.add(agent)
+        await db.flush()
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=[])
+        if publish:
+            await publish_version(db, agent, origin="system")
+        return tenant, agent.id
+
+
+@pytest.fixture(autouse=True)
+def _catalog_of_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _agent_catalog(db: Any, agent: Any) -> Any:
+        return _catalog("mail_odoo")
+
+    monkeypatch.setattr(st, "agent_catalog", _agent_catalog)
+
+
+async def _rows(
+    app_session: AppSessionFactory, tenant: uuid.UUID
+) -> dict[str, m.AgentGuardrailRuleStatus]:
+    async with app_session(tenant) as db:
+        rows = (await db.execute(select(m.AgentGuardrailRuleStatus))).scalars().all()
+        return {r.rule_id: r for r in rows}
+
+
+async def _refresh(
+    app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID
+) -> list[str]:
+    async with app_session(tenant) as db:
+        return await refresh_statuses(db, tenant_id=tenant, agent_id=agent_id)
+
+
+async def _events(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[m.AuditEvent]:
+    async with app_session(tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(
+                        m.AuditEvent.action == "agent.guardrail_rule.took_effect"
+                    )
+                )
+            ).scalars()
+        )
+
+
+async def _verdict(
+    app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID, eur: float
+) -> str:
+    """The next run's verdict on an Odoo write of `eur` (the published version)."""
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        version = await db.get(m.AgentVersion, agent.current_version_id)
+        assert version is not None
+        ctx = await load_guardrail_context(
+            db,
+            tenant_id=tenant,
+            agent_id=agent_id,
+            payload=version_payload(version),
+            frame={"tools": {"odoo": RW, "email": RW}},
+            agent_threshold_eur=None,
+        )
+    facts = CallFacts(
+        connection="odoo",
+        tool="create_record",
+        tier="write",
+        right="modify",
+        values={("capa", "value_eur"): FieldValue(applicable=True, present=True, value=eur)},
+    )
+    return evaluate_rules(ctx.rules, ctx.statuses, facts, today=dt.date(2026, 12, 9)).state
+
+
+@pytest.mark.asyncio
+async def test_save_writes_pending_rows_for_the_background(app_session: AppSessionFactory) -> None:
+    plain = {"id": "plain", "scope": {"connection": "odoo"}, "state": "never", "accepted": True}
+    text = {"id": "text", "scope": {}, "state": None, "text": "irgendwas"}
+    tenant, _agent_id = await _agent(app_session, [UP_TO, plain, text], publish=False)
+    rows = await _rows(app_session, tenant)
+    assert {k: r.check for k, r in rows.items()} == {
+        "up-to": "pending",
+        "plain": "checkable",
+        "text": "pending",
+    }
+
+
+@pytest.mark.asyncio
+async def test_effect_without_republish(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _agent(app_session, [UP_TO])
+    # Published, accepted, still pending: it counts strictly.
+    assert await _verdict(app_session, tenant, agent_id, 50) == "approval"
+    assert await _events(app_session, tenant) == []
+
+    assert await _refresh(app_session, tenant, agent_id) == ["up-to"]
+
+    row = (await _rows(app_session, tenant))["up-to"]
+    assert row.check == "checkable"
+    assert row.detail["how"].startswith("'Betrag (€)'")
+    assert row.effective_since is not None
+    # The next run honours it, without a republish.
+    assert await _verdict(app_session, tenant, agent_id, 50) == "auto"
+    assert await _verdict(app_session, tenant, agent_id, 9000) == "approval"
+    [event] = await _events(app_session, tenant)
+    assert event.resource == {
+        "agent_id": str(agent_id),
+        "rule_id": "up-to",
+        "rule_hash": row.rule_hash,
+        "version_no": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_refresh_marks_effect_and_audits_once(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _agent(app_session, [UP_TO])
+    assert await _refresh(app_session, tenant, agent_id) == ["up-to"]
+    assert await _refresh(app_session, tenant, agent_id) == []
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        version = await db.get(m.AgentVersion, agent.current_version_id)
+        assert version is not None
+        assert await st.took_effect(db, agent, version_payload(version), by=None) == []
+    assert len(await _events(app_session, tenant)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pending_unpublished_rule_is_not_in_effect(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _agent(app_session, [])
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        gs = parse_guardrails({"schema_version": 1, "rules": [UP_TO]}, strict=True)
+        agent.guardrails = guardrails_json(gs)
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=[])
+    # Checked in the working copy, but the runtime reads the published version.
+    assert await _refresh(app_session, tenant, agent_id) == []
+    assert (await _rows(app_session, tenant))["up-to"].check == "checkable"
+    assert await _verdict(app_session, tenant, agent_id, 9000) == "auto"  # basic: ausgewogen
+    assert await _events(app_session, tenant) == []
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await publish_version(db, agent, origin="person")
+    [event] = await _events(app_session, tenant)
+    assert event.resource["version_no"] == 2
+    assert await _verdict(app_session, tenant, agent_id, 9000) == "approval"
+
+
+@pytest.mark.asyncio
+async def test_refresh_never_downgrades_a_checked_row(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [UP_TO])
+    await _refresh(app_session, tenant, agent_id)
+
+    async def _cold(db: Any, agent: Any) -> Any:
+        return []  # a process where the connection is not known
+
+    monkeypatch.setattr(st, "agent_catalog", _cold)
+    await _refresh(app_session, tenant, agent_id)
+    assert (await _rows(app_session, tenant))["up-to"].check == "checkable"
+
+
+def _model_answer(arguments: dict[str, Any] | None) -> Any:
+    async def _complete(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        calls = (
+            [] if arguments is None else [ToolCall(id="c", name="set_rule", arguments=arguments)]
+        )
+        return CompletionResult(
+            text="",
+            tool_calls=calls,
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="tool_use",
+            provider="anthropic",
+            model="claude-haiku",
+        )
+
+    return _complete
+
+
+TEXT_ONLY = {
+    "id": "t1",
+    "scope": {"connection": "odoo"},
+    "state": None,
+    "text": "Rechnungen bis 5000 € selbst, darüber fragen",
+}
+
+
+@pytest.mark.asyncio
+async def test_refresh_interprets_text_only_and_stays_strict_until_accepted(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = await _agent(app_session, [TEXT_ONLY])
+    # A text-only rule could say anything: until understood, Odoo asks.
+    assert await _verdict(app_session, tenant, agent_id, 50) == "approval"
+    with patch.object(gi, "complete_with_fallback", _model_answer(None)) as never_called:
+        assert await _refresh(app_session, tenant, agent_id) == []
+    del never_called  # the instant parser read it; no model call
+    row = (await _rows(app_session, tenant))["t1"]
+    assert row.check == "pending"
+    proposal = row.interpretation
+    assert proposal is not None and proposal["via"] == "instant"
+    assert proposal["rule"]["id"] == "t1"
+    assert proposal["rule"]["accepted"] is False
+    assert proposal["understood_as_de"].startswith("Alle Aktionen von Odoo")
+    # Proposed is not accepted: still strict, and a refresh does not ask again.
+    assert await _verdict(app_session, tenant, agent_id, 50) == "approval"
+    assert await _refresh(app_session, tenant, agent_id) == []
+
+    # The person accepts "Verstanden als …" and publishes.
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        accepted = GuardrailRule.model_validate({**proposal["rule"], "accepted": True})
+        gs = GuardrailSet(rules=[accepted])
+        agent.guardrails = guardrails_json(gs)
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=[])
+        await publish_version(db, agent, origin="person")
+    assert await _verdict(app_session, tenant, agent_id, 50) == "approval"  # pending check
+    assert await _refresh(app_session, tenant, agent_id) == ["t1"]
+    assert await _verdict(app_session, tenant, agent_id, 50) == "auto"
+
+
+@pytest.mark.asyncio
+async def test_refresh_asks_the_model_for_what_the_parser_cannot_read(
+    app_session: AppSessionFactory,
+) -> None:
+    vague = {**TEXT_ONLY, "text": "Große Aufträge nur nach Rücksprache"}
+    tenant, agent_id = await _agent(app_session, [vague])
+    answer = {
+        "scope": {"connection": "odoo"},
+        "state": "inherit",
+        "conditions": [_cond(EUR, "gt", 10000, "approval")],
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+    with patch.object(gi, "complete_with_fallback", _model_answer(answer)):
+        await _refresh(app_session, tenant, agent_id)
+    row = (await _rows(app_session, tenant))["t1"]
+    assert row.check == "pending"
+    assert row.interpretation is not None and row.interpretation["via"] == "model"
+    assert row.interpretation["rule"]["conditions"][0]["value"] == 10000
+
+
+@pytest.mark.asyncio
+async def test_text_the_model_cannot_translate_is_uncheckable(
+    app_session: AppSessionFactory,
+) -> None:
+    vague = {**TEXT_ONLY, "text": "Sei vernünftig"}
+    tenant, agent_id = await _agent(app_session, [vague])
+    with patch.object(gi, "complete_with_fallback", _model_answer(None)):
+        await _refresh(app_session, tenant, agent_id)
+    row = (await _rows(app_session, tenant))["t1"]
+    assert (row.check, row.detail) == ("uncheckable", {"reason": "not_understood"})
+    assert await _verdict(app_session, tenant, agent_id, 50) == "approval"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_model_call_leaves_the_rule_pending_and_retries_later(
+    app_session: AppSessionFactory,
+) -> None:
+    vague = {**TEXT_ONLY, "text": "Sei vernünftig"}
+    tenant, agent_id = await _agent(app_session, [vague])
+
+    async def _down(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        raise RuntimeError("provider down")
+
+    with patch.object(gi, "complete_with_fallback", _down):
+        await _refresh(app_session, tenant, agent_id)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        row = (await st.stored_statuses(db, agent_id=agent_id))[
+            ("t1", rule_hash(GuardrailRule.model_validate(vague)))
+        ]
+        assert (row.check, row.interpretation) == ("pending", None)
+        # Just tried: GET does not schedule again at once.
+        assert await needs_refresh(db, agent) is False
+        row.updated_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=2)
+        await db.flush()
+        assert await needs_refresh(db, agent) is True
+
+
+@pytest.mark.asyncio
+async def test_a_published_rule_without_a_row_gets_one(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _agent(app_session, [UP_TO])
+    async with app_session(tenant) as db:
+        for row in (await db.execute(select(m.AgentGuardrailRuleStatus))).scalars():
+            await db.delete(row)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        assert await needs_refresh(db, agent) is True
+    assert await _refresh(app_session, tenant, agent_id) == ["up-to"]
+
+
+@pytest.mark.asyncio
+async def test_in_effect_needs_the_checked_hash(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _agent(app_session, [UP_TO])
+    await _refresh(app_session, tenant, agent_id)
+    rule = GuardrailRule.model_validate(UP_TO)
+    row = (await _rows(app_session, tenant))["up-to"]
+    status = st.RuleStatus(row.rule_hash, row.check, row.detail)  # type: ignore[arg-type]
+    assert in_effect(rule, status)
+    edited = rule.model_copy(update={"state": "never"})
+    assert not in_effect(edited, status)
+
+
+def test_schedule_refresh_waits_for_the_commit() -> None:
+    started: list[Any] = []
+
+    class _Session:
+        sync_session = None
+
+    with (
+        patch.object(st, "_spawn", started.append),
+        patch("oc8.realtime.emit.publish_after_commit") as after,
+    ):
+        st.schedule_refresh(uuid.uuid4(), uuid.uuid4(), db=_Session())  # type: ignore[arg-type]
+        assert started == []
+        [(_db, factory)] = [c.args for c in after.call_args_list]
+        asyncio.run(factory())
+    assert len(started) == 1

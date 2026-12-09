@@ -3,6 +3,8 @@ hire wizard uses, and the retired guardrail routes."""
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -520,9 +522,10 @@ async def test_check_is_stateless(app_session: AppSessionFactory, _capas: None) 
     assert r.status_code == 200, r.text
     assert [(s["id"], s["check"]) for s in r.json()] == [
         ("plain", "checkable"),
-        ("limit", "pending"),
+        ("limit", "checkable"),
         ("bad", "uncheckable"),
     ]
+    assert r.json()[1]["detail"]["how"] == "Zählt die Aufrufe pro Tag"
 
 
 async def test_catalog_and_check_are_scoped_to_a_department_the_writer_may_edit(
@@ -668,3 +671,230 @@ async def test_a_new_agent_starts_from_its_departments_settings(
                 }
                 | extra
             )
+
+
+# -- statuses in the background, and free text -------------------------------------------
+
+
+@pytest.fixture
+def _spawned(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The background refreshes started (`guardrails.status._spawn`)."""
+    jobs: list[Any] = []
+    monkeypatch.setattr("oc8.guardrails.status._spawn", jobs.append)
+    return jobs
+
+
+async def test_put_returns_at_once_and_checks_in_the_background(
+    app_session: AppSessionFactory, _capas: None, _spawned: list[Any]
+) -> None:
+    tenant, _dept, agent_id = await _seed(app_session)
+    rule = _rule(
+        "r1",
+        {"connection": "email"},
+        None,
+        limit={"max": 3, "per": "day"},
+    )
+    async with _http() as c:
+        r = await c.put(
+            f"/api/v1/agents/{agent_id}/guardrails", json=_set(rule), headers=_h(tenant)
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["rules"][0]["status"]["check"] == "pending"
+        for _ in range(20):
+            if _spawned:
+                break
+            await asyncio.sleep(0.01)
+        # Started once the save committed; run it as the background would.
+        [job] = _spawned
+        await job()
+        got = await c.get(f"/api/v1/agents/{agent_id}/guardrails", headers=_h(tenant))
+    status_ = got.json()["rules"][0]["status"]
+    assert status_["check"] == "checkable"
+    assert status_["detail"]["how"] == "Zählt die Aufrufe pro Tag"
+    assert status_["inEffect"] is False  # not published yet
+
+
+async def test_a_refused_put_starts_no_refresh(
+    app_session: AppSessionFactory, _capas: None, _spawned: list[Any]
+) -> None:
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        r = await c.put(
+            f"/api/v1/agents/{agent_id}/guardrails",
+            json=_set(_rule("x", {"connection": "odoo"})),
+            headers=_h(tenant),
+        )
+        assert r.status_code == 422
+        await asyncio.sleep(0.05)
+    assert _spawned == []
+
+
+async def test_get_reschedules_a_stale_pending_status(
+    app_session: AppSessionFactory, _capas: None, _spawned: list[Any]
+) -> None:
+    rule = _rule("r1", {"connection": "email"}, None, limit={"max": 3, "per": "day"})
+    tenant, _dept, agent_id = await _seed(
+        app_session, guardrails={"schema_version": 1, "basic": "ausgewogen", "rules": [rule]}
+    )
+    async with _http() as c:
+        url = f"/api/v1/agents/{agent_id}/guardrails"
+        # No status row at all: schedule.
+        assert (await c.get(url, headers=_h(tenant))).status_code == 200
+        assert len(_spawned) == 1
+        await _spawned.pop()()
+        # Checked now: nothing to do.
+        assert (await c.get(url, headers=_h(tenant))).status_code == 200
+        assert _spawned == []
+        async with app_session(tenant) as db:
+            row = (await db.execute(select(m.AgentGuardrailRuleStatus))).scalar_one()
+            row.check = "pending"
+            row.updated_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=30)
+        assert (await c.get(url, headers=_h(tenant))).status_code == 200
+        assert _spawned == []  # pending, but not stale yet
+        async with app_session(tenant) as db:
+            row = (await db.execute(select(m.AgentGuardrailRuleStatus))).scalar_one()
+            row.updated_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=90)
+        assert (await c.get(url, headers=_h(tenant))).status_code == 200
+        assert len(_spawned) == 1
+
+
+def _set_rule_answer(arguments: dict[str, Any] | None) -> Any:
+    from oc8.modelrouter.types import CompletionResult, ToolCall, Usage
+
+    async def _complete(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        calls = (
+            [] if arguments is None else [ToolCall(id="c", name="set_rule", arguments=arguments)]
+        )
+        return CompletionResult(
+            text="",
+            tool_calls=calls,
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="tool_use",
+            provider="anthropic",
+            model="claude-haiku",
+        )
+
+    return _complete
+
+
+async def test_interpret_endpoint_instant_then_model(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    from unittest.mock import patch
+
+    tenant, dept_id, agent_id = await _seed(app_session)
+    url = "/api/v1/guardrails/interpret"
+    body = {"connections": ["email"], "agentId": str(agent_id)}
+    answer = {
+        "scope": {"connection": "email"},
+        "state": "approval",
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+    complete = _set_rule_answer(answer)
+    with patch("oc8.copilot.guardrail_interpret.complete_with_fallback", complete):
+        async with _http() as c:
+            instant = await c.post(
+                url,
+                json={**body, "text": "nur mit Freigabe", "scopeHint": {"connection": "email"}},
+                headers=_h(tenant),
+            )
+            model = await c.post(
+                url,
+                json={**body, "text": "Bei E-Mails lieber vorher Bescheid geben"},
+                headers=_h(tenant),
+            )
+            wizard = await c.post(
+                url,
+                json={
+                    "connections": ["email"],
+                    "departmentId": str(dept_id),
+                    "text": "nie",
+                    "scopeHint": {"connection": "email", "tool": "mail_delete"},
+                },
+                headers=_h(tenant),
+            )
+            neither = await c.post(
+                url, json={"connections": ["email"], "text": "nie"}, headers=_h(tenant)
+            )
+            elsewhere = await c.post(
+                url,
+                json={**body, "text": "nie", "scopeHint": {"connection": "odoo"}},
+                headers=_h(tenant),
+            )
+    assert instant.status_code == 200, instant.text
+    got = instant.json()
+    assert got["via"] == "instant"
+    assert got["draft"]["state"] == "approval"
+    assert got["draft"]["scope"]["connection"] == "email"
+    assert got["draft"]["accepted"] is False
+    assert got["draft"]["status"]["check"] == "checkable"
+    assert got["understoodAs"] == {
+        "de": "Alle Aktionen von email: mit Freigabe",
+        "en": "Every action of email: with approval",
+    }
+    assert model.status_code == 200, model.text
+    assert model.json()["via"] == "model"
+    assert model.json()["draft"]["accepted"] is False
+    assert wizard.status_code == 200, wizard.text
+    assert wizard.json()["draft"]["state"] == "never"
+    assert neither.status_code == 422
+    assert elsewhere.status_code == 422
+    assert elsewhere.json()["detail"] == {"error": "invalid_scope"}
+    # Nothing is written.
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None and agent.guardrails == DEFAULT_SET
+
+
+async def test_interpret_endpoint_not_understood(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    from unittest.mock import patch
+
+    tenant, _dept, agent_id = await _seed(app_session)
+    with patch("oc8.copilot.guardrail_interpret.complete_with_fallback", _set_rule_answer(None)):
+        async with _http() as c:
+            r = await c.post(
+                "/api/v1/guardrails/interpret",
+                json={"connections": ["email"], "agentId": str(agent_id), "text": "Sei nett"},
+                headers=_h(tenant),
+            )
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"error": "not_understood"}
+
+
+async def test_interpret_endpoint_drops_a_field_the_catalog_does_not_offer(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    from unittest.mock import patch
+
+    tenant, _dept, agent_id = await _seed(app_session)
+    answer = {
+        "scope": {"connection": "email"},
+        "state": "inherit",
+        "conditions": [
+            {
+                "field": {"source": "capa", "key": "value_eur"},
+                "type": "number",
+                "op": "gt",
+                "value": 5,
+                "then": "never",
+            }
+        ],
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+    # The e-mail connection offers no amount: the model's rule is dropped.
+    with patch("oc8.copilot.guardrail_interpret.complete_with_fallback", _set_rule_answer(answer)):
+        async with _http() as c:
+            r = await c.post(
+                "/api/v1/guardrails/interpret",
+                json={
+                    "connections": ["email"],
+                    "agentId": str(agent_id),
+                    "text": "Teures bitte vermeiden",
+                },
+                headers=_h(tenant),
+            )
+    assert r.status_code == 422

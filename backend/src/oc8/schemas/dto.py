@@ -3161,6 +3161,18 @@ class GuardrailCatalogDTO(CamelModel):
     internal_domains: list[str] = []
 
 
+class GuardrailDraftDTO(CamelModel):
+    """A rule read from free text (`POST /guardrails/interpret`), never
+    accepted: `understood_as` is "Verstanden als …" (`de`, `en`), `via`
+    `instant` or `model`, `hints` codes the browser words
+    (`exact_address_deny`)."""
+
+    draft: RuleDTO
+    understood_as: dict[str, str]
+    via: str
+    hints: list[str] = []
+
+
 class RuleStatusDTO(CamelModel):
     id: str
     check: str

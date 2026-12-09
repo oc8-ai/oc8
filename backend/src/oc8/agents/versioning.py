@@ -424,7 +424,7 @@ async def publish_version(
     from oc8.guardrails.card_rule import retire_bridges
     from oc8.guardrails.status import took_effect
 
-    await took_effect(db, agent, payload, by=published_by)
+    await took_effect(db, agent, payload, by=published_by, version_no=version.version_no)
     # A card rule now in effect ends the personal approval its wait gave.
     await retire_bridges(db, agent, payload)
     # Inside this transaction, and last: the hooks may read the version row and

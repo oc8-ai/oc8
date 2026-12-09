@@ -1380,3 +1380,12 @@ class GuardrailCatalogRequest(CamelModel):
 
 class GuardrailCheckRequest(GuardrailCatalogRequest):
     rules: list[GuardrailRuleIn] = []
+
+
+class GuardrailInterpretRequest(GuardrailCatalogRequest):
+    """Free text to read as a rule (`POST /guardrails/interpret`), for the
+    agent or the department `GuardrailCatalogRequest` names; `scope_hint`
+    the scope the person is editing ("Gilt für")."""
+
+    text: str = Field(min_length=1, max_length=1000)
+    scope_hint: GuardrailScopeIn | None = None

@@ -1,5 +1,7 @@
-"""An agent's rules ("Was darf er?"): read and save them, and the action
-catalog and check the hire wizard uses before there is an agent.
+"""An agent's rules ("Was darf er?"): read and save them, the action
+catalog and check the hire wizard uses before there is an agent, and free
+text read as a rule (`POST /guardrails/interpret`: the instant parser, else
+the interpreter; a draft the person still accepts).
 
 Whoever may edit the agent may edit its rules (`api.deps.
 authorize_agent_write`, called first). A save writes the working copy; the
@@ -7,6 +9,11 @@ rules take effect with "publish this version", as every other behavioural
 field (`agents.versioning.publish_version`, which audits each rule that
 then takes effect as `agent.guardrail_rule.took_effect`). Every save is
 audited as `agent.guardrails.updated`.
+
+A save never waits for a check: statuses are settled in the background
+(`guardrails.status.schedule_refresh`, after the save commits), and the
+browser polls `GET`, which schedules the refresh again when a pending
+status went stale (`status.needs_refresh`).
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ from oc8.authz import pdp
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.copilot.guardrail_interpret import GuardrailNotUnderstood, interpret_rule_text
 from oc8.departments.repo import personal_content_hidden
 from oc8.guardrails.catalog import (
     ActionEntry,
@@ -46,11 +54,13 @@ from oc8.guardrails.catalog import (
     internal_domains,
 )
 from oc8.guardrails.evaluate import in_effect, kinds_of, rule_applies, static_state, stricter
+from oc8.guardrails.instant import parse_instant
 from oc8.guardrails.legacy import guardrails_json
 from oc8.guardrails.model import (
     STATE_RANK,
     GuardrailRule,
     GuardrailSet,
+    RuleScope,
     RuleStatus,
     State,
     parse_guardrails,
@@ -60,6 +70,7 @@ from oc8.guardrails.model import (
 from oc8.guardrails.runtime import assigned_policies
 from oc8.guardrails.status import (
     check_rule,
+    needs_refresh,
     schedule_refresh,
     stored_statuses,
     upsert_statuses,
@@ -73,6 +84,7 @@ from oc8.schemas.dto import (
     ConnectionActionsDTO,
     FieldOptionDTO,
     GuardrailCatalogDTO,
+    GuardrailDraftDTO,
     RuleDTO,
     RuleStatusDTO,
     RuleStatusInfoDTO,
@@ -80,6 +92,7 @@ from oc8.schemas.dto import (
 from oc8.schemas.requests import (
     GuardrailCatalogRequest,
     GuardrailCheckRequest,
+    GuardrailInterpretRequest,
     GuardrailSetRequest,
 )
 
@@ -299,6 +312,8 @@ async def get_agent_guardrails(
     may_edit = agent_write_allowed(
         kind=kind, department_id=agent.department_id, scope=actor.scope, authority=authority
     )
+    if await needs_refresh(db, agent):
+        schedule_refresh(agent.tenant_id, agent.id)
     return await guardrails_dto(db, agent, may_edit=may_edit)
 
 
@@ -350,7 +365,7 @@ async def put_agent_guardrails(
         },
         principal=principal,
     )
-    schedule_refresh(agent.tenant_id, agent.id)
+    schedule_refresh(agent.tenant_id, agent.id, db=db)
     return await guardrails_dto(db, agent, may_edit=True)
 
 
@@ -455,3 +470,68 @@ async def guardrail_check(
     catalog = await action_catalog(db, tenant_id=actor.principal.tenant_id, connections=connections)
     raws = [r.model_dump(by_alias=False, exclude_unset=True) for r in body.rules]
     return [_checked(i, raw, catalog) for i, raw in enumerate(raws)]
+
+
+def _scope_hint(raw: Any) -> RuleScope | None:
+    if raw is None:
+        return None
+    try:
+        hint = RuleScope.model_validate(raw.model_dump(by_alias=False, exclude_unset=True))
+    except ValidationError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_scope"}
+        ) from exc
+    if hint.own_action is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "stage_not_available"})
+    return hint
+
+
+@router.post("/guardrails/interpret", response_model=GuardrailDraftDTO)
+async def guardrail_interpret(
+    body: GuardrailInterpretRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> GuardrailDraftDTO:
+    """Free text read as a rule: the instant parser, else the interpreter
+    (a small model; it only proposes). Writes nothing; the draft is never
+    accepted. 422 `not_understood` when neither reads it. Scoped like the
+    catalog (`_writable_connections`)."""
+    tenant_id = actor.principal.tenant_id
+    connections = await _writable_connections(db, request, actor, body)
+    hint = _scope_hint(body.scope_hint)
+    if hint is not None and hint.connection is not None and hint.connection not in connections:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_scope"})
+    catalog = await action_catalog(db, tenant_id=tenant_id, connections=connections)
+    draft = parse_instant(
+        body.text,
+        catalog=catalog,
+        scope_hint=hint,
+        internal_domains=await internal_domains(db, tenant_id=tenant_id),
+    )
+    if draft is None:
+        # `_writable_connections` checked the agent: its model reads the text.
+        agent = await db.get(m.Agent, body.agent_id) if body.agent_id is not None else None
+        try:
+            draft = await interpret_rule_text(
+                db,
+                tenant_id=tenant_id,
+                model_agent=agent,
+                text=body.text,
+                catalog=catalog,
+                scope_hint=hint,
+            )
+        except GuardrailNotUnderstood as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"}
+            ) from exc
+    found = check_rule(draft.rule, catalog)
+    info = RuleStatusInfoDTO(check=found.check, detail=dict(found.detail))
+    return GuardrailDraftDTO(
+        draft=RuleDTO.model_validate(
+            {**draft.rule.model_dump(mode="json"), "status": info.model_dump(), "locked": False}
+        ),
+        understood_as={"de": draft.understood_as_de, "en": draft.understood_as_en},
+        via=draft.via,
+        hints=list(draft.hints),
+    )

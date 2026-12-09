@@ -22,6 +22,11 @@ slots are kept; the evaluator treats such a rule as doubt.
 
 `rule_hash` covers only what a rule DOES, so editing its text or accepting
 it does not invalidate a check status keyed by it.
+
+A text-only rule (`is_text_only`: only `text`, no state, conditions or
+limit) is what a person typed before it was understood. It is valid, never
+in effect, and its hash covers its text: what the interpreter proposed
+(`agent_guardrail_rule_status.interpretation`) is for that text.
 """
 
 from __future__ import annotations
@@ -171,9 +176,14 @@ class GuardrailRule(_Strict):
 
     @model_validator(mode="after")
     def _says_something(self) -> GuardrailRule:
-        if self.state is None and not self.conditions and self.limit is None:
-            raise ValueError("a rule without a state needs conditions or a limit")
+        if is_text_only(self) and not (self.text or "").strip():
+            raise ValueError("a rule without a state needs conditions, a limit or its text")
         return self
+
+
+def is_text_only(rule: GuardrailRule) -> bool:
+    """Only the person's words so far: no state, conditions or limit."""
+    return rule.state is None and not rule.conditions and rule.limit is None
 
 
 class GuardrailSet(_Strict):
@@ -376,12 +386,17 @@ _HASHED_FIELDS = frozenset(
 
 
 def _hash_input(rule: GuardrailRule) -> dict[str, Any]:
-    return rule.model_dump(mode="json", include=set(_HASHED_FIELDS), exclude_defaults=True)
+    out = rule.model_dump(mode="json", include=set(_HASHED_FIELDS), exclude_defaults=True)
+    if is_text_only(rule):
+        # Nothing else says what it is; no structured rule has this key.
+        out["text"] = rule.text
+    return out
 
 
 def rule_hash(rule: GuardrailRule) -> str:
     """sha256 hex over what the rule does: scope, state, conditions, limit and
     the two behaviour flags. Text, interpretation, acceptance, origin and id
-    are left out."""
+    are left out -- except the text of a text-only rule, which is all it
+    has."""
     canonical = json.dumps(_hash_input(rule), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()

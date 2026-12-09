@@ -1,0 +1,702 @@
+"""Free text to a rule, at once and without a model ("Verstanden als …").
+
+`parse_instant` reads the few shapes people type most -- amounts and
+ranges, recipient domains, a daily or hourly cap, a plain state -- in
+German or English, and returns a `RuleDraft`, never accepted: the person
+accepts it. Anything else (and anything ambiguous) returns None and goes to
+the interpreter (`copilot.guardrail_interpret.interpret_rule_text`). The
+browser runs a port of this parser on the same test vectors
+(`tests/guardrails/fixtures/instant_parse_cases.json`).
+
+Grammar (case-insensitive; an amount is `5000`, `5.000`, `5,000` or
+`5.000,50`, with `€`, `EUR` or `Euro` before or after -- a number without a
+currency is not an amount):
+
+- "bis / bis zu / up to X €" -> amount `lte X` -> auto, state approval;
+  "unter / below / under X €" the same with `lt`;
+- "über / above / over X €" -> `gt X` -> approval (`never` when the text
+  says nie), state None; "ab / from X €" the same with `gte`;
+- "zwischen X und Y € / between X and Y" -> `between [X, Y]` -> auto, state
+  approval;
+- "nur (an) @dom / nur an dom.tld / only to dom / nur an a@dom" ->
+  recipient `ends_with "@dom"` (`eq` for a whole address) -> auto, state
+  approval; "nur interne Empfänger / only internal recipients" the same
+  once per internal domain (none known: None);
+- "nie / nicht an @dom / never to a@dom" -> recipient -> never, state
+  None. A whole address only catches its `+tag` subaddresses, so the draft
+  carries the hint `exact_address_deny` (a domain or an allow-list is the
+  robust form);
+- "höchstens N pro Tag / Stunde", "at most / max N per day / hour" ->
+  `limit {max N, per}` on a connection, state None;
+- the state words alone: "nie / niemals / never" -> never, "nur mit
+  Freigabe / always ask / only with approval" -> approval, "selbstständig /
+  on its own" -> auto. With an allow shape "nie" makes the state never
+  ("bis 5000 € selbst, darüber nie"). A negated "on its own" ("nicht
+  selbstständig", "nie ohne Freigabe") means approval; with an allow shape
+  it is unclear which side it negates, so None.
+
+Fields. The amount is the scope's only capa number field (`value_eur`
+first, else exactly one capa number attribute). The recipient is the text
+arg field `to`, `recipient`, `recipients`, `email`, `cc` or `bcc`; an
+allow-list needs exactly one of them (it could not hold the others), a
+deny-list names each. Address rules use only the forms the evaluator reads
+safely: `ends_with "@domain"` or `eq` with a whole address, lowercase ASCII.
+
+Scope: `scope_hint`, else the one connection the text names by label or
+name, else every action. A limit needs a connection: the hint's (its tool,
+or the tools of its kind, become the limit's tools) or the named one.
+
+Every draft passes `status.check_rule` as `checkable`; anything else is
+None. One shape per text: two, an exception ("außer", "except"), a sum
+over time ("pro Monat", "insgesamt") or a second amount or address left
+over is None.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from oc8.guardrails.addresses import ascii_lower, has_at_lookalike, normalised_address
+from oc8.guardrails.catalog import ConnectionActions, FieldOption, scope_actions, scope_fields
+from oc8.guardrails.facts import VALUE_EUR
+from oc8.guardrails.model import (
+    ActionKind,
+    GuardrailRule,
+    Op,
+    RuleCondition,
+    RuleLimit,
+    RuleScope,
+    State,
+)
+
+#: The hint on a deny of a whole address (decision 7).
+EXACT_ADDRESS_DENY = "exact_address_deny"
+
+#: The longest text the parser reads; longer text goes to the interpreter.
+_MAX_TEXT = 500
+
+
+@dataclass(frozen=True)
+class RuleDraft:
+    """A rule read from free text, never accepted, with what it was
+    understood as; `hints` are codes the browser words."""
+
+    rule: GuardrailRule
+    understood_as_de: str
+    understood_as_en: str
+    via: Literal["instant", "model"]
+    hints: tuple[str, ...] = field(default=())
+
+
+# -- the words ----------------------------------------------------------------------
+
+_I = re.IGNORECASE
+
+_NUM = r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:[.,]\d{1,2})?"
+_CUR = r"(?:€|\beuros?\b|\beur\b)"
+_AMT = rf"(?:{_CUR}\s?)?(?<![\d.,])(?:{_NUM})(?![\d])(?:\s?{_CUR})?"
+
+_UPPER = re.compile(
+    rf"\b(?P<w>bis zu|bis|up to|höchstens|hoechstens|maximal|max\.?|at most|unter|below|under|"
+    rf"less than|weniger als)\s+(?P<a>{_AMT})",
+    _I,
+)
+_LOWER = re.compile(
+    rf"\b(?P<w>über|ueber|ab|above|over|from|more than|mehr als)\s+(?P<a>{_AMT})", _I
+)
+_BETWEEN = re.compile(
+    rf"\b(?:zwischen|between)\s+(?P<a>{_AMT})\s+(?:und|and|-)\s+(?P<b>{_AMT})", _I
+)
+_LIMIT = re.compile(
+    r"\b(?:höchstens|hoechstens|maximal|max\.?|at most|no more than|up to|bis zu)\s+"
+    r"(?P<n>\d+)\s+(?:[^\s\d]+\s+)?(?:pro|per|je|am|a|an|each)\s+"
+    r"(?P<per>tag|stunde|day|hour)\b",
+    _I,
+)
+_INTERNAL = re.compile(
+    r"\b(?:nur\s+(?:an\s+)?interne\s+empfänger|nur\s+intern\b|"
+    r"only\s+(?:to\s+)?internal\s+recipients|internal\s+recipients\s+only|internal\s+only)",
+    _I,
+)
+#: An address, `@domain` or a bare domain: lowercase ASCII LDH only.
+_LDH = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_TARGET = (
+    rf"(?<![\w\"'.+\-@])(?:[a-z0-9!#$%&*+/=?^_`{{|}}~-]+(?:\.[a-z0-9!#$%&*+/=?^_`{{|}}~-]+)*"
+    rf"@{_LDH}(?:\.{_LDH})+|@{_LDH}(?:\.{_LDH})+|{_LDH}(?:\.{_LDH})*\.[a-z]{{2,}})(?![\w@\-])"
+)
+_TARGETS = rf"{_TARGET}(?:\s*(?:,|\bund\b|\band\b|\boder\b|\bor\b)\s*{_TARGET})*"
+_RECIPIENT = re.compile(
+    rf"(?:\b(?P<only>nur|only|ausschließlich|ausschliesslich|exclusively)\s+)?"
+    rf"(?:\b(?P<to>an|to|nach)\s+)?(?P<t>{_TARGETS})",
+    _I,
+)
+_ONE_TARGET = re.compile(_TARGET, _I)
+#: What the grammar cannot hold: an exception, or a sum over time ("bis
+#: 5.000 € pro Monat" is no per-call amount).
+_UNSUPPORTED = re.compile(
+    r"\b(?:außer|ausser|except|unless|es sei denn|sofern nicht|insgesamt|in total|in summe|"
+    r"total|summe|sum)\b",
+    _I,
+)
+_PER_PERIOD = re.compile(
+    r"\b(?:pro|per|je|im|in the|a|an|each)\s+(?:tag|stunde|woche|monat|jahr|day|hour|week|"
+    r"month|year)\b",
+    _I,
+)
+
+#: Phrases read before the single state words, so "ohne Freigabe" is not
+#: read as "Freigabe".
+_APPROVAL_PHRASES = re.compile(
+    r"\b(?:(?:nicht|nie|niemals) ohne (?:freigabe|zu fragen)|(?:not|never) without "
+    r"(?:approval|asking)|nur mit freigabe|only with approval|always ask|immer fragen|"
+    r"mit freigabe|with approval)\b",
+    _I,
+)
+#: "nicht selbstständig": a negated "on its own". Approval where it holds a
+#: call; with an allow shape it is unclear which side it negates.
+_NEGATED_AUTO = re.compile(
+    r"\b(?:nicht|nie|niemals|not|never)\s+(?:selbstständig|selbständig|selbststaendig|"
+    r"selbstaendig|selbst|allein|alleine|automatisch|on its own|by itself|automatically)\b",
+    _I,
+)
+_AUTO_PHRASES = re.compile(
+    r"\b(?:ohne freigabe|without approval|ohne zu fragen|without asking|on its own|by itself)\b",
+    _I,
+)
+_NEVER_WORDS = re.compile(r"\b(?:nie|niemals|never|nicht|not|keine?|no)\b", _I)
+_APPROVAL_WORDS = re.compile(
+    r"\b(?:freigabe|fragen|frag|nachfragen|rückfrage|ask|approval|genehmigung)\b", _I
+)
+_AUTO_WORDS = re.compile(
+    r"\b(?:selbstständig|selbständig|selbststaendig|selbstaendig|selbst|allein|alleine|"
+    r"automatisch|automatically)\b",
+    _I,
+)
+
+#: The arg fields that carry recipients; an allow-list needs exactly one.
+_RECIPIENT_PATHS: frozenset[str] = frozenset(
+    {"to", "recipient", "recipients", "email", "cc", "bcc"}
+)
+_RECIPIENT_DOMAIN_KEY = "recipient_domain"
+
+
+#: Shapes that let a call run on its own under a condition.
+_ALLOW_SHAPES: frozenset[str] = frozenset({"upper", "between", "allow", "internal"})
+
+
+@dataclass(frozen=True)
+class _Shape:
+    kind: Literal["upper", "lower", "between", "allow", "deny", "internal", "limit"]
+    start: int
+    end: int
+    op: Op | None = None
+    values: tuple[Any, ...] = ()
+
+
+def _number(raw: str) -> float | int | None:
+    """An amount as German or English writes it (module docstring)."""
+    text = raw.strip()
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?", text):
+        text = text.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?", text):
+        text = text.replace(",", "")
+    else:
+        text = text.replace(",", ".")
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return int(value) if value.is_integer() else value
+
+
+def _amount(raw: str) -> float | int | None:
+    """The number of an amount phrase that names its currency, else None."""
+    if not re.search(_CUR, raw, _I):
+        return None
+    found = re.search(rf"(?<![\d.,])(?:{_NUM})(?![\d])", raw)
+    return _number(found.group(0)) if found else None
+
+
+def _targets(raw: str) -> list[str] | None:
+    """Each address or domain of a target list, as a condition value:
+    `@domain` or a whole address, lowercase ASCII; None when one does not
+    parse."""
+    out: list[str] = []
+    for found in _ONE_TARGET.finditer(raw):
+        token = ascii_lower(found.group(0))
+        if "@" in token and not token.startswith("@"):
+            address = normalised_address(token)
+            if address is None:
+                return None
+            value = address
+        else:
+            domain = token.removeprefix("@")
+            if normalised_address(f"x@{domain}") is None:
+                return None
+            value = f"@{domain}"
+        if value not in out:
+            out.append(value)
+    return out or None
+
+
+def _shapes(text: str) -> list[_Shape] | None:
+    """Every shape the text holds, or None when one of them is malformed."""
+    found: list[_Shape] = []
+    for m in _LIMIT.finditer(text):
+        if re.search(_CUR, m.group(0), _I):
+            continue  # an amount over time, not a count
+        per = m.group("per").lower()
+        found.append(
+            _Shape(
+                "limit",
+                m.start(),
+                m.end(),
+                values=(int(m.group("n")), "day" if per in ("tag", "day") else "hour"),
+            )
+        )
+    for m in _BETWEEN.finditer(text):
+        a, b = m.group("a"), m.group("b")
+        if not re.search(_CUR, a + " " + b, _I):
+            continue
+        low, high = _number(re.sub(_CUR, "", a, flags=_I)), _number(re.sub(_CUR, "", b, flags=_I))
+        if low is None or high is None or not low < high:
+            return None
+        found.append(_Shape("between", m.start(), m.end(), "between", (low, high)))
+    for pattern, kind in ((_UPPER, "upper"), (_LOWER, "lower")):
+        for m in pattern.finditer(text):
+            value = _amount(m.group("a"))
+            if value is None:
+                continue
+            word = m.group("w").lower()
+            op: Op
+            if kind == "upper":
+                op = (
+                    "lt"
+                    if word in ("unter", "below", "under", "less than", "weniger als")
+                    else "lte"
+                )
+            else:
+                op = "gte" if word in ("ab", "from") else "gt"
+            found.append(_Shape(kind, m.start(), m.end(), op, (value,)))  # type: ignore[arg-type]
+    for m in _INTERNAL.finditer(text):
+        found.append(_Shape("internal", m.start(), m.end()))
+    for m in _RECIPIENT.finditer(text):
+        raw = m.group("t")
+        if m.group("to") is None and "@" not in raw:
+            continue  # a bare domain needs "an" / "to" before it
+        targets = _targets(raw)
+        if targets is None:
+            return None
+        kind = "allow" if m.group("only") else "deny"
+        found.append(_Shape(kind, m.start(), m.end(), values=tuple(targets)))  # type: ignore[arg-type]
+    # A shape inside another one's span is part of it (the between's bounds).
+    kept = [
+        s
+        for s in found
+        if not any(o is not s and o.start <= s.start and s.end <= o.end and o != s for o in found)
+    ]
+    return sorted(kept, key=lambda s: s.start)
+
+
+def _without(text: str, shape: _Shape | None) -> str:
+    if shape is None:
+        return text
+    return text[: shape.start] + " " + text[shape.end :]
+
+
+@dataclass(frozen=True)
+class _States:
+    never: bool
+    approval: bool
+    auto: bool
+    negated_auto: bool
+
+
+def _states(rest: str) -> _States:
+    approval = bool(_APPROVAL_PHRASES.search(rest))
+    rest = _APPROVAL_PHRASES.sub(" ", rest)
+    negated_auto = bool(_NEGATED_AUTO.search(rest))
+    rest = _NEGATED_AUTO.sub(" ", rest)
+    auto = bool(_AUTO_PHRASES.search(rest))
+    rest = _AUTO_PHRASES.sub(" ", rest)
+    return _States(
+        never=bool(_NEVER_WORDS.search(rest)),
+        approval=approval or bool(_APPROVAL_WORDS.search(rest)),
+        auto=auto or bool(_AUTO_WORDS.search(rest)),
+        negated_auto=negated_auto,
+    )
+
+
+# -- scope and fields ---------------------------------------------------------------
+
+
+def _names(text: str, conn: ConnectionActions) -> bool:
+    for name in {conn.label, conn.connection}:
+        if name and re.search(rf"(?<![\w-]){re.escape(ascii_lower(name))}(?![\w-])", text, _I):
+            return True
+    return False
+
+
+def _named_scope(text: str, catalog: Sequence[ConnectionActions]) -> RuleScope | None:
+    """The one connection the text names; `{}` for none, None for several."""
+    named = [c for c in catalog if _names(text, c)]
+    if len(named) > 1:
+        return None
+    return RuleScope(connection=named[0].connection) if named else RuleScope()
+
+
+def _limit_scope(
+    text: str, catalog: Sequence[ConnectionActions], hint: RuleScope | None
+) -> tuple[RuleScope, list[str] | None] | None:
+    if hint is None:
+        named = _named_scope(text, catalog)
+        if named is None or named.connection is None:
+            return None
+        return named, None
+    if hint.connection is None:
+        return None
+    scope = RuleScope(connection=hint.connection)
+    if hint.tool is not None:
+        return scope, [hint.tool]
+    if hint.kind is None and not hint.except_tools:
+        return scope, None
+    conn = next((c for c in catalog if c.connection == hint.connection), None)
+    tools = [a.tool for a in scope_actions(hint, conn)] if conn is not None else []
+    return (scope, tools) if tools else None
+
+
+def _amount_field(fields: Sequence[FieldOption]) -> FieldOption | None:
+    numbers = [f for f in fields if f.type == "number" and f.ref.source == "capa"]
+    euro = [f for f in numbers if f.ref.key == VALUE_EUR]
+    if euro:
+        return euro[0]
+    return numbers[0] if len(numbers) == 1 else None
+
+
+def _recipient_fields(fields: Sequence[FieldOption]) -> list[FieldOption] | None:
+    """The recipient fields of the scope; None when one cannot take an
+    address rule (a capa `recipient_domain` holds bare domains)."""
+    out: list[FieldOption] = []
+    for f in fields:
+        if f.ref.source == "capa" and f.ref.key == _RECIPIENT_DOMAIN_KEY:
+            return None
+        if f.ref.source == "arg" and (f.ref.path or "").lower() in _RECIPIENT_PATHS:
+            if f.type != "text":
+                return None
+            out.append(f)
+    return out
+
+
+# -- reading it back ----------------------------------------------------------------
+
+_STATE_DE: dict[str, str] = {"auto": "selbstständig", "approval": "mit Freigabe", "never": "nie"}
+_STATE_EN: dict[str, str] = {"auto": "on its own", "approval": "with approval", "never": "never"}
+_OP_DE: dict[str, str] = {
+    "gt": "über",
+    "gte": "ab",
+    "lt": "unter",
+    "lte": "bis",
+    "eq": "ist",
+    "neq": "ist nicht",
+    "ends_with": "endet auf",
+    "contains": "enthält",
+    "one_of": "ist einer von",
+    "not_one_of": "ist keiner von",
+    "before": "vor",
+    "after": "nach",
+}
+_OP_EN: dict[str, str] = {
+    "gt": "over",
+    "gte": "from",
+    "lt": "under",
+    "lte": "up to",
+    "eq": "is",
+    "neq": "is not",
+    "ends_with": "ends with",
+    "contains": "contains",
+    "one_of": "is one of",
+    "not_one_of": "is none of",
+    "before": "before",
+    "after": "after",
+}
+_KIND_DE: dict[ActionKind, str] = {
+    "read": "Alles, was liest",
+    "change": "Alles, was etwas ändert",
+    "write": "Alles, was schreibt",
+    "outward": "Alles, was nach außen geht",
+    "delete": "Alles, was löscht",
+}
+_KIND_EN: dict[ActionKind, str] = {
+    "read": "Everything that reads",
+    "change": "Everything that changes something",
+    "write": "Everything that writes",
+    "outward": "Everything that goes outward",
+    "delete": "Everything that deletes",
+}
+
+
+def _euro(value: Any, *, de: bool) -> str:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return str(value)
+    whole = float(value).is_integer()
+    text = f"{value:,.0f}" if whole else f"{value:,.2f}"
+    if de:
+        text = text.replace(",", "\x00").replace(".", ",").replace("\x00", ".")
+        return f"{text} €"
+    return f"€{text}"
+
+
+def _value(cond: RuleCondition, *, de: bool) -> str:
+    euro = cond.field.source == "capa" and cond.field.key == VALUE_EUR
+
+    def one(v: Any) -> str:
+        return _euro(v, de=de) if euro else str(v)
+
+    if cond.op == "between" and isinstance(cond.value, list) and len(cond.value) == 2:
+        low, high = one(cond.value[0]), one(cond.value[1])
+        return f"zwischen {low} und {high}" if de else f"between {low} and {high}"
+    if cond.op == "within_days":
+        return f"innerhalb von {cond.value} Tagen" if de else f"within {cond.value} days"
+    if isinstance(cond.value, list):
+        listed = ", ".join(one(v) for v in cond.value)
+    else:
+        listed = one(cond.value)
+    word = (_OP_DE if de else _OP_EN)[cond.op]
+    return f"{word} {listed}"
+
+
+def _scope_text(scope: RuleScope, catalog: Sequence[ConnectionActions], *, de: bool) -> str:
+    conn = next((c for c in catalog if c.connection == scope.connection), None)
+    conn_label = conn.label if conn is not None else (scope.connection or "")
+    if scope.tool is not None:
+        action = (
+            next((a for a in conn.actions if a.tool == scope.tool), None)
+            if conn is not None
+            else None
+        )
+        return f"{action.label if action else scope.tool} ({conn_label})"
+    if scope.kind is not None:
+        kind = (_KIND_DE if de else _KIND_EN)[scope.kind]
+        text = f"{kind} ({conn_label})" if scope.connection else kind
+    elif scope.connection is not None:
+        text = f"Alle Aktionen von {conn_label}" if de else f"Every action of {conn_label}"
+    else:
+        text = "Alle Aktionen" if de else "Every action"
+    if scope.except_tools:
+        text += (" außer " if de else " except ") + ", ".join(scope.except_tools)
+    return text
+
+
+def understood_as(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> tuple[str, str]:
+    """What `rule` does, in German and in English, worded from the rule
+    itself -- never from a model's prose -- so the person accepts what
+    runs."""
+    labels = {
+        (f.ref.source, f.ref.path or f.ref.key): f.label for f in scope_fields(rule.scope, catalog)
+    }
+    out: list[str] = []
+    for de in (True, False):
+        states = _STATE_DE if de else _STATE_EN
+        parts: list[str] = []
+        for cond in rule.conditions:
+            label = labels.get(
+                (cond.field.source, cond.field.path or cond.field.key),
+                cond.field.path or cond.field.key or "?",
+            )
+            then = cond.then or rule.state
+            said = states[then] if then is not None else ("wie bisher" if de else "as before")
+            parts.append(f"{'wenn' if de else 'if'} {label} {_value(cond, de=de)}: {said}")
+        if rule.limit is not None:
+            per = {"day": ("Tag", "day"), "hour": ("Stunde", "hour")}[rule.limit.per]
+            tools = f" ({', '.join(rule.limit.tools)})" if rule.limit.tools else ""
+            parts.append(
+                f"höchstens {rule.limit.max} pro {per[0]}{tools}"
+                if de
+                else f"at most {rule.limit.max} per {per[1]}{tools}"
+            )
+        if rule.state is not None:
+            if rule.conditions:
+                parts.append(f"{'sonst' if de else 'otherwise'} {states[rule.state]}")
+            else:
+                parts.append(states[rule.state])
+        out.append(f"{_scope_text(rule.scope, catalog, de=de)}: " + "; ".join(parts))
+    return out[0], out[1]
+
+
+def draft_hints(rule: GuardrailRule) -> tuple[str, ...]:
+    """The hints a draft carries: a deny of a whole address catches only
+    its `+tag` subaddresses (decision 7)."""
+    for cond in rule.conditions:
+        then = cond.then or rule.state
+        if (
+            then == "never"
+            and cond.op in ("eq", "one_of")
+            and any(
+                isinstance(v, str) and "@" in v and not v.startswith("@")
+                for v in (cond.value if isinstance(cond.value, list) else [cond.value])
+            )
+        ):
+            return (EXACT_ADDRESS_DENY,)
+    return ()
+
+
+# -- the parser ---------------------------------------------------------------------
+
+
+def _new_id() -> str:
+    return f"r-{uuid.uuid4().hex[:12]}"
+
+
+def _conditions(
+    shape: _Shape,
+    fields: Sequence[FieldOption],
+    then: State,
+    internal_domains: Sequence[str],
+) -> list[RuleCondition] | None:
+    if shape.kind in ("upper", "lower", "between"):
+        amount = _amount_field(fields)
+        if amount is None or shape.op is None:
+            return None
+        value: Any = list(shape.values) if shape.op == "between" else shape.values[0]
+        return [RuleCondition(field=amount.ref, type="number", op=shape.op, value=value, then=then)]
+    recipients = _recipient_fields(fields)
+    if not recipients:
+        return None
+    if shape.kind == "internal":
+        values = []
+        for domain in internal_domains:
+            clean = ascii_lower(domain.strip()).removeprefix("@")
+            if normalised_address(f"x@{clean}") is None:
+                return None
+            if f"@{clean}" not in values:
+                values.append(f"@{clean}")
+        if not values:
+            return None
+    else:
+        values = [str(v) for v in shape.values]
+    if shape.kind in ("allow", "internal") and len(recipients) != 1:
+        return None  # an allow-list on one field cannot hold the others
+    return [
+        RuleCondition(
+            field=f.ref,
+            type="text",
+            op="ends_with" if v.startswith("@") else "eq",
+            value=v,
+            then=then,
+        )
+        for f in recipients
+        for v in values
+    ]
+
+
+def parse_instant(
+    text: str,
+    *,
+    catalog: Sequence[ConnectionActions],
+    scope_hint: RuleScope | None,
+    internal_domains: Sequence[str],
+) -> RuleDraft | None:
+    """`text` as a rule draft, or None for the interpreter; see the module
+    docstring."""
+    from oc8.guardrails.status import check_rule
+
+    raw = text.strip()
+    if not raw or len(raw) > _MAX_TEXT or has_at_lookalike(raw):
+        return None
+    norm = ascii_lower(unicodedata.normalize("NFC", raw))
+    if _UNSUPPORTED.search(norm):
+        return None
+    shapes = _shapes(norm)
+    if shapes is None or len(shapes) > 1:
+        return None
+    shape = shapes[0] if shapes else None
+    rest = _without(norm, shape)
+    if re.search(_CUR, rest, _I) or "@" in rest or _PER_PERIOD.search(rest):
+        return None
+    says = _states(rest)
+    if says.negated_auto and shape is not None and shape.kind in _ALLOW_SHAPES:
+        return None  # "bis 5000 € nicht selbstständig": which side?
+    if says.negated_auto:
+        says = _States(says.never, True, says.auto, False)
+
+    scope: RuleScope | None
+    limit: RuleLimit | None = None
+    conditions: list[RuleCondition] = []
+    state: State | None
+    if shape is not None and shape.kind == "limit":
+        found = _limit_scope(norm, catalog, scope_hint)
+        if found is None or sum((says.never, says.approval, says.auto)) > 1:
+            return None
+        scope, tools = found
+        limit = RuleLimit(max=int(shape.values[0]), per=shape.values[1], tools=tools)
+        state = (
+            "never"
+            if says.never
+            else "approval"
+            if says.approval
+            else "auto"
+            if says.auto
+            else None
+        )
+    else:
+        scope = scope_hint if scope_hint is not None else _named_scope(norm, catalog)
+        if scope is None:
+            return None
+        fields = scope_fields(scope, catalog)
+        if shape is None:
+            if sum((says.never, says.approval, says.auto)) != 1:
+                return None
+            state = "never" if says.never else "approval" if says.approval else "auto"
+        elif shape.kind in _ALLOW_SHAPES:
+            state = "never" if says.never else "approval"
+            found_conditions = _conditions(shape, fields, "auto", internal_domains)
+            if found_conditions is None:
+                return None
+            conditions = found_conditions
+        else:  # lower, deny: what holds the call, and what else runs
+            if shape.kind == "deny" and not says.never:
+                return None  # "an @firma.de" alone says neither only nor never
+            if says.never:
+                then: State = "never"
+            elif says.approval or not says.auto:
+                then = "approval" if shape.kind == "lower" else "never"
+            else:
+                return None  # "über 1.000 € selbstständig": which way?
+            if says.auto and (says.never or says.approval):
+                state = "auto"  # "über 1.000 € fragen, sonst selbstständig"
+            elif says.never and says.approval:
+                state = "approval"  # "über 10.000 € nie, sonst mit Freigabe"
+            else:
+                state = None
+            found_conditions = _conditions(shape, fields, then, internal_domains)
+            if found_conditions is None:
+                return None
+            conditions = found_conditions
+    try:
+        rule = GuardrailRule(
+            id=_new_id(),
+            scope=scope,
+            state=state,
+            conditions=conditions,
+            limit=limit,
+            text=raw,
+            accepted=False,
+            origin="user",
+        )
+    except ValueError:
+        return None
+    if check_rule(rule, catalog).check != "checkable":
+        return None
+    de, en = understood_as(rule, catalog)
+    return RuleDraft(
+        rule=rule.model_copy(update={"understood_as": de}),
+        understood_as_de=de,
+        understood_as_en=en,
+        via="instant",
+        hints=draft_hints(rule),
+    )

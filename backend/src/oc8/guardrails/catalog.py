@@ -16,6 +16,13 @@ condition can compare, plus the admin's locked rows.
   boolean and enum properties -- only when a listing is at hand
   (`schema_known`); without one the form offers only the capa fields.
 
+What a rule on a scope can compare (`scope_fields`), shared by the check
+(`status.check_rule`) and the instant parser: on one action, its fields; on
+a connection (or a kind of its actions), the connection's own fields and
+those of every action in scope; on a scope without a connection, only the
+fields every connection in scope offers -- strict, so a rule wider than a
+connection never silently does nothing where a field is missing.
+
 Admin rows (`admin_rows`) are a personal agent's closed department frame,
 shown locked as "Vom Admin festgelegt": the floor no agent rule loosens
 (`evaluate.floor_verdict`). Each row's `note` is a short code the browser
@@ -45,7 +52,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.authz import pdp
-from oc8.guardrails.facts import VALUE_EUR
+from oc8.guardrails.evaluate import kinds_of
+from oc8.guardrails.facts import VALUE_EUR, field_key
 from oc8.guardrails.model import (
     UI_OPS_BY_TYPE,
     ActionKind,
@@ -53,6 +61,7 @@ from oc8.guardrails.model import (
     FieldType,
     GuardrailSet,
     Op,
+    RuleScope,
     State,
 )
 
@@ -277,6 +286,50 @@ def build_connection_actions(
         connection_fields=tuple(connection_fields),
         schema_known=listing is not None,
     )
+
+
+def scope_actions(scope: RuleScope, conn: ConnectionActions) -> list[ActionEntry]:
+    """The actions of `conn` a rule on `scope` covers (pure)."""
+    out: list[ActionEntry] = []
+    for action in conn.actions:
+        if scope.tool is not None and action.tool != scope.tool:
+            continue
+        if action.tool in scope.except_tools:
+            continue
+        if scope.kind is not None and scope.kind not in kinds_of(action.tier, action.right):
+            continue
+        out.append(action)
+    return out
+
+
+def _offered(scope: RuleScope, conn: ConnectionActions) -> dict[tuple[str, str], FieldOption]:
+    actions = scope_actions(scope, conn)
+    out: dict[tuple[str, str], FieldOption] = {}
+    if scope.tool is None:
+        out.update((field_key(f.ref), f) for f in conn.connection_fields)
+    for action in actions:
+        for option in action.fields:
+            out.setdefault(field_key(option.ref), option)
+    return out
+
+
+def scope_fields(scope: RuleScope, catalog: Sequence[ConnectionActions]) -> list[FieldOption]:
+    """The condition fields a rule on `scope` can use (module docstring);
+    none when the catalog does not know the scope."""
+    if scope.connection is not None:
+        conn = next((c for c in catalog if c.connection == scope.connection), None)
+        return list(_offered(scope, conn).values()) if conn is not None else []
+    # A connection whose actions are unknown may hold some in scope: it counts.
+    in_scope = [c for c in catalog if not c.actions or scope_actions(scope, c)]
+    if not in_scope:
+        return []
+    offers = [_offered(scope, c) for c in in_scope]
+    first = offers[0]
+    return [
+        option
+        for key, option in first.items()
+        if all(other.get(key) is not None and other[key].type == option.type for other in offers)
+    ]
 
 
 async def _manifest_row(
