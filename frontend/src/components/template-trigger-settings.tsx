@@ -8,6 +8,7 @@
 // (the channels a bot can see) are read through the login chosen for the
 // capa, and typed where that login cannot be asked.
 import { Zap } from "lucide-react";
+import { fill } from "@/components/connections/texts";
 
 import { eventSourceName } from "@/components/polled-event-trigger";
 import {
@@ -119,13 +120,16 @@ export function TemplateTriggerList({
         {rows
           .filter((row) => !withForm(row))
           .map((row) => (
-            <li key={row.index} className="flex items-center gap-1.5">
-              <Zap className="h-3.5 w-3.5 text-primary" />{" "}
-              {row.trigger.kind === "event"
-                ? `${row.trigger.taskText} (${row.trigger.source ?? ""}: ${row.trigger.eventType ?? ""})`
-                : row.trigger.kind === "webhook"
-                  ? `${row.trigger.taskText} (${t("Webhook, with a new address", "Webhook, mit neuer Adresse")})`
-                  : `${row.trigger.taskText} (${row.trigger.cronExpression ?? ""})`}
+            <li key={row.index}>
+              <span className="flex items-center gap-1.5">
+                <Zap className="h-3.5 w-3.5 text-primary" />{" "}
+                {row.trigger.kind === "event"
+                  ? `${row.trigger.taskText} (${row.trigger.source ?? ""}: ${row.trigger.eventType ?? ""})`
+                  : row.trigger.kind === "webhook"
+                    ? `${row.trigger.taskText} (${t("Webhook, with a new address", "Webhook, mit neuer Adresse")})`
+                    : `${row.trigger.taskText} (${row.trigger.cronExpression ?? ""})`}
+              </span>
+              <Precondition text={row.trigger.precondition} />
             </li>
           ))}
       </ul>
@@ -144,6 +148,7 @@ export function TemplateTriggerList({
               <Zap className="h-3.5 w-3.5 text-primary" /> {title}
             </legend>
             <p className="text-[11px] text-muted-foreground">{row.trigger.taskText}</p>
+            <Precondition text={row.trigger.precondition} />
             <TriggerSettingsForm
               login={loginFor(row.event.source)}
               event={row.event}
@@ -163,5 +168,16 @@ export function TemplateTriggerList({
         </p>
       )}
     </div>
+  );
+}
+
+/** A copied event trigger's condition, read-only, on one line. */
+function Precondition({ text }: { text?: string | null }) {
+  const t = useT();
+  if (!text?.trim()) return null;
+  return (
+    <p className="truncate pl-5 text-[11px] text-muted-foreground" title={text}>
+      {fill(t("Only if: {condition}", "Nur wenn: {condition}"), { condition: text })}
+    </p>
   );
 }

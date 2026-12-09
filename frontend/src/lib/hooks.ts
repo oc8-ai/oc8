@@ -1217,6 +1217,9 @@ export interface TemplateTriggerPreview {
   /** An event trigger's settings as the template writes them (each a
    *  string): what the wizard's form for it starts with. */
   config?: Record<string, string> | null;
+  /** A copied event trigger's condition, as its source words it: shown,
+   *  carried over as it is. */
+  precondition?: string | null;
 }
 /** The settings the person hiring filled in for one template trigger, named
  *  by its position in the template's `agent.triggers`. */

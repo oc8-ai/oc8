@@ -71,6 +71,14 @@ export function useTemplateCatalog(view: CatalogView, enabled = true, q?: string
   });
 }
 
+/** What a copy of an agent leaves out. `rules` comes with the preview and
+ *  the hire only (it depends on the target department). */
+export interface CopyDropped {
+  knowledge: number;
+  skills: number;
+  rules?: number;
+}
+
 /** What a copy of an agent fills the hire wizard with, for one target
  *  department (`GET /agents/{id}/hire-copy/preview`). */
 export interface AgentCopyPreviewDTO {
@@ -83,7 +91,9 @@ export interface AgentCopyPreviewDTO {
   triggerToken: string | null;
   /** Every login is optional; availability is for the department asked. */
   connectionsOptional: TemplateConnectionDTO[];
-  dropped: { knowledge: number; skills: number };
+  /** What the copy leaves out: knowledge and skills the hirer may not use,
+   *  and the source's rules that do not fit the department asked. */
+  dropped: CopyDropped;
   /** The model the copy runs on unless the hire picks another; null is the
    *  organisation's default. */
   modelConfigId: string | null;
@@ -119,7 +129,7 @@ export interface HireCopyBody extends HireOverridesBody {
 export interface HireCopyResult {
   agentId: string;
   triggersOff?: TriggerOffDTO[];
-  dropped: { knowledge: number; skills: number };
+  dropped: CopyDropped;
 }
 
 /** Hire a copy of an agent (`POST /agents/{id}/hire-copy`). */
@@ -170,11 +180,25 @@ function isNotFound(err: unknown): boolean {
 }
 
 /** "2 knowledge sources, 1 skills not carried over — no access", a zero
- *  part left out; "" when nothing is left out. */
-export function droppedNote(
-  dropped: { knowledge: number; skills: number },
-  t: (en: string, de?: string) => string,
-): string {
+ *  part left out, then -- as a sentence of its own -- the source's rules
+ *  that do not fit; "" when nothing is left out. */
+export function droppedNote(dropped: CopyDropped, t: (en: string, de?: string) => string): string {
+  const notes = [accessNote(dropped, t), rulesNote(dropped.rules ?? 0, t)];
+  return notes.filter(Boolean).join(" · ");
+}
+
+function rulesNote(rules: number, t: (en: string, de?: string) => string): string {
+  if (rules <= 0) return "";
+  return fill(
+    t(
+      "{rules} rules not carried over — they do not fit this department.",
+      "{rules} Regeln nicht übernommen — sie passen nicht zu dieser Abteilung.",
+    ),
+    { rules: String(rules) },
+  );
+}
+
+function accessNote(dropped: CopyDropped, t: (en: string, de?: string) => string): string {
   const values = { knowledge: String(dropped.knowledge), skills: String(dropped.skills) };
   if (dropped.knowledge > 0 && dropped.skills > 0)
     return fill(

@@ -17,7 +17,9 @@ const m = vi.hoisted(() => ({
   catalog: [] as unknown[],
   german: false,
   openMine: vi.fn(),
+  openMineAsync: vi.fn(),
   personalDept: null as null | Record<string, unknown>,
+  departments: [] as unknown[],
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -87,7 +89,7 @@ const IVY_PREVIEW = {
   triggers: [{ kind: "cron", taskText: "Check the invoices", cronExpression: "0 8 * * 1-5" }],
   triggerToken: "tt1",
   connectionsOptional: [ODOO],
-  dropped: { knowledge: 2, skills: 1 },
+  dropped: { knowledge: 2, skills: 1, rules: 1 },
   modelConfigId: "m2",
   modelName: "Claude",
 };
@@ -111,12 +113,12 @@ vi.mock("@/lib/hooks", () => ({
   useCreateCredential: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCreateMcpLogin: () => ({ mutateAsync: vi.fn() }),
   useDepartmentTools: () => ({ data: { tools: {} } }),
-  useDepartments: () => ({ data: { items: [SALES], totalCount: 1 } }),
+  useDepartments: () => ({ data: { items: m.departments, totalCount: m.departments.length } }),
   useCreateAgent: () => ({ mutateAsync: m.createAgent, isPending: false }),
   useCreateAgentTrigger: () => ({ mutateAsync: vi.fn() }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
   useMyPersonalDepartment: () => ({ data: { enabled: true, department: m.personalDept } }),
-  useOpenMyPersonalDepartment: () => ({ mutate: m.openMine, mutateAsync: async () => ({}) }),
+  useOpenMyPersonalDepartment: () => ({ mutate: m.openMine, mutateAsync: m.openMineAsync }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({
     data: [
@@ -183,6 +185,8 @@ beforeEach(() => {
   window.localStorage.clear();
   m.german = false;
   m.openMine.mockReset();
+  m.openMineAsync.mockReset().mockResolvedValue({ enabled: true, department: PERSONAL });
+  m.departments = [SALES];
   m.createAgent.mockReset().mockResolvedValue({ id: "a-new", currentVersionNo: 1 });
   m.navigate.mockReset();
   m.instantiate.mockReset().mockResolvedValue({ agentId: "a-psy" });
@@ -266,6 +270,8 @@ describe("NewAgentDialog from an existing agent", () => {
     expect(
       screen.getByText(/2 knowledge sources, 1 skills not carried over — no access/),
     ).toBeInTheDocument();
+    // ... and the source's rules that do not fit the department.
+    expect(screen.getByText(/1 rules not carried over — they do not fit/)).toBeInTheDocument();
     // Every login is optional: the wizard may go on without one.
     expect(screen.getByRole("button", { name: /^Next/i })).toBeEnabled();
     fireEvent.click(screen.getByRole("checkbox", { name: /Odoo/ }));
@@ -381,6 +387,62 @@ describe("NewAgentDialog from an existing agent", () => {
     next();
     await screen.findByDisplayValue("You sort the mailbox.");
     expect(m.openMine).not.toHaveBeenCalled();
+    expect(m.openMineAsync).not.toHaveBeenCalled();
+  });
+
+  it("offers the personal department before it is opened, and opens it only on hire", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
+    next();
+    await screen.findByDisplayValue("You sort the mailbox.");
+    const mine = screen.getByRole("option", { name: "My personal department" });
+    fireEvent.change(mine.closest("select") as HTMLSelectElement, {
+      target: { value: "personal:new" },
+    });
+    expect(m.openMineAsync).not.toHaveBeenCalled();
+    next();
+    next();
+    next();
+    expect(m.openMineAsync).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith(
+        "/agents/ag2/hire-copy",
+        expect.objectContaining({
+          departmentId: "p1",
+          mission: "You sort the mailbox.",
+          confirmShare: true,
+        }),
+      ),
+    );
+    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
+    expect(m.get).toHaveBeenCalledWith("/agents/ag2/hire-copy/preview?departmentId=p1");
+    expect(m.openMine).not.toHaveBeenCalled();
+  });
+
+  it("copies into the personal department when it is the only target, keeping the source's instructions", async () => {
+    m.departments = [];
+    renderDialog({ defaultDepartmentId: undefined });
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Mail Max/ }));
+    next();
+    expect(
+      await screen.findByText(/Your personal department is opened when you hire/),
+    ).toBeInTheDocument();
+    expect(m.get.mock.calls.some((c) => String(c[0]).includes("hire-copy/preview"))).toBe(false);
+    next();
+    next();
+    next();
+    expect(m.openMineAsync).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(m.post).toHaveBeenCalled());
+    const [path, body] = m.post.mock.calls[0];
+    expect(path).toBe("/agents/ag2/hire-copy");
+    expect(body).toMatchObject({ departmentId: "p1", name: "Mail Max", confirmShare: true });
+    // Never shown, so never overwritten: the source's instructions stay.
+    expect(body.mission).toBeUndefined();
+    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
   });
 
   it("starts from scratch clean after the agent changed under the hire", async () => {
@@ -425,6 +487,30 @@ describe("NewAgentDialog from an existing agent", () => {
     renderDialog({ initialTemplate: { kind: "agent_shared", id: "ag2" } });
     expect(await screen.findByDisplayValue("You sort the mailbox.")).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: "Existing agents" })).toBeNull();
+  });
+
+  it("hires the Copilot card's agent into a personal department it opens on hire", async () => {
+    // The card's "Ja" opens this dialog with the agent picked and no department.
+    m.departments = [];
+    renderDialog({
+      initialTemplate: { kind: "agent_shared", id: "ag2" },
+      defaultDepartmentId: undefined,
+    });
+    expect(
+      await screen.findByText(/Your personal department is opened when you hire/),
+    ).toBeInTheDocument();
+    expect(m.openMineAsync).not.toHaveBeenCalled();
+    next();
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(m.post).toHaveBeenCalledWith(
+        "/agents/ag2/hire-copy",
+        expect.objectContaining({ departmentId: "p1", confirmShare: true }),
+      ),
+    );
+    expect(m.openMineAsync).toHaveBeenCalledTimes(1);
   });
 
   it("opens past the gallery with an initial capa template picked", () => {

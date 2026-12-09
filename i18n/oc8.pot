@@ -131,6 +131,9 @@ msgstr ""
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
 msgstr ""
 
+msgid "{rules} rules not carried over — they do not fit this department."
+msgstr ""
+
 msgid "{skills} skills not carried over — no access"
 msgstr ""
 
@@ -3995,7 +3998,7 @@ msgstr ""
 msgid "Its documents stay hidden until their permissions have been read."
 msgstr ""
 
-msgid "Its instructions, persona, tools and triggers, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
+msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
 msgstr ""
 
 msgid "its model configuration"
@@ -4560,6 +4563,9 @@ msgid "My Copilot"
 msgstr ""
 
 msgid "My personal assistants"
+msgstr ""
+
+msgid "My personal department"
 msgstr ""
 
 msgid "My work"
@@ -5406,6 +5412,9 @@ msgid "Only for me"
 msgstr ""
 
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
+msgstr ""
+
+msgid "Only if: {condition}"
 msgstr ""
 
 msgid "Only if: {text}"
@@ -9645,6 +9654,9 @@ msgid "Your own answer replaces the ticked options."
 msgstr ""
 
 msgid "Your password"
+msgstr ""
+
+msgid "Your personal department is opened when you hire. Unless you write your own instructions, the copy keeps those of “{agent}”; logins can be added on its page afterwards."
 msgstr ""
 
 msgid "Your pins were not saved. Try again."

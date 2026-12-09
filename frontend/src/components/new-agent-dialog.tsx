@@ -80,6 +80,7 @@ import { ApiError } from "@/lib/api";
 import { errorCode } from "@/lib/hire-error";
 import {
   type CatalogItemDTO,
+  type AgentCopyPreviewDTO,
   type CatalogKind,
   droppedNote,
   useAgentCopyPreview,
@@ -130,6 +131,13 @@ interface TemplateOption {
 
 /** The gallery key of an agent to copy: never mistaken for a capa id. */
 const copyKey = (agentId: string) => `agent:${agentId}`;
+
+/** The member's personal department as a copy's target before it exists:
+ *  opened when the copy is hired into it. */
+const MINE_TARGET = "personal:new";
+
+/** A department the wizard offers. */
+type DepartmentChoice = { id: string; name: string; kind?: string };
 
 /** Where the start step's switch was left, per browser. */
 const VIEW_KEY = "oc8-hire-template-view";
@@ -275,7 +283,13 @@ export function NewAgentDialog({
   // elsewhere. Changing anything after picking it is the person's choice.
   const [templateId, setTemplateId] = useState("");
   const selectedDept = departments.find((d) => d.id === identity.departmentId);
-  const isPersonalDept = selectedDept?.kind === "personal";
+  // A copy may go to the member's personal department before it is opened:
+  // it is offered as a target (`MINE_TARGET`) and opened on hire, never on
+  // picking the agent.
+  const toMine = identity.departmentId === MINE_TARGET;
+  const isPersonalDept = selectedDept?.kind === "personal" || toMine;
+  // The department a request may name: none yet for an unopened personal one.
+  const targetId = toMine ? "" : identity.departmentId;
   // Every template the person may start from, whatever department is
   // picked: personal ones (hired into their personal department) and, for
   // whoever manages capas, the department templates. A template is never
@@ -344,7 +358,7 @@ export function NewAgentDialog({
   const picked = templateOptions.find((o) => o.capaId === templateId) ?? null;
   // A copy of an agent: what it fills the wizard with, for the department
   // picked (the logins it may bind there).
-  const copyPreview = useAgentCopyPreview(picked?.copy?.id ?? null, identity.departmentId);
+  const copyPreview = useAgentCopyPreview(picked?.copy?.id ?? null, targetId);
   const preview = picked?.copy ? copyPreview.data : undefined;
   const template: TemplateOption | null = useMemo(() => {
     if (!picked?.copy) return picked;
@@ -368,7 +382,9 @@ export function NewAgentDialog({
   }, [picked, preview, identity.departmentId]);
   const copySource = template?.copy ?? null;
   // A template or a copy brings its own settings and its hire takes no
-  // rules: its rules are set on the agent's page once it is hired.
+  // rules from the wizard: a template starts from its department's, a copy
+  // also from the source's (as far as they fit); both are changed on the
+  // agent's page once it is hired.
   const steps = wizardSteps(t).filter((s) => s.key !== "rules" || !template);
   const personalTemplate = template?.personal ?? null;
   // A personal template is hired into the personal department, a
@@ -376,11 +392,17 @@ export function NewAgentDialog({
   // A copy goes where the person hiring may hire, whatever department the
   // agent is in: a standard department, or their own personal one while
   // personal departments are on.
-  const copyTargets = useMemo(
-    () => departments.filter((d) => d.kind !== "personal" || !!mine?.enabled),
-    [departments, mine?.enabled],
+  // Their personal department is a target even before it is opened.
+  const minePending = !!mine?.enabled && !mine.department;
+  const mineLabel = t("My personal department", "Meine persönliche Abteilung");
+  const copyTargets: DepartmentChoice[] = useMemo(
+    () => [
+      ...departments.filter((d) => d.kind !== "personal" || !!mine?.enabled),
+      ...(minePending ? [{ id: MINE_TARGET, name: mineLabel, kind: "personal" }] : []),
+    ],
+    [departments, mine?.enabled, minePending, mineLabel],
   );
-  const departmentChoices = useMemo(
+  const departmentChoices: DepartmentChoice[] = useMemo(
     () =>
       !template
         ? departments
@@ -442,7 +464,7 @@ export function NewAgentDialog({
   // access for the tool (POST /mcp/logins with the new agent's id) once the
   // agent exists. Without a pick the agent uses the login enabled for its
   // department.
-  const { data: deptTools } = useDepartmentTools(identity.departmentId);
+  const { data: deptTools } = useDepartmentTools(targetId);
   const frameTools = (deptTools?.tools ?? {}) as Record<string, Record<string, unknown>>;
   const [credentialId, setCredentialId] = useState<Record<string, string>>({});
   // Whose login was picked per tool: the person's own is bound with their
@@ -793,7 +815,7 @@ export function NewAgentDialog({
     ].find((c) => c.integration === source);
     const credentialId = logins.loginFor[source];
     if (!conn || conn.kind !== "credential" || !credentialId) return undefined;
-    return { credentialId, departmentId: identity.departmentId || undefined };
+    return { credentialId, departmentId: targetId || undefined };
   }
 
   // A hire from a template: the template's tools, skills and triggers, with
@@ -819,11 +841,26 @@ export function NewAgentDialog({
       if (picked.copy) {
         // The model shown: the source's as the preview named it, or the
         // one the person picked; null is the organisation's default.
-        const token = preview?.triggerToken ?? picked.copy.triggerToken;
+        let token = preview?.triggerToken ?? picked.copy.triggerToken;
+        let departmentId = identity.departmentId;
+        if (toMine) {
+          // Hiring into a personal department not opened yet: opened now,
+          // and the trigger list pinned for it.
+          const opened = await openMine.mutateAsync();
+          if (!opened.department) throw new Error("personal department not opened");
+          departmentId = opened.department.id;
+          const fresh = await api.get<AgentCopyPreviewDTO>(
+            `/agents/${encodeURIComponent(picked.copy.id)}/hire-copy/preview?departmentId=${encodeURIComponent(departmentId)}`,
+          );
+          token = fresh.triggerToken ?? token;
+        }
         const hired = await hireCopy.mutateAsync({
           sourceId: picked.copy.id,
-          departmentId: identity.departmentId,
+          departmentId,
           ...overrides,
+          // Instructions never shown (no preview yet) stay the source's
+          // unless the person wrote their own.
+          ...(!preview && !identity.description.trim() ? { mission: undefined } : {}),
           ...logins.body(),
           // Choosing one's own login for a personal agent is the consent.
           ...(isPersonalDept ? { confirmShare: true } : {}),
@@ -1259,7 +1296,9 @@ export function NewAgentDialog({
 
   const stepKey = steps[step].key;
   // A copy waits for its preview: what it fills in and the logins it offers.
-  const copyReady = !copySource || !!preview;
+  // Into a personal department not opened yet there is none before the hire:
+  // the copy keeps the source's instructions and starts without logins.
+  const copyReady = !copySource || !!preview || toMine;
   const canProceed =
     stepKey === "identity"
       ? copyReady &&
@@ -1407,6 +1446,17 @@ export function NewAgentDialog({
                   )}
                 </p>
               )}
+              {copySource && toMine && !preview && (
+                <p className="text-[11px] text-muted-foreground">
+                  {fill(
+                    t(
+                      "Your personal department is opened when you hire. Unless you write your own instructions, the copy keeps those of “{agent}”; logins can be added on its page afterwards.",
+                      "Deine persönliche Abteilung wird beim Einstellen geöffnet. Wenn du keine eigenen Anweisungen schreibst, übernimmt die Kopie die von „{agent}“; Zugänge kannst du danach auf seiner Seite hinzufügen.",
+                    ),
+                    { agent: copySource.label },
+                  )}
+                </p>
+              )}
               {template && !copySource && (
                 <p className="text-[11px] text-muted-foreground">
                   {fill(
@@ -1464,7 +1514,7 @@ export function NewAgentDialog({
                 loginSource ? (
                   <TemplateLoginFields
                     logins={logins}
-                    departmentId={identity.departmentId}
+                    departmentId={targetId}
                     organisationOnly={copySource ? !isPersonalDept : !personalTemplate}
                   />
                 ) : null
@@ -1987,8 +2037,8 @@ function TemplateToolsStep({
           <>
             <p className="mt-1 text-xs text-muted-foreground">
               {t(
-                "Its instructions, persona, tools and triggers, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound.",
-                "Seine Anweisungen, Persona, Tools und Auslöser, die Skills, die du nutzen darfst, und das Wissen, das du lesen darfst. Jeder Zugang ist optional: Ohne einen bleiben die Tools dieses Systems ungebunden.",
+                "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound.",
+                "Seine Anweisungen, Persona, Tools und Auslöser, seine Regeln, soweit sie zu dieser Abteilung passen, die Skills, die du nutzen darfst, und das Wissen, das du lesen darfst. Jeder Zugang ist optional: Ohne einen bleiben die Tools dieses Systems ungebunden.",
               )}
             </p>
             {dropped && <p className="mt-2 text-xs text-amber-600">{dropped}</p>}

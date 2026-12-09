@@ -182,6 +182,8 @@ export function useSetTemplateSharing(agentId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["agents", agentId] });
       qc.invalidateQueries({ queryKey: ["agents"] });
+      // The template catalog lists (or no longer lists) it as shared.
+      qc.invalidateQueries({ queryKey: ["agent-templates"] });
     },
   });
 }
