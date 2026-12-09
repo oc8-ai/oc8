@@ -34,13 +34,17 @@ currency is not an amount):
   on its own" -> auto. A negated "on its own" ("nicht selbstständig", "nie
   ohne Freigabe") means approval.
 
-Restrictions are never inverted. With an allow shape (bis, unter,
-zwischen, nur an, nur interne) every other word must be on an allowlist
-(`_FILLER_TOKENS`, the connection ids, "on its own", and an action's own
-label only when the scope is exactly that action): a word the parser does
-not know could restrict ("verboten", "Rücksprache", "must be approved"),
-and a label word on a wider scope names an action the rule does not
-narrow to, so the text goes to the interpreter.
+Restrictions are never inverted, and never loosened. On every path (no
+shape, limit, allow, lower, deny), once the shape, its state and an
+optional otherwise-marker with its state are taken out, every other word
+must be on an allowlist (`_FILLER_TOKENS`, the connection ids, and an
+action's own label only when the scope is exactly that action): a word the
+parser does not know could restrict ("verboten", "Rücksprache", "must be
+approved") or narrow ("nur Rechnungen", "nur nachts"), and a label word on
+a wider scope names an action the rule does not narrow to, so the text
+goes to the interpreter. Each side names one state at most (exactly one
+without a shape, or before a deny shape). Without a scope hint the parser
+never drafts "on its own" (neither the state nor a condition's `then`).
 After an otherwise-marker ("darüber", "sonst", "ansonsten", "otherwise",
 "above that", "else", only after the shape) exactly one state may follow
 -- a phrase or a state word, nothing dangling ("darüber nur mit"); it
@@ -456,9 +460,10 @@ def _filler(catalog: Sequence[ConnectionActions], scope: RuleScope) -> frozenset
     return frozenset(words)
 
 
-def _one_state(segment: str, filler: frozenset[str], singles: frozenset[str]) -> bool:
-    """Whether `segment` names exactly one state -- one phrase or one state
-    word -- and nothing but filler besides."""
+def _state_count(segment: str, filler: frozenset[str], singles: frozenset[str]) -> int | None:
+    """How many states `segment` names -- each phrase or state word in
+    `singles` counts once -- or None when a word is neither a state nor
+    filler."""
     count = 0
     for phrase in (_APPROVAL_PHRASES, _NEGATED_AUTO, _AUTO_PHRASES):
         count += len(phrase.findall(segment))
@@ -467,13 +472,20 @@ def _one_state(segment: str, filler: frozenset[str], singles: frozenset[str]) ->
         if token in singles:
             count += 1
         elif token not in filler:
-            return False
-    return count == 1
+            return None
+    return count
 
 
-def _only(segment: str, allowed: frozenset[str]) -> bool:
-    """Whether every word of `segment` is in `allowed` (punctuation aside)."""
-    return all(token in allowed for token in _TOKEN.findall(segment.lower()))
+def _one_state(segment: str, filler: frozenset[str], singles: frozenset[str]) -> bool:
+    """Whether `segment` names exactly one state -- one phrase or one state
+    word -- and nothing but filler besides."""
+    return _state_count(segment, filler, singles) == 1
+
+
+def _at_most_one_state(segment: str, filler: frozenset[str]) -> bool:
+    """Whether `segment` names no state or one, and nothing but filler
+    besides (a shape that has a default: "bis 5000 €", "über 1.000 €")."""
+    return _state_count(segment, filler, _STATE_WORDS) in (0, 1)
 
 
 def _split_otherwise(rest: str) -> tuple[str, str | None]:
@@ -794,18 +806,22 @@ def parse_instant(
     first = _states(head)
     other = _states(tail) if tail is not None else None
     words = _filler(catalog, scope_hint or RuleScope())
+    # Every path: once the shape and the states are taken out, every word
+    # left must be filler. A word the parser does not know could narrow
+    # ("nur Rechnungen") or forbid ("verboten"), so the interpreter decides.
     if tail is not None and not _one_state(tail, words, _STATE_WORDS):
         return None  # "darüber nur mit", "sonst nicht nie": which state?
-    if shape is not None and shape.kind in _ALLOW_SHAPES:
-        # An allowlist, not a deny-list: any word it does not know could
-        # restrict, so the interpreter decides.
-        if not _only(head, words | _AUTO_TOKENS):
+    if shape is None:
+        # "selbstständig", "nur mit Freigabe": the state is all there is.
+        if not _one_state(head, words, _STATE_WORDS):
             return None
-    elif shape is not None and shape.kind == "deny":
+    elif shape.kind == "deny":
         # "keine Mails an @x.de": one negation, the rest filler.
         if not _one_state(head, words, _NEGATION_TOKENS):
             return None
         first = replace(first, never=True, negation=False)
+    elif not _at_most_one_state(head, words):
+        return None  # allow, lower, limit: one state at most, or the default
     if first.negation or (other is not None and other.negation and shape is None):
         return None  # a bare "nicht" / "keine": which way?
 
@@ -864,6 +880,8 @@ def parse_instant(
         if found_conditions is None:
             return None
         conditions = found_conditions
+    if scope_hint is None and (state == "auto" or any(cond.then == "auto" for cond in conditions)):
+        return None  # never "on its own" for a scope the person did not pick
     try:
         rule = GuardrailRule(
             id=_new_id(),

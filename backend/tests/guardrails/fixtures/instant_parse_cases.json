@@ -2619,6 +2619,315 @@
         "limit": null
       },
       "note": "the whole address, never a prefix of it"
+    },
+    {
+      "text": "ohne Freigabe, aber nur kleine Beträge",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "ohne Freigabe nur Rechnungen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "ohne Freigabe nur Lesen",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "selbstständig bis auf Zahlungen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "selbstständig für Beträge unter fünftausend",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "ohne Freigabe bei kleinen Beträgen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "on its own, but only small amounts",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "without approval, only for invoices",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "automatisch nur nachts",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "ohne Freigabe erst ab morgen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "ohne Freigabe nur wenn ich da bin",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "ohne Freigabe Datensatz löschen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo_actions",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action label on a wider scope narrows"
+    },
+    {
+      "text": "selbstständig Zahlung stornieren",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo_actions",
+      "internal_domains": [],
+      "expected": null,
+      "note": "an action label on a wider scope narrows"
+    },
+    {
+      "text": "ohne Freigabe nur Zahlungen",
+      "scope_hint": null,
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "narrows, and never auto without a scope"
+    },
+    {
+      "text": "selbstständig nur Odoo-Rechnungen",
+      "scope_hint": null,
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "narrows, and never auto without a scope"
+    },
+    {
+      "text": "selbstständig nur an Kollegen",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a state with a word the parser does not know: it may narrow"
+    },
+    {
+      "text": "höchstens 20 pro Tag ohne Freigabe nur Rechnungen",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit with a word the parser does not know"
+    },
+    {
+      "text": "höchstens 20 pro Tag ohne Freigabe nur an Kollegen",
+      "scope_hint": {
+        "connection": "email"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit with a word the parser does not know"
+    },
+    {
+      "text": "über 5000 € verboten",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a prohibition word the parser does not know is never weakened to approval"
+    },
+    {
+      "text": "über 5000 € gesperrt",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a prohibition word the parser does not know is never weakened to approval"
+    },
+    {
+      "text": "über 5000 € keinesfalls",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a prohibition word the parser does not know is never weakened to approval"
+    },
+    {
+      "text": "über 5000 € verboten, sonst selbst",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a prohibition word the parser does not know is never weakened to approval"
+    },
+    {
+      "text": "above 5000 € forbidden, otherwise on its own",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a prohibition word the parser does not know is never weakened to approval"
+    },
+    {
+      "text": "selbstständig",
+      "scope_hint": null,
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "never auto without a scope hint"
+    },
+    {
+      "text": "Odoo: ohne Freigabe",
+      "scope_hint": null,
+      "catalog_ref": "mail_odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "never auto without a scope hint"
+    },
+    {
+      "text": "Odoo: bis 5000 €",
+      "scope_hint": null,
+      "catalog_ref": "mail_odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "never auto without a scope hint"
+    },
+    {
+      "text": "nie an @x.de, sonst selbst",
+      "scope_hint": null,
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "never auto without a scope hint"
+    },
+    {
+      "text": "über 5000 € nie fragen",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "two states on one side"
+    },
+    {
+      "text": "bis 5000 € selbst selbstständig",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "two states on one side"
+    },
+    {
+      "text": "nur an @firma.de selbstständig",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "email",
+          "tool": "mail_send"
+        },
+        "state": "approval",
+        "conditions": [
+          {
+            "field": {
+              "source": "arg",
+              "path": "to"
+            },
+            "type": "text",
+            "op": "ends_with",
+            "value": "@firma.de",
+            "then": "auto"
+          }
+        ],
+        "limit": null
+      },
+      "note": "an allow shape with its own auto word"
     }
   ]
 }
