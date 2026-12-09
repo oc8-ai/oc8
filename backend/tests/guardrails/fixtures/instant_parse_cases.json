@@ -3199,6 +3199,94 @@
       "internal_domains": [],
       "expected": null,
       "note": "both languages: ambiguous"
+    },
+    {
+      "text": "höchstens 20 pro Tag selbstständig",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "höchstens 20 pro Tag ohne Freigabe",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "at most 20 per day on its own",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "höchstens 20 Mails pro Tag ohne Freigabe",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "höchstens 20 pro Tag nie",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "höchstens 20 pro Tag fragen",
+      "scope_hint": {
+        "connection": "email",
+        "tool": "mail_send"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "höchstens 20 pro Tag selbst",
+      "scope_hint": {
+        "connection": "odoo",
+        "tool": "invoice_send"
+      },
+      "catalog_ref": "odoo_actions",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "höchstens 20 pro Tag selbst",
+      "scope_hint": {
+        "connection": "email",
+        "kind": "outward"
+      },
+      "catalog_ref": "mail",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
     }
   ]
 }

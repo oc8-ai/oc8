@@ -907,6 +907,18 @@ def parse_instant(
                 return None
             state = said
         else:
+            if (
+                said is not None
+                and scope_hint is not None
+                and (
+                    scope_hint.tool is not None
+                    or scope_hint.kind is not None
+                    or scope_hint.except_tools
+                )
+            ):
+                # A limit lives on the connection; its state would hold every
+                # action there, wider than the hinted action or kind.
+                return None
             found = _limit_scope(norm, catalog, scope_hint)
             if found is None:
                 return None
