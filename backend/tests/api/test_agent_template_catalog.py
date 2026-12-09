@@ -240,7 +240,7 @@ async def test_hire_copy_shared_into_own_personal_department(
         )
         assert r.status_code == 201, r.text
         body = r.json()
-        assert body["dropped"] == {"knowledge": 0, "skills": 0}
+        assert body["dropped"] == {"knowledge": 0, "skills": 0, "rules": 0}
         assert body["triggersOff"] == []
         mine = await c.get(f"/api/v1/agents/{body['agentId']}", headers=_h(w.tenant, "ada"))
         assert mine.status_code == 200, mine.text
@@ -464,7 +464,7 @@ async def _with_triggers(app_session: AppSessionFactory, w: World) -> None:
             task_text="plan the week",
             cron_expression="0 9 * * 1",
         )
-        await create_trigger(
+        event = await create_trigger(
             db,
             tenant_id=w.tenant,
             agent_id=w.shared,
@@ -473,6 +473,10 @@ async def _with_triggers(app_session: AppSessionFactory, w: World) -> None:
             event_source="github",
             event_type=_EVENT_TYPE,
         )
+        # A condition as a polled event's trigger carries it (the route only
+        # admits one there); the copy shows it as it is.
+        event.precondition = "only bugs"
+        await db.flush()
 
 
 async def test_preview_shows_published_mission_and_triggers(
@@ -511,7 +515,9 @@ async def test_preview_shows_published_mission_and_triggers(
     assert body["triggers"][0]["cronExpression"] == "0 9 * * 1"
     assert body["triggers"][1]["source"] == "github"
     assert body["triggers"][1]["eventType"] == _EVENT_TYPE
-    assert body["dropped"] == {"knowledge": 0, "skills": 0}
+    assert body["triggers"][1]["precondition"] == "only bugs"
+    assert body["triggers"][0]["precondition"] is None
+    assert body["dropped"] == {"knowledge": 0, "skills": 0, "rules": 0}
 
 
 async def test_preview_names_the_model_the_copy_runs_on(
@@ -646,3 +652,46 @@ async def test_preview_refuses_department_like_the_hire(app_session: AppSessionF
             assert preview.status_code in (400, 403, 404), preview.text
             assert preview.status_code == hire.status_code, (preview.text, hire.text)
             assert preview.json() == hire.json()
+
+
+async def test_preview_and_hire_count_the_source_rules_left_out(
+    app_session: AppSessionFactory,
+) -> None:
+    """A rule on a connection the copy does not have is left out: the preview
+    says so before the hire, and the hire says the same."""
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        shared = await db.get(m.Agent, w.shared)
+        assert shared is not None
+        shared.guardrails = {
+            "schema_version": 1,
+            "basic": "vorsichtig",
+            "rules": [
+                {
+                    "id": "u-elsewhere",
+                    "scope": {"connection": "nowhere_mcp"},
+                    "state": "approval",
+                    "accepted": True,
+                },
+                {"id": "u-outward", "scope": {"kind": "outward"}, "state": "approval"},
+            ],
+        }
+        await db.flush()
+        await publish_version(db, shared, origin="system")
+    async with _http() as c:
+        preview = await c.get(_preview_url(w.shared, w.ada_dept), headers=_h(w.tenant, "ada"))
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["dropped"]["rules"] == 1
+        r = await c.post(
+            f"/api/v1/agents/{w.shared}/hire-copy",
+            json={"departmentId": str(w.ada_dept)},
+            headers=_h(w.tenant, "ada"),
+        )
+        assert r.status_code == 201, r.text
+        assert r.json()["dropped"]["rules"] == 1
+    async with app_session(w.tenant) as db:
+        copy = await db.get(m.Agent, uuid.UUID(r.json()["agentId"]))
+        assert copy is not None
+        ids = {rule["id"] for rule in copy.guardrails["rules"]}
+        assert "u-outward" in ids and "u-elsewhere" not in ids
+        assert copy.guardrails["basic"] == "vorsichtig"

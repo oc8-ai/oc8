@@ -43,7 +43,8 @@ from oc8.departments.personal import (
     ensure_personal_capacity,
 )
 from oc8.departments.repo import live_department
-from oc8.guardrails.save import start_template_rules
+from oc8.guardrails.model import GuardrailSet
+from oc8.guardrails.save import copy_rules, start_template_rules
 from oc8.models import (
     Agent,
     AgentToolAccess,
@@ -604,6 +605,9 @@ class HireReport:
     #: read or use them.
     dropped_knowledge: int = 0
     dropped_skills: int = 0
+    #: ... and the source's own rules left out because they no longer fit
+    #: the copy (`guardrails.save.copy_rules`).
+    dropped_rules: int = 0
 
 
 def template_triggers(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -859,17 +863,32 @@ async def hire_narrowing(
     )
 
 
-async def add_hired_agent(db: AsyncSession, agent: Agent, dept: Department, *, gated: bool) -> None:
+async def add_hired_agent(
+    db: AsyncSession,
+    agent: Agent,
+    dept: Department,
+    *,
+    gated: bool,
+    copy_from: GuardrailSet | None = None,
+) -> int:
     """Add a just-built hired agent: its rules before its v1 (its department's
-    and its narrowing's, `start_template_rules`), its hire request when the
-    hire gate holds it, and its own fresh, empty memory store."""
+    and its narrowing's, `start_template_rules`; for a copy of an agent also
+    the source's published rules `copy_from`, `copy_rules`), its hire request
+    when the hire gate holds it, and its own fresh, empty memory store.
+    Returns how many of `copy_from`'s rules were left out (0 for a template
+    hire)."""
     db.add(agent)
     await db.flush()
-    await start_template_rules(db, agent, dept)
+    dropped = 0
+    if copy_from is None:
+        await start_template_rules(db, agent, dept)
+    else:
+        dropped = await copy_rules(db, agent, dept, source_rules=copy_from)
     if gated:
         await create_hire_request(db, agent=agent)
     db.add(MemoryStore(tenant_id=agent.tenant_id, tier="agent", owner_id=agent.id))
     await db.flush()
+    return dropped
 
 
 async def finish_hire(

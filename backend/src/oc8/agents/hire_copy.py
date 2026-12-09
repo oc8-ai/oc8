@@ -13,9 +13,16 @@ to it:
   may use that skill or read that base themselves -- and its triggers, as a
   prefill the person confirms.
 
-Never copied: its logins (`AgentToolAccess`), memory, runs, files, version
-history, team relations (`is_team_lead`, `reports_to`), test gate and
-sharing flag. The copy gets a fresh, empty memory store and its own v1.
+Its published rules come along as far as they fit the copy
+(`guardrails.save.copy_rules`): on the target department's own rules, the
+source's basic setting and the rules a person decided for it; a rule on a
+connection the copy does not have, or one a save would refuse, is left out
+and counted, and no acknowledged risk carries over.
+
+Never copied: its logins (`AgentToolAccess`, and the login pins in its
+narrowing), memory, runs, files, version history, team relations
+(`is_team_lead`, `reports_to`), test gate and sharing flag. The copy gets a
+fresh, empty memory store and its own v1.
 
 add/flush only -- the caller owns the commit.
 """
@@ -47,6 +54,10 @@ from oc8.capas.service import (
     hire_department,
     hire_narrowing,
 )
+from oc8.departments.frames import fit_narrowing_to_frame
+from oc8.guardrails.assignment import LOGIN_KEYS
+from oc8.guardrails.model import GuardrailSet, parse_guardrails
+from oc8.guardrails.save import plan_copy_rules
 from oc8.modelrouter.speech import not_a_chat_model
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.models.knowledge import KB_KIND_SHARED
@@ -61,10 +72,13 @@ __all__ = [
     "SourceNotCopyable",
     "copy_plan",
     "copy_plans",
+    "dropped_rules",
     "hire_copy",
     "is_copyable",
     "offered_logins",
+    "portable_narrowing",
     "published_payload",
+    "source_rules",
     "trigger_token",
 ]
 
@@ -120,6 +134,47 @@ async def published_payload(db: AsyncSession, source: m.Agent) -> dict[str, Any]
     if version is None or version.agent_id != source.id:
         raise SourceNotCopyable(f"agent {source.id} has no published version")
     return version_payload(version)
+
+
+def portable_narrowing(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The published narrowing without its login pins (`LOGIN_KEYS`): a pin
+    names one of the source's logins, which the copy never gets -- it binds
+    its own (as a capa export drops them, `capas.export`)."""
+    narrowing = dict(payload.get("narrowing") or {})
+    tools = narrowing.get("tools")
+    if isinstance(tools, Mapping):
+        narrowing["tools"] = {
+            key: (
+                {k: v for k, v in policy.items() if k not in LOGIN_KEYS}
+                if isinstance(policy, Mapping)
+                else policy
+            )
+            for key, policy in tools.items()
+        }
+    return narrowing
+
+
+def source_rules(payload: Mapping[str, Any]) -> GuardrailSet:
+    """The source's published rules, read leniently: an invalid rule that
+    says `never` stays one, any other is left out."""
+    return parse_guardrails(payload.get("guardrails") or None, strict=False)
+
+
+async def dropped_rules(
+    db: AsyncSession, *, source: m.Agent, payload: Mapping[str, Any], dept: m.Department
+) -> int:
+    """How many of the source's rules a copy into `dept` would leave out
+    (`guardrails.save.plan_copy_rules`), for the hire wizard's preview. The
+    narrowing is fitted to `dept`'s frame as the hire fits it."""
+    narrowing = fit_narrowing_to_frame(dict(dept.frame or {}), portable_narrowing(payload))
+    _, _, dropped = await plan_copy_rules(
+        db,
+        tenant_id=source.tenant_id,
+        dept=dept,
+        narrowing=narrowing,
+        source_rules=source_rules(payload),
+    )
+    return dropped
 
 
 async def _systems_of(
@@ -418,7 +473,8 @@ async def hire_copy(
     for a system the hire bound, and listens on that login -- never on the
     source's. Who may copy `source` and hire into the department is the
     caller's to check. `report` says what was left out (`dropped_knowledge`,
-    `dropped_skills`) and which triggers start switched off."""
+    `dropped_skills`, `dropped_rules`) and which triggers start switched
+    off."""
     _require_copyable(source)
     if source.tenant_id != tenant_id:
         raise SourceNotCopyable(f"agent {source.id} cannot be copied")
@@ -439,8 +495,8 @@ async def hire_copy(
     narrowing = await hire_narrowing(
         db,
         dept=dept,
-        narrowing=dict(payload.get("narrowing") or {}),
-        # Copied unchanged, then tightened to the target department's frame:
+        narrowing=portable_narrowing(payload),
+        # Copied without its login pins, then tightened to the target department's frame:
         # the source's department may allow more.
         fit_to_frame=True,
         agent_name=source.name,
@@ -487,7 +543,9 @@ async def hire_copy(
     if ov.avatar_color:
         agent.presentation = {**agent.presentation, "avatar_color": ov.avatar_color}
     show_model(agent, await db.get(m.ModelConfig, model_config_id) if model_config_id else None)
-    await add_hired_agent(db, agent, dept, gated=gated)
+    report.dropped_rules = await add_hired_agent(
+        db, agent, dept, gated=gated, copy_from=source_rules(payload)
+    )
 
     skills, skills_total = await _skills(db, source, hirer)
     for assignment in skills:

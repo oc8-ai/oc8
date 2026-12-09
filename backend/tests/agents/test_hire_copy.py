@@ -19,6 +19,7 @@ from oc8.agents.hire import set_require_hire_approval
 from oc8.agents.hire_copy import SourceNotCopyable, copy_plan, hire_copy
 from oc8.agents.versioning import publish_version
 from oc8.auth.principal import Principal
+from oc8.capas.service import HireReport
 from oc8.connections.integrations import Integration
 from oc8.departments.personal_hire import HireBinding
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -656,3 +657,141 @@ async def test_a_copy_stores_its_departments_rules(app_session: AppSessionFactor
             )
         ).scalars()
         assert set(statuses) == {r["id"] for r in rules}
+
+
+# -- the source's rules (R13) and login pins -----------------------------------
+
+
+def _rule(rule_id: str, scope: dict[str, Any], state: str, **more: Any) -> dict[str, Any]:
+    return {"id": rule_id, "scope": scope, "state": state, "accepted": True, **more}
+
+
+async def _rules_world(db: AsyncSession, tenant: uuid.UUID, rules: list[dict[str, Any]]) -> World:
+    return await _world(
+        db,
+        tenant,
+        guardrails={"schema_version": 1, "basic": "vorsichtig", "rules": rules},
+    )
+
+
+def _by_id(agent: m.Agent) -> dict[str, dict[str, Any]]:
+    return {r["id"]: r for r in agent.guardrails["rules"]}
+
+
+async def test_a_copy_keeps_the_sources_rules_and_basic_setting(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ask = _rule("u-ask-send", {"connection": "github_mcp", "kind": "outward"}, "approval")
+        w = await _rules_world(db, tenant, [ask])
+        report = HireReport()
+        copy = await _copy(db, w, report=report)
+        assert copy.guardrails["basic"] == "vorsichtig"
+        assert _by_id(copy)["u-ask-send"]["state"] == "approval"
+        assert _by_id(copy)["u-ask-send"]["origin"] == "user"
+        # The floor stays: the department's settings as for every hire.
+        assert any(r["origin"] == "migrated" for r in copy.guardrails["rules"])
+        assert report.dropped_rules == 0
+        v1 = await db.get(m.AgentVersion, copy.current_version_id)
+        assert v1 is not None and v1.payload["guardrails"] == copy.guardrails
+        statuses = set(
+            (
+                await db.execute(
+                    select(m.AgentGuardrailRuleStatus.rule_id).where(
+                        m.AgentGuardrailRuleStatus.agent_id == copy.id
+                    )
+                )
+            ).scalars()
+        )
+        assert statuses == {r["id"] for r in copy.guardrails["rules"]}
+
+
+async def test_a_rule_on_a_connection_the_target_switches_off_is_dropped(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        slack = _rule("u-slack", {"connection": "slack_mcp"}, "auto")
+        keep = _rule("u-keep", {"connection": "github_mcp", "kind": "outward"}, "approval")
+        w = await _rules_world(db, tenant, [slack, keep])
+        target = m.Department(
+            tenant_id=tenant,
+            name="Ops",
+            frame={"tools": {"github_mcp": dict(_POLICY), "slack_mcp": {"enabled": False}}},
+        )
+        db.add(target)
+        await db.flush()
+        w.source.narrowing = {"tools": {"github_mcp": dict(_POLICY), "slack_mcp": dict(_POLICY)}}
+        await db.flush()
+        await publish_version(db, w.source, origin="system")
+        report = HireReport()
+        copy = await _copy(db, w, department_id=target.id, report=report)
+        rules = _by_id(copy)
+        assert "u-slack" not in rules and "u-keep" in rules
+        assert report.dropped_rules == 1
+        # The department's "off" stays a `never` for the copy.
+        assert any(
+            r["scope"].get("connection") == "slack_mcp" and r["state"] == "never"
+            for r in rules.values()
+        )
+
+
+async def test_an_acknowledged_auto_delete_rule_asks_in_the_copy(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        delete = _rule(
+            "u-del",
+            {"connection": "github_mcp", "kind": "delete"},
+            "auto",
+            risk_acknowledged=True,
+        )
+        w = await _rules_world(db, tenant, [delete])
+        copy = await _copy(db, w)
+        rule = _by_id(copy)["u-del"]
+        assert rule["state"] == "approval"
+        assert rule.get("risk_acknowledged", False) is False
+
+
+async def test_migrated_rules_of_the_source_are_not_copied(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        migrated = _rule(
+            "m-source-own", {"connection": "github_mcp", "kind": "read"}, "auto", origin="migrated"
+        )
+        card = _rule(
+            "c-card",
+            {"connection": "github_mcp", "kind": "outward"},
+            "never",
+            origin="approval_card",
+        )
+        w = await _rules_world(db, tenant, [migrated, card])
+        report = HireReport()
+        copy = await _copy(db, w, report=report)
+        rules = _by_id(copy)
+        assert "m-source-own" not in rules
+        assert rules["c-card"]["origin"] == "approval_card"
+        assert report.dropped_rules == 0
+
+
+async def test_a_copy_never_keeps_the_sources_login_pins(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    pin = str(uuid.uuid4())
+    async with app_session(tenant) as db:
+        pinned = {**_POLICY, "connection_id": pin, "default_connection_id": pin}
+        w = await _world(db, tenant, narrowing={"tools": {"github_mcp": pinned}})
+        copy = await _copy(db, w)
+        entry = copy.narrowing["tools"]["github_mcp"]
+        assert "connection_id" not in entry and "default_connection_id" not in entry
+        v1 = await db.get(m.AgentVersion, copy.current_version_id)
+        assert v1 is not None
+        assert "connection_id" not in v1.payload["narrowing"]["tools"]["github_mcp"]
+        # No login of the source's: the copy binds only what the hire chose.
+        access = await db.scalar(
+            select(func.count())
+            .select_from(m.AgentToolAccess)
+            .where(m.AgentToolAccess.agent_id == copy.id)
+        )
+        assert access == 0

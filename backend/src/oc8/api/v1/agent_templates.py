@@ -27,6 +27,7 @@ from oc8.agents.hire import unusable_model_reason
 from oc8.agents.hire_copy import (
     SourceNotCopyable,
     copy_plan,
+    dropped_rules,
     hire_copy,
     is_copyable,
     offered_logins,
@@ -171,6 +172,8 @@ class HireCopyRequest(CamelModel):
 class DroppedDTO(CamelModel):
     knowledge: int
     skills: int
+    #: The source's own rules the copy leaves out (`guardrails.save.copy_rules`).
+    rules: int = 0
 
 
 class HireCopyResponse(CamelModel):
@@ -242,6 +245,9 @@ class CopyTriggerPreviewDTO(TemplateTriggerPreviewDTO):
 
     name: str | None = None
     timezone: str | None = None
+    #: An event trigger's condition in the source's words: the copy starts
+    #: with it as it is (shown, not edited, in the wizard).
+    precondition: str | None = None
 
 
 class HireCopyPreviewDTO(CamelModel):
@@ -277,6 +283,7 @@ def _trigger_dto(raw: dict[str, Any]) -> CopyTriggerPreviewDTO:
         config={str(k): str(v) for k, v in config.items()} if isinstance(config, dict) else None,
         name=raw.get("name"),
         timezone=raw.get("timezone"),
+        precondition=raw.get("precondition"),
     )
 
 
@@ -327,6 +334,7 @@ async def preview_hire_copy(
         dropped=DroppedDTO(
             knowledge=plan.knowledge_total - plan.knowledge_kept,
             skills=plan.skills_total - plan.skills_kept,
+            rules=await dropped_rules(db, source=source, payload=payload, dept=dept),
         ),
         model_config_id=str(model.id) if model is not None else None,
         model_name=(model.display_name or model.model) if model is not None else None,
@@ -451,5 +459,9 @@ async def hire_copy_of_agent(
     return HireCopyResponse(
         agent_id=str(agent.id),
         triggers_off=triggers_off_dtos(report),
-        dropped=DroppedDTO(knowledge=report.dropped_knowledge, skills=report.dropped_skills),
+        dropped=DroppedDTO(
+            knowledge=report.dropped_knowledge,
+            skills=report.dropped_skills,
+            rules=report.dropped_rules,
+        ),
     )
