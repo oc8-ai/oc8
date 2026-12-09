@@ -31,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.agents.hire import create_hire_request, hire_is_gated, initial_status
+from oc8.agents.hire import hire_is_gated, initial_status
 from oc8.agents.presentation import show_model
 from oc8.agents.versioning import publish_version, version_payload
 from oc8.authz.authority import authority_for_member
@@ -39,20 +39,12 @@ from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.capas.service import (
     HireOverrides,
     HireReport,
-    PluginError,
-    _bind_hire_logins,
-    _checked_template_narrowing,
     _checked_trigger_settings,
-    _create_template_triggers,
-    _stamp_owner_hire,
+    add_hired_agent,
+    finish_hire,
+    hire_department,
+    hire_narrowing,
 )
-from oc8.departments.frames import fit_narrowing_to_frame
-from oc8.departments.personal import (
-    PersonalFrameViolation,
-    enforce_personal_narrowing,
-    ensure_personal_capacity,
-)
-from oc8.departments.repo import live_department
 from oc8.modelrouter.speech import not_a_chat_model
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.models.knowledge import KB_KIND_SHARED
@@ -212,6 +204,17 @@ async def _knowledge(
     return [g for g in grants if g.kb_id in readable], len(grants)
 
 
+def _own_ids(member: m.OrgMember) -> tuple[uuid.UUID, ...]:
+    """The ids a personal skill of `member` may carry in `Skill.owner_user_id`.
+    No writer in core sets that column, so its domain is not settled by any
+    code: the tables' `*_user_id` columns hold an `org_member.id`
+    (`OAuthConnection.created_by_user_id`, from `member_id`), while a
+    channel's `user_id` holds `org_member.subject_uuid`. Either is this
+    member's alone, so both count as theirs -- and anything else is another
+    person's skill."""
+    return (member.id, member.subject_uuid)
+
+
 async def _skills(
     db: AsyncSession, source: m.Agent, hirer: m.OrgMember
 ) -> tuple[list[m.SkillAssignment], int]:
@@ -239,7 +242,7 @@ async def _skills(
             skill is not None
             and skill.deleted_at is None
             and skill.current_version_id is not None
-            and skill.owner_user_id in (None, hirer.id)
+            and skill.owner_user_id in (None, *_own_ids(hirer))
         ):
             kept.append(assignment)
     return kept, total
@@ -309,12 +312,13 @@ async def hire_copy(
     _require_copyable(source)
     if source.tenant_id != tenant_id:
         raise SourceNotCopyable(f"agent {source.id} cannot be copied")
-    dept = await live_department(db, tenant_id=tenant_id, department_id=department_id)
-    if dept is None:
-        raise PluginError("department not found")
-    is_personal_dept = dept.kind == DEPARTMENT_KIND_PERSONAL
-    if is_personal_dept and (not owner_hire or dept.owner_member_id != hirer.id):
-        raise PluginError("department not found")
+    dept = await hire_department(
+        db,
+        tenant_id=tenant_id,
+        department_id=department_id,
+        owner_hire=owner_hire,
+        owner_member_id=hirer.id,
+    )
     report = report if report is not None else HireReport()
     payload = await _published(db, source)
     triggers = await _triggers(db, source)
@@ -322,20 +326,15 @@ async def hire_copy(
     settings = dict(trigger_settings or {})
     _checked_trigger_settings(triggers, settings, bound)
 
-    # Copied unchanged, then tightened to the target department's frame: the
-    # source's department may allow more.
-    narrowing = fit_narrowing_to_frame(dict(dept.frame or {}), dict(payload.get("narrowing") or {}))
-    try:
-        enforce_personal_narrowing(dept, narrowing)
-    except PersonalFrameViolation as exc:
-        raise PluginError("the agent grants tools the personal department does not allow") from exc
-    await ensure_personal_capacity(db, dept)
-    narrowing = await _checked_template_narrowing(
+    narrowing = await hire_narrowing(
         db,
-        tenant_id=tenant_id,
-        frame=dict(dept.frame or {}),
-        narrowing=narrowing,
+        dept=dept,
+        narrowing=dict(payload.get("narrowing") or {}),
+        # Copied unchanged, then tightened to the target department's frame:
+        # the source's department may allow more.
+        fit_to_frame=True,
         agent_name=source.name,
+        what="agent",
     )
     tools = narrowing.get("tools")
     overridden = [
@@ -378,11 +377,7 @@ async def hire_copy(
     if ov.avatar_color:
         agent.presentation = {**agent.presentation, "avatar_color": ov.avatar_color}
     show_model(agent, await db.get(m.ModelConfig, model_config_id) if model_config_id else None)
-    db.add(agent)
-    await db.flush()
-    if gated:
-        await create_hire_request(db, agent=agent)
-    db.add(m.MemoryStore(tenant_id=tenant_id, tier="agent", owner_id=agent.id))
+    await add_hired_agent(db, agent, dept, gated=gated)
 
     skills, skills_total = await _skills(db, source, hirer)
     for assignment in skills:
@@ -418,43 +413,17 @@ async def hire_copy(
         published_by=hirer.id,
         meta={"copied_from": str(source.id), "copied_version": str(source.current_version_id)},
     )
-    if is_personal_dept:
-        from oc8.connections.confirmation import record_created_skills
-
-        await record_created_skills(db, agent)
-        await _bind_hire_logins(
-            db, agent=agent, hired_by=hirer.id, bindings=bindings, principal=principal
-        )
-        created = await _create_template_triggers(
-            db,
-            tenant_id=tenant_id,
-            agent_id=agent.id,
-            triggers=triggers,
-            config={},
-            hired_by=hirer.id,
-            bound=bound,
-            settings=settings,
-            report=report,
-        )
-        await _stamp_owner_hire(db, agent=agent, hired_by=hirer.id, triggers=created)
-    else:
-        await _bind_hire_logins(
-            db,
-            agent=agent,
-            hired_by=None,
-            bindings=bindings,
-            actor_id=hirer.id,
-            principal=principal,
-        )
-        await _create_template_triggers(
-            db,
-            tenant_id=tenant_id,
-            agent_id=agent.id,
-            triggers=triggers,
-            config={},
-            hired_by=None,
-            bound=bound,
-            settings=settings,
-            report=report,
-        )
+    await finish_hire(
+        db,
+        agent=agent,
+        # `hire_department` admits a personal department only as the hirer's own.
+        member=hirer.id if dept.kind == DEPARTMENT_KIND_PERSONAL else None,
+        triggers=triggers,
+        config={},
+        bindings=bindings,
+        settings=settings,
+        report=report,
+        actor_id=hirer.id,
+        principal=principal,
+    )
     return agent

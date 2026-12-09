@@ -54,18 +54,24 @@ async def _member(db: AsyncSession, tenant: uuid.UUID, name: str) -> m.OrgMember
 
 
 async def _world(
-    db: AsyncSession, tenant: uuid.UUID, *, role: str = "org_admin", **agent: Any
+    db: AsyncSession,
+    tenant: uuid.UUID,
+    *,
+    role: str = "org_admin",
+    organisation: bool = True,
+    **agent: Any,
 ) -> World:
-    db.add(
-        m.Organization(
-            id=tenant,
-            slug=f"t{tenant.hex[:8]}",
-            name="T",
-            tier="standard",
-            region="eu",
-            settings={},
+    if organisation:
+        db.add(
+            m.Organization(
+                id=tenant,
+                slug=f"t{tenant.hex[:8]}",
+                name="T",
+                tier="standard",
+                region="eu",
+                settings={},
+            )
         )
-    )
     dept = m.Department(tenant_id=tenant, name="Sales", frame=dict(_FRAME))
     db.add(dept)
     await db.flush()
@@ -292,9 +298,13 @@ async def test_personal_skill_of_other_dropped(app_session: AppSessionFactory) -
         w = await _world(db, tenant)
         org = await _skill(db, w, "quotes", None)
         own = await _skill(db, w, "mine", w.hirer.id)
+        # `Skill.owner_user_id` has no writer in core; the hirer's subject
+        # uuid names them as well as their member id.
+        own_by_subject = await _skill(db, w, "mine too", w.hirer.subject_uuid)
         await _skill(db, w, "theirs", w.other.id)
+        await _skill(db, w, "theirs too", w.other.subject_uuid)
         plan = await copy_plan(db, source=w.source, hirer=w.hirer, principal=w.principal)
-        assert (plan.skills_total, plan.skills_kept) == (3, 2)
+        assert (plan.skills_total, plan.skills_kept) == (5, 3)
         from oc8.capas.service import HireReport
 
         report = HireReport()
@@ -310,8 +320,8 @@ async def test_personal_skill_of_other_dropped(app_session: AppSessionFactory) -
             .scalars()
             .all()
         )
-        assert set(assigned) == {org, own}
-        assert report.dropped_skills == 1
+        assert set(assigned) == {org, own, own_by_subject}
+        assert report.dropped_skills == 2
 
 
 async def _triggers(db: AsyncSession, w: World) -> None:
@@ -539,3 +549,82 @@ async def test_personal_copy_creates_triggers_as_the_owner(app_session: AppSessi
         assert [t.kind for t in rows] == ["cron", "webhook"]
         assert {t.created_by_member_id for t in rows} == {w.hirer.id}
         assert next(t for t in rows if t.kind == "webhook").acts_for_creator is False
+
+
+async def test_polled_event_trigger_listens_on_the_hirers_login_never_the_sources(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review focus 4: the source's event trigger listens on the source's own
+    login. A copy's listens on the login the hirer chose, or is dropped."""
+    from tests.events.polled import (
+        CREDENTIAL_TYPE,
+        FakePoller,
+        baseline_then,
+        login,
+        polled_setup,
+        register,
+        use_kek,
+    )
+
+    use_kek(monkeypatch)
+    polled = await polled_setup(app_session)
+    register(polled, FakePoller(baseline_then(lambda _c: [])))
+    hirers_login = await login(app_session, polled.tenant, username="hirer")
+    async with app_session(polled.tenant) as db:
+        w = await _world(db, polled.tenant, organisation=False)
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=w.tenant,
+                agent_id=w.source.id,
+                tool_key=polled.tool_key,
+                mode="fixed",
+                credential_id=polled.credential_id,
+            )
+        )
+        await db.flush()
+        source_trigger = await create_trigger(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.source.id,
+            kind="event",
+            task_text="on item",
+            event_source=polled.source,
+            event_type=polled.event_type,
+            event_target_credential_id=polled.credential_id,
+            event_config={"folder": "Sources-Inbox"},
+        )
+        assert source_trigger.event_target_credential_id == polled.credential_id
+
+        # No login chosen for the capa: the trigger is dropped, never bound
+        # to the source's login.
+        dropped = await _copy(db, w)
+        assert await _copy_triggers(db, dropped.id) == []
+
+        binding = HireBinding(
+            integration=Integration(
+                name=polled.source,
+                label="Test",
+                summary="",
+                tool_key=polled.tool_key,
+                connection_key="default",
+                kind="credential",
+                provider=None,
+                credential_type=CREDENTIAL_TYPE,
+                credential_env_fields={},
+            ),
+            credential_id=hirers_login,
+            oauth_connection_id=None,
+            organisation=True,
+        )
+        copy = await _copy(db, w, bindings=[binding])
+        rows = await _copy_triggers(db, copy.id)
+        assert len(rows) == 1
+        event = rows[0]
+        assert event.kind == "event"
+        assert event.event_target_credential_id == hirers_login
+        assert event.event_target_credential_id != polled.credential_id
+        assert event.enabled is True
+        access = await db.scalar(
+            select(m.AgentToolAccess).where(m.AgentToolAccess.agent_id == copy.id)
+        )
+        assert access is not None and access.credential_id == hirers_login
