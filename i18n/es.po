@@ -97,6 +97,12 @@ msgstr ""
 msgid "{from}–{to} of {total}"
 msgstr ""
 
+msgid "{knowledge} knowledge sources not carried over — no access"
+msgstr ""
+
+msgid "{knowledge} knowledge sources, {skills} skills not carried over — no access"
+msgstr ""
+
 #, fuzzy
 msgid "{label} may write content to knowledge bases"
 msgstr "{label} puede escribir contenido en las bases de conocimiento"
@@ -147,6 +153,12 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr ""
 
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
+msgid "{rules} rules not carried over — they do not fit this department."
+msgstr ""
+
+msgid "{skills} skills not carried over — no access"
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
@@ -253,6 +265,9 @@ msgstr "Una Capa es cualquier elemento instalable en oc8: una plantilla de agent
 #, fuzzy
 msgid "A cell has more than 2,000 characters."
 msgstr "Al menos 8 caracteres"
+
+msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
+msgstr ""
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr ""
@@ -378,6 +393,10 @@ msgstr "Primero hay que elegir un acceso para este agente en un sistema. Config�
 #, fuzzy
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Solo una plantilla: marca las casillas ahora y no se guarda. No hay herencia."
+
+#, fuzzy
+msgid "A template that fits"
+msgstr "Puestos del departamento"
 
 msgid "A transcription is already running. Try again in a moment."
 msgstr ""
@@ -859,6 +878,10 @@ msgid "Already running"
 msgstr "Ya en ejecución"
 
 #, fuzzy
+msgid "Also fits"
+msgstr "También encaja: "
+
+#, fuzzy
 msgid "Also fits: "
 msgstr "También encaja: "
 
@@ -899,6 +922,10 @@ msgstr "Importe"
 #, fuzzy
 msgid "Amount (USD)"
 msgstr "Importe (USD)"
+
+#, fuzzy
+msgid "An admin has to install this template."
+msgstr "Pide a tu administrador que lo instale en Capas."
 
 msgid "An agent can have at most 50 test cases."
 msgstr ""
@@ -1202,6 +1229,10 @@ msgstr ""
 #, fuzzy
 msgid "as the starting point"
 msgstr "Elige un diseño inicial"
+
+#, fuzzy
+msgid "Ask an admin"
+msgstr "Pide a una persona administradora que lo permita"
 
 #, fuzzy
 msgid "Ask an admin to allow this"
@@ -1704,12 +1735,20 @@ msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "No se puede cambiar después ni usar el nombre de un rol integrado."
 
 #, fuzzy
+msgid "Capa"
+msgstr "Capas"
+
+#, fuzzy
 msgid "Capa exported"
 msgstr "Capa exportada"
 
 #, fuzzy
 msgid "Capa name"
 msgstr "Nombre de la Capa"
+
+#, fuzzy
+msgid "Capa templates"
+msgstr "Buscar personas"
 
 #, fuzzy
 msgid "Capability"
@@ -2177,6 +2216,10 @@ msgid "Confirm rollback"
 msgstr "Confirmar restauración"
 
 #, fuzzy
+msgid "Confirm the copy"
+msgstr "Confirmar"
+
+#, fuzzy
 msgid "Confirm your sign-in"
 msgstr "de su inicio de sesión"
 
@@ -2573,6 +2616,10 @@ msgid "Could not hire agent"
 msgstr "No se pudo crear el agente"
 
 #, fuzzy
+msgid "Could not install the template"
+msgstr "No se pudo iniciar la prueba"
+
+#, fuzzy
 msgid "Could not link this credential"
 msgstr "No se pudo vincular esta credencial"
 
@@ -2958,6 +3005,10 @@ msgstr "No se pudieron guardar las barreras de protección"
 #, fuzzy
 msgid "Couldn't save instructions"
 msgstr "No se pudieron guardar las instrucciones"
+
+#, fuzzy
+msgid "Couldn't save sharing"
+msgstr "No se pudo guardar el preajuste."
 
 #, fuzzy
 msgid "Couldn't save the test case"
@@ -4193,6 +4244,10 @@ msgid "execution environment"
 msgstr "entorno de ejecución"
 
 #, fuzzy
+msgid "Existing agents"
+msgstr "Agentes activos"
+
+#, fuzzy
 msgid "Existing personal departments"
 msgstr "todos los departamentos"
 
@@ -4514,6 +4569,10 @@ msgstr "Desde un chat"
 
 #, fuzzy
 msgid "From scratch or from a template?"
+msgstr "Empezar desde"
+
+#, fuzzy
+msgid "From scratch or one of {count} agents"
 msgstr "Empezar desde"
 
 #, fuzzy
@@ -4962,6 +5021,9 @@ msgstr "Insertar en el editor"
 msgid "Install"
 msgstr "Instalar"
 
+msgid "Install and use as template"
+msgstr ""
+
 #, fuzzy
 msgid "Install oc8"
 msgstr "Instalar"
@@ -5063,6 +5125,9 @@ msgid "Items"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
 msgstr ""
 
 #, fuzzy
@@ -5694,6 +5759,10 @@ msgid "Model updated"
 msgstr "Modelo actualizado"
 
 #, fuzzy
+msgid "Model: {model}"
+msgstr "Selecciona un modelo"
+
+#, fuzzy
 msgid "models"
 msgstr "modelos"
 
@@ -5790,6 +5859,10 @@ msgstr "Mi Copilot"
 
 msgid "My personal assistants"
 msgstr ""
+
+#, fuzzy
+msgid "My personal department"
+msgstr "todos los departamentos"
 
 #, fuzzy
 msgid "My work"
@@ -6061,12 +6134,19 @@ msgid "No activity yet for this agent."
 msgstr "Aún no hay actividad de este agente."
 
 #, fuzzy
+msgid "No agent matches your search."
+msgstr "Ninguna herramienta coincide con tu búsqueda."
+
+#, fuzzy
 msgid "No agents match your filters."
 msgstr "Ningún agente coincide con tus filtros."
 
 #, fuzzy
 msgid "No agents outside a selected department."
 msgstr "No hay agentes fuera de un departamento seleccionado."
+
+msgid "No agents yet that you can use as a template."
+msgstr ""
 
 #, fuzzy
 msgid "No API keys yet."
@@ -6506,6 +6586,13 @@ msgstr "Aún no hay chats en este proyecto."
 msgid "no version"
 msgstr "sin versión"
 
+msgid "No, let's start from scratch."
+msgstr ""
+
+#, fuzzy
+msgid "No, start from scratch"
+msgstr "Desde un chat"
+
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
@@ -6869,6 +6956,10 @@ msgid "Only for this agent: the department doesn't offer this tool, so it is gra
 msgstr ""
 
 #, fuzzy
+msgid "Only if: {condition}"
+msgstr "Solo para mí"
+
+#, fuzzy
 msgid "Only if: {text}"
 msgstr "Solo para mí"
 
@@ -7059,6 +7150,10 @@ msgid "organisation account"
 msgstr "Accesos a la organización"
 
 #, fuzzy
+msgid "Organisation default"
+msgstr "Organización"
+
+#, fuzzy
 msgid "Organisation ID"
 msgstr "ID de la organización"
 
@@ -7094,6 +7189,9 @@ msgstr "Otra respuesta"
 #, fuzzy
 msgid "Others"
 msgstr "otros"
+
+msgid "Others in your organisation see this agent as a template and can create a copy. They see its instructions and its persona — not your logins, your memory or your history. The published version is what gets copied."
+msgstr ""
 
 #, fuzzy
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
@@ -7444,6 +7542,9 @@ msgstr "Preparando un resumen"
 #, fuzzy
 msgid "Preparing the workspace"
 msgstr "Preparando el espacio de trabajo"
+
+msgid "Preselected: {model}, the model “{agent}” runs on."
+msgstr ""
 
 #, fuzzy
 msgid "Preset saved"
@@ -8859,6 +8960,9 @@ msgstr "Compartir"
 msgid "Share account"
 msgstr "Compartir cuenta"
 
+msgid "Share as an agent template with the organisation"
+msgstr ""
+
 msgid "Share dashboard"
 msgstr ""
 
@@ -8877,6 +8981,10 @@ msgstr "Comparte este enlace de restablecimiento"
 #, fuzzy
 msgid "Share your account with this agent?"
 msgstr "¿Compartir tu cuenta con este agente?"
+
+#, fuzzy
+msgid "Shared"
+msgstr "Compartir"
 
 #, fuzzy
 msgid "Shared memory & private stores."
@@ -9430,6 +9538,10 @@ msgid "Suggested rules were added for Independent -- review them on the agent's 
 msgstr ""
 
 #, fuzzy
+msgid "Suggested template"
+msgstr "Respuestas sugeridas"
+
+#, fuzzy
 msgid "Summarise this"
 msgstr "Resume esto"
 
@@ -9594,6 +9706,10 @@ msgstr "Temperatura"
 #, fuzzy
 msgid "Temperature must be a number"
 msgstr "La temperatura debe ser un número"
+
+#, fuzzy
+msgid "Template"
+msgstr "Temperatura"
 
 msgid "Temporary — not saved"
 msgstr ""
@@ -9908,6 +10024,9 @@ msgid "The copilot is still answering. Try again when it's done."
 msgstr "Aún se está escribiendo una respuesta. Inténtalo de nuevo cuando termine."
 
 msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
+msgstr ""
+
+msgid "The copy brings no triggers."
 msgstr ""
 
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
@@ -10332,6 +10451,10 @@ msgid "This agent belongs to a member's personal department. Only that member ca
 msgstr ""
 
 #, fuzzy
+msgid "This agent changed while you were looking at it. Please review it again."
+msgstr "Esta programación no tiene propietario. Guárdala de nuevo."
+
+#, fuzzy
 msgid "This agent has no published versions yet."
 msgstr "Este agente aún no tiene versiones publicadas."
 
@@ -10350,6 +10473,10 @@ msgstr "Este agente aún no ha escrito ninguna memoria."
 #, fuzzy
 msgid "This agent is archived."
 msgstr "Este agente ya se creó."
+
+#, fuzzy
+msgid "This agent is no longer available as a template."
+msgstr "Este entorno de ejecución ya no está disponible."
 
 #, fuzzy
 msgid "This agent only"
@@ -11139,6 +11266,9 @@ msgstr "Error de conexión"
 msgid "Unknown widget type"
 msgstr "Tipo de widget desconocido"
 
+msgid "Unless you pick one, the copy runs on the organisation's default model."
+msgstr ""
+
 #, fuzzy
 msgid "Unnamed department"
 msgstr "Departamento sin nombre"
@@ -11628,6 +11758,9 @@ msgstr "Webhook creado"
 msgid "Webhook removed"
 msgstr "Webhook quitado"
 
+msgid "Webhook, with a new address"
+msgstr ""
+
 #, fuzzy
 msgid "Week"
 msgstr "Semana"
@@ -11797,6 +11930,10 @@ msgid "which systems it uses"
 msgstr ""
 
 #, fuzzy
+msgid "who can start from this agent"
+msgstr "No puedes escribir en este agente."
+
+#, fuzzy
 msgid "Who is this agent?"
 msgstr "¿Qué impulsa a este agente?"
 
@@ -11832,6 +11969,10 @@ msgstr "aprobación"
 #, fuzzy
 msgid "With approval under conditions"
 msgstr "Con recomendación"
+
+#, fuzzy
+msgid "With triggers"
+msgstr "Quitar proveedor"
 
 msgid "within … days"
 msgstr ""
@@ -11931,6 +12072,10 @@ msgstr ""
 #, fuzzy
 msgid "Yes, remove them"
 msgstr "Sí, aprobar"
+
+#, fuzzy
+msgid "Yes, use as template"
+msgstr "Buscar personas"
 
 #, fuzzy
 msgid "Yes, without approval"
@@ -12187,6 +12332,15 @@ msgstr "Tu propia respuesta reemplaza las opciones marcadas."
 #, fuzzy
 msgid "Your password"
 msgstr "Tu contraseña"
+
+msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."
+msgstr ""
+
+msgid "Your personal department is open. Loading what the copy brings there …"
+msgstr ""
+
+msgid "Your personal department is opened at the last step. Then you see what the copy of “{agent}” brings there — its triggers, logins and instructions — and confirm the hire."
+msgstr ""
 
 #, fuzzy
 msgid "Your pins were not saved. Try again."

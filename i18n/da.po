@@ -94,6 +94,12 @@ msgstr ""
 msgid "{from}–{to} of {total}"
 msgstr ""
 
+msgid "{knowledge} knowledge sources not carried over — no access"
+msgstr ""
+
+msgid "{knowledge} knowledge sources, {skills} skills not carried over — no access"
+msgstr ""
+
 #, fuzzy
 #| msgid "Delete knowledge base?"
 msgid "{label} may write content to knowledge bases"
@@ -149,6 +155,12 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr ""
 
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
+msgid "{rules} rules not carried over — they do not fit this department."
+msgstr ""
+
+msgid "{skills} skills not carried over — no access"
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
@@ -251,6 +263,9 @@ msgstr "En Capa er alt, der kan installeres i oc8 — en agentskabelon, en MCP-t
 #| msgid "At least 8 characters"
 msgid "A cell has more than 2,000 characters."
 msgstr "Mindst 8 tegn"
+
+msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
+msgstr ""
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr ""
@@ -361,6 +376,11 @@ msgstr ""
 
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Kun en skabelon — den sætter flueben nu og gemmes ikke. Der er ingen nedarvning."
+
+#, fuzzy
+#| msgid "Department seats"
+msgid "A template that fits"
+msgstr "Afdelingspladser"
 
 msgid "A transcription is already running. Try again in a moment."
 msgstr ""
@@ -809,6 +829,11 @@ msgstr "Allerede tildelt"
 msgid "Already running"
 msgstr "Kører allerede"
 
+#, fuzzy
+#| msgid "fits"
+msgid "Also fits"
+msgstr "passer"
+
 msgid "Also fits: "
 msgstr ""
 
@@ -851,6 +876,11 @@ msgstr "Beløb"
 
 msgid "Amount (USD)"
 msgstr "Beløb (USD)"
+
+#, fuzzy
+#| msgid "Ask an administrator to install or enable new Capas."
+msgid "An admin has to install this template."
+msgstr "Bed en administrator om at installere eller aktivere nye Capas."
 
 msgid "An agent can have at most 50 test cases."
 msgstr ""
@@ -1139,6 +1169,9 @@ msgstr ""
 #| msgid "Choose a starting layout"
 msgid "as the starting point"
 msgstr "Vælg et startlayout"
+
+msgid "Ask an admin"
+msgstr ""
 
 msgid "Ask an admin to allow this"
 msgstr ""
@@ -1587,11 +1620,21 @@ msgstr "Annullerer…"
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "Kan ikke ændres senere og kan ikke være navnet på en indbygget rolle."
 
+#, fuzzy
+#| msgid "Capas"
+msgid "Capa"
+msgstr "Capas"
+
 msgid "Capa exported"
 msgstr "Capa eksporteret"
 
 msgid "Capa name"
 msgstr "Capa-navn"
+
+#, fuzzy
+#| msgid "Search people"
+msgid "Capa templates"
+msgstr "Søg efter personer"
 
 #, fuzzy
 #| msgid "Visibility"
@@ -2042,6 +2085,11 @@ msgid "Confirm rollback"
 msgstr "Bekræft"
 
 #, fuzzy
+#| msgid "Confirm"
+msgid "Confirm the copy"
+msgstr "Bekræft"
+
+#, fuzzy
 #| msgid "from their sign-in"
 msgid "Confirm your sign-in"
 msgstr "fra deres login"
@@ -2418,6 +2466,11 @@ msgstr "Kunne ikke afslutte opsætningen"
 msgid "Could not hire agent"
 msgstr "Kunne ikke oprette agent"
 
+#, fuzzy
+#| msgid "Could not run the test"
+msgid "Could not install the template"
+msgstr "Kunne ikke køre testen"
+
 msgid "Could not link this credential"
 msgstr "Kunne ikke knytte disse adgangsoplysninger"
 
@@ -2780,6 +2833,11 @@ msgstr "Kunne ikke gemme guardrails"
 
 msgid "Couldn't save instructions"
 msgstr "Kunne ikke gemme instruktioner"
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Couldn't save sharing"
+msgstr "Kunne ikke gemme preset."
 
 #, fuzzy
 #| msgid "Could not save the preset."
@@ -3911,6 +3969,11 @@ msgid "execution environment"
 msgstr "udførelsesmiljø"
 
 #, fuzzy
+#| msgid "Active agents"
+msgid "Existing agents"
+msgstr "Aktive agenter"
+
+#, fuzzy
 #| msgid "all departments"
 msgid "Existing personal departments"
 msgstr "alle afdelinger"
@@ -4215,6 +4278,11 @@ msgstr "Fra store"
 #, fuzzy
 #| msgid "Start from"
 msgid "From scratch or from a template?"
+msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "From scratch or one of {count} agents"
 msgstr "Skabelon"
 
 #, fuzzy
@@ -4622,6 +4690,9 @@ msgstr "Indsæt i editoren"
 msgid "Install"
 msgstr "Installér"
 
+msgid "Install and use as template"
+msgstr ""
+
 #, fuzzy
 #| msgid "Install"
 msgid "Install oc8"
@@ -4716,6 +4787,9 @@ msgid "Items"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
 msgstr ""
 
 #, fuzzy
@@ -5271,6 +5345,11 @@ msgstr "Model-tag"
 msgid "Model updated"
 msgstr "Model opdateret"
 
+#, fuzzy
+#| msgid "Select a model"
+msgid "Model: {model}"
+msgstr "Vælg en model"
+
 msgid "models"
 msgstr "modeller"
 
@@ -5353,6 +5432,11 @@ msgstr ""
 
 msgid "My personal assistants"
 msgstr ""
+
+#, fuzzy
+#| msgid "all departments"
+msgid "My personal department"
+msgstr "alle afdelinger"
 
 msgid "My work"
 msgstr "Mit arbejde"
@@ -5615,11 +5699,19 @@ msgstr ""
 msgid "No activity yet for this agent."
 msgstr "Endnu ingen aktivitet for denne agent."
 
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "No agent matches your search."
+msgstr "Ingen tools matcher din søgning."
+
 msgid "No agents match your filters."
 msgstr "Ingen agenter matcher dine filtre."
 
 msgid "No agents outside a selected department."
 msgstr "Ingen agenter uden for en valgt afdeling."
+
+msgid "No agents yet that you can use as a template."
+msgstr ""
 
 msgid "No API keys yet."
 msgstr "Endnu ingen API-nøgler."
@@ -6038,6 +6130,14 @@ msgstr ""
 msgid "no version"
 msgstr "ingen version"
 
+msgid "No, let's start from scratch."
+msgstr ""
+
+#, fuzzy
+#| msgid "From store"
+msgid "No, start from scratch"
+msgstr "Fra store"
+
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
@@ -6388,6 +6488,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Only for me"
+msgid "Only if: {condition}"
+msgstr "Kun for mig"
+
+#, fuzzy
+#| msgid "Only for me"
 msgid "Only if: {text}"
 msgstr "Kun for mig"
 
@@ -6587,6 +6692,11 @@ msgstr "Organisation opdateret"
 
 #, fuzzy
 #| msgid "Organization"
+msgid "Organisation default"
+msgstr "Organisation"
+
+#, fuzzy
+#| msgid "Organization"
 msgid "Organisation ID"
 msgstr "Organisation"
 
@@ -6620,6 +6730,9 @@ msgstr "Dit svar"
 #| msgid "Your answer"
 msgid "Others"
 msgstr "Dit svar"
+
+msgid "Others in your organisation see this agent as a template and can create a copy. They see its instructions and its persona — not your logins, your memory or your history. The published version is what gets copied."
+msgstr ""
 
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
 msgstr "Udgående mail — nulstilling af adgangskode, e-mail-bekræftelse — sendes via disse adgangsoplysninger."
@@ -6939,6 +7052,9 @@ msgid "Preparing a summary"
 msgstr ""
 
 msgid "Preparing the workspace"
+msgstr ""
+
+msgid "Preselected: {model}, the model “{agent}” runs on."
 msgstr ""
 
 msgid "Preset saved"
@@ -8271,6 +8387,9 @@ msgstr "Andel"
 msgid "Share account"
 msgstr "ChatGPT-konto"
 
+msgid "Share as an agent template with the organisation"
+msgstr ""
+
 msgid "Share dashboard"
 msgstr ""
 
@@ -8289,6 +8408,11 @@ msgstr "Del dette invitationslink"
 
 msgid "Share your account with this agent?"
 msgstr ""
+
+#, fuzzy
+#| msgid "Share"
+msgid "Shared"
+msgstr "Andel"
 
 msgid "Shared memory & private stores."
 msgstr "Delt hukommelse & private lagre."
@@ -8816,6 +8940,11 @@ msgstr ""
 msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
+#, fuzzy
+#| msgid "Search people"
+msgid "Suggested template"
+msgstr "Søg efter personer"
+
 msgid "Summarise this"
 msgstr ""
 
@@ -8954,6 +9083,11 @@ msgstr "Temperatur"
 
 msgid "Temperature must be a number"
 msgstr "Temperatur skal være et tal"
+
+#, fuzzy
+#| msgid "Temperature"
+msgid "Template"
+msgstr "Temperatur"
 
 msgid "Temporary — not saved"
 msgstr ""
@@ -9251,6 +9385,9 @@ msgid "The copilot is still answering. Try again when it's done."
 msgstr ""
 
 msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
+msgstr ""
+
+msgid "The copy brings no triggers."
 msgstr ""
 
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
@@ -9646,6 +9783,11 @@ msgid "This agent belongs to a member's personal department. Only that member ca
 msgstr ""
 
 #, fuzzy
+#| msgid "2FA enabled. Please sign in again."
+msgid "This agent changed while you were looking at it. Please review it again."
+msgstr "2FA aktiveret. Log venligst ind igen."
+
+#, fuzzy
 #| msgid "This agent has not produced any files yet."
 msgid "This agent has no published versions yet."
 msgstr "Denne agent har endnu ikke produceret nogen filer."
@@ -9665,6 +9807,11 @@ msgstr "Denne agent har endnu ikke skrevet nogen minder."
 #| msgid "This agent hasn't written any memories yet."
 msgid "This agent is archived."
 msgstr "Denne agent har endnu ikke skrevet nogen minder."
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "This agent is no longer available as a template."
+msgstr "Denne runtime er ikke længere tilgængelig."
 
 msgid "This agent only"
 msgstr "Kun denne agent"
@@ -10421,6 +10568,9 @@ msgstr "Forbindelsesfejl"
 msgid "Unknown widget type"
 msgstr "Ukendt widget-type"
 
+msgid "Unless you pick one, the copy runs on the organisation's default model."
+msgstr ""
+
 msgid "Unnamed department"
 msgstr "Unavngiven afdeling"
 
@@ -10903,6 +11053,9 @@ msgstr "Webhook oprettet"
 msgid "Webhook removed"
 msgstr "Webhook fjernet"
 
+msgid "Webhook, with a new address"
+msgstr ""
+
 msgid "Week"
 msgstr "Uge"
 
@@ -11060,6 +11213,11 @@ msgid "which systems it uses"
 msgstr ""
 
 #, fuzzy
+#| msgid "Could not restore the agent."
+msgid "who can start from this agent"
+msgstr "Kunne ikke gendanne agenten."
+
+#, fuzzy
 #| msgid "What powers this agent?"
 msgid "Who is this agent?"
 msgstr "Hvad driver denne agent?"
@@ -11094,6 +11252,11 @@ msgstr "godkendelse"
 #| msgid "With recommendation"
 msgid "With approval under conditions"
 msgstr "Med anbefaling"
+
+#, fuzzy
+#| msgid "Remove provider"
+msgid "With triggers"
+msgstr "Fjern udbyder"
 
 msgid "within … days"
 msgstr ""
@@ -11193,6 +11356,11 @@ msgstr ""
 #| msgid "Yes, approve"
 msgid "Yes, remove them"
 msgstr "Ja, godkend"
+
+#, fuzzy
+#| msgid "Search people"
+msgid "Yes, use as template"
+msgstr "Søg efter personer"
 
 #, fuzzy
 #| msgid "Yes, approve"
@@ -11426,6 +11594,15 @@ msgstr ""
 
 msgid "Your password"
 msgstr "Deres adgangskode"
+
+msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."
+msgstr ""
+
+msgid "Your personal department is open. Loading what the copy brings there …"
+msgstr ""
+
+msgid "Your personal department is opened at the last step. Then you see what the copy of “{agent}” brings there — its triggers, logins and instructions — and confirm the hire."
+msgstr ""
 
 #, fuzzy
 #| msgid "Could not create user. Try again."
