@@ -544,7 +544,7 @@ export function NewAgentDialog({
   }, [departments, identity.departmentId, defaultDepartmentId]);
 
   useEffect(() => {
-    if (!preview || !picked?.copy || prefillFor !== picked.capaId) return;
+    if (!preview || !picked?.copy || prefillFor !== picked.capaId || confirmMine) return;
     setPrefillFor("");
     setIdentity((prev) => ({
       ...prev,
@@ -554,20 +554,22 @@ export function NewAgentDialog({
     }));
     // The model the copy runs on unless the person picks another.
     setLlm(preview.modelConfigId ?? "");
-  }, [preview, picked, prefillFor]);
+  }, [preview, picked, prefillFor, confirmMine]);
 
   // Once the personal department is opened, its preview fills what the
   // person could not see before: the instructions (unless they wrote their
   // own) and the model (unless they picked one).
   const [filledMine, setFilledMine] = useState(false);
+  // Whether the person picked a model themselves (the list preselects one).
+  const [modelPicked, setModelPicked] = useState(false);
   useEffect(() => {
     if (!confirmMine || filledMine || !preview) return;
     setFilledMine(true);
     setIdentity((prev) =>
       prev.description.trim() ? prev : { ...prev, description: preview.mission },
     );
-    setLlm((prev) => prev || (preview.modelConfigId ?? ""));
-  }, [confirmMine, filledMine, preview]);
+    if (!modelPicked) setLlm(preview.modelConfigId ?? "");
+  }, [confirmMine, filledMine, preview, modelPicked]);
 
   // Opened with a template picked: straight to its first wizard step, once
   // the template is listed.
@@ -626,6 +628,7 @@ export function NewAgentDialog({
     setPrefillFor("");
     setConfirmMine(false);
     setFilledMine(false);
+    setModelPicked(false);
     setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     setTools([]);
     setRulesSet(NO_RULES);
@@ -768,6 +771,7 @@ export function NewAgentDialog({
 
   function pickTemplate(capaId: string) {
     setTemplateId(capaId);
+    setModelPicked(false);
     setTemplateSettings({});
     setShowTemplateProblems(false);
     setTools([]);
@@ -865,6 +869,9 @@ export function NewAgentDialog({
           if (!opened.department) throw new Error("personal department not opened");
           const openedId = opened.department.id;
           setIdentity((prev) => ({ ...prev, departmentId: openedId }));
+          // The preview arriving now fills only what the person left
+          // empty (`filledMine`), never over their own edits.
+          setPrefillFor("");
           setConfirmMine(true);
           return;
         }
@@ -927,6 +934,9 @@ export function NewAgentDialog({
       if (picked.copy && copyGone(err)) {
         setTemplateId("");
         setPrefillFor("");
+        setConfirmMine(false);
+        setFilledMine(false);
+        setModelPicked(false);
         setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
         setLlm("");
         setStep(0);
@@ -1495,7 +1505,10 @@ export function NewAgentDialog({
               models={models}
               providers={providers}
               selectedId={llm}
-              onSelect={(id) => setLlm(id)}
+              onSelect={(id) => {
+                setModelPicked(true);
+                setLlm(id);
+              }}
             />
           )}
           {stepKey === "model" && copySource && preview && (

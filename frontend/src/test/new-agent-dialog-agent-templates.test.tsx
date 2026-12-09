@@ -565,6 +565,59 @@ describe("NewAgentDialog from an existing agent", () => {
     expect(m.openMineAsync).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the person's own edits when the personal department's preview arrives", async () => {
+    m.departments = [];
+    renderDialog({ defaultDepartmentId: undefined });
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice Ivy/ }));
+    next();
+    await screen.findByText(/Your personal department is opened at the last step/);
+    fireEvent.change(screen.getByDisplayValue("Invoice Ivy"), { target: { value: "My Ivy" } });
+    next(); // -> model: the person picks one themselves
+    fireEvent.click(screen.getByRole("radio", { name: /Claude/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /GPT/ }));
+    next(); // -> tools
+    next(); // -> launch
+    fireEvent.click(screen.getByRole("button", { name: /Open my personal department/i }));
+    await screen.findByText(/Your personal department is open\. Check/);
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(m.post).toHaveBeenCalledTimes(1));
+    expect(m.post.mock.calls[0][1]).toMatchObject({
+      departmentId: "p1",
+      name: "My Ivy", // the person's edit survives
+      roleTitle: "Accounts clerk",
+      modelConfigId: "m1", // the model they picked
+      mission: IVY_PREVIEW.mission, // left empty: filled from the preview
+    });
+  });
+
+  it("keeps instructions the person wrote before the personal department was opened", async () => {
+    m.departments = [];
+    renderDialog({ defaultDepartmentId: undefined });
+    fireEvent.click(screen.getByRole("radio", { name: "Existing agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice Ivy/ }));
+    next();
+    await screen.findByText(/Your personal department is opened at the last step/);
+    fireEvent.change(screen.getByPlaceholderText(/Customer service/i), {
+      target: { value: "Clerk" },
+    });
+    const mission = screen.getAllByRole("textbox").find((el) => el.tagName === "TEXTAREA")!;
+    fireEvent.change(mission, { target: { value: "My own instructions." } });
+    next();
+    next();
+    next();
+    fireEvent.click(screen.getByRole("button", { name: /Open my personal department/i }));
+    await screen.findByText(/Your personal department is open\. Check/);
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(m.post).toHaveBeenCalledTimes(1));
+    expect(m.post.mock.calls[0][1]).toMatchObject({
+      name: "Invoice Ivy",
+      roleTitle: "Clerk",
+      mission: "My own instructions.",
+      modelConfigId: "m2", // never picked: the source's, from the preview
+    });
+  });
+
   it("keeps the opened personal department selected after a failed hire", async () => {
     m.departments = [];
     m.post.mockRejectedValue(new Error("boom"));
