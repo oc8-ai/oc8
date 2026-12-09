@@ -716,14 +716,17 @@ def _for_each_fields(
     state: dict[str, Any], table: dict[str, Any], view: _BatchView
 ) -> dict[str, Any]:
     """A for-each stage's batch, counts, table and pause state: the counts
-    live from its batch while it runs, from its result once settled."""
+    live from its batch while it runs (or once it ended without a table),
+    from its result once settled."""
     batch_id = _uuid(state.get("batch_id"))
     live = view.stats.get(batch_id) if batch_id is not None else None
     items_count = _count(state.get(ITEMS_COUNT_KEY))
     done: int | None
     failed: int | None
     total: int | None
-    if live is not None and state.get("status") == "running":
+    if live is not None and (state.get("status") == "running" or "done" not in table):
+        # Running, or ended without a table (stopped before one was kept):
+        # the counts its batch got to.
         done, failed = live.counts.get("done", 0), live.counts.get("failed", 0)
         total = sum(live.counts.values()) or items_count
     else:

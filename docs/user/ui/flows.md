@@ -232,7 +232,8 @@ handover     handoff   after: [check_each.failed]
 - Items: at most 50 fields per item, field names up to 100 characters, values up
   to 2,000 characters. The names `task`, `status`, `error` and `run` are taken,
   and an item field may not share its name with a result field.
-- Cancelling the run cancels the batch; finished items stay in the table.
+- Cancelling the run cancels the batch; the stage ends `skipped` and keeps the
+  table so far (its counts and the rows done before the cancel).
 
 ## Rights
 

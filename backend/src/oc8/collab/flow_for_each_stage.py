@@ -564,6 +564,29 @@ async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
     )
 
 
+async def keep_stopped_tables(db: AsyncSession, run: m.FlowRun) -> None:
+    """The run stopped (cancelled, or ended with stages open) and its
+    batches were stopped with it: each for-each stage that had a batch and
+    no result keeps the table its batch got to -- counts and rows -- so the
+    run still shows how far it got. Its batch's end settles nothing now: the
+    run no longer runs. Flushes only (the caller holds the run's lock)."""
+    stages = (run.context or {}).get("stages") or {}
+    for stage_id, state in list(stages.items()):
+        if not isinstance(state, dict) or state.get("kind") != "for_each":
+            continue
+        raw = state.get("batch_id")
+        if raw is None or state.get("result") is not None:
+            continue
+        batch = await db.get(m.AgentBatch, uuid.UUID(str(raw)), populate_existing=True)
+        if batch is None:
+            continue
+        kind = state.get(ITEM_KIND_KEY)
+        table = await result_table(
+            db, batch, kind if isinstance(kind, str) else None, await typed_items(db, run, batch)
+        )
+        set_stage(run, stage_id, result=table)
+
+
 # ------------------------------------------------------------- background
 
 
@@ -684,6 +707,7 @@ __all__ = [
     "TABLE_TEXT_CHARS",
     "fire_for_each_stage",
     "item_limits",
+    "keep_stopped_tables",
     "record_batch_end",
     "resolve_items",
     "result_table",

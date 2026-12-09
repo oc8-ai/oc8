@@ -538,7 +538,8 @@ async def _withdraw_open_work(
     is cancelled, and one waiting for an answer is woken so the cancel ends
     it, its questions closed: nobody will answer them now. Every for-each
     stage's batch not ended yet is stopped as the system (`stop_flow_batches`:
-    its runs cancelled the same way, its open rows skipped, no notification).
+    its runs cancelled the same way, its open rows skipped, no notification),
+    and the stage keeps the table its batch got to (`keep_stopped_tables`).
     Every pending approval card of the run is expired.
 
     Whatever is withdrawn here reports its end after commit, and
@@ -607,8 +608,10 @@ async def _withdraw_open_work(
         await wake_input_wait(db, agent_run)
 
     from oc8.batches.driver import stop_flow_batches
+    from oc8.collab.flow_for_each_stage import keep_stopped_tables
 
     await stop_flow_batches(db, flow_run_id=run.id)
+    await keep_stopped_tables(db, run)
     await withdraw_run_cards(db, run.id)
 
 

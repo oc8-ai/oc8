@@ -222,6 +222,34 @@ async def test_stage_shows_its_tokens_per_item_and_its_batch_caps_by_it(
         assert batch.token_cap == 2 * 250_000
 
 
+async def test_cancelled_stage_keeps_its_counts_and_rows(app_session: AppSessionFactory) -> None:
+    """A cancel ends the stage skipped before its batch could settle it: the
+    run still shows how far it got, and the rows done so far."""
+    world = await _world(app_session)
+    run = await _started(
+        app_session, world, _spec(world, _for_each("check", world.agent)), leads=["a", "b", "c"]
+    )
+    (first,) = await _runs(app_session, world.tenant)
+    await _end(app_session, first, result={"price": 4})
+    await _idle()
+    async with _http() as client:
+        cancelled = await client.post(
+            f"/api/v1/flow-runs/{run.id}/cancel", headers=_h(world, "root")
+        )
+    assert cancelled.status_code == 200, cancelled.text
+    await _idle()
+    stage = await _stage(world, run, "check")
+    assert stage["status"] == "skipped"
+    assert (stage["done"], stage["failed"], stage["total"]) == (1, 0, 3)
+    assert [r["status"] for r in stage["rows"]] == ["done", "skipped", "skipped"]
+    assert stage["rows"][0] == {
+        "item": "a",
+        "result": {"price": 4},
+        "status": "done",
+        "error": None,
+    }
+
+
 async def test_non_for_each_stages_carry_no_table_fields(app_session: AppSessionFactory) -> None:
     world = await _world(app_session)
     run = await _started(
