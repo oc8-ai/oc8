@@ -26,6 +26,8 @@ FLOW_ACTOR = uuid.UUID("00000000-0000-7000-8000-0000000f0000")
 #: The cancellation kind of an agent-stage run stopped because its flow run
 #: stopped (cancelled, archived, or failed with nothing handling it).
 FLOW_CANCELLED_KIND = "flow_cancelled"
+#: The cancellation_kind of a flow stage's run stopped at its time limit.
+FLOW_TIMEOUT_KIND = "flow_timeout"
 
 _OPS = CONDITION_OPS
 

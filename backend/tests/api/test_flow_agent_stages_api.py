@@ -324,6 +324,7 @@ async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFac
         _approval_stage("ok", world.department, after="rate.completed"),
         _agent_stage("later", world.agent, after="ok.approved"),
     )
+    spec["stages"][2]["agent"].update(retries=2, timeout_minutes=15)
     async with _http() as client:
         pub = await _publish(client, world, spec)
         started = await _start(client, world, pub["id"])
@@ -349,6 +350,12 @@ async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFac
     assert stages["ok"]["after"] == "rate.completed"
     assert stages["later"]["status"] == "pending"
     assert stages["later"]["result"] is None
+    # Retry settings come from the spec; the attempt once the stage fired.
+    assert (stages["rate"]["attempt"], stages["rate"]["retries"]) == (1, 0)
+    assert stages["rate"]["timeoutMinutes"] is None
+    assert (stages["later"]["retries"], stages["later"]["timeoutMinutes"]) == (2, 15)
+    assert stages["later"]["attempt"] is None
+    assert stages["ok"]["retries"] is None and stages["ok"]["attempt"] is None
     assert got.json()["status"] == "running"
     assert got.json()["startedBy"] == str(world.root)
 

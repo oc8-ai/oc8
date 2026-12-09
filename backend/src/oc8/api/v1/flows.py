@@ -21,9 +21,9 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import FLOW, MANAGE, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
 from oc8.collab.flow_agent_stage import check_start_reach
-from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, stage_state
+from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, attempt_of, stage_state
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
-from oc8.collab.flow_spec import FlowSpec, FlowSpecError, parse_flow_spec
+from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.runtime.registry import rehearsal_runtime_clause
 from oc8.schemas.base import CamelModel
@@ -73,6 +73,11 @@ class FlowStageDTO(CamelModel):
     decided_by: str | None = None
     decided_at: str | None = None
     decision_note: str | None = None
+    #: An agent or for-each stage's retry settings (from the spec), and for
+    #: a fired agent stage the attempt it is on (1 for the first).
+    retries: int | None = None
+    timeout_minutes: int | None = None
+    attempt: int | None = None
 
 
 class FlowRunDTO(CamelModel):
@@ -491,9 +496,10 @@ def _text(value: Any) -> str | None:
 def _stage_dto(run: m.FlowRun, stage_id: str, kind: str, **spec_fields: Any) -> FlowStageDTO:
     state = stage_state(run, stage_id)
     result = state.get("result")
+    kind = str(state.get("kind") or kind)
     return FlowStageDTO(
         id=stage_id,
-        kind=str(state.get("kind") or kind),
+        kind=kind,
         status=str(state.get("status") or "pending"),
         result=result if isinstance(result, dict) else None,
         run_id=_text(state.get("run_id")),
@@ -501,8 +507,17 @@ def _stage_dto(run: m.FlowRun, stage_id: str, kind: str, **spec_fields: Any) -> 
         handoff_id=_text(state.get("handoff_id")),
         error=_text(state.get("error")),
         fired_at=_text(state.get("fired_at")),
+        attempt=attempt_of(state) if kind == "agent" and state.get("fired_at") else None,
         **spec_fields,
     )
+
+
+def _retry_fields(stage: Stage) -> dict[str, int | None]:
+    """An agent or for-each stage's `retries` and `timeout_minutes`."""
+    body = stage.agent or stage.for_each
+    if body is None:
+        return {}
+    return {"retries": body.retries, "timeout_minutes": body.timeout_minutes}
 
 
 def _stage_dtos(run: m.FlowRun, version: m.FlowVersion | None) -> list[FlowStageDTO]:
@@ -523,6 +538,7 @@ def _stage_dtos(run: m.FlowRun, version: m.FlowVersion | None) -> list[FlowStage
                 after=s.after,
                 after_all=s.after_all,
                 condition=s.condition,
+                **_retry_fields(s),
             )
             for s in spec.stages
         ]

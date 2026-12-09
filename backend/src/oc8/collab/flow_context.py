@@ -73,10 +73,21 @@ def set_stage(run: Any, stage_id: str, **fields: Any) -> None:
     run.context = context
 
 
+def attempt_of(state: Mapping[str, Any]) -> int:
+    """The attempt a stage's state (or a run's `flow_stage`) names; 1 when it
+    names none, as a stage fired before retries existed does."""
+    attempt = state.get("attempt")
+    if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt >= 1:
+        return attempt
+    return 1
+
+
 @dataclass(frozen=True)
 class FlowStageRef:
     flow_run_id: uuid.UUID
     stage_id: str
+    #: Which attempt at the stage the run is; 1 for a run that names none.
+    attempt: int = 1
 
 
 def flow_stage_of(context: Any) -> FlowStageRef | None:
@@ -90,6 +101,6 @@ def flow_stage_of(context: Any) -> FlowStageRef | None:
     if not isinstance(run_id, str) or not isinstance(stage_id, str) or not stage_id:
         return None
     try:
-        return FlowStageRef(uuid.UUID(run_id), stage_id)
+        return FlowStageRef(uuid.UUID(run_id), stage_id, attempt_of(raw))
     except ValueError:
         return None

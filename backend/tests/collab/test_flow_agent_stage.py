@@ -366,7 +366,7 @@ async def test_agent_stage_run_is_pinned_and_acts_as_starter(
     assert ctx["originating_operator"] == "anna"
     assert ctx["task"].startswith("Estimate the deal for ACME")
     assert ctx["task"].endswith(flow_agent_stage.FINISH_LINE)
-    assert ctx["flow_stage"] == {"flow_run_id": str(run.id), "stage_id": "rate"}
+    assert ctx["flow_stage"] == {"flow_run_id": str(run.id), "stage_id": "rate", "attempt": 1}
     assert ctx["result_request"]["label"] == f"Flow '{flow}', stage rate"
     assert ctx["result_request"]["result_key"] == "result"
     assert [c["name"] for c in ctx["result_request"]["columns"]] == ["amount"]
@@ -828,3 +828,248 @@ async def test_enqueue_failing_after_commit_adopts_the_committed_run(
             select(m.RunCancellation.id).where(m.RunCancellation.run_id == agent_run_id)
         )
     assert stopped is None
+
+
+# ------------------------------------------------------- retries and timeouts
+
+
+async def _start_with(
+    app_session: AppSessionFactory, **agent_fields: Any
+) -> tuple[m.Agent, m.FlowRun]:
+    """`_start_one` with extra fields on the `rate` stage's agent body
+    (`retries`, `timeout_minutes`)."""
+    agent = await _make_agent(app_session, status="idle")
+    stage = _agent_stage("rate", agent.id)
+    stage["agent"].update(agent_fields)
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        run = await _flow_run(
+            db, agent, _spec(agent.department_id, stage), started_by=member.id, customer="ACME"
+        )
+    await flow_agent_stage.wait_idle()
+    return agent, await _reload(app_session, run)
+
+
+async def _fail_run(app_session: AppSessionFactory, agent_run: m.AgentRun, error: str) -> None:
+    await _set_context(app_session, agent_run, error=error)
+    await _transition(app_session, agent_run, RunState.RUNNING, RunState.FAILED)
+
+
+async def _age_transitions(
+    app_session: AppSessionFactory, agent_run: m.AgentRun, minutes: int
+) -> None:
+    """Move every recorded state change of `agent_run` `minutes` into the past."""
+    async with app_session(agent_run.tenant_id) as db:
+        await db.execute(
+            update(m.RunStateTransition)
+            .where(m.RunStateTransition.run_id == agent_run.id)
+            .values(at=m.RunStateTransition.at - dt.timedelta(minutes=minutes))
+        )
+
+
+async def _sweep(app_session: AppSessionFactory, tenant_id: uuid.UUID) -> None:
+    async with app_session(tenant_id) as db:
+        await flow_agent_stage.sweep_flow_agent_stages(db)
+    await flow_agent_stage.wait_idle()
+
+
+async def _cancellations(app_session: AppSessionFactory, tenant_id: uuid.UUID) -> dict[Any, str]:
+    async with app_session(tenant_id) as db:
+        rows = (await db.execute(select(m.RunCancellation))).scalars().all()
+        return {row.run_id: row.cancellation_kind for row in rows}
+
+
+async def test_attempt1_key_unchanged_for_inflight_runs(app_session: AppSessionFactory) -> None:
+    agent, run = await _start_with(app_session, retries=2)
+    agent_run = await _stage_run(app_session, run, "rate")
+    assert agent_run.idempotency_key == f"flow:{run.id}:rate"
+    assert agent_run.context["flow_stage"]["attempt"] == 1
+    assert stage_state(run, "rate")["attempt"] == 1
+
+    # A run started by 0.61 names no attempt, nor does its stage: it is
+    # attempt 1 and its end still settles the stage.
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        stages = dict(live.context["stages"])
+        stages["rate"] = {k: v for k, v in stages["rate"].items() if k != "attempt"}
+        live.context = {**live.context, "stages": stages}
+    ref = dict(agent_run.context["flow_stage"])
+    del ref["attempt"]
+    await _set_context(app_session, agent_run, flow_stage=ref, result={"amount": 4})
+    await _transition(app_session, agent_run, RunState.RUNNING, RunState.DONE)
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "completed"
+    assert stage_state(run, "rate")["result"] == {"amount": 4}
+
+
+async def test_no_retries_behaves_as_before(app_session: AppSessionFactory) -> None:
+    agent, run = await _start_with(app_session)
+    agent_run = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, agent_run, RunState.RUNNING)
+    # Without a timeout a long run is left alone.
+    await _age_transitions(app_session, agent_run, 60 * 24 * 3)
+    await _sweep(app_session, agent.tenant_id)
+    assert await _cancellations(app_session, agent.tenant_id) == {}
+
+    await _set_context(app_session, agent_run, error="The model is unavailable")
+    await _transition(app_session, agent_run, RunState.FAILED)
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert stage_state(run, "rate")["error"] == "The model is unavailable"
+    assert stage_state(run, "rate")["attempt"] == 1
+    assert run.status == "failed"
+    assert len(await _runs(app_session, agent.tenant_id, FLOW_SOURCE)) == 1
+
+
+async def test_failed_attempt_retries_then_fails(app_session: AppSessionFactory) -> None:
+    agent, run = await _start_with(app_session, retries=1)
+    first = await _stage_run(app_session, run, "rate")
+    await _fail_run(app_session, first, "The model is unavailable")
+
+    run = await _reload(app_session, run)
+    rate = stage_state(run, "rate")
+    assert rate["status"] == "running"
+    assert rate["attempt"] == 2
+    assert rate["error"] == "The model is unavailable"
+    assert run.status == "running"
+    second = await _stage_run(app_session, run, "rate")
+    assert second.id != first.id
+    assert second.idempotency_key == f"flow:{run.id}:rate:2"
+    assert second.context["flow_stage"]["attempt"] == 2
+    # The instruction is rendered again for the new attempt.
+    assert "ACME" in second.context["task"]
+
+    await _transition(app_session, second, RunState.RUNNING, RunState.DONE)  # no result
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert stage_state(run, "rate")["error"] == flow_agent_stage.NO_RESULT
+    assert stage_state(run, "rate")["attempt"] == 2
+    assert run.status == "failed"
+    assert len(await _runs(app_session, agent.tenant_id, FLOW_SOURCE)) == 2
+
+
+async def test_timeout_cancels_and_retries(app_session: AppSessionFactory) -> None:
+    from oc8.collab.flow_engine import FLOW_TIMEOUT_KIND
+
+    agent, run = await _start_with(app_session, retries=1, timeout_minutes=30)
+    first = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, first, RunState.RUNNING)
+    # Not yet due.
+    await _age_transitions(app_session, first, 29)
+    await _sweep(app_session, agent.tenant_id)
+    assert await _cancellations(app_session, agent.tenant_id) == {}
+
+    await _age_transitions(app_session, first, 2)
+    await _sweep(app_session, agent.tenant_id)
+    assert await _cancellations(app_session, agent.tenant_id) == {first.id: FLOW_TIMEOUT_KIND}
+    run = await _reload(app_session, run)
+    rate = stage_state(run, "rate")
+    assert rate["status"] == "running"
+    assert rate["attempt"] == 2
+    assert rate["error"] == "Timed out after 30 minutes"
+    assert rate["timed_out_run_id"] == str(first.id)
+    second = await _stage_run(app_session, run, "rate")
+    assert second.idempotency_key == f"flow:{run.id}:rate:2"
+
+    # The second attempt times out too: no attempts left, the stage fails.
+    await _transition(app_session, second, RunState.RUNNING)
+    await _age_transitions(app_session, second, 31)
+    await _sweep(app_session, agent.tenant_id)
+    assert (await _cancellations(app_session, agent.tenant_id))[second.id] == FLOW_TIMEOUT_KIND
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert stage_state(run, "rate")["error"] == "Timed out after 30 minutes"
+    assert run.status == "failed"
+
+
+async def test_stale_attempt_result_is_ignored(app_session: AppSessionFactory) -> None:
+    agent, run = await _start_with(app_session, retries=1, timeout_minutes=5)
+    first = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, first, RunState.RUNNING)
+    await _age_transitions(app_session, first, 6)
+    await _sweep(app_session, agent.tenant_id)
+    run = await _reload(app_session, run)
+    second = await _stage_run(app_session, run, "rate")
+    assert second.id != first.id
+
+    # Attempt 1 winds down after attempt 2 started; its result is not used.
+    await _set_context(app_session, first, result={"amount": 1})
+    await _transition(app_session, first, RunState.DONE)
+    run = await _reload(app_session, run)
+    rate = stage_state(run, "rate")
+    assert rate["status"] == "running"
+    assert rate["attempt"] == 2
+    assert rate["run_id"] == str(second.id)
+    assert "result" not in rate
+    # Recording it again (the sweep's catch-up path) changes nothing either.
+    async with app_session(agent.tenant_id) as db:
+        stale = await db.get(m.AgentRun, first.id)
+        assert stale is not None
+        await flow_agent_stage.record_agent_run(db, stale)
+    assert stage_state(await _reload(app_session, run), "rate")["attempt"] == 2
+
+    await _set_context(app_session, second, result={"amount": 9})
+    await _transition(app_session, second, RunState.RUNNING, RunState.DONE)
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "completed"
+    assert stage_state(run, "rate")["result"] == {"amount": 9}
+    assert run.status == "completed"
+
+
+async def test_waiting_for_input_does_not_count_toward_timeout(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, run = await _start_with(app_session, timeout_minutes=30)
+    agent_run = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, agent_run, RunState.RUNNING, RunState.WAITING_FOR_INPUT)
+    # Someone takes two hours to answer.
+    await _age_transitions(app_session, agent_run, 120)
+    await _sweep(app_session, agent.tenant_id)
+    assert await _cancellations(app_session, agent.tenant_id) == {}
+
+    # Answered: the run is running again, its clock starts afresh.
+    await _transition(app_session, agent_run, RunState.RUNNING)
+    await _sweep(app_session, agent.tenant_id)
+    assert await _cancellations(app_session, agent.tenant_id) == {}
+    rate = stage_state(await _reload(app_session, run), "rate")
+    assert rate["status"] == "running"
+    assert rate["attempt"] == 1
+    assert rate["run_id"] == str(agent_run.id)
+
+
+async def test_timeout_sweep_is_idempotent(app_session: AppSessionFactory) -> None:
+    agent, run = await _start_with(app_session, retries=1, timeout_minutes=10)
+    first = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, first, RunState.RUNNING)
+    await _age_transitions(app_session, first, 11)
+    for _ in range(3):
+        await _sweep(app_session, agent.tenant_id)
+
+    run = await _reload(app_session, run)
+    rate = stage_state(run, "rate")
+    assert rate["attempt"] == 2
+    assert rate["status"] == "running"
+    assert list(await _cancellations(app_session, agent.tenant_id)) == [first.id]
+    assert len(await _runs(app_session, agent.tenant_id, FLOW_SOURCE)) == 2
+    async with app_session(agent.tenant_id) as db:
+        cancels = (
+            await db.execute(
+                select(m.AuditEvent).where(
+                    m.AuditEvent.action == "run.cancel",
+                    m.AuditEvent.resource["run_id"].astext == str(first.id),
+                )
+            )
+        ).all()
+    assert len(cancels) == 1
+
+    # The marker holds even if the stage names the timed-out run again (a
+    # sweep that read the stage before the retry was recorded).
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        stages = dict(live.context["stages"])
+        stages["rate"] = {**stages["rate"], "run_id": str(first.id), "attempt": 1}
+        live.context = {**live.context, "stages": stages}
+    await _sweep(app_session, agent.tenant_id)
+    assert stage_state(await _reload(app_session, run), "rate")["attempt"] == 1
