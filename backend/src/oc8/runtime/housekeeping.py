@@ -26,6 +26,7 @@ from oc8.collab.flow_approval_stage import (
     expire_all_due_flow_approvals,
     sweep_all_flow_approval_stages,
 )
+from oc8.collab.flow_for_each_stage import sweep_all_flow_for_each_stages
 from oc8.connections.consolidate import consolidate_all_tenants
 from oc8.evidence.sweep import sweep_evidence
 from oc8.knowledge.reconcile import sweep_knowledge_deletions
@@ -98,8 +99,12 @@ async def run_worker_housekeeping() -> None:
         graded now;
     13. record batch runs that ended with nobody recording them, fail rows
         whose run vanished and move on idle batches -- after 1, likewise;
-    14. start flow agent stages whose start was lost and record stage runs
-        that ended with nobody recording them -- after 1, likewise;
+    14. start flow agent stages whose start was lost, record stage runs
+        that ended with nobody recording them and stop stage runs past
+        their stage's time limit -- after 1, likewise; then start for-each
+        stages whose batch was never created and settle those whose batch
+        ended with nobody settling them -- after 13, so a batch that ended
+        this tick settles its stage on the same tick;
     15. expire flow approval cards past their expiry (the stage counts as
         rejected) and record flow approval stages whose card was decided or
         expired with nobody recording it -- expiry first, so a card expired
@@ -126,6 +131,7 @@ async def run_worker_housekeeping() -> None:
     await _run("sweep_agent_test_suites", sweep_all_suites)
     await _run("sweep_agent_batches", sweep_all_batches)
     await _run("sweep_flow_agent_stages", sweep_all_flow_agent_stages)
+    await _run("sweep_flow_for_each_stages", sweep_all_flow_for_each_stages)
     await _run("expire_flow_approvals", expire_all_due_flow_approvals)
     await _run("sweep_flow_approval_stages", sweep_all_flow_approval_stages)
     await _run("run_source_schedules", run_source_schedules)

@@ -38,6 +38,8 @@ from oc8.departments.repo import personal_reachable, private_department_ids
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Agent, Department
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Collection
+
     from fastapi import Request
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -454,9 +456,28 @@ async def run_reachable_agent(
     themselves.
     """
     # The tenant is written out as well as left to RLS, as every run route does.
-    stmt = select(Agent).where(Agent.id == agent_id, Agent.tenant_id == tenant_id)
-    if not reach.every_agent:
-        stmt = stmt.where(_departmental_agent(reach))
-    elif reach.private:
-        stmt = stmt.where(Agent.department_id.not_in(reach.private))
+    stmt = _in_run_reach(
+        select(Agent).where(Agent.id == agent_id, Agent.tenant_id == tenant_id), reach
+    )
     return (await db.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
+
+
+async def run_reachable_agent_ids(
+    db: AsyncSession, *, reach: RunReach, tenant_id: uuid.UUID, agent_ids: Collection[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Which of `agent_ids` `run_reachable_agent` admits, in ONE query."""
+    if not agent_ids:
+        return set()
+    stmt = _in_run_reach(
+        select(Agent.id).where(Agent.id.in_(agent_ids), Agent.tenant_id == tenant_id), reach
+    )
+    return set((await db.execute(stmt)).scalars())
+
+
+def _in_run_reach[TP: tuple[Any, ...]](stmt: Select[TP], reach: RunReach) -> Select[TP]:
+    """`stmt` over `Agent`, narrowed to the agents whose runs `reach` admits."""
+    if not reach.every_agent:
+        return stmt.where(_departmental_agent(reach))
+    if reach.private:
+        return stmt.where(Agent.department_id.not_in(reach.private))
+    return stmt

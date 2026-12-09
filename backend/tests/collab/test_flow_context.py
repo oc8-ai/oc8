@@ -64,3 +64,23 @@ def test_flow_stage_of_parses_or_returns_none() -> None:
     assert flow_stage_of({FLOW_STAGE_KEY: {"flow_run_id": "bad", "stage_id": "a"}}) is None
     assert flow_stage_of({FLOW_STAGE_KEY: {"flow_run_id": str(rid), "stage_id": 3}}) is None
     assert flow_stage_of({FLOW_STAGE_KEY: {"flow_run_id": str(rid)}}) is None
+
+
+def test_render_writes_a_list_of_objects_one_line_per_item() -> None:
+    ctx = {
+        "stages": {
+            "assess": {
+                "result": {
+                    "positions": [
+                        {"article": "Bolt", "quantity": 12},
+                        {"article": "Nut", "quantity": 3.5, "ok": True},
+                    ],
+                    "empty": [],
+                }
+            }
+        }
+    }
+    assert render("{{stages.assess.result.positions}}", ctx) == (
+        "article: Bolt; quantity: 12\narticle: Nut; quantity: 3.5; ok: True"
+    )
+    assert render("[{{stages.assess.result.empty}}]", ctx) == "[[]]"

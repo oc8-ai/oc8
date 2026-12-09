@@ -25,4 +25,10 @@ describe("describeBatchError", () => {
       ),
     ).toBe("The batch is not ready yet: no instruction; no result columns");
   });
+
+  it("explains that a flow's batch runs by itself", () => {
+    expect(describeBatchError(err({ error: "flow_batch" }), t)).toBe(
+      "A flow runs this batch: it resumes by itself and can only be cancelled.",
+    );
+  });
 });

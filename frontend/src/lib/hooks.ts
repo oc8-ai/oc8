@@ -2786,7 +2786,7 @@ export function useEmitEvent() {
   });
 }
 
-export type FlowStageKind = "handoff" | "agent" | "approval";
+export type FlowStageKind = "handoff" | "agent" | "approval" | "for_each";
 export type FlowStageStatus =
   | "pending"
   | "running"
@@ -2830,6 +2830,41 @@ export interface FlowStageDTO {
   decidedBy: string | null;
   decidedAt: string | null;
   decisionNote: string | null;
+  /** An agent or for-each stage's retries and time limit in minutes (per
+   *  attempt, per item), and for a fired agent stage the attempt it is on. */
+  retries?: number | null;
+  timeoutMinutes?: number | null;
+  /** A for-each stage's tokens per item: its batch's cap is this times its
+   *  items. */
+  maxTokensPerItem?: number | null;
+  attempt?: number | null;
+  /** Why the previous attempt failed, once a retry started. */
+  lastAttemptError?: string | null;
+  /** A for-each stage's batch once created, and its counts: live while the
+   *  stage runs, from its result once settled. */
+  batchId?: string | null;
+  done?: number | null;
+  failed?: number | null;
+  total?: number | null;
+  /** A settled for-each stage's first rows (`{item, result, status, error}`)
+   *  and whether rows or text were left out (the export has them all). */
+  rows?: FlowTableRow[] | null;
+  truncated?: boolean | null;
+  itemsCount?: number | null;
+  batchStatus?: string | null;
+  /** Why the batch is paused, only while it is (`agent_paused`, ...). */
+  pausedReason?: string | null;
+  /** The reader may open the batch in the agent's Batch tab. */
+  canOpenBatch?: boolean | null;
+}
+
+/** One row of a for-each stage's table: the item (a text, or an object of
+ *  fields), the agent's result, and how the row ended. */
+export interface FlowTableRow {
+  item: unknown;
+  result: Record<string, unknown> | null;
+  status: string;
+  error: string | null;
 }
 
 export interface FlowRunDTO {

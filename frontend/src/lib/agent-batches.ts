@@ -16,7 +16,9 @@ export type BatchStatus =
   | "cancelled"
   | "failed";
 export type BatchRowStatus = "queued" | "running" | "waiting" | "done" | "failed" | "skipped";
-export type ResultColumnType = "string" | "number" | "boolean" | "date" | "choice";
+export type ScalarResultType = "string" | "number" | "boolean" | "date" | "choice";
+/** `list`: a list of objects with scalar `item_fields`; a flow's agent stage only. */
+export type ResultColumnType = ScalarResultType | "list";
 export type BatchPauseReason = "manual" | "token_cap" | "tenant_inactive" | "agent_paused";
 
 /** Mirrors the backend limits (batches/template.py, schemas/requests.py). The
@@ -32,6 +34,8 @@ export interface ResultColumn {
   description: string;
   type: ResultColumnType;
   options?: string[];
+  /** A list's fields per item. snake_case: it travels inside a flow spec as is. */
+  item_fields?: ResultColumn[];
 }
 
 export interface BatchCounts {
@@ -72,6 +76,11 @@ export interface AgentBatch {
   startedAt: string | null;
   finishedAt: string | null;
   preview: Record<string, string>[];
+  /** The flow run of a flow's batch: it runs by itself and can only be
+   *  cancelled. Null for an uploaded batch. */
+  flowRunId: string | null;
+  /** Whether a file was uploaded for it ("Original file"); a flow's has none. */
+  hasSource: boolean;
 }
 
 export interface AgentBatches {
@@ -342,6 +351,11 @@ export function describeBatchError(err: unknown, t: Tr): string {
       return t(
         "This batch can no longer be changed.",
         "Dieser Batch kann nicht mehr geändert werden.",
+      );
+    case "flow_batch":
+      return t(
+        "A flow runs this batch: it resumes by itself and can only be cancelled.",
+        "Ein Flow führt diesen Batch aus: Er setzt von selbst fort und kann nur abgebrochen werden.",
       );
     case "not_your_batch":
       return t(

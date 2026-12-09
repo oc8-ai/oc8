@@ -1058,6 +1058,29 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.63.0:** flow for-each stages, retries and timeouts.
+  **Migration 0167** adds `agent_batch.flow_run_id` and `flow_stage_id` and
+  makes the batch's `source_key`, `source_filename` and `source_content_type`
+  nullable (a flow batch has no uploaded file). The Helm chart's values are
+  unchanged (chart 0.18.0, `appVersion` 0.63.0).
+  - **Flow batches** (a for-each stage runs as a batch) show up in the agent's
+    Batch tab, labelled `Flow '<name>', stage <id>`. They can only be
+    cancelled: pause, resume, retry and the token-cap edit answer 409, and
+    no `batch.finished` notification is sent.
+  - **For-each token cap:** a for-each stage's batch may spend its stage's
+    `max_tokens_per_item` (10,000 to 2,000,000, default 400,000) times its
+    items, at most 100,000,000 tokens. It is checked between items, so one
+    item may overshoot it, as with any batch. Budgets still apply.
+  - **Worker housekeeping on its own timer:** the run worker's sweeps (flow
+    stage timeouts, batch and flow catch-up, stranded runs) now run every 60
+    seconds beside the run being executed instead of only between runs, so a
+    time limit fires on time while every worker is busy. Several workers run
+    them concurrently; each sweep re-checks under row locks.
+  - **Cancellation kind `flow_timeout`:** a run cancelled by a stage's timeout
+    is recorded with this kind (watch for it in run reports).
+  - **New route:** `GET /flow-runs/{id}/stages/{stage}/table` serves the
+    whole table of a for-each stage as CSV (default) or XLSX (`?format=xlsx`) under the `flow:view`
+    permission; no new setting is needed.
 - **Upgrading to 0.62.0:** guardrails become per-agent rules ("Was darf
   er?"). Each agent decides in one place what it may do on its own, with
   approval or never, with a basic setting (Vorsichtig / Ausgewogen /

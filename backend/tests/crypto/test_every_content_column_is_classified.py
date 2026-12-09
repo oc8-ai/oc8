@@ -55,6 +55,7 @@ EXEMPT: dict[str, str] = {
     "agent_batch.pause_reason": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
     "agent_batch.source_key": "structural/identifier column, not customer free text, design spec §6c",
     "agent_batch.source_content_type": "structural/identifier column, not customer free text, design spec §6c",
+    "agent_batch.flow_stage_id": "structural/identifier column (a flow spec's stage id), not customer free text, design spec §6c",
     "agent_batch_row.input": "content column to encrypt as-is, not yet migrated, design spec §6a",
     "agent_batch_row.result": "content column to encrypt as-is, not yet migrated, design spec §6a",
     "agent_batch_row.error": "content column to encrypt as-is, not yet migrated, design spec §6a",

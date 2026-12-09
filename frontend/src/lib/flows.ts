@@ -111,23 +111,92 @@ export function startDataKeyProblem(rows: { key: string; value: string }[], t: T
   );
 }
 
-/** The start-data fields a spec reads: `{{field}}` in a stage's texts and
- *  `$.field` in its condition, never an earlier stage's result. */
+/** The start data keys a for-each stage of the spec runs over (its `items`
+ *  when that is no earlier stage's result). */
+export function forEachStartKeys(spec: Record<string, unknown> | undefined): string[] {
+  const stages = (spec?.stages ?? []) as { for_each?: { items?: string } }[];
+  return stages
+    .map((s) => s.for_each?.items?.trim() ?? "")
+    .filter((k) => k !== "" && k !== "stages" && !k.startsWith("stages."));
+}
+
+/** Why a for-each stage's start value cannot be started with, or null: one
+ *  that starts with "[" is read as a JSON list. Only the `listKeys` a for-each
+ *  stage runs over are checked; any other value (e.g. "[urgent] call back")
+ *  stays text. */
+export function startDataListProblem(
+  rows: { key: string; value: string }[],
+  listKeys: string[],
+  t: Tr,
+): string | null {
+  const bad = rows
+    .filter((r) => listKeys.includes(r.key.trim()) && r.value.trim().startsWith("["))
+    .filter((r) => {
+      try {
+        return !Array.isArray(JSON.parse(r.value));
+      } catch {
+        return true;
+      }
+    })
+    .map((r) => `"${r.key.trim()}"`);
+  if (bad.length === 0) return null;
+  const names = bad.join(", ");
+  return t(
+    `A value starting with "[" is read as a list and must be valid JSON, e.g. ["a", "b"]: ${names}`,
+    `Ein Wert, der mit "[" beginnt, wird als Liste gelesen und muss gültiges JSON sein, z. B. ["a", "b"]: ${names}`,
+  );
+}
+
+/** The start-data fields a spec reads: `{{field}}` in a stage's texts,
+ *  `$.field` in its condition and a for-each stage's start data `items`,
+ *  never an earlier stage's result or a for-each stage's current item. */
 export function startDataKeys(spec: Record<string, unknown> | undefined): string[] {
   const stages = (spec?.stages ?? []) as {
     condition?: string | null;
     agent?: { instruction?: string };
+    for_each?: { items?: string; instruction?: string };
     approval?: { title?: string; detail?: string };
   }[];
   const keys = new Set<string>();
   for (const s of stages) {
-    const texts = [s.agent?.instruction, s.approval?.title, s.approval?.detail];
+    const items = s.for_each?.items;
+    if (items) keys.add(items);
+    const texts = [
+      s.agent?.instruction,
+      s.for_each?.instruction,
+      s.approval?.title,
+      s.approval?.detail,
+    ];
     for (const text of texts) {
-      for (const m of (text ?? "").matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) keys.add(m[1]);
+      for (const m of (text ?? "").matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) {
+        if (!(s.for_each && /^item(\.|$)/.test(m[1]))) keys.add(m[1]);
+      }
     }
     for (const m of (s.condition ?? "").matchAll(/\$\.([\w-]+(?:\.[\w-]+)*)/g)) keys.add(m[1]);
   }
   return [...keys].filter((k) => k !== "stages" && !k.startsWith("stages."));
+}
+
+/** Why a for-each stage's batch is paused, as its chip says it. */
+export function pausedText(reason: string, t: Tr): string {
+  switch (reason) {
+    case "token_cap":
+      return t("Paused: token cap reached", "Pausiert: Token-Limit erreicht");
+    case "agent_paused":
+      return t(
+        "Paused: the agent is paused, its budget is used up",
+        "Pausiert: Der Agent ist pausiert, sein Budget ist aufgebraucht",
+      );
+    case "tenant_inactive":
+      return t(
+        "Paused: the organisation can't run agents right now",
+        "Pausiert: Die Organisation kann gerade keine Agenten ausführen",
+      );
+    case "budget":
+      return t("Paused: the budget is used up", "Pausiert: Das Budget ist aufgebraucht");
+    default:
+      return t(`Paused: ${reason}`, `Pausiert: ${reason}`);
+  }
 }
 
 /** The colour a stage status reads in, shared by the chips and the pipeline. */
