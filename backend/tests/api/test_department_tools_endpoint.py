@@ -12,6 +12,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -50,14 +51,16 @@ async def _http() -> AsyncIterator[AsyncClient]:
             yield c
 
 
-async def _seed_department(app_session: AppSessionFactory) -> tuple[uuid.UUID, uuid.UUID]:
+async def _seed_department(
+    app_session: AppSessionFactory, frame: dict[str, Any] | None = None
+) -> tuple[uuid.UUID, uuid.UUID]:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         dept = m.Department(
             tenant_id=tenant,
             name="Sales",
             goal="",
-            frame={},
+            frame=frame or {},
             presentation={"icon": "building", "slug": "sales"},
         )
         db.add(dept)
@@ -198,8 +201,13 @@ async def test_zero_approval_eur_is_preserved_not_dropped(
     """`0` means "a human decides every send" (ToolPolicy's docstring in
     pdp.py, and the identical rule GuardrailPreset enforces in manifest.py) --
     the single most important assertion in this file. A normalisation bug
-    here would silently delete the strictest possible setting."""
-    tenant, dept_id = await _seed_department(app_session)
+    here would silently delete the strictest possible setting. A shared
+    frame takes no new limit (`guardrails_live_on_agents`, also on a
+    switched-off entry), so the 0 is stored already and sent back unchanged,
+    as the connections list does."""
+    tenant, dept_id = await _seed_department(
+        app_session, {"tools": {"odoo": {"enabled": False, "approval_eur": 0}}}
+    )
     payload = {"tools": {"odoo": {"approvalEur": 0}}}
     async with _http() as http:
         h = _headers(tenant, "org_admin")

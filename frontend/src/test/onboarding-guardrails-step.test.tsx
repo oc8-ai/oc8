@@ -84,7 +84,13 @@ describe("GuardrailsStep", () => {
       approval_eur: 100,
       default_connection_id: null,
     };
-    getTools.mockResolvedValue({ tools: { "existing-connection-id": existing } });
+    getTools.mockResolvedValue({
+      tools: {
+        "existing-connection-id": existing,
+        // As an old template stored it: words the write side refuses.
+        crm: { enabled: true, read: true, write: true, send: true },
+      },
+    });
     const onDone = vi.fn();
     renderWithClient(
       <GuardrailsStep departmentId="dept-1" connectionId="new-connection-id" onDone={onDone} />,
@@ -96,6 +102,7 @@ describe("GuardrailsStep", () => {
     const [, body] = putTools.mock.calls[0];
     // The other tool stays exactly as stored: its old limits survive.
     expect(body.tools["existing-connection-id"]).toEqual(existing);
+    expect(body.tools.crm).toEqual({ enabled: true, read: true });
     // Keyed by the connection's name, the key the runtime reads.
     expect(body.tools["Odoo CRM"]).toEqual({ enabled: true, read: true, modify: true });
     expect(body.tools).not.toHaveProperty("new-connection-id");

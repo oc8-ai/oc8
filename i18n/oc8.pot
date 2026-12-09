@@ -455,7 +455,7 @@ msgstr ""
 msgid "Add the {app} tools in the Tools step to use this trigger."
 msgstr ""
 
-msgid "Add them on the agent's page under \"What may it do?\" once its tools are granted."
+msgid "Add them on the agent's page under \"What may it do?\"."
 msgstr ""
 
 msgid "Add to {name}"
@@ -546,9 +546,6 @@ msgid "Agent hired, but its login could not be set"
 msgstr ""
 
 msgid "Agent hired, but its tools could not be granted"
-msgstr ""
-
-msgid "Agent hired, but some of its rules could not be saved"
 msgstr ""
 
 msgid "Agent hired, but the schedule could not be saved"

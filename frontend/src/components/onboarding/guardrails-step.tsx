@@ -9,7 +9,7 @@ import { guardrailKeys, setForSave } from "@/lib/guardrails-api";
 import { useT } from "@/lib/i18n";
 import { useDepartmentTools, useMcpConnections, useSetDepartmentTools } from "@/lib/hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { keptEntry } from "@/lib/frame-entry";
+import { keptEntry, writableTools } from "@/lib/frame-entry";
 
 /** Switches a just-connected tool on for the department and asks how far
  * the agent just hired may go on its own: the "Was darf er?" basic setting
@@ -112,7 +112,10 @@ export function GuardrailsStep({
     // Every other tool exactly as stored (its old limits included, which the
     // backend accepts unchanged); the new one switched on.
     const current = existing?.tools ?? {};
-    const merged = { ...current, [connection.name]: keptEntry(current[connection.name], true) };
+    const merged = {
+      ...writableTools(current),
+      [connection.name]: keptEntry(current[connection.name], true),
+    };
     setSaving(true);
     try {
       await setTools.mutateAsync(merged);

@@ -58,6 +58,7 @@ from oc8.departments.frames import (
     FrameChangeRefused,
     cascade_department_tools_change,
     deviation_counts,
+    typed_frame,
     validate_frame_tools,
 )
 from oc8.departments.owner_confirmation import TOOLS, owners_change_begins, owners_change_done
@@ -534,7 +535,9 @@ async def get_department_tools(
     dept = await _visible_department_or_404(
         db, actor=actor, tenant_wide=tenant_wide, dept_id=dept_id, authority=authority
     )
-    tools = dict((dept.frame or {}).get("tools", {}))
+    # Typed as the write side takes it: an old template's `write`/`send`
+    # (which the runtime does not read) is dropped, never turned into `modify`.
+    tools = dict(typed_frame(dict(dept.frame or {}), grant_legacy=False).get("tools", {}))
     agents = (
         (
             await db.execute(
@@ -613,7 +616,10 @@ def _refuse_guardrails_on_shared(
         return
     moved = []
     for key, raw in sorted(tools.items()):
-        changed = [f for f in guardrail_fields(raw) if not _unchanged(f, raw, old_tools.get(key))]
+        # Read as if on: a limit put on a switched-off entry would hold the
+        # moment it is switched on again ("unchanged" by then).
+        as_on = {**raw, "enabled": True}
+        changed = [f for f in guardrail_fields(as_on) if not _unchanged(f, raw, old_tools.get(key))]
         if changed:
             moved.append({"tool": key, "fields": changed})
     if moved:

@@ -762,15 +762,40 @@ export function NewAgentDialog({
         path,
         setForSave({ basic: current.basic, rules: [...current.rules, ...rules] }),
       );
-    } catch (err) {
-      toast.error(
-        t(
-          "Agent hired, but some of its rules could not be saved",
-          "Agent eingestellt, aber einige seiner Regeln konnten nicht gespeichert werden",
-        ),
-        { description: err instanceof Error ? err.message : String(err) },
-      );
+    } catch {
+      unsavedRules(rules);
     }
+  }
+
+  /** An error that names each rule left unsaved and stays until dismissed. */
+  function unsavedRules(rules: GuardrailRule[]) {
+    toast.error(
+      rules.length === 1
+        ? t("1 rule was not saved", "1 Regel wurde nicht gespeichert")
+        : t("{n} rules were not saved", "{n} Regeln wurden nicht gespeichert").replace(
+            "{n}",
+            String(rules.length),
+          ),
+      {
+        description: (
+          <div className="space-y-1">
+            <ul className="list-disc pl-4">
+              {rules.map((r) => (
+                <li key={r.id}>{ruleWords(r)}</li>
+              ))}
+            </ul>
+            <p>
+              {t(
+                'Add them on the agent\'s page under "What may it do?".',
+                "Lege sie auf der Seite des Agenten unter „Was darf er?“ an.",
+              )}
+            </p>
+          </div>
+        ),
+        duration: Infinity,
+        closeButton: true,
+      },
+    );
   }
 
   async function finish() {
@@ -873,27 +898,7 @@ export function NewAgentDialog({
           );
           // Their rules could not be saved either: say which, until the
           // person has read it.
-          if (laterRules.length > 0) {
-            toast.error(
-              laterRules.length === 1
-                ? t("1 rule was not saved", "1 Regel wurde nicht gespeichert")
-                : t("{n} rules were not saved", "{n} Regeln wurden nicht gespeichert").replace(
-                    "{n}",
-                    String(laterRules.length),
-                  ),
-              {
-                description: [
-                  ...laterRules.map((r) => `• ${ruleWords(r)}`),
-                  t(
-                    'Add them on the agent\'s page under "What may it do?" once its tools are granted.',
-                    "Lege sie auf der Seite des Agenten unter „Was darf er?“ an, sobald seine Tools freigegeben sind.",
-                  ),
-                ].join("\n"),
-                duration: Infinity,
-                closeButton: true,
-              },
-            );
-          }
+          if (laterRules.length > 0) unsavedRules(laterRules);
         }
       }
 

@@ -124,3 +124,46 @@ async def test_a_department_template_stores_rules_for_every_agent(
             and r["state"] == "never"
             for r in rep.guardrails["rules"]
         )
+
+
+async def test_a_template_departments_write_and_send_become_modify(
+    app_session: AppSessionFactory,
+) -> None:
+    """The shipped templates (`crm_vertrieb_agent`, `helpdesk_support_agent`)
+    write `write = true, send = true`, meaning "may change". The frame is
+    stored with the typed key, so the write side accepts it and the agents'
+    rules do not forbid changes."""
+    tenant = uuid.uuid4()
+    version = m.CapaVersion(
+        tenant_id=tenant,
+        capa_id=uuid.uuid4(),
+        semver="1.0.0",
+        manifest={
+            "name": "crm",
+            "version": "1.0.0",
+            "type": "department_template",
+            "department_template": {
+                "frame": {
+                    "tools": {
+                        "odoo": {"enabled": True, "read": True, "write": True, "send": True},
+                        "mail": {"enabled": True, "read": True, "write": False},
+                    }
+                },
+                "agents": [{"name": "Rep", "mission": "sell", "is_team_lead": True}],
+            },
+        },
+        artifact_hash=b"x",
+        permissions=[],
+        capabilities=[],
+        entry_points={},
+    )
+    async with app_session(tenant) as db:
+        dept = await instantiate_department(db, tenant_id=tenant, version=version, name="CRM")
+        tools = dept.frame["tools"]
+        assert tools["odoo"] == {"enabled": True, "read": True, "modify": True}
+        assert tools["mail"] == {"enabled": True, "read": True, "modify": False}
+        (rep,) = (
+            await db.execute(select(m.Agent).where(m.Agent.department_id == dept.id))
+        ).scalars()
+        assert not _never_changes_on(rep.guardrails, "odoo")
+        assert _never_changes_on(rep.guardrails, "mail")

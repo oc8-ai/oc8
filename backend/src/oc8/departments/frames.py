@@ -51,6 +51,40 @@ class CascadePublishRefused(FrameChangeRefused):
     department change is refused, and the caller's transaction rolls back."""
 
 
+#: The rights words the shipped department templates wrote before the frame
+#: had `modify` (`write = true`, `send = true`). `ToolPolicy.from_json` and the
+#: legacy conversion read neither: in a stored frame they grant nothing.
+LEGACY_RIGHTS: tuple[str, ...] = ("write", "send")
+
+
+def typed_tool_entry(raw: Any, *, grant_legacy: bool) -> Any:
+    """A frame tool entry without the legacy rights words, which the write
+    side refuses (`ToolPolicyWriteDTO` forbids unknown keys). With
+    `grant_legacy` (a template being instantiated, whose author meant "may
+    change") either word set grants `modify`; without it (a frame already
+    stored, which the runtime reads with `modify` off) they are dropped and
+    nothing is loosened. Anything that is no object is returned unchanged."""
+    if not isinstance(raw, dict) or not any(k in raw for k in LEGACY_RIGHTS):
+        return raw
+    entry = {k: v for k, v in raw.items() if k not in LEGACY_RIGHTS}
+    if grant_legacy and any(raw.get(k) is True for k in LEGACY_RIGHTS):
+        entry["modify"] = True
+    elif "modify" not in entry:
+        entry["modify"] = bool(raw.get("modify", False))
+    return entry
+
+
+def typed_frame(frame: dict[str, Any], *, grant_legacy: bool) -> dict[str, Any]:
+    """`frame` with every tool entry typed (`typed_tool_entry`)."""
+    tools = frame.get("tools")
+    if not isinstance(tools, dict):
+        return dict(frame)
+    return {
+        **frame,
+        "tools": {k: typed_tool_entry(v, grant_legacy=grant_legacy) for k, v in tools.items()},
+    }
+
+
 def clip_narrowing_to_frame(
     frame_tools: dict[str, Any], narrowing: dict[str, Any] | None
 ) -> dict[str, Any] | None:

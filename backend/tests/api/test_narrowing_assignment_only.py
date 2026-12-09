@@ -246,3 +246,43 @@ async def test_shared_department_drops_dormant_limits_only_when_asked(
     assert stored["approval_eur"] is None
     assert stored["approval_actions"] == []
     assert stored["limits"] == []
+
+
+async def test_a_disabled_entry_takes_no_new_limit_on_a_shared_department(
+    app_session: AppSessionFactory,
+) -> None:
+    """Disable with a new limit, then enable "unchanged": both steps refused."""
+    tenant, dept_id, _agent = await _seed(app_session, {"tools": {"mail": OPEN}})
+    async with _http() as c:
+        sneaked = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(mail={**OPEN, "enabled": False, "modify": False}),
+            headers=_h(tenant),
+        )
+    assert sneaked.status_code == 422, sneaked.text
+    assert sneaked.json()["detail"]["violations"] == [{"tool": "mail", "fields": ["modify"]}]
+
+
+#: A frame entry as the shipped templates wrote it before `modify` existed:
+#: `write`/`send`, which `ToolPolicy.from_json` does not read (modify off).
+UNTYPED = {"enabled": True, "read": True, "write": True, "send": True}
+
+
+async def test_an_untyped_template_entry_reads_back_as_the_runtime_reads_it(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, dept_id, _agent = await _seed(app_session, {"tools": {"odoo": UNTYPED}})
+    async with _http() as c:
+        got = await c.get(f"/api/v1/departments/{dept_id}/tools", headers=_h(tenant))
+        assert got.status_code == 200, got.text
+        entry = got.json()["tools"]["odoo"]
+        # No key the write side refuses; nothing looser than the runtime reads.
+        assert "write" not in entry and "send" not in entry
+        assert entry.get("modify", False) is False
+        # So the connections list can send it back with only `enabled` changed.
+        ok = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(odoo={**entry, "enabled": False}),
+            headers=_h(tenant),
+        )
+    assert ok.status_code == 200, ok.text

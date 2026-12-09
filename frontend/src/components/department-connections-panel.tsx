@@ -17,7 +17,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { hasLimits, keptEntry, withoutLimits } from "@/lib/frame-entry";
+import { hasLimits, keptEntry, withoutLimits, writableTools } from "@/lib/frame-entry";
 import { describeGuardrailSaveError } from "@/components/tool-guardrail-table";
 import { useCredentials, useMcpConnections, useMcpLogins } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -62,7 +62,7 @@ export function DepartmentConnectionsPanel({
 
   /** Switches `key` (or its default login); every other entry as stored. */
   function save(key: string, enabled: boolean, login?: string | null) {
-    const next: FrameTools = { ...tools };
+    const next: FrameTools = writableTools(tools);
     next[key] = keptEntry(tools[key], enabled, login);
     write(next, key);
   }

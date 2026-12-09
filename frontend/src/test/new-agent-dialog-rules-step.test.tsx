@@ -210,6 +210,18 @@ function goToRules() {
   fireEvent.click(screen.getByRole("button", { name: /Next/i }));
 }
 
+/** The "N rules were not saved" toast lists `text` as an item and stays. */
+function expectUnsavedListed(text: string) {
+  const call = vi
+    .mocked(toast.error)
+    .mock.calls.find(([title]) => title === "1 rule was not saved");
+  expect(call).toBeDefined();
+  expect(call![1]).toMatchObject({ duration: Infinity });
+  const { container, unmount } = render(<>{call![1]!.description as React.ReactNode}</>);
+  expect(within(container).getByRole("listitem")).toHaveTextContent(text);
+  unmount();
+}
+
 function setRow(tool: string, state: RegExp) {
   const row = screen.getByTestId(`action-row-Odoo-${tool}`);
   fireEvent.click(within(row).getByRole("radio", { name: state }));
@@ -391,10 +403,7 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
         expect.objectContaining({ duration: Infinity }),
       ),
     );
-    const call = vi
-      .mocked(toast.error)
-      .mock.calls.find(([title]) => title === "1 rule was not saved");
-    expect(String(call![1]!.description)).toContain("Send invoice");
+    expectUnsavedListed("Send invoice");
     expect(apiPutMock.mock.calls.some(([path]) => path === "/agents/new-agent-id/guardrails")).toBe(
       false,
     );
@@ -423,5 +432,24 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByText(/not checkable/)).toBeInTheDocument();
     expect(screen.queryByText(/✅ checkable/)).toBeNull();
+  });
+
+  it("names the rules it could not save when the grant works but the save fails", async () => {
+    departmentToolsMock.mockReturnValue({ data: { tools: {} } });
+    vi.mocked(toast.error).mockClear();
+    g.apiGet.mockRejectedValue(new Error("down"));
+    renderDialog();
+    await screen.findByText("Hire a new agent");
+    goToRules();
+    setRow("invoice_send", /Never/);
+    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() =>
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+        "1 rule was not saved",
+        expect.anything(),
+      ),
+    );
+    expectUnsavedListed("Send invoice");
   });
 });
