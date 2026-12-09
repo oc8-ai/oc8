@@ -218,13 +218,13 @@ async def test_for_each_runs_each_item_and_collects_table(
         "batch_id": str(batch.id),
         "rows": [
             {
-                "item": {"article": "Bolt", "qty": "12"},
+                "item": {"article": "Bolt", "qty": 12},
                 "result": {"price": 5},
                 "status": "done",
                 "error": None,
             },
             {
-                "item": {"article": "Nut", "qty": "3"},
+                "item": {"article": "Nut", "qty": 3},
                 "result": {"price": 7},
                 "status": "done",
                 "error": None,
@@ -357,6 +357,30 @@ async def test_items_from_start_json_string(app_session: AppSessionFactory) -> N
     assert batch.columns == ["task", "name", "vip"]
     (first,) = await _runs(app_session, agent.tenant_id)
     assert first.context["task"].startswith("Rate Acme (EU)")
+
+
+async def test_table_keeps_each_item_as_typed(app_session: AppSessionFactory) -> None:
+    """The batch's rows hold texts (for the Batch tab and the export); the
+    table later stages read keeps each item as the start data typed it."""
+    agent, _member, run = await _start(
+        app_session,
+        lambda agent_id: _for_each("check", agent_id, "leads", "Rate {{item.name}}"),
+        leads='[{"name": "Acme", "score": 100, "vip": true}, {"name": "Globex", "score": 2.5}]',
+    )
+    batch = await _batch_of(app_session, run, "check")
+    rows = await _rows(app_session, agent.tenant_id, batch.id, rehearsal=False)
+    assert rows[0].input == {"task": "Rate Acme", "name": "Acme", "score": "100", "vip": "true"}
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end_and_settle(app_session, first, result={"price": 1})
+    (second,) = [r for r in await _runs(app_session, agent.tenant_id) if r.id != first.id]
+    await _end_and_settle(app_session, second, result={"price": 2})
+    run = await _reload(app_session, run)
+    check = stage_state(run, "check")
+    assert check["status"] == "completed", check
+    assert [r["item"] for r in check["result"]["rows"]] == [
+        {"name": "Acme", "score": 100, "vip": True},
+        {"name": "Globex", "score": 2.5},
+    ]
 
 
 @pytest.mark.parametrize(

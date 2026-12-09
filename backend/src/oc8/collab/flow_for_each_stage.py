@@ -435,20 +435,52 @@ def _short(value: Any) -> tuple[Any, bool]:
     return value, False
 
 
-def _item_of(row: m.AgentBatchRow, columns: list[str], kind: str | None) -> Any:
+def _item_of(
+    row: m.AgentBatchRow, columns: list[str], kind: str | None, typed: list[Any] | None
+) -> Any:
+    """The row's item as its source typed it (`typed`, the stage's items in
+    row order), or -- the source no longer reads -- as the row's texts."""
+    if typed is not None and 0 <= row.row_index < len(typed):
+        return typed[row.row_index]
     data = row.input or {}
     if kind == "text":
         return data.get(TEXT_ITEM_COLUMN, "")
     return {c: data[c] for c in columns if c != TASK_COLUMN and c in data}
 
 
+async def typed_items(db: AsyncSession, run: m.FlowRun, batch: m.AgentBatch) -> list[Any] | None:
+    """The items of `batch`'s stage as their source typed them -- a number
+    stays a number -- read again from the run's context (the source stage's
+    result or the start data, neither of which changes once the stage ran);
+    None when they no longer read as the batch's items. The batch's rows
+    hold them as texts, for the Batch tab and the export."""
+    if batch.flow_stage_id is None:
+        return None
+    spec = await _spec_of(db, run.flow_version_id)
+    stage = (
+        next((s for s in spec.stages if s.id == batch.flow_stage_id), None)
+        if spec is not None
+        else None
+    )
+    if stage is None or stage.for_each is None:
+        return None
+    items = resolve_items(run, stage.for_each.items)
+    if isinstance(items, str) or len(items) != batch.row_count:
+        return None
+    return items
+
+
 async def result_table(
-    db: AsyncSession, batch: m.AgentBatch, item_kind: str | None = None
+    db: AsyncSession,
+    batch: m.AgentBatch,
+    item_kind: str | None = None,
+    items: list[Any] | None = None,
 ) -> dict[str, Any]:
     """What a for-each stage hands later stages: `{done, failed, total,
     batch_id, rows, truncated}`. `rows` keeps the first `TABLE_ROWS` rows
     (`{item, result, status, error}`) with each text cut to
-    `TABLE_TEXT_CHARS`; `truncated` says something was left out. The batch
+    `TABLE_TEXT_CHARS`; `truncated` says something was left out. Each item
+    is as `items` (`typed_items`) has it, else as its row's texts. The batch
     keeps every row (its export has them all)."""
     from oc8.batches.driver import _counts
 
@@ -472,7 +504,7 @@ async def result_table(
     for row in first:
         entry, cut = _short(
             {
-                "item": _item_of(row, columns, item_kind),
+                "item": _item_of(row, columns, item_kind, items),
                 "result": row.result,
                 "status": row.status,
                 "error": row.error,
@@ -518,7 +550,9 @@ async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
     if state.get("status") != "running" or state.get("batch_id") != str(batch.id):
         return
     kind = state.get(ITEM_KIND_KEY)
-    table = await result_table(db, batch, kind if isinstance(kind, str) else None)
+    table = await result_table(
+        db, batch, kind if isinstance(kind, str) else None, await typed_items(db, run, batch)
+    )
     outcome, error = _outcome(batch, table)
     await record_outcome(
         db,
@@ -659,4 +693,5 @@ __all__ = [
     "sweep_all_flow_for_each_stages",
     "sweep_flow_for_each_stages",
     "token_cap",
+    "typed_items",
 ]

@@ -70,8 +70,9 @@ other batch, and each item runs with the same rights as an agent stage (the
 person who started the run). The stage is `completed` when every item is done,
 `failed` when the batch is cancelled or any item failed after its retries; the
 table is kept in either case, so a stage listening to `<stage>.failed` can still
-read it. The stage's result is `rows` (one entry per item with the `item`, its
-`result`, `status` and `error`), `done`, `failed` and `total`. In a later
+read it. The stage's result is `rows` (one entry per item with the `item` as
+its source typed it -- a number stays a number --, its `result`, `status` and
+`error`), `done`, `failed` and `total`. In a later
 instruction `{{stages.check_each.result.rows}}` renders one line per item; a
 condition can use for example `$.stages.check_each.result.failed > 0`. The
 run keeps the first 50 rows with texts cut at 500 characters (`truncated` is
