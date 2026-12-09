@@ -11,7 +11,9 @@ Shared by `PUT /agents/{id}/guardrails` and the Copilot. Two steps:
    rule is parsed strictly, and may not claim the origin `migrated` or
    `approval_card`, which only the migration and the approval card write.
 2. `validate_for_agent` -- against the agent: every connection a rule
-   names is assigned to it (`unknown_connection`), every tool is one the
+   names is assigned to it (`unknown_connection`; a stored rule kept
+   unchanged is exempt, so the department's "off" rule never blocks a
+   save), every tool is one the
    catalog lists when it knows the connection (`unknown_tool`), an action
    row that lets a delete or irreversible action run on its own carries the
    acknowledged risk (`risk_not_acknowledged`), and the admin's migrated
@@ -123,13 +125,21 @@ def check_against(
     assigned: set[str],
     catalog: list[ConnectionActions],
     locked: Mapping[str, str],
+    unchanged: frozenset[tuple[str, str]] = frozenset(),
 ) -> None:
     """`validate_for_agent`'s checks, pure: `assigned` the agent's
-    connections, `locked` the admin rules' id -> hash. Raises `RuleRefused`."""
+    connections, `locked` the admin rules' id -> hash, `unchanged` the
+    (id, hash) of the stored rules. Raises `RuleRefused`."""
     known = {c.connection: {a.tool: a for a in c.actions} for c in catalog if c.actions}
     for index, rule in enumerate(gs.rules):
         conn = rule.scope.connection
-        if conn is not None and conn not in assigned:
+        # A stored rule kept as it is may name a connection the agent does
+        # not have: the department's "off" (hire, 0162) is such a `never`.
+        if (
+            conn is not None
+            and conn not in assigned
+            and (rule.id, rule_hash(rule)) not in unchanged
+        ):
             raise RuleRefused("unknown_connection", index, conn)
         actions = known.get(conn or "")
         if actions is not None:
@@ -163,4 +173,10 @@ async def validate_for_agent(db: AsyncSession, agent: m.Agent, gs: GuardrailSet)
     stored = parse_guardrails(agent.guardrails or None, strict=False)
     locked_ids = admin_rule_ids(stored, frame)
     locked = {r.id: rule_hash(r) for r in stored.rules if r.id in locked_ids}
-    check_against(gs, assigned=assigned, catalog=catalog, locked=locked)
+    check_against(
+        gs,
+        assigned=assigned,
+        catalog=catalog,
+        locked=locked,
+        unchanged=frozenset((r.id, rule_hash(r)) for r in stored.rules),
+    )

@@ -955,3 +955,24 @@ async def test_hire_never_checks_a_rule_on_an_unknown_action(
         )
     assert r.status_code == 201, r.text
     assert await _hired_statuses(app_session, tenant, r.json()["id"]) == {"r2": "pending"}
+
+
+async def test_an_unchanged_rule_on_a_switched_off_connection_does_not_block_a_save(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    """Hire and 0162 keep a department's "off" as a `never` rule on a
+    connection the agent does not have; saving the set unchanged with it
+    must not read as naming an unknown connection."""
+    off = _rule("m-off", {"connection": "hubspot"}, "never", origin="migrated")
+    tenant, _dept, agent_id = await _seed(
+        app_session, guardrails={"schema_version": 1, "basic": "ausgewogen", "rules": [off]}
+    )
+    async with _http() as c:
+        url = f"/api/v1/agents/{agent_id}/guardrails"
+        kept = await c.put(url, json=_set(off, basic="vorsichtig"), headers=_h(tenant))
+        assert kept.status_code == 200, kept.text
+        changed = await c.put(
+            url, json=_set({**off, "origin": "user", "state": "approval"}), headers=_h(tenant)
+        )
+    assert changed.status_code == 422
+    assert changed.json()["detail"]["error"] == "unknown_connection"
