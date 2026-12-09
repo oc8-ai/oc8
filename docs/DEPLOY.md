@@ -1065,7 +1065,7 @@ connections themselves.
   presets, the agent's narrowing rights and the shared department ceiling
   in the UI. Migrations 0163–0166 change the schema and rewrite stored
   settings, and the backend and worker must both be rebuilt. The Helm
-  chart's values are unchanged (chart 0.17.0, `appVersion` 0.62.0). See
+  chart's values are unchanged (chart 0.18.0, `appVersion` 0.62.0). See
   [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)
   and, for developers,
   [Guardrails & Permissions](developer/guardrails-and-permissions.md).
