@@ -10,8 +10,9 @@
 // Python's `re` differs from JavaScript's in ways that matter here, so the
 // patterns are written out with those differences spelled out:
 // - `\b`, `\w`, `\d` and `\s` are Unicode-aware in Python ("über" starts at a
-//   word boundary; "١٢" are digits); in JavaScript they are ASCII-only, so
-//   `B`, `W`, `D` and `S` below say what Python means;
+//   word boundary); in JavaScript they are ASCII-only, so
+//   `B`, `W`, `D` and `S` below say what Python means; a digit outside ASCII
+//   makes both parsers return None (`MAX_LIMIT` caps a count the same way);
 // - `re.IGNORECASE` folds Unicode case; the `iu` flags do the same;
 // - indices count code units here and code points there, which only matters
 //   for the length cap (`MAX_TEXT`).
@@ -41,6 +42,9 @@ export type { RuleDraft } from "@/lib/guardrail-rules";
 
 /** The largest amount a rule names; above it is no amount but a typo. */
 export const MAX_AMOUNT = 1e12;
+
+/** The largest count a usage limit names, per day or hour (`MAX_LIMIT`). */
+export const MAX_LIMIT = 1_000_000;
 
 /** The longest text the parser reads (in code points). */
 const MAX_TEXT = 500;
@@ -82,21 +86,6 @@ function pyStrip(text: string): string {
 /** Lowercase A-Z only (`addresses.ascii_lower`). */
 export function asciiLower(text: string): string {
   return text.replace(/[A-Z]/g, (c) => c.toLowerCase());
-}
-
-/** The value of a Unicode decimal digit: they come in runs of ten from 0. */
-function digitValue(ch: string): number {
-  const code = ch.codePointAt(0) ?? 48;
-  if (code >= 48 && code <= 57) return code - 48;
-  const isDigit = (c: number) => /^\p{Nd}$/u.test(String.fromCodePoint(c));
-  let start = code;
-  while (start > 0 && isDigit(start - 1)) start -= 1;
-  return (code - start) % 10;
-}
-
-/** Digits of any script as ASCII, as Python's `int` and `float` read them. */
-function asciiDigits(text: string): string {
-  return text.replace(/\p{Nd}/gu, (ch) => String(digitValue(ch)));
 }
 
 // -- addresses (`oc8.guardrails.addresses`) ----------------------------------------
@@ -313,7 +302,6 @@ function number(raw: string, lang: Lang): number | null {
   } else {
     text = text.replace(/,/g, ".");
   }
-  text = asciiDigits(text);
   if (!/^[0-9]+(?:\.[0-9]+)?$/.test(text)) return null;
   const value = Number(text);
   if (!(value <= MAX_AMOUNT)) return null;
@@ -357,6 +345,7 @@ function shapes(text: string): Shape[] | null {
   for (const m of all(LIMIT, text)) {
     if (CUR_RE.test(m[0])) continue; // an amount over time, not a count
     const g = m.groups!;
+    if (parseInt(g.n, 10) > MAX_LIMIT) return null; // no real count
     const per = g.per.toLowerCase();
     found.push(
       shape(
@@ -364,7 +353,7 @@ function shapes(text: string): Shape[] | null {
         m.index!,
         m.index! + m[0].length,
         null,
-        [parseInt(asciiDigits(g.n), 10), per === "tag" || per === "day" ? "day" : "hour"],
+        [parseInt(g.n, 10), per === "tag" || per === "day" ? "day" : "hour"],
         g.what ? [g.what] : [],
       ),
     );
@@ -704,6 +693,8 @@ export function parseInstant(text: string, ctx: InstantContext): RuleDraft | nul
   const scopeHint: RuleScope | null = ctx.scopeHint ?? null;
   const raw = pyStrip(text);
   if (!raw || [...raw].length > MAX_TEXT || hasAtLookalike(raw)) return null;
+  // Digits of another script: the two parsers cannot read them alike.
+  if (/[^0-9]/u.test((raw.match(/\p{Nd}/gu) ?? []).join(""))) return null;
   const norm = asciiLower(raw.normalize("NFC"));
   if (UNSUPPORTED.test(norm)) return null;
   const found = shapes(norm);

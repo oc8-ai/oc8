@@ -127,7 +127,7 @@ const cases = data.cases.map(
 
 describe("parseInstant", () => {
   it("runs every backend case", () => {
-    expect(data.cases).toHaveLength(179);
+    expect(data.cases).toHaveLength(186);
   });
 
   it.each(cases)("parses %s like the backend", (_name, c) => {

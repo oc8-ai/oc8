@@ -73,7 +73,8 @@ or the tools of its kind, become the limit's tools) or the named one.
 Every draft passes `status.check_rule` as `checkable`; anything else is
 None. One shape per text: two, an exception ("außer", "except"), a sum
 over time ("pro Monat", "insgesamt") or a second amount or address left
-over is None.
+over is None. So is any digit outside ASCII (Arabic-Indic, say), and a count above
+`MAX_LIMIT`.
 """
 
 from __future__ import annotations
@@ -109,6 +110,9 @@ EXACT_ADDRESS_DENY = "exact_address_deny"
 
 #: The largest amount a rule names; above it is no amount but a typo.
 MAX_AMOUNT: Final = 1e12
+
+#: The largest count a usage limit names, per day or hour; above it is a typo.
+MAX_LIMIT: Final = 1_000_000
 
 #: The longest text the parser reads; longer text goes to the interpreter.
 _MAX_TEXT = 500
@@ -337,6 +341,8 @@ def _shapes(text: str) -> list[_Shape] | None:
     for m in _LIMIT.finditer(text):
         if re.search(_CUR, m.group(0), _I):
             continue  # an amount over time, not a count
+        if int(m.group("n")) > MAX_LIMIT:
+            return None  # no real count; the interpreter decides
         per = m.group("per").lower()
         found.append(
             _Shape(
@@ -847,6 +853,8 @@ def parse_instant(
     raw = text.strip()
     if not raw or len(raw) > _MAX_TEXT or has_at_lookalike(raw):
         return None
+    if any(c.isdecimal() and not c.isascii() for c in raw):
+        return None  # digits of another script: the browser cannot read them alike
     norm = ascii_lower(unicodedata.normalize("NFC", raw))
     if _UNSUPPORTED.search(norm):
         return None

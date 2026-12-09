@@ -3287,6 +3287,86 @@
       "internal_domains": [],
       "expected": null,
       "note": "a limit's stated state would hold the whole connection, wider than the hinted action"
+    },
+    {
+      "text": "bis 𖵵𖵰𖵰𖵰 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "digits of another script are no amount"
+    },
+    {
+      "text": "bis 5000𖵰 €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a digit of another script inside an amount"
+    },
+    {
+      "text": "höchstens 𖵵 pro Tag",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "digits of another script are no count"
+    },
+    {
+      "text": "bis ١٠٠٠ €",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "Arabic-Indic digits are no amount"
+    },
+    {
+      "text": "höchstens ٢٠ pro Tag",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "Arabic-Indic digits are no count"
+    },
+    {
+      "text": "höchstens 2000000 pro Tag",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": null,
+      "note": "a count above MAX_LIMIT is a typo"
+    },
+    {
+      "text": "höchstens 1000000 pro Tag",
+      "scope_hint": {
+        "connection": "odoo"
+      },
+      "catalog_ref": "odoo",
+      "internal_domains": [],
+      "expected": {
+        "scope": {
+          "connection": "odoo"
+        },
+        "state": null,
+        "conditions": [],
+        "limit": {
+          "max": 1000000,
+          "per": "day"
+        }
+      },
+      "note": "MAX_LIMIT itself is a count"
     }
   ]
 }
