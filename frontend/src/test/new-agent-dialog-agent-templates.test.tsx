@@ -410,6 +410,8 @@ describe("NewAgentDialog from an existing agent", () => {
     });
     next();
     next();
+    // From scratch the wizard has the rules step a copy skips.
+    next();
     next();
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() =>
