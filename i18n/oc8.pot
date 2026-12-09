@@ -335,6 +335,9 @@ msgstr ""
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr ""
 
+msgid "A template that fits"
+msgstr ""
+
 msgid "A transcription is already running. Try again in a moment."
 msgstr ""
 
@@ -710,6 +713,9 @@ msgstr ""
 msgid "Already running"
 msgstr ""
 
+msgid "Also fits"
+msgstr ""
+
 msgid "Also fits: "
 msgstr ""
 
@@ -741,6 +747,9 @@ msgid "Amount"
 msgstr ""
 
 msgid "Amount (USD)"
+msgstr ""
+
+msgid "An admin has to install this template."
 msgstr ""
 
 msgid "An agent can have at most 50 test cases."
@@ -981,6 +990,9 @@ msgid "As of"
 msgstr ""
 
 msgid "as the starting point"
+msgstr ""
+
+msgid "Ask an admin"
 msgstr ""
 
 msgid "Ask an admin to allow this"
@@ -1368,6 +1380,9 @@ msgid "Cancelling…"
 msgstr ""
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
+msgstr ""
+
+msgid "Capa"
 msgstr ""
 
 msgid "Capa exported"
@@ -2040,6 +2055,9 @@ msgid "Could not finish onboarding"
 msgstr ""
 
 msgid "Could not hire agent"
+msgstr ""
+
+msgid "Could not install the template"
 msgstr ""
 
 msgid "Could not link this credential"
@@ -3893,6 +3911,9 @@ msgstr ""
 msgid "Install"
 msgstr ""
 
+msgid "Install and use as template"
+msgstr ""
+
 msgid "Install oc8"
 msgstr ""
 
@@ -5094,6 +5115,12 @@ msgid "No values in this period"
 msgstr ""
 
 msgid "no version"
+msgstr ""
+
+msgid "No, let's start from scratch."
+msgstr ""
+
+msgid "No, start from scratch"
 msgstr ""
 
 msgid "Nobody decided it before the run ended."
@@ -7412,6 +7439,12 @@ msgstr ""
 msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
+msgid "Suggested template"
+msgstr ""
+
+msgid "Suggestion: {decision}"
+msgstr ""
+
 msgid "Summarise this"
 msgstr ""
 
@@ -9338,6 +9371,12 @@ msgstr ""
 msgid "within … days"
 msgstr ""
 
+msgid "With triggers"
+msgstr ""
+
+msgid "within limits"
+msgstr ""
+
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."
 msgstr ""
 
@@ -9417,6 +9456,9 @@ msgid "Yes, remove them"
 msgstr ""
 
 msgid "Yes, without approval"
+msgstr ""
+
+msgid "Yes, use as template"
 msgstr ""
 
 msgid "you"

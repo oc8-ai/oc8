@@ -39,6 +39,24 @@ export interface CatalogItemDTO {
   triggerToken: string | null;
 }
 
+export type TemplateCandidate = CatalogItemDTO & { score?: number };
+
+/** The part's candidates as the card can use them: catalog items with a kind
+ *  and an id, at most three. Anything else is left out. */
+export function templateCandidates(raw: unknown): TemplateCandidate[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (c): c is TemplateCandidate =>
+        !!c &&
+        typeof c === "object" &&
+        typeof (c as TemplateCandidate).kind === "string" &&
+        typeof (c as TemplateCandidate).id === "string" &&
+        typeof (c as TemplateCandidate).label === "string",
+    )
+    .slice(0, 3);
+}
+
 const catalogKey = ["agent-templates", "catalog"] as const;
 
 export function useTemplateCatalog(view: CatalogView, enabled = true, q?: string) {
@@ -117,6 +135,33 @@ export function useHireCopy() {
         void qc.invalidateQueries({ queryKey: ["agent-templates"] });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["agents"] }),
+  });
+}
+
+/** Install a capa agent template found on disk, for the Copilot's suggestion
+ *  card (`POST /capas/install-from-disk`, `plugin:manage`). A fresh install is
+ *  enabled in the same step with what its manifest asks for -- the explicit
+ *  `/capas/{id}/enable` would need those permissions named. Resolves to the
+ *  installed capa's id: the template is then a `capa_installed` one. */
+export function useInstallTemplateCapa() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (pluginId: string) => {
+      const version = await api.post<{ pluginId: string }>("/capas/install-from-disk", {
+        pluginId,
+        enable: true,
+      });
+      return { capaId: version.pluginId };
+    },
+    onSuccess: async () => {
+      // The dialog lists the installed templates afresh.
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["capas", "agent-templates"] }),
+        qc.invalidateQueries({ queryKey: ["agent-templates"] }),
+        qc.invalidateQueries({ queryKey: ["plugins"] }),
+        qc.invalidateQueries({ queryKey: ["connections"] }),
+      ]);
+    },
   });
 }
 

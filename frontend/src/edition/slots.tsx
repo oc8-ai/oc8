@@ -11,7 +11,7 @@ import { useBoardBlocks, useChatSlot, useFrontendEdition, type ComposedChat } fr
 import type { EditionSidebarSlotProps } from "./contracts";
 
 /** Part types core renders itself; an extension never gets them. */
-const CORE_PART_TYPES = new Set(["answers", "suggestions", "agent_builder"]);
+const CORE_PART_TYPES = new Set(["answers", "suggestions", "agent_builder", "template_suggestion"]);
 
 /** A contributed component that throws renders nothing (or `fallback`) and must not
  *  take the chat down with it. */

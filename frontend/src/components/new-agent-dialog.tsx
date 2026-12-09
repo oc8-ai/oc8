@@ -211,6 +211,7 @@ export function NewAgentDialog({
   onOpenChange,
   defaultDepartmentId,
   initialTemplate,
+  onHired,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -222,6 +223,9 @@ export function NewAgentDialog({
   /** Opens with this template picked, past the start step (the Copilot's
    *  suggestion). A capa template not installed yet is installed first. */
   initialTemplate?: InitialTemplate;
+  /** Called once an agent is hired, instead of going to its page: the
+   *  caller (the Copilot's template card) stays where it is and links it. */
+  onHired?: (agent: { id: string; name: string }) => void;
 }) {
   const { data: allModels = [] } = useModels();
   // A speech model never runs an agent (spec 2026-11-27 §9), nor is it the
@@ -920,9 +924,11 @@ export function NewAgentDialog({
         },
       );
     }
+    const hiredName = identity.name;
     reset();
     onOpenChange(false);
-    navigate({ to: "/agents/$id", params: { id: agentId } });
+    if (onHired) onHired({ id: agentId, name: hiredName });
+    else navigate({ to: "/agents/$id", params: { id: agentId } });
   }
 
   /** A rule as the person set it: their words, else what it does. */
@@ -1235,12 +1241,15 @@ export function NewAgentDialog({
           },
         );
       }
+      const hiredName = identity.name;
       reset();
       onOpenChange(false);
       // The webhook URL only exists on the agent's own page (TriggerEditor)
       // -- send the operator straight there to copy it, instead of also
-      // rendering it inside this dialog.
-      if (webhookCreated) navigate({ to: "/agents/$id", params: { id: agent.id } });
+      // rendering it inside this dialog. A caller that links the agent
+      // itself (`onHired`) gets it instead.
+      if (onHired) onHired({ id: agent.id, name: hiredName });
+      else if (webhookCreated) navigate({ to: "/agents/$id", params: { id: agent.id } });
     } catch (err) {
       toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
         description: String(err),
