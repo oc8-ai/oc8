@@ -43,7 +43,8 @@ working copy had no other unpublished change and the person may publish,
 the version is published with the note "Immer erlauben" (as the owner's own
 change, `owners_change_begins`); otherwise the rule waits in the working
 copy, and the person's own card also gets the personal approval so they are
-not asked again before the publish.
+not asked again before the publish; the publish that puts the rule in effect
+revokes that personal approval again (`retire_bridges`).
 """
 
 from __future__ import annotations
@@ -75,6 +76,10 @@ ORIGIN: Final = "approval_card"
 UNDERSTOOD_AS: Final = "Immer erlauben (von der Freigabe)"
 PUBLISH_NOTE: Final = "Immer erlauben"
 AUDIT_ACTION: Final = "agent.guardrails.rule_from_approval"
+#: On a card whose rule waited in the working copy: the rule (id, hash) and
+#: the personal approval given meanwhile, revoked once the rule is published
+#: (`retire_bridges`).
+BRIDGE_KEY: Final = "card_rule"
 
 
 def card_guardrail(
@@ -311,8 +316,18 @@ async def rule_from_approval(
     await upsert_statuses(db, agent=agent, gs=plan.after, catalog=catalog)
     published = clean and may_publish and await _publish(db, agent, member_id)
     if not published and rule_eligible(approval):
-        # Not asked again on their own card until the rule is published.
-        await create_rule_from_approval(db, approval=approval, member_id=member_id)
+        # Not asked again on their own card until the rule is published;
+        # that publish revokes it again (`retire_bridges`).
+        bridge = await create_rule_from_approval(db, approval=approval, member_id=member_id)
+        approval.payload = {
+            **(approval.payload or {}),
+            BRIDGE_KEY: {
+                "rule_id": rule.id,
+                "rule_hash": rule_hash(rule),
+                "allow_rule_id": str(bridge.id),
+            },
+        }
+        await db.flush()
     member = await db.get(m.OrgMember, member_id)
     await append_event(
         db,
@@ -363,6 +378,47 @@ async def _publish(db: AsyncSession, agent: m.Agent, member_id: uuid.UUID) -> bo
     except (AwaitingHireApproval, NoChangesToPublish, PublishHookFailed):
         return False
     return True
+
+
+async def retire_bridges(db: AsyncSession, agent: m.Agent, payload: Mapping[str, Any]) -> None:
+    """Called at every publish (`agents.versioning.publish_version`): revoke
+    the personal approvals a card rule's wait in the working copy gave
+    (`BRIDGE_KEY` on the card) once `payload`, the version just published,
+    puts exactly that rule in effect -- accepted and checked for its hash.
+    Deleting the visible rule later then really ends the shortcut."""
+    from oc8.approvals.allow_rules import revoke_rule
+    from oc8.approvals.repo import card_rule_bridges
+    from oc8.guardrails.status import stored_statuses
+
+    stored = payload.get("guardrails")
+    if not stored:
+        return
+    gs = parse_guardrails(stored, strict=False)
+    statuses = await stored_statuses(db, agent_id=agent.id)
+    live = {
+        (r.id, rule_hash(r))
+        for r in gs.rules
+        if r.accepted
+        and (row := statuses.get((r.id, rule_hash(r)))) is not None
+        and row.check == "checkable"
+    }
+    if not live:
+        return
+    for card in await card_rule_bridges(db, agent_id=agent.id):
+        marker = (card.payload or {}).get(BRIDGE_KEY)
+        if not isinstance(marker, Mapping):
+            continue
+        if (marker.get("rule_id"), marker.get("rule_hash")) not in live:
+            continue
+        try:
+            allow_id = uuid.UUID(str(marker.get("allow_rule_id")))
+        except ValueError:
+            allow_id = None
+        allow = await db.get(m.ToolAllowRule, allow_id) if allow_id is not None else None
+        if allow is not None and allow.revoked_at is None:
+            await revoke_rule(db, rule_id=allow.id, member_id=allow.member_id)
+        card.payload = {k: v for k, v in (card.payload or {}).items() if k != BRIDGE_KEY}
+    await db.flush()
 
 
 async def rule_published(db: AsyncSession, agent_id: uuid.UUID, rule: GuardrailRule) -> bool:

@@ -265,3 +265,88 @@ async def test_the_owners_own_rule_publish_keeps_their_confirmation(
         assert r.status_code in (200, 201), r.text
 
     assert await _reason(app_session, w, "a") is None
+
+
+async def test_a_non_owners_card_rule_leaves_the_owners_confirmation_waiting(
+    app_session: AppSessionFactory,
+) -> None:
+    """Only the owner may edit a personal agent, so another person's
+    "Immer erlauben" adds no rule; and a card rule published by anyone but
+    the owner is somebody else's change: the owner's confirmation waits."""
+    from oc8.agents.versioning import publish_version
+    from oc8.approvals.allow_rules import NotEligible
+    from oc8.authz.scope import subject_uuid_for
+    from oc8.connections.access_write import write_tool_access
+    from oc8.guardrails.card_rule import _publish, card_rule_id, rule_from_approval
+
+    w = await owned_world(app_session, tools={"a": _RW}, tool_key="a")
+    assert w.agent_id is not None and w.credential_id is not None
+    async with app_session(w.tenant) as db:
+        agent = await db.get(m.Agent, w.agent_id)
+        assert agent is not None
+        agent.guardrails = {"schema_version": 1, "basic": "vorsichtig", "rules": []}
+        await db.flush()
+        await publish_version(db, agent, origin="system")
+        await write_tool_access(
+            db,
+            agent=agent,
+            tool_key="a",
+            mode="fixed",
+            oauth_connection_id=None,
+            credential_id=w.credential_id,
+            set_by_member_id=w.member_id,
+            set_with_manage=False,
+            actor_type="operator",
+            actor_id=w.member_id,
+        )
+        other = m.OrgMember(tenant_id=w.tenant, subject="eve", subject_uuid=subject_uuid_for("eve"))
+        conn = m.McpConnection(tenant_id=w.tenant, name="a", server_url="", transport="stdio")
+        db.add_all([other, conn])
+        await db.flush()
+        card = m.ApprovalRequest(
+            tenant_id=w.tenant,
+            agent_id=w.agent_id,
+            department_id=w.department_id,
+            action_type="tool_send",
+            title="Helper wants to call write",
+            status="approved",
+            decided_by=other.id,
+            payload={
+                "tool": "write",
+                "arguments": {},
+                "risk_tier": "write",
+                "connection_id": str(conn.id),
+                "guardrail": {"source": "basic", "connection": "a", "tool": "write"},
+            },
+        )
+        db.add(card)
+        await db.flush()
+        with pytest.raises(NotEligible):
+            await rule_from_approval(
+                db, approval=card, member_id=other.id, token_role="org_admin", may_publish=True
+            )
+        other_id = other.id
+    assert await _reason(app_session, w, "a") is None
+
+    # The same rule published on another person's behalf.
+    async with app_session(w.tenant) as db:
+        agent = await db.get(m.Agent, w.agent_id)
+        assert agent is not None
+        agent.guardrails = {
+            "schema_version": 1,
+            "basic": "vorsichtig",
+            "rules": [
+                {
+                    "id": card_rule_id("a", "write"),
+                    "scope": {"connection": "a", "tool": "write", "kind": "write"},
+                    "state": "auto",
+                    "accepted": True,
+                    "origin": "approval_card",
+                    "yields_to_conditions": True,
+                }
+            ],
+        }
+        await db.flush()
+        assert await _publish(db, agent, other_id)
+
+    assert await _reason(app_session, w, "a") == "agent_changed"

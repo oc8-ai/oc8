@@ -671,3 +671,23 @@ async def merge_pending_payload(
             .execution_options(synchronize_session=False, populate_existing=True)
         )
     ).scalar_one_or_none()
+
+
+async def card_rule_bridges(db: AsyncSession, *, agent_id: uuid.UUID) -> list[ApprovalRequest]:
+    """The agent's approved cards whose "Immer erlauben" rule waited in the
+    working copy and gave the person a personal approval meanwhile
+    (`payload["card_rule"]`, `guardrails.card_rule`), locked.
+
+    No actor: a publish asks, to revoke those personal approvals once the
+    rule itself is in effect. Nothing about a card is shown to anyone."""
+    stmt = (
+        select(ApprovalRequest)
+        .where(
+            ApprovalRequest.agent_id == agent_id,
+            ApprovalRequest.status == "approved",
+            ApprovalRequest.payload.has_key("card_rule"),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list((await db.execute(stmt)).scalars().all())

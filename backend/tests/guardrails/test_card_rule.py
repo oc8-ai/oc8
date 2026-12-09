@@ -450,3 +450,88 @@ def test_status_for_old_hash_does_not_apply() -> None:
     assert verdict.effect is Effect.REQUIRE_APPROVAL
     assert verdict.context["guardrail"]["source"] == "strict"
     assert _decide(p, _facts("write")).effect is Effect.ALLOW
+
+
+async def test_publishing_the_card_rule_retires_the_personal_bridge(
+    app_session: AppSessionFactory,
+) -> None:
+    """While the rule waited in the working copy the person got a personal
+    approval; once the rule is published that approval is revoked, so deleting
+    the visible rule later really ends the shortcut."""
+    from oc8.agents.versioning import publish_version
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _office(db, tenant, _set())
+        office.agent.mission = "Antworte freundlich."
+        await db.flush()
+        approval = await _card(db, office, decided_by=office.editor, member_owned=True)
+        rule = await rule_from_approval(
+            db, approval=approval, member_id=office.editor, token_role="org_admin", may_publish=True
+        )
+        (bridge,) = (await db.execute(select(m.ToolAllowRule))).scalars().all()
+        assert bridge.revoked_at is None
+
+        await publish_version(db, office.agent, origin="person", published_by=office.editor)
+
+        assert await rule_published(db, office.agent.id, rule)
+        await db.refresh(bridge)
+        assert bridge.revoked_at is not None
+        # Once only: the marker is gone, a later publish does not look again.
+        await db.refresh(approval)
+        assert "card_rule" not in approval.payload
+
+
+async def test_a_bridge_stays_while_the_published_rule_is_another_version(
+    app_session: AppSessionFactory,
+) -> None:
+    """A publish that carries the card rule edited (another hash) does not
+    retire the personal approval: the person's shortcut is not in effect."""
+    from oc8.agents.versioning import publish_version
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _office(db, tenant, _set())
+        office.agent.mission = "Antworte freundlich."
+        await db.flush()
+        approval = await _card(db, office, decided_by=office.editor, member_owned=True)
+        await rule_from_approval(
+            db, approval=approval, member_id=office.editor, token_role="org_admin"
+        )
+        stored = dict(office.agent.guardrails)
+        stored["rules"] = [{**r, "state": "approval"} for r in stored["rules"]]
+        office.agent.guardrails = stored
+        await db.flush()
+        await publish_version(db, office.agent, origin="person", published_by=office.editor)
+        (bridge,) = (await db.execute(select(m.ToolAllowRule))).scalars().all()
+        assert bridge.revoked_at is None
+
+
+async def test_another_persons_binding_breaks_when_the_card_rule_loosens_it(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.connections.access import binding_fingerprint
+    from oc8.connections.confirmation import confirmation_holds, split_fingerprint
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _office(db, tenant, _set())
+        agent = office.agent
+        digest = await binding_fingerprint(db, agent, "email", version_id=agent.current_version_id)
+        split = await split_fingerprint(
+            db, agent, "email", version_id=agent.current_version_id, held_back=True
+        )
+        approval = await _card(db, office, decided_by=office.editor)
+        rule = await rule_from_approval(
+            db, approval=approval, member_id=office.editor, token_role="org_admin", may_publish=True
+        )
+        assert await rule_published(db, agent.id, rule)
+        await db.refresh(agent)
+        assert not await confirmation_holds(
+            db,
+            agent,
+            "email",
+            version_id=agent.current_version_id,
+            digest=digest,
+            split=split.to_json(),
+        )

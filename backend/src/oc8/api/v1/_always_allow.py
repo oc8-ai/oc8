@@ -2,11 +2,13 @@
 and the chat's direct-access door.
 
 Whoever may edit the agent (`api.deps.authorize_agent_write`) and asks for it
-(`asRule`, sent only by a client that says so) gets one of the agent's rules (`guardrails.card_rule`), published when they may also publish
-(`agent_version:publish` for its department) and nothing else waits in the
-working copy. Everybody else gets today's personal standing approval
-(`approvals.allow_rules`), on their own card only. Asked before the decision:
-a refusal must not leave a decision behind.
+(`asRule`, which only the inbox pane sends, when it shows the rule wording)
+gets one of the agent's rules (`guardrails.card_rule`), published when they
+may also publish (`agent_version:publish` for its department) and nothing
+else waits in the working copy. Every other request -- the chat's door
+included -- gets today's personal standing approval
+(`approvals.allow_rules`), on the person's own card only. Asked before the
+decision: a refusal must not leave a decision behind.
 """
 
 from __future__ import annotations
