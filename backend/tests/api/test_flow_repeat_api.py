@@ -127,7 +127,7 @@ async def test_run_dto_shows_rounds_history_and_reason_per_reader(
     assert (side["round"], side["maxRounds"], side["history"]) == (1, None, [])
     assert finance["repeat"] == {"backTo": "draft", "when": "rejected", "max": 2}
     assert draft["repeat"] is None and side["repeat"] is None
-    assert seen["bert"]["rounds"] == {"finance": {"round": 2, "max": 3}}
+    assert seen["bert"]["rounds"] == {"finance": {"round": 2, "maxRounds": 3}}
     # The run never shows a reason of its own; the engine's keys stay hidden.
     assert not any(k.startswith("__") for k in seen["bert"]["context"])
 
@@ -156,7 +156,7 @@ async def test_run_dto_shows_rounds_history_and_reason_per_reader(
     assert (anna_finance["decidedAt"], anna_finance["decisionNote"]) == (None, None)
     (anna_draft,) = anna["draft"]["history"]
     assert (anna_draft["decidedBy"], anna_draft["decisionNote"]) == (None, None)
-    assert seen["anna"]["rounds"] == {"finance": {"round": 2, "max": 3}}
+    assert seen["anna"]["rounds"] == {"finance": {"round": 2, "maxRounds": 3}}
 
 
 def _agent_spec() -> dict[str, Any]:

@@ -1488,7 +1488,7 @@ describe("FlowRunStages: rounds", () => {
 
 describe("RunRounds", () => {
   it("names each repeat that sent the run back and its round", () => {
-    render(<RunRounds rounds={{ finance: { round: 2, max: 3 } }} />);
+    render(<RunRounds rounds={{ finance: { round: 2, maxRounds: 3 } }} />);
     expect(screen.getByText("finance sent the run back: round 2 of 3")).toBeTruthy();
   });
 

@@ -177,10 +177,10 @@ def _count(value: Any) -> int | None:
 
 class FlowRunRoundDTO(CamelModel):
     """Where a repeat rule is: its current round and the most it can reach
-    (the rule's `max` + 1)."""
+    (the rule's `max` + 1, as a stage's `max_rounds`)."""
 
     round: int
-    max: int
+    max_rounds: int
 
 
 class FlowRunDTO(CamelModel):
@@ -972,7 +972,9 @@ def _rounds(run: m.FlowRun, spec: FlowSpec | None) -> dict[str, FlowRunRoundDTO]
     for stage in spec.stages:
         current = rules.get(stage.id)
         if stage.repeat is not None and isinstance(current, dict):
-            out[stage.id] = FlowRunRoundDTO(round=round_of(current), max=stage.repeat.max + 1)
+            out[stage.id] = FlowRunRoundDTO(
+                round=round_of(current), max_rounds=stage.repeat.max + 1
+            )
     return out
 
 

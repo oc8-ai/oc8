@@ -314,11 +314,11 @@ export function RunRounds({ rounds }: { rounds: NonNullable<FlowRunDTO["rounds"]
   if (entries.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1.5">
-      {entries.map(([id, { round, max }]) => (
+      {entries.map(([id, { round, maxRounds }]) => (
         <Chip key={id} color="var(--status-warning)">
           {t(
-            `${id} sent the run back: round ${round} of ${max}`,
-            `${id} hat den Run zurückgeschickt: Runde ${round} von ${max}`,
+            `${id} sent the run back: round ${round} of ${maxRounds}`,
+            `${id} hat den Run zurückgeschickt: Runde ${round} von ${maxRounds}`,
           )}
         </Chip>
       ))}

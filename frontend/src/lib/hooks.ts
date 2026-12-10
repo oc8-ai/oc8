@@ -2920,8 +2920,8 @@ export interface FlowRunDTO {
   /** Every stage of the run's spec, in spec order. */
   stages: FlowStageDTO[];
   /** The repeats that sent the run back, by the stage with the rule: its
-   *  round and the most rounds. */
-  rounds?: Record<string, { round: number; max: number }>;
+   *  round and the most rounds (as a stage's `maxRounds`). */
+  rounds?: Record<string, { round: number; maxRounds: number }>;
 }
 
 export interface FlowListDTO {
