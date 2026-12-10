@@ -315,7 +315,9 @@ def _end_status(run: m.FlowRun, spec: FlowSpec) -> str:
     return "completed"
 
 
-async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage]:
+async def settle(
+    db: AsyncSession, run: m.FlowRun, spec: FlowSpec, *, end: bool = True
+) -> list[Stage]:
     """Advance the run's stages to a fixed point and return the ones to fire.
 
     A stage whose trigger is satisfied fires (marked `running` or `waiting`)
@@ -324,7 +326,9 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
     `<id>.skipped`, so the loop repeats until nothing changes. A condition
     that cannot be evaluated fails its stage; if nothing listens to that,
     the run ends `failed` at once. When no stage is open and none fires, the
-    run ends. The caller holds the run's lock.
+    run ends -- unless `end` is False, which leaves that to the caller (a
+    repeat that may settle its own outcome instead). The caller holds the
+    run's lock.
     """
     to_fire: list[Stage] = []
     changed = True
@@ -359,7 +363,7 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
                 set_stage(run, stage.id, kind=stage.kind, status="skipped")
                 changed = True
     run.current_stages = [s.id for s in spec.stages if _status(run, s.id) in OPEN]
-    if not run.current_stages:
+    if not run.current_stages and end:
         await end_run(db, run, _end_status(run, spec), spec)
     else:
         await db.flush()
@@ -379,9 +383,17 @@ async def fire_stages(
     caller holds the flow run's lock and commits. A firer that needs a
     committing call, such as `enqueue_run`, defers it to after commit.
     """
+    # What each stage was given when it was selected: a firer that failed an
+    # earlier stage may have sent the run back (a nested repeat), re-arming
+    # or re-firing a stage of this list in another round.
+    given = {s.id: (_status(run, s.id), round_of(stage_state(run, s.id))) for s in stages}
     for stage in stages:
         if run.status != "running":
             return  # an earlier stage's failure ended the run
+        state = stage_state(run, stage.id)
+        status, round_no = given[stage.id]
+        if status not in OPEN or (state.get("status"), round_of(state)) != (status, round_no):
+            continue  # no longer the stage that was selected
         firer = FIRERS.get(stage.kind)
         error = "stage kind not available"
         if firer is not None:
@@ -443,8 +455,13 @@ def _repeats(stage: Stage, outcome: str, run: m.FlowRun) -> bool:
 
 
 async def _go_back(
-    db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage, reason: str
-) -> None:
+    db: AsyncSession,
+    run: m.FlowRun,
+    spec: FlowSpec,
+    stage: Stage,
+    reason: str,
+    reason_source: str,
+) -> bool:
     """Send the run back by `stage`'s repeat rule: its round set (`back_to`
     and everything downstream of it) runs again as the next round.
 
@@ -454,8 +471,17 @@ async def _go_back(
     replaced by `{round}`; the rule's round and reason go to `__repeat`; then
     the run settles, so `back_to` fires again and the rest follows. Late ends
     of the withdrawn work no longer match their stage's run, card, batch or
-    handoff and are ignored. The caller holds the run's lock; never
-    commits."""
+    handoff and are ignored. The rule stage's history entry keeps the reason
+    that sent the run back and where it came from (`reason_source`:
+    `approval` or `error`), so a reader can be shown it per round.
+
+    `back_to` may be skipped in the new round (its condition no longer
+    holds), and with it every stage downstream. Then nothing re-ran: the
+    rule stage settles with its `when` outcome after all (False is
+    returned) and the caller follows it as usual -- its listeners, or the
+    run ends `rejected`/`failed` -- rather than the run ending `completed`
+    after a rejection. True when the run went back. The caller holds the
+    run's lock; never commits."""
     members = round_set(spec, stage)
     next_round = rule_round(run, stage.id) + 1
     await withdraw_stage_work(db, run, members)
@@ -467,6 +493,9 @@ async def _go_back(
         if state.get("status") is not None:
             entry: dict[str, Any] = {"round": round_of(state)}
             entry.update({key: _capped(state.get(key)) for key in _HISTORY_FIELDS})
+            if stage_id == stage.id:
+                entry["reason"] = (reason or "")[:REPEAT_REASON_CHARS]
+                entry["reason_source"] = reason_source
             entry["at"] = at
             kept = list(histories.get(stage_id) or [])
             histories[stage_id] = [*kept, entry][-HISTORY_ENTRIES:]
@@ -477,9 +506,21 @@ async def _go_back(
         "from": stage.id,
     }
     run.context = {**context, HISTORY_KEY: histories, REPEAT_KEY: rules}
+    ended = stage_state(run, stage.id)
     for stage_id in members:
         replace_stage(run, stage_id, {"round": next_round})
-    await _advance(db, run, spec)
+    to_fire = await settle(db, run, spec, end=False)
+    if run.status != "running":
+        return True  # settling ended it (a condition that could not be read)
+    if all(_status(run, stage_id) in (None, "skipped") for stage_id in members):
+        # Nothing re-ran: the rule stage keeps the outcome it ended with.
+        replace_stage(run, stage.id, {**ended, "round": next_round})
+        return False
+    if not run.current_stages:
+        await end_run(db, run, _end_status(run, spec), spec)
+        return True
+    await fire_stages(db, run, spec, to_fire)
+    return True
 
 
 async def _apply_outcome(
@@ -502,8 +543,10 @@ async def _apply_outcome(
     set_stage(run, stage.id, **fields)
     if repeatable and _repeats(stage, outcome, run):
         # Recorded first, so the round's history shows how it ended.
-        await _go_back(db, run, spec, stage, reason if reason is not None else (error or ""))
-        return
+        source = "approval" if stage.kind == "approval" else "error"
+        why = reason if reason is not None else (error or "")
+        if await _go_back(db, run, spec, stage, why, source):
+            return
     if outcome in ENDS_RUN and not _handled(spec, f"{stage.id}.{outcome}"):
         await _end_unhandled(db, run, spec, outcome)
         return
@@ -549,9 +592,10 @@ async def record_outcome(
     """Record how a stage ended and settle the run.
 
     Locks the flow run so two stages ending at the same moment settle one
-    after the other: a join sees both outcomes exactly once. A stage that
-    already settled, an unknown stage and a run that is no longer running
-    are ignored, and so is a stage whose state no longer names what `expect`
+    after the other: a join sees both outcomes exactly once. A stage that is
+    not open (running or waiting) -- settled already, or re-armed by a
+    repeat and not fired again yet --, an unknown stage and a run that is no
+    longer running are ignored, and so is a stage whose state no longer names what `expect`
     names (the work that ended belongs to an earlier round). The caller
     commits.
 
@@ -576,7 +620,9 @@ async def record_outcome(
         raise FlowError(f"'{outcome}' is not an outcome of a {stage.kind} stage")
     if "stages" not in run.context:
         await _adopt_legacy_run(db, run, recording=stage_id)
-    if _status(run, stage_id) in SETTLED:
+    if _status(run, stage_id) not in OPEN:
+        # Settled already, or not fired (yet) in this round: a stage a
+        # repeat re-armed never takes a late outcome of an earlier round.
         return
     if expect is not None:
         state = stage_state(run, stage_id)

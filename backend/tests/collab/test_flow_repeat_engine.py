@@ -32,6 +32,7 @@ from oc8.runtime.states import RunState
 from tests.batches.test_driver import _runs
 from tests.batches.test_end_to_end import _says, _Scripted, _submits
 from tests.collab.test_flow_agent_stage import (
+    _age_transitions,
     _agent_stage,
     _cancellations,
     _execute,
@@ -198,6 +199,10 @@ async def test_round_set_includes_downstream_stages(app_session: AppSessionFacto
     assert history["escalate"][0]["status"] == "skipped"
     assert history["finance"][0]["status"] == "rejected"
     assert history["finance"][0]["approval_id"] == str(first_card.id)
+    # The rule stage's entry keeps why it went back, marked as an approval's.
+    assert history["finance"][0]["reason"] == ""
+    assert history["finance"][0]["reason_source"] == "approval"
+    assert "reason" not in history["draft"][0]
 
 
 async def test_side_listener_fires_in_a_later_round(
@@ -273,6 +278,7 @@ async def test_reason_reaches_the_rerun_agent_instruction(
     await _record(app_session, run, "finance", outcome="rejected", reason="Too expensive")
     run = await _reload(app_session, run)
     assert run.context[REPEAT_KEY]["finance"]["reason"] == "Too expensive"
+    assert run.context[HISTORY_KEY]["finance"][-1]["reason"] == "Too expensive"
     second = await _stage_run(app_session, run, "draft")
     assert second.context["task"].startswith("Draft for ACME (round 2). Feedback: Too expensive\n")
     await _execute(second)
@@ -403,6 +409,8 @@ async def test_late_round1_results_are_ignored_for_every_kind(
         "reason": "Too vague",
         "from": "review",
     }
+    (entry,) = run.context[HISTORY_KEY]["review"]
+    assert (entry["reason"], entry["reason_source"]) == ("Too vague", "error")
     draft2 = await _stage_run(app_session, run, "draft")
     assert draft2.id != draft1.id
     async with app_session(agent.tenant_id) as db:
@@ -497,3 +505,161 @@ async def test_cancel_in_round_two_stops_everything(app_session: AppSessionFacto
     assert stage_state(run, "notes")["status"] == "skipped"
     assert stage_state(run, "finance")["status"] == "skipped"
     assert stage_state(run, "notes")["round"] == 2
+
+
+async def _go_back_once(app_session: AppSessionFactory, build: Any = _offer, **context: Any) -> Any:
+    """Start `build`, finish draft and reject finance: round 2 is running."""
+    agent, run = await _start(app_session, build, **context)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _reject(app_session, run, "finance")
+    assert stage_state(run, "draft")["round"] == 2
+    return agent, run
+
+
+async def test_round1_refusal_after_go_back_leaves_round_two_untouched(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, run = await _go_back_once(app_session)
+    draft = stage_state(run, "draft")
+    assert draft["status"] == "running" and draft.get("run_id")
+
+    # A round-1 start refusal (a reach check that ran before the go-back)
+    # lands now: round 2 keeps running.
+    async with app_session(agent.tenant_id) as db:
+        await flow_agent_stage._fail(
+            db, agent.tenant_id, run.id, "draft", "The agent was archived", round_no=1, attempt=1
+        )
+    # A late outcome for a stage the repeat re-armed (not fired again yet).
+    await _record(app_session, run, "finance", outcome="failed", error="The card is gone")
+    run = await _reload(app_session, run)
+    assert run.status == "running"
+    assert stage_state(run, "draft") == draft
+    assert stage_state(run, "finance") == {"round": 2}
+
+
+async def test_stamp_cancels_a_stale_round_run(app_session: AppSessionFactory) -> None:
+    from oc8.runtime.intake import enqueue_run
+
+    agent, run = await _go_back_once(app_session)
+    draft = stage_state(run, "draft")
+    # A round-1 retry whose enqueue committed only after the go-back's
+    # withdraw looked for runs to stop.
+    async with app_session(agent.tenant_id) as db:
+        stray, _ = await enqueue_run(
+            db,
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            context={"task": "late"},
+            source=FLOW_SOURCE,
+            idempotency_key=run_key(run.id, "draft", 2, 1),
+        )
+    async with app_session(agent.tenant_id) as db:
+        await flow_agent_stage._stamp(
+            db, flow_run_id=run.id, stage_id="draft", agent_run_id=stray.id, attempt=2
+        )
+    assert (await _cancellations(app_session, agent.tenant_id))[stray.id] == FLOW_CANCELLED_KIND
+    run = await _reload(app_session, run)
+    assert stage_state(run, "draft") == draft
+
+
+async def test_stage_scoped_withdraw_leaves_outside_work_untouched(
+    app_session: AppSessionFactory,
+) -> None:
+    from tests.collab.test_flow_for_each_stage import _for_each
+
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        dept = m.Department(tenant_id=agent.tenant_id, name="Delivery")
+        db.add(dept)
+        db.add(m.HandoffType(tenant_id=agent.tenant_id, name="deal.ship", payload_schema={}))
+        await db.flush()
+        member = await _starter(db, agent)
+        stages = [
+            # Outside the round set, each with open work.
+            _for_each("rate", agent.id, "leads", "Rate {{item}}"),
+            _approval("sign", agent.department_id),
+            {
+                "id": "ship",
+                "kind": "handoff",
+                "handoff": {"type": "deal.ship", "to_department_id": str(dept.id)},
+            },
+            *_offer(agent),
+        ]
+        run = await _flow_run(
+            db,
+            agent,
+            _spec(agent.department_id, *stages),
+            started_by=member.id,
+            customer="ACME",
+            leads=["a"],
+        )
+    await _idle()
+    run = await _reload(app_session, run)
+    outside = {s: stage_state(run, s) for s in ("rate", "sign", "ship")}
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _reject(app_session, run, "finance")
+    assert stage_state(run, "draft")["round"] == 2
+
+    for stage_id, state in outside.items():
+        assert stage_state(run, stage_id) == state, stage_id
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, uuid.UUID(outside["rate"]["batch_id"]))
+        card = await db.get(m.ApprovalRequest, uuid.UUID(outside["sign"]["approval_id"]))
+        handoff = await db.get(m.Handoff, uuid.UUID(outside["ship"]["handoff_id"]))
+    assert batch is not None and batch.status not in ("cancelled", "failed")
+    assert card is not None and card.status == "pending"
+    assert handoff is not None and handoff.status == "pending"
+    assert await _cancellations(app_session, agent.tenant_id) == {}
+
+
+async def test_timeout_sweep_ignores_a_round1_run(app_session: AppSessionFactory) -> None:
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        notes = _agent_stage("notes", agent.id, after="draft.completed")
+        notes["agent"]["timeout_minutes"] = 5
+        return [*_offer(agent), notes]
+
+    agent, run = await _start(app_session, build)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    notes1 = await _stage_run(app_session, run, "notes")
+    await _transition(app_session, notes1, RunState.RUNNING)
+    run = await _reject(app_session, run, "finance")
+    # Asked to stop by the go-back; still running, and now past its limit.
+    await _age_transitions(app_session, notes1, 10)
+    async with app_session(agent.tenant_id) as db:
+        timed_out = await flow_agent_stage._time_out(
+            db, flow_run_id=run.id, stage_id="notes", run_id=notes1.id, minutes=5
+        )
+    assert timed_out is False
+    async with app_session(agent.tenant_id) as db:
+        await flow_agent_stage.sweep_flow_agent_stages(db)
+    await _idle()
+
+    assert await _cancellations(app_session, agent.tenant_id) == {notes1.id: FLOW_CANCELLED_KIND}
+    run = await _reload(app_session, run)
+    assert stage_state(run, "notes") == {"round": 2}
+    assert stage_state(run, "draft")["status"] == "running"
+
+
+async def test_back_to_skipped_in_the_new_round_settles_the_outcome(
+    app_session: AppSessionFactory,
+) -> None:
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        stages = _offer(agent)
+        stages[0]["condition"] = "$.go > 0"
+        return stages
+
+    agent, run = await _start(app_session, build, go=1)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    # The condition no longer holds when finance rejects.
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        live.context = {**live.context, "go": 0}
+    run = await _reject(app_session, run, "finance")
+
+    # Nothing re-ran: the rejection settles and, unhandled, ends the run.
+    assert stage_state(run, "draft")["status"] == "skipped"
+    assert stage_state(run, "finance")["status"] == "rejected"
+    assert stage_state(run, "finance")["round"] == 2
+    assert run.status == "rejected"
+    assert run.context[REPEAT_KEY]["finance"]["round"] == 2

@@ -353,7 +353,14 @@ async def sweep_flow_approval_stages(db: AsyncSession) -> None:
                 m.ApprovalRequest, uuid.UUID(approval_id), populate_existing=True
             )
             if approval is None:
-                await _record(db, flow_run_id, stage_id, "failed", CARD_GONE)
+                await _record(
+                    db,
+                    flow_run_id,
+                    stage_id,
+                    "failed",
+                    CARD_GONE,
+                    expect={"approval_id": approval_id},
+                )
             elif approval.status in _OUTCOME:
                 await record_decision(db, approval)
             else:

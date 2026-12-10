@@ -36,6 +36,7 @@ import asyncio
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import event, func, select, text
@@ -215,8 +216,35 @@ async def fire_agent_stage(db: AsyncSession, run: m.FlowRun, spec: FlowSpec, sta
 
 
 async def _fail(
-    db: AsyncSession, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str, error: str
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    flow_run_id: uuid.UUID,
+    stage_id: str,
+    error: str,
+    *,
+    round_no: int,
+    attempt: int | None = None,
+    expect: Mapping[str, str] | None = None,
 ) -> None:
+    """Fail a `running` stage with `error` (a refusal or a lost start, run
+    or batch). The refusal is about the stage's round `round_no` (and
+    `attempt`, and what `expect` names): a stage that moved on meanwhile --
+    sent back for another round, retried, or no longer running -- is left
+    alone, so a late refusal never fails a later round. COMMITS and re-binds
+    the tenant."""
+    locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
+    state = stage_state(locked, stage_id) if locked is not None else {}
+    if (
+        locked is None
+        or locked.status != "running"
+        or state.get("status") != "running"
+        or round_of(state) != round_no
+        or (attempt is not None and attempt_of(state) != attempt)
+        or any(state.get(key) != value for key, value in (expect or {}).items())
+    ):
+        await db.commit()
+        await _rebind(db, tenant_id)
+        return
     try:
         await record_outcome(
             db, flow_run_id=flow_run_id, stage_id=stage_id, outcome="failed", error=error
@@ -226,15 +254,20 @@ async def _fail(
         # so the spec-less path below ends the run.
         pass
     locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
+    after = stage_state(locked, stage_id) if locked is not None else {}
     if (
         locked is not None
         and locked.status == "running"
-        and stage_state(locked, stage_id).get("status") == "running"
+        and after.get("status") == "running"
+        and round_of(after) == round_no
+        and attempt_of(after) == attempt_of(state)
     ):
-        # The engine could not settle it: without its version, or with the
-        # stage gone from it, there is no spec to settle by. Nothing can
-        # advance the run any more, so it ends as failed rather than hang,
-        # and the work its other stages still have open is withdrawn.
+        # The engine could not settle it (the same round and attempt still
+        # runs; a stage a repeat re-armed is not unsettled): without its
+        # version, or with the stage gone from it, there is no spec to
+        # settle by. Nothing can advance the run any more, so it ends as
+        # failed rather than hang, and the work its other stages still have
+        # open is withdrawn.
         set_stage(locked, stage_id, status="failed", error=error)
         await end_run_without_spec(db, locked, "failed")
     await db.commit()
@@ -320,20 +353,34 @@ async def _start_stage(
     attempt, round_no = attempt_of(state), round_of(state)
     version = await db.get(m.FlowVersion, run.flow_version_id)
     if version is None:
-        await _fail(db, tenant_id, flow_run_id, stage_id, VERSION_GONE)
+        await _fail(
+            db, tenant_id, flow_run_id, stage_id, VERSION_GONE, round_no=round_no, attempt=attempt
+        )
         return
     try:
         spec = parse_flow_spec(version.spec)
     except FlowSpecError as exc:
-        await _fail(db, tenant_id, flow_run_id, stage_id, f"The flow's spec is invalid: {exc}")
+        await _fail(
+            db,
+            tenant_id,
+            flow_run_id,
+            stage_id,
+            f"The flow's spec is invalid: {exc}",
+            round_no=round_no,
+            attempt=attempt,
+        )
         return
     stage = next((s for s in spec.stages if s.id == stage_id), None)
     if stage is None or stage.agent is None:
-        await _fail(db, tenant_id, flow_run_id, stage_id, STAGE_GONE)
+        await _fail(
+            db, tenant_id, flow_run_id, stage_id, STAGE_GONE, round_no=round_no, attempt=attempt
+        )
         return
     context = await _run_context(db, run, version, spec, stage, attempt, round_no)
     if isinstance(context, str):
-        await _fail(db, tenant_id, flow_run_id, stage_id, context)
+        await _fail(
+            db, tenant_id, flow_run_id, stage_id, context, round_no=round_no, attempt=attempt
+        )
         return
     agent = await db.get(m.Agent, stage.agent.agent_id)
     assert agent is not None  # _run_context
@@ -370,6 +417,8 @@ async def _start_stage(
                 flow_run_id,
                 stage_id,
                 f"Could not start the stage's run: {type(exc).__name__}",
+                round_no=round_no,
+                attempt=attempt,
             )
             return
         agent_run_id = found

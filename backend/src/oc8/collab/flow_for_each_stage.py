@@ -55,6 +55,7 @@ from oc8.collab.flow_context import (
     read_path,
     render,
     repeat_overlay,
+    round_of,
     set_stage,
     stage_state,
 )
@@ -263,6 +264,9 @@ async def start_for_each_stage(
     is left alone. Any refusal fails the stage, and so does anything
     unexpected (logged by type only): a start that raised would raise again
     on every sweep. COMMITS and re-binds the tenant."""
+    # The round being started: a start that raises fails this round only.
+    seen = await db.get(m.FlowRun, flow_run_id, populate_existing=True)
+    round_no = round_of(stage_state(seen, stage_id)) if seen is not None else 1
     try:
         await _start(db, tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
     except Exception as exc:
@@ -279,7 +283,7 @@ async def start_for_each_stage(
             # It raised after its batch was committed: the batch runs on and
             # its end settles the stage.
             return
-        await _fail(db, tenant_id, flow_run_id, stage_id, COULD_NOT_START)
+        await _fail(db, tenant_id, flow_run_id, stage_id, COULD_NOT_START, round_no=round_no)
 
 
 async def _start(
@@ -294,18 +298,26 @@ async def _start(
     state = stage_state(run, stage_id)
     if state.get("status") != "running" or state.get("batch_id"):
         return
+    round_no = round_of(state)
     version = await db.get(m.FlowVersion, run.flow_version_id)
     if version is None:
-        await _fail(db, tenant_id, flow_run_id, stage_id, VERSION_GONE)
+        await _fail(db, tenant_id, flow_run_id, stage_id, VERSION_GONE, round_no=round_no)
         return
     try:
         spec = parse_flow_spec(version.spec)
     except FlowSpecError as exc:
-        await _fail(db, tenant_id, flow_run_id, stage_id, f"The flow's spec is invalid: {exc}")
+        await _fail(
+            db,
+            tenant_id,
+            flow_run_id,
+            stage_id,
+            f"The flow's spec is invalid: {exc}",
+            round_no=round_no,
+        )
         return
     stage = next((s for s in spec.stages if s.id == stage_id), None)
     if stage is None or stage.for_each is None:
-        await _fail(db, tenant_id, flow_run_id, stage_id, STAGE_GONE)
+        await _fail(db, tenant_id, flow_run_id, stage_id, STAGE_GONE, round_no=round_no)
         return
     body = stage.for_each
     agent = await db.get(m.Agent, body.agent_id, populate_existing=True)
@@ -323,12 +335,12 @@ async def _start(
         )
         refusal = reasons[0] if reasons else None
     if refusal is not None:
-        await _fail(db, tenant_id, flow_run_id, stage_id, refusal)
+        await _fail(db, tenant_id, flow_run_id, stage_id, refusal, round_no=round_no)
         return
     assert agent is not None and run.started_by is not None
     items = resolve_items(run, body.items)
     if isinstance(items, str):
-        await _fail(db, tenant_id, flow_run_id, stage_id, items)
+        await _fail(db, tenant_id, flow_run_id, stage_id, items, round_no=round_no)
         return
     built = _rows(
         stage,
@@ -338,14 +350,14 @@ async def _start(
         repeat_overlay(run.context, spec, stage.id),
     )
     if isinstance(built, str):
-        await _fail(db, tenant_id, flow_run_id, stage_id, built)
+        await _fail(db, tenant_id, flow_run_id, stage_id, built, round_no=round_no)
         return
     columns, rows = built
     try:
         # Against the item columns too: they share the export's header.
         result_columns = parse_result_columns(body.result_fields, source_columns=columns)
     except ResultColumnsInvalid as exc:
-        await _fail(db, tenant_id, flow_run_id, stage_id, str(exc))
+        await _fail(db, tenant_id, flow_run_id, stage_id, str(exc), round_no=round_no)
         return
     try:
         batch = await create_batch(
@@ -381,7 +393,7 @@ async def _start(
     ) as exc:
         await db.rollback()
         await _rebind(db, tenant_id)
-        await _fail(db, tenant_id, flow_run_id, stage_id, _start_refusal(exc))
+        await _fail(db, tenant_id, flow_run_id, stage_id, _start_refusal(exc), round_no=round_no)
         return
     await _rebind(db, tenant_id)
 
@@ -680,7 +692,15 @@ async def sweep_flow_for_each_stages(db: AsyncSession) -> None:
                     continue
                 batch = await db.get(m.AgentBatch, uuid.UUID(str(raw)), populate_existing=True)
                 if batch is None:
-                    await _fail(db, tenant_id, flow_run_id, stage_id, BATCH_GONE)
+                    await _fail(
+                        db,
+                        tenant_id,
+                        flow_run_id,
+                        stage_id,
+                        BATCH_GONE,
+                        round_no=round_of(state),
+                        expect={"batch_id": str(raw)},
+                    )
                     continue
                 if batch.status not in _ENDED:
                     continue
