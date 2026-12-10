@@ -2859,6 +2859,9 @@ export interface FlowStageDTO {
   pausedReason?: string | null;
   /** The reader may open the batch in the agent's Batch tab. */
   canOpenBatch?: boolean | null;
+  /** For an approval stage waiting on its card: the reader may see that
+   *  card, so open it in My work. */
+  canOpenCard?: boolean | null;
   /** The round the stage is in (1 until a repeat sent the run back over it),
    *  and inside a repeat's round set the most rounds it can have (the rule's
    *  `max` + 1); null outside every round set. */

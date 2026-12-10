@@ -306,12 +306,19 @@ function ForEach({ stage, runId }: { stage: FlowStageDTO; runId?: string }) {
   );
 }
 
-/** The repeats that sent a run back, for its header: which stage's rule,
- *  and the round the run is in of the most it can reach. */
-export function RunRounds({ rounds }: { rounds: NonNullable<FlowRunDTO["rounds"]> }) {
+/** The repeats that sent a run back, for its header while it runs: which
+ *  stage's rule, and the round the run is in of the most it can reach. Once
+ *  the run has ended the stages' rounds tell it. */
+export function RunRounds({
+  rounds,
+  runStatus,
+}: {
+  rounds: NonNullable<FlowRunDTO["rounds"]>;
+  runStatus: FlowRunDTO["status"];
+}) {
   const t = useT();
   const entries = Object.entries(rounds);
-  if (entries.length === 0) return null;
+  if (entries.length === 0 || runStatus !== "running") return null;
   return (
     <div className="flex flex-wrap gap-1.5">
       {entries.map(([id, { round, maxRounds }]) => (
@@ -504,15 +511,18 @@ export function FlowRunStages({
                         {t("Waiting for approval →", "Wartet auf Freigabe →")}
                       </Link>
                     )}
-                  {stage.kind === "approval" && stage.status === "waiting" && stage.approvalId && (
-                    <button
-                      type="button"
-                      onClick={() => setApprovalOpen(stage.approvalId)}
-                      className="text-primary hover:underline"
-                    >
-                      {t("Open in My work", "In Meine Arbeit öffnen")}
-                    </button>
-                  )}
+                  {stage.kind === "approval" &&
+                    stage.status === "waiting" &&
+                    stage.approvalId &&
+                    stage.canOpenCard && (
+                      <button
+                        type="button"
+                        onClick={() => setApprovalOpen(stage.approvalId)}
+                        className="text-primary hover:underline"
+                      >
+                        {t("Open in My work", "In Meine Arbeit öffnen")}
+                      </button>
+                    )}
                   <Chip color={stageStatusColor(stage.status)}>
                     {stageStatusText(stage.status, t, runEnded)}
                   </Chip>

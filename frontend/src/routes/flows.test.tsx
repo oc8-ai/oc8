@@ -502,7 +502,14 @@ describe("FlowRunStages", () => {
             runId: "r1",
             result: { score: 7, tier: "A" },
           }),
-          stage({ id: "ok", kind: "approval", status: "waiting", approvalId: "ap1" }),
+          stage({
+            id: "ok",
+            kind: "approval",
+            status: "waiting",
+            approvalId: "ap1",
+            canOpenCard: true,
+          }),
+          stage({ id: "hidden", kind: "approval", status: "waiting", approvalId: "ap9" }),
           stage({
             id: "handover",
             kind: "handoff",
@@ -545,7 +552,7 @@ describe("FlowRunStages", () => {
   it("shows one row per stage with its kind, status, result and error", () => {
     renderStages();
     const rows = screen.getAllByTestId(/^run-stage-/);
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     const research = screen.getByTestId("run-stage-research");
     expect(within(research).getByText("Agent")).toBeTruthy();
     expect(within(research).getByText("Completed")).toBeTruthy();
@@ -572,6 +579,15 @@ describe("FlowRunStages", () => {
       within(screen.getByTestId("run-stage-ok")).getByRole("button", { name: "Open in My work" }),
     );
     expect(screen.getByTestId("my-work").textContent).toBe("ap1");
+  });
+
+  it("offers a waiting card in My work only to a reader who may see it", () => {
+    renderStages();
+    expect(
+      within(screen.getByTestId("run-stage-hidden")).queryByRole("button", {
+        name: "Open in My work",
+      }),
+    ).toBeNull();
   });
 
   it("shows who decided an approval stage, when, and their note", () => {
@@ -700,6 +716,45 @@ describe("FlowsPage", () => {
       "/agents/a-ready?tab=livelog&runId=r1",
     );
     expect(screen.getAllByText("Rejected").length).toBeGreaterThan(0);
+  });
+
+  it("shows a stage's repeat rule on the canvas and in the YAML", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Offer",
+            semver: "1.0.0",
+            versionId: "v1",
+            spec: {
+              trigger: { from_department_id: "d-sales" },
+              stages: [
+                { id: "draft", kind: "agent", agent: { agent_id: "a-ready" } },
+                {
+                  id: "finance",
+                  kind: "approval",
+                  after: "draft.completed",
+                  approval: { department_id: "d-finance" },
+                  repeat: { back_to: "draft", when: "rejected", max: 2 },
+                },
+              ],
+            },
+            runCount: 0,
+          },
+        ];
+      if (path === "/flow-runs") return [];
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows");
+    render(<FlowsPage />, { wrapper });
+    fireEvent.click(await screen.findByText("Offer"));
+    expect(await screen.findByText("↺ back to draft on rejected (max 2)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /yaml/i }));
+    const yaml = (await screen.findByText(/repeat:/)).textContent ?? "";
+    expect(yaml).toContain("    repeat: { back_to: draft, when: rejected, max: 2 }");
   });
 });
 
@@ -1488,12 +1543,19 @@ describe("FlowRunStages: rounds", () => {
 
 describe("RunRounds", () => {
   it("names each repeat that sent the run back and its round", () => {
-    render(<RunRounds rounds={{ finance: { round: 2, maxRounds: 3 } }} />);
+    render(<RunRounds rounds={{ finance: { round: 2, maxRounds: 3 } }} runStatus="running" />);
     expect(screen.getByText("finance sent the run back: round 2 of 3")).toBeTruthy();
   });
 
   it("shows nothing without repeats", () => {
-    const { container } = render(<RunRounds rounds={{}} />);
+    const { container } = render(<RunRounds rounds={{}} runStatus="running" />);
+    expect(container.textContent).toBe("");
+  });
+
+  it("shows nothing once the run has ended", () => {
+    const { container } = render(
+      <RunRounds rounds={{ finance: { round: 2, maxRounds: 3 } }} runStatus="rejected" />,
+    );
     expect(container.textContent).toBe("");
   });
 });
