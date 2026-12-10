@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, Select, and_, false, or_, select
+from sqlalchemy import ColumnElement, Select, and_, false, func, or_, select
 
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import (
@@ -125,13 +125,26 @@ async def visible_agents(
         stmt = stmt.where(Agent.status == status)
 
     stmt = apply_search(stmt, model=Agent, columns=[Agent.name, Agent.role_title], search=search)
-    stmt = apply_group_order(
-        stmt,
-        model=Agent,
-        group_by=group_by,
-        group_fields={"departmentId": Agent.department_id, "status": Agent.status},
-        default_order=Agent.created_at,
-    )
+    if group_by == "departmentId":
+        # Groups a person can read: their personal department first, then the
+        # others by name, agents with no department last. Ordered here (not in
+        # the UI) so every page continues the same sequence. Department.id and
+        # Agent.id are the stable tiebreaks.
+        stmt = stmt.outerjoin(Department, Department.id == Agent.department_id).order_by(
+            (Department.kind == DEPARTMENT_KIND_PERSONAL).desc().nulls_last(),
+            func.lower(Department.name).asc().nulls_last(),
+            Agent.department_id,
+            Agent.created_at,
+            Agent.id,
+        )
+    else:
+        stmt = apply_group_order(
+            stmt,
+            model=Agent,
+            group_by=group_by,
+            group_fields={"departmentId": Agent.department_id, "status": Agent.status},
+            default_order=Agent.created_at,
+        )
     if limit is None:
         rows = list((await db.execute(stmt)).scalars().all())
         return rows, len(rows)

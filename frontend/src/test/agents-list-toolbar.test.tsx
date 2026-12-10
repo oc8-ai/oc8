@@ -190,4 +190,18 @@ describe("Agents list grouping", () => {
     expect(screen.getAllByText("Personal").length).toBeGreaterThan(0);
     expect(screen.getAllByText("No department").length).toBeGreaterThan(0);
   });
+
+  it("renders the groups in the order the server returned them, personal first", () => {
+    personalMock.data = { enabled: true, department: { id: "dept-me", name: "Ada's assistants" } };
+    useAgentsMock.mockReturnValue({
+      data: {
+        items: [agent("a1", "Mine", "dept-me"), agent("a2", "Orphan", null)],
+        totalCount: 2,
+      },
+    });
+    const { container } = renderPage();
+    const text = container.textContent ?? "";
+    expect(text.indexOf("Personal")).toBeGreaterThan(-1);
+    expect(text.indexOf("Personal")).toBeLessThan(text.indexOf("No department"));
+  });
 });
