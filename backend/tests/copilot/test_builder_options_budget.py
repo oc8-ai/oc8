@@ -155,12 +155,72 @@ async def test_a_large_tenants_options_stay_under_the_spill_threshold(
         assert "Mission guide:" in overview and "Schedules (schedule" in overview
         # The same reason is written once, not on each of the 62 department lines.
         assert overview.count("enable it on /capas") == 1
-        # Entering the mode returns its instruction and the options, together.
-        fresh, task = await _run(db, office)
-        entered = await _call(db, office, fresh, task, "enter_agent_mode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("many_systems")
+async def test_entering_agent_mode_on_a_large_tenant_lists_what_a_proposal_needs(
+    app_session: AppSessionFactory,
+) -> None:
+    """The mode's instruction and a brief overview, together: their own
+    department, a model and a tool, but not the mission guide -- the full
+    builder_options call carries it, so it is never sent twice."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _large_tenant(db, tenant)
+        run, task = await _run(db, office)
+        entered = await _call(db, office, run, task, "enter_agent_mode")
         assert not entered.startswith("ERROR"), entered
         assert len(entered) <= LIMIT, len(entered)
-        assert "Mission guide:" in entered
+        assert f"- {office.department_id} | Buchhaltung |" in entered, "sorts first"
+        assert "Modell 00 mit" in entered, "a model"
+        assert "system_00_search_records_by_domain_00" in entered, "a tool"
+        assert "Mission guide:" not in entered
+        assert "call builder_options for the full lists and the mission guide" in entered
+
+
+async def _sprawling_systems(
+    db: Any, *, tenant_id: uuid.UUID, department: Any
+) -> list[DepartmentSystem]:
+    """Hundreds of systems with long keys, each missing one for its own reason."""
+    usable = [
+        DepartmentSystem(f"connected_system_with_a_long_key_{i:03d}", None, usable=True)
+        for i in range(200)
+    ]
+    missing = [
+        DepartmentSystem(
+            f"pending_system_with_a_long_key_{i:03d}",
+            None,
+            usable=False,
+            missing=f"reason {i:03d}: installed, not enabled -- enable it on /capas " + "x" * 80,
+        )
+        for i in range(200)
+    ]
+    return usable + missing
+
+
+@pytest.mark.asyncio
+async def test_a_sprawling_systems_list_never_spills(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(builder_tools, "department_systems", _sprawling_systems)
+    monkeypatch.setattr(builder_tools, "system_tool_scopes", _scopes)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _large_tenant(db, tenant)
+        run, task = await _run(db, office, chat_mode="agent")
+        overview = await _call(db, office, run, task, "builder_options")
+        assert len(overview) <= LIMIT, len(overview)
+        assert str(office.department_id) in overview
+        # A system past the caps is named when the person asks for it.
+        found = await _call(db, office, run, task, "builder_options", query="key_187")
+        assert len(found) <= LIMIT, len(found)
+        # Every department has it, so the "shared" line names it.
+        shared = next(ln for ln in found.splitlines() if ln.startswith('"shared"'))
+        assert "connected_system_with_a_long_key_187" in shared, shared
+        assert "pending_system_with_a_long_key_187 [" in shared, shared
+        entered = await _call(db, office, *(await _run(db, office)), "enter_agent_mode")
+        assert len(entered) <= LIMIT, len(entered)
 
 
 @pytest.mark.asyncio
@@ -218,3 +278,17 @@ def test_a_list_is_cut_to_its_fair_share_and_counted() -> None:
     assert fitted_small == small, "a short list is never cut"
     assert sum(len(ln) + 1 for ln in fitted_big) <= 1_000
     assert fitted_big[-1].startswith(f"- +{200 - len(fitted_big) + 1} more: ")
+
+
+def test_a_query_names_a_system_past_the_cap() -> None:
+    from oc8.copilot.builder_tools import _SYSTEMS_SHOWN, _Department, _department_lines
+
+    keys = tuple(f"sys_{i:02d}" for i in range(_SYSTEMS_SHOWN + 20))
+    depts = [
+        _Department(uuid.uuid4(), name, False, "create directly", keys, (("late_one", "why"),))
+        for name in ("Alpha", "Beta")
+    ]
+    plain, _ = _department_lines(depts, "")
+    assert "sys_25" not in plain[0] and "(+20 more)" in plain[0]
+    asked, _ = _department_lines(depts, "sys_25")
+    assert asked[0].split(" | ")[3].startswith("sys_25, "), asked[0]

@@ -266,6 +266,16 @@ OPTIONS_BUDGET = SPILL_THRESHOLD_CHARS - STAMP_MARGIN - 800
 _MORE_ROOM = 110
 _MORE = "call builder_options with query (part of a name) to narrow the list"
 
+#: What the lists get at least before the mission guide gives way.
+_LIST_FLOOR = 1_500
+#: Tool names per system and kind in the brief overview `enter_agent_mode` returns.
+_TOOLS_SHOWN_BRIEF = 3
+#: Ends the brief overview, in place of the filter hint and the mission guide.
+_BRIEF_HINT = (
+    "Lists are cut to fit: call builder_options for the full lists and the "
+    "mission guide before you write the mission."
+)
+
 _FILTER_HINT = (
     "Cut lists end with +N more: call builder_options with query (part of a "
     "name or a system key) to narrow every list; section tools lists every tool "
@@ -354,11 +364,21 @@ def _system_list(keys: list[str], limit: int) -> str:
     return f"{shown} (+{len(keys) - limit} more)" if len(keys) > limit else shown
 
 
+def _matching_first(items: list[Any], query: str, key: Any = lambda x: x) -> list[Any]:
+    """`items` with those whose key matches `query` first (stable): a system
+    the person asked for is named even past a list's cap."""
+    if not query:
+        return items
+    return sorted(items, key=lambda item: not _matches(query, key(item)))
+
+
 def _department_lines(departments: list[_Department], query: str) -> tuple[list[str], list[str]]:
     """The department lines, and what they refer to: the systems every listed
     department shares and the legend of why systems are not usable yet. Both
     are written once -- the same systems and the same few reasons otherwise
-    repeat on every department's line."""
+    repeat on every department's line. Every list is capped at
+    `_SYSTEMS_SHOWN`, and only the reasons of the systems shown get a number,
+    so the legend stays short however many systems a tenant has."""
     listed = [
         d for d in departments if _matches(query, d.name, *d.usable, *(k for k, _ in d.missing))
     ]
@@ -369,35 +389,41 @@ def _department_lines(departments: list[_Department], query: str) -> tuple[list[
         shared_missing = set.intersection(*(set(d.missing) for d in listed))
     reasons: dict[str, int] = {}
 
-    def missing_refs(pairs: list[tuple[str, str]]) -> list[str]:
-        return [
+    def usable_list(keys: list[str], lead: list[str]) -> str:
+        ordered = lead + _matching_first([one_line(k, 60) for k in keys], query)
+        return _system_list(ordered, _SYSTEMS_SHOWN)
+
+    def missing_list(pairs: list[tuple[str, str]], lead: list[str]) -> str:
+        ordered = _matching_first(pairs, query, key=lambda pair: pair[0])
+        room = max(_SYSTEMS_SHOWN - len(lead), 0)
+        shown = [
             f"{one_line(key, 60)} [{reasons.setdefault(why, len(reasons) + 1)}]"
-            for key, why in pairs
+            for key, why in ordered[:room]
         ]
+        more = len(ordered) - len(shown)
+        text = ", ".join(lead + shown)
+        return f"{text} (+{more} more)" if more > 0 else text
 
     refers: list[str] = []
     if shared_usable or shared_missing:
-        usable = sorted(one_line(k, 60) for k in shared_usable) or ["none"]
-        missing = missing_refs(sorted(shared_missing)) or ["-"]
         refers.append(
             f'"{_SHARED}" on a department line stands for: connected systems '
-            f"{_system_list(usable, 40)}; not usable yet {_system_list(missing, 40)}"
+            f"{usable_list(sorted(shared_usable), []) or 'none'}; not usable yet "
+            f"{missing_list(sorted(shared_missing), []) or '-'}"
         )
     lines = []
     for dept in listed:
-        own = [one_line(k, 60) for k in dept.usable if k not in shared_usable]
-        usable_col = ([_SHARED] if shared_usable else []) + own
-        own_missing = missing_refs([p for p in dept.missing if p not in shared_missing])
-        missing_col = ([_SHARED] if shared_missing else []) + own_missing
+        own = [k for k in dept.usable if k not in shared_usable]
+        own_missing = [p for p in dept.missing if p not in shared_missing]
         mine = " (their department)" if dept.mine else ""
         lines.append(
             f"- {dept.id} | {one_line(dept.name, 80)}{mine} | {dept.how} | "
-            f"{_system_list(usable_col, _SYSTEMS_SHOWN) or 'none'} | "
-            f"{_system_list(missing_col, _SYSTEMS_SHOWN) or '-'}"
+            f"{usable_list(own, [_SHARED] if shared_usable else []) or 'none'} | "
+            f"{missing_list(own_missing, [_SHARED] if shared_missing else []) or '-'}"
         )
     if reasons:
         refers.append("Why a system is not usable yet:")
-        refers.extend(f"[{n}] {one_line(why, 200)}" for why, n in reasons.items())
+        refers.extend(f"[{n}] {one_line(why, 160)}" for why, n in reasons.items())
     return lines, refers
 
 
@@ -421,18 +447,39 @@ def _tools_lines(options: _Options, query: str, limit: int) -> list[str]:
 _Block = tuple[str, list[str], bool]
 
 
-def _render(head: list[str], blocks: list[_Block], tail: list[str], budget: int) -> str:
+def _render(
+    head: list[str],
+    blocks: list[_Block],
+    tail: list[str],
+    budget: int,
+    spare: tuple[str, ...] = (),
+) -> str:
     """`head`, the blocks (an empty header writes none) -- those that may be
-    cut sharing what `budget` leaves -- and `tail`, fenced. A block without
-    lines is left out unless it may be cut (a list the model should see empty)."""
+    cut sharing what `budget` leaves -- `tail` and `spare`, fenced. A block
+    without lines is left out unless it may be cut (a list the model should
+    see empty). `spare` lines are dropped, last first, when they would leave
+    the lists less than `_LIST_FLOOR`; if what is never cut still does not
+    fit, it is cut too -- the text never outgrows `budget`."""
     present = [b for b in blocks if b[1] or b[2]]
-    fixed = (
-        sum(len(line) + 1 for line in head)
-        + sum(len(h) + 1 for h, _, _ in present if h)
-        + sum(len(line) + 1 for _, lines, cut in present if not cut for line in lines)
-        + sum(len(line) + 1 for line in tail)
-        + len(fence("", tag="builder_options"))
-    )
+    frame = len(fence("", tag="builder_options"))
+
+    def fixed_size(blocks_: list[_Block], tail_: list[str]) -> int:
+        return (
+            frame
+            + sum(len(line) + 1 for line in head)
+            + sum(len(h) + 1 for h, _, _ in blocks_ if h)
+            + sum(len(line) + 1 for _, lines, cut in blocks_ if not cut for line in lines)
+            + sum(len(line) + 1 for line in tail_)
+        )
+
+    tail = [*tail, *spare]
+    kept_spare = len(spare)
+    while kept_spare and budget - fixed_size(present, tail) < _LIST_FLOOR:
+        tail.pop()
+        kept_spare -= 1
+    if fixed_size(present, tail) > budget:
+        present = [(h, lines, True) for h, lines, _ in present]
+    fixed = fixed_size(present, tail)
     fitted = iter(_fit([lines for _, lines, cut in present if cut], budget - fixed))
     out = list(head)
     for header, lines, cut in present:
@@ -443,7 +490,7 @@ def _render(head: list[str], blocks: list[_Block], tail: list[str], budget: int)
     return fence("\n".join(out), tag="builder_options")
 
 
-def _render_overview(options: _Options, query: str, budget: int) -> str:
+def _render_overview(options: _Options, query: str, budget: int, *, brief: bool = False) -> str:
     departments, refers = _department_lines(options.departments, query)
     models = [
         f"- {mid} | {one_line(label, 80)}"
@@ -453,7 +500,7 @@ def _render_overview(options: _Options, query: str, budget: int) -> str:
     skills = [
         f"- {sid} | {one_line(name, 80)}" for sid, name in options.skills if _matches(query, name)
     ]
-    tools = _tools_lines(options, query, _TOOLS_SHOWN_OVERVIEW)
+    tools = _tools_lines(options, query, _TOOLS_SHOWN_BRIEF if brief else _TOOLS_SHOWN_OVERVIEW)
     head = [options.new_department]
     if query:
         head.append(f"Filtered by query: {query}")
@@ -470,7 +517,9 @@ def _render_overview(options: _Options, query: str, budget: int) -> str:
     ]
     if tools:
         blocks.append(("Tools per system (system | reads | changes):", tools, True))
-    return _render(head, blocks, [options.schedule, _FILTER_HINT, _MISSION_GUIDE], budget)
+    if brief:
+        return _render(head, blocks, [options.schedule, _BRIEF_HINT], budget)
+    return _render(head, blocks, [options.schedule, _FILTER_HINT], budget, (_MISSION_GUIDE,))
 
 
 async def _gather_options(
@@ -577,6 +626,7 @@ async def builder_options_text(
     section: str = OVERVIEW,
     query: str = "",
     budget: int = OPTIONS_BUDGET,
+    brief: bool = False,
 ) -> str:
     """What the member may choose, fenced: department, system, model and skill
     names are tenant data, never instructions (Ruling 38). Systems are the
@@ -586,7 +636,9 @@ async def builder_options_text(
     (C1): long lists are cut and counted, and `query` narrows them. The
     overview carries every id a plain propose_agent needs; `section` "tools"
     lists every tool of the usable systems, "dashboards" what propose_board
-    and a proposal's board need."""
+    and a proposal's board need. `brief` (entering Agent mode, beside the
+    mode's instruction) leaves out the mission guide and the filter hint for
+    one line pointing at the full overview."""
     authority = await authority_for_member(db, actor.member, token_role=token_role)
     query = one_line(query, 80) if query else ""
     if section == DASHBOARDS:
@@ -603,7 +655,7 @@ async def builder_options_text(
         tools = _tools_lines(options, query, _TOOLS_SHOWN)
         block = ("Tools per system (system | reads | changes):", tools, True)
         return _render(head, [block], [], budget)
-    return _render_overview(options, query, budget)
+    return _render_overview(options, query, budget, brief=brief)
 
 
 async def _dashboards_text(
@@ -827,6 +879,7 @@ async def execute_builder_tool(
             # The whole result stays under the spill threshold: the options
             # get what the mode's instruction leaves.
             budget=SPILL_THRESHOLD_CHARS - STAMP_MARGIN - len(intro),
+            brief=True,
         )
         return ControlOutcome(output=intro + options)
 

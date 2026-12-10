@@ -230,6 +230,13 @@ async def _vectors_of(
         left = None if time_limit is None else time_limit - (time.monotonic() - started)
         if left is not None and left <= 0:
             raise EmbeddingUnavailable(f"no time left of {time_limit}s to embed")
+
+        def keep(index: int, vector: list[float]) -> None:
+            # Cached as each text finishes: past the time limit the next call
+            # embeds only what is left (the request, index 0, never is).
+            if index > 0:
+                _vectors.put(keys[missing[index - 1]], vector)
+
         fresh = await get_model_router().embed_many(
             [request, *(texts[i][1] for i in missing)],
             model=embedding.model,
@@ -238,6 +245,7 @@ async def _vectors_of(
             require_local=embedding.require_local,
             concurrency=EMBED_CONCURRENCY,
             time_limit=left,
+            on_done=keep,
         )
     except EmbeddingUnavailable as exc:
         logger.info("no agent match: embeddings are unavailable (%s)", exc)

@@ -168,3 +168,51 @@ async def test_an_unreadable_catalog_suggests_nothing(
             outcome = await _find(db, office, run, task)
         assert outcome is not None and "continue from scratch" in outcome.output
         assert "template catalog could not be read" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_ranking_keeps_what_it_embedded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow embedder gets further each time: the texts finished before the
+    time limit are cached, and the next ranking embeds only the rest."""
+    monkeypatch.setattr(get_settings(), "default_embedding_model", "nomic-embed-text")
+
+    async def runs_locally(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(agent_match, "agent_runs_locally", runs_locally)
+    embedded: list[str] = []
+    slow = {"stuck"}
+
+    async def ollama(self: ModelRouter, text: str, model: str) -> list[float]:
+        if text in slow:
+            await asyncio.sleep(5)
+        embedded.append(text)
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(ModelRouter, "_embed_ollama", ollama)
+    agent_match.clear_embedding_cache()
+    copilot = m.Agent(tenant_id=uuid.uuid4())
+    texts = [("t1", "one"), ("t2", "two"), ("t3", "stuck"), ("t4", "four")]
+
+    first = await agent_match.rank_texts(
+        None,  # type: ignore[arg-type]
+        request=NEED,
+        texts=texts,
+        copilot=copilot,
+        time_limit=0.2,
+    )
+    assert first is None, "no suggestion from a ranking past its time"
+    assert sorted(embedded) == sorted([NEED, "one", "two", "four"])
+    embedded.clear()
+    slow.clear()
+    second = await agent_match.rank_texts(
+        None,  # type: ignore[arg-type]
+        request=NEED,
+        texts=texts,
+        copilot=copilot,
+        time_limit=1,
+    )
+    assert second is not None and len(second) == 4
+    assert sorted(embedded) == sorted([NEED, "stuck"]), "only what was left"

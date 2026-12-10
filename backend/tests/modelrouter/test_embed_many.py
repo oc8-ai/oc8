@@ -90,3 +90,36 @@ async def test_a_cloud_batch_is_admitted_once_and_metered_once(
     assert vectors == [[1.0], [2.0], [3.0]]
     assert admitted == ["openai/text-embedding-3-small"]
     assert recorded == [9], "one usage row for the batch"
+
+
+async def test_a_cloud_call_without_reported_tokens_is_still_metered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As `embed` writes a row per call, a batch writes one whenever a call
+    went through -- also when the provider reports no tokens."""
+    router = ModelRouter(Settings())
+    recorded: list[int] = []
+
+    async def admit(**_: Any) -> tuple[str, str | None, str | None]:
+        return "openai", "sk-test", None
+
+    class _Adapter:
+        async def embed_with_usage(self, text: str, model: str) -> tuple[list[float], int]:
+            return [1.0], 0
+
+    async def record(db: Any, *, tokens: int, **_: Any) -> None:
+        recorded.append(tokens)
+
+    monkeypatch.setattr(router, "_admit_cloud_embedding", admit)
+    monkeypatch.setattr(router, "_adapter", lambda *a, **k: _Adapter())
+    monkeypatch.setattr(router, "_record_embedding_usage", record)
+    done: list[int] = []
+    await router.embed_many(
+        ["a", "b"],
+        model="openai/text-embedding-3-small",
+        tenant_id=uuid.uuid4(),
+        db=object(),  # type: ignore[arg-type]
+        on_done=lambda index, _vector: done.append(index),
+    )
+    assert recorded == [0]
+    assert sorted(done) == [0, 1], "each finished text is reported"

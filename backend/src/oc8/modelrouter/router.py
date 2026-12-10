@@ -514,6 +514,7 @@ class ModelRouter:
         require_local: str | None = None,
         concurrency: int = 8,
         time_limit: float | None = None,
+        on_done: Callable[[int, list[float]], None] | None = None,
     ) -> list[list[float]]:
         """`embed` for several texts, in order: admitted once, at most
         `concurrency` calls to the provider at a time, cloud usage recorded
@@ -524,7 +525,9 @@ class ModelRouter:
         session and is never cancelled halfway. Past `time_limit` the calls left
         are cancelled, the usage of those that finished is still recorded, and
         `EmbeddingUnavailable` is raised: a ranking that has to answer within
-        a turn gives up rather than wait."""
+        a turn gives up rather than wait. `on_done(index, vector)` is called as
+        each text finishes, so a caller can keep (cache) what was done before
+        the limit -- a slow embedder then gets further on the next call."""
         if not texts:
             return []
         resolved = model or self._settings.default_embedding_model
@@ -532,12 +535,17 @@ class ModelRouter:
         tag = embedding_local_tag(resolved)
         if tag is not None:
 
-            async def one_local(text: str) -> list[float]:
+            async def one_local(index: int, text: str) -> list[float]:
                 async with gate:
-                    return await self._embed_ollama(text, tag)
+                    vector = await self._embed_ollama(text, tag)
+                if on_done is not None:
+                    on_done(index, vector)
+                return vector
 
             return await self._gather_embeddings(
-                [one_local(t) for t in texts], label=resolved, time_limit=time_limit
+                [one_local(i, t) for i, t in enumerate(texts)],
+                label=resolved,
+                time_limit=time_limit,
             )
         provider, _, cloud_model = resolved.partition("/")
         canonical, api_key, base_url = await self._admit_cloud_embedding(
@@ -556,9 +564,10 @@ class ModelRouter:
                 "its adapter has no embeddings endpoint"
             )
         spent = 0
+        finished = 0
 
-        async def one_cloud(text: str) -> list[float]:
-            nonlocal spent
+        async def one_cloud(index: int, text: str) -> list[float]:
+            nonlocal spent, finished
             async with gate:
                 try:
                     vector, tokens = await embed_with_usage(text, cloud_model)
@@ -567,14 +576,20 @@ class ModelRouter:
                         f"embedding provider {canonical!r} (model {resolved!r}) failed: {exc}"
                     ) from exc
             spent += tokens
+            finished += 1
+            if on_done is not None:
+                on_done(index, list(vector))
             return list(vector)
 
         try:
             return await self._gather_embeddings(
-                [one_cloud(t) for t in texts], label=resolved, time_limit=time_limit
+                [one_cloud(i, t) for i, t in enumerate(texts)],
+                label=resolved,
+                time_limit=time_limit,
             )
         finally:
-            if spent:
+            # One row whenever a call went through, as `embed` writes one per call.
+            if finished:
                 await self._record_embedding_usage(
                     db, tenant_id=tenant_id, provider=canonical, model=cloud_model, tokens=spent
                 )
