@@ -11,6 +11,8 @@ Safety properties, the same as the lookup before a call
   connected systems (`connections.usable.department_connections`, the
   oldest of a name wins). A resolution a run would fail on fails here too,
   so a setup read never uses another identity than the agent's runs.
+  It resolves with the live `agent.narrowing`, so a working-copy re-pin
+  tests with the working copy's login.
   Connections the agent reaches only through an integration's login
   resolver (no pin, no department row) are not reachable here.
 - **Read-only, proven.** `setup_read` calls a tool only when
@@ -19,9 +21,10 @@ Safety properties, the same as the lookup before a call
   is never called. `setup_read_resource` reads an MCP resource (read-only
   by protocol) of a connection assigned to the agent with the right to
   read.
-- **Strict limit.** `SETUP_TIMEOUT_S` per read, the lookup's
-  `LOOKUP_TIMEOUT_S`; on the deadline the read is cancelled and not
-  awaited.
+- **Strict limit.** `SETUP_TIMEOUT_S` per read (10 s: a setup read opens a
+  fresh, single-use bridge session, so it pays the handshake a pooled
+  lookup does not); on the deadline the read is cancelled and not awaited
+  (`lookup.within_deadline`).
 - **One failure.** Anything that goes wrong is `SetupReadFailed` (try again
   later); a read the gate refuses is `SetupReadRefused`. Neither carries
   the far system's words, and a failure logs only the exception's type,
@@ -46,13 +49,14 @@ from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.agent.mcp_requirements import wrap_with_requirements
-from oc8.guardrails.lookup import LOOKUP_TIMEOUT_S, _Late, _within, lookup_permitted
+from oc8.guardrails.lookup import DeadlinePassed, lookup_permitted, within_deadline
 from oc8.guardrails.runtime import GuardrailContext, load_guardrail_context, threshold_of
 
 logger = logging.getLogger(__name__)
 
-#: The most one setup read may take: as long as a lookup before a call.
-SETUP_TIMEOUT_S: Final = LOOKUP_TIMEOUT_S
+#: The most one setup read may take. Longer than a lookup before a call
+#: (`LOOKUP_TIMEOUT_S`): a setup read opens a fresh bridge session.
+SETUP_TIMEOUT_S: Final = 10.0
 
 
 class SetupReadError(Exception):
@@ -136,8 +140,8 @@ async def _env(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[
 
 async def _bounded[T](aw: Awaitable[T], *, what: str, conn: m.McpConnection) -> T:
     try:
-        return await _within(aw, time.monotonic() + SETUP_TIMEOUT_S)
-    except _Late:
+        return await within_deadline(aw, time.monotonic() + SETUP_TIMEOUT_S)
+    except DeadlinePassed:
         logger.warning("guardrail setup read timed out: %s on %s", what, conn.name)
         raise SetupReadFailed("timeout") from None
     except Exception as exc:

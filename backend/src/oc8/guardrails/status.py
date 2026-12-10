@@ -28,10 +28,13 @@ grant never reads it (`tightening`, ruling I2).
   connection's capa does not declare, the amount on a connection without a
   value spec, an argument the action does not take (a check path's
   `from_call` and `call_guard` paths included: their first segment must be
-  an argument of the acting tool's input schema, `ActionEntry.input_schema`);
+  an argument of the acting tool's input schema, `ActionEntry.input_schema`;
+  a listed schema without readable `properties` declares none);
 - `test_failed`: its record conditions failed their real-example test
   (`detail.failure`: `no_example`, `missing`, `type`, `ambiguous`,
-  `id_mismatch`, `refused`). Final until the rule is edited or `retest`.
+  `id_mismatch`, `refused`, or `incomplete` for a pass whose evidence does
+  not name exactly the rule's record conditions). Final until the rule is
+  edited or `retest`.
 
 A rule is `pending` while the catalog is not known: none at all, or a
 connection in scope without actions (`detail.reason` `catalog_unknown`) --
@@ -72,7 +75,7 @@ with conditions, a limit or only text -- and `schedule_refresh` starts
    of its own and never inside the refresh's write transaction; the test
    reads through `setup_read`). A pass makes it `checkable` and stores the
    evidence in the row's `check_path` (`{"conditions": [...]}`: per record
-   condition the read tool, the example's id and label, the compared value
+   condition the read tool, the example's id, the compared value
    and when -- nothing else of the record); a structural failure makes it
    `uncheckable` (`test_failed`); anything else (a timeout, an unreachable
    system, no answer) leaves it `pending` for the next refresh. Each
@@ -213,9 +216,11 @@ def _check_path_problem(
     if _parent(cp.field) != _parent(cp.response_id):
         # The id proves which record was read; the field must be that record's.
         return _uncheckable(digest, "record_path_mismatch", field=cp.field)
-    props = (acting.input_schema or {}).get("properties")
-    if not conn.schema_known or not isinstance(props, Mapping):
+    if not conn.schema_known or acting.input_schema is None:
         return None
+    # A listed schema without readable `properties` declares no arguments.
+    raw_props = acting.input_schema.get("properties")
+    props: Mapping[str, Any] = raw_props if isinstance(raw_props, Mapping) else {}
     for path in [*cp.from_call.values(), *cp.call_guard]:
         if path.split(".")[0] not in props:
             return _uncheckable(digest, "field_not_offered", field={"source": "arg", "path": path})
@@ -656,8 +661,10 @@ async def interpret_pending(
 class RecordTest:
     """The outcome of a record rule's real-example test: `ok`, or why not
     (`reason`), and per record condition what the test read (`evidence`:
-    `index`, `read_tool`, `example_id`, `example_label`, `value`,
-    `tested_at`)."""
+    `index` -- the condition's index in the rule --, `read_tool`,
+    `example_id`, `value`, `tested_at`). Anything else in an evidence item
+    is dropped, a label of the example included (owner decision D1: the
+    example is shown by its id only)."""
 
     ok: bool
     reason: str
@@ -671,12 +678,12 @@ MAX_TESTED: Final = 5
 #: Structural failures: the rule cannot be checked as it is (final). Any
 #: other failure (a timeout, an unreachable system) leaves it pending.
 TEST_FAILURES: frozenset[str] = frozenset(
-    {"no_example", "missing", "type", "ambiguous", "id_mismatch", "refused"}
+    {"no_example", "missing", "type", "ambiguous", "id_mismatch", "refused", "incomplete"}
 )
 
-#: What a test result may store and show: the example's id and label (at
-#: most this long), the compared value, and nothing else of the record.
-_EVIDENCE_KEYS = ("index", "read_tool", "example_id", "example_label", "value", "tested_at")
+#: What a test result may store and show: the example's id (at most this
+#: long), the compared value, and nothing else of the record (D1).
+_EVIDENCE_KEYS = ("index", "read_tool", "example_id", "value", "tested_at")
 _EVIDENCE_TEXT_MAX = 64
 
 Tester = Callable[..., Coroutine[Any, Any, "RecordTest | None"]]
@@ -770,8 +777,8 @@ def _scalar(value: Any) -> bool:
 
 
 def _evidence(test: RecordTest) -> list[dict[str, Any]]:
-    """What of a test is kept: the six evidence keys, the id and label
-    capped, a value only when it is a plain scalar."""
+    """What of a test is kept: the evidence keys, the id capped, a value
+    only when it is a plain scalar."""
     out: list[dict[str, Any]] = []
     for raw in test.evidence:
         item = {k: _capped(raw.get(k)) for k in _EVIDENCE_KEYS}
@@ -812,6 +819,19 @@ async def _audit_test(
     )
 
 
+def _covers(rule: GuardrailRule, test: RecordTest) -> bool:
+    """Whether `test`'s evidence names each record condition of `rule`
+    exactly once, and nothing else."""
+    wanted = [i for i, c in enumerate(rule.conditions) if c.field.source == "record"]
+    got: list[int] = []
+    for item in test.evidence:
+        index = item.get("index")
+        if not isinstance(index, int) or isinstance(index, bool):
+            return False
+        got.append(index)
+    return sorted(got) == wanted
+
+
 async def _apply_test(
     db: AsyncSession,
     agent: m.Agent,
@@ -824,6 +844,9 @@ async def _apply_test(
 ) -> bool:
     """Write a test's outcome to `row`; False when it decides nothing (a
     transient failure: the row stays pending)."""
+    if test.ok and not _covers(rule, test):
+        # A pass must speak for exactly the rule's record conditions.
+        test = RecordTest(ok=False, reason="incomplete", evidence=[])
     if test.ok:
         status = _check(rule, catalog, own_actions, tested=True)
         if status.check != "checkable":
@@ -933,6 +956,14 @@ async def refresh_statuses(
     return started
 
 
+def _valid_example_id(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, str) and 0 < len(value) <= _EVIDENCE_TEXT_MAX
+
+
 async def retest(
     db: AsyncSession, agent: m.Agent, rule_id: str, *, example_id: str | int | None = None
 ) -> None:
@@ -941,7 +972,10 @@ async def retest(
     the person's `example_id` for the test when given (on the row, never in
     the rule), and a refresh is scheduled for after the commit. Raises
     `LookupError` for a rule the working copy lacks and `ValueError` for one
-    with no record condition."""
+    with no record condition or an `example_id` that is neither an int nor
+    a text of 1 to 64 characters."""
+    if example_id is not None and not _valid_example_id(example_id):
+        raise ValueError("example_id must be an integer or a text of 1 to 64 characters")
     working = parse_guardrails(agent.guardrails or None, strict=False)
     rule = next((r for r in working.rules if r.id == rule_id), None)
     if rule is None:

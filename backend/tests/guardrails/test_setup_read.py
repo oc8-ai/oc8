@@ -47,10 +47,12 @@ async def _agent(
     tenant: uuid.UUID,
     *,
     pinned: bool = False,
+    dept_default: bool = False,
     rules: list[dict[str, Any]] | None = None,
 ) -> tuple[m.Agent, m.McpConnection, m.McpConnection | None]:
     """An agent with the department's `odoo` connection, and with `pinned`
-    its own login for it as well."""
+    its own login for it as well (`dept_default`: the department's default
+    login for the tool instead of the agent's pin)."""
     dept = m.Department(tenant_id=tenant, name="Buchhaltung", frame={"tools": {"odoo": RW}})
     db.add(dept)
     await db.flush()
@@ -59,7 +61,7 @@ async def _agent(
     await db.flush()
     login: m.McpConnection | None = None
     tool: dict[str, Any] = dict(RW)
-    if pinned:
+    if pinned or dept_default:
         cred = m.Credential(tenant_id=tenant, name="odoo login", credential_type="odoo_login")
         db.add(cred)
         await db.flush()
@@ -67,7 +69,11 @@ async def _agent(
         login.credential_id = cred.id
         db.add(login)
         await db.flush()
-        tool["connection_id"] = str(login.id)
+        if pinned:
+            tool["connection_id"] = str(login.id)
+        else:
+            dept.frame = {"tools": {"odoo": {**RW, "default_connection_id": str(login.id)}}}
+            await db.flush()
     gs = parse_guardrails(
         {"schema_version": 1, "basic": "ausgewogen", "rules": rules or []}, strict=True
     )
@@ -168,6 +174,25 @@ async def test_setup_read_uses_the_agents_pinned_login(
     [(connection_id, kwargs)] = pool.calls
     assert connection_id == login.id
     assert kwargs["env"] == {"WHO": "login"}
+
+
+async def test_setup_read_uses_the_departments_default_login(
+    app_session: AppSessionFactory, pool: _Pool
+) -> None:
+    """No pin of its own: the department's default login for the tool,
+    as a run resolves it -- not the shared connection of the same name."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _shared, login = await _agent(db, tenant, dept_default=True)
+        await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+    assert login is not None
+    [(connection_id, kwargs)] = pool.calls
+    assert connection_id == login.id
+    assert kwargs["env"] == {"WHO": "login"}
+
+
+def test_a_setup_read_may_take_ten_seconds() -> None:
+    assert sr.SETUP_TIMEOUT_S == 10.0
 
 
 async def test_setup_read_fails_for_a_connection_the_agent_does_not_reach(

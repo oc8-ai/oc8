@@ -390,7 +390,7 @@ def _result(
     )
 
 
-class _Late(Exception):
+class DeadlinePassed(Exception):
     """A step did not finish before its deadline."""
 
 
@@ -408,10 +408,11 @@ def _abandon(task: asyncio.Future[Any]) -> None:
     task.add_done_callback(done)
 
 
-async def _within[T](aw: Awaitable[T], deadline: float) -> T:
+async def within_deadline[T](aw: Awaitable[T], deadline: float) -> T:
     """`aw`'s result if it has one by `deadline` (`time.monotonic`); else
-    cancel it without awaiting and raise `_Late`. An outcome that arrives
-    after the deadline is late too."""
+    cancel it without awaiting and raise `DeadlinePassed`. An outcome that
+    arrives after the deadline is late too. Also bounds a setup read
+    (`setup_read`)."""
     task = asyncio.ensure_future(aw)
     try:
         done, _ = await asyncio.wait({task}, timeout=max(deadline - time.monotonic(), 0))
@@ -420,7 +421,7 @@ async def _within[T](aw: Awaitable[T], deadline: float) -> T:
         raise
     if not done or time.monotonic() > deadline:
         _abandon(task)
-        raise _Late
+        raise DeadlinePassed
     return task.result()
 
 
@@ -464,7 +465,7 @@ async def _one_read(
             return "skipped", None, ms()
         if not permitted:
             return "refused", None, ms()
-        hold = await _within(
+        hold = await within_deadline(
             reserve_usage(
                 tenant_id=tenant_id,
                 agent_id=agent_id,
@@ -481,14 +482,14 @@ async def _one_read(
             # Counted but not sent: give the count back, within what is
             # left (nothing: it finishes on its own, unawaited).
             try:
-                await _within(hold.settle(succeeded=False), deadline)
-            except _Late:
+                await within_deadline(hold.settle(succeeded=False), deadline)
+            except DeadlinePassed:
                 pass
             return "skipped", None, ms()
         # Sent from here on: the count is kept, whatever happens.
         read_deadline = min(time.monotonic() + LOOKUP_TIMEOUT_S, deadline)
-        output = await _within(call_read(req.read_tool, dict(req.arguments)), read_deadline)
-    except _Late:
+        output = await within_deadline(call_read(req.read_tool, dict(req.arguments)), read_deadline)
+    except DeadlinePassed:
         return "timeout", None, ms()
     except Exception as exc:
         logger.warning(

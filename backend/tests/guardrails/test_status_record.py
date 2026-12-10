@@ -56,15 +56,18 @@ def _action(
     )
 
 
-def _catalog(*, listed: bool = True) -> list[ConnectionActions]:
+def _catalog(
+    *, listed: bool = True, acting_schema: Any = _UPDATE_SCHEMA
+) -> list[ConnectionActions]:
     schema = _UPDATE_SCHEMA if listed else None
+    acting = acting_schema if listed else None
     return [
         ConnectionActions(
             connection="odoo",
             label="Odoo",
             actions=(
                 _action("get_record", "read", "read", schema, "Datensatz lesen"),
-                _action("update_record", "write", "modify", schema),
+                _action("update_record", "write", "modify", acting),
                 _action("write_and_read", "write", "modify", schema),
                 _action("modify_read", "read", "modify", schema),
             ),
@@ -138,6 +141,18 @@ def test_record_rule_waits_for_its_test() -> None:
 def test_record_rule_without_listing_is_schema_unknown() -> None:
     found = check_rule(_rule(), _catalog(listed=False))
     assert (found.check, found.detail) == ("pending", {"reason": "schema_unknown"})
+
+
+@pytest.mark.parametrize(
+    "acting_schema",
+    [{"type": "object"}, {"type": "object", "properties": ["model", "record_id"]}],
+    ids=["no-properties", "properties-not-an-object"],
+)
+def test_a_listed_schema_without_properties_declares_no_arguments(acting_schema: Any) -> None:
+    """Fail closed: a listing whose schema cannot be read for arguments
+    offers none, so the check path's roots are not offered."""
+    found = check_rule(_rule(), _catalog(acting_schema=acting_schema))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
 
 
 def test_a_check_path_reading_what_the_call_does_not_take_is_not_offered() -> None:
@@ -233,6 +248,7 @@ EVIDENCE = {
     "index": 0,
     "read_tool": "get_record",
     "example_id": 412,
+    # A label is dropped: the example is shown by its id only (D1).
     "example_label": "RE-2026-0412",
     "value": 3240.0,
     "tested_at": "2026-12-10T09:00:00+00:00",
@@ -346,7 +362,8 @@ async def test_passing_test_makes_it_checkable(
     assert row.check == "checkable"
     assert row.check_path is not None
     assert row.check_path["conditions"][0]["value"] == 3240.0
-    assert row.check_path["conditions"][0]["example_label"] == "RE-2026-0412"
+    assert "example_label" not in row.check_path["conditions"][0]
+    assert "RE-2026-0412" not in repr(row.detail) + repr(row.check_path)
     assert "aus dem Datensatz" in row.detail["how"]
     assert row.detail["how"] == (
         "Feld 'amount_total' aus dem Datensatz, vor dem Aufruf gelesen mit 'Datensatz lesen'"
@@ -368,7 +385,7 @@ async def test_the_test_is_audited_with_the_compared_value_and_the_id_only(
     row = await _row(app_session, tenant, _raw())
     assert row.check_path is not None
     [kept] = row.check_path["conditions"]
-    assert set(kept) == {"index", "read_tool", "example_id", "example_label", "value", "tested_at"}
+    assert set(kept) == {"index", "read_tool", "example_id", "value", "tested_at"}
     assert kept["example_id"] == "x" * 64
     [event] = await _events(app_session, tenant, st.TESTED)
     assert event.resource["conditions"] == [
@@ -546,6 +563,44 @@ async def test_retest_refuses_a_rule_it_cannot_test(
             await st.retest(db, agent, "nope")
         with pytest.raises(ValueError):
             await st.retest(db, agent, "plain")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("example_id", [True, 4.5, "", "x" * 65, ["412"], {"id": 412}])
+async def test_retest_refuses_an_unusable_example_id(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, example_id: Any
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    scheduled: list[Any] = []
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: scheduled.append(a))
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        with pytest.raises(ValueError, match="example_id"):
+            await st.retest(db, agent, "rec", example_id=example_id)
+    assert scheduled == []
+    assert (await _row(app_session, tenant, _raw())).detail == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "indexes",
+    [[], [1], [0, 0]],
+    ids=["no-evidence", "another-condition", "twice"],
+)
+async def test_a_pass_that_does_not_cover_the_record_conditions_fails(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, indexes: list[int]
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    evidence = [{**EVIDENCE, "index": i} for i in indexes]
+    _tester(monkeypatch, RecordTest(ok=True, reason="ok", evidence=evidence))
+    await _refresh(app_session, tenant, agent_id)
+    row = await _row(app_session, tenant, _raw())
+    assert (row.check, row.detail) == (
+        "uncheckable",
+        {"reason": "test_failed", "failure": "incomplete"},
+    )
+    assert row.check_path is None
 
 
 @pytest.mark.asyncio
