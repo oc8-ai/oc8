@@ -23,6 +23,7 @@ import asyncio
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import delete, event, func, or_, select, text, update
@@ -935,29 +936,28 @@ def _publish_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
     publish_after_commit(db, _publish)
 
 
-async def stop_flow_batches(db: AsyncSession, *, flow_run_id: uuid.UUID) -> None:
+async def stop_flow_batches(
+    db: AsyncSession,
+    *,
+    flow_run_id: uuid.UUID,
+    stage_ids: Collection[str] | None = None,
+) -> None:
     """The flow run `flow_run_id` stops (cancelled, archived, or ended with
-    stages open): cancel each of its batches not ended yet, as the system,
-    with no notification -- every run still going is stopped (one waiting
-    for a person woken) and every row not ended skipped. In the caller's
-    transaction (the flow's): flushes only; the Batch tab hears of it once
-    that commits."""
+    stages open), or sends `stage_ids` back for another round: cancel each
+    of its batches (of those stages only, given `stage_ids`) not ended yet,
+    as the system, with no notification -- every run still going is stopped
+    (one waiting for a person woken) and every row not ended skipped. In the
+    caller's transaction (the flow's): flushes only; the Batch tab hears of
+    it once that commits."""
     from oc8.collab.flow_engine import FLOW_CANCELLED_KIND
 
-    ids = (
-        (
-            await db.execute(
-                select(m.AgentBatch.id)
-                .where(
-                    m.AgentBatch.flow_run_id == flow_run_id,
-                    m.AgentBatch.status.notin_(_ENDED_BATCHES),
-                )
-                .order_by(m.AgentBatch.id)
-            )
-        )
-        .scalars()
-        .all()
+    query = select(m.AgentBatch.id).where(
+        m.AgentBatch.flow_run_id == flow_run_id,
+        m.AgentBatch.status.notin_(_ENDED_BATCHES),
     )
+    if stage_ids is not None:
+        query = query.where(m.AgentBatch.flow_stage_id.in_(list(stage_ids)))
+    ids = (await db.execute(query.order_by(m.AgentBatch.id))).scalars().all()
     for batch_id in ids:
         batch = await _lock_batch(db, batch_id)
         if batch is None or batch.status in _ENDED_BATCHES:

@@ -128,13 +128,34 @@ def set_stage(run: Any, stage_id: str, **fields: Any) -> None:
     run.context = context
 
 
+def replace_stage(run: Any, stage_id: str, state: dict[str, Any]) -> None:
+    """Replace a stage's whole state (`set_stage` only merges), reassigning
+    `run.context` so the JSONB change is detected."""
+    context = dict(run.context or {})
+    stages = dict(context.get("stages") or {})
+    stages[stage_id] = dict(state)
+    context["stages"] = stages
+    run.context = context
+
+
+def _count(state: Mapping[str, Any], key: str) -> int:
+    value = state.get(key)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    return 1
+
+
 def attempt_of(state: Mapping[str, Any]) -> int:
     """The attempt a stage's state (or a run's `flow_stage`) names; 1 when it
     names none, as a stage fired before retries existed does."""
-    attempt = state.get("attempt")
-    if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt >= 1:
-        return attempt
-    return 1
+    return _count(state, "attempt")
+
+
+def round_of(state: Mapping[str, Any]) -> int:
+    """The round a stage's state (or a run's `flow_stage`) names; 1 when it
+    names none, as a stage never sent back (or fired before repeats existed)
+    does."""
+    return _count(state, "round")
 
 
 @dataclass(frozen=True)
@@ -143,6 +164,8 @@ class FlowStageRef:
     stage_id: str
     #: Which attempt at the stage the run is; 1 for a run that names none.
     attempt: int = 1
+    #: Which round of a repeating stage the run is; 1 for a run that names none.
+    round: int = 1
 
 
 def flow_stage_of(context: Any) -> FlowStageRef | None:
@@ -156,6 +179,6 @@ def flow_stage_of(context: Any) -> FlowStageRef | None:
     if not isinstance(run_id, str) or not isinstance(stage_id, str) or not stage_id:
         return None
     try:
-        return FlowStageRef(uuid.UUID(run_id), stage_id, attempt_of(raw))
+        return FlowStageRef(uuid.UUID(run_id), stage_id, attempt_of(raw), round_of(raw))
     except ValueError:
         return None

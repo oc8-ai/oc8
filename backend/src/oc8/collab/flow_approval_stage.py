@@ -21,13 +21,14 @@ import asyncio
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.collab.flow_context import render, set_stage, stage_state
+from oc8.collab.flow_context import render, repeat_overlay, set_stage, stage_state
 from oc8.collab.flow_engine import FlowError, end_run_without_spec, record_outcome
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage
 
@@ -84,14 +85,15 @@ async def fire_approval_stage(
         raise FlowError(f"The department {body.department_id} does not exist")
     if department.deleted_at is not None:
         raise FlowError(f"The department '{department.name}' was archived")
-    title = f"Flow '{await _flow_name(db, run, spec)}': {render(body.title, run.context)}"
+    overlay = repeat_overlay(run.context, spec, stage.id)
+    title = f"Flow '{await _flow_name(db, run, spec)}': {render(body.title, run.context, overlay)}"
     approval = await raise_approval(
         db,
         tenant_id=run.tenant_id,
         agent_id=None,
         action_type=FLOW_APPROVAL,
         title=title,
-        detail=render(body.detail, run.context),
+        detail=render(body.detail, run.context, overlay),
         payload={"flow_run_id": str(run.id), "stage_id": stage.id},
         expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=body.expires_after_hours),
         department_id=department.id,
@@ -137,10 +139,17 @@ async def _record(
     stage_id: str,
     outcome: str,
     error: str | None = None,
+    *,
+    expect: dict[str, str] | None = None,
 ) -> None:
     try:
         await record_outcome(
-            db, flow_run_id=flow_run_id, stage_id=stage_id, outcome=outcome, error=error
+            db,
+            flow_run_id=flow_run_id,
+            stage_id=stage_id,
+            outcome=outcome,
+            error=error,
+            expect=expect,
         )
     except FlowSpecError as exc:
         await _fail_unparseable(db, flow_run_id, stage_id, f"The flow's spec is invalid: {exc}")
@@ -161,7 +170,9 @@ async def record_decision(db: AsyncSession, approval: m.ApprovalRequest) -> None
     run = await db.get(m.FlowRun, flow_run_id, populate_existing=True)
     if run is None or stage_state(run, stage_id).get("approval_id") != str(approval.id):
         return
-    await _record(db, flow_run_id, stage_id, outcome)
+    # Checked again under the run's lock: the stage may have been sent back
+    # for another round (and wait for a new card) meanwhile.
+    await _record(db, flow_run_id, stage_id, outcome, expect={"approval_id": str(approval.id)})
 
 
 def after_commit_record(db: AsyncSession, approval: m.ApprovalRequest) -> None:
@@ -289,25 +300,25 @@ async def expire_due_flow_approvals(db: AsyncSession) -> None:
         await _rebind(db, tenant_id)
 
 
-async def withdraw_run_cards(db: AsyncSession, flow_run_id: uuid.UUID) -> None:
-    """Expire every pending card of a flow run that is stopping, through
+async def withdraw_run_cards(
+    db: AsyncSession, flow_run_id: uuid.UUID, *, stage_ids: Collection[str] | None = None
+) -> None:
+    """Expire every pending card of a flow run that is stopping (or, given
+    `stage_ids`, of those stages, sent back for another round), through
     `expire_approval`. Its recording runs after commit and finds the run no
-    longer running, so it records nothing. Flushes only."""
+    longer running, or its stage waiting for another card, so it records
+    nothing. Flushes only."""
     from oc8.approvals.service import expire_approval
 
+    query = select(m.ApprovalRequest).where(
+        m.ApprovalRequest.action_type == FLOW_APPROVAL,
+        m.ApprovalRequest.status == "pending",
+        m.ApprovalRequest.payload["flow_run_id"].astext == str(flow_run_id),
+    )
+    if stage_ids is not None:
+        query = query.where(m.ApprovalRequest.payload["stage_id"].astext.in_(list(stage_ids)))
     cards = (
-        (
-            await db.execute(
-                select(m.ApprovalRequest)
-                .where(
-                    m.ApprovalRequest.action_type == FLOW_APPROVAL,
-                    m.ApprovalRequest.status == "pending",
-                    m.ApprovalRequest.payload["flow_run_id"].astext == str(flow_run_id),
-                )
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-        )
+        (await db.execute(query.with_for_update().execution_options(populate_existing=True)))
         .scalars()
         .all()
     )

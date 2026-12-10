@@ -5,17 +5,33 @@ their own agents/permissions (invariant I3, §14a.4)."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.collab.contracts import apply_payload_map
-from oc8.collab.flow_context import read_path, set_stage, stage_state
-from oc8.collab.flow_spec import CONDITION_OPS, OUTCOMES, FlowSpec, Stage, parse_flow_spec
+from oc8.collab.flow_context import (
+    HISTORY_KEY,
+    REPEAT_KEY,
+    read_path,
+    replace_stage,
+    round_of,
+    set_stage,
+    stage_state,
+)
+from oc8.collab.flow_spec import (
+    CONDITION_OPS,
+    OUTCOMES,
+    FlowSpec,
+    Stage,
+    parse_flow_spec,
+    round_set,
+)
 from oc8.collab.handoff import HandoffError, PayloadInvalid, create_handoff, reject_handoff
 
 if TYPE_CHECKING:
@@ -383,6 +399,89 @@ async def _advance(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> None:
     await fire_stages(db, run, spec, await settle(db, run, spec))
 
 
+#: How many earlier rounds a stage's `__history` keeps (the newest), and the
+#: longest text an archived entry keeps.
+HISTORY_ENTRIES = 20
+HISTORY_TEXT_CHARS = 500
+#: The longest reason a repeat keeps for `{{repeat.reason}}`.
+REPEAT_REASON_CHARS = 1000
+#: The stage-state fields an archived round keeps.
+_HISTORY_FIELDS = (
+    "status",
+    "result",
+    "error",
+    "run_id",
+    "approval_id",
+    "batch_id",
+    "handoff_id",
+)
+
+
+def rule_round(run: m.FlowRun, rule_stage_id: str) -> int:
+    """The round a repeat rule is in: 1 until it first sent the run back."""
+    rules = (run.context or {}).get(REPEAT_KEY)
+    current = rules.get(rule_stage_id) if isinstance(rules, dict) else None
+    return round_of(current) if isinstance(current, dict) else 1
+
+
+def _capped(value: Any) -> Any:
+    """`value` with every text cut to `HISTORY_TEXT_CHARS`."""
+    if isinstance(value, str):
+        return value[:HISTORY_TEXT_CHARS]
+    if isinstance(value, dict):
+        return {str(k): _capped(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_capped(v) for v in value]
+    return value
+
+
+def _repeats(stage: Stage, outcome: str, run: m.FlowRun) -> bool:
+    """Whether `outcome` sends the run back by the stage's repeat rule: it is
+    the rule's `when` and the rule has rounds left."""
+    rule = stage.repeat
+    return rule is not None and outcome == rule.when and rule_round(run, stage.id) - 1 < rule.max
+
+
+async def _go_back(
+    db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage, reason: str
+) -> None:
+    """Send the run back by `stage`'s repeat rule: its round set (`back_to`
+    and everything downstream of it) runs again as the next round.
+
+    The open work of those stages (agent runs of every round and attempt,
+    approval cards, batches, handoffs) is withdrawn; each stage's state is
+    archived to `__history` (the newest `HISTORY_ENTRIES`, texts capped) and
+    replaced by `{round}`; the rule's round and reason go to `__repeat`; then
+    the run settles, so `back_to` fires again and the rest follows. Late ends
+    of the withdrawn work no longer match their stage's run, card, batch or
+    handoff and are ignored. The caller holds the run's lock; never
+    commits."""
+    members = round_set(spec, stage)
+    next_round = rule_round(run, stage.id) + 1
+    await withdraw_stage_work(db, run, members)
+    context = dict(run.context or {})
+    histories = dict(context.get(HISTORY_KEY) or {})
+    at = dt.datetime.now(dt.UTC).isoformat()
+    for stage_id in sorted(members):
+        state = stage_state(run, stage_id)
+        if state.get("status") is not None:
+            entry: dict[str, Any] = {"round": round_of(state)}
+            entry.update({key: _capped(state.get(key)) for key in _HISTORY_FIELDS})
+            entry["at"] = at
+            kept = list(histories.get(stage_id) or [])
+            histories[stage_id] = [*kept, entry][-HISTORY_ENTRIES:]
+    rules = dict(context.get(REPEAT_KEY) or {})
+    rules[stage.id] = {
+        "round": next_round,
+        "reason": (reason or "")[:REPEAT_REASON_CHARS],
+        "from": stage.id,
+    }
+    run.context = {**context, HISTORY_KEY: histories, REPEAT_KEY: rules}
+    for stage_id in members:
+        replace_stage(run, stage_id, {"round": next_round})
+    await _advance(db, run, spec)
+
+
 async def _apply_outcome(
     db: AsyncSession,
     run: m.FlowRun,
@@ -392,6 +491,8 @@ async def _apply_outcome(
     *,
     result: dict[str, Any] | None = None,
     error: str | None = None,
+    reason: str | None = None,
+    repeatable: bool = True,
 ) -> None:
     fields: dict[str, Any] = {"kind": stage.kind, "status": outcome}
     if result is not None:
@@ -399,6 +500,10 @@ async def _apply_outcome(
     if error is not None:
         fields["error"] = error
     set_stage(run, stage.id, **fields)
+    if repeatable and _repeats(stage, outcome, run):
+        # Recorded first, so the round's history shows how it ended.
+        await _go_back(db, run, spec, stage, reason if reason is not None else (error or ""))
+        return
     if outcome in ENDS_RUN and not _handled(spec, f"{stage.id}.{outcome}"):
         await _end_unhandled(db, run, spec, outcome)
         return
@@ -437,13 +542,23 @@ async def record_outcome(
     outcome: str,
     result: dict[str, Any] | None = None,
     error: str | None = None,
+    reason: str | None = None,
+    repeatable: bool = True,
+    expect: Mapping[str, str] | None = None,
 ) -> None:
     """Record how a stage ended and settle the run.
 
     Locks the flow run so two stages ending at the same moment settle one
     after the other: a join sees both outcomes exactly once. A stage that
     already settled, an unknown stage and a run that is no longer running
-    are ignored. The caller commits.
+    are ignored, and so is a stage whose state no longer names what `expect`
+    names (the work that ended belongs to an earlier round). The caller
+    commits.
+
+    An outcome that is the stage's repeat `when`, with rounds left, sends the
+    run back (`_go_back`) instead of settling; `reason` (else `error`) is what
+    `{{repeat.reason}}` reads in the next round. `repeatable=False` settles
+    it all the same (an approval card that expired rather than was decided).
     """
     if outcome == "skipped":
         raise FlowError("only the flow engine skips a stage")
@@ -463,7 +578,21 @@ async def record_outcome(
         await _adopt_legacy_run(db, run, recording=stage_id)
     if _status(run, stage_id) in SETTLED:
         return
-    await _apply_outcome(db, run, spec, stage, outcome, result=result, error=error)
+    if expect is not None:
+        state = stage_state(run, stage_id)
+        if any(state.get(key) != value for key, value in expect.items()):
+            return
+    await _apply_outcome(
+        db,
+        run,
+        spec,
+        stage,
+        outcome,
+        result=result,
+        error=error,
+        reason=reason,
+        repeatable=repeatable,
+    )
 
 
 async def start_flow_run(
@@ -510,7 +639,15 @@ async def _on_handoff_outcome(db: AsyncSession, handoff: m.Handoff, outcome: str
     stage_id = run.context.get("__handoff_stage", {}).get(str(handoff.id))
     if stage_id is None:
         return
-    await record_outcome(db, flow_run_id=run.id, stage_id=stage_id, outcome=outcome)
+    # Only the stage's current handoff: one of an earlier round, ending late,
+    # decides nothing.
+    await record_outcome(
+        db,
+        flow_run_id=run.id,
+        stage_id=stage_id,
+        outcome=outcome,
+        expect={"handoff_id": str(handoff.id)},
+    )
 
 
 async def on_handoff_completed(db: AsyncSession, handoff: m.Handoff) -> None:
@@ -535,26 +672,59 @@ async def _withdraw_open_work(
     transition a person's reject makes, so its status events fire), and an
     agent run working an accepted handoff's task is cancelled through the
     operator cancel the run screen uses. Every agent-stage run not ended yet
-    is cancelled, and one waiting for an answer is woken so the cancel ends
-    it, its questions closed: nobody will answer them now. Every for-each
-    stage's batch not ended yet is stopped as the system (`stop_flow_batches`:
-    its runs cancelled the same way, its open rows skipped, no notification),
-    and the stage keeps the table its batch got to (`keep_stopped_tables`).
-    Every pending approval card of the run is expired.
+    (of every round and attempt) is cancelled, and one waiting for an answer
+    is woken so the cancel ends it, its questions closed: nobody will answer
+    them now. Every for-each stage's batch not ended yet is stopped as the
+    system (`stop_flow_batches`: its runs cancelled the same way, its open
+    rows skipped, no notification), and the stage keeps the table its batch
+    got to (`keep_stopped_tables`). Every pending approval card of the run
+    is expired.
 
     Whatever is withdrawn here reports its end after commit, and
     `record_outcome` ignores it: by then the run is no longer running."""
+    await _withdraw(db, run, None, principal=principal, actor_type=actor_type)
+    from oc8.collab.flow_for_each_stage import keep_stopped_tables
+
+    await keep_stopped_tables(db, run)
+
+
+async def withdraw_stage_work(db: AsyncSession, run: m.FlowRun, stage_ids: Collection[str]) -> None:
+    """Withdraw the open work of `stage_ids` only, as the system, while the
+    run goes on (a repeat sends them back): their handoffs, agent runs of
+    every round and attempt, batches and approval cards, the same way
+    `_withdraw_open_work` does for a whole run. Their ends report after
+    commit and no longer match their stage's current run, batch, card or
+    handoff, so they settle nothing. The caller holds the run's lock;
+    flushes only."""
+    await _withdraw(db, run, frozenset(stage_ids), principal=None, actor_type="system")
+
+
+async def _withdraw(
+    db: AsyncSession,
+    run: m.FlowRun,
+    stage_ids: frozenset[str] | None,
+    *,
+    principal: Principal | None,
+    actor_type: str,
+) -> None:
+    """The open work of `stage_ids` (None: every stage of the run)."""
+    from oc8.batches.driver import stop_flow_batches
     from oc8.collab.flow_approval_stage import withdraw_run_cards
     from oc8.collab.flow_context import FLOW_SOURCE
     from oc8.runtime.cancellation import record_operator_cancel, wake_input_wait
     from oc8.runtime.states import TERMINAL
 
+    if stage_ids is not None and not stage_ids:
+        return
     terminal_runs = [s.value for s in TERMINAL]
+    mapping = (run.context or {}).get("__handoff_stage") or {}
     handoffs = (
         (await db.execute(select(m.Handoff).where(m.Handoff.flow_run_id == run.id))).scalars().all()
     )
     for handoff in handoffs:
         if handoff.status not in ("pending", "accepted", "in_progress"):
+            continue
+        if stage_ids is not None and mapping.get(str(handoff.id)) not in stage_ids:
             continue
         if handoff.target_task_id is not None:
             agent_runs = (
@@ -581,13 +751,28 @@ async def _withdraw_open_work(
         await reject_handoff(db, handoff)
 
     # By the idempotency key, not the stage's `run_id`: a run enqueued a
-    # moment ago may not carry its stage's stamp yet.
+    # moment ago may not carry its stage's stamp yet. A stage's runs are
+    # `flow:<run>:<stage>` and `flow:<run>:<stage>:<round/attempt>`; stage ids
+    # hold no `:`, so neither matches another stage's.
+    prefix = f"flow:{run.id}:"
+    if stage_ids is None:
+        keys = m.AgentRun.idempotency_key.startswith(prefix, autoescape=True)
+    else:
+        keys = or_(
+            *(
+                or_(
+                    m.AgentRun.idempotency_key == prefix + stage_id,
+                    m.AgentRun.idempotency_key.startswith(prefix + stage_id + ":", autoescape=True),
+                )
+                for stage_id in sorted(stage_ids)
+            )
+        )
     stage_runs = (
         (
             await db.execute(
                 select(m.AgentRun).where(
                     m.AgentRun.source == FLOW_SOURCE,
-                    m.AgentRun.idempotency_key.startswith(f"flow:{run.id}:", autoescape=True),
+                    keys,
                     m.AgentRun.state.not_in(terminal_runs),
                 )
             )
@@ -607,12 +792,8 @@ async def _withdraw_open_work(
         )
         await wake_input_wait(db, agent_run)
 
-    from oc8.batches.driver import stop_flow_batches
-    from oc8.collab.flow_for_each_stage import keep_stopped_tables
-
-    await stop_flow_batches(db, flow_run_id=run.id)
-    await keep_stopped_tables(db, run)
-    await withdraw_run_cards(db, run.id)
+    await stop_flow_batches(db, flow_run_id=run.id, stage_ids=stage_ids)
+    await withdraw_run_cards(db, run.id, stage_ids=stage_ids)
 
 
 async def end_run_without_spec(db: AsyncSession, run: m.FlowRun, status: str = "failed") -> None:

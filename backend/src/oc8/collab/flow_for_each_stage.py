@@ -54,6 +54,7 @@ from oc8.collab.flow_context import (
     STARTER_TOKEN_ROLE_KEY,
     read_path,
     render,
+    repeat_overlay,
     set_stage,
     stage_state,
 )
@@ -188,7 +189,11 @@ def _declared_fields(spec: FlowSpec, path: str) -> list[str]:
 
 
 def _rows(
-    stage: Stage, run: m.FlowRun, items: list[Any], declared: list[str]
+    stage: Stage,
+    run: m.FlowRun,
+    items: list[Any],
+    declared: list[str],
+    overlay: Mapping[str, Any] | None = None,
 ) -> tuple[list[str], list[dict[str, str]]] | str:
     """The batch's columns and one row per item: `task`, the item's rendered
     instruction, then the item itself (its fields -- `declared` ones first,
@@ -198,7 +203,7 @@ def _rows(
     columns = [TASK_COLUMN]
     rows: list[dict[str, str]] = []
     for number, item in enumerate(items, start=1):
-        task = render(stage.for_each.instruction, {**(run.context or {}), ITEM: item})
+        task = render(stage.for_each.instruction, {**(run.context or {}), ITEM: item}, overlay)
         if len(task) > MAX_INSTRUCTION_CHARS:
             return (
                 f"The instruction for item {number} is {len(task)} characters long; "
@@ -325,7 +330,13 @@ async def _start(
     if isinstance(items, str):
         await _fail(db, tenant_id, flow_run_id, stage_id, items)
         return
-    built = _rows(stage, run, items, _declared_fields(spec, body.items))
+    built = _rows(
+        stage,
+        run,
+        items,
+        _declared_fields(spec, body.items),
+        repeat_overlay(run.context, spec, stage.id),
+    )
     if isinstance(built, str):
         await _fail(db, tenant_id, flow_run_id, stage_id, built)
         return
