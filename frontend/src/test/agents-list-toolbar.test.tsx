@@ -31,9 +31,12 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 });
 
 const useAgentsMock = vi.fn();
+const personalMock: { data: unknown } = { data: undefined };
+
+vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
 
 vi.mock("@/lib/hooks", () => ({
-  useMyPersonalDepartment: () => ({ data: undefined }),
+  useMyPersonalDepartment: () => personalMock,
   useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
@@ -147,5 +150,58 @@ describe("Agents list page", () => {
 
     expect(activeName.closest("a")).not.toBeNull();
     expect(archivedName.closest("a")).toBeNull();
+  });
+});
+
+describe("Agents list grouping", () => {
+  const agent = (id: string, name: string, departmentId: string | null) => ({
+    id,
+    name,
+    role: "SDR",
+    avatarColor: "#0af",
+    status: "running",
+    llm: "gpt-4",
+    tools: [],
+    lastRun: "2m ago",
+    tasksToday: 0,
+    departmentId,
+  });
+
+  beforeEach(() => {
+    useAgentsMock.mockReset();
+    personalMock.data = undefined;
+  });
+
+  it("groups by department by default", () => {
+    useAgentsMock.mockReturnValue({ data: { items: [], totalCount: 0 } });
+    renderPage();
+    expect(useAgentsMock.mock.calls.at(-1)?.[0]).toMatchObject({ groupBy: "departmentId" });
+  });
+
+  it("files a personal-department agent under 'Personal', not 'No department'", () => {
+    personalMock.data = { enabled: true, department: { id: "dept-me", name: "Ada's assistants" } };
+    useAgentsMock.mockReturnValue({
+      data: {
+        items: [agent("a1", "Mine", "dept-me"), agent("a2", "Orphan", "dept-unknown")],
+        totalCount: 2,
+      },
+    });
+    renderPage();
+    expect(screen.getAllByText("Personal").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("No department").length).toBeGreaterThan(0);
+  });
+
+  it("renders the groups in the order the server returned them, personal first", () => {
+    personalMock.data = { enabled: true, department: { id: "dept-me", name: "Ada's assistants" } };
+    useAgentsMock.mockReturnValue({
+      data: {
+        items: [agent("a1", "Mine", "dept-me"), agent("a2", "Orphan", null)],
+        totalCount: 2,
+      },
+    });
+    const { container } = renderPage();
+    const text = container.textContent ?? "";
+    expect(text.indexOf("Personal")).toBeGreaterThan(-1);
+    expect(text.indexOf("Personal")).toBeLessThan(text.indexOf("No department"));
   });
 });
