@@ -668,6 +668,33 @@ async def test_back_to_skipped_in_the_new_round_settles_the_outcome(
     assert run.context[REPEAT_KEY]["finance"]["round"] == 2
 
 
+async def test_all_skipped_round_still_fires_the_rejection_listener(
+    app_session: AppSessionFactory,
+) -> None:
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        stages = _offer(agent)
+        stages[0]["condition"] = "$.go > 0"
+        stages.append(_approval("escalate", agent.department_id, after="finance.rejected"))
+        return stages
+
+    agent, run = await _start(app_session, build, go=1)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        live.context = {**live.context, "go": 0}
+    run = await _reject(app_session, run, "finance")
+
+    # Round 2 is all skipped: finance keeps its rejection, and the listener
+    # downstream of it (skipped with the round) is judged against it again.
+    assert stage_state(run, "draft")["status"] == "skipped"
+    assert stage_state(run, "finance")["status"] == "rejected"
+    escalate = stage_state(run, "escalate")
+    assert (escalate["status"], escalate["round"]) == ("waiting", 2)
+    assert run.status == "running"
+    assert run.current_stages == ["escalate"]
+
+
 # --- reason ------------------------------------------------------------------
 
 

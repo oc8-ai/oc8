@@ -29,6 +29,7 @@ from oc8.collab.flow_spec import (
     OUTCOMES,
     FlowSpec,
     Stage,
+    downstream_of,
     parse_flow_spec,
     round_set,
 )
@@ -480,8 +481,10 @@ async def _go_back(
     rule stage settles with its `when` outcome after all (False is
     returned) and the caller follows it as usual -- its listeners, or the
     run ends `rejected`/`failed` -- rather than the run ending `completed`
-    after a rejection. True when the run went back. The caller holds the
-    run's lock; never commits."""
+    after a rejection. The stages downstream of the rule stage were skipped
+    with the round, so they are re-armed: the caller's settle judges them
+    against the restored outcome (a `finance.rejected` listener fires). True
+    when the run went back. The caller holds the run's lock; never commits."""
     members = round_set(spec, stage)
     next_round = rule_round(run, stage.id) + 1
     await withdraw_stage_work(db, run, members)
@@ -513,8 +516,11 @@ async def _go_back(
     if run.status != "running":
         return True  # settling ended it (a condition that could not be read)
     if all(_status(run, stage_id) in (None, "skipped") for stage_id in members):
-        # Nothing re-ran: the rule stage keeps the outcome it ended with.
+        # Nothing re-ran: the rule stage keeps the outcome it ended with,
+        # and what follows it is judged against that outcome again.
         replace_stage(run, stage.id, {**ended, "round": next_round})
+        for stage_id in members & downstream_of(spec, stage.id):
+            replace_stage(run, stage_id, {"round": next_round})
         return False
     if not run.current_stages:
         await end_run(db, run, _end_status(run, spec), spec)

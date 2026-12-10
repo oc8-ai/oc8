@@ -356,6 +356,12 @@ def round_set(spec: FlowSpec, rule_stage: Stage) -> frozenset[str]:
     return frozenset(_successors(rule_stage.repeat.back_to, {s.id: s for s in spec.stages}))
 
 
+def downstream_of(spec: FlowSpec, stage_id: str) -> frozenset[str]:
+    """Every stage that waits for `stage_id`, directly or through others
+    (`stage_id` itself not included)."""
+    return frozenset(_successors(stage_id, {s.id: s for s in spec.stages}) - {stage_id})
+
+
 def repeat_rule_of(spec: FlowSpec, stage_id: str) -> Stage | None:
     """The stage whose repeat rule has `stage_id` in its round set (round
     sets are disjoint, so there is at most one), or None."""
