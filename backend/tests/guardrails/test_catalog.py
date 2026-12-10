@@ -99,6 +99,14 @@ def test_catalog_without_schema_offers_only_capa_fields() -> None:
         assert all(f.ref.source == "capa" for f in action.fields)
 
 
+def test_catalog_keeps_each_listed_tools_input_schema() -> None:
+    by_tool = {a.tool: a for a in _catalog().actions}
+    assert by_tool["mail_send"].input_schema == LISTING[0].parameters
+    # Offered by the scopes but not listed: no schema.
+    assert by_tool["mail_read"].input_schema is None
+    assert all(a.input_schema is None for a in _catalog(listing=None).actions)
+
+
 def test_catalog_tiers_and_kinds() -> None:
     catalog = _catalog()
     by_tool = {a.tool: a for a in catalog.actions}

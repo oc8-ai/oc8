@@ -15,6 +15,8 @@ condition can compare, plus the admin's locked rows.
   by), then the input schema's top-level string, number, integer,
   boolean and enum properties -- only when a listing is at hand
   (`schema_known`); without one the form offers only the capa fields.
+  Each listed action keeps its input schema (`ActionEntry.input_schema`),
+  which the check of a record condition's check path reads.
 
 What a rule on a scope can compare (`scope_fields`), shared by the check
 (`status.check_rule`) and the instant parser: on one action, its fields; on
@@ -49,7 +51,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import func, select
@@ -115,6 +117,9 @@ class ActionEntry:
     tier: RiskTier
     right: str
     fields: tuple[FieldOption, ...]
+    #: The tool's input schema from the warm listing; None without one. A
+    #: record condition's check path is checked against it (`status`).
+    input_schema: Mapping[str, Any] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -284,9 +289,9 @@ def build_connection_actions(
         ]
         if value_spec:
             fields.append(_value_eur_field())
-        if listing is not None and offered is not None:
-            schema = _get(offered, "parameters")
-            fields += _schema_fields(schema if isinstance(schema, Mapping) else None)
+        raw_schema = _get(offered, "parameters") if offered is not None else None
+        schema = raw_schema if listing is not None and isinstance(raw_schema, Mapping) else None
+        fields += _schema_fields(schema)
         actions.append(
             ActionEntry(
                 tool=tool,
@@ -295,6 +300,7 @@ def build_connection_actions(
                 tier=tier,
                 right=pdp.required_right(tool, scopes),
                 fields=tuple(fields),
+                input_schema=schema,
             )
         )
     connection_fields = [f for f in capa if not capa_tools.get(f.ref.key or "")]

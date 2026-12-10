@@ -234,45 +234,11 @@ def test_check_rule_unknown_tool(rule: dict[str, Any]) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "rule",
-    [
-        pytest.param(
-            {
-                "scope": {"connection": "email", "tool": "mail_send", "own_action": "x"},
-                "state": "never",
-            },
-            id="own-action",
-        ),
-        pytest.param(
-            {
-                "scope": {"connection": "email"},
-                "state": None,
-                "conditions": [
-                    _cond(
-                        {
-                            "source": "record",
-                            "check_path": {
-                                "read_tool": "mail_read",
-                                "from_call": {"id": "message_id"},
-                                "id_arg": "id",
-                                "response_id": "id",
-                                "field": "subject",
-                            },
-                        },
-                        "eq",
-                        "x",
-                        "never",
-                        "text",
-                    )
-                ],
-            },
-            id="record-field",
-        ),
-    ],
-)
-def test_check_rule_stage_2_is_uncheckable(rule: dict[str, Any]) -> None:
-    found = check_rule(_rule(**rule), _catalog("mail"))
+def test_check_rule_an_own_action_rule_is_uncheckable_until_its_check_lands() -> None:
+    """Record rules are checked now (`test_status_record`); an own-action
+    rule stays `stage_not_available` until its own check lands."""
+    rule = {"scope": {"connection": "email", "tool": "mail_send", "own_action": "x"}}
+    found = check_rule(_rule(**rule, state="never"), _catalog("mail"))
     assert (found.check, found.detail["reason"]) == ("uncheckable", "stage_not_available")
 
 
