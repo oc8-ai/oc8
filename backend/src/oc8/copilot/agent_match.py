@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -49,6 +50,9 @@ logger = logging.getLogger(__name__)
 MATCH_THRESHOLD: float = 0.6
 #: How many fitting agents are offered at most.
 MATCH_LIMIT: int = 3
+
+#: How many texts are embedded at the same time (`ModelRouter.embed_many`).
+EMBED_CONCURRENCY: int = 8
 
 _CACHE_SIZE = 512
 #: Longest agent or department name put into a turn (they are person-typed).
@@ -173,44 +177,75 @@ async def agent_has_tool(db: AsyncSession, agent: m.Agent, tool_key: str) -> boo
 # ------------------------------------------------------------------ embedding
 
 
-async def _embed(
-    db: AsyncSession,
-    *,
-    text: str,
-    copilot: m.Agent,
-    cache: bool = False,
-    cache_tag: str = "",
-) -> list[float] | None:
-    """`text`'s vector with the deployment's default embedding model -- or the
-    local fallback when a cloud default is refused for this tenant, and only a
-    local model when the Copilot runs on one (`memory/router._embed_memory`).
-    None when no embedding can be had. `cache_tag` joins the cache key (e.g.
-    the version a template text was read from); it is never embedded."""
+@dataclass(frozen=True)
+class _Embedding:
+    """Which model embeds for this Copilot, decided once per ranking: the
+    deployment's default embedding model -- or the local fallback when a cloud
+    default is refused for this tenant, and only a local model when the
+    Copilot runs on one (`memory/router._embed_memory`)."""
+
+    model: str
+    require_local: str | None
+
+
+async def _embedding(db: AsyncSession, copilot: m.Agent) -> _Embedding:
+    """Raises `EmbeddingUnavailable` when the refusal cannot be decided."""
     settings = get_settings()
-    router = get_model_router()
     require_local = LOCAL_AGENT_REASON if await agent_runs_locally(db, copilot, None) else None
     model = settings.default_embedding_model
+    if embedding_local_tag(model) is None:
+        refusal = await get_model_router().cloud_embedding_refusal(
+            model, tenant_id=copilot.tenant_id, db=db, require_local=require_local
+        )
+        if refusal is not None:
+            model = settings.local_embedding_model
+    return _Embedding(model=model, require_local=require_local)
+
+
+async def _vectors_of(
+    db: AsyncSession,
+    *,
+    request: str,
+    texts: list[tuple[str, str]],
+    copilot: m.Agent,
+    time_limit: float | None = None,
+) -> tuple[list[float], list[list[float]]] | None:
+    """The vectors of `request` and of each `(cache_tag, text)`, in order.
+
+    The embedding model is decided once; cached texts are not embedded again
+    and the rest are embedded together with the request in one
+    `embed_many` call (at most `EMBED_CONCURRENCY` at a time). Each text is
+    cached under its tag (`cache_tag` joins the key -- e.g. the version a
+    template text was read from -- and is never embedded); the request never
+    is. None when no embedding can be had or `time_limit` passes first."""
+    started = time.monotonic()
     try:
-        if embedding_local_tag(model) is None:
-            refusal = await router.cloud_embedding_refusal(
-                model, tenant_id=copilot.tenant_id, db=db, require_local=require_local
-            )
-            if refusal is not None:
-                model = settings.local_embedding_model
-        key = _VectorCache.key(model, f"{cache_tag}\x00{text}" if cache_tag else text)
-        if cache and (hit := _vectors.get(key)) is not None:
-            return hit
-        vector = list(
-            await router.embed(
-                text, model=model, tenant_id=copilot.tenant_id, db=db, require_local=require_local
-            )
+        embedding = await _embedding(db, copilot)
+        keys = [
+            _VectorCache.key(embedding.model, f"{tag}\x00{text}" if tag else text)
+            for tag, text in texts
+        ]
+        found: list[list[float] | None] = [_vectors.get(key) for key in keys]
+        missing = [i for i, vector in enumerate(found) if vector is None]
+        left = None if time_limit is None else time_limit - (time.monotonic() - started)
+        if left is not None and left <= 0:
+            raise EmbeddingUnavailable(f"no time left of {time_limit}s to embed")
+        fresh = await get_model_router().embed_many(
+            [request, *(texts[i][1] for i in missing)],
+            model=embedding.model,
+            tenant_id=copilot.tenant_id,
+            db=db,
+            require_local=embedding.require_local,
+            concurrency=EMBED_CONCURRENCY,
+            time_limit=left,
         )
     except EmbeddingUnavailable as exc:
         logger.info("no agent match: embeddings are unavailable (%s)", exc)
         return None
-    if cache:
-        _vectors.put(key, vector)
-    return vector
+    for i, vector in zip(missing, fresh[1:], strict=True):
+        _vectors.put(keys[i], vector)
+        found[i] = vector
+    return fresh[0], [vector for vector in found if vector is not None]
 
 
 # ------------------------------------------------------------------ match
@@ -266,14 +301,14 @@ async def matching_agents(
     if not candidates:
         return []
 
-    wanted = await _embed(db, text=request, copilot=copilot)
-    if wanted is None:
+    vectors = await _vectors_of(
+        db, request=request, texts=[("", text) for _, _, text in candidates], copilot=copilot
+    )
+    if vectors is None:
         return []
+    wanted, candidate_vectors = vectors
     matches: list[AgentMatch] = []
-    for agent, department, text in candidates:
-        vector = await _embed(db, text=text, copilot=copilot, cache=True)
-        if vector is None:
-            return []
+    for (agent, department, _text), vector in zip(candidates, candidate_vectors, strict=True):
         score = cosine_similarity(wanted, vector)
         if score < MATCH_THRESHOLD:
             continue
@@ -291,24 +326,27 @@ async def matching_agents(
 
 
 async def rank_texts(
-    db: AsyncSession, *, request: str, texts: list[tuple[str, str]], copilot: m.Agent
+    db: AsyncSession,
+    *,
+    request: str,
+    texts: list[tuple[str, str]],
+    copilot: m.Agent,
+    time_limit: float | None = None,
 ) -> list[float] | None:
     """The cosine of `request` to each `(cache_tag, text)`, in order -- for
     candidates that have no stored vector (the Copilot's template catalog, capa
     templates not installed). Each text is cached under its tag; the request
-    never is. None when embeddings are unavailable: rank nothing, guess nothing."""
+    never is. None when embeddings are unavailable or `time_limit` (seconds)
+    passes first: rank nothing, guess nothing."""
     if not texts:
         return []
-    wanted = await _embed(db, text=request, copilot=copilot)
-    if wanted is None:
+    vectors = await _vectors_of(
+        db, request=request, texts=texts, copilot=copilot, time_limit=time_limit
+    )
+    if vectors is None:
         return None
-    scores: list[float] = []
-    for tag, text in texts:
-        vector = await _embed(db, text=text, copilot=copilot, cache=True, cache_tag=tag)
-        if vector is None:
-            return None
-        scores.append(cosine_similarity(wanted, vector))
-    return scores
+    wanted, text_vectors = vectors
+    return [cosine_similarity(wanted, vector) for vector in text_vectors]
 
 
 def agent_fit_text(matches: list[AgentMatch]) -> str:

@@ -60,10 +60,20 @@ class _Router:
                 return _vector(score)
         return _vector(0.0)
 
+    async def embed_many(
+        self, texts: list[str], model: str | None = None, **_: object
+    ) -> list[list[float]]:
+        return [await self.embed(text, model) for text in texts]
+
 
 class _DownRouter:
     async def embed(self, text: str, model: str | None = None, **_: object) -> list[float]:
         raise EmbeddingUnavailable("embedding service unreachable")
+
+    async def embed_many(
+        self, texts: list[str], model: str | None = None, **_: object
+    ) -> list[list[float]]:
+        return [await self.embed(text, model) for text in texts]
 
 
 @pytest.fixture(autouse=True)

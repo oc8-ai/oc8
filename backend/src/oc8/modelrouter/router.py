@@ -504,6 +504,98 @@ class ModelRouter:
         )
         return vector
 
+    async def embed_many(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        *,
+        tenant_id: uuid.UUID | None = None,
+        db: AsyncSession | None = None,
+        require_local: str | None = None,
+        concurrency: int = 8,
+        time_limit: float | None = None,
+    ) -> list[list[float]]:
+        """`embed` for several texts, in order: admitted once, at most
+        `concurrency` calls to the provider at a time, cloud usage recorded
+        once for all of them.
+
+        Only the provider calls run concurrently and only they are under
+        `time_limit` -- the admission and the usage row use `db`, which is one
+        session and is never cancelled halfway. Past `time_limit` the calls left
+        are cancelled, the usage of those that finished is still recorded, and
+        `EmbeddingUnavailable` is raised: a ranking that has to answer within
+        a turn gives up rather than wait."""
+        if not texts:
+            return []
+        resolved = model or self._settings.default_embedding_model
+        gate = asyncio.Semaphore(max(1, concurrency))
+        tag = embedding_local_tag(resolved)
+        if tag is not None:
+
+            async def one_local(text: str) -> list[float]:
+                async with gate:
+                    return await self._embed_ollama(text, tag)
+
+            return await self._gather_embeddings(
+                [one_local(t) for t in texts], label=resolved, time_limit=time_limit
+            )
+        provider, _, cloud_model = resolved.partition("/")
+        canonical, api_key, base_url = await self._admit_cloud_embedding(
+            provider=provider,
+            label=resolved,
+            tenant_id=tenant_id,
+            db=db,
+            require_local=require_local,
+        )
+        assert db is not None and tenant_id is not None  # _admit_cloud_embedding checked
+        adapter = self._adapter(canonical, base_url=base_url, api_key=api_key)
+        embed_with_usage = getattr(adapter, "embed_with_usage", None)
+        if embed_with_usage is None:
+            raise EmbeddingUnavailable(
+                f"embedding provider {canonical!r} (model {resolved!r}) cannot embed: "
+                "its adapter has no embeddings endpoint"
+            )
+        spent = 0
+
+        async def one_cloud(text: str) -> list[float]:
+            nonlocal spent
+            async with gate:
+                try:
+                    vector, tokens = await embed_with_usage(text, cloud_model)
+                except (httpx.HTTPError, ValueError) as exc:
+                    raise EmbeddingUnavailable(
+                        f"embedding provider {canonical!r} (model {resolved!r}) failed: {exc}"
+                    ) from exc
+            spent += tokens
+            return list(vector)
+
+        try:
+            return await self._gather_embeddings(
+                [one_cloud(t) for t in texts], label=resolved, time_limit=time_limit
+            )
+        finally:
+            if spent:
+                await self._record_embedding_usage(
+                    db, tenant_id=tenant_id, provider=canonical, model=cloud_model, tokens=spent
+                )
+
+    @staticmethod
+    async def _gather_embeddings(
+        calls: list[Any], *, label: str, time_limit: float | None
+    ) -> list[list[float]]:
+        """Run `calls` together; the first failure or `time_limit` cancels the rest."""
+        tasks = [asyncio.ensure_future(call) for call in calls]
+        try:
+            return list(await asyncio.wait_for(asyncio.gather(*tasks), time_limit))
+        except TimeoutError as exc:
+            raise EmbeddingUnavailable(
+                f"embedding model {label!r} took longer than {time_limit}s"
+            ) from exc
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def cloud_embedding_refusal(
         self,
         model: str,
