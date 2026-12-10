@@ -309,3 +309,53 @@ def test_render_without_overlay_is_unchanged() -> None:
     context = {"repeat": {"round": "legacy"}, "customer": "Acme"}
     assert render("{{customer}} {{repeat.round}}", context) == "Acme legacy"
     assert render("{{customer}} {{repeat.round}}", context, {"round": 2}) == "Acme 2"
+
+
+# --- engine keys -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix {{__repeat.finance.reason}}",
+        "Was {{ __history.draft }}",
+        "Role {{__starter_token_role}}",
+    ],
+)
+def test_engine_keys_in_a_template_are_refused_at_publish(text: str) -> None:
+    data = _offer()
+    data["stages"][0] = _agent("kickoff", text)
+    with pytest.raises(FlowSpecError, match="engine"):
+        parse_flow_spec(data, publishing=True)
+    data = _offer()
+    data["stages"][4]["approval"]["title"] = text
+    with pytest.raises(FlowSpecError, match="engine"):
+        parse_flow_spec(data, publishing=True)
+
+
+def test_engine_keys_in_a_condition_are_refused_at_publish() -> None:
+    data = _offer()
+    data["stages"][5]["condition"] = "$.__history.finance.0.status == rejected"
+    with pytest.raises(FlowSpecError, match="engine"):
+        parse_flow_spec(data, publishing=True)
+
+
+def test_engine_keys_in_a_payload_map_are_refused_at_publish() -> None:
+    data = _offer()
+    data["stages"][5]["handoff"]["payload_map"] = {"why": "$.__repeat.finance.reason"}
+    with pytest.raises(FlowSpecError, match="engine"):
+        parse_flow_spec(data, publishing=True)
+    data["stages"][5]["handoff"]["payload_map"] = {"why": "$.customer"}
+    parse_flow_spec(data, publishing=True)
+
+
+def test_engine_keys_as_for_each_items_are_refused_at_publish() -> None:
+    body = {
+        "agent_id": AGENT,
+        "items": "__history",
+        "instruction": "Do {{item}}",
+        "result_fields": [{"name": "text", "type": "string"}],
+    }
+    data = _spec({"id": "each", "kind": "for_each", "for_each": body})
+    with pytest.raises(FlowSpecError, match="engine"):
+        parse_flow_spec(data, publishing=True)

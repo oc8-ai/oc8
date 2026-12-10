@@ -27,6 +27,19 @@ def test_read_path_reads_start_data_and_stage_results() -> None:
     assert read_path(CTX, "stages.nope.result.amount") is None
 
 
+def test_read_path_never_reads_engine_keys() -> None:
+    context = {
+        **CTX,
+        "__repeat": {"finance": {"reason": "secret"}},
+        "__history": {"finance": [{"reason": "secret"}]},
+    }
+    assert read_path(context, "$.__repeat.finance.reason") is None
+    assert read_path(context, "__history") is None
+    assert read_path(context, "$.__repeat") is None
+    assert render("Why: {{__repeat.finance.reason}}", context) == "Why: "
+    assert not condition_ok("$.__repeat.finance.reason == secret", context)
+
+
 def test_condition_reads_stage_result() -> None:
     assert condition_ok("$.stages.assess.result.amount > 5000", CTX)
     assert not condition_ok("$.stages.assess.result.amount > 9000", CTX)

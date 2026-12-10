@@ -33,8 +33,18 @@ MAX_INSTRUCTION_CHARS = 2000
 MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH = 12_000
 
 
+def is_engine_path(path: str) -> bool:
+    """Whether `path` (`$.a.b` or `a.b`) reads an engine-owned `__` key."""
+    cleaned = path[2:] if path.startswith("$.") else path.lstrip("$.")
+    return cleaned.startswith("__")
+
+
 def read_path(context: Mapping[str, Any], path: str) -> Any:
-    """Read `$.a.b` or `a.b` from a flow run's context; None when absent."""
+    """Read `$.a.b` or `a.b` from a flow run's context; None when absent,
+    and for an engine-owned `__` key (a repeat's reason, the run's history,
+    the starter's role), which no flow may read."""
+    if is_engine_path(path):
+        return None
     cleaned = path[2:] if path.startswith("$.") else path.lstrip("$.")
     value: Any = context
     for part in cleaned.split("."):

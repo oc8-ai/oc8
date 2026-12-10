@@ -27,7 +27,11 @@ from oc8.batches.template import (
     ResultColumnsInvalid,
     parse_result_columns,
 )
-from oc8.collab.flow_context import MAX_INSTRUCTION_CHARS, MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH
+from oc8.collab.flow_context import (
+    MAX_INSTRUCTION_CHARS,
+    MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH,
+    is_engine_path,
+)
 
 _STAGE_ID = re.compile(r"[\w-]+")
 
@@ -274,6 +278,8 @@ class FlowSpec(BaseModel):
                     )
                 fields[stage.id] = set(FOR_EACH_RESULT)
         for stage in self.stages:
+            if publishing:
+                _refuse_engine_paths(stage)
             item_fields: set[str] | None = None  # None: any field (start data)
             if stage.for_each is not None:
                 item_fields = _check_items(stage, by_id, lists)
@@ -463,6 +469,33 @@ def _check_item_result_clash(stage: Stage, item_fields: set[str] | None) -> None
                 f"stage '{stage.id}': result field '{name}' is also a field of the items of "
                 f"'{stage.for_each.items}'; choose another name"
             )
+
+
+def _refuse_engine_paths(stage: Stage) -> None:
+    """No stage reads an engine-owned `__` key (a repeat's reason, the run's
+    history, the starter's role): not in its texts, its condition, its
+    for-each items or its handoff's payload map. Checked at publish; the
+    engine reads them as nothing anyway (`flow_context.read_path`)."""
+    found: list[str] = []
+    for text in _stage_texts(stage):
+        found += [f"'{{{{{path}}}}}'" for path in template_paths(text) if is_engine_path(path)]
+    if stage.condition is not None:
+        path = stage.condition.split(maxsplit=1)[0] if stage.condition.strip() else ""
+        if is_engine_path(path):
+            found.append(f"condition '{stage.condition}'")
+    if stage.for_each is not None and is_engine_path(stage.for_each.items):
+        found.append(f"items '{stage.for_each.items}'")
+    if stage.handoff is not None:
+        found += [
+            f"payload_map '{key}: {path}'"
+            for key, path in stage.handoff.payload_map.items()
+            if is_engine_path(path)
+        ]
+    if found:
+        raise ValueError(
+            f"stage '{stage.id}': {found[0]} reads a key the flow engine keeps for itself "
+            "(names starting with '__'); use start data or a stage result"
+        )
 
 
 def _is_item_path(path: str) -> bool:

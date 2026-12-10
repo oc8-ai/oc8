@@ -231,3 +231,32 @@ def test_an_errors_reason_shows_like_the_error_and_an_unseen_cards_does_not() ->
     seen: dict[uuid.UUID, _Decision] = {card: ("rejected", None, "secret", "Bert")}
     stages = {s.id: s for s in _stage_dtos(run, spec, view, seen)}
     assert stages["write"].history[0].reason == "secret"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("redis_url")
+async def test_start_data_cannot_plant_engine_keys_and_publish_refuses_reading_them(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        spec = _repeat_spec(world)
+        spec["stages"][0]["approval"]["detail"] = "Before: {{__repeat.finance.reason}}"
+        refused = await client.post("/api/v1/flows", json={"spec": spec}, headers=_h(world, "root"))
+        assert refused.status_code == 400, refused.text
+        assert "__repeat.finance.reason" in refused.text
+
+        pub = await _publish(client, world, _repeat_spec(world))
+        planted = {"finance": {"round": 5, "reason": "planted", "from": "finance"}}
+        started = await _start(
+            client,
+            world,
+            pub["id"],
+            __repeat=planted,
+            __history={"draft": [{"round": 1, "status": "approved"}]},
+        )
+        assert started.status_code == 201, started.text
+        run = await _flow_run(app_session, world, started.json()["id"])
+    assert REPEAT_KEY not in run.context
+    assert HISTORY_KEY not in run.context
+    assert run.context["customer"] == "ACME"
