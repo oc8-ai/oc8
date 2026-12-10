@@ -130,9 +130,13 @@ AGENT = ChatMode(
     key="agent",
     summary="Set up a new agent together, step by step. Changes nothing until you confirm.",
     instruction=(
-        "You are setting up one new agent with the person. Call builder_options "
-        "first: it lists the departments, connected systems, models and skills "
-        "they may use, with their ids. Ask only what you cannot infer, with "
+        "You are setting up one new agent with the person. builder_options "
+        "lists the departments, connected systems, models and skills they may "
+        "use, with their ids, and the mission guide. Call it once before you "
+        "write the mission (entering Agent mode returns only a short version "
+        "without the guide); call it again only when a list you need ends with "
+        "+N more (pass query, part of a name) or you need every tool of a "
+        "system (section tools). Ask only what you cannot infer, with "
         "ask_user and structured questions (at most 6 per round, at most 3 "
         "rounds in total): the department (pre-select their own), when the agent "
         "works (on demand, a schedule, an event), which connected systems, and "
@@ -177,9 +181,10 @@ AGENT = ChatMode(
         "say what you changed, or, if only the person can fix it, say exactly "
         "what to do and on which page. Never propose the same agent unchanged. "
         "Dashboards: when the person wants to keep an eye on figures over time, "
-        "give the agent a dashboard it fills -- for a new agent add board (title "
-        "and spec) to propose_agent; for an existing agent, or to change a "
-        "dashboard builder_options lists, call propose_board. "
+        "give the agent a dashboard it fills -- first call builder_options with "
+        "section dashboards for the spec catalogue, then for a new agent add "
+        "board (title and spec) to propose_agent; for an existing agent, or to "
+        "change a dashboard that section lists, call propose_board. "
         "Every other tool that would change anything is withheld."
     ),
     allows_tools=True,

@@ -15,12 +15,14 @@ reads the need together with its English key terms (`keywords`): a German
 need shares no words with an English capa text. Agents (the person's own
 and shared ones) never compete in the prefilter: up to
 `AGENT_SHORTLIST_SIZE` of them are always ranked. At most `TEMPLATE_MATCH_LIMIT`, each at
-least `TEMPLATE_MATCH_THRESHOLD`, best first. No embeddings, no candidates:
-the Copilot continues from scratch rather than push an unranked template.
+least `TEMPLATE_MATCH_THRESHOLD`, best first. No embeddings, no candidates,
+no catalog or no ranking within `RANK_TIMEOUT_S`: the Copilot continues from
+scratch rather than push an unranked template.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from dataclasses import dataclass, fields
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
 __all__ = [
     "AGENT_SHORTLIST_SIZE",
     "PREFILTER_SIZE",
+    "RANK_TIMEOUT_S",
     "TEMPLATE_MATCH_LIMIT",
     "TEMPLATE_MATCH_THRESHOLD",
     "TemplateMatch",
@@ -57,6 +60,12 @@ PREFILTER_SIZE = 40
 #: How many agents (`agent`, `agent_shared`) are ranked at most, beside the
 #: prefiltered capa templates; past it, the prefilter picks among them too.
 AGENT_SHORTLIST_SIZE = 20
+#: How long the embeddings may take to rank the shortlist, in seconds. Past
+#: it nothing is suggested and the Copilot continues from scratch: a template
+#: saves the person a few answers, not worth a stalled turn.
+RANK_TIMEOUT_S: float = 4.0
+
+logger = logging.getLogger(__name__)
 
 _AGENT_KINDS = frozenset({"agent", "agent_shared"})
 
@@ -126,7 +135,16 @@ async def matching_templates(
     against the need and its keywords together."""
     if not need.strip():
         return []
-    items = await catalog_for(db, principal=principal, member=member, view="all", query=None)
+    try:
+        # In a SAVEPOINT: a failed read must not abort the turn's transaction.
+        async with db.begin_nested():
+            items = await catalog_for(
+                db, principal=principal, member=member, view="all", query=None
+            )
+    except Exception:
+        # No catalog, no suggestion: the Copilot continues from scratch.
+        logger.warning("find_templates: the template catalog could not be read", exc_info=True)
+        return []
     shortlist = _shortlist(items, need, keywords)
     if not shortlist:
         return []
@@ -136,6 +154,7 @@ async def matching_templates(
         request=f"{need}\n{keywords}" if keywords.strip() else need,
         texts=[(_cache_tag(item, installed), _text(item)) for item in shortlist],
         copilot=copilot,
+        time_limit=RANK_TIMEOUT_S,
     )
     if scores is None:
         return []

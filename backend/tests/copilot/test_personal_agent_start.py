@@ -262,6 +262,11 @@ class _Router:
     async def embed(self, text: str, model: str | None = None, **_: object) -> list[float]:
         return [1.0, 0.0]
 
+    async def embed_many(
+        self, texts: list[str], model: str | None = None, **_: object
+    ) -> list[list[float]]:
+        return [await self.embed(text, model) for text in texts]
+
 
 async def test_direct_access_never_offers_a_personal_agent_to_an_admin(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
