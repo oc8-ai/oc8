@@ -18,6 +18,13 @@ FLOW_STAGE_KEY = "flow_stage"
 #: to the reach check: a member without an assigned role holds only what
 #: their token's role grants, and storage cannot answer that.
 STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
+#: Reserved flow-run context keys of repeat rules (engine-internal; start data
+#: cannot set `__` keys): per rule stage its current `round`, `reason` and
+#: `from`; per stage its archived earlier rounds, oldest first.
+REPEAT_KEY = "__repeat"
+HISTORY_KEY = "__history"
+#: The placeholder root a stage inside a round set reads its repeat from.
+REPEAT_PLACEHOLDER = "repeat"
 
 #: The longest rendered instruction; callers fail the stage past it.
 MAX_INSTRUCTION_CHARS = 2000
@@ -51,12 +58,57 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-def render(template: str, context: Mapping[str, Any]) -> str:
+def render(
+    template: str, context: Mapping[str, Any], overlay: Mapping[str, Any] | None = None
+) -> str:
     """Fill `{{path}}` placeholders from the context; missing values become "".
 
-    The result is not truncated: callers enforce `flow_spec.instruction_limit`.
+    With an `overlay` (`repeat_overlay`), `repeat.*` paths read from it instead
+    of the context: inside a round set `repeat` is the stage's repeat, not a
+    start data key. The result is not truncated: callers enforce
+    `flow_spec.instruction_limit`.
     """
-    return PLACEHOLDER.sub(lambda m: _text(read_path(context, m.group(1).strip())), template)
+    shadow = {REPEAT_PLACEHOLDER: overlay} if overlay is not None else None
+
+    def fill(match: Any) -> str:
+        path = match.group(1).strip()
+        source = context
+        if shadow is not None and (
+            path == REPEAT_PLACEHOLDER or path.startswith(REPEAT_PLACEHOLDER + ".")
+        ):
+            source = shadow
+        return _text(read_path(source, path))
+
+    return PLACEHOLDER.sub(fill, template)
+
+
+def repeat_overlay(context: Mapping[str, Any], spec: Any, stage_id: str) -> dict[str, Any] | None:
+    """What `{{repeat.*}}` means for `stage_id`: the round and reason of the
+    rule whose round set holds the stage, and the stage's result in the
+    previous round (compact text). None for a stage outside every round set,
+    where `repeat.*` stays start data."""
+    # Imported here: flow_spec imports this module's limits.
+    from oc8.collab.flow_spec import repeat_rule_of
+
+    rule = repeat_rule_of(spec, stage_id)
+    if rule is None:
+        return None
+    rules = context.get(REPEAT_KEY)
+    current = rules.get(rule.id) if isinstance(rules, Mapping) else None
+    current = current if isinstance(current, Mapping) else {}
+    round_no = current.get("round")
+    if not isinstance(round_no, int) or isinstance(round_no, bool) or round_no < 1:
+        round_no = 1
+    reason = current.get("reason")
+    histories = context.get(HISTORY_KEY)
+    history = histories.get(stage_id) if isinstance(histories, Mapping) else None
+    last = history[-1] if isinstance(history, list) and history else None
+    previous = _text(last.get("result")) if isinstance(last, Mapping) else ""
+    return {
+        "round": round_no,
+        "reason": reason if isinstance(reason, str) else "",
+        "previous": previous,
+    }
 
 
 def stage_state(run: Any, stage_id: str) -> dict[str, Any]:

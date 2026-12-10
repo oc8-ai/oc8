@@ -72,6 +72,13 @@ MAX_TIMEOUT_MINUTES = 1440
 DEFAULT_TOKENS_PER_ITEM = 400_000
 MIN_TOKENS_PER_ITEM = 10_000
 MAX_TOKENS_PER_ITEM = 2_000_000
+#: How often a stage may send its flow back to an earlier stage (per run).
+DEFAULT_REPEAT_MAX = 3
+MAX_REPEAT_MAX = 5
+#: The placeholder a stage inside a round set reads its repeat from, and the
+#: fields it has (`flow_context.repeat_overlay`).
+REPEAT = "repeat"
+REPEAT_FIELDS = frozenset({"reason", "round", "previous"})
 
 
 class StageAgent(BaseModel):
@@ -124,6 +131,19 @@ class StageHandoff(BaseModel):
     gate: str = "auto"
 
 
+class StageRepeat(BaseModel):
+    """Send the flow back to an earlier stage when this stage ends with
+    `when`, at most `max` times: `back_to` and every stage downstream of it
+    (its round set) run again as a new round. Not a trigger edge, so the
+    graph stays acyclic."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    back_to: str
+    when: str
+    max: int = Field(default=DEFAULT_REPEAT_MAX, ge=1, le=MAX_REPEAT_MAX)
+
+
 class Stage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -136,6 +156,7 @@ class Stage(BaseModel):
     after: str | list[str] | None = None  # any of, e.g. "kickoff.completed"
     after_all: list[str] | None = None  # all of
     condition: str | None = None  # e.g. "$.budget_eur > 0"
+    repeat: StageRepeat | None = None
 
     @model_validator(mode="after")
     def _check_shape(self) -> Stage:
@@ -169,6 +190,20 @@ class Stage(BaseModel):
                 raise ValueError(
                     f"stage '{self.id}': '{trigger}' must look like '<stage>.<outcome>'"
                 )
+        if self.repeat is not None:
+            when = self.repeat.when
+            if when == "skipped":
+                raise ValueError(
+                    f"stage '{self.id}': repeat cannot fire on 'skipped' "
+                    "(a skipped stage did not run)"
+                )
+            if when not in OUTCOMES[self.kind]:
+                raise ValueError(
+                    f"stage '{self.id}': repeat when '{when}' is not an outcome of a "
+                    f"{self.kind} stage"
+                )
+            if self.repeat.back_to == self.id:
+                raise ValueError(f"stage '{self.id}': repeat cannot go back to itself")
         return self
 
     def triggers(self) -> list[str]:
@@ -216,6 +251,7 @@ class FlowSpec(BaseModel):
                         f"{by_id[ref].kind} stage"
                     )
         _reject_cycles(by_id)
+        in_rounds = _check_repeats(by_id)
         publishing = bool((info.context or {}).get("publishing"))
         fields: dict[str, set[str]] = {}
         #: Agent stage -> its list result fields -> their item field names.
@@ -255,6 +291,10 @@ class FlowSpec(BaseModel):
                                 "stage's instruction can read the current item"
                             )
                         continue
+                    if _is_repeat_path(path) and stage.id in in_rounds:
+                        if publishing:
+                            _check_repeat_path(stage.id, path)
+                        continue
                     _check_template_path(stage.id, path, by_id, fields)
             # Conditions are checked when a flow is published, not when a
             # stored version loads: one stored before the check must still
@@ -291,6 +331,67 @@ def _runs_before(stage: Stage, by_id: dict[str, Stage]) -> set[str]:
         seen.add(ref)
         todo.extend(trigger.rpartition(".")[0] for trigger in by_id[ref].triggers())
     return seen
+
+
+def _successors(start: str, by_id: dict[str, Stage]) -> set[str]:
+    """`start` and every stage that waits for it, directly or through others."""
+    seen = {start}
+    grew = True
+    while grew:
+        grew = False
+        for stage in by_id.values():
+            if stage.id not in seen and any(
+                trigger.rpartition(".")[0] in seen for trigger in stage.triggers()
+            ):
+                seen.add(stage.id)
+                grew = True
+    return seen
+
+
+def round_set(spec: FlowSpec, rule_stage: Stage) -> frozenset[str]:
+    """The stages a repeat rule runs again: its `back_to` and every stage
+    downstream of it (side listeners included). Empty without a rule."""
+    if rule_stage.repeat is None:
+        return frozenset()
+    return frozenset(_successors(rule_stage.repeat.back_to, {s.id: s for s in spec.stages}))
+
+
+def repeat_rule_of(spec: FlowSpec, stage_id: str) -> Stage | None:
+    """The stage whose repeat rule has `stage_id` in its round set (round
+    sets are disjoint, so there is at most one), or None."""
+    for stage in spec.stages:
+        if stage.repeat is not None and stage_id in round_set(spec, stage):
+            return stage
+    return None
+
+
+def _check_repeats(by_id: dict[str, Stage]) -> set[str]:
+    """Every repeat rule goes back to a stage that runs before its own, and
+    no two rules' round sets overlap. Returns the stages inside a set."""
+    owner: dict[str, str] = {}
+    for stage in by_id.values():
+        if stage.repeat is None:
+            continue
+        back_to = stage.repeat.back_to
+        if back_to not in by_id:
+            raise ValueError(f"stage '{stage.id}': repeat goes back to unknown stage '{back_to}'")
+        if back_to not in _runs_before(stage, by_id):
+            raise ValueError(
+                f"stage '{stage.id}': repeat goes back to '{back_to}', but '{back_to}' "
+                f"does not run before '{stage.id}' (it must be an earlier stage that "
+                f"'{stage.id}' waits for, directly or through others)"
+            )
+        members = _successors(back_to, by_id)
+        # Holds since back_to runs before the stage; kept as a guard.
+        assert stage.id in members
+        for member in sorted(members):
+            if member in owner:
+                raise ValueError(
+                    f"stages '{owner[member]}' and '{stage.id}': their repeat rules overlap "
+                    f"(both would run '{member}' again); repeat rules must not share stages"
+                )
+            owner[member] = stage.id
+    return set(owner)
 
 
 def instruction_limit(spec: FlowSpec, stage: Stage) -> int:
@@ -360,6 +461,20 @@ def _check_item_result_clash(stage: Stage, item_fields: set[str] | None) -> None
 
 def _is_item_path(path: str) -> bool:
     return path == ITEM or path.startswith(ITEM + ".")
+
+
+def _is_repeat_path(path: str) -> bool:
+    return path == REPEAT or path.startswith(REPEAT + ".")
+
+
+def _check_repeat_path(stage_id: str, path: str) -> None:
+    """Inside a round set `repeat.` is the stage's repeat, not start data."""
+    field = path.partition(".")[2]
+    if field not in REPEAT_FIELDS:
+        raise ValueError(
+            f"stage '{stage_id}': '{{{{{path}}}}}' -- a stage that can repeat reads "
+            "'{{repeat.reason}}', '{{repeat.round}}' or '{{repeat.previous}}'"
+        )
 
 
 def _check_item_path(stage: Stage, path: str, item_fields: set[str] | None) -> None:
