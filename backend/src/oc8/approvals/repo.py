@@ -340,6 +340,25 @@ async def decided_flow_cards(
     return [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
 
 
+async def visible_flow_cards(
+    db: AsyncSession, approval_ids: Collection[uuid.UUID], *, actor: DecisionActor
+) -> set[uuid.UUID]:
+    """Which of these flow cards this actor may see (`visible_to`, as the
+    inbox and `decided_flow_cards` decide it), in one query: a flow run's
+    view offers to open a pending card in My work only to them. Only ids are
+    read out; the tenant is written out as well as left to RLS."""
+    if not approval_ids:
+        return set()
+    rows = await db.execute(
+        select(ApprovalRequest.id).where(
+            ApprovalRequest.tenant_id == actor.member.tenant_id,
+            ApprovalRequest.id.in_(approval_ids),
+            visible_to(actor),
+        )
+    )
+    return {row[0] for row in rows}
+
+
 async def visible_approvals(
     db: AsyncSession,
     *,

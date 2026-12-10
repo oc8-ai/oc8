@@ -260,3 +260,42 @@ async def test_start_data_cannot_plant_engine_keys_and_publish_refuses_reading_t
     assert REPEAT_KEY not in run.context
     assert HISTORY_KEY not in run.context
     assert run.context["customer"] == "ACME"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("redis_url")
+async def test_a_pending_card_opens_only_for_readers_who_may_see_it(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.api.v1 import flows as flows_api
+
+    world = await _world(app_session)
+    await _bert(app_session, world)
+    calls: list[int] = []
+    real = flows_api.visible_flow_cards
+
+    async def counted(db: Any, approval_ids: Any, *, actor: Any) -> Any:
+        calls.append(len(approval_ids))
+        return await real(db, approval_ids, actor=actor)
+
+    monkeypatch.setattr(flows_api, "visible_flow_cards", counted)
+    async with _http() as client:
+        pub = await _publish(client, world, _repeat_spec(world))
+        started = await _start(client, world, pub["id"])
+        run_id = started.json()["id"]
+        calls.clear()  # the start's own answer is a run view as well
+        seen: dict[str, dict[str, Any]] = {}
+        for subject in ("anna", "bert"):
+            got = await client.get(f"/api/v1/flow-runs/{run_id}", headers=_h(world, subject))
+            assert got.status_code == 200, got.text
+            seen[subject] = {s["id"]: s for s in got.json()["stages"]}
+            listed = await client.get("/api/v1/flow-runs", headers=_h(world, subject))
+            (in_list,) = [r for r in listed.json() if r["id"] == run_id]
+            assert {s["id"]: s for s in in_list["stages"]} == seen[subject]
+    # One query per request for every pending card (draft's and side's).
+    assert calls == [2, 2, 2, 2]
+    assert seen["bert"]["draft"]["status"] == "waiting"
+    assert seen["bert"]["draft"]["canOpenCard"] is True
+    assert seen["anna"]["draft"]["canOpenCard"] is False
+    # Only a waiting approval stage says whether its card opens.
+    assert seen["bert"]["finance"]["canOpenCard"] is None

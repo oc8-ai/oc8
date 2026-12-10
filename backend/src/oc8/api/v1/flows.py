@@ -24,7 +24,7 @@ from oc8.agents.repo import (
 )
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1.agent_batches import _safe_filename, batch_results, results_response
-from oc8.approvals.repo import decided_flow_cards
+from oc8.approvals.repo import decided_flow_cards, visible_flow_cards
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_member, authority_for_principal
@@ -160,6 +160,9 @@ class FlowStageDTO(CamelModel):
     #: may see the agent's runs). A for-each stage's table and its export
     #: (`GET /flow-runs/{id}/stages/{stage}/table`) need only `flow:view`.
     can_open_batch: bool | None = None
+    #: For an approval stage waiting on its card: whether the reader may
+    #: see that card (`approvals.repo.visible_to`), so open it in My work.
+    can_open_card: bool | None = None
     #: The round the stage is in (1 until a repeat sent the run back over
     #: it), and for a stage inside a repeat rule's round set the most rounds
     #: it can have (the rule's `max` + 1); None outside every round set.
@@ -530,8 +533,9 @@ async def list_runs(
     reader = await _approval_reader(db, principal)
     # Every run's cards in one query, not one per run; so their batches.
     decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
+    openable = await _openable_cards(db, reader, set().union(*(_pending_cards(r) for r in rows)))
     batches = await _batch_view(request, db, reader, rows)
-    return [await _run_dto(db, r, reader, decisions, batches) for r in rows]
+    return [await _run_dto(db, r, reader, decisions, batches, openable) for r in rows]
 
 
 class StartableAgentDTO(CamelModel):
@@ -1022,6 +1026,41 @@ async def _decisions(
     return {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
 
 
+def _pending_cards(run: m.FlowRun) -> set[uuid.UUID]:
+    """The cards of the run's approval stages still waiting on them."""
+    stages = (run.context or {}).get("stages") or {}
+    ids: set[uuid.UUID] = set()
+    for state in stages.values():
+        if isinstance(state, dict) and state.get("status") == "waiting":
+            card = _uuid(state.get("approval_id"))
+            if card is not None:
+                ids.add(card)
+    return ids
+
+
+async def _openable_cards(
+    db: DbSession, reader: HumanActor | None, card_ids: set[uuid.UUID]
+) -> frozenset[uuid.UUID]:
+    """Which of these pending cards `reader` may see, in ONE query."""
+    if not card_ids or reader is None:
+        return frozenset()
+    return frozenset(await visible_flow_cards(db, card_ids, actor=reader))
+
+
+def _with_card_access(
+    stages: list[FlowStageDTO], openable: frozenset[uuid.UUID]
+) -> list[FlowStageDTO]:
+    """Each approval stage waiting on its card says whether the reader may
+    open that card (`openable`); every other stage says nothing."""
+    out: list[FlowStageDTO] = []
+    for stage in stages:
+        card = _uuid(stage.approval_id)
+        if stage.kind == "approval" and stage.status == "waiting" and card is not None:
+            stage = stage.model_copy(update={"can_open_card": card in openable})
+        out.append(stage)
+    return out
+
+
 def _with_decisions(
     stages: list[FlowStageDTO], decisions: dict[uuid.UUID, _Decision]
 ) -> list[FlowStageDTO]:
@@ -1048,6 +1087,7 @@ async def _one_run_dto(
         reader,
         await _decisions(db, reader, _card_ids(run)),
         await _batch_view(request, db, reader, [run]),
+        await _openable_cards(db, reader, _pending_cards(run)),
     )
 
 
@@ -1057,10 +1097,12 @@ async def _run_dto(
     reader: HumanActor | None,
     decisions: dict[uuid.UUID, _Decision],
     batches: _BatchView,
+    openable: frozenset[uuid.UUID] = frozenset(),
 ) -> FlowRunDTO:
     """A run as `reader` (`_approval_reader`) sees it, given its cards'
-    decisions (`_decisions`) and its batches (`_batch_view`): a list reads
-    every run's of each at once."""
+    decisions (`_decisions`), its batches (`_batch_view`) and the pending
+    cards the reader may open (`_openable_cards`): a list reads every run's
+    of each at once."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
     spec = _spec_of(version)
     return FlowRunDTO(
@@ -1072,6 +1114,8 @@ async def _run_dto(
         context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
-        stages=_with_decisions(_stage_dtos(run, spec, batches, decisions), decisions),
+        stages=_with_card_access(
+            _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
+        ),
         rounds=_rounds(run, spec),
     )
