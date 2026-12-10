@@ -35,7 +35,7 @@ async def test_groups_order_personal_first_then_by_name_then_no_department(
         mine = m.Department(
             tenant_id=tenant,
             name="Zzz mine",
-            frame={},
+            frame={"closed": True},
             kind="personal",
             owner_member_id=owner.id,
         )
