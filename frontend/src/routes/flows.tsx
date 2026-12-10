@@ -21,7 +21,7 @@ import { Panel } from "@/components/app-shell";
 import { useConfirm } from "@/hooks/use-confirm";
 import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
 import { kindLabel } from "@/components/flows/flow-draft";
-import { FlowRunStages, RunStatusBadge } from "@/components/flows/flow-run-stages";
+import { FlowRunStages, RunRounds, RunStatusBadge } from "@/components/flows/flow-run-stages";
 import { StartFlowDialog } from "@/components/flows/start-flow-dialog";
 import {
   flowToYaml,
@@ -617,6 +617,11 @@ function RunDetail({
           <div className="text-[11px] text-muted-foreground">
             {t("Run", "Run")} · <RunStatusBadge status={run.status} />
           </div>
+          {run.rounds && Object.keys(run.rounds).length > 0 && (
+            <div className="mt-1">
+              <RunRounds rounds={run.rounds} />
+            </div>
+          )}
         </div>
         {cancellable && (
           <button

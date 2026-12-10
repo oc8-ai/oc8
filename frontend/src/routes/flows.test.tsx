@@ -5,9 +5,14 @@ import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
-import { FlowRunStages, RunStatusBadge } from "@/components/flows/flow-run-stages";
+import { FlowRunStages, RunRounds, RunStatusBadge } from "@/components/flows/flow-run-stages";
 import { api, ApiError, downloadFlowStageTable } from "@/lib/api";
-import { flowRunsRefetchInterval, type FlowRunDTO, type FlowStageDTO } from "@/lib/hooks";
+import {
+  flowRunsRefetchInterval,
+  type FlowRunDTO,
+  type FlowStageDTO,
+  type FlowStageRoundDTO,
+} from "@/lib/hooks";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -1225,5 +1230,248 @@ describe("Starting a run: lists", () => {
         context: { lines: '["a", "b"]', note: "[urgent] call back" },
       }),
     );
+  });
+});
+
+describe("CreateFlowDialog: repeats", () => {
+  /** draft (agent) -> finance (approval, after draft.completed); audit
+   *  (agent) starts with the run. */
+  function threeStages() {
+    openDialog();
+    setKind(1, "Agent");
+    fireEvent.change(screen.getByLabelText("Stage 1 id"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
+    setKind(2, "Approval");
+    fireEvent.change(screen.getByLabelText("Stage 2 id"), { target: { value: "finance" } });
+    fireEvent.click(
+      within(screen.getByTestId("stage-2")).getByRole("checkbox", { name: "draft.completed" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
+    setKind(3, "Agent");
+    fireEvent.change(screen.getByLabelText("Stage 3 id"), { target: { value: "audit" } });
+  }
+  const options = (label: string) =>
+    within(screen.getByLabelText(label))
+      .getAllByRole("option")
+      .map((o) => (o as HTMLOptionElement).value);
+  const chip = (n: number, path: string) =>
+    within(screen.getByTestId(`stage-${n}`)).queryByRole("button", { name: `{{${path}}}` });
+
+  it("offers going back only where an earlier stage runs before, on its outcomes", () => {
+    threeStages();
+    // Nothing runs before draft or audit: no repeat to offer there.
+    expect(screen.queryByLabelText("Stage 1 go back")).toBeNull();
+    expect(screen.queryByLabelText("Stage 3 go back")).toBeNull();
+    expect(screen.queryByLabelText("Stage 2 go back to")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Stage 2 go back"));
+    expect(screen.getByText("Go back on…")).toBeTruthy();
+    expect(options("Stage 2 go back to")).toEqual(["draft"]);
+    expect(options("Stage 2 go back when")).toEqual(["approved", "rejected"]);
+    expect((screen.getByLabelText("Stage 2 go back when") as HTMLSelectElement).value).toBe(
+      "rejected",
+    );
+    const max = screen.getByLabelText("Stage 2 go back at most (times)") as HTMLInputElement;
+    expect([max.value, max.min, max.max]).toEqual(["3", "1", "5"]);
+  });
+
+  it("offers the {{repeat.*}} chips only to stages inside the round set", () => {
+    threeStages();
+    expect(chip(1, "repeat.reason")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Stage 2 go back"));
+    for (const path of ["repeat.reason", "repeat.round", "repeat.previous"]) {
+      expect(chip(1, path)).toBeTruthy();
+      expect(chip(2, path)).toBeTruthy();
+      expect(chip(3, path)).toBeNull();
+    }
+    fireEvent.click(chip(1, "repeat.reason")!);
+    expect((screen.getByLabelText("Stage 1 instruction") as HTMLTextAreaElement).value).toBe(
+      "{{repeat.reason}}",
+    );
+    // Turned off again: no round set, no chips.
+    fireEvent.click(screen.getByLabelText("Stage 2 go back"));
+    expect(chip(1, "repeat.reason")).toBeNull();
+  });
+
+  it("publishes the rule on its stage only", async () => {
+    vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "Lead check" });
+    threeStages();
+    fillBasics();
+    for (const n of [1, 3]) {
+      const picker = screen.getByLabelText(`Stage ${n} agent`);
+      await waitFor(() => within(picker).getByRole("option", { name: "Researcher" }));
+      fireEvent.change(picker, { target: { value: "a-ready" } });
+      fireEvent.change(screen.getByLabelText(`Stage ${n} instruction`), {
+        target: { value: "Write" },
+      });
+      fireEvent.change(
+        within(screen.getByTestId(`stage-${n}`)).getByLabelText("Result field 1 name"),
+        {
+          target: { value: "text" },
+        },
+      );
+    }
+    fireEvent.change(screen.getByLabelText("Stage 2 department"), {
+      target: { value: "d-finance" },
+    });
+    fireEvent.change(screen.getByLabelText("Stage 2 title"), { target: { value: "Go?" } });
+    fireEvent.click(screen.getByLabelText("Stage 2 go back"));
+    fireEvent.change(screen.getByLabelText("Stage 2 go back at most (times)"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish flow" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const [, body] = vi.mocked(api.post).mock.calls[0] as [string, { spec: { stages: object[] } }];
+    expect(body.spec.stages[1]).toMatchObject({
+      id: "finance",
+      repeat: { back_to: "draft", when: "rejected", max: 2 },
+    });
+    expect(body.spec.stages[0]).not.toHaveProperty("repeat");
+    expect(body.spec.stages[2]).not.toHaveProperty("repeat");
+  });
+
+  it("refuses a max outside 1 to 5 before publishing", () => {
+    threeStages();
+    fireEvent.click(screen.getByLabelText("Stage 2 go back"));
+    fireEvent.change(screen.getByLabelText("Stage 2 go back at most (times)"), {
+      target: { value: "9" },
+    });
+    expect(screen.getByText("Go back 1 to 5 times.")).toBeTruthy();
+  });
+});
+
+describe("FlowRunStages: rounds", () => {
+  const at = "2026-12-10T10:00:00+00:00";
+  const round = (over: Partial<FlowStageRoundDTO>): FlowStageRoundDTO => ({
+    round: 1,
+    status: null,
+    result: null,
+    error: null,
+    runId: null,
+    approvalId: null,
+    batchId: null,
+    handoffId: null,
+    at,
+    reason: null,
+    decision: null,
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: null,
+    ...over,
+  });
+
+  function show(stages: FlowStageDTO[]) {
+    render(
+      <FlowRunStages runId="run-1" stages={stages} runStatus="running" agentName={(id) => id} />,
+      { wrapper },
+    );
+  }
+
+  it("shows the round a stage is in, only inside a round set", () => {
+    show([
+      stage({ id: "draft", kind: "agent", status: "running", round: 2, maxRounds: 3 }),
+      stage({ id: "finance", kind: "approval", status: "pending", round: 1, maxRounds: 3 }),
+      stage({ id: "audit", kind: "agent", status: "running", round: 1, maxRounds: null }),
+    ]);
+    expect(within(screen.getByTestId("run-stage-draft")).getByText("Round 2 of 3")).toBeTruthy();
+    expect(within(screen.getByTestId("run-stage-finance")).getByText("Round 1 of 3")).toBeTruthy();
+    expect(within(screen.getByTestId("run-stage-audit")).queryByText(/Round/)).toBeNull();
+  });
+
+  it("lists earlier rounds with status, result, reason and links", () => {
+    show([
+      stage({
+        id: "draft",
+        kind: "agent",
+        agentId: "a-ready",
+        status: "running",
+        round: 2,
+        maxRounds: 3,
+        history: [round({ status: "completed", runId: "r-old", result: { text: "Hi" } })],
+      }),
+      stage({
+        id: "finance",
+        kind: "approval",
+        status: "pending",
+        round: 2,
+        maxRounds: 3,
+        repeat: { backTo: "draft", when: "rejected", max: 2 },
+        history: [
+          round({
+            status: "rejected",
+            approvalId: "ap-old",
+            reason: "Too expensive",
+            decision: "rejected",
+            decidedBy: "Bert",
+            decidedAt: at,
+            decisionNote: "Too expensive",
+          }),
+        ],
+      }),
+      stage({
+        id: "price",
+        kind: "for_each",
+        agentId: "a-ready",
+        status: "pending",
+        round: 2,
+        maxRounds: 3,
+        canOpenBatch: true,
+        history: [round({ status: "failed", batchId: "b-old", error: "Budget used up" })],
+      }),
+      stage({ id: "audit", kind: "agent", status: "running" }),
+    ]);
+    const draft = within(screen.getByTestId("run-stage-draft"));
+    expect(draft.getByText("Earlier rounds (1)")).toBeTruthy();
+    const old = within(screen.getByTestId("round-draft-1"));
+    expect(old.getByText("Round 1")).toBeTruthy();
+    expect(old.getByText("Completed")).toBeTruthy();
+    expect(old.getByText("text: Hi")).toBeTruthy();
+    expect(old.getByRole("link", { name: "Open run" }).getAttribute("href")).toBe(
+      "/agents/a-ready?tab=livelog&runId=r-old",
+    );
+    const finance = within(screen.getByTestId("round-finance-1"));
+    expect(finance.getByText("Rejected")).toBeTruthy();
+    expect(finance.getByText(/Rejected by Bert/)).toBeTruthy();
+    expect(finance.getByText("Reason: Too expensive")).toBeTruthy();
+    // The rule itself shows on its stage.
+    expect(
+      within(screen.getByTestId("run-stage-finance")).getByText(
+        "On rejected, goes back to draft (at most 2 times)",
+      ),
+    ).toBeTruthy();
+    const price = within(screen.getByTestId("round-price-1"));
+    expect(price.getByText("Budget used up")).toBeTruthy();
+    expect(price.getByRole("link", { name: "Open batch" }).getAttribute("href")).toBe(
+      "/agents/a-ready?tab=batch&batchId=b-old",
+    );
+    expect(within(screen.getByTestId("run-stage-audit")).queryByText(/Earlier rounds/)).toBeNull();
+  });
+
+  it("shows no reason or decider the API left out", () => {
+    show([
+      stage({
+        id: "finance",
+        kind: "approval",
+        status: "pending",
+        round: 2,
+        maxRounds: 3,
+        history: [round({ status: "rejected", approvalId: "ap-old" })],
+      }),
+    ]);
+    const finance = within(screen.getByTestId("round-finance-1"));
+    expect(finance.getByText("Rejected")).toBeTruthy();
+    expect(finance.queryByText(/Reason/)).toBeNull();
+    expect(finance.queryByText(/by /)).toBeNull();
+  });
+});
+
+describe("RunRounds", () => {
+  it("names each repeat that sent the run back and its round", () => {
+    render(<RunRounds rounds={{ finance: { round: 2, max: 3 } }} />);
+    expect(screen.getByText("finance sent the run back: round 2 of 3")).toBeTruthy();
+  });
+
+  it("shows nothing without repeats", () => {
+    const { container } = render(<RunRounds rounds={{}} />);
+    expect(container.textContent).toBe("");
   });
 });
