@@ -1272,48 +1272,41 @@ async def _record_values(
     )
 
 
-async def _held_record_values(
-    db: DbSession,
-    *,
-    run: m.AgentRun,
-    agent: m.Agent,
+@dataclass(frozen=True)
+class HeldGuard:
+    """How a held call's re-run is tiered and valued: worked out once
+    (`_held_guard`) for both its lookup (`_record_values`) and its verdict
+    (`_held_call_verdict`), so both judge the same call."""
+
+    tier: RiskTier
+    thresholds: tuple[float | None, ...]
+    value_spec: dict[str, Any] | None
+
+
+def _held_guard(
     conn: m.McpConnection,
     ctx: Mapping[str, Any],
     tool: str,
     advertised: str,
     arguments: dict[str, Any],
     active_skills: Sequence[LoadedSkill],
-    guardrails: GuardrailContext,
+    *,
     stored: Mapping[str, Any] | None = None,
-) -> Mapping[tuple[str, str], FieldValue]:
-    """The record values for a held call's re-run (`_held_call_verdict`),
-    looked up on exactly the arguments it decides, tiered and valued as it
-    tiers and values them."""
+) -> HeldGuard:
+    """A held call's tier (with the annotations /tools saw under
+    `advertised`), and the active skills' thresholds and value spec, those in
+    force when it was made (`stored`) included."""
     cfg = _mcp_params(conn)
-    _thresholds, value_spec = _skill_guard(
+    thresholds, value_spec = _skill_guard(
         active_skills,
         cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None,
         stored,
     )
     held = ToolCall(id="held", name=tool, arguments=arguments)
-    return await _record_values(
-        db,
-        run=run,
-        agent=agent,
-        conn=conn,
-        ctx=ctx,
-        tool=tool,
-        arguments=arguments,
-        tier=_call_tier(
-            held,
-            advertised=advertised,
-            renamed=True,
-            conn=conn,
-            schemas=ctx.get("tool_schemas", []),
-        ),
-        value_spec=value_spec,
-        guardrails=guardrails,
+    tier = _call_tier(
+        held, advertised=advertised, renamed=True, conn=conn, schemas=ctx.get("tool_schemas", [])
     )
+    return HeldGuard(tier=tier, thresholds=thresholds, value_spec=value_spec)
 
 
 def _held_call_verdict(
@@ -1328,6 +1321,7 @@ def _held_call_verdict(
     arguments: dict[str, Any],
     active_skills: Sequence[LoadedSkill],
     guardrails: GuardrailContext,
+    guard: HeldGuard,
     stored: Mapping[str, Any] | None = None,
     decisions: Decisions | None = None,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
@@ -1347,17 +1341,12 @@ def _held_call_verdict(
     approval of the call as it was before the answer covers it only when the
     answer left the arguments unchanged -- the signatures then match.
 
-    `record_values`: the lookups made for exactly these arguments
-    (`_held_record_values`); without them every record field is doubt.
+    `guard`: the call's tier, thresholds and value spec (`_held_guard`), as
+    its lookup used them. `record_values`: the lookups made for exactly these
+    arguments (`_record_values`); without them every record field is doubt.
     """
     frame = dept.frame if dept is not None else {}
     narrowing = pinned["narrowing"] or {}
-    cfg = _mcp_params(conn)
-    thresholds, value_spec = _skill_guard(
-        active_skills,
-        cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None,
-        stored,
-    )
     held = ToolCall(id="held", name=tool, arguments=arguments)
     schemas = ctx.get("tool_schemas", [])
     decision = _authorize(
@@ -1365,14 +1354,14 @@ def _held_call_verdict(
         held,
         frame=frame,
         guardrails=guardrails,
-        tier=_call_tier(held, advertised=advertised, renamed=True, conn=conn, schemas=schemas),
+        tier=guard.tier,
         input_schema=_input_schema(schemas, advertised),
         connection_key=conn.name,
         tool_scopes=_manifest_scopes(conn),
         skill_tool_names=frozenset(s.tool_name for s in active_skills)
         | frozenset(str(n) for n in (stored or {}).get("skill_tool_names") or []),
-        skill_thresholds=thresholds,
-        value_spec=value_spec,
+        skill_thresholds=guard.thresholds,
+        value_spec=guard.value_spec,
         guardrail_attribute_specs=_manifest_guardrail_attributes(conn),
         narrowing=narrowing,
         is_team_lead=bool(pinned["is_team_lead"]),
@@ -1522,22 +1511,26 @@ async def _finish_elicitation(
         )
     held_sig = _call_sig(ToolCall(id="held", name=tool, arguments=arguments))
     guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
+    held_guard = (
+        _held_guard(conn, ctx, tool, advertised, arguments, active_skills, stored=pending)
+        if conn is not None and tool and file_refusal is None
+        else None
+    )
     # The record the rules compare, read on the arguments decided below.
     held_records = (
-        await _held_record_values(
+        await _record_values(
             db,
             run=run,
             agent=agent,
             conn=conn,
             ctx=ctx,
             tool=tool,
-            advertised=advertised,
             arguments=arguments,
-            active_skills=active_skills,
+            tier=held_guard.tier,
+            value_spec=held_guard.value_spec,
             guardrails=guardrails,
-            stored=pending,
         )
-        if conn is not None and tool and file_refusal is None
+        if held_guard is not None
         else NO_RECORD_VALUES
     )
     effect, why, on_approval = (
@@ -1553,11 +1546,12 @@ async def _finish_elicitation(
             arguments=arguments,
             active_skills=active_skills,
             guardrails=guardrails,
+            guard=held_guard,
             stored=pending,
             decisions=decisions,
             record_values=held_records,
         )
-        if conn is not None and tool and file_refusal is None
+        if conn is not None and held_guard is not None
         else ("refuse", file_refusal or "", False)
     )
     if (effect == "park" or on_approval) and (

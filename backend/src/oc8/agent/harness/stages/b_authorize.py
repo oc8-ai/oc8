@@ -396,6 +396,19 @@ def is_core_call(name: str, *, routed: bool) -> bool:
     return name in CONTROL_TOOL_NAMES and not routed
 
 
+def mode_withholds(
+    chat_mode: ChatMode | None, tool: str, *, tool_scopes: dict[str, Any] | None
+) -> bool:
+    """Whether the turn's mode refuses a connection's own call: `authorize`'s
+    first check for a call that is neither a core tool, an edition tool nor a
+    skill. No record value can lift that refusal, so no lookup is made for
+    such a call."""
+    return (
+        mode_refusal(chat_mode, tool, tool_scopes=tool_scopes, connection_tool=True, core=False)
+        is not None
+    )
+
+
 def _applicable_attributes(tc: ToolCall, specs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """The guardrail attribute specs that apply to this tool."""
     return [spec for spec in specs if not spec.get("tools") or tc.name in spec["tools"]]

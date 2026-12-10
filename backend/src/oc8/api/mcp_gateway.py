@@ -54,7 +54,7 @@ from oc8.agent.control_tools import (
 )
 from oc8.agent.elicitation import ElicitationNeeded
 from oc8.agent.engine import _authorize, _call_sig
-from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call
+from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call, mode_withholds
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
     record_limit_refusal,
@@ -898,14 +898,18 @@ async def pool_record_values(
     call acts on, read before the call is decided (`oc8.guardrails.lookup`)
     through the connection's pooled session -- the one the call itself uses
     -- with the read tool's own account. No read at all when no rule reads a
-    record for the call. Audited once per call; nothing read is returned to
-    the model, kept as a run file or written to the transcript. Shared by
-    the gateway and the isolated runtime's `/tool` and held re-run.
+    record for the call, or the run's mode refuses it anyway. Audited once
+    per call; nothing read is returned to the model, kept as a run file or
+    written to the transcript. Shared by the gateway and the isolated
+    runtime's `/tool` and held re-run.
     `value_spec` and `attribute_specs` are the ones the call itself is gated
     with, so a read is gated alike."""
     if conn is None or agent.is_tenant_assistant:
         return NO_RECORD_VALUES
     scopes = _manifest_scopes(conn)
+    if mode_withholds(mode_from_context(run.context), tool, tool_scopes=scopes):
+        # Refused by the run's mode whatever the record says.
+        return NO_RECORD_VALUES
     right = required_right(tool, scopes)
     plan = guardrail_lookup.planned(
         guardrails, connection=conn.name, tool=tool, tier=tier, right=right, arguments=arguments

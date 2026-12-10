@@ -558,7 +558,7 @@ def _agent_token(tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID) -> s
 
 
 async def _isolated_run(
-    db: Any, tenant: uuid.UUID, case: Case
+    db: Any, tenant: uuid.UUID, case: Case, **context: Any
 ) -> tuple[m.Agent, m.McpConnection, m.AgentRun]:
     agent, conn = await _seed(db, tenant, case)
     task = m.Task(
@@ -582,6 +582,7 @@ async def _isolated_run(
             "tool_file_connections": ["mail"],
             "tool_schemas": _listing(),
             "tool_gate_specs": {n: {"inputSchema": SCHEMA, **_notes(n)} for n in TOOLS},
+            **context,
         },
     )
     db.add(run)
@@ -640,17 +641,19 @@ async def _isolated(
         assert conn_row is not None
         guardrails = await internal_agent._guardrails(db, agent=agent_row, pinned=pinned, dept=dept)
         held_ctx = {**run_row.context, "consumed_tool_approvals": []}
-        # Looked up as `_finish_elicitation` looks it up before the re-run.
-        record_values = await internal_agent._held_record_values(
+        # Tiered, valued and looked up as `_finish_elicitation` does before
+        # the re-run.
+        guard = internal_agent._held_guard(conn_row, held_ctx, name, name, arguments, [])
+        record_values = await internal_agent._record_values(
             db,
             run=run_row,
             agent=loaded_agent,
             conn=conn_row,
             ctx=held_ctx,
             tool=name,
-            advertised=name,
             arguments=arguments,
-            active_skills=[],
+            tier=guard.tier,
+            value_spec=guard.value_spec,
             guardrails=guardrails,
         )
         held, why, _on_approval = internal_agent._held_call_verdict(
@@ -664,6 +667,7 @@ async def _isolated(
             arguments=arguments,
             active_skills=[],
             guardrails=guardrails,
+            guard=guard,
             record_values=record_values,
         )
         prepared = await internal_agent._prepare_connection_tools(
@@ -731,13 +735,13 @@ async def test_cards_offer_always_allow_alike(
     assert terms(engine_card)[3] is (case.id in {"vorsichtig_write", "own_action_near_miss"})
 
 
-async def _gateway(app_session: AppSessionFactory, case: Case) -> str:
+async def _gateway(app_session: AppSessionFactory, case: Case, **context: Any) -> str:
     """The tool gateway's effect on the call: run, park or deny."""
     name, arguments = case.call
     _Server.calls = []
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent, _conn, run = await _isolated_run(db, tenant, case)
+        agent, _conn, run = await _isolated_run(db, tenant, case, **context)
         agent_id, run_id = agent.id, run.id
     code, body = await _post(
         _agent_token(tenant, agent_id, run_id),
@@ -923,6 +927,64 @@ async def test_routed_engine_run_looks_up_alike(
     assert (effect, offered) == (case.effect, case.offered)
     read = ["mail_get"] if case.id != "record_read_not_readonly" else []
     assert _Server.calls[: len(read)] == read and _Server.calls.count("mail_get") == len(read)
+
+
+async def test_no_lookup_for_a_call_the_mode_withholds(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/plan withholds every write whatever its record says: the call is
+    refused without reading the record, in the engine, `/tool`, the held
+    re-run and the gateway."""
+    from oc8.api.v1 import internal_agent
+    from oc8.chat.modes import PLAN
+
+    case = next(c for c in CASES if c.id == "record_under")
+    name, arguments = case.call
+    monkeypatch.setattr("oc8.agent.engine.mode_from_context", lambda _ctx: PLAN)
+    assert (await _engine(app_session, monkeypatch, case))[0] == "deny"
+    assert _Server.calls == []
+
+    _Server.calls = []
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _conn, run = await _isolated_run(db, tenant, case, chat_mode="plan")
+        agent_id, run_id = agent.id, run.id
+    code, body = await _post(
+        _agent_token(tenant, agent_id, run_id),
+        f"/api/v1/internal/agent/{run_id}/tool",
+        {"id": "c0", "name": name, "arguments": arguments},
+    )
+    assert code == 200, body
+    assert "/plan changes nothing" in body["output"], body
+    assert _Server.calls == []
+
+    async with app_session(tenant) as db:
+        run_row = await db.get(m.AgentRun, run_id)
+        assert run_row is not None
+        loaded_agent, dept, conn_row, pinned = await internal_agent._load(db, run_row)
+        assert conn_row is not None
+        guardrails = await internal_agent._guardrails(
+            db, agent=loaded_agent, pinned=pinned, dept=dept
+        )
+        guard = internal_agent._held_guard(
+            conn_row, dict(run_row.context), name, name, arguments, []
+        )
+        values = await internal_agent._record_values(
+            db,
+            run=run_row,
+            agent=loaded_agent,
+            conn=conn_row,
+            ctx=dict(run_row.context),
+            tool=name,
+            arguments=arguments,
+            tier=guard.tier,
+            value_spec=guard.value_spec,
+            guardrails=guardrails,
+        )
+    assert values == {} and _Server.calls == []
+
+    assert await _gateway(app_session, case, chat_mode="plan") == "deny"
+    assert _Server.calls == []
 
 
 async def test_held_rerun_reads_the_record(app_session: AppSessionFactory) -> None:

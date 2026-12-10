@@ -67,7 +67,7 @@ from oc8.agent.harness.stages.a_compaction import (
 )
 from oc8.agent.harness.stages.a_masking import mask_observations
 from oc8.agent.harness.stages.b_approval import strip_justification
-from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call
+from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call, mode_withholds
 from oc8.agent.harness.stages.b_authorize import (
     authorize as _authorize,  # re-exported for mcp_gateway.py and older tests
 )
@@ -1789,7 +1789,8 @@ async def run_agent(
                 connection call acts on, read before the call is decided
                 (`oc8.guardrails.lookup`) through the session that
                 connection's calls use, by the read tool's real name. No read
-                at all when no rule reads a record for the call. Audited once
+                at all when no rule reads a record for the call, or the turn's
+                mode refuses it anyway. Audited once
                 per call; nothing read reaches the model or the transcript.
                 `value_spec` and `attribute_specs` are the ones the call itself
                 is gated with, so a read is gated alike."""
@@ -1798,6 +1799,9 @@ async def run_agent(
                 routed = isinstance(server, RoutedToolset)
                 if not routed and call_key != connection_key:
                     # A single session serves the run's own connection only.
+                    return NO_RECORD_VALUES
+                if mode_withholds(chat_mode, real, tool_scopes=scopes):
+                    # Refused by the turn's mode whatever the record says.
                     return NO_RECORD_VALUES
                 right = required_right(real, scopes)
                 if not guardrail_lookup.planned(
