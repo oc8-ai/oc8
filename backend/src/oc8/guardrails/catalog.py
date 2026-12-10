@@ -17,6 +17,11 @@ condition can compare, plus the admin's locked rows.
   (`schema_known`); without one the form offers only the capa fields.
   Each listed action keeps its input schema (`ActionEntry.input_schema`),
   which the check of a record condition's check path reads.
+- whether a capa created the connection (`capa`), the capa's `record_lookup`
+  seam read live from its manifest (`record_source.lookup_spec`), and the
+  connection's `focus_spec`: on a capa connection a record condition reads
+  only with the declared read, paired with the call's entity
+  (`record_source.seam_problem`).
 
 What a rule on a scope can compare (`scope_fields`), shared by the check
 (`status.check_rule`) and the instant parser: on one action, its fields; on
@@ -52,7 +57,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,6 +78,9 @@ from oc8.guardrails.model import (
     RuleScope,
     State,
 )
+
+if TYPE_CHECKING:
+    from oc8.guardrails.record_source import RecordLookupSpec
 
 #: The amount field's label, as the spec words it.
 VALUE_EUR_LABEL = "Betrag (€)"
@@ -141,6 +149,12 @@ class ConnectionActions:
     connection_fields: tuple[FieldOption, ...]
     schema_known: bool
     suggestions: tuple[Suggestion, ...] = ()
+    #: A capa created the connection (its config names the plugin).
+    capa: bool = False
+    #: The capa's `record_lookup` seam; None without a valid one.
+    record_lookup: RecordLookupSpec | None = field(default=None, hash=False)
+    #: The connection's `focus_spec` (which argument names the entity).
+    focus_spec: Mapping[str, Any] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -252,6 +266,9 @@ def build_connection_actions(
     value_spec: bool,
     listing: Sequence[Any] | None,
     suggestions: Sequence[Any] = (),
+    capa: bool = False,
+    record_lookup: RecordLookupSpec | None = None,
+    focus_spec: Mapping[str, Any] | None = None,
 ) -> ConnectionActions:
     """One connection's actions (pure); see the module docstring. `listing`
     is a warm session's tool listing (objects with `name`, `parameters`,
@@ -265,7 +282,7 @@ def build_connection_actions(
                 names.update(str(t) for t in raw)
     listed = {str(_get(t, "name")): t for t in listing or () if _get(t, "name")}
     names.update(listed)
-    capa = [f for f in (_capa_field(a) for a in guardrail_attributes) if f is not None]
+    capa_fields = [f for f in (_capa_field(a) for a in guardrail_attributes) if f is not None]
     capa_tools = {
         str(_get(a, "key")): [str(t) for t in (_get(a, "tools") or [])]
         for a in guardrail_attributes
@@ -284,7 +301,7 @@ def build_connection_actions(
         )
         fields = [
             f
-            for f in capa
+            for f in capa_fields
             if not capa_tools.get(f.ref.key or "") or tool in capa_tools[f.ref.key or ""]
         ]
         if value_spec:
@@ -303,7 +320,7 @@ def build_connection_actions(
                 input_schema=schema,
             )
         )
-    connection_fields = [f for f in capa if not capa_tools.get(f.ref.key or "")]
+    connection_fields = [f for f in capa_fields if not capa_tools.get(f.ref.key or "")]
     if value_spec:
         connection_fields.append(_value_eur_field())
     offered = []
@@ -326,6 +343,9 @@ def build_connection_actions(
         connection_fields=tuple(connection_fields),
         schema_known=listing is not None,
         suggestions=tuple(offered),
+        capa=capa,
+        record_lookup=record_lookup,
+        focus_spec=focus_spec,
     )
 
 
@@ -401,6 +421,7 @@ async def action_catalog(
     connection the tenant does not have comes back without actions."""
     from oc8.agent.mcp_pool import warm_tools
     from oc8.capas.discovery import resolve_tool_pack_connection
+    from oc8.guardrails.record_source import lookup_spec
 
     out: list[ConnectionActions] = []
     for name in dict.fromkeys(connections):
@@ -416,6 +437,7 @@ async def action_catalog(
             scopes = manifest.scopes
         elif row is not None and isinstance(row.scopes, dict):
             scopes = row.scopes
+        focus = cfg.get("focus_spec")
         out.append(
             build_connection_actions(
                 name,
@@ -428,6 +450,10 @@ async def action_catalog(
                 value_spec=bool(cfg.get("value_spec")),
                 listing=warm_tools(row.id) if row is not None else None,
                 suggestions=manifest.selbststaendig_suggestions if manifest is not None else (),
+                capa=bool(cfg.get("_plugin_name")),
+                # Declared by the capa: read live off its manifest, never the row.
+                record_lookup=lookup_spec(manifest.config) if manifest is not None else None,
+                focus_spec=focus if isinstance(focus, Mapping) else None,
             )
         )
     return out

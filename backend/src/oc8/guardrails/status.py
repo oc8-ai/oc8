@@ -14,11 +14,19 @@ grant never reads it (`tightening`, ruling I2).
   "record"`) on anything but one tool or one own action;
 - `read_tool_not_offered`: a record condition's `check_path.read_tool` is
   not an action of the same connection with tier and right `read`;
+- `read_tool_not_declared`: on a connection a capa created, the read tool
+  is not the one its `record_lookup` seam declares, or the capa declares
+  none (`record_source.seam_problem`; on a generic connection the admin's
+  `read` scope stays the proof); `check_path_not_declared` when the check
+  path's `id_arg` or `response_id` is not the seam's;
 - `record_path_mismatch`: its `field` and `response_id` are not in the same
   object of the response (the id proves which record the field is from);
 - `check_path_unguarded`: a `fixed` read argument the acting tool takes
   too (the entity a generic tool acts on) has no `call_guard` with the same
-  value, so a call on another entity would read this one's record;
+  value, so a call on another entity would read this one's record; on a
+  capa connection also when the seam's entity argument is neither taken
+  from the call's entity field (`focus_spec.entity_field`) nor fixed with a
+  guard of the same value on that field, whatever the two are called;
 - `unknown_tool`: it names a connection the agent's catalog does not
   hold, or a tool its connection does not offer (scope, `except_tools` or
   the limit's tools);
@@ -125,6 +133,7 @@ from oc8.guardrails.model import (
     parse_guardrails,
     rule_hash,
 )
+from oc8.guardrails.record_source import probe_check_path, seam_problem
 
 if TYPE_CHECKING:
     from oc8.guardrails.instant import RuleDraft
@@ -213,6 +222,9 @@ def _check_path_problem(
     read = next((a for a in conn.actions if a.tool == cp.read_tool), None)
     if read is None or read.tier != "read" or read.right != "read":
         return _uncheckable(digest, "read_tool_not_offered", read_tool=cp.read_tool)
+    undeclared = seam_problem(conn, cp)
+    if undeclared is not None:
+        return _uncheckable(digest, undeclared[0], **undeclared[1])
     if _parent(cp.field) != _parent(cp.response_id):
         # The id proves which record was read; the field must be that record's.
         return _uncheckable(digest, "record_path_mismatch", field=cp.field)
@@ -689,17 +701,10 @@ _EVIDENCE_TEXT_MAX = 64
 Tester = Callable[..., Coroutine[Any, Any, "RecordTest | None"]]
 
 
-async def _no_tester(
-    db: AsyncSession, agent: m.Agent, rule: GuardrailRule, *, example_id: Any = None
-) -> RecordTest | None:
-    """No real-example test yet: every record rule stays pending (strict)."""
-    return None
-
-
-#: The real-example test (`record_source.probe_check_path`, Task 6), called
-#: as `_tester(db, agent, rule, example_id=...)` on a session of its own;
-#: None means "try again later". Swapped out in tests.
-_tester: Tester = _no_tester
+#: The real-example test (`record_source.probe_check_path`), called as
+#: `_tester(db, agent, rule, example_id=...)` on a session of its own; None
+#: means "try again later". Swapped out in tests.
+_tester: Tester = probe_check_path
 
 Tests = Mapping[tuple[str, str], "RecordTest | None"]
 

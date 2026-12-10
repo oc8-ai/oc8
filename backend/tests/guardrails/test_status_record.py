@@ -4,6 +4,7 @@ check path (`check_rule`) and the real-example test that makes it
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import uuid
 from typing import Any
@@ -26,6 +27,7 @@ from oc8.guardrails.model import (
     parse_guardrails,
     rule_hash,
 )
+from oc8.guardrails.record_source import RecordLookupSpec
 from oc8.guardrails.status import RecordTest, check_rule, refresh_statuses, upsert_statuses
 from tests.conftest import AppSessionFactory
 
@@ -193,6 +195,75 @@ def test_the_field_and_the_id_are_read_from_one_record(response_id: str, field: 
     r = _rule(conditions=[_record(response_id=response_id, field=field)])
     found = check_rule(r, CAT)
     assert (found.check, found.detail["reason"]) == ("uncheckable", "record_path_mismatch")
+
+
+_SEAM = RecordLookupSpec.model_validate(
+    {
+        "read_tool": "get_record",
+        "entity_arg": "model",
+        "id_arg": "record_id",
+        "response_id": "record.id",
+        "record_path": "record",
+    }
+)
+
+
+def _capa(
+    spec: RecordLookupSpec | None = _SEAM, focus: dict[str, Any] | None = None
+) -> list[ConnectionActions]:
+    return [
+        dataclasses.replace(
+            CAT[0],
+            capa=True,
+            record_lookup=spec,
+            focus_spec=focus or {"entity_field": "model", "id_fields": ["record_id"]},
+        )
+    ]
+
+
+def test_a_capa_connection_reads_with_its_declared_tool() -> None:
+    assert check_rule(_rule(), _capa()).detail == {"reason": "test_pending"}
+
+
+@pytest.mark.parametrize("spec", [None, _SEAM.model_copy(update={"read_tool": "search_records"})])
+def test_a_capa_connection_refuses_any_other_read_tool(spec: RecordLookupSpec | None) -> None:
+    """The admin's read scope is not proof enough on a capa connection: the
+    capa declares which read gives one record."""
+    found = check_rule(_rule(), _capa(spec))
+    assert (found.check, found.detail) == (
+        "uncheckable",
+        {"reason": "read_tool_not_declared", "read_tool": "get_record"},
+    )
+
+
+def test_a_capa_check_path_keeps_the_declared_id() -> None:
+    r = _rule(conditions=[_record(response_id="record.partner_id", field="record.amount_total")])
+    assert check_rule(r, _capa()).detail["reason"] == "check_path_not_declared"
+
+
+def test_a_capa_read_entity_is_paired_with_the_acting_entity_field() -> None:
+    """The acting tool names its entity in `res_model`, the read in `model`:
+    a read of `account.move` guarded on `model` would not stop a call on
+    `res.partner`, so the guard must be on `res_model`."""
+    schema = {"type": "object", "properties": {"res_model": {}, "record_id": {}, "model": {}}}
+    catalog = [
+        dataclasses.replace(
+            _capa(focus={"entity_field": "res_model", "id_fields": ["record_id"]})[0],
+            actions=tuple(
+                dataclasses.replace(a, input_schema=schema) if a.tool == "update_record" else a
+                for a in CAT[0].actions
+            ),
+        )
+    ]
+    found = check_rule(_rule(), catalog)
+    assert (found.check, found.detail) == (
+        "uncheckable",
+        {"reason": "check_path_unguarded", "argument": "model"},
+    )
+    paired = _rule(
+        conditions=[_record(call_guard={"res_model": "account.move", "model": "account.move"})]
+    )
+    assert check_rule(paired, catalog).detail == {"reason": "test_pending"}
 
 
 def test_a_record_rule_with_an_unoffered_argument_condition_is_uncheckable() -> None:
