@@ -132,8 +132,8 @@ failed, a readable error.
 
 A stage can send the flow back when its outcome means the work did not fit yet.
 Add `repeat` to that stage with `back_to` (the stage to return to), `when` (the
-outcome that sends it back, such as `finance.rejected`) and `max` (how many
-times, 1 to 5, default 3).
+stage's own outcome that sends it back, written bare, such as `rejected`) and
+`max` (how many times, 1 to 5, default 3).
 
 Example: draft, then finance approval. When finance rejects, go back to the
 draft, at most 2 times. If finance still rejects after that, `finance.rejected`
@@ -141,7 +141,7 @@ settles as usual and hands the matter over to a person.
 
 1. `draft`: an agent stage that writes the proposal.
 2. `finance`: an approval stage after `draft.completed`, with `repeat`
-   `back_to: draft`, `when: finance.rejected`, `max: 2`.
+   `back_to: draft`, `when: rejected`, `max: 2`.
 3. `escalate`: a handoff stage after `finance.rejected`.
 
 **What runs again.** The round set: `back_to` plus every stage downstream of
@@ -156,14 +156,17 @@ round set you can use:
 - `{{repeat.round}}`: the current round, starting at 1.
 - `{{repeat.previous}}`: what the same stage produced in the round before.
 
-They resolve inside a round set only, and there they take precedence over start
-data keys with the same names (`round`, `reason`, `previous`).
+They resolve inside a round set only. There a start data key named `repeat`
+is shadowed: the paths `repeat.round`, `repeat.reason` and `repeat.previous`
+read the repeat, not the start data. Outside a round set they stay start data.
 
 **When it repeats.** Only on a matching outcome and only while repeats remain.
 Only a decided rejection repeats: an approval that expired does not. After the
 last allowed repeat the outcome settles normally. If every stage of the new
-round is skipped, the original outcome settles instead. Results that arrive late
-from an earlier round are ignored.
+round is skipped, the original outcome settles instead and its listeners (such
+as `escalate` above) still run. The round number still advances in that case.
+A stage whose own condition cannot be evaluated fails without repeating.
+Results that arrive late from an earlier round are ignored.
 
 **Seeing it.** The run shows a round badge, each stage's history of earlier
 rounds, and any repeats still active. An approval note appears in the history
