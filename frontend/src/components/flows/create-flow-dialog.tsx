@@ -37,6 +37,7 @@ import {
   outcomeOptions,
   REPEAT_PLACEHOLDERS,
   repeatBackToOptions,
+  repeatProblems,
   repeatRuleProblems,
   repeatWhenOptions,
   resultPlaceholders,
@@ -88,6 +89,9 @@ export function CreateFlowDialog({
     stages.flatMap((s) => [s.agent, s.forEach]).find((body) => body.agentId === id && body.name)
       ?.name ?? id;
 
+  // A repeat the server would refuse (shown on its stage) holds the publish.
+  const blocking = repeatProblems(stages, t);
+  const repeatBlocked = blocking.length > 0;
   const patchStage = (i: number, next: StageDraft) =>
     setStages((all) => all.map((s, j) => (j === i ? next : s)));
 
@@ -181,6 +185,15 @@ export function CreateFlowDialog({
           </button>
 
           {refusal && <RefusalAlert refusal={refusal} />}
+          {repeatBlocked && (
+            <ul data-testid="repeat-problems" className="grid gap-0.5 text-[11px]">
+              {blocking.map((p) => (
+                <li key={p} className="text-[color:var(--status-error)]">
+                  {p}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
         <div className="flex justify-end gap-2">
           <button
@@ -193,7 +206,7 @@ export function CreateFlowDialog({
           <button
             type="button"
             onClick={submit}
-            disabled={publish.isPending || departments.length === 0}
+            disabled={publish.isPending || departments.length === 0 || repeatBlocked}
             className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
           >
             {publish.isPending

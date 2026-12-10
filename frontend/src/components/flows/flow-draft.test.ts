@@ -8,6 +8,7 @@ import {
   listSources,
   newRepeatDraft,
   newStageDraft,
+  publishedAfter,
   repeatBackToOptions,
   repeatWhenOptions,
   roundSet,
@@ -370,6 +371,40 @@ describe("repeat authoring", () => {
     stages[3].agent.instruction = "Audit {{repeat.why}}"; // start data out here
     expect(flowProblems(form(stages), t)).toEqual([
       "Stage 1: {{repeat.why}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.",
+    ]);
+  });
+});
+
+describe("repeats follow the published edges", () => {
+  it("drops a tick left behind by a kind change, as the spec does", () => {
+    const stages = offerStages();
+    stages[0].kind = "approval"; // finance still has draft.completed ticked
+    expect(stages[1].after).toEqual(["draft.completed"]);
+    expect(publishedAfter(stages, 1)).toEqual([]);
+    expect(repeatBackToOptions(stages, 1)).toEqual([]);
+    const spec = buildFlowSpec({ id: "offer", ...form(stages) });
+    expect((spec.stages as Record<string, unknown>[])[1]).not.toHaveProperty("after");
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stage 2: go back only to a stage this one waits for (Starts after), directly or through others.",
+    ]);
+    // Neither finance nor notify is downstream of draft any more.
+    expect([...roundSet(stages, 1)]).toEqual(["draft"]);
+    expect(stages.map((_, i) => inRoundSet(stages, i))).toEqual([true, false, false, false]);
+  });
+
+  it("finds no overlap through a stale tick", () => {
+    const stages = offerStages();
+    const recheck = plain("recheck", "agent", ["audit.completed"]);
+    recheck.repeat = { backTo: "audit", when: "failed", max: 1 };
+    stages.push(recheck);
+    // draft is an agent: draft.rejected is no outcome of it, so no edge.
+    stages[3].after = ["draft.rejected"];
+    expect(roundSet(stages, 1).has("audit")).toBe(false);
+    expect(flowProblems(form(stages), t)).toEqual([]);
+    // Ticked for real, audit joins finance's round set and the rules clash.
+    stages[3].after = ["draft.completed"];
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stages 'finance' and 'recheck': their repeats overlap (both would run 'audit' again); repeats must not share stages.",
     ]);
   });
 });

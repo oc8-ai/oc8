@@ -1329,6 +1329,28 @@ describe("CreateFlowDialog: repeats", () => {
     expect(body.spec.stages[2]).not.toHaveProperty("repeat");
   });
 
+  it("holds the publish when a kind change leaves the repeat without its edge", () => {
+    threeStages();
+    fireEvent.click(screen.getByLabelText("Stage 2 go back"));
+    expect(chip(2, "repeat.reason")).toBeTruthy();
+    const publish = screen.getByRole("button", { name: "Publish flow" }) as HTMLButtonElement;
+    expect(publish.disabled).toBe(false);
+    // draft.completed stays ticked, but an approval never ends completed.
+    setKind(1, "Approval");
+    const message =
+      "Go back only to a stage this one waits for (Starts after), directly or through others.";
+    expect(within(screen.getByTestId("stage-2")).getByText(message)).toBeTruthy();
+    expect(screen.getByTestId("repeat-problems").textContent).toContain("Stage 2: go back only");
+    expect(publish.disabled).toBe(true);
+    expect(chip(2, "repeat.reason")).toBeNull();
+    // Ticking the outcome it has now repairs it.
+    fireEvent.click(
+      within(screen.getByTestId("stage-2")).getByRole("checkbox", { name: "draft.approved" }),
+    );
+    expect(publish.disabled).toBe(false);
+    expect(chip(2, "repeat.reason")).toBeTruthy();
+  });
+
   it("refuses a max outside 1 to 5 before publishing", () => {
     threeStages();
     fireEvent.click(screen.getByLabelText("Stage 2 go back"));

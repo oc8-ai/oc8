@@ -229,18 +229,31 @@ export function itemPlaceholders(stages: StageDraft[], index: number): string[] 
   return fields.map((f) => `item.${f}`);
 }
 
+/** The outcomes the stage at `index` waits for as it publishes: its ticked
+ *  `after` entries still offered (an earlier stage's current id and kind),
+ *  in option order. A tick left behind by a renamed, removed or re-kinded
+ *  stage is dropped, here as in the spec, so every check reads the edges
+ *  the server will see. */
+export function publishedAfter(stages: StageDraft[], index: number): string[] {
+  const ticked = stages[index].after;
+  return outcomeOptions(stages, index).filter((o) => ticked.includes(o));
+}
+
+const refOf = (outcome: string) => outcome.slice(0, outcome.lastIndexOf("."));
+
 /** Every stage `index` waits for, theirs, and so on: what has ended before it
- *  fires (`_runs_before`). Stages are matched by id. */
+ *  fires (`_runs_before`), over the published edges. Stages are matched by
+ *  id. */
 function runsBefore(stages: StageDraft[], index: number): Set<string> {
-  const byId = new Map(stages.map((s) => [s.id, s]));
+  const at = new Map(stages.map((s, i) => [s.id, i]));
   const seen = new Set<string>();
-  const ref = (o: string) => o.slice(0, o.lastIndexOf("."));
-  const todo = stages[index].after.map(ref);
+  const todo = publishedAfter(stages, index).map(refOf);
   while (todo.length > 0) {
     const id = todo.pop()!;
     if (seen.has(id)) continue;
     seen.add(id);
-    todo.push(...(byId.get(id)?.after ?? []).map(ref));
+    const i = at.get(id);
+    if (i !== undefined) todo.push(...publishedAfter(stages, i).map(refOf));
   }
   return seen;
 }
@@ -272,15 +285,15 @@ export function newRepeatDraft(stages: StageDraft[], index: number): RepeatDraft
 }
 
 /** `start` and every stage that waits for it, directly or through others
- *  (`_successors`). */
+ *  (`_successors`), over the published edges. */
 function successors(stages: StageDraft[], start: string): Set<string> {
   const seen = new Set([start]);
-  const ref = (o: string) => o.slice(0, o.lastIndexOf("."));
+  const edges = stages.map((_, i) => publishedAfter(stages, i).map(refOf));
   let grew = true;
   while (grew) {
     grew = false;
-    for (const s of stages) {
-      if (!seen.has(s.id) && s.after.some((o) => seen.has(ref(o)))) {
+    for (const [i, s] of stages.entries()) {
+      if (!seen.has(s.id) && edges[i].some((ref) => seen.has(ref))) {
         seen.add(s.id);
         grew = true;
       }
@@ -336,7 +349,7 @@ export function repeatRuleProblems(stages: StageDraft[], index: number, t: Tr): 
 
 /** Why the stages' repeat rules cannot be published: each rule's own
  *  problems, and no two rules may share a stage (`_check_repeats`). */
-function repeatProblems(stages: StageDraft[], t: Tr): string[] {
+export function repeatProblems(stages: StageDraft[], t: Tr): string[] {
   const problems: string[] = [];
   const owner = new Map<string, string>();
   stages.forEach((s, i) => {
@@ -666,10 +679,8 @@ function retrySpec(r: RetryDraft): Record<string, number> {
   return out;
 }
 
-function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown> {
+function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = { id: stage.id, kind: stage.kind };
-  // Outcomes of a stage since renamed or removed are dropped, in option order.
-  const after = valid.filter((o) => stage.after.includes(o));
   if (after.length > 0) {
     if (stage.joinAll) out.after_all = after;
     else out.after = after.length === 1 ? after[0] : after;
@@ -729,7 +740,7 @@ export function buildFlowSpec(form: {
     id: form.id,
     version: "1.0.0",
     trigger: { event: form.event.trim(), from_department_id: form.fromDepartmentId },
-    stages: form.stages.map((s, i) => toSpecStage(s, outcomeOptions(form.stages, i))),
+    stages: form.stages.map((s, i) => toSpecStage(s, publishedAfter(form.stages, i))),
   };
 }
 
