@@ -84,6 +84,8 @@ class Case:
     own_actions: list[dict[str, Any]] = field(default_factory=list)
     #: `mail_get` answers only after every lookup deadline.
     slow_read: bool = False
+    #: The annotations the server lists, by tool.
+    annotations: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 VALUE_RULE = _rule(
@@ -254,6 +256,17 @@ CASES += [
         frame={"closed": True, "tools": {"mail": {**OPEN, "only": ["mail_send"]}}},
     ),
     Case(
+        # The lookup's read tool says it is not read-only: never called for
+        # a lookup, its field is doubt.
+        "record_read_not_readonly",
+        [RECORD_RULE],
+        SEND_RECORD,
+        "park",
+        offered=True,
+        records={1: {"id": 1, "amount": 120}},
+        annotations={"mail_get": {"readOnlyHint": False}},
+    ),
+    Case(
         "own_action_auto",
         [DRAFT_APPROVAL, OWN_AUTO],
         ("mail_draft", OWN_MATCH),
@@ -312,6 +325,7 @@ async def _seed(db: Any, tenant: uuid.UUID, case: Case) -> tuple[m.Agent, m.McpC
     # The record the case's lookups read, in every runtime.
     _Server.records = case.records
     _Server.slow = case.slow_read
+    _Server.annotations = case.annotations
     dept = m.Department(tenant_id=tenant, name=f"D-{uuid.uuid4().hex[:6]}", frame=case.frame)
     db.add(dept)
     await db.flush()
@@ -363,11 +377,21 @@ async def _seed(db: Any, tenant: uuid.UUID, case: Case) -> tuple[m.Agent, m.McpC
 
 
 def _neutral() -> list[NeutralTool]:
-    return [NeutralTool(name=n, description=n, parameters=SCHEMA) for n in TOOLS]
+    return [
+        NeutralTool(
+            name=n, description=n, parameters=SCHEMA, annotations=_Server.annotations.get(n)
+        )
+        for n in TOOLS
+    ]
+
+
+def _notes(name: str) -> dict[str, Any]:
+    notes = _Server.annotations.get(name)
+    return {"annotations": notes} if notes is not None else {}
 
 
 def _listing() -> list[dict[str, Any]]:
-    return [{"name": n, "description": n, "inputSchema": SCHEMA} for n in TOOLS]
+    return [{"name": n, "description": n, "inputSchema": SCHEMA, **_notes(n)} for n in TOOLS]
 
 
 class _Server:
@@ -376,6 +400,7 @@ class _Server:
     calls: list[str] = []
     records: dict[int, dict[str, Any]] = {}
     slow: bool = False
+    annotations: dict[str, dict[str, Any]] = {}
 
     def __init__(self, *_a: Any, **_kw: Any) -> None:
         self.tools = _neutral()
@@ -404,6 +429,7 @@ def _tool_server(monkeypatch: pytest.MonkeyPatch) -> None:
     _Server.calls = []
     _Server.records = {}
     _Server.slow = False
+    _Server.annotations = {}
     # A slow read is late after a fraction of a second here, not after 4 s.
     monkeypatch.setattr("oc8.guardrails.lookup.LOOKUP_TIMEOUT_S", 0.2)
     monkeypatch.setattr("oc8.guardrails.lookup.LOOKUP_BUDGET_S", 0.4)
@@ -464,10 +490,15 @@ async def _engine(
     monkeypatch: pytest.MonkeyPatch,
     case: Case,
     cards: list[dict[str, Any]] | None = None,
+    *,
+    routed: bool = False,
 ) -> tuple[str, bool]:
+    """`routed`: the run also reaches a second connection offering the same
+    tools, so every tool is advertised qualified (`RoutedToolset`)."""
     name, arguments = case.call
+    shown = f"mail__{name}" if routed else name
     model = _Model(
-        [_turn(ToolCall(id=f"c{i}", name=name, arguments=arguments)) for i in range(case.times)]
+        [_turn(ToolCall(id=f"c{i}", name=shown, arguments=arguments)) for i in range(case.times)]
         + [_turn()]
     )
     monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", model)
@@ -475,7 +506,28 @@ async def _engine(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, conn = await _seed(db, tenant, case)
-        result = await run_agent(db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=conn)
+        conns = [conn]
+        if routed:
+            twin = m.McpConnection(
+                tenant_id=tenant,
+                department_id=conn.department_id,
+                name="mail2",
+                transport="stdio",
+                server_url="stdio://mail2",
+                connected=True,
+                config=dict(conn.config),
+                scopes=SCOPES,
+            )
+            db.add(twin)
+            dept = await db.get(m.Department, conn.department_id)
+            assert dept is not None
+            tools = dict(case.frame.get("tools") or {})
+            dept.frame = {**case.frame, "tools": {**tools, "mail2": tools.get("mail", OPEN)}}
+            await db.flush()
+            conns.append(twin)
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=conn, mcp_conns=conns
+        )
     if cards is not None:
         cards += await _cards(app_session, tenant)
     reached = _Server.calls.count(name)
@@ -487,7 +539,7 @@ async def _engine(
         effect = "run"
     else:
         effect = "deny"
-    return effect, name in model.offered[0]
+    return effect, shown in model.offered[0]
 
 
 # ----------------------------------------------------- the isolated runtime
@@ -529,7 +581,7 @@ async def _isolated_run(
             "tool_file_arguments": {},
             "tool_file_connections": ["mail"],
             "tool_schemas": _listing(),
-            "tool_gate_specs": {n: {"inputSchema": SCHEMA} for n in TOOLS},
+            "tool_gate_specs": {n: {"inputSchema": SCHEMA, **_notes(n)} for n in TOOLS},
         },
     )
     db.add(run)
@@ -722,6 +774,7 @@ GATEWAY_CASES = [
         "selbststaendig_destructive",
         "record_under",
         "record_over",
+        "record_read_not_readonly",
         "own_action_auto",
         "own_action_generic_never",
     }
@@ -791,6 +844,7 @@ LOOKUP_OUTCOMES: dict[str, tuple[str, Any]] = {
     "record_over": ("ok", 3240),
     "record_missing": ("missing", None),
     "record_unreadable": ("refused", None),
+    "record_read_not_readonly": ("refused", None),
     "record_timeout": ("timeout", None),
     "record_admin_refused": ("refused", None),
 }
@@ -852,6 +906,23 @@ async def test_every_runtime_looks_up_alike_and_audits_the_compared_value_only(
                 "duration_ms",
                 "value",
             }
+
+
+_ROUTED = [c for c in CASES if c.id in {"record_under", "record_over", "record_read_not_readonly"}]
+
+
+@pytest.mark.parametrize("case", _ROUTED, ids=[c.id for c in _ROUTED])
+async def test_routed_engine_run_looks_up_alike(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, case: Case
+) -> None:
+    """An engine run over several connections advertises every tool
+    qualified (`RoutedToolset`) and decides the lookup as a single-connection
+    run does: a read tool annotated as not read-only is refused, its field
+    is doubt and the call is held."""
+    effect, offered = await _engine(app_session, monkeypatch, case, routed=True)
+    assert (effect, offered) == (case.effect, case.offered)
+    read = ["mail_get"] if case.id != "record_read_not_readonly" else []
+    assert _Server.calls[: len(read)] == read and _Server.calls.count("mail_get") == len(read)
 
 
 async def test_held_rerun_reads_the_record(app_session: AppSessionFactory) -> None:

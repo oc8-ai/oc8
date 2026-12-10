@@ -153,6 +153,25 @@ async def test_call_on_reaches_the_connections_own_session_by_real_name() -> Non
         await routed.call_on("mail", "get_record", {})
 
 
+def test_routed_toolset_keeps_each_tools_annotations() -> None:
+    """A routed run tiers a call and proves a lookup's read tool read-only
+    from the annotations its server listed: renaming must not drop them."""
+    from oc8.agent.tool_routing import RoutedToolset
+    from oc8.modelrouter.types import NeutralTool
+
+    notes = {"readOnlyHint": False, "destructiveHint": True}
+    tool = NeutralTool(name="get_record", description="", parameters={}, annotations=notes)
+    plain = NeutralTool(name="search", description="", parameters={})
+    routed = RoutedToolset(
+        {"odoo": _FakeSession("odoo"), "gitea": _FakeSession("gitea")},
+        {"odoo": [tool, plain], "gitea": [tool]},
+    )
+    by_name = {t.name: t for t in routed.tools}
+    assert by_name["odoo__get_record"].annotations == notes
+    assert by_name["gitea__get_record"].annotations == notes
+    assert by_name["search"].annotations is None
+
+
 def test_a_connection_tool_named_like_a_core_tool_is_always_qualified() -> None:
     """A bare core name must always mean the core tool. A connection's own
     `ask_user` is offered as `<connection>__ask_user` even when it is the only

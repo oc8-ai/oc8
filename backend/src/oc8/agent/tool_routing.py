@@ -205,6 +205,9 @@ class RoutedToolset:
                         name=advertised_of[(conn_name, tool.name)],
                         description=tool.description,
                         parameters=tool.parameters,
+                        # A call is tiered, and a lookup's read tool proven
+                        # read-only, from these: renaming keeps them.
+                        annotations=tool.annotations,
                         file_arguments=tool.file_arguments,
                     )
                 )
