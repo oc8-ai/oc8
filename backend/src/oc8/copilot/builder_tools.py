@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -28,6 +29,7 @@ from oc8.agent.control_tools import (
     _resolve_agent_actor,
 )
 from oc8.agent.harness.prompts import resolve_timezone
+from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.agents.repo import visible_agents
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_member, tenant_wide_read
@@ -118,12 +120,15 @@ _REFUSALS: dict[str, str] = {
         "for the decision before changing it"
     ),
     "board_spec_invalid": (
-        "the dashboard spec does not match the catalogue builder_options gives; "
+        "the dashboard spec does not match the catalogue builder_options gives "
+        "(section dashboards); "
         "check the datasets, fields, blocks and the keys they name"
     ),
     "board_builder_only": "dashboards are proposed with propose_agent or propose_board",
-    "board_unknown": "pick a dashboard from builder_options (boardId)",
-    "agent_unknown": "pick an agent from builder_options that may get a dashboard (agentId)",
+    "board_unknown": "pick a dashboard from builder_options, section dashboards (boardId)",
+    "agent_unknown": (
+        "pick an agent from builder_options, section dashboards, that may get a dashboard (agentId)"
+    ),
     "agent_other_department": "a dashboard can only be handed to an agent of its own department",
     "board_version_unknown": "that version does not exist; leave restoreVersion out",
     "board_changed": (
@@ -236,38 +241,380 @@ _MISSION_GUIDE = (
     "per period. Leave out what every agent is told anyway: read before "
     "changing, link records, report at the end."
 )
-#: Tool names listed per system and kind; the rest is counted, not dropped silently.
+#: Tool names listed per system and kind in `section="tools"`; the rest is
+#: counted, not dropped silently.
 _TOOLS_SHOWN = 40
+#: The same in the overview, which names a few and points at the tools section.
+_TOOLS_SHOWN_OVERVIEW = 6
+#: Usable systems named on one department's line; the rest is counted.
+_SYSTEMS_SHOWN = 12
+
+#: What `builder_options` may be asked for (its `section` argument).
+OVERVIEW = "overview"
+TOOLS = "tools"
+DASHBOARDS = "dashboards"
+SECTIONS: tuple[str, ...] = (OVERVIEW, TOOLS, DASHBOARDS)
+
+#: Room left for the step stamp and the preview the harness puts around a tool
+#: result (`agent.harness.pipeline`, C3), so the text is never spilled (C1).
+STAMP_MARGIN = 200
+#: The longest builder_options text. A spilled result costs the model extra
+#: turns paging through a file -- each a full round-trip -- so a large tenant's
+#: lists are cut instead and the model narrows them with `query`.
+OPTIONS_BUDGET = SPILL_THRESHOLD_CHARS - STAMP_MARGIN - 800
+#: Room the "+N more" line of a cut list takes.
+_MORE_ROOM = 110
+_MORE = "call builder_options with query (part of a name) to narrow the list"
+
+_FILTER_HINT = (
+    "Cut lists end with +N more: call builder_options with query (part of a "
+    "name or a system key) to narrow every list; section tools lists every tool "
+    "of the usable systems; section dashboards lists the agents that may get a "
+    "dashboard, the dashboards you may change and the dashboard spec catalogue."
+)
 
 
-def _tool_names(names: list[str]) -> str:
-    shown = ", ".join(one_line(n, 60) for n in sorted(names)[:_TOOLS_SHOWN]) or "-"
-    more = len(names) - _TOOLS_SHOWN
+def _tool_names(names: list[str], limit: int = _TOOLS_SHOWN) -> str:
+    shown = ", ".join(one_line(n, 60) for n in sorted(names)[:limit]) or "-"
+    more = len(names) - limit
     return f"{shown} (+{more} more)" if more > 0 else shown
 
 
-async def _tool_lines(db: AsyncSession, tenant_id: uuid.UUID, keys: set[str]) -> list[str]:
-    """What each usable system can do, so a mission names real steps. From
-    the plugin manifests; a system without one gets no line."""
+def _matches(query: str, *texts: str | None) -> bool:
+    """`query` is a case-insensitive part of one of `texts`; no query matches all."""
+    if not query:
+        return True
+    q = query.casefold()
+    return any(q in (t or "").casefold() for t in texts)
+
+
+def _fit(blocks: list[list[str]], budget: int) -> list[list[str]]:
+    """Cut each block of list lines to its share of `budget` -- max-min fair:
+    every block gets an equal share and a block needing less leaves the rest
+    to the others. A cut block ends with a line counting what it left out."""
+    sizes = [sum(len(line) + 1 for line in block) for block in blocks]
+    allowance = [0] * len(blocks)
+    remaining = max(budget, 0)
+    order = sorted(range(len(blocks)), key=lambda i: sizes[i])
+    for done, i in enumerate(order):
+        share = remaining // (len(order) - done)
+        allowance[i] = min(sizes[i], share)
+        remaining -= allowance[i]
+    out: list[list[str]] = []
+    for block, size, allowed in zip(blocks, sizes, allowance, strict=True):
+        if size <= allowed:
+            out.append(block)
+            continue
+        kept: list[str] = []
+        used = 0
+        for line in block:
+            if used + len(line) + 1 > allowed - _MORE_ROOM:
+                break
+            kept.append(line)
+            used += len(line) + 1
+        kept.append(f"- +{len(block) - len(kept)} more: {_MORE}")
+        out.append(kept)
+    return out
+
+
+@dataclass(frozen=True)
+class _Department:
+    """One department a proposal may land in, as builder_options lists it."""
+
+    id: uuid.UUID
+    name: str
+    mine: bool
+    how: str
+    usable: tuple[str, ...]
+    #: (system key, why it is not usable yet)
+    missing: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class _Options:
+    """What the member may choose -- gathered once, rendered per section."""
+
+    new_department: str
+    departments: list[_Department]
+    #: system key -> (read tool names, change tool names)
+    tools: dict[str, tuple[list[str], list[str]]]
+    models: list[tuple[uuid.UUID, str]]
+    skills: list[tuple[uuid.UUID | None, str]]
+    schedule: str
+
+
+#: From this many departments on, what every one of them has is written once.
+_SHARED_FROM = 3
+#: Stands for the shared systems on a department's line.
+_SHARED = "shared"
+
+
+def _system_list(keys: list[str], limit: int) -> str:
+    shown = ", ".join(keys[:limit])
+    return f"{shown} (+{len(keys) - limit} more)" if len(keys) > limit else shown
+
+
+def _department_lines(departments: list[_Department], query: str) -> tuple[list[str], list[str]]:
+    """The department lines, and what they refer to: the systems every listed
+    department shares and the legend of why systems are not usable yet. Both
+    are written once -- the same systems and the same few reasons otherwise
+    repeat on every department's line."""
+    listed = [
+        d for d in departments if _matches(query, d.name, *d.usable, *(k for k, _ in d.missing))
+    ]
+    shared_usable: set[str] = set()
+    shared_missing: set[tuple[str, str]] = set()
+    if len(listed) >= _SHARED_FROM:
+        shared_usable = set.intersection(*(set(d.usable) for d in listed))
+        shared_missing = set.intersection(*(set(d.missing) for d in listed))
+    reasons: dict[str, int] = {}
+
+    def missing_refs(pairs: list[tuple[str, str]]) -> list[str]:
+        return [
+            f"{one_line(key, 60)} [{reasons.setdefault(why, len(reasons) + 1)}]"
+            for key, why in pairs
+        ]
+
+    refers: list[str] = []
+    if shared_usable or shared_missing:
+        usable = sorted(one_line(k, 60) for k in shared_usable) or ["none"]
+        missing = missing_refs(sorted(shared_missing)) or ["-"]
+        refers.append(
+            f'"{_SHARED}" on a department line stands for: connected systems '
+            f"{_system_list(usable, 40)}; not usable yet {_system_list(missing, 40)}"
+        )
     lines = []
-    for key in sorted(keys):
-        scopes = await system_tool_scopes(db, tenant_id=tenant_id, key=key)
-        reads = scopes.get("read", [])
-        changes = [name for scope, names in scopes.items() if scope != "read" for name in names]
-        if reads or changes:
-            lines.append(f"- {one_line(key, 60)} | {_tool_names(reads)} | {_tool_names(changes)}")
-    if not lines:
-        return []
-    return ["Tools per system (system | reads | changes):", *lines]
+    for dept in listed:
+        own = [one_line(k, 60) for k in dept.usable if k not in shared_usable]
+        usable_col = ([_SHARED] if shared_usable else []) + own
+        own_missing = missing_refs([p for p in dept.missing if p not in shared_missing])
+        missing_col = ([_SHARED] if shared_missing else []) + own_missing
+        mine = " (their department)" if dept.mine else ""
+        lines.append(
+            f"- {dept.id} | {one_line(dept.name, 80)}{mine} | {dept.how} | "
+            f"{_system_list(usable_col, _SYSTEMS_SHOWN) or 'none'} | "
+            f"{_system_list(missing_col, _SYSTEMS_SHOWN) or '-'}"
+        )
+    if reasons:
+        refers.append("Why a system is not usable yet:")
+        refers.extend(f"[{n}] {one_line(why, 200)}" for why, n in reasons.items())
+    return lines, refers
 
 
-async def _board_lines(
+def _tools_lines(options: _Options, query: str, limit: int) -> list[str]:
+    lines = []
+    for key in sorted(options.tools):
+        reads, changes = options.tools[key]
+        if query and not _matches(query, key):
+            # A query naming a tool keeps the system with the matching tools only.
+            reads = [n for n in reads if _matches(query, n)]
+            changes = [n for n in changes if _matches(query, n)]
+            if not reads and not changes:
+                continue
+        lines.append(
+            f"- {one_line(key, 60)} | {_tool_names(reads, limit)} | {_tool_names(changes, limit)}"
+        )
+    return lines
+
+
+#: A titled list in a builder_options text: (header, lines, may be cut).
+_Block = tuple[str, list[str], bool]
+
+
+def _render(head: list[str], blocks: list[_Block], tail: list[str], budget: int) -> str:
+    """`head`, the blocks (an empty header writes none) -- those that may be
+    cut sharing what `budget` leaves -- and `tail`, fenced. A block without
+    lines is left out unless it may be cut (a list the model should see empty)."""
+    present = [b for b in blocks if b[1] or b[2]]
+    fixed = (
+        sum(len(line) + 1 for line in head)
+        + sum(len(h) + 1 for h, _, _ in present if h)
+        + sum(len(line) + 1 for _, lines, cut in present if not cut for line in lines)
+        + sum(len(line) + 1 for line in tail)
+        + len(fence("", tag="builder_options"))
+    )
+    fitted = iter(_fit([lines for _, lines, cut in present if cut], budget - fixed))
+    out = list(head)
+    for header, lines, cut in present:
+        if header:
+            out.append(header)
+        out.extend(next(fitted) if cut else lines)
+    out.extend(tail)
+    return fence("\n".join(out), tag="builder_options")
+
+
+def _render_overview(options: _Options, query: str, budget: int) -> str:
+    departments, refers = _department_lines(options.departments, query)
+    models = [
+        f"- {mid} | {one_line(label, 80)}"
+        for mid, label in options.models
+        if _matches(query, label)
+    ]
+    skills = [
+        f"- {sid} | {one_line(name, 80)}" for sid, name in options.skills if _matches(query, name)
+    ]
+    tools = _tools_lines(options, query, _TOOLS_SHOWN_OVERVIEW)
+    head = [options.new_department]
+    if query:
+        head.append(f"Filtered by query: {query}")
+    blocks: list[_Block] = [
+        (
+            "Departments (id | name | how | connected systems | not usable yet [why]):",
+            departments,
+            True,
+        ),
+        # Short, and the department lines refer to it: never cut.
+        ("", refers, False),
+        ("Models (modelConfigId | label):", models, True),
+        ("Skills (skillVersionId | name):", skills, True),
+    ]
+    if tools:
+        blocks.append(("Tools per system (system | reads | changes):", tools, True))
+    return _render(head, blocks, [options.schedule, _FILTER_HINT, _MISSION_GUIDE], budget)
+
+
+async def _gather_options(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     actor: AgentActor,
     authority: Authority,
-) -> list[str]:
+    with_tools: bool,
+) -> _Options:
+    departments, _total = await visible_departments(
+        db, scope=actor.scope, tenant_wide=_reads_every_department(authority)
+    )
+    if may_create_department(authority):
+        how = (
+            "create directly"
+            if may_create_agent(authority, actor.scope, None)
+            else "needs approval"
+        )
+        new_department = (
+            "New department: allowed (newDepartment instead of departmentId, "
+            f"{how}) -- only when the agent clearly belongs to none of these"
+        )
+    else:
+        new_department = (
+            "New department: not allowed for this person -- pick the best-fitting "
+            "department below and say why"
+        )
+    own = actor.scope.viewable
+    usable: set[str] = set()
+    listed: list[_Department] = []
+    for dept in sorted(departments, key=lambda d: d.name.lower()):
+        if not actor.scope.may_view(dept.id):
+            # Only where a proposal may land (create_builder_proposal's check).
+            continue
+        systems = await department_systems(db, tenant_id=tenant_id, department=dept)
+        usable.update(s.key for s in systems if s.usable)
+        listed.append(
+            _Department(
+                id=dept.id,
+                name=dept.name,
+                mine=dept.id in own,
+                how=(
+                    "create directly"
+                    if may_create_agent(authority, actor.scope, dept.id)
+                    else "needs approval"
+                ),
+                usable=tuple(s.key for s in systems if s.usable),
+                missing=tuple((s.key, s.missing) for s in systems if s.missing),
+            )
+        )
+    # Their own departments first: a cut list keeps the likeliest home.
+    listed.sort(key=lambda d: not d.mine)
+    tools: dict[str, tuple[list[str], list[str]]] = {}
+    if with_tools:
+        for key in sorted(usable):
+            scopes = await system_tool_scopes(db, tenant_id=tenant_id, key=key)
+            reads = scopes.get("read", [])
+            changes = [n for scope, names in scopes.items() if scope != "read" for n in names]
+            if reads or changes:
+                tools[key] = (reads, changes)
+    model_ids = await chat_enabled_model_ids(db, tenant_id=tenant_id)
+    models = (
+        (await db.execute(select(m.ModelConfig).where(m.ModelConfig.id.in_(model_ids))))
+        .scalars()
+        .all()
+        if model_ids
+        else []
+    )
+    skills = (
+        (
+            await db.execute(
+                select(m.Skill)
+                .where(
+                    m.Skill.tenant_id == tenant_id,
+                    m.Skill.deleted_at.is_(None),
+                    m.Skill.current_version_id.is_not(None),
+                )
+                .order_by(m.Skill.name)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return _Options(
+        new_department=new_department,
+        departments=listed,
+        tools=tools,
+        models=[
+            (mc.id, mc.display_name or mc.model)
+            for mc in sorted(models, key=lambda c: (c.display_name or c.model).lower())
+        ],
+        skills=[(s.current_version_id, s.name) for s in skills],
+        schedule=await _schedule_line(db, tenant_id),
+    )
+
+
+async def builder_options_text(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor: AgentActor,
+    token_role: str | None,
+    section: str = OVERVIEW,
+    query: str = "",
+    budget: int = OPTIONS_BUDGET,
+) -> str:
+    """What the member may choose, fenced: department, system, model and skill
+    names are tenant data, never instructions (Ruling 38). Systems are the
+    usable ones only (Ruling A12) -- exactly what a proposal may select.
+
+    At most `budget` characters, so the harness never spills it to a file
+    (C1): long lists are cut and counted, and `query` narrows them. The
+    overview carries every id a plain propose_agent needs; `section` "tools"
+    lists every tool of the usable systems, "dashboards" what propose_board
+    and a proposal's board need."""
+    authority = await authority_for_member(db, actor.member, token_role=token_role)
+    query = one_line(query, 80) if query else ""
+    if section == DASHBOARDS:
+        return await _dashboards_text(
+            db, tenant_id=tenant_id, actor=actor, authority=authority, query=query, budget=budget
+        )
+    options = await _gather_options(
+        db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
+    )
+    if section == TOOLS:
+        head = ["Every tool of the usable systems."]
+        if query:
+            head.append(f"Filtered by query: {query}")
+        tools = _tools_lines(options, query, _TOOLS_SHOWN)
+        block = ("Tools per system (system | reads | changes):", tools, True)
+        return _render(head, [block], [], budget)
+    return _render_overview(options, query, budget)
+
+
+async def _dashboards_text(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor: AgentActor,
+    authority: Authority,
+    query: str,
+    budget: int,
+) -> str:
     """The agents the member may give a dashboard and the dashboards they may
     change -- exactly where they may edit the producing agent (§6.6) -- and
     the spec catalogue. Agents and boards by their own reach, `agent:view`
@@ -275,26 +622,31 @@ async def _board_lines(
     tenant_wide = _reads_every_agent(authority)
     agents, _total = await visible_agents(db, scope=actor.scope, tenant_wide=tenant_wide)
     names: dict[uuid.UUID | None, str] = {a.id: a.name for a in agents}
-    lines = ["Agents you may give a dashboard (agentId | name):"]
-    lines.extend(
+    agent_lines = [
         f"- {a.id} | {one_line(a.name, 80)}"
         for a in sorted(agents, key=lambda a: a.name.lower())
-        if may_create_agent(authority, actor.scope, a.department_id)
-    )
+        if may_create_agent(authority, actor.scope, a.department_id) and _matches(query, a.name)
+    ]
     boards = await visible_boards(
         db, scope=actor.scope, tenant_wide=tenant_wide, tenant_id=tenant_id
     )
-    lines.append("Dashboards you may change (boardId | title | agent | version):")
-    lines.extend(
+    board_lines = [
         f"- {b.id} | {one_line(b.title, 80)} | {one_line(names.get(b.agent_id, '-'), 80)} "
         f"| {b.spec_version}"
         for b in boards
         if may_create_agent(authority, actor.scope, b.department_id)
-    )
+        and _matches(query, b.title, names.get(b.agent_id))
+    ]
     artifact = await tenant_has_capability(tenant_id, ENTERPRISE_CANVAS)
-    lines.append(_CATALOGUE + (_ARTIFACT_BLOCK if artifact else "") + ". " + _ADDITIVE)
-    lines.append(_DESIGN)
-    return lines
+    agents_header = "Agents you may give a dashboard (agentId | name):"
+    boards_header = "Dashboards you may change (boardId | title | agent | version):"
+    head = [f"Filtered by query: {query}"] if query else []
+    return _render(
+        head,
+        [(agents_header, agent_lines, True), (boards_header, board_lines, True)],
+        [_CATALOGUE + (_ARTIFACT_BLOCK if artifact else "") + ". " + _ADDITIVE, _DESIGN],
+        budget,
+    )
 
 
 def _reads_every_agent(authority: Authority) -> bool:
@@ -319,93 +671,6 @@ async def _department_frame(
     if dept is None or dept.tenant_id != tenant_id or not isinstance(dept.frame, dict):
         return None
     return dept.frame
-
-
-async def builder_options_text(
-    db: AsyncSession, *, tenant_id: uuid.UUID, actor: AgentActor, token_role: str | None
-) -> str:
-    """What the member may choose, fenced: department, system, model and skill
-    names are tenant data, never instructions (Ruling 38). Systems are the
-    usable ones only (Ruling A12) -- exactly what a proposal may select."""
-    authority = await authority_for_member(db, actor.member, token_role=token_role)
-    departments, _total = await visible_departments(
-        db, scope=actor.scope, tenant_wide=_reads_every_department(authority)
-    )
-    if may_create_department(authority):
-        how = (
-            "create directly"
-            if may_create_agent(authority, actor.scope, None)
-            else "needs approval"
-        )
-        new_department = (
-            "New department: allowed (newDepartment instead of departmentId, "
-            f"{how}) -- only when the agent clearly belongs to none of these"
-        )
-    else:
-        new_department = (
-            "New department: not allowed for this person -- pick the best-fitting "
-            "department below and say why"
-        )
-    lines = [
-        new_department,
-        "Departments (id | name | how | connected systems | not usable yet, and why):",
-    ]
-    own = actor.scope.viewable
-    usable: set[str] = set()
-    for dept in sorted(departments, key=lambda d: d.name.lower()):
-        if not actor.scope.may_view(dept.id):
-            # Only where a proposal may land (create_builder_proposal's check).
-            continue
-        how = (
-            "create directly"
-            if may_create_agent(authority, actor.scope, dept.id)
-            else "needs approval"
-        )
-        systems = await department_systems(db, tenant_id=tenant_id, department=dept)
-        usable.update(s.key for s in systems if s.usable)
-        mine = " (their department)" if dept.id in own else ""
-        listed = ", ".join(one_line(s.key, 60) for s in systems if s.usable) or "none"
-        missing = (
-            "; ".join(f"{one_line(s.key, 60)}: {s.missing}" for s in systems if s.missing) or "-"
-        )
-        lines.append(
-            f"- {dept.id} | {one_line(dept.name, 80)}{mine} | {how} | {listed} | {missing}"
-        )
-    lines.extend(await _tool_lines(db, tenant_id, usable))
-    model_ids = await chat_enabled_model_ids(db, tenant_id=tenant_id)
-    models = (
-        (await db.execute(select(m.ModelConfig).where(m.ModelConfig.id.in_(model_ids))))
-        .scalars()
-        .all()
-        if model_ids
-        else []
-    )
-    lines.append("Models (modelConfigId | label):")
-    lines.extend(
-        f"- {mc.id} | {one_line(mc.display_name or mc.model, 80)}"
-        for mc in sorted(models, key=lambda c: (c.display_name or c.model).lower())
-    )
-    skills = (
-        (
-            await db.execute(
-                select(m.Skill)
-                .where(
-                    m.Skill.tenant_id == tenant_id,
-                    m.Skill.deleted_at.is_(None),
-                    m.Skill.current_version_id.is_not(None),
-                )
-                .order_by(m.Skill.name)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    lines.append("Skills (skillVersionId | name):")
-    lines.extend(f"- {s.current_version_id} | {one_line(s.name, 80)}" for s in skills)
-    lines.append(await _schedule_line(db, tenant_id))
-    lines.extend(await _board_lines(db, tenant_id=tenant_id, actor=actor, authority=authority))
-    lines.append(_MISSION_GUIDE)
-    return fence("\n".join(lines), tag="builder_options")
 
 
 async def _schedule_line(db: AsyncSession, tenant_id: uuid.UUID) -> str:
@@ -553,17 +818,33 @@ async def execute_builder_tool(
             },
         )
         await db.flush()
+        intro = f"Agent mode is on for this conversation. {AGENT.instruction}\n\n"
         options = await builder_options_text(
-            db, tenant_id=tenant_id, actor=actor, token_role=token_role
+            db,
+            tenant_id=tenant_id,
+            actor=actor,
+            token_role=token_role,
+            # The whole result stays under the spill threshold: the options
+            # get what the mode's instruction leaves.
+            budget=SPILL_THRESHOLD_CHARS - STAMP_MARGIN - len(intro),
         )
-        return ControlOutcome(
-            output=f"Agent mode is on for this conversation. {AGENT.instruction}\n\n{options}"
-        )
+        return ControlOutcome(output=intro + options)
 
     if tc.name == BUILDER_OPTIONS.name:
+        section = tc.arguments.get("section") or OVERVIEW
+        if section not in SECTIONS:
+            return ControlOutcome(
+                output="ERROR: section is one of " + ", ".join(SECTIONS) + ", or left out"
+            )
+        query = tc.arguments.get("query")
         return ControlOutcome(
             output=await builder_options_text(
-                db, tenant_id=tenant_id, actor=actor, token_role=token_role
+                db,
+                tenant_id=tenant_id,
+                actor=actor,
+                token_role=token_role,
+                section=str(section),
+                query=query.strip() if isinstance(query, str) else "",
             )
         )
 
