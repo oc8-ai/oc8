@@ -584,6 +584,8 @@ async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
         outcome=outcome,
         result=table,
         error=error,
+        reason=error,
+        reason_source="error",
     )
 
 

@@ -141,6 +141,9 @@ async def _record(
     error: str | None = None,
     *,
     expect: dict[str, str] | None = None,
+    reason: str | None = None,
+    reason_source: str | None = None,
+    repeatable: bool = True,
 ) -> None:
     try:
         await record_outcome(
@@ -149,6 +152,9 @@ async def _record(
             stage_id=stage_id,
             outcome=outcome,
             error=error,
+            reason=reason,
+            reason_source=reason_source,
+            repeatable=repeatable,
             expect=expect,
         )
     except FlowSpecError as exc:
@@ -172,7 +178,19 @@ async def record_decision(db: AsyncSession, approval: m.ApprovalRequest) -> None
         return
     # Checked again under the run's lock: the stage may have been sent back
     # for another round (and wait for a new card) meanwhile.
-    await _record(db, flow_run_id, stage_id, outcome, expect={"approval_id": str(approval.id)})
+    decided = approval.status != "expired"
+    await _record(
+        db,
+        flow_run_id,
+        stage_id,
+        outcome,
+        expect={"approval_id": str(approval.id)},
+        # Only a person's answer has a reason and may send the run back: a card
+        # that ran out of time settles `rejected` the normal way.
+        reason=approval.reason if decided else None,
+        reason_source="approval",
+        repeatable=decided,
+    )
 
 
 def after_commit_record(db: AsyncSession, approval: m.ApprovalRequest) -> None:
@@ -360,6 +378,7 @@ async def sweep_flow_approval_stages(db: AsyncSession) -> None:
                     "failed",
                     CARD_GONE,
                     expect={"approval_id": approval_id},
+                    repeatable=False,
                 )
             elif approval.status in _OUTCOME:
                 await record_decision(db, approval)

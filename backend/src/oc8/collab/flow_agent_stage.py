@@ -247,7 +247,13 @@ async def _fail(
         return
     try:
         await record_outcome(
-            db, flow_run_id=flow_run_id, stage_id=stage_id, outcome="failed", error=error
+            db,
+            flow_run_id=flow_run_id,
+            stage_id=stage_id,
+            outcome="failed",
+            error=error,
+            reason=error,
+            reason_source="error",
         )
     except FlowSpecError:
         # The stored spec no longer parses: the engine cannot settle by it,
@@ -555,7 +561,14 @@ async def _settle_attempt(
         )
         return
     await record_outcome(
-        db, flow_run_id=flow_run_id, stage_id=stage_id, outcome=outcome, result=result, error=error
+        db,
+        flow_run_id=flow_run_id,
+        stage_id=stage_id,
+        outcome=outcome,
+        result=result,
+        error=error,
+        reason=error,
+        reason_source="error",
     )
 
 

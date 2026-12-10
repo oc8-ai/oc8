@@ -533,6 +533,7 @@ async def _apply_outcome(
     result: dict[str, Any] | None = None,
     error: str | None = None,
     reason: str | None = None,
+    reason_source: str | None = None,
     repeatable: bool = True,
 ) -> None:
     fields: dict[str, Any] = {"kind": stage.kind, "status": outcome}
@@ -543,7 +544,7 @@ async def _apply_outcome(
     set_stage(run, stage.id, **fields)
     if repeatable and _repeats(stage, outcome, run):
         # Recorded first, so the round's history shows how it ended.
-        source = "approval" if stage.kind == "approval" else "error"
+        source = reason_source or ("approval" if stage.kind == "approval" else "error")
         why = reason if reason is not None else (error or "")
         if await _go_back(db, run, spec, stage, why, source):
             return
@@ -586,6 +587,7 @@ async def record_outcome(
     result: dict[str, Any] | None = None,
     error: str | None = None,
     reason: str | None = None,
+    reason_source: str | None = None,
     repeatable: bool = True,
     expect: Mapping[str, str] | None = None,
 ) -> None:
@@ -637,6 +639,7 @@ async def record_outcome(
         result=result,
         error=error,
         reason=reason,
+        reason_source=reason_source,
         repeatable=repeatable,
     )
 

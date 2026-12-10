@@ -6,11 +6,12 @@ round decide nothing. A scripted model stands in for the real one."""
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from oc8 import models as m
 from oc8.batches import driver
@@ -104,11 +105,13 @@ async def _finish(
     return await _reload(app_session, run)
 
 
-async def _reject(app_session: AppSessionFactory, run: m.FlowRun, stage_id: str) -> m.FlowRun:
+async def _reject(
+    app_session: AppSessionFactory, run: m.FlowRun, stage_id: str, reason: str | None = None
+) -> m.FlowRun:
     """A person rejects the stage's current card."""
     card = await _card(app_session, run, stage_id)
     assert card.department_id is not None
-    await _decide(app_session, card, card.department_id, "reject")
+    await _decide(app_session, card, card.department_id, "reject", reason)
     await _idle()
     return await _reload(app_session, run)
 
@@ -663,3 +666,84 @@ async def test_back_to_skipped_in_the_new_round_settles_the_outcome(
     assert stage_state(run, "finance")["round"] == 2
     assert run.status == "rejected"
     assert run.context[REPEAT_KEY]["finance"]["round"] == 2
+
+
+# --- reason ------------------------------------------------------------------
+
+
+async def test_decided_rejection_note_reaches_the_rerun_instruction(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router = _Scripted([_submits({"amount": 7}), _says("Drafted.")])
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: router)
+    monkeypatch.setattr(get_settings(), "agent_isolation", False, raising=False)
+
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        stages = _offer(agent)
+        stages[0]["agent"]["instruction"] = "Draft it. Feedback: {{repeat.reason}}"
+        return stages
+
+    _agent, run = await _start(app_session, build)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _reject(app_session, run, "finance", "Preis zu hoch")
+
+    assert run.context[REPEAT_KEY]["finance"]["reason"] == "Preis zu hoch"
+    entry = run.context[HISTORY_KEY]["finance"][-1]
+    assert (entry["reason"], entry["reason_source"]) == ("Preis zu hoch", "approval")
+    second = await _stage_run(app_session, run, "draft")
+    assert "Feedback: Preis zu hoch" in second.context["task"]
+    await _execute(second)
+    prompt = "\n".join(str(msg.content) for msg in router.requests[0].messages)
+    assert "Feedback: Preis zu hoch" in prompt
+
+
+async def test_expired_card_settles_rejected_without_repeat(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, run = await _start(app_session, _offer)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    card = await _card(app_session, run, "finance")
+    async with app_session(run.tenant_id) as db:
+        await db.execute(
+            update(m.ApprovalRequest)
+            .where(m.ApprovalRequest.id == card.id)
+            .values(expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+        )
+    async with app_session(run.tenant_id) as db:
+        await flow_approval_stage.expire_due_flow_approvals(db)
+    await _idle()
+    run = await _reload(app_session, run)
+
+    assert (await _card(app_session, run, "finance")).status == "expired"
+    assert stage_state(run, "finance")["status"] == "rejected"
+    assert run.status == "rejected"
+    assert REPEAT_KEY not in run.context
+    assert HISTORY_KEY not in run.context
+
+
+async def test_agent_failure_reason_is_its_error(app_session: AppSessionFactory) -> None:
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        return [
+            _agent_stage("draft", agent.id),
+            _agent_stage("review", agent.id, after="draft.completed", repeat=_rule(when="failed")),
+        ]
+
+    _agent, run = await _start(app_session, build)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    review = await _stage_run(app_session, run, "review")
+    await _fail_run(app_session, review, "The model is unavailable")
+    await _idle()
+    run = await _reload(app_session, run)
+
+    assert run.context[REPEAT_KEY]["review"]["reason"] == "The model is unavailable"
+    (entry,) = run.context[HISTORY_KEY]["review"]
+    assert (entry["reason"], entry["reason_source"]) == ("The model is unavailable", "error")
+
+
+async def test_reason_is_capped(app_session: AppSessionFactory) -> None:
+    _agent, run = await _start(app_session, _offer)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _reject(app_session, run, "finance", "n" * 5000)
+
+    assert run.context[REPEAT_KEY]["finance"]["reason"] == "n" * REPEAT_REASON_CHARS
+    assert len(run.context[HISTORY_KEY]["finance"][-1]["reason"]) == REPEAT_REASON_CHARS
