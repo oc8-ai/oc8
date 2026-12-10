@@ -54,8 +54,8 @@ from oc8.agent.control_tools import (
 )
 from oc8.agent.elicitation import ElicitationNeeded
 from oc8.agent.engine import _authorize, _call_sig
-from oc8.agent.harness.stages.b_authorize import is_core_call
-from oc8.agent.harness.stages.b_risk_tier import classify_tier
+from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call
+from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
     record_limit_refusal,
     reserve_usage,
@@ -124,7 +124,9 @@ from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
 from oc8.edition.tools import EditionOffer, edition_offer
+from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
+from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.runtime import GuardrailContext
 from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
@@ -867,6 +869,123 @@ async def _run_task(db: DbSession, run: m.AgentRun, *, no_task: str) -> m.Task |
     return task
 
 
+def advertised_as(context: Mapping[str, Any], connection: str, tool: str) -> str:
+    """The name the run's last listing advertised `tool` of `connection`
+    under (`tool_routes`); the tool's own name without a routing table."""
+    routes = context.get("tool_routes")
+    if isinstance(routes, Mapping):
+        for name, pair in routes.items():
+            if isinstance(pair, list) and pair == [connection, tool]:
+                return str(name)
+    return tool
+
+
+async def pool_record_values(
+    db: DbSession,
+    *,
+    run: m.AgentRun,
+    agent: m.Agent,
+    conn: m.McpConnection | None,
+    guardrails: GuardrailContext,
+    tool: str,
+    arguments: dict[str, Any],
+    tier: RiskTier,
+    value_spec: dict[str, Any] | None,
+    attribute_specs: Sequence[dict[str, Any]],
+    annotations_of: guardrail_lookup.AnnotationsOf,
+) -> Mapping[tuple[str, str], FieldValue]:
+    """What the agent's rules in effect compare of the record a connection
+    call acts on, read before the call is decided (`oc8.guardrails.lookup`)
+    through the connection's pooled session -- the one the call itself uses
+    -- with the read tool's own account. No read at all when no rule reads a
+    record for the call. Audited once per call; nothing read is returned to
+    the model, kept as a run file or written to the transcript. Shared by
+    the gateway and the isolated runtime's `/tool` and held re-run.
+    `value_spec` and `attribute_specs` are the ones the call itself is gated
+    with, so a read is gated alike."""
+    if conn is None or agent.is_tenant_assistant:
+        return NO_RECORD_VALUES
+    scopes = _manifest_scopes(conn)
+    right = required_right(tool, scopes)
+    plan = guardrail_lookup.planned(
+        guardrails, connection=conn.name, tool=tool, tier=tier, right=right, arguments=arguments
+    )
+    if not plan:
+        return NO_RECORD_VALUES
+    cfg = _cfg(conn)
+    # Each read's launch environment is resolved here, on this request's
+    # session, before any read starts: a read cut off at its deadline is
+    # abandoned, and must not be left holding the session. Asks nobody for an
+    # account (`record=False`): a read without one is doubt.
+    launches: dict[str, McpLaunchEnv | None] = {}
+    for cp, _rule_ids, _boolean in plan:
+        if cp.read_tool in launches or not isinstance(
+            guardrail_lookup.read_request(cp, arguments), guardrail_lookup.ReadRequest
+        ):
+            continue
+        try:
+            launches[cp.read_tool] = await run_mcp_env(
+                db, run=run, conn=conn, tool=cp.read_tool, record=False
+            )
+        except Exception as exc:
+            logger.warning(
+                "guardrail lookup on %s has no launch environment: %s",
+                conn.name,
+                type(exc).__name__,
+            )
+            launches[cp.read_tool] = None
+
+    async def _read(read_tool: str, read_arguments: dict[str, Any]) -> str:
+        launch = launches.get(read_tool)
+        if launch is None:
+            raise RuntimeError("no launch environment for the lookup")
+        env = launch.env
+        command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+        return await mcp_pool.call(
+            conn.id,
+            command=command,
+            args=args,
+            env=env,
+            tool=read_tool,
+            arguments=read_arguments,
+            transport=conn.transport,
+            server_url=conn.server_url or "",
+            headers=resolve_auth_header(cfg, env),
+            http_tools=list(cfg.get("http_tools", [])),
+            login=resolve_http_login(cfg, env),
+            reusable=launch.reusable,
+            # No run files: binary content of a read is never kept.
+            files=None,
+        )
+
+    values, results = await guardrail_lookup.resolve_record_facts(
+        guardrails,
+        tenant_id=run.tenant_id,
+        agent_id=agent.id,
+        connection=conn.name,
+        tool=tool,
+        tier=tier,
+        right=right,
+        arguments=arguments,
+        scopes=scopes,
+        config=cfg,
+        annotations_of=annotations_of,
+        value_spec=value_spec,
+        attribute_specs=attribute_specs,
+        call_read=_read,
+    )
+    await guardrail_lookup.audit_lookups(
+        db,
+        results,
+        tenant_id=run.tenant_id,
+        agent_id=agent.id,
+        run_id=run.id,
+        connection=conn.name,
+        tool=tool,
+    )
+    return values
+
+
 def _authorize_unbound(
     agent: m.Agent,
     tc: ToolCall,
@@ -881,7 +1000,8 @@ def _authorize_unbound(
 ) -> Decision:
     """The PEP for a tool that belongs to no connection (delegate_task, an
     edition tool): no scopes and no connection key -- the checks that matter
-    for it (self, real id, depth; the edition offer) are inside _authorize."""
+    for it (self, real id, depth; the edition offer) are inside _authorize.
+    No lookup: it belongs to no connection, so no record field applies."""
     return _authorize(
         agent,
         tc,
@@ -1356,6 +1476,33 @@ async def _call_tool(
         arguments=tc.arguments,
         core=is_core_call(tc.name, routed=routed),
     )
+    attribute_specs = _manifest_guardrail_attributes(conn)
+
+    def _read_annotations(read_tool: str) -> Mapping[str, Any] | None:
+        """A read tool's annotations as the listing showed them (`_gate_spec`,
+        under the name it was advertised as)."""
+        shown = advertised_as(run.context, connection or "", read_tool)
+        return _gate_spec(run.context, shown).get("annotations")
+
+    # The record the rules compare is read first, on the arguments decided
+    # below.
+    record_values = (
+        await pool_record_values(
+            db,
+            run=run,
+            agent=agent,
+            conn=conn,
+            guardrails=guardrails,
+            tool=tc.name,
+            arguments=tc.arguments,
+            tier=call_tier,
+            value_spec=value_spec,
+            attribute_specs=attribute_specs,
+            annotations_of=_read_annotations,
+        )
+        if conn is not None and file_refusal is None and not is_core_call(tc.name, routed=routed)
+        else NO_RECORD_VALUES
+    )
     decision = _authorize(
         agent,
         tc,
@@ -1376,10 +1523,11 @@ async def _call_tool(
         connection_key=conn.name if conn is not None else None,
         tool_scopes=scopes,
         value_spec=value_spec,
-        guardrail_attribute_specs=_manifest_guardrail_attributes(conn),
+        guardrail_attribute_specs=attribute_specs,
         chat_mode=mode_from_context(run.context),
         edition_offer=edition,
         routed=routed,
+        record_values=record_values,
     )
     if file_refusal is not None and decision.effect is not Effect.DENY:
         # Refused before it is held: an approval of a call that cannot run

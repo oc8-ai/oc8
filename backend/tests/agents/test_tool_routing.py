@@ -134,6 +134,25 @@ async def test_routed_toolset_qualifies_a_collision() -> None:
     assert gitea.called == [("create_issue", {})]
 
 
+@pytest.mark.asyncio
+async def test_call_on_reaches_the_connections_own_session_by_real_name() -> None:
+    """A record lookup reads through the connection's own session, by the
+    tool's real name, whatever name the model was offered."""
+    from oc8.agent.tool_routing import RoutedToolset
+    from oc8.modelrouter.types import NeutralTool
+
+    odoo = _FakeSession("odoo")
+    gitea = _FakeSession("gitea")
+    tool = NeutralTool(name="get_record", description="", parameters={})
+    routed = RoutedToolset({"odoo": odoo, "gitea": gitea}, {"odoo": [tool], "gitea": [tool]})
+    assert await routed.call_on("gitea", "get_record", {"id": 1}) == "gitea:get_record"
+    assert odoo.called == [] and gitea.called == [("get_record", {"id": 1})]
+    assert routed.advertised("odoo", "get_record") == "odoo__get_record"
+    assert routed.advertised("odoo", "nope") is None
+    with pytest.raises(RuntimeError):
+        await routed.call_on("mail", "get_record", {})
+
+
 def test_a_connection_tool_named_like_a_core_tool_is_always_qualified() -> None:
     """A bare core name must always mean the core tool. A connection's own
     `ask_user` is offered as `<connection>__ask_user` even when it is the only

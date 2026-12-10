@@ -9,6 +9,8 @@ closed admin frame holds in all of them and in the tool gateway.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,7 +23,7 @@ from tests.conftest import AppSessionFactory
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
-from oc8.guardrails.model import GuardrailRule, rule_hash
+from oc8.guardrails.model import GuardrailRule, own_action_id, rule_hash
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result
 
 pytestmark = pytest.mark.asyncio
@@ -76,6 +78,12 @@ class Case:
     config: dict[str, Any] = field(default_factory=dict)
     #: The model is told why (a substring of the refusal), where it matters.
     says: str = ""
+    #: What `mail_get` answers, by `record_id`.
+    records: dict[int, dict[str, Any]] = field(default_factory=dict)
+    #: The set's own actions.
+    own_actions: list[dict[str, Any]] = field(default_factory=list)
+    #: `mail_get` answers only after every lookup deadline.
+    slow_read: bool = False
 
 
 VALUE_RULE = _rule(
@@ -150,6 +158,127 @@ CASES = [
     ),
 ]
 
+#: How a rule reads a mail's amount before a call on it.
+CHECK_PATH: dict[str, Any] = {
+    "read_tool": "mail_get",
+    "from_call": {"record_id": "record_id"},
+    "id_arg": "record_id",
+    "response_id": "id",
+    "field": "amount",
+}
+RECORD_RULE = _rule(
+    "rv1",
+    {"connection": "mail", "tool": "mail_send"},
+    "auto",
+    conditions=[
+        {
+            "field": {"source": "record", "check_path": CHECK_PATH},
+            "type": "number",
+            "op": "gt",
+            "value": 2000,
+            "then": "approval",
+        }
+    ],
+)
+#: The lookup's own read tool held for a person: the agent cannot run it on
+#: its own, so the lookup is refused.
+READ_HELD = _rule("rg1", {"connection": "mail", "tool": "mail_get"}, "approval")
+OWN_MATCH = {"to": "boss@x.de"}
+OWN_ACTION = {
+    "id": own_action_id("mail", "mail_draft", OWN_MATCH),
+    "label": "Entwurf an den Chef",
+    "connection": "mail",
+    "tool": "mail_draft",
+    "match": OWN_MATCH,
+}
+OWN_AUTO = _rule(
+    "oa1",
+    {"connection": "mail", "tool": "mail_draft", "own_action": OWN_ACTION["id"]},
+    "auto",
+)
+DRAFT_APPROVAL = _rule("ga1", {"connection": "mail", "tool": "mail_draft"}, "approval")
+DRAFT_NEVER = _rule("gn1", {"connection": "mail", "tool": "mail_draft"}, "never")
+SEND_RECORD = ("mail_send", {"record_id": 1})
+
+CASES += [
+    Case(
+        "record_under",
+        [RECORD_RULE],
+        SEND_RECORD,
+        "run",
+        offered=True,
+        records={1: {"id": 1, "amount": 120}},
+    ),
+    Case(
+        "record_over",
+        [RECORD_RULE],
+        SEND_RECORD,
+        "park",
+        offered=True,
+        records={1: {"id": 1, "amount": 3240}},
+    ),
+    Case(
+        "record_missing",
+        [RECORD_RULE],
+        SEND_RECORD,
+        "park",
+        offered=True,
+        records={1: {"id": 1}},
+    ),
+    Case(
+        "record_unreadable",
+        [RECORD_RULE, READ_HELD],
+        SEND_RECORD,
+        "park",
+        offered=True,
+        records={1: {"id": 1, "amount": 120}},
+    ),
+    Case(
+        "record_timeout",
+        [RECORD_RULE],
+        SEND_RECORD,
+        "park",
+        offered=True,
+        records={1: {"id": 1, "amount": 120}},
+        slow_read=True,
+    ),
+    Case(
+        # A closed admin frame that does not let the agent read mail: the
+        # lookup is refused, its field is doubt.
+        "record_admin_refused",
+        [RECORD_RULE],
+        SEND_RECORD,
+        "park",
+        offered=True,
+        records={1: {"id": 1, "amount": 120}},
+        frame={"closed": True, "tools": {"mail": {**OPEN, "only": ["mail_send"]}}},
+    ),
+    Case(
+        "own_action_auto",
+        [DRAFT_APPROVAL, OWN_AUTO],
+        ("mail_draft", OWN_MATCH),
+        "run",
+        offered=True,
+        own_actions=[OWN_ACTION],
+    ),
+    Case(
+        "own_action_near_miss",
+        [DRAFT_APPROVAL, OWN_AUTO],
+        ("mail_draft", {"to": "Boss@x.de"}),
+        "park",
+        offered=True,
+        own_actions=[OWN_ACTION],
+    ),
+    Case(
+        "own_action_generic_never",
+        [DRAFT_NEVER, OWN_AUTO],
+        ("mail_draft", OWN_MATCH),
+        "deny",
+        offered=False,
+        own_actions=[OWN_ACTION],
+    ),
+]
+
 PERSONAL = Case(
     "personal_admin_floor",
     [_rule("a1", {"connection": "mail", "tool": "mail_send"}, "auto")],
@@ -160,6 +289,18 @@ PERSONAL = Case(
     frame={"closed": True, "tools": {"mail": {**OPEN, "only": ["mail_get"]}}},
 )
 
+#: A closed personal frame without `mail_draft`, and the agent's own action
+#: `auto` for it: the admin floor wins.
+PERSONAL_OWN_ACTION = Case(
+    "personal_own_action",
+    [OWN_AUTO],
+    ("mail_draft", OWN_MATCH),
+    "deny",
+    offered=False,
+    frame={"closed": True, "tools": {"mail": {**OPEN, "only": ["mail_get"]}}},
+    own_actions=[OWN_ACTION],
+)
+
 
 # --------------------------------------------------------------------- seeding
 
@@ -168,6 +309,9 @@ async def _seed(db: Any, tenant: uuid.UUID, case: Case) -> tuple[m.Agent, m.McpC
     # A closed frame is what makes a personal department's limits the admin
     # floor (`oc8.guardrails.runtime`); the department's kind adds nothing.
     personal = case.frame.get("closed") is True
+    # The record the case's lookups read, in every runtime.
+    _Server.records = case.records
+    _Server.slow = case.slow_read
     dept = m.Department(tenant_id=tenant, name=f"D-{uuid.uuid4().hex[:6]}", frame=case.frame)
     db.add(dept)
     await db.flush()
@@ -182,7 +326,12 @@ async def _seed(db: Any, tenant: uuid.UUID, case: Case) -> tuple[m.Agent, m.McpC
         # more; it is the same in both runtimes and not what is compared here.
         definition={"clarify_before_irreversible": False},
         presentation={},
-        guardrails={"schema_version": 1, "basic": case.basic, "rules": case.rules},
+        guardrails={
+            "schema_version": 1,
+            "basic": case.basic,
+            "rules": case.rules,
+            **({"own_actions": case.own_actions} if case.own_actions else {}),
+        },
     )
     db.add(agent)
     await db.flush()
@@ -225,6 +374,8 @@ class _Server:
     """The connection's tool server, shared by every path."""
 
     calls: list[str] = []
+    records: dict[int, dict[str, Any]] = {}
+    slow: bool = False
 
     def __init__(self, *_a: Any, **_kw: Any) -> None:
         self.tools = _neutral()
@@ -235,18 +386,32 @@ class _Server:
     async def __aexit__(self, *_exc: Any) -> bool:
         return False
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> str:
-        type(self).calls.append(name)
+    @classmethod
+    async def answer(cls, name: str, arguments: dict[str, Any]) -> str:
+        cls.calls.append(name)
+        if name == "mail_get":
+            if cls.slow:
+                await asyncio.sleep(30)
+            return json.dumps(cls.records.get(int(arguments["record_id"]), {}))
         return f"{name} ok"
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> str:
+        return await type(self).answer(name, arguments)
 
 
 @pytest.fixture(autouse=True)
 def _tool_server(monkeypatch: pytest.MonkeyPatch) -> None:
     _Server.calls = []
+    _Server.records = {}
+    _Server.slow = False
+    # A slow read is late after a fraction of a second here, not after 4 s.
+    monkeypatch.setattr("oc8.guardrails.lookup.LOOKUP_TIMEOUT_S", 0.2)
+    monkeypatch.setattr("oc8.guardrails.lookup.LOOKUP_BUDGET_S", 0.4)
 
-    async def _pool_call(_cid: uuid.UUID, *, tool: str, **_kw: Any) -> str:
-        _Server.calls.append(tool)
-        return f"{tool} ok"
+    async def _pool_call(
+        _cid: uuid.UUID, *, tool: str, arguments: dict[str, Any], **_kw: Any
+    ) -> str:
+        return await _Server.answer(tool, arguments)
 
     async def _pool_tools(_cid: uuid.UUID, **_kw: Any) -> list[NeutralTool]:
         return _neutral()
@@ -422,17 +587,32 @@ async def _isolated(
         loaded_agent, dept, conn_row, pinned = await internal_agent._load(db, run_row)
         assert conn_row is not None
         guardrails = await internal_agent._guardrails(db, agent=agent_row, pinned=pinned, dept=dept)
-        held, why, _on_approval = internal_agent._held_call_verdict(
+        held_ctx = {**run_row.context, "consumed_tool_approvals": []}
+        # Looked up as `_finish_elicitation` looks it up before the re-run.
+        record_values = await internal_agent._held_record_values(
+            db,
+            run=run_row,
             agent=loaded_agent,
-            dept=dept,
             conn=conn_row,
-            pinned=pinned,
-            ctx={**run_row.context, "consumed_tool_approvals": []},
+            ctx=held_ctx,
             tool=name,
             advertised=name,
             arguments=arguments,
             active_skills=[],
             guardrails=guardrails,
+        )
+        held, why, _on_approval = internal_agent._held_call_verdict(
+            agent=loaded_agent,
+            dept=dept,
+            conn=conn_row,
+            pinned=pinned,
+            ctx=held_ctx,
+            tool=name,
+            advertised=name,
+            arguments=arguments,
+            active_skills=[],
+            guardrails=guardrails,
+            record_values=record_values,
         )
         prepared = await internal_agent._prepare_connection_tools(
             db, run=run_row, dept=dept, conns=[conn_row], pinned=pinned
@@ -471,7 +651,8 @@ async def test_cards_offer_always_allow_alike(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, case: Case
 ) -> None:
     """Both runtimes store the same reason on a held call's card, so "Immer
-    erlauben" is offered (or not) alike: only a plain write hold offers it."""
+    erlauben" is offered (or not) alike: only a plain write hold offers it
+    (never a hold by a record field, a value or an outward call)."""
     from oc8.guardrails.card_rule import rule_offered
 
     engine_cards: list[dict[str, Any]] = []
@@ -493,7 +674,9 @@ async def test_cards_offer_always_allow_alike(
         )
 
     assert terms(engine_card) == terms(isolated_card)
-    assert terms(engine_card)[3] is (case.id == "vorsichtig_write")
+    # A write the generic tool's rule holds (a near-miss own action is
+    # one) offers it like a write the basic setting holds.
+    assert terms(engine_card)[3] is (case.id in {"vorsichtig_write", "own_action_near_miss"})
 
 
 async def _gateway(app_session: AppSessionFactory, case: Case) -> str:
@@ -537,6 +720,10 @@ GATEWAY_CASES = [
         "ausgewogen_outward",
         "selbststaendig_outward",
         "selbststaendig_destructive",
+        "record_under",
+        "record_over",
+        "own_action_auto",
+        "own_action_generic_never",
     }
 ]
 
@@ -556,6 +743,155 @@ async def test_personal_agent_admin_limit_holds_in_both_runtimes(
     assert engine_effect == tool_effect == held_effect == "deny"
     assert not engine_offered and not isolated_offered
     assert await _gateway(app_session, PERSONAL) == "deny"
+
+
+async def test_personal_admin_floor_beats_an_own_action_everywhere(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A closed personal frame without the tool, and the agent's own action
+    `auto` for it: denied in the engine, `/tool`, the held re-run and the
+    gateway."""
+    case = PERSONAL_OWN_ACTION
+    engine_effect, engine_offered = await _engine(app_session, monkeypatch, case)
+    tool_effect, held_effect, isolated_offered = await _isolated(app_session, case)
+    assert engine_effect == tool_effect == held_effect == "deny"
+    assert not engine_offered and not isolated_offered
+    assert await _gateway(app_session, case) == "deny"
+
+
+async def test_lookup_runs_before_the_call_in_every_runtime(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record is read once, before the call is decided, through the
+    agent's own session; a call it holds is never sent."""
+    case = next(c for c in CASES if c.id == "record_over")
+    assert (await _engine(app_session, monkeypatch, case))[0] == "park"
+    assert _Server.calls == ["mail_get"]
+    assert (await _isolated(app_session, case))[0] == "park"
+    # `/tool` read it once; the held re-run below read it again.
+    assert _Server.calls == ["mail_get", "mail_get"]
+    assert await _gateway(app_session, case) == "park"
+    assert _Server.calls == ["mail_get"]
+
+
+async def test_no_lookup_without_a_record_rule(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call no rule in effect reads a record for costs no read."""
+    case = next(c for c in CASES if c.id == "value_under")
+    assert (await _engine(app_session, monkeypatch, case))[0] == "run"
+    assert _Server.calls == ["mail_send"]
+    assert await _gateway(app_session, case) == "run"
+    assert _Server.calls == ["mail_send"]
+
+
+#: Each record case's lookup outcome, and the value the audit keeps.
+LOOKUP_OUTCOMES: dict[str, tuple[str, Any]] = {
+    "record_under": ("ok", 120),
+    "record_over": ("ok", 3240),
+    "record_missing": ("missing", None),
+    "record_unreadable": ("refused", None),
+    "record_timeout": ("timeout", None),
+    "record_admin_refused": ("refused", None),
+}
+_RECORD_CASES = [c for c in CASES if c.id in LOOKUP_OUTCOMES]
+
+
+@pytest.mark.parametrize("case", _RECORD_CASES, ids=[c.id for c in _RECORD_CASES])
+async def test_every_runtime_looks_up_alike_and_audits_the_compared_value_only(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, case: Case
+) -> None:
+    """The same lookup outcome in the engine, `/tool`, the held re-run and the
+    gateway, audited once per call: the compared value only on success,
+    never the response."""
+    from oc8.guardrails.lookup import LOOKUP_EVENT
+
+    tenants: list[uuid.UUID] = []
+    real_seed = _seed
+
+    async def _spy(db: Any, tenant: uuid.UUID, c: Case) -> Any:
+        tenants.append(tenant)
+        return await real_seed(db, tenant, c)
+
+    monkeypatch.setattr(f"{__name__}._seed", _spy)
+    await _engine(app_session, monkeypatch, case)
+    await _isolated(app_session, case)
+    assert await _gateway(app_session, case) == case.effect
+    status, value = LOOKUP_OUTCOMES[case.id]
+    # The engine; `/tool` and the held re-run; the gateway.
+    expected_calls = [1, 2, 1]
+    assert len(tenants) == len(expected_calls)
+    for tenant, calls in zip(tenants, expected_calls, strict=True):
+        async with app_session(tenant) as db:
+            rows = (
+                (
+                    await db.execute(
+                        select(m.AuditEvent).where(
+                            m.AuditEvent.tenant_id == tenant, m.AuditEvent.action == LOOKUP_EVENT
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert len(rows) == calls, rows
+        for row in rows:
+            resource = row.resource
+            assert resource["status"] == status, resource
+            assert resource["read_tool"] == "mail_get" and resource["rule_ids"] == ["rv1"]
+            assert resource.get("value") == value
+            assert set(resource) <= {
+                "agent_id",
+                "run_id",
+                "connection",
+                "tool",
+                "read_tool",
+                "record_id",
+                "rule_ids",
+                "status",
+                "duration_ms",
+                "value",
+            }
+
+
+async def test_held_rerun_reads_the_record(app_session: AppSessionFactory) -> None:
+    """An answered elicitation re-runs the call through `_finish_elicitation`:
+    it reads the record first and is decided with its value."""
+    from oc8.api.v1 import internal_agent
+
+    case = next(c for c in CASES if c.id == "record_under")
+    name, arguments = case.call
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        _agent, _conn, run = await _isolated_run(db, tenant, case)
+        run.context = {
+            **run.context,
+            "pending_elicitation": {
+                "connection": "mail",
+                "tool": name,
+                "advertised": name,
+                "arguments": arguments,
+                "question": "?",
+                "merged": True,
+            },
+            "clarifications": [{"question": "?", "answer": "ja"}],
+        }
+        await db.flush()
+        _Server.calls = []
+        loaded_agent, dept, _conn_row, pinned = await internal_agent._load(db, run)
+        ctx = dict(run.context)
+        parked = await internal_agent._finish_elicitation(
+            db,
+            run,
+            dept,
+            ctx,
+            [],
+            agent=loaded_agent,
+            pinned=pinned,
+            active_skills=[],
+        )
+    assert parked is None
+    assert _Server.calls == ["mail_get", name]
 
 
 async def test_the_gateway_loads_the_rules_once_per_call(

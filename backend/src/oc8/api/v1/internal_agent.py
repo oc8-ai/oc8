@@ -75,8 +75,8 @@ from oc8.agent.harness.stages.a_compaction import (
 )
 from oc8.agent.harness.stages.a_masking import mask_observations
 from oc8.agent.harness.stages.b_approval import strip_justification
+from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call
 from oc8.agent.harness.stages.b_authorize import authorize as _authorize
-from oc8.agent.harness.stages.b_authorize import is_core_call
 from oc8.agent.harness.stages.b_blast_radius import check_blast_radius
 from oc8.agent.harness.stages.b_claims import claim_write
 from oc8.agent.harness.stages.b_clarify import (
@@ -188,8 +188,10 @@ from oc8.connections.runtime_env import McpLaunchEnv, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.copilot.door import chat_door, door_of
 from oc8.edition.tools import edition_offer, registered_edition_tool
+from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
 from oc8.guardrails.card_rule import card_guardrail
+from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.runtime import GuardrailContext
 from oc8.metering import record_usage
 from oc8.metering.usage import usage_member_id
@@ -1226,6 +1228,94 @@ def _skill_guard(
     return tuple(gt for gt, _metric in guards), spec
 
 
+async def _record_values(
+    db: DbSession,
+    *,
+    run: m.AgentRun,
+    agent: m.Agent,
+    conn: m.McpConnection | None,
+    ctx: Mapping[str, Any],
+    tool: str,
+    arguments: dict[str, Any],
+    tier: RiskTier,
+    value_spec: dict[str, Any] | None,
+    guardrails: GuardrailContext,
+) -> Mapping[tuple[str, str], FieldValue]:
+    """What the agent's rules compare of the record a connection call acts
+    on, read before it is decided (`mcp_gateway.pool_record_values`): a read
+    tool's annotations as /tools listed it (`ctx["tool_schemas"]`, under the
+    name it was advertised as), the connection's attribute specs and the
+    call's own `value_spec`, so a read is gated as the call is."""
+    from oc8.api.mcp_gateway import advertised_as, pool_record_values
+
+    if conn is None:
+        return NO_RECORD_VALUES
+    schemas = ctx.get("tool_schemas", [])
+
+    def _annotations(read_tool: str) -> Mapping[str, Any] | None:
+        entry = _listed_schema(schemas, advertised_as(ctx, conn.name, read_tool))
+        notes = entry.get("annotations") if entry is not None else None
+        return notes if isinstance(notes, dict) else None
+
+    return await pool_record_values(
+        db,
+        run=run,
+        agent=agent,
+        conn=conn,
+        guardrails=guardrails,
+        tool=tool,
+        arguments=arguments,
+        tier=tier,
+        value_spec=value_spec,
+        attribute_specs=_manifest_guardrail_attributes(conn),
+        annotations_of=_annotations,
+    )
+
+
+async def _held_record_values(
+    db: DbSession,
+    *,
+    run: m.AgentRun,
+    agent: m.Agent,
+    conn: m.McpConnection,
+    ctx: Mapping[str, Any],
+    tool: str,
+    advertised: str,
+    arguments: dict[str, Any],
+    active_skills: Sequence[LoadedSkill],
+    guardrails: GuardrailContext,
+    stored: Mapping[str, Any] | None = None,
+) -> Mapping[tuple[str, str], FieldValue]:
+    """The record values for a held call's re-run (`_held_call_verdict`),
+    looked up on exactly the arguments it decides, tiered and valued as it
+    tiers and values them."""
+    cfg = _mcp_params(conn)
+    _thresholds, value_spec = _skill_guard(
+        active_skills,
+        cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None,
+        stored,
+    )
+    held = ToolCall(id="held", name=tool, arguments=arguments)
+    return await _record_values(
+        db,
+        run=run,
+        agent=agent,
+        conn=conn,
+        ctx=ctx,
+        tool=tool,
+        arguments=arguments,
+        tier=_call_tier(
+            held,
+            advertised=advertised,
+            renamed=True,
+            conn=conn,
+            schemas=ctx.get("tool_schemas", []),
+        ),
+        value_spec=value_spec,
+        guardrails=guardrails,
+    )
+
+
 def _held_call_verdict(
     *,
     agent: m.Agent,
@@ -1240,6 +1330,7 @@ def _held_call_verdict(
     guardrails: GuardrailContext,
     stored: Mapping[str, Any] | None = None,
     decisions: Decisions | None = None,
+    record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
 ) -> tuple[str, str, bool]:
     """What happens to a held connection call now: ("run" | "refuse" | "park",
     why, whether it runs on an approval). A call that runs on one has it
@@ -1255,6 +1346,9 @@ def _held_call_verdict(
     Either one holding it for a human parks it for an approval of THIS call. An
     approval of the call as it was before the answer covers it only when the
     answer left the arguments unchanged -- the signatures then match.
+
+    `record_values`: the lookups made for exactly these arguments
+    (`_held_record_values`); without them every record field is doubt.
     """
     frame = dept.frame if dept is not None else {}
     narrowing = pinned["narrowing"] or {}
@@ -1285,6 +1379,7 @@ def _held_call_verdict(
         chat_mode=mode_from_context(ctx),
         # Always the connection's tool, whatever core tool shares its name.
         routed=True,
+        record_values=record_values,
     )
     held_decisions = decisions if decisions is not None else Decisions(ctx)
     verdict = held_decisions.get(_call_sig(held))
@@ -1427,6 +1522,24 @@ async def _finish_elicitation(
         )
     held_sig = _call_sig(ToolCall(id="held", name=tool, arguments=arguments))
     guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
+    # The record the rules compare, read on the arguments decided below.
+    held_records = (
+        await _held_record_values(
+            db,
+            run=run,
+            agent=agent,
+            conn=conn,
+            ctx=ctx,
+            tool=tool,
+            advertised=advertised,
+            arguments=arguments,
+            active_skills=active_skills,
+            guardrails=guardrails,
+            stored=pending,
+        )
+        if conn is not None and tool and file_refusal is None
+        else NO_RECORD_VALUES
+    )
     effect, why, on_approval = (
         _held_call_verdict(
             agent=agent,
@@ -1442,6 +1555,7 @@ async def _finish_elicitation(
             guardrails=guardrails,
             stored=pending,
             decisions=decisions,
+            record_values=held_records,
         )
         if conn is not None and tool and file_refusal is None
         else ("refuse", file_refusal or "", False)
@@ -3029,6 +3143,18 @@ async def _step(
                 annotations=offered.annotations if offered is not None else None,
                 arguments=strip_justification(t.arguments)[0],
             )
+            if conn is not None and guardrail_lookup.planned(
+                step_guardrails,
+                connection=conn.name,
+                tool=t.name,
+                tier=pre_tier,
+                right=required_right(t.name, scopes),
+                arguments=t.arguments,
+            ):
+                # A call whose rules read a record is never a batching hint:
+                # its lookup runs in /tool.
+                break
+            # A hint only, and no lookup: record fields are doubt.
             pre_decision = _authorize(
                 agent,
                 t,
@@ -3219,6 +3345,18 @@ async def _precompute_leading_reads(
             conn=conn,
             schemas=schemas,
         )
+        if guardrail_lookup.planned(
+            guardrails,
+            connection=conn.name,
+            tool=tc.name,
+            tier=pre_tier,
+            right=required_right(tc.name, scopes),
+            arguments=tc.arguments,
+        ):
+            # A call whose rules read a record is never prefetched: its
+            # lookup runs in `_dispatch_one_tool`.
+            break
+        # No lookup in a pre-pass: record fields are doubt.
         pre_decision = _authorize(
             agent,
             tc,
@@ -3835,6 +3973,24 @@ async def _dispatch_one_tool(
     call_tier = _call_tier(
         tc, advertised=body.name, renamed=renamed, conn=conn, schemas=ctx.get("tool_schemas", [])
     )
+    # A connection's own call reads the record its rules compare first, on
+    # the (file-pinned) arguments decided below.
+    record_values = (
+        await _record_values(
+            db,
+            run=run,
+            agent=agent,
+            conn=conn,
+            ctx=ctx,
+            tool=tc.name,
+            arguments=tc.arguments,
+            tier=call_tier,
+            value_spec=call_value_spec,
+            guardrails=guardrails,
+        )
+        if not is_control_call and file_refusal is None
+        else NO_RECORD_VALUES
+    )
     decision = _authorize(
         agent,
         tc,
@@ -3859,6 +4015,7 @@ async def _dispatch_one_tool(
         chat_mode=mode_from_context(run.context),
         edition_offer=edition,
         routed=renamed,
+        record_values=record_values,
     )
     if file_refusal is not None and decision.effect is not Effect.DENY:
         # Refused before it is held: an approval of a call that cannot run

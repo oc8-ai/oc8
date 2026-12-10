@@ -2912,3 +2912,14 @@ async def test_a_gateway_call_whose_limit_is_full_is_refused_not_parked(
         held = (await db.execute(select(m.ApprovalRequest))).scalars().all()
     assert held == []
     assert _FakeMcp.calls == []
+
+
+async def test_a_lookups_read_tool_is_found_under_its_advertised_name() -> None:
+    """A record lookup reads a tool by its real name; its annotations are
+    the listing's, recorded under the name the route advertised (F15)."""
+    from oc8.api.mcp_gateway import advertised_as
+
+    routes = {"odoo__get_record": ["odoo", "get_record"], "get_record": ["crm", "get_record"]}
+    assert advertised_as({"tool_routes": routes}, "odoo", "get_record") == "odoo__get_record"
+    assert advertised_as({"tool_routes": routes}, "crm", "get_record") == "get_record"
+    assert advertised_as({}, "odoo", "get_record") == "get_record"

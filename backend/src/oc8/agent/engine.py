@@ -67,10 +67,10 @@ from oc8.agent.harness.stages.a_compaction import (
 )
 from oc8.agent.harness.stages.a_masking import mask_observations
 from oc8.agent.harness.stages.b_approval import strip_justification
+from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call
 from oc8.agent.harness.stages.b_authorize import (
     authorize as _authorize,  # re-exported for mcp_gateway.py and older tests
 )
-from oc8.agent.harness.stages.b_authorize import is_core_call
 from oc8.agent.harness.stages.b_blast_radius import check_blast_radius
 from oc8.agent.harness.stages.b_claims import claim_write
 from oc8.agent.harness.stages.b_clarify import (
@@ -206,8 +206,10 @@ from oc8.connections.usable import direct_connection
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.edition.tools import edition_offer
+from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
 from oc8.guardrails.card_rule import card_guardrail
+from oc8.guardrails.compare import FieldValue
 from oc8.hooks.bus import dispatch_filter
 from oc8.hooks.executor import InProcessExecutor
 from oc8.hooks.types import HookCtx
@@ -1772,6 +1774,87 @@ async def run_agent(
                     "skill_tool_names": sorted(s.tool_name for s in active_skills),
                 }
 
+            async def _record_values(
+                real: str,
+                arguments: dict[str, Any],
+                *,
+                call_key: str | None,
+                tier: RiskTier,
+                scopes: dict[str, Any] | None,
+                config: dict[str, Any],
+                value_spec: dict[str, Any] | None,
+                attribute_specs: Sequence[dict[str, Any]],
+            ) -> Mapping[tuple[str, str], FieldValue]:
+                """What the agent's rules in effect compare of the record this
+                connection call acts on, read before the call is decided
+                (`oc8.guardrails.lookup`) through the session that
+                connection's calls use, by the read tool's real name. No read
+                at all when no rule reads a record for the call. Audited once
+                per call; nothing read reaches the model or the transcript.
+                `value_spec` and `attribute_specs` are the ones the call itself
+                is gated with, so a read is gated alike."""
+                if server is None or call_key is None or agent.is_tenant_assistant:
+                    return NO_RECORD_VALUES
+                routed = isinstance(server, RoutedToolset)
+                if not routed and call_key != connection_key:
+                    # A single session serves the run's own connection only.
+                    return NO_RECORD_VALUES
+                right = required_right(real, scopes)
+                if not guardrail_lookup.planned(
+                    guardrail_ctx,
+                    connection=call_key,
+                    tool=real,
+                    tier=tier,
+                    right=right,
+                    arguments=arguments,
+                ):
+                    return NO_RECORD_VALUES
+                key = call_key
+
+                def _annotations(read_tool: str) -> Mapping[str, Any] | None:
+                    shown = (
+                        server.advertised(key, read_tool)
+                        if isinstance(server, RoutedToolset)
+                        else read_tool
+                    )
+                    listed = next((t for t in tools if t.name == shown), None)
+                    return listed.annotations if listed is not None else None
+
+                async def _read(read_tool: str, read_arguments: dict[str, Any]) -> str:
+                    # No run files: binary content of a read is never kept
+                    # as a file the model could open.
+                    with bind_run_files(None):
+                        if isinstance(server, RoutedToolset):
+                            return await server.call_on(key, read_tool, read_arguments)
+                        return await server.call(read_tool, read_arguments)
+
+                values, results = await guardrail_lookup.resolve_record_facts(
+                    guardrail_ctx,
+                    tenant_id=tenant_id,
+                    agent_id=agent.id,
+                    connection=key,
+                    tool=real,
+                    tier=tier,
+                    right=right,
+                    arguments=arguments,
+                    scopes=scopes,
+                    config=config,
+                    annotations_of=_annotations,
+                    value_spec=value_spec,
+                    attribute_specs=attribute_specs,
+                    call_read=_read,
+                )
+                await guardrail_lookup.audit_lookups(
+                    db,
+                    results,
+                    tenant_id=tenant_id,
+                    agent_id=agent.id,
+                    run_id=run_id,
+                    connection=key,
+                    tool=real,
+                )
+                return values
+
             def _held_route(
                 server: Toolset | None, advertised: str
             ) -> tuple[
@@ -1861,6 +1944,16 @@ async def run_agent(
                 held_tier = _call_tier(
                     auth_held, scopes=scopes, config=config, advertised=advertised
                 )
+                held_records = await _record_values(
+                    real,
+                    arguments,
+                    call_key=call_key,
+                    tier=held_tier,
+                    scopes=scopes,
+                    config=config,
+                    value_spec=held_value_spec,
+                    attribute_specs=guardrails,
+                )
                 decision = _authorize(
                     agent,
                     auth_held,
@@ -1883,6 +1976,7 @@ async def run_agent(
                     # its name.
                     routed=True,
                     direct_access=direct_view,
+                    record_values=held_records,
                 )
                 verdict = decided.get(_call_sig(held)) if decided is not None else None
                 held_entry = decided.entry(_call_sig(held)) if decided is not None else {}
@@ -3336,6 +3430,18 @@ async def run_agent(
                             scopes=tool_scopes,
                             config=connection_config,
                         )
+                        if connection_key is not None and guardrail_lookup.planned(
+                            guardrail_ctx,
+                            connection=connection_key,
+                            tool=_pre_tc.name,
+                            tier=pre_tier,
+                            right=required_right(_pre_tc.name, tool_scopes),
+                            arguments=_pre_tc.arguments,
+                        ):
+                            # A call whose rules read a record is never
+                            # prefetched: its lookup runs in the step loop.
+                            break
+                        # No lookup in a pre-pass: record fields are doubt.
                         pre_decision = _authorize(
                             agent,
                             _pre_tc,
@@ -3508,6 +3614,28 @@ async def run_agent(
                         config=call_config,
                         advertised=tc.name,
                     )
+                    # A connection's own call reads the record its rules
+                    # compare first, on the arguments decided below.
+                    connection_call = (
+                        not is_core_call(auth_tc.name, routed=auth_tc.name != tc.name)
+                        and not skill_load
+                        and not (auth_tc.name == tc.name and edition.claims(tc.name))
+                        and tc.id not in file_refusals
+                    )
+                    call_records = (
+                        await _record_values(
+                            auth_tc.name,
+                            auth_tc.arguments,
+                            call_key=call_key,
+                            tier=call_tier,
+                            scopes=call_scopes,
+                            config=call_config,
+                            value_spec=call_value_spec,
+                            attribute_specs=call_guardrails,
+                        )
+                        if connection_call
+                        else NO_RECORD_VALUES
+                    )
                     decision = _authorize(
                         agent,
                         auth_tc,
@@ -3539,6 +3667,7 @@ async def run_agent(
                         # decide it. A bare name is dispatched as the core tool
                         # when it is one, so it is decided as one.
                         routed=auth_tc.name != tc.name,
+                        record_values=call_records,
                     )
                     if (
                         tc.name == auth_tc.name == MEMORY_WRITE.name

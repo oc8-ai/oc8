@@ -209,12 +209,25 @@ class RoutedToolset:
                     )
                 )
         self.tools = advertised
+        self._advertised_of = advertised_of
 
     def route(self, advertised: str) -> Route | None:
         return resolve(advertised, self._routes)
+
+    def advertised(self, connection: str, tool: str) -> str | None:
+        """The name `tool` of `connection` is advertised under, if listed."""
+        return self._advertised_of.get((connection, tool))
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         found = self.route(name)
         if found is None:
             raise RuntimeError(f"unknown tool {name!r}")
         return await self._sessions[found.connection].call(found.tool, arguments)
+
+    async def call_on(self, connection: str, tool: str, arguments: dict[str, Any]) -> str:
+        """Call `tool` by its real name on `connection`'s own session, the one
+        that connection's calls use; never another connection's."""
+        session = self._sessions.get(connection)
+        if session is None:
+            raise RuntimeError(f"unknown connection {connection!r}")
+        return await session.call(tool, arguments)
