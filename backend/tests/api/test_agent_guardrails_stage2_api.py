@@ -893,6 +893,8 @@ async def test_setup_reads_are_audited_without_record_values(
         assert all(s not in text for s in ("3240", "SECRET-PARTNER", "INTERN-77"))
     _fields, got_sample, got_value, got_failed = (e.resource for e in events)
     assert _fields["tool"] == "update_record" and _fields["entity"] == "account.move"
+    # The Odoo seam lists no schema resource: nothing was read, and it says so.
+    assert _fields["outcome"] == "no_schema_resource" and _fields["read_tool"] is None
     assert got_sample["read_tool"] == "get_record"
     assert got_sample["entity"] == "account.move"
     assert got_sample["example_id"] == 412
@@ -1070,3 +1072,127 @@ async def test_put_caps_the_own_actions(app_session: AppSessionFactory, _odoo: N
         over = await c.put(_base(agent_id), json=body(101), headers=_h(tenant))
     assert full.status_code == 200, full.text
     assert over.status_code == 422, over.text
+
+
+# -- fix round 2 ----------------------------------------------------------------------
+
+
+async def test_early_refusals_are_audited(
+    app_session: AppSessionFactory,
+    _odoo: None,
+    _spawned: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal before the read is audited too, one row each, no value."""
+    from oc8.api.v1 import agent_guardrails
+
+    reads = _reads(monkeypatch)
+    rule = _snake(_record_rule())
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    base = _base(agent_id)
+    async with _http() as c:
+        elsewhere = await c.post(
+            f"{base}/record-sample",
+            json={**_read_body(), "connection": "email"},
+            headers=_h(tenant),
+        )
+        broken = await c.post(
+            f"{base}/record-sample", json=_read_body(idArg="nope"), headers=_h(tenant)
+        )
+        no_field = await c.post(
+            f"{base}/record-value", json=_read_body(field=""), headers=_h(tenant)
+        )
+        monkeypatch.setattr(agent_guardrails, "SETUP_READS_PER_WINDOW", 0)
+        limited = [
+            await c.post(
+                f"{base}/record-fields",
+                json={"connection": "odoo", "tool": "update_record"},
+                headers=_h(tenant),
+            ),
+            await c.post(f"{base}/record-sample", json=_read_body(), headers=_h(tenant)),
+            await c.post(f"{base}/record-value", json=_read_body(), headers=_h(tenant)),
+            await c.post(f"{base}/rules/rec/retest", headers=_h(tenant)),
+        ]
+    assert [r.status_code for r in (elsewhere, broken, no_field)] == [422, 422, 422]
+    assert no_field.json()["detail"] == {"error": "invalid_check_path"}
+    assert [r.status_code for r in limited] == [429] * 4
+    assert reads.calls == []
+    reads_audit = await _audits(app_session, tenant, "agent.guardrail_setup_read")
+    assert [(e.resource["endpoint"], e.resource["outcome"]) for e in reads_audit] == [
+        ("record_sample", "unknown_connection"),
+        ("record_sample", "invalid_check_path"),
+        ("record_value", "field_required"),
+        ("record_fields", "too_many_reads"),
+        ("record_sample", "too_many_reads"),
+        ("record_value", "too_many_reads"),
+    ]
+    retests = await _audits(app_session, tenant, "agent.guardrail_rule.retested")
+    assert [e.resource["outcome"] for e in retests] == ["too_many_reads"]
+    for event in [*reads_audit, *retests]:
+        text = json.dumps(event.resource)
+        assert all(v not in text for v in ("3240", "SECRET-PARTNER", "INTERN-77"))
+        assert event.resource["agent_id"] == str(agent_id)
+
+
+async def test_a_failed_entity_lookup_masks_nothing(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit's entity lookup failing neither hides the read's answer nor
+    skips the audit."""
+    from oc8.api.v1 import agent_guardrails
+
+    _reads(monkeypatch, {"record": {"id": 999}})
+    tenant, _dept, agent_id = await _seed(app_session)
+
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("catalog down")
+
+    monkeypatch.setattr(agent_guardrails, "action_catalog", broken)
+    async with _http() as c:
+        r = await c.post(f"{_base(agent_id)}/record-sample", json=_read_body(), headers=_h(tenant))
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"error": "record_unusable", "reason": "id_mismatch"}
+    [event] = await _audits(app_session, tenant, "agent.guardrail_setup_read")
+    assert event.resource["outcome"] == "id_mismatch"
+    assert event.resource["entity"] is None
+
+
+async def test_viewers_do_not_see_the_retest_example_id(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    from oc8.authz.permissions import SEAT_VIEWER
+    from oc8.guardrails.model import GuardrailRule, rule_hash
+
+    rule = _snake(_record_rule())
+    tenant, dept_id, agent_id = await _seed(
+        app_session, guardrails=_stored(rule, own_actions=False)
+    )
+    async with app_session(tenant) as db:
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                rule_id="rec",
+                rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
+                check="pending",
+                detail={"reason": "test_pending", "example_id": "INV-7"},
+            )
+        )
+        member = m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic"))
+        db.add(member)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=member.id,
+                department_id=dept_id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=False,
+            )
+        )
+    async with _http() as c:
+        viewer = await c.get(_base(agent_id), headers=_h(tenant, "vic", "member"))
+        editor = await c.get(_base(agent_id), headers=_h(tenant))
+    assert viewer.json()["rules"][0]["status"]["detail"] == {"reason": "test_pending"}
+    assert "INV-7" not in viewer.text
+    assert editor.json()["rules"][0]["status"]["detail"]["example_id"] == "INV-7"

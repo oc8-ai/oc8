@@ -494,37 +494,50 @@ async def record_value(
     return RecordValue(path=check_path.field, type=_type_of(value), value=value)
 
 
-async def record_field_options(
+@dataclass(frozen=True)
+class FieldOptionsRead:
+    """`field_options_read`'s answer: the options, how the read went
+    (`outcome`: `ok`; `no_schema_resource`, `unknown_tool` or
+    `entity_required` when nothing was read; `read_not_allowed`,
+    `read_failed`, `unparseable` or `unusable` when the read gave no field
+    list) and the schema resource read (None when none was)."""
+
+    options: list[FieldOption]
+    outcome: str
+    resource: str | None = None
+
+
+async def field_options_read(
     db: AsyncSession,
     agent: m.Agent,
     *,
     connection: str,
     tool: str,
     entity: str | None,
-) -> list[FieldOption]:
-    """The record fields a rule on `tool` can compare, from the seam's
-    schema resource (labels and types, `SCHEMA_TYPES`), each with the check
-    path that reads it; `[]` without a seam, a schema resource or an entity
-    for it, or when the schema cannot be read (the picker falls back to
-    `sample_fields`)."""
+) -> FieldOptionsRead:
+    """`record_field_options` with how the read went, for the audit."""
     entry = await _connection_entry(db, agent, connection)
     spec = entry.record_lookup if entry is not None else None
     if entry is None or spec is None or spec.schema_resource is None:
-        return []
+        return FieldOptionsRead([], "no_schema_resource")
     acting = next((a for a in entry.actions if a.tool == tool), None)
     if acting is None:
-        return []
+        return FieldOptionsRead([], "unknown_tool")
     try:
         uri = _filled(spec.schema_resource, entity)
     except LookupError:
-        return []
+        return FieldOptionsRead([], "entity_required")
     try:
         data = _json(await setup_read_resource(db, agent, connection=connection, uri=uri))
-    except (SetupReadError, RecordUnusable):
-        return []
+    except SetupReadRefused:
+        return FieldOptionsRead([], "read_not_allowed", uri)
+    except SetupReadError:
+        return FieldOptionsRead([], "read_failed", uri)
+    except RecordUnusable:
+        return FieldOptionsRead([], "unparseable", uri)
     fields = dig(data, spec.schema_path.split(".")) if spec.schema_path else data
     if not isinstance(fields, Mapping):
-        return []
+        return FieldOptionsRead([], "unusable", uri)
     out: list[FieldOption] = []
     for name, info in fields.items():
         if not isinstance(info, Mapping):
@@ -550,7 +563,24 @@ async def record_field_options(
                 ops=tuple(sorted(UI_OPS_BY_TYPE[kind])),
             )
         )
-    return out
+    return FieldOptionsRead(out, "ok", uri)
+
+
+async def record_field_options(
+    db: AsyncSession,
+    agent: m.Agent,
+    *,
+    connection: str,
+    tool: str,
+    entity: str | None,
+) -> list[FieldOption]:
+    """The record fields a rule on `tool` can compare, from the seam's
+    schema resource (labels and types, `SCHEMA_TYPES`), each with the check
+    path that reads it; `[]` without a seam, a schema resource or an entity
+    for it, or when the schema cannot be read (the picker falls back to
+    `sample_fields`). `field_options_read` also says which."""
+    found = await field_options_read(db, agent, connection=connection, tool=tool, entity=entity)
+    return found.options
 
 
 # -- the real-example test ----------------------------------------------------------

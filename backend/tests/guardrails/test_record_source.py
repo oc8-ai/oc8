@@ -334,6 +334,50 @@ async def test_field_options_from_odoo_schema(
     assert "gt" in total.ops
 
 
+async def test_field_options_read_says_how_the_read_went(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    """The audit logs the real outcome, never `ok` for a swallowed
+    failure."""
+    answer: list[Any] = []
+
+    async def resource(*_a: Any, uri: str, **_k: Any) -> str:
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return str(answer[0])
+
+    monkeypatch.setattr(rs, "setup_read_resource", resource)
+
+    async def read(entity: str | None = "account.move") -> rs.FieldOptionsRead:
+        return await rs.field_options_read(
+            DB, _agent(), connection="odoo", tool="update_record", entity=entity
+        )
+
+    entry[0] = _entry(spec=SPEC)  # no schema resource
+    got = await read()
+    assert (got.outcome, got.resource, got.options) == ("no_schema_resource", None, [])
+    entry[0] = _entry(spec=SCHEMA_SEAM)
+    got = await read(None)
+    assert (got.outcome, got.resource) == ("entity_required", None)
+    got = await rs.field_options_read(
+        DB, _agent(), connection="odoo", tool="nope", entity="account.move"
+    )
+    assert got.outcome == "unknown_tool"
+    for raised, outcome in (
+        (SetupReadRefused("r"), "read_not_allowed"),
+        (SetupReadFailed("timeout"), "read_failed"),
+        ("not json", "unparseable"),
+        (json.dumps({"fields": []}), "unusable"),
+    ):
+        answer[:] = [raised]
+        got = await read()
+        assert (got.outcome, got.options) == (outcome, [])
+        assert got.resource == "fake://account.move/fields"
+    answer[:] = [json.dumps({"fields": {"amount_total": {"string": "T", "type": "float"}}})]
+    got = await read()
+    assert got.outcome == "ok" and [o.label for o in got.options] == ["T"]
+
+
 async def test_field_options_without_a_schema_seam_are_empty(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:

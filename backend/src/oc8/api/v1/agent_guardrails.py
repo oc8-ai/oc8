@@ -36,7 +36,7 @@ Setting up a record rule, on an agent the caller may edit
 
 - `POST .../guardrails/record-fields` -- the record fields a rule on a tool
   can compare, each with the check path that reads it
-  (`record_source.record_field_options`);
+  (`record_source.field_options_read`), audited with how the read went;
 - `POST .../guardrails/record-sample` -- the field names and types of an
   example record as a check path reads it (`record_source.sample_fields`),
   read without the seam's field list so the system answers with its
@@ -70,11 +70,13 @@ a text of 1 to 64 characters, 422 `not_understood` / 503
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 import uuid
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -131,8 +133,8 @@ from oc8.guardrails.model import (
 from oc8.guardrails.own_actions import check as own_action_check
 from oc8.guardrails.record_source import (
     RecordUnusable,
+    field_options_read,
     fixed_entity,
-    record_field_options,
     record_value,
     sample_fields,
 )
@@ -183,6 +185,7 @@ from oc8.schemas.requests import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 #: How a verdict's source shows in the action table.
 _STATE_SOURCE: dict[str, str] = {
@@ -386,9 +389,13 @@ def _rule_dto(
         if row is not None
         else None
     )
+    detail = dict(row.detail or {}) if row is not None else {}
+    if not may_edit:
+        # The person's example names a record: an editor's to see.
+        detail.pop("example_id", None)
     info = RuleStatusInfoDTO(
         check=row.check if row is not None else "pending",
-        detail=dict(row.detail or {}) if row is not None else {},
+        detail=detail,
         interpretation=row.interpretation if row is not None else None,
         in_effect=in_effect(rule, status_) and (rule.id, digest) in published,
         needs_reconfirm=needs_reconfirm(rule),
@@ -799,7 +806,8 @@ def _take_setup_read(agent_id: uuid.UUID) -> None:
     while reads and now - reads[0] >= SETUP_READ_WINDOW_S:
         reads.popleft()
     if len(reads) >= SETUP_READS_PER_WINDOW:
-        wait = max(1, math.ceil(SETUP_READ_WINDOW_S - (now - reads[0])))
+        oldest = reads[0] if reads else now
+        wait = max(1, math.ceil(SETUP_READ_WINDOW_S - (now - oldest)))
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             {"error": "too_many_reads"},
@@ -823,17 +831,6 @@ def _check_path(raw: Mapping[str, Any]) -> CheckPath:
         ) from exc
 
 
-def _read_outcome(exc: Exception) -> str:
-    """The outcome code of a setup read that did not give the record."""
-    if isinstance(exc, SetupReadRefused):
-        return "read_not_allowed"
-    if isinstance(exc, RecordUnusable):
-        return exc.reason
-    if isinstance(exc, SetupReadFailed):
-        return "read_failed"
-    return "invalid_check_path"
-
-
 def _read_refused(exc: Exception) -> HTTPException:
     """The answer for a setup read that did not give the record; never the
     far system's words."""
@@ -850,7 +847,16 @@ def _read_refused(exc: Exception) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"})
 
 
-#: The audit event of each setup read, and of each retest.
+#: The audit event of each setup read, and of each retest. Their `outcome`
+#: is one of: `ok`; a refusal before any read -- `too_many_reads`,
+#: `unknown_connection`, `invalid_check_path`, `field_required`
+#: (record-value without a field), `not_found`, `invalid_example_id`,
+#: `no_record_condition`; a read that gave no record -- `read_not_allowed`,
+#: `read_failed`, or a `RecordUnusable` reason (`id_mismatch`,
+#: `unparseable`, `entity_from_call`, ...); for record-fields also
+#: `no_schema_resource`, `unknown_tool`, `entity_required`, `unusable`
+#: (`record_source.FieldOptionsRead`); `internal_error` when the request
+#: failed otherwise.
 SETUP_READ_AUDIT: Final = "agent.guardrail_setup_read"
 RETESTED_AUDIT: Final = "agent.guardrail_rule.retested"
 _ID_MAX: Final = 64
@@ -874,10 +880,9 @@ async def _audit(
     *,
     db: DbSession | None = None,
 ) -> None:
-    """One audit event of a setup step: who, which agent and what was asked
-    for, and its outcome -- never a value of the record. Without `db` on a
-    session of its own, so a refused or failed read is audited although the
-    request's transaction rolls back."""
+    """One audit event of a setup step; without `db` on a session of its
+    own, so a refusal is audited although the request's transaction rolls
+    back."""
     if db is not None:
         await append_event(
             db,
@@ -896,42 +901,74 @@ async def _audit(
         await _audit(actor, agent, action, resource, db=own)
 
 
-async def _audit_setup_read(
+def _http_outcome(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, Mapping):
+        if detail.get("error") == "record_unusable":
+            return str(detail.get("reason"))
+        return str(detail.get("error"))
+    return "not_found" if exc.status_code == status.HTTP_404_NOT_FOUND else "internal_error"
+
+
+@asynccontextmanager
+async def _audited(
     actor: HumanActor,
     agent: m.Agent,
+    action: str,
+    resource: dict[str, Any],
     *,
-    endpoint: str,
-    connection: str,
-    outcome: str,
-    tool: str | None = None,
-    cp: CheckPath | None = None,
-    entity: str | None = None,
-    field: str | None = None,
-    example_id: Any = None,
-) -> None:
-    await _audit(
-        actor,
-        agent,
-        SETUP_READ_AUDIT,
-        {
-            "agent_id": str(agent.id),
-            "endpoint": endpoint,
-            "connection": connection,
-            "tool": tool,
-            "read_tool": cp.read_tool if cp is not None else None,
-            "entity": entity,
-            "field": field,
-            "example_id": _audited_id(example_id),
-            "outcome": outcome,
-        },
-    )
+    ok_db: DbSession | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Audit the whole body of a setup endpoint once, whatever happens in
+    it: `resource["outcome"]` as the body set it, else `ok`, the refusal's
+    code (`_http_outcome`) or `internal_error`. A refusal is audited on a
+    session of its own and an audit failure then never hides it; a success
+    is audited on `ok_db` when given (its transaction), and is not answered
+    without its audit. Never holds a value of the record (D1)."""
+    resource.setdefault("outcome", None)
+    try:
+        yield resource
+    except Exception as exc:
+        if resource["outcome"] is None:
+            resource["outcome"] = (
+                _http_outcome(exc) if isinstance(exc, HTTPException) else "internal_error"
+            )
+        try:
+            await _audit(actor, agent, action, resource)
+        except Exception as audit_exc:
+            logger.warning("guardrails: a setup step's audit failed: %s", type(audit_exc).__name__)
+        raise
+    if resource["outcome"] is None:
+        resource["outcome"] = "ok"
+    await _audit(actor, agent, action, resource, db=ok_db)
+
+
+def _read_resource(agent: m.Agent, endpoint: str, connection: str, **more: Any) -> dict[str, Any]:
+    """A setup read's audit resource; the read tool, the entity, the field
+    and the outcome are filled in as they become known."""
+    return {
+        "agent_id": str(agent.id),
+        "endpoint": endpoint,
+        "connection": connection,
+        "tool": None,
+        "read_tool": None,
+        "entity": None,
+        "field": None,
+        "example_id": None,
+        "outcome": None,
+        **more,
+    }
 
 
 async def _read_entity(db: DbSession, agent: m.Agent, connection: str, cp: CheckPath) -> str | None:
     """The entity `cp` reads when it fixes one (the capa's seam says which
-    argument names it), for the audit."""
-    found = await action_catalog(db, tenant_id=agent.tenant_id, connections=[connection])
-    return fixed_entity(cp, found[0].record_lookup) if found else None
+    argument names it), for the audit; None when that cannot be told."""
+    try:
+        found = await action_catalog(db, tenant_id=agent.tenant_id, connections=[connection])
+        return fixed_entity(cp, found[0].record_lookup) if found else None
+    except Exception as exc:
+        logger.warning("guardrails: no entity for a setup read's audit: %s", type(exc).__name__)
+        return None
 
 
 @router.post("/agents/{agent_id}/guardrails/record-fields", response_model=list[FieldOptionDTO])
@@ -943,28 +980,22 @@ async def guardrail_record_fields(
     actor: Annotated[HumanActor, Depends(require_agent_write())],
 ) -> list[FieldOptionDTO]:
     """The record fields a rule on `tool` can compare, each with the check
-    path that reads it (`record_source.record_field_options`); `[]` when the
-    system lists none (the picker then reads a sample). Audited."""
+    path that reads it (`record_source.field_options_read`); `[]` when the
+    system lists none (the picker then reads a sample). Audited with how the
+    read went and the schema resource read."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    await _assigned(db, agent, body.connection)
-    _take_setup_read(agent.id)
-    outcome = "error"
-    try:
-        options = await record_field_options(
+    resource = _read_resource(
+        agent, "record_fields", body.connection, tool=body.tool, entity=body.entity
+    )
+    async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
+        await _assigned(db, agent, body.connection)
+        _take_setup_read(agent.id)
+        found = await field_options_read(
             db, agent, connection=body.connection, tool=body.tool, entity=body.entity
         )
-        outcome = "ok"
-    finally:
-        await _audit_setup_read(
-            actor,
-            agent,
-            endpoint="record_fields",
-            connection=body.connection,
-            tool=body.tool,
-            entity=body.entity,
-            outcome=outcome,
-        )
-    return [_field_dto(o) for o in options]
+        audit["read_tool"] = found.resource
+        audit["outcome"] = found.outcome
+    return [_field_dto(o) for o in found.options]
 
 
 @router.post("/agents/{agent_id}/guardrails/record-sample", response_model=list[SampleFieldDTO])
@@ -978,35 +1009,27 @@ async def guardrail_record_sample(
     """The field names and types of record `exampleId` as `checkPath` reads
     it (`record_source.sample_fields`, read without the seam's field list):
     never a value (D1). `checkPath.field` may be empty. Nothing of the
-    record is stored; the read is audited (without any value)."""
+    record is stored; the request is audited (without any value)."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    await _assigned(db, agent, body.connection)
-    raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
-    if not raw.get("field"):
-        # The sample lists every field; the check path only says how to read.
-        raw["field"] = raw.get("response_id")
-    cp = _check_path(raw)
-    _take_setup_read(agent.id)
-    outcome = "error"
-    try:
-        found = await sample_fields(
-            db, agent, connection=body.connection, check_path=cp, example_id=body.example_id
-        )
-        outcome = "ok"
-    except (SetupReadRefused, SetupReadFailed, RecordUnusable, ValueError) as exc:
-        outcome = _read_outcome(exc)
-        raise _read_refused(exc) from None
-    finally:
-        await _audit_setup_read(
-            actor,
-            agent,
-            endpoint="record_sample",
-            connection=body.connection,
-            cp=cp,
-            entity=await _read_entity(db, agent, body.connection, cp),
-            example_id=body.example_id,
-            outcome=outcome,
-        )
+    resource = _read_resource(
+        agent, "record_sample", body.connection, example_id=_audited_id(body.example_id)
+    )
+    async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
+        await _assigned(db, agent, body.connection)
+        raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
+        if not raw.get("field"):
+            # The sample lists every field; the check path only says how to read.
+            raw["field"] = raw.get("response_id")
+        cp = _check_path(raw)
+        audit["read_tool"] = cp.read_tool
+        audit["entity"] = await _read_entity(db, agent, body.connection, cp)
+        _take_setup_read(agent.id)
+        try:
+            found = await sample_fields(
+                db, agent, connection=body.connection, check_path=cp, example_id=body.example_id
+            )
+        except (SetupReadRefused, SetupReadFailed, RecordUnusable, ValueError) as exc:
+            raise _read_refused(exc) from None
     return [SampleFieldDTO(path=f.path, type=f.type) for f in found]
 
 
@@ -1022,42 +1045,37 @@ async def guardrail_record_value(
     of it (`record_source.record_value`, as a `boolean` condition reads it
     when asked); `type` null when the value is doubt. 422
     `invalid_check_path` without a field, `record_unusable` as the sample
-    for another record. Nothing of the record is stored; the read is
+    for another record. Nothing of the record is stored; the request is
     audited (the field's path, never its value)."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    await _assigned(db, agent, body.connection)
-    raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
-    field = raw.get("field")
-    if not isinstance(field, str) or not field.strip():
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"})
-    cp = _check_path(raw)
-    _take_setup_read(agent.id)
-    outcome = "error"
-    try:
-        found = await record_value(
-            db,
-            agent,
-            connection=body.connection,
-            check_path=cp,
-            example_id=body.example_id,
-            boolean=body.boolean,
-        )
-        outcome = "ok"
-    except (SetupReadRefused, SetupReadFailed, RecordUnusable, ValueError) as exc:
-        outcome = _read_outcome(exc)
-        raise _read_refused(exc) from None
-    finally:
-        await _audit_setup_read(
-            actor,
-            agent,
-            endpoint="record_value",
-            connection=body.connection,
-            cp=cp,
-            entity=await _read_entity(db, agent, body.connection, cp),
-            field=cp.field,
-            example_id=body.example_id,
-            outcome=outcome,
-        )
+    resource = _read_resource(
+        agent, "record_value", body.connection, example_id=_audited_id(body.example_id)
+    )
+    async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
+        await _assigned(db, agent, body.connection)
+        raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
+        field = raw.get("field")
+        if not isinstance(field, str) or not field.strip():
+            audit["outcome"] = "field_required"
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"}
+            )
+        cp = _check_path(raw)
+        audit["read_tool"] = cp.read_tool
+        audit["field"] = cp.field
+        audit["entity"] = await _read_entity(db, agent, body.connection, cp)
+        _take_setup_read(agent.id)
+        try:
+            found = await record_value(
+                db,
+                agent,
+                connection=body.connection,
+                check_path=cp,
+                example_id=body.example_id,
+                boolean=body.boolean,
+            )
+        except (SetupReadRefused, SetupReadFailed, RecordUnusable, ValueError) as exc:
+            raise _read_refused(exc) from None
     return RecordValueDTO(path=found.path, type=found.type, value=found.value)
 
 
@@ -1079,53 +1097,38 @@ async def guardrail_retest(
     422 `invalid_example_id` for an example id that is neither an integer
     nor a text of 1 to 64 characters, 422 `no_record_condition` for a rule
     that reads no record. Audited (`agent.guardrail_rule.retested`) with its
-    outcome."""
+    outcome; a success in the retest's own transaction."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    _take_setup_read(agent.id)
     example_id = body.example_id if body is not None else None
     working = parse_guardrails(agent.guardrails or None, strict=False)
     rule = next((r for r in working.rules if r.id == rule_id), None)
-    reads = sorted(
-        {
-            c.field.check_path.read_tool
-            for c in (rule.conditions if rule else [])
-            if c.field.check_path
-        }
-    )
-
-    async def audit(outcome: str, *, on: DbSession | None = None) -> None:
-        await _audit(
-            actor,
-            agent,
-            RETESTED_AUDIT,
+    resource: dict[str, Any] = {
+        "agent_id": str(agent.id),
+        "rule_id": rule_id[:_ID_MAX],
+        "connection": rule.scope.connection if rule is not None else None,
+        "read_tools": sorted(
             {
-                "agent_id": str(agent.id),
-                "rule_id": rule_id[:_ID_MAX],
-                "connection": rule.scope.connection if rule is not None else None,
-                "read_tools": reads,
-                "example_id": _audited_id(example_id),
-                "outcome": outcome,
-            },
-            db=on,
-        )
-
-    try:
-        await retest(db, agent, rule_id, example_id=example_id)
-    except LookupError as exc:
-        await audit("not_found")
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "rule not found") from exc
-    except InvalidExampleId as exc:
-        await audit("invalid_example_id")
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_example_id"}
-        ) from exc
-    except ValueError as exc:
-        await audit("no_record_condition")
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "no_record_condition"}
-        ) from exc
-    # With the retest, in its transaction.
-    await audit("ok", on=db)
+                c.field.check_path.read_tool
+                for c in (rule.conditions if rule else [])
+                if c.field.check_path
+            }
+        ),
+        "example_id": _audited_id(example_id),
+    }
+    async with _audited(actor, agent, RETESTED_AUDIT, resource, ok_db=db):
+        _take_setup_read(agent.id)
+        try:
+            await retest(db, agent, rule_id, example_id=example_id)
+        except LookupError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "rule not found") from exc
+        except InvalidExampleId as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_example_id"}
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "no_record_condition"}
+            ) from exc
 
 
 @router.post("/agents/{agent_id}/guardrails/own-action", response_model=OwnActionDraftDTO)
