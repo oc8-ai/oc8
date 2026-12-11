@@ -112,7 +112,7 @@ export function CreateFlowDialog({
       return;
     }
     publish.mutate(
-      buildFlowSpec({ id, event, fromDepartmentId: sourceDepartmentId, stages }, "1.0.0"),
+      { spec: buildFlowSpec({ id, event, fromDepartmentId: sourceDepartmentId, stages }, "1.0.0") },
       {
         onSuccess: (created) => {
           toast.success(t("Flow published", "Flow veröffentlicht"), { description: created.name });

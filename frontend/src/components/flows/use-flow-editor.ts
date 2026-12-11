@@ -23,7 +23,9 @@ import {
   link,
   refusalMessage,
   removeStage,
+  renameStage,
   setJoin,
+  type RenameRefusal,
   type Layout,
   type Point,
 } from "@/components/flows/flow-graph";
@@ -98,7 +100,7 @@ function sameLayout(a: Layout, b: Layout): boolean {
 export function useFlowEditor(initial: EditorDraft) {
   const t = useT();
   const history = useDraftHistory(initial);
-  const { draft, change } = history;
+  const { draft, change, seal } = history;
   const [picked, setPicked] = useState<CanvasSelection>(null);
 
   // A selection undo took away selects nothing.
@@ -212,9 +214,57 @@ export function useFlowEditor(initial: EditorDraft) {
     [change],
   );
 
+  /** The inspector's edit of one stage; `merge` joins it to the step the
+   *  last edit of the same field made (typing). */
+  const updateStage = useCallback(
+    (key: string, next: StageDraft, merge?: string) =>
+      change((d) => ({ ...d, stages: d.stages.map((s) => (s.key === key ? next : s)) }), merge),
+    [change],
+  );
+
+  /** Give a stage a new id: its references follow (`renameStage`), and so
+   *  does its position. Says why not when another stage has the id. */
+  const rename = useCallback(
+    (key: string, id: string): RenameRefusal | null => {
+      const result = renameStage(draft, key, id);
+      if ("refusal" in result) return result.refusal;
+      const old = draft.stages.find((s) => s.key === key)?.id;
+      const layout = { ...result.draft.layout };
+      if (old !== undefined && old !== id && layout[old]) {
+        layout[id] = layout[old];
+        // A stage sharing the old id keeps its place too.
+        if (!result.draft.stages.some((s) => s.id === old)) delete layout[old];
+      }
+      change({ ...result.draft, layout });
+      return null;
+    },
+    [draft, change],
+  );
+
+  /** The flow's own fields: its id (and name), department and event. */
+  const updateFlow = useCallback(
+    (
+      over: Partial<Pick<EditorDraft, "id" | "name" | "fromDepartmentId" | "event">>,
+      merge?: string,
+    ) =>
+      change(
+        (d) =>
+          (Object.keys(over) as (keyof typeof over)[]).every((k) => d[k] === over[k])
+            ? d
+            : { ...d, ...over },
+        merge,
+      ),
+    [change],
+  );
+
   return {
     draft,
     change,
+    seal,
+    reset: history.reset,
+    updateStage,
+    rename,
+    updateFlow,
     selection,
     selectedStage,
     select: setPicked,

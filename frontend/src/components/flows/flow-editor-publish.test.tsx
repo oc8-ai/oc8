@@ -1,0 +1,460 @@
+// Publishing from the canvas editor, and the unpublished draft kept in this
+// browser: version bump, layout, a publish that lost a race, restore and
+// discard, "Save as new flow", the leave warning, and the inspector's edits
+// under undo.
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { FlowEditor } from "@/components/flows/flow-editor";
+import { flowDraftKey, writeFlowDraft } from "@/components/flows/flow-local-draft";
+import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-flow-editor";
+import { LOCAL_DRAFT_DELAY_MS } from "@/components/flows/use-flow-publish";
+import { api, ApiError } from "@/lib/api";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  };
+});
+
+const KEY = flowDraftKey("t1", "f1");
+
+/** intake (handoff, with a payload map) -> order (handoff behind a gate). */
+const spec = {
+  id: "offer",
+  version: "1.0.4",
+  trigger: { from_department_id: "d-sales", event: "work.requested" },
+  stages: [
+    {
+      id: "intake",
+      kind: "handoff",
+      handoff: {
+        type: "lead",
+        to_department_id: "d-finance",
+        gate: "auto",
+        payload_map: { customer: "$.customer", total: "$.stages.rate.result.sum" },
+      },
+    },
+    {
+      id: "order",
+      kind: "handoff",
+      after: "intake.completed",
+      handoff: { type: "order", to_department_id: "d-ops", gate: "approval" },
+    },
+  ],
+};
+
+const saved = { intake: { x: 10, y: 20 }, order: { x: 10, y: 220 } };
+const opened = () => editorDraftFromSpec(spec, saved);
+
+function wrapper({ children }: { children: ReactNode }) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+}
+
+let flows: { id: string; name: string }[] = [];
+
+beforeEach(() => {
+  localStorage.clear();
+  flows = [{ id: "f1", name: "offer" }];
+  vi.mocked(toast.success).mockReset();
+  vi.mocked(api.post).mockReset();
+  vi.mocked(api.put).mockReset();
+  vi.mocked(api.put).mockImplementation(async (_path, body) => body);
+  vi.mocked(api.get).mockReset();
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    if (path.startsWith("/departments?"))
+      return {
+        items: [
+          { id: "d-sales", name: "Sales" },
+          { id: "d-finance", name: "Finance" },
+          { id: "d-ops", name: "Operations" },
+        ],
+        totalCount: 3,
+      };
+    if (path.startsWith("/agents?")) return { items: [], totalCount: 0 };
+    if (path === "/flows") return flows;
+    throw new Error(`unexpected GET ${path}`);
+  });
+});
+
+type Props = Partial<Parameters<typeof FlowEditor>[0]>;
+
+/** The editor on flow f1 at `semver`, as the edit route opens it. */
+function edit(props: Props = {}, initial: EditorDraft = opened()) {
+  return render(
+    <FlowEditor
+      initial={initial}
+      flowId="f1"
+      semver="1.0.4"
+      versionCount={5}
+      publishedIds={["intake", "order"]}
+      savedLayout={saved}
+      draftKey={KEY}
+      {...props}
+    />,
+    { wrapper },
+  );
+}
+
+const publishButton = (root: HTMLElement = document.body) =>
+  within(root).getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
+const inspector = (root: HTMLElement = document.body) => within(root).getByTestId("flow-inspector");
+const field = (label: string, root?: HTMLElement) =>
+  within(inspector(root)).getByLabelText(label) as HTMLInputElement;
+const node = (id: string) => screen.findByTestId(`graph-stage-${id}`);
+const posted = (call = 0) =>
+  vi.mocked(api.post).mock.calls[call][1] as {
+    spec: Record<string, unknown> & { stages: Record<string, unknown>[] };
+    layout: Record<string, unknown>;
+  };
+const stored = (key = KEY) => JSON.parse(localStorage.getItem(key) ?? "null");
+const waitForSave = () => new Promise((r) => setTimeout(r, LOCAL_DRAFT_DELAY_MS + 100));
+
+describe("Publishing from the editor", () => {
+  it("publishes the next patch version with the draft's own stage positions", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v6",
+      flowId: "f1",
+      name: "offer",
+      semver: "1.0.5",
+    });
+    const initial = { ...opened(), layout: { ...opened().layout, gone: { x: 1, y: 1 } } };
+    edit({}, initial);
+    await node("order");
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    const body = posted();
+    expect(vi.mocked(api.post).mock.calls[0][0]).toBe("/flows");
+    expect(body.spec).toMatchObject({ id: "offer", version: "1.0.5" });
+    expect(body.layout).toEqual(saved);
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(vi.mocked(toast.success).mock.calls[0][0]).toBe("Published version 1.0.5");
+    // The next publish follows the one just made.
+    await waitFor(() => expect(publishButton().textContent).toContain("Publish 1.0.6"));
+  });
+
+  it("publishes a non-semver flow as 1.0.<versions + 1>", async () => {
+    edit({ semver: "v2", versionCount: 3 });
+    await node("order");
+    expect(publishButton().textContent).toContain("Publish 1.0.4");
+  });
+
+  it("is held while there is something to fix, saying how much", async () => {
+    const initial = opened();
+    initial.stages = initial.stages.map((s) =>
+      s.id === "order" ? { ...s, handoff: { ...s.handoff, toDepartmentId: "" } } : s,
+    );
+    edit({}, initial);
+    await node("order");
+    expect(publishButton().disabled).toBe(true);
+    expect(publishButton().textContent).toContain("Publish (1 to fix)");
+    expect(within(screen.getByTestId("flow-problems")).getByText(/Stage 2/)).toBeTruthy();
+    fireEvent.click(publishButton());
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a duplicate version",
+      new ApiError("x", 400, { detail: "flow version 1.0.5 already exists" }),
+    ],
+    ["a conflict", new ApiError("x", 409, { detail: "conflict" })],
+  ])("says the flow changed elsewhere on %s and keeps the draft", async (_, error) => {
+    vi.mocked(api.post).mockRejectedValue(error);
+    edit();
+    await node("order");
+    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    fireEvent.click(publishButton());
+    expect(
+      await screen.findByText(
+        "This flow was changed by someone else — reload to see the new version",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+    // Kept at once, and still in the editor.
+    expect(stored()).toMatchObject({ draft: { event: "lead.won" }, baseSemver: "1.0.4" });
+    expect(field("Trigger event").value).toBe("lead.won");
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("lets the second of two tabs publishing one flow keep its draft", async () => {
+    // Both tabs opened 1.0.4; the first to publish takes 1.0.5.
+    vi.mocked(api.post)
+      .mockResolvedValueOnce({ id: "v6", flowId: "f1", name: "offer", semver: "1.0.5" })
+      .mockRejectedValueOnce(
+        new ApiError("x", 400, { detail: "flow version 1.0.5 already exists" }),
+      );
+    const first = edit().container;
+    const second = edit().container;
+    await within(second).findByTestId("graph-stage-order");
+    fireEvent.change(field("Trigger event", first), { target: { value: "first.tab" } });
+    fireEvent.change(field("Trigger event", second), { target: { value: "second.tab" } });
+    await waitForSave();
+
+    fireEvent.click(publishButton(first));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("Published version 1.0.5", expect.anything()),
+    );
+    // Publishing cleared the draft kept for the flow ...
+    expect(localStorage.getItem(KEY)).toBeNull();
+
+    fireEvent.click(publishButton(second));
+    expect(
+      await within(second).findByText(
+        "This flow was changed by someone else — reload to see the new version",
+      ),
+    ).toBeTruthy();
+    // ... and the second tab's edit is back in it, on the version it knew.
+    expect(posted(1).spec.version).toBe("1.0.5");
+    expect(stored()).toMatchObject({ draft: { event: "second.tab" }, baseSemver: "1.0.4" });
+    expect(field("Trigger event", second).value).toBe("second.tab");
+    expect(within(first).queryByText(/changed by someone else/)).toBeNull();
+  });
+
+  it("publishes a new flow at 1.0.0 and hands over its id", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v1",
+      flowId: "f9",
+      name: "lead",
+      semver: "1.0.0",
+    });
+    const onPublished = vi.fn();
+    const initial = { ...opened(), id: "", name: "" };
+    const key = flowDraftKey("t1", null);
+    render(<FlowEditor initial={initial} draftKey={key} onPublished={onPublished} />, { wrapper });
+    await node("order");
+    fireEvent.change(field("Flow id"), { target: { value: "Lead intake" } });
+    expect(field("Flow id").value).toBe("lead-intake");
+    await waitForSave();
+    expect(stored(key)).not.toBeNull();
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(onPublished).toHaveBeenCalledWith("f9"));
+    expect(posted().spec).toMatchObject({ id: "lead-intake", version: "1.0.0" });
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("refuses a new flow an id another flow has", async () => {
+    const initial = { ...opened(), id: "", name: "" };
+    render(<FlowEditor initial={initial} />, { wrapper });
+    await node("order");
+    fireEvent.change(field("Flow id"), { target: { value: "offer" } });
+    await waitFor(() => expect(publishButton().disabled).toBe(true));
+    expect(within(inspector()).getByRole("alert").textContent).toBe(
+      "A flow with this id already exists.",
+    );
+  });
+});
+
+describe("Save as new flow", () => {
+  it("publishes the draft under a new id at 1.0.0 and opens that flow", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v1",
+      flowId: "f2",
+      name: "offer-b2b",
+      semver: "1.0.0",
+    });
+    const onPublished = vi.fn();
+    edit({ onPublished });
+    await node("order");
+    // A published flow keeps its id.
+    expect(field("Flow id").readOnly).toBe(true);
+    fireEvent.change(field("Trigger event"), { target: { value: "b2b.won" } });
+    await waitForSave();
+    fireEvent.click(within(inspector()).getByRole("button", { name: "Save as new flow…" }));
+    fireEvent.change(field("New flow id"), { target: { value: "offer" } });
+    expect(within(inspector()).getByRole("alert").textContent).toBe(
+      "A flow with this id already exists.",
+    );
+    const submit = within(inspector()).getByRole("button", { name: "Publish as new flow" });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(field("New flow id"), { target: { value: "Offer B2B" } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(onPublished).toHaveBeenCalledWith("f2"));
+    expect(posted().spec).toMatchObject({
+      id: "offer-b2b",
+      version: "1.0.0",
+      trigger: { event: "b2b.won" },
+    });
+    expect(posted().layout).toEqual(saved);
+    // The edit went into the new flow: nothing is left to restore here.
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+});
+
+describe("The draft kept in this browser", () => {
+  it("keeps an edit a moment after it was made, and forgets it once undone", async () => {
+    edit();
+    await node("order");
+    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    expect(localStorage.getItem(KEY)).toBeNull();
+    await waitForSave();
+    expect(stored()).toMatchObject({
+      draft: { id: "offer", event: "lead.won" },
+      layout: saved,
+      baseSemver: "1.0.4",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitForSave();
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("offers to restore a kept draft, and restores it", async () => {
+    writeFlowDraft(KEY, { ...opened(), event: "kept.event" }, "1.0.4");
+    edit();
+    expect(await screen.findByText("Restore unsaved changes?")).toBeTruthy();
+    expect(screen.getByText("This browser kept changes you had not published yet.")).toBeTruthy();
+    // The offer holds the kept draft: the editor does not overwrite it.
+    await waitForSave();
+    expect(stored().draft.event).toBe("kept.event");
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(field("Trigger event").value).toBe("kept.event"));
+    expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
+    expect(publishButton().textContent).toContain("Publish 1.0.5");
+  });
+
+  it("discards a kept draft, and says when it was made on an older version", async () => {
+    writeFlowDraft(KEY, { ...opened(), event: "kept.event" }, "1.0.2");
+    edit();
+    expect(await screen.findByText("Restore unsaved changes?")).toBeTruthy();
+    expect(
+      screen.getByText(/made on version 1\.0\.2; the flow is now at version 1\.0\.4/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(field("Trigger event").value).toBe("work.requested");
+  });
+
+  it("offers nothing when the kept draft is what the flow already is", async () => {
+    writeFlowDraft(KEY, opened(), "1.0.4");
+    edit();
+    await node("order");
+    await waitFor(() => expect(localStorage.getItem(KEY)).toBeNull());
+    expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
+  });
+
+  it("warns before the page unloads while there are unpublished changes", async () => {
+    const onDirtyChange = vi.fn();
+    edit({ onDirtyChange });
+    await node("order");
+    const unload = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(unload()).toBe(false);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(unload()).toBe(true);
+    // Kept at once, without waiting for the autosave.
+    expect(stored().draft.event).toBe("lead.won");
+  });
+});
+
+describe("Inspector edits", () => {
+  it("makes typing into one field one undo step, a pick a step of its own", async () => {
+    edit();
+    fireEvent.click(await node("order"));
+    const type = field("Handoff type");
+    act(() => type.focus());
+    for (const value of ["o", "or", "ord"]) fireEvent.change(type, { target: { value } });
+    act(() => type.blur());
+    fireEvent.change(field("Gate"), { target: { value: "auto" } });
+    fireEvent.change(field("To department"), { target: { value: "d-sales" } });
+    const undo = screen.getByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    expect(field("To department").value).toBe("d-ops");
+    fireEvent.click(undo);
+    expect(field("Gate").value).toBe("approval");
+    expect(field("Handoff type").value).toBe("ord");
+    fireEvent.click(undo);
+    expect(field("Handoff type").value).toBe("order");
+    expect((undo as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("renames a stage with its references and its position, refusing a taken id", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v6",
+      flowId: "f1",
+      name: "offer",
+      semver: "1.0.5",
+    });
+    edit();
+    fireEvent.click(await node("intake"));
+    const id = field("Stage id");
+    fireEvent.change(id, { target: { value: "order" } });
+    fireEvent.blur(id);
+    expect(within(inspector()).getByRole("alert").textContent).toBe(
+      "Another stage already has this id.",
+    );
+    expect(field("Stage id").value).toBe("intake");
+
+    fireEvent.change(field("Stage id"), { target: { value: "lead" } });
+    fireEvent.keyDown(field("Stage id"), { key: "Enter" });
+    expect(within(inspector()).queryByRole("alert")).toBeNull();
+    expect(await node("lead")).toBeTruthy();
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = posted();
+    expect(body.spec.stages.map((s) => s.id)).toEqual(["lead", "order"]);
+    expect(body.spec.stages[1].after).toBe("lead.completed");
+    expect(body.layout).toEqual({ lead: saved.intake, order: saved.order });
+    // One undo puts the old id, its reference and its position back.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await node("intake")).toBeTruthy();
+  });
+
+  it("edits a handoff's payload map and publishes it as edited", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v6",
+      flowId: "f1",
+      name: "offer",
+      semver: "1.0.5",
+    });
+    edit();
+    fireEvent.click(await node("intake"));
+    const map = within(screen.getByTestId("payload-map"));
+    expect((map.getByLabelText("Payload field 1") as HTMLInputElement).value).toBe("customer");
+    expect((map.getByLabelText("Payload field 2 source") as HTMLInputElement).value).toBe(
+      "$.stages.rate.result.sum",
+    );
+    fireEvent.change(map.getByLabelText("Payload field 1 source"), {
+      target: { value: "$.company" },
+    });
+    fireEvent.click(map.getByRole("button", { name: "Remove payload field 2" }));
+    fireEvent.click(map.getByRole("button", { name: "Add payload field" }));
+    fireEvent.change(map.getByLabelText("Payload field 2"), { target: { value: "budget" } });
+    fireEvent.change(map.getByLabelText("Payload field 2 source"), {
+      target: { value: "$.budget_eur" },
+    });
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(posted().spec.stages[0]).toMatchObject({
+      handoff: { payload_map: { customer: "$.company", budget: "$.budget_eur" } },
+    });
+  });
+
+  it("publishes an untouched payload map as it came", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v6",
+      flowId: "f1",
+      name: "offer",
+      semver: "1.0.5",
+    });
+    edit();
+    fireEvent.click(await node("intake"));
+    expect(screen.getByTestId("payload-map")).toBeTruthy();
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(posted().spec).toEqual({ ...spec, version: "1.0.5" });
+  });
+});

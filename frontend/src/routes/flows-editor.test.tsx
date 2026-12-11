@@ -1,15 +1,18 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
 
+const { navigate, blocker } = vi.hoisted(() => ({ navigate: vi.fn(), blocker: vi.fn() }));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
   return {
     ...actual,
     createFileRoute: () => (opts: unknown) => opts,
+    useNavigate: () => navigate,
+    useBlocker: (opts: unknown) => blocker(opts),
     Link: ({
       to,
       params,
@@ -76,14 +79,24 @@ function serve(permissions: string[]) {
     if (path === "/flows") return [flow];
     if (path === "/flow-runs") return [];
     if (path.startsWith("/departments?"))
-      return { items: [{ id: "d-finance", name: "Finance" }], totalCount: 1 };
+      return {
+        items: [
+          { id: "d-finance", name: "Finance" },
+          { id: "d-sales", name: "Sales" },
+        ],
+        totalCount: 2,
+      };
     if (path.startsWith("/agents?")) return { items: [], totalCount: 0 };
     return {};
   });
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  navigate.mockReset();
+  blocker.mockReset();
   vi.mocked(api.get).mockReset();
+  vi.mocked(api.post).mockReset();
 });
 
 describe("flow editor routes", () => {
@@ -141,5 +154,49 @@ describe("flow editor routes", () => {
     expect(await screen.findByText("offer")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "New flow" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Edit offer" })).toBeNull();
+  });
+
+  it("asks before leaving the editor with unpublished changes", async () => {
+    serve(["flow:view", "flow:manage"]);
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" />, { wrapper });
+    const event = (await screen.findByLabelText("Trigger event")) as HTMLInputElement;
+    const last = () =>
+      blocker.mock.calls.at(-1)![0] as {
+        disabled: boolean;
+        shouldBlockFn: () => boolean;
+      };
+    expect(last().disabled).toBe(true);
+    fireEvent.change(event, { target: { value: "lead.won" } });
+    await waitFor(() => expect(last().disabled).toBe(false));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    expect(last().shouldBlockFn()).toBe(true);
+    confirm.mockReturnValue(true);
+    expect(last().shouldBlockFn()).toBe(false);
+    confirm.mockRestore();
+  });
+
+  it("opens a new flow's edit page once it is published", async () => {
+    serve(["flow:view", "flow:manage"]);
+    vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f7", name: "x", semver: "1.0.0" });
+    const { NewFlowPage } = await import("./flows.new");
+    render(<NewFlowPage />, { wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Add stage: Handoff" }));
+    fireEvent.change(await screen.findByLabelText("To department"), {
+      target: { value: "d-finance" },
+    });
+    fireEvent.click(document.querySelector(".react-flow__pane")!);
+    fireEvent.change(await screen.findByLabelText("Flow id"), { target: { value: "intake" } });
+    fireEvent.change(screen.getByLabelText("From department"), { target: { value: "d-sales" } });
+    const publish = screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    fireEvent.click(publish);
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith({
+        to: "/flows/$flowId/edit",
+        params: { flowId: "f7" },
+        ignoreBlocker: true,
+      }),
+    );
   });
 });

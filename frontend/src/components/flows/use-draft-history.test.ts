@@ -33,4 +33,21 @@ describe("useDraftHistory", () => {
     act(() => result.current.reset({ stages: [b, a] }));
     expect(ids(result.current.draft)).toEqual(["a", "b"]);
   });
+
+  it("makes changes with the same merge key in a row one step, until sealed", () => {
+    const { result } = renderHook(() => useDraftHistory({ name: "", stages: [] }));
+    for (const name of ["a", "ab", "abc"]) {
+      act(() => result.current.change((d) => ({ ...d, name }), "s1:title"));
+    }
+    act(() => result.current.seal());
+    act(() => result.current.change((d) => ({ ...d, name: "abcd" }), "s1:title"));
+    act(() => result.current.change((d) => ({ ...d, name: "x" }), "s1:detail"));
+    act(() => result.current.undo());
+    expect(result.current.draft.name).toBe("abcd");
+    act(() => result.current.undo());
+    expect(result.current.draft.name).toBe("abc");
+    act(() => result.current.undo());
+    expect(result.current.draft.name).toBe("");
+    expect(result.current.canUndo).toBe(false);
+  });
 });

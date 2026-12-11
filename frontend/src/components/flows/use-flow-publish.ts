@@ -1,0 +1,224 @@
+// Publishing the canvas draft and keeping it in this browser until then: the
+// version bump, the layout sent along, the publish that lost a race, the
+// local autosave with its restore offer, and the warning on leaving.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { buildFlowSpec, nextVersion } from "@/components/flows/flow-draft";
+import type { Layout } from "@/components/flows/flow-graph";
+import {
+  clearFlowDraft,
+  readFlowDraft,
+  sameDraft,
+  writeFlowDraft,
+} from "@/components/flows/flow-local-draft";
+import type { EditorDraft } from "@/components/flows/use-flow-editor";
+import { ApiError } from "@/lib/api";
+import { describeFlowRefusal, type FlowRefusal } from "@/lib/flows";
+import { usePublishFlow } from "@/lib/hooks";
+import { useT } from "@/lib/i18n";
+
+/** How long the draft waits after an edit before it is kept locally. */
+export const LOCAL_DRAFT_DELAY_MS = 500;
+
+/** The published flow the editor started from; it moves on with each publish. */
+export interface PublishedBase {
+  semver: string | null;
+  versionCount: number;
+  /** The stage ids of the current version. */
+  ids: string[];
+  layout: Layout | null;
+}
+
+/** Someone published this version first: `POST /flows` refuses a version a
+ *  flow already has with 400 "flow version X already exists" (any 409 is
+ *  taken the same way). */
+export function isVersionTaken(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 409) return true;
+  const detail = (error.body as { detail?: unknown } | undefined)?.detail;
+  return (
+    error.status === 400 &&
+    typeof detail === "string" &&
+    /^flow version .+ already exists$/.test(detail)
+  );
+}
+
+/** The draft's positions, of its own stages only. */
+export function layoutOfStages(draft: EditorDraft): Layout {
+  const ids = new Set(draft.stages.map((s) => s.id));
+  return Object.fromEntries(Object.entries(draft.layout).filter(([id]) => ids.has(id)));
+}
+
+export type RestoreOffer = { draft: EditorDraft; baseSemver: string | null };
+
+export function useFlowPublish({
+  flowId,
+  draft,
+  initialBase,
+  draftKey,
+  agentName,
+  restore,
+  onPublished,
+}: {
+  /** The flow being edited; null for a new one. */
+  flowId: string | null;
+  draft: EditorDraft;
+  initialBase: PublishedBase;
+  /** Where the draft is kept in this browser; null keeps nothing. */
+  draftKey: string | null;
+  agentName: (id: string) => string;
+  /** Put a kept draft back into the editor. */
+  restore: (draft: EditorDraft) => void;
+  /** A publish made another flow (a new one, or "Save as new flow"). */
+  onPublished?: (flowId: string) => void;
+}) {
+  const t = useT();
+  const publish = usePublishFlow();
+  const [base, setBase] = useState(initialBase);
+  // The draft as last opened or published: what "unpublished changes" means.
+  const [loaded, setLoaded] = useState(draft);
+  const [refusal, setRefusal] = useState<FlowRefusal | null>(null);
+  const [collision, setCollision] = useState(false);
+  const [offer, setOffer] = useState<RestoreOffer | null>(null);
+  const [checked, setChecked] = useState(draftKey === null);
+  const dirty = useMemo(() => !sameDraft(draft, loaded), [draft, loaded]);
+  const version = flowId ? nextVersion(base.semver, base.versionCount) : "1.0.0";
+
+  // What leaving the page keeps: read by the unload and unmount handlers.
+  const latest = useRef({ dirty, draft, semver: base.semver, held: false });
+  useEffect(() => {
+    latest.current = { dirty, draft, semver: base.semver, held: offer !== null || !checked };
+  }, [dirty, draft, base.semver, offer, checked]);
+
+  // A draft kept from before: offered once the editor is open (after
+  // mounting: the server never sees this browser's storage).
+  useEffect(() => {
+    if (!draftKey) return;
+    const kept = readFlowDraft(draftKey);
+    if (kept && sameDraft(kept.draft, loaded)) clearFlowDraft(draftKey);
+    else if (kept) setOffer(kept);
+    setChecked(true);
+    // Read once per key: `loaded` is the draft as the editor opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey]);
+
+  // Keep the edit a moment after it was made; nothing while the offer to
+  // restore an older one is open, which would overwrite it.
+  useEffect(() => {
+    if (!draftKey || !checked || offer) return;
+    const timer = setTimeout(() => {
+      if (dirty) writeFlowDraft(draftKey, draft, base.semver);
+      else clearFlowDraft(draftKey);
+    }, LOCAL_DRAFT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [draftKey, checked, offer, dirty, draft, base.semver]);
+
+  // Leaving with unpublished changes: keep them now, and ask the browser to
+  // warn. `leaving` lets the editor's own reload through.
+  const leaving = useRef(false);
+  useEffect(() => {
+    function onBeforeUnload(event: BeforeUnloadEvent) {
+      const now = latest.current;
+      if (!now.dirty || leaving.current) return;
+      if (draftKey && !now.held) writeFlowDraft(draftKey, now.draft, now.semver);
+      event.preventDefault();
+      // Older browsers show the warning only with a return value.
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [draftKey]);
+  useEffect(
+    () => () => {
+      const now = latest.current;
+      if (draftKey && now.dirty && !now.held) writeFlowDraft(draftKey, now.draft, now.semver);
+    },
+    [draftKey],
+  );
+
+  const restoreKept = useCallback(() => {
+    if (!offer) return;
+    restore(offer.draft);
+    setOffer(null);
+  }, [offer, restore]);
+
+  const discardKept = useCallback(() => {
+    if (draftKey) clearFlowDraft(draftKey);
+    setOffer(null);
+  }, [draftKey]);
+
+  /** Publish the draft: as the flow's next version, or (`asNew`) as a new
+   *  flow with that id at 1.0.0. */
+  const run = useCallback(
+    async (asNew?: string) => {
+      setRefusal(null);
+      setCollision(false);
+      const id = asNew ?? draft.id;
+      const semver = asNew ? "1.0.0" : version;
+      const layout = layoutOfStages(draft);
+      try {
+        const created = await publish.mutateAsync({
+          spec: buildFlowSpec({ ...draft, id }, semver),
+          layout,
+        });
+        toast.success(
+          t(`Published version ${created.semver}`, `Version ${created.semver} veröffentlicht`),
+          { description: created.name },
+        );
+        if (draftKey) clearFlowDraft(draftKey);
+        latest.current = { ...latest.current, dirty: false };
+        setLoaded(draft);
+        if (flowId && !asNew) {
+          setBase((b) => ({
+            semver: created.semver,
+            versionCount: b.versionCount + 1,
+            ids: draft.stages.map((s) => s.id),
+            layout,
+          }));
+        } else {
+          onPublished?.(created.flowId);
+        }
+      } catch (error) {
+        if (isVersionTaken(error) && flowId && !asNew) {
+          // Someone published meanwhile: keep this edit (another tab's
+          // publish may have cleared it) and say how to see theirs.
+          if (draftKey) writeFlowDraft(draftKey, draft, base.semver);
+          setCollision(true);
+        } else if (isVersionTaken(error)) {
+          setRefusal({
+            message: t(
+              "A flow with this id already exists. Choose another id.",
+              "Einen Flow mit dieser ID gibt es schon. Wähle eine andere ID.",
+            ),
+            lines: [],
+          });
+        } else {
+          setRefusal(describeFlowRefusal(error, t, agentName));
+        }
+      }
+    },
+    [draft, version, publish, t, draftKey, flowId, onPublished, base.semver, agentName],
+  );
+
+  const reload = useCallback(() => {
+    leaving.current = true;
+    window.location.reload();
+  }, []);
+
+  return {
+    base,
+    version,
+    dirty,
+    publishing: publish.isPending,
+    publish: () => run(),
+    saveAsNew: (id: string) => run(id),
+    refusal,
+    collision,
+    reload,
+    offer,
+    restoreKept,
+    discardKept,
+  };
+}

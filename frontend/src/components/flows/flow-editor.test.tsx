@@ -68,6 +68,13 @@ const spec = {
 };
 
 const node = (id: string) => screen.findByTestId(`graph-stage-${id}`);
+/** The id of the stage the inspector shows; undefined while it shows none. */
+const inspectedId = () =>
+  (
+    within(screen.getByTestId("flow-inspector")).queryByLabelText(
+      "Stage id",
+    ) as HTMLInputElement | null
+  )?.value;
 const keyOf = (d: { stages: { id: string; key: string }[] }, id: string) =>
   d.stages.find((s) => s.id === id)!.key;
 
@@ -86,8 +93,7 @@ describe("FlowEditor", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add stage: Approval" }));
     const added = await node("stage-1");
     expect(within(added).getByText("Approval")).toBeTruthy();
-    const inspector = screen.getByTestId("flow-inspector");
-    expect(within(inspector).getByText("stage-1")).toBeTruthy();
+    expect(inspectedId()).toBe("stage-1");
     // A second one goes where the first is not.
     fireEvent.click(screen.getByRole("button", { name: "Add stage: Agent" }));
     const second = (await node("stage-2")).closest(".react-flow__node") as HTMLElement;
@@ -98,7 +104,7 @@ describe("FlowEditor", () => {
   it("deletes the selected stage with the Delete key and undoes it", async () => {
     render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
     fireEvent.click(await node("deliver"));
-    expect(within(screen.getByTestId("flow-inspector")).getByText("deliver")).toBeTruthy();
+    expect(inspectedId()).toBe("deliver");
     fireEvent.keyDown(document.body, { key: "Delete" });
     await waitFor(() => expect(screen.queryByTestId("graph-stage-deliver")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
@@ -135,7 +141,7 @@ describe("FlowEditor", () => {
     document.body.dispatchEvent(handled);
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByTestId("graph-stage-deliver")).toBeTruthy();
-    expect(within(screen.getByTestId("flow-inspector")).getByText("deliver")).toBeTruthy();
+    expect(inspectedId()).toBe("deliver");
   });
 
   it("deletes a selected edge from the toolbar", async () => {
@@ -177,11 +183,9 @@ describe("FlowEditor", () => {
     const pick = within(problems).getByRole("button", { name: "Stage 1: pick an agent." });
     expect(within(await node("stage-1")).getByTestId("graph-stage-problems").textContent).toBe("3");
     fireEvent.click(screen.getByTestId("graph-stage-stage-1").closest(".react-flow__pane")!);
-    await waitFor(() =>
-      expect(within(screen.getByTestId("flow-inspector")).queryByText("stage-1")).toBeNull(),
-    );
+    await waitFor(() => expect(inspectedId()).toBeUndefined());
     fireEvent.click(pick);
-    expect(within(screen.getByTestId("flow-inspector")).getByText("stage-1")).toBeTruthy();
+    expect(inspectedId()).toBe("stage-1");
   });
 
   it("shows a phone the flow read-only", async () => {

@@ -1,8 +1,9 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { FlowEditor } from "@/components/flows/flow-editor";
-import { FlowEditorFrame } from "@/components/flows/flow-editor-page";
+import { FlowEditorFrame, LeaveGuard } from "@/components/flows/flow-editor-page";
+import { useFlowDraftKey } from "@/components/flows/use-flow-draft-key";
 import { useGraphNames } from "@/components/flows/use-graph-names";
 import { editorDraftFromSpec } from "@/components/flows/use-flow-editor";
 import { useFlows, type FlowListDTO } from "@/lib/hooks";
@@ -49,14 +50,38 @@ export function EditFlowPage({ flowId }: { flowId: string }) {
 /** The editor over the flow as it was when opened: a refetch of the list
  *  (after a layout save, say) leaves the draft alone. */
 function LoadedEditor({ flow }: { flow: FlowListDTO }) {
+  const t = useT();
   const names = useGraphNames();
+  const navigate = useNavigate();
+  const draftKey = useFlowDraftKey(flow.id);
+  const [dirty, setDirty] = useState(false);
   const [opened] = useState(() => {
     const initial = editorDraftFromSpec(flow.spec, flow.layout ?? null);
     return {
       initial,
       publishedIds: initial.stages.map((s) => s.id),
       savedLayout: flow.layout ?? null,
+      semver: flow.semver,
+      versionCount: flow.versionCount ?? 1,
     };
   });
-  return <FlowEditor flowId={flow.id} names={names} {...opened} />;
+  if (draftKey === undefined) {
+    return <p className="text-sm text-muted-foreground">{t("Loading…", "Wird geladen…")}</p>;
+  }
+  return (
+    <>
+      <LeaveGuard dirty={dirty} />
+      <FlowEditor
+        flowId={flow.id}
+        names={names}
+        draftKey={draftKey}
+        onDirtyChange={setDirty}
+        onPublished={(flowId) =>
+          // Saved as a new flow: edit that one now.
+          void navigate({ to: "/flows/$flowId/edit", params: { flowId }, ignoreBlocker: true })
+        }
+        {...opened}
+      />
+    </>
+  );
 }

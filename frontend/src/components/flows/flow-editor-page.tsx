@@ -1,13 +1,32 @@
 // What the editor routes (/flows/new, /flows/$flowId/edit) share: the
-// flow:manage gate and the header with the way back to the flows.
+// flow:manage gate, the header with the way back to the flows, and the
+// warning on leaving with unpublished changes.
 
-import { Link } from "@tanstack/react-router";
+import { Link, useBlocker } from "@tanstack/react-router";
 import { ArrowLeft, Lock } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Panel } from "@/components/app-shell";
 import { useGovernance, useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
+
+/** Ask before leaving the editor for another page while there are
+ *  unpublished changes (closing the tab is the editor's own warning). */
+export function LeaveGuard({ dirty }: { dirty: boolean }) {
+  const t = useT();
+  useBlocker({
+    shouldBlockFn: () =>
+      !window.confirm(
+        t(
+          "Leave the editor? Your unpublished changes stay in this browser.",
+          "Editor verlassen? Deine unveröffentlichten Änderungen bleiben in diesem Browser.",
+        ),
+      ),
+    disabled: !dirty,
+    enableBeforeUnload: false,
+  });
+  return null;
+}
 
 /** The editor's page: its title, and its content only for someone who may
  *  manage flows (as publishing and saving positions require). */

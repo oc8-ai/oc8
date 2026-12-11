@@ -2940,6 +2940,8 @@ export interface FlowListDTO {
   versionId: string;
   spec: Record<string, unknown>;
   runCount: number;
+  /** How many versions the flow has (the editor's version bump reads it). */
+  versionCount?: number;
   /** Saved stage positions by stage id; null until saved. */
   layout?: FlowLayout | null;
 }
@@ -3187,10 +3189,13 @@ export interface FlowVersionDTO {
   semver: string;
 }
 
+/** Publish a flow version, with where its stages sit. The flows list is
+ *  refetched before this resolves, so the new version is there to open. */
 export function usePublishFlow() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (spec: Record<string, unknown>) => api.post<FlowVersionDTO>("/flows", { spec }),
+    mutationFn: ({ spec, layout }: { spec: Record<string, unknown>; layout?: FlowLayout }) =>
+      api.post<FlowVersionDTO>("/flows", layout ? { spec, layout } : { spec }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["flows"] }),
   });
 }

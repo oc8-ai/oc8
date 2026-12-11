@@ -1,11 +1,11 @@
 // The flow editor: a palette of stage kinds, the canvas, a toolbar (undo,
-// redo, auto-arrange, delete), the problems that keep the flow from
-// publishing, and the panel the inspector fills. React Flow is client-only,
-// so the editable canvas loads lazily behind `ClientOnly`, like the viewer.
-// On a phone the flow is shown read-only.
+// redo, auto-arrange, delete, publish), the problems that keep the flow from
+// publishing, and the inspector: the selected stage's fields, or the flow's
+// own. React Flow is client-only, so the editable canvas loads lazily behind
+// `ClientOnly`, like the viewer. On a phone the flow is shown read-only.
 
 import { ClientOnly } from "@tanstack/react-router";
-import { AlertTriangle, LayoutGrid, Redo2, Trash2, Undo2 } from "lucide-react";
+import { AlertTriangle, LayoutGrid, Redo2, Send, Trash2, Undo2 } from "lucide-react";
 import {
   lazy,
   Suspense,
@@ -18,7 +18,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { kindLabel } from "@/components/flows/flow-draft";
+import { kindLabel, type StageDraft } from "@/components/flows/flow-draft";
 import type { Layout } from "@/components/flows/flow-graph";
 import {
   KIND_ICON,
@@ -27,9 +27,13 @@ import {
   type GraphNames,
 } from "@/components/flows/flow-graph-model";
 import { FlowGraphView } from "@/components/flows/flow-graph-view";
+import { FlowPanel } from "@/components/flows/inspector/flow-panel";
+import { StageInspector } from "@/components/flows/inspector/stage-inspector";
+import { RefusalAlert } from "@/components/flows/refusal-alert";
 import { useFlowEditor, type EditorDraft } from "@/components/flows/use-flow-editor";
+import { useFlowPublish, type PublishedBase } from "@/components/flows/use-flow-publish";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useSaveFlowLayout } from "@/lib/hooks";
+import { useDepartments, useFlows, useSaveFlowLayout } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -69,8 +73,14 @@ function useLayoutAutosave(
   );
   const sent = useRef(json);
   const pending = useRef<(() => void) | null>(null);
+  const savedFor = useRef(publishedIds);
 
   useEffect(() => {
+    // A publish sent the positions with the new version: nothing to save.
+    if (savedFor.current !== publishedIds) {
+      savedFor.current = publishedIds;
+      sent.current = json;
+    }
     if (!flowId || json === sent.current) {
       pending.current = null;
       return;
@@ -93,7 +103,7 @@ function useLayoutAutosave(
     pending.current = flush;
     const timer = setTimeout(flush, LAYOUT_SAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [flowId, json, mutateAsync, t]);
+  }, [flowId, publishedIds, json, mutateAsync, t]);
 
   useEffect(() => () => pending.current?.(), []);
 }
@@ -110,22 +120,51 @@ function isEditorKey(event: KeyboardEvent, root: HTMLElement | null): boolean {
   return !(el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 }
 
+/** A key for the change funnel while someone types into a field of `scope`:
+ *  their keystrokes there make one undo step. Undefined for a click (a
+ *  select, a checkbox, a button): each of those is a step of its own. */
+function typingKey(scope: string): string | undefined {
+  const el = document.activeElement;
+  const typing =
+    el instanceof HTMLTextAreaElement ||
+    (el instanceof HTMLInputElement &&
+      !["checkbox", "radio", "button", "submit"].includes(el.type));
+  return typing ? `${scope}:${el.getAttribute("aria-label") ?? el.id}` : undefined;
+}
+
+const NO_IDS: string[] = [];
+
 export function FlowEditor({
   initial,
   flowId = null,
-  publishedIds = [],
+  semver = null,
+  versionCount = 0,
+  publishedIds = NO_IDS,
   savedLayout = null,
   names,
+  draftKey = null,
+  onPublished,
+  onDirtyChange,
 }: {
   initial: EditorDraft;
   /** The flow being edited; null for a new one. Its published stages'
    *  positions are saved as they move. */
   flowId?: string | null;
+  /** The flow's current version and how many it has (the next publish's
+   *  version comes from them). */
+  semver?: string | null;
+  versionCount?: number;
   /** The stage ids of the flow's current version. */
   publishedIds?: string[];
   /** The flow's saved layout, as loaded. */
   savedLayout?: Layout | null;
   names?: GraphNames;
+  /** Where unpublished edits are kept in this browser; null keeps none. */
+  draftKey?: string | null;
+  /** A publish made a flow this editor is not on (new, or saved as new). */
+  onPublished?: (flowId: string) => void;
+  /** Whether there are unpublished changes, for the page's leave warning. */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const t = useT();
   const mobile = useIsMobile();
@@ -133,7 +172,55 @@ export function FlowEditor({
   const { draft, selection, selectedStage, select, undo, redo, removeSelection } = editor;
   const [focus, setFocus] = useState<{ key: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  useLayoutAutosave(flowId, publishedIds, savedLayout, draft);
+  const { data: departmentsPage } = useDepartments({ pageSize: 200 });
+  const departments = useMemo(() => departmentsPage?.items ?? [], [departmentsPage]);
+  const { data: flows } = useFlows();
+  const takenIds = useMemo(() => new Set((flows ?? []).map((f) => f.name)), [flows]);
+  const [initialBase] = useState<PublishedBase>(() => ({
+    semver,
+    versionCount,
+    ids: publishedIds,
+    layout: savedLayout,
+  }));
+  const agentName = useCallback(
+    (id: string) =>
+      draft.stages
+        .flatMap((s: StageDraft) => [s.agent, s.forEach])
+        .find((body) => body.agentId === id && body.name)?.name ??
+      names?.agent(id) ??
+      id,
+    [draft.stages, names],
+  );
+  const pub = useFlowPublish({
+    flowId,
+    draft,
+    initialBase,
+    draftKey,
+    agentName,
+    restore: editor.reset,
+    onPublished,
+  });
+  useLayoutAutosave(flowId, pub.base.ids, pub.base.layout, draft);
+  useEffect(() => onDirtyChange?.(pub.dirty), [pub.dirty, onDirtyChange]);
+
+  // A new flow cannot take an id another flow has: publishing would add a
+  // version to that one.
+  const problems = useMemo(
+    () =>
+      !flowId && draft.id && takenIds.has(draft.id)
+        ? [
+            {
+              stageKey: null,
+              message: t(
+                "A flow with this id already exists. Choose another id.",
+                "Einen Flow mit dieser ID gibt es schon. Wähle eine andere ID.",
+              ),
+            },
+            ...editor.problems,
+          ]
+        : editor.problems,
+    [flowId, draft.id, takenIds, editor.problems, t],
+  );
 
   useEffect(() => {
     if (mobile) return;
@@ -191,9 +278,80 @@ export function FlowEditor({
       {t("Loading the editor…", "Editor wird geladen…")}
     </div>
   );
+  const blocked = problems.length > 0;
+  const stageIndex = selectedStage ? draft.stages.indexOf(selectedStage) : -1;
 
   return (
     <div ref={root} className="grid gap-3 lg:grid-cols-[11rem_minmax(0,1fr)_18rem]">
+      {(pub.offer || pub.collision || pub.refusal) && (
+        <div className="space-y-2 lg:col-span-3">
+          {pub.offer && (
+            <section
+              aria-label={t("Unsaved changes", "Ungespeicherte Änderungen")}
+              className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-panel px-3 py-2 text-sm"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">
+                  {t("Restore unsaved changes?", "Ungespeicherte Änderungen wiederherstellen?")}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {pub.offer.baseSemver !== pub.base.semver && pub.offer.baseSemver !== null
+                    ? t(
+                        `They were made on version ${pub.offer.baseSemver}; the flow is now at version ${pub.base.semver}. Publishing them replaces what changed since.`,
+                        `Sie wurden an Version ${pub.offer.baseSemver} gemacht; der Flow ist jetzt bei Version ${pub.base.semver}. Veröffentlichst du sie, ersetzen sie, was sich seitdem geändert hat.`,
+                      )
+                    : t(
+                        "This browser kept changes you had not published yet.",
+                        "Dieser Browser hat Änderungen behalten, die du noch nicht veröffentlicht hattest.",
+                      )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={pub.restoreKept}
+                className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
+              >
+                {t("Restore", "Wiederherstellen")}
+              </button>
+              <button
+                type="button"
+                onClick={pub.discardKept}
+                className="rounded-md border border-border px-2.5 py-1 text-xs"
+              >
+                {t("Discard", "Verwerfen")}
+              </button>
+            </section>
+          )}
+          {pub.collision && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-3 rounded-md border border-[color:var(--status-error)]/40 px-3 py-2 text-sm"
+            >
+              <p className="min-w-0 flex-1">
+                {t(
+                  "This flow was changed by someone else — reload to see the new version",
+                  "Dieser Flow wurde von jemand anderem geändert – lade neu, um die neue Version zu sehen",
+                )}
+                <span className="block text-xs text-muted-foreground">
+                  {t(
+                    "Your changes stay in this browser; after reloading you can restore them.",
+                    "Deine Änderungen bleiben in diesem Browser; nach dem Neuladen kannst du sie wiederherstellen.",
+                  )}
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={pub.reload}
+                className="rounded-md border border-border px-2.5 py-1 text-xs"
+              >
+                {t("Reload", "Neu laden")}
+              </button>
+            </div>
+          )}
+          {pub.refusal && <RefusalAlert refusal={pub.refusal} />}
+        </div>
+      )}
+
       <Palette onAdd={(kind) => editor.addStage(kind)} />
 
       <div className="min-w-0 space-y-2">
@@ -223,6 +381,23 @@ export function FlowEditor({
             disabled={!selection}
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden /> {t("Delete", "Löschen")}
+          </button>
+          <button
+            type="button"
+            onClick={() => void pub.publish()}
+            disabled={blocked || pub.publishing}
+            aria-describedby="flow-problems"
+            className="ml-auto inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden />
+            {pub.publishing
+              ? t("Publishing…", "Wird veröffentlicht…")
+              : blocked
+                ? t(
+                    `Publish (${problems.length} to fix)`,
+                    `Veröffentlichen (${problems.length} zu beheben)`,
+                  )
+                : t(`Publish ${pub.version}`, `${pub.version} veröffentlichen`)}
           </button>
         </div>
         <div
@@ -254,25 +429,41 @@ export function FlowEditor({
       <div className="space-y-3">
         <section
           data-testid="flow-inspector"
-          aria-label={t("Selected", "Ausgewählt")}
+          aria-label={
+            selectedStage ? t("Selected stage", "Ausgewählte Stufe") : t("The flow", "Der Flow")
+          }
+          onBlur={editor.seal}
           className="rounded-md border border-border bg-panel px-3 py-2 text-xs"
         >
           {selectedStage ? (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-              <dt className="text-muted-foreground">{t("Stage", "Stufe")}</dt>
-              <dd className="truncate font-mono">{selectedStage.id}</dd>
-              <dt className="text-muted-foreground">{t("Kind", "Art")}</dt>
-              <dd>{kindLabel(selectedStage.kind, t)}</dd>
-            </dl>
+            <StageInspector
+              key={selectedStage.key}
+              stage={selectedStage}
+              index={stageIndex}
+              stages={draft.stages}
+              departments={departments}
+              onChange={(next) =>
+                editor.updateStage(selectedStage.key, next, typingKey(selectedStage.key))
+              }
+              onRename={(id) => editor.rename(selectedStage.key, id)}
+            />
           ) : selection && "edge" in selection ? (
             <p>{t("An edge is selected.", "Eine Kante ist ausgewählt.")}</p>
           ) : (
-            <p className="text-muted-foreground">
-              {t("Select a stage to see it here.", "Wähle eine Stufe aus, um sie hier zu sehen.")}
-            </p>
+            <FlowPanel
+              id={draft.id}
+              fromDepartmentId={draft.fromDepartmentId}
+              event={draft.event}
+              isNew={!flowId}
+              departments={departments}
+              takenIds={takenIds}
+              publishing={pub.publishing}
+              onChange={(over) => editor.updateFlow(over, typingKey("flow"))}
+              onSaveAsNew={flowId ? (id) => void pub.saveAsNew(id) : undefined}
+            />
           )}
         </section>
-        <Problems problems={editor.problems} onFocus={focusStage} />
+        <Problems problems={problems} onFocus={focusStage} />
       </div>
     </div>
   );
@@ -327,6 +518,7 @@ function Problems({
   const t = useT();
   return (
     <section
+      id="flow-problems"
       data-testid="flow-problems"
       aria-label={t("Problems", "Probleme")}
       className="rounded-md border border-border bg-panel px-3 py-2 text-xs"
