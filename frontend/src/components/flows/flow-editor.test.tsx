@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FlowEditor, LAYOUT_SAVE_DELAY_MS } from "@/components/flows/flow-editor";
 import {
@@ -18,6 +18,7 @@ import {
   emptyEditorDraft,
   useFlowEditor,
 } from "@/components/flows/use-flow-editor";
+import { fitDuration, usePrefersReducedMotion } from "@/components/flows/use-reduced-motion";
 import { api } from "@/lib/api";
 
 vi.mock("sonner", () => ({
@@ -257,6 +258,76 @@ describe("FlowEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Auto-arrange" }));
     await new Promise((r) => setTimeout(r, LAYOUT_SAVE_DELAY_MS + 100));
     expect(api.put).not.toHaveBeenCalled();
+  });
+});
+
+describe("FlowEditor keyboard", () => {
+  it("opens a focused stage in the inspector with Enter, and closes it with Escape", async () => {
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    const stage = (await node("finance")).closest(".react-flow__node") as HTMLElement;
+    expect(stage.getAttribute("tabindex")).toBe("0");
+    expect(stage.getAttribute("aria-label")).toBeTruthy();
+    expect(inspectedId()).toBeUndefined();
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "Enter" });
+    await waitFor(() => expect(inspectedId()).toBe("finance"));
+    fireEvent.keyDown(stage, { key: "Escape" });
+    await waitFor(() => expect(inspectedId()).toBeUndefined());
+    expect(screen.getByTestId("flow-panel")).toBeTruthy();
+    // The stage itself stays.
+    expect(screen.getByTestId("graph-stage-finance")).toBeTruthy();
+  });
+
+  it("leaves Escape typed in a field alone", async () => {
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    fireEvent.click(await node("finance"));
+    fireEvent.keyDown(within(screen.getByTestId("flow-inspector")).getByLabelText("Stage id"), {
+      key: "Escape",
+    });
+    expect(inspectedId()).toBe("finance");
+  });
+
+  it("names every outcome handle", async () => {
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    const draft = await node("draft");
+    expect(within(draft).getByLabelText("Outcome completed: drag to a stage")).toBeTruthy();
+    expect(within(draft).getByLabelText("Outcome failed: drag to a stage")).toBeTruthy();
+  });
+
+  it("reaches the palette with Tab: its entries are buttons", async () => {
+    render(<FlowEditor initial={emptyEditorDraft()} />, { wrapper });
+    const palette = await screen.findByRole("region", { name: "Stages to add" });
+    const entries = within(palette).getAllByRole("button");
+    expect(entries.length).toBeGreaterThan(3);
+    for (const entry of entries) expect(entry.getAttribute("tabindex")).not.toBe("-1");
+  });
+});
+
+describe("usePrefersReducedMotion", () => {
+  function stub(reduce: boolean) {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: reduce && query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("glides the view only when motion is welcome", () => {
+    stub(true);
+    const reduced = renderHook(() => usePrefersReducedMotion()).result.current;
+    expect(reduced).toBe(true);
+    expect(fitDuration(reduced)).toBe(0);
+    stub(false);
+    const normal = renderHook(() => usePrefersReducedMotion()).result.current;
+    expect(normal).toBe(false);
+    expect(fitDuration(normal)).toBeGreaterThan(0);
+  });
+
+  it("is false where there is no matchMedia", () => {
+    vi.stubGlobal("matchMedia", undefined);
+    expect(renderHook(() => usePrefersReducedMotion()).result.current).toBe(false);
   });
 });
 

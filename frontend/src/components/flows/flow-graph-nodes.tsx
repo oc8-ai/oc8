@@ -68,6 +68,7 @@ function JoinControl({ nodeKey, all }: { nodeKey: string; all: boolean }) {
 }
 
 export function StageNodeView({ id, data, isConnectable }: NodeProps<StageNode>) {
+  const t = useT();
   const Icon = KIND_ICON[data.kind];
   const status = data.run?.color;
   return (
@@ -93,6 +94,7 @@ export function StageNodeView({ id, data, isConnectable }: NodeProps<StageNode>)
         type="target"
         position={Position.Top}
         id="in"
+        aria-label={t("Incoming connection", "Eingehende Verbindung")}
         isConnectable={isConnectable}
         isConnectableStart={false}
       />
@@ -150,6 +152,11 @@ export function StageNodeView({ id, data, isConnectable }: NodeProps<StageNode>)
           type="source"
           position={Position.Bottom}
           id={o.id}
+          aria-label={
+            isConnectable
+              ? t(`Outcome ${o.id}: drag to a stage`, `Ergebnis ${o.id}: auf eine Stufe ziehen`)
+              : t(`Outcome ${o.id}`, `Ergebnis ${o.id}`)
+          }
           isConnectable={isConnectable}
           isConnectableEnd={false}
           style={{

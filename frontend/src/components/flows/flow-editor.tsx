@@ -235,6 +235,9 @@ export function FlowEditor({
       } else if (mod && key === "y") {
         event.preventDefault();
         redo();
+      } else if (!mod && event.key === "Escape" && selection) {
+        event.preventDefault();
+        select(null);
       } else if (!mod && (event.key === "Delete" || event.key === "Backspace") && selection) {
         event.preventDefault();
         removeSelection();
@@ -242,7 +245,7 @@ export function FlowEditor({
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [mobile, undo, redo, removeSelection, selection]);
+  }, [mobile, undo, redo, removeSelection, select, selection]);
 
   const focusStage = useCallback(
     (key: string) => {

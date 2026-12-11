@@ -47,6 +47,7 @@ import {
 import { NODE_HEIGHT, NODE_WIDTH, type Layout, type Point } from "@/components/flows/flow-graph";
 import type { StageDraft } from "@/components/flows/flow-draft";
 import type { FlowStageKind } from "@/lib/hooks";
+import { fitDuration, usePrefersReducedMotion } from "@/components/flows/use-reduced-motion";
 import { useT } from "@/lib/i18n";
 
 export type CanvasSelection = { stage: string } | { edge: string } | null;
@@ -91,6 +92,7 @@ function FlowEditorCanvas({
   onDropStage,
 }: FlowEditorCanvasProps) {
   const t = useT();
+  const reducedMotion = usePrefersReducedMotion();
   const selectedKey = selection && "stage" in selection ? selection.stage : null;
   const selectedEdge = selection && "edge" in selection ? selection.edge : null;
   const selectedStageId = draft.stages.find((s) => s.key === selectedKey)?.id ?? null;
@@ -160,7 +162,13 @@ function FlowEditorCanvas({
   const instance = useRef<ReactFlowInstance<StageNode, OutcomeEdge> | null>(null);
   useEffect(() => {
     if (!focus) return;
-    void instance.current?.fitView({ nodes: [{ id: focus.key }], duration: 200, maxZoom: 1.2 });
+    void instance.current?.fitView({
+      nodes: [{ id: focus.key }],
+      duration: fitDuration(reducedMotion),
+      maxZoom: 1.2,
+    });
+    // Only a new request moves the view, not a change of the setting.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus]);
 
   const controls = useMemo(
