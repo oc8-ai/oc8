@@ -2,7 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { FlowEditor } from "@/components/flows/flow-editor";
-import { FlowEditorFrame, useGraphNames } from "@/components/flows/flow-editor-page";
+import { FlowEditorFrame } from "@/components/flows/flow-editor-page";
+import { useGraphNames } from "@/components/flows/use-graph-names";
 import { emptyEditorDraft } from "@/components/flows/use-flow-editor";
 import { useT } from "@/lib/i18n";
 

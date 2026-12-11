@@ -1,31 +1,13 @@
 // What the editor routes (/flows/new, /flows/$flowId/edit) share: the
-// flow:manage gate, the header with the way back to the flows, and the
-// display names the canvas shows for department and agent ids.
+// flow:manage gate and the header with the way back to the flows.
 
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, Lock } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { Panel } from "@/components/app-shell";
-import type { GraphNames } from "@/components/flows/flow-graph-model";
 import { useGovernance, useMay } from "@/lib/governance-hooks";
-import { useAgents, useDepartments } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
-
-/** Names for the ids the stages target: the tenant's departments and
- *  agents, one generous page each, as the flows page reads them. */
-export function useGraphNames(): GraphNames {
-  const { data: departmentsPage } = useDepartments({ pageSize: 200 });
-  const { data: agentsPage } = useAgents({ pageSize: 200 });
-  return useMemo(() => {
-    const departments = new Map((departmentsPage?.items ?? []).map((d) => [d.id, d.name]));
-    const agents = new Map((agentsPage?.items ?? []).map((a) => [a.id, a.name]));
-    return {
-      department: (id: string) => departments.get(id) ?? id,
-      agent: (id: string) => agents.get(id) ?? id,
-    };
-  }, [departmentsPage, agentsPage]);
-}
 
 /** The editor's page: its title, and its content only for someone who may
  *  manage flows (as publishing and saving positions require). */

@@ -26,19 +26,18 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { edgeTypes, nodeTypes } from "@/components/flows/flow-graph-node-types";
 import {
   EditorControlsContext,
   NO_NAMES,
   SELECT_KEYS,
   THEME,
   edgeColor,
-  edgeTypes,
   nodeHandles,
-  nodeTypes,
   type EditorControls,
   type OutcomeEdge,
   type StageNode,
-} from "@/components/flows/flow-graph-canvas";
+} from "@/components/flows/flow-graph-shared";
 import {
   STAGE_KIND_MIME,
   STAGE_KINDS,
