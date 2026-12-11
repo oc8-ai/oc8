@@ -107,7 +107,7 @@ async def test_a_relevant_lesson_reaches_its_own_section_despite_many_newer_note
             max_steps=40,
         )
 
-    joined = "\n".join(msg.content for msg in pre.messages)
+    joined = "\n".join(str(msg.content) for msg in pre.messages)
     sections = [msg.content for msg in pre.messages if "What you have learned" in msg.content]
     assert len(sections) == 1
     assert LESSON in sections[0]
@@ -147,7 +147,7 @@ async def test_no_lesson_reaches_a_run_that_may_not_read_its_tier(
             caps=ModelCaps(),
             max_steps=40,
         )
-    joined = "\n".join(msg.content for msg in pre.messages)
+    joined = "\n".join(str(msg.content) for msg in pre.messages)
     assert "What you have learned" not in joined
     assert LESSON not in joined
     assert (frame, {}, "agent") in asked
@@ -209,7 +209,7 @@ async def test_no_section_without_a_relevant_lesson(app_session: AppSessionFacto
             caps=ModelCaps(),
             max_steps=40,
         )
-    joined = "\n".join(msg.content for msg in pre.messages)
+    joined = "\n".join(str(msg.content) for msg in pre.messages)
     assert "What you have learned" not in joined
     assert "invoice reminder template" in joined  # the memory block is still there
 
@@ -332,7 +332,7 @@ async def test_recall_marks_records_used(app_session: AppSessionFactory) -> None
             caps=ModelCaps(),
             max_steps=40,
         )
-    joined = "\n".join(msg.content for msg in pre.messages)
+    joined = "\n".join(str(msg.content) for msg in pre.messages)
     assert LESSON in joined and "invoice reminder template" in joined
 
     async with app_session(tenant) as db:
