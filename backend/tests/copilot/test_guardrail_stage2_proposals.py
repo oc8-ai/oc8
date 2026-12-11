@@ -733,15 +733,28 @@ async def test_guardrail_setup_refuses_a_personal_agent(
         )
         db.add(mine)
         await db.flush()
+        # The owner may edit their personal agent everywhere else: only the
+        # personal-department rule refuses it here.
+        from oc8.api.deps import agent_write_allowed
+        from oc8.authz.authority import authority_for_member
+        from oc8.authz.scope import scope_for_member
+
+        scope = await scope_for_member(db, member, token_role="org_admin")
+        authority = await authority_for_member(db, member, token_role="org_admin")
+        assert agent_write_allowed(
+            kind=dept.kind, department_id=dept.id, scope=scope, authority=authority
+        )
         out = await _setup_call(
             db,
             office,
             office.admin,
-            op="agent.guardrails.own_action",
+            op="agent.guardrails.record_fields",
             agent_id=str(mine.id),
-            text="Angebote bestätigen",
+            connection="odoo",
+            tool="update_record",
+            field="amount_total",
         )
-    assert out.startswith("ERROR")
+    assert out == "ERROR: no agent whose rules this person may change has that id"
 
 
 async def test_a_copilot_setup_read_is_audited_even_when_refused_and_rolled_back(
