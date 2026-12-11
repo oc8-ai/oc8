@@ -17,7 +17,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from oc8 import models as m
 from oc8.learning import calls, reflect
@@ -365,6 +365,31 @@ async def test_a_signal_during_the_run_is_reflected_on_at_its_end(
         await jobs.run_all()
     assert len(complete.calls) == 1
     assert len(await _lessons(app_session, tenant)) == 1
+
+
+async def test_a_run_end_fires_no_after_commit_hook_before_its_commit(
+    app_session: AppSessionFactory,
+) -> None:
+    # A savepoint in the transition would dispatch `after_commit` early and run
+    # what the transition registered (a flow stage recorded, the run's state
+    # deleted) before the end is committed.
+    tenant, _agent, run_id = await agent_with_run(app_session, state="running")
+    jobs = Jobs()
+    fired: list[str] = []
+    with patch("oc8.learning.background._spawn", jobs):
+        await _signal(app_session, tenant, run_id)
+        async with app_session(tenant) as db:
+            run = await db.get(m.AgentRun, run_id)
+            assert run is not None
+            event.listen(
+                db.sync_session, "after_commit", lambda _s: fired.append("hook"), once=True
+            )
+            await RunRepository(db).transition(run, RunState.DONE)
+            assert fired == []
+            await db.commit()
+            assert fired == ["hook"]
+    # The signal from while it ran is still reflected on at the end.
+    assert len(jobs.jobs) == 1
 
 
 async def test_a_run_failure_is_reflected_on(app_session: AppSessionFactory) -> None:

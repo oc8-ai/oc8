@@ -969,10 +969,17 @@ def after_signal(db: AsyncSession, *, run: m.AgentRun, kind: str, verdict: str) 
 async def reflect_at_run_end(db: AsyncSession, run: m.AgentRun) -> None:
     """A run that just ended with bad signals from while it ran (a tool call
     rejected mid-run) is reflected on once the end is committed. Never raises
-    and leaves the caller's transaction usable."""
+    and leaves the caller's transaction untouched.
+
+    The signals are read on a session of their own, never in a SAVEPOINT of
+    the caller's: releasing a savepoint dispatches the session's
+    `after_commit`, which would fire the hooks the run's transition registered
+    (a flow stage or batch row recorded, the run's state deleted) before the
+    end is committed. Those signals were committed while the run went on; one
+    the transition itself records schedules its own reflection."""
     try:
-        async with db.begin_nested():
-            found = await db.scalar(
+        async with tenant_session(run.tenant_id) as own:
+            found = await own.scalar(
                 select(m.RunOutcome.id)
                 .where(
                     m.RunOutcome.tenant_id == run.tenant_id,
