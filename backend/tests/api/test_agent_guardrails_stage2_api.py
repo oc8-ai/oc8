@@ -336,25 +336,27 @@ async def test_get_lists_own_action_rows(app_session: AppSessionFactory, _odoo: 
     assert generic["tier"] == own["tier"] and generic["right"] == own["right"]
 
 
-async def test_get_carries_the_test_evidence_on_the_rule_status(
-    app_session: AppSessionFactory, _odoo: None
-) -> None:
-    """F5: the evidence is the row's, on `RuleDTO.status.checkPath`."""
+EVIDENCE = {
+    "conditions": [
+        {
+            "index": 0,
+            "read_tool": "get_record",
+            "example_id": 412,
+            "value": 3240.0,
+            "tested_at": "2026-12-11T10:00:00+00:00",
+        }
+    ]
+}
+
+
+async def _tested(app_session: AppSessionFactory) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """An agent whose record rule passed its test (the row holds evidence)."""
     from oc8.guardrails.model import GuardrailRule, rule_hash
 
     rule = _snake(_record_rule())
-    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
-    evidence = {
-        "conditions": [
-            {
-                "index": 0,
-                "read_tool": "get_record",
-                "example_id": 412,
-                "value": 3240.0,
-                "tested_at": "2026-12-11T10:00:00+00:00",
-            }
-        ]
-    }
+    tenant, dept_id, agent_id = await _seed(
+        app_session, guardrails=_stored(rule, own_actions=False)
+    )
     async with app_session(tenant) as db:
         db.add(
             m.AgentGuardrailRuleStatus(
@@ -364,13 +366,63 @@ async def test_get_carries_the_test_evidence_on_the_rule_status(
                 rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
                 check="checkable",
                 detail={"how": "x", "how_en": "x"},
-                check_path=evidence,
+                check_path=EVIDENCE,
             )
         )
+    return tenant, dept_id, agent_id
+
+
+async def test_get_carries_the_test_evidence_typed_for_editors(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """F5: the evidence is the row's, on `RuleDTO.status.checkPath`, typed
+    and camelCase."""
+    tenant, _dept, agent_id = await _tested(app_session)
     async with _http() as c:
         r = await c.get(_base(agent_id), headers=_h(tenant))
     assert r.status_code == 200, r.text
-    assert r.json()["rules"][0]["status"]["checkPath"] == evidence
+    assert r.json()["rules"][0]["status"]["checkPath"] == [
+        {
+            "index": 0,
+            "readTool": "get_record",
+            "exampleId": 412,
+            "value": 3240.0,
+            "testedAt": "2026-12-11T10:00:00+00:00",
+        }
+    ]
+
+
+async def test_evidence_is_shown_to_editors_only(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """The compared value is the record's: a viewer sees the status, never
+    the evidence."""
+    from oc8.authz.permissions import SEAT_VIEWER
+
+    tenant, dept_id, agent_id = await _tested(app_session)
+    async with app_session(tenant) as db:
+        member = m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic"))
+        db.add(member)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=member.id,
+                department_id=dept_id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=False,
+            )
+        )
+    async with _http() as c:
+        viewer = await c.get(_base(agent_id), headers=_h(tenant, "vic", "member"))
+        editor = await c.get(_base(agent_id), headers=_h(tenant))
+    assert viewer.status_code == 200, viewer.text
+    assert viewer.json()["mayEdit"] is False
+    assert viewer.json()["rules"][0]["status"]["check"] == "checkable"
+    assert viewer.json()["rules"][0]["status"]["checkPath"] is None
+    assert "3240" not in viewer.text
+    assert editor.json()["mayEdit"] is True
+    assert editor.json()["rules"][0]["status"]["checkPath"][0]["value"] == 3240.0
 
 
 # -- the checks resolve own actions ---------------------------------------------------
@@ -408,6 +460,24 @@ async def test_check_resolves_the_agents_and_the_requests_own_actions(
     assert sent.json()[0]["check"] == "checkable"
     assert neither.json()[0]["check"] == "uncheckable"
     assert neither.json()[0]["detail"]["reason"] == "unknown_own_action"
+
+
+async def test_check_takes_the_requests_own_actions_alone_when_it_sends_some(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """The person deleted the own action in the editor: the stored one must
+    not make the rule on it look fine."""
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(_own_rule()))
+    body = {"connections": ["odoo"], "agentId": str(agent_id), "rules": [_own_rule()]}
+    async with _http() as c:
+        deleted = await c.post(
+            "/api/v1/guardrails/check", json={**body, "ownActions": []}, headers=_h(tenant)
+        )
+        unsent = await c.post("/api/v1/guardrails/check", json=body, headers=_h(tenant))
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()[0]["check"] == "uncheckable"
+    assert deleted.json()[0]["detail"]["reason"] == "unknown_own_action"
+    assert unsent.json()[0]["check"] == "checkable"
 
 
 async def test_interpret_accepts_an_own_action_hint(
@@ -481,7 +551,8 @@ async def test_record_sample_returns_keys_and_stores_nothing(
     # Read without the seam's field list: the system's default fields.
     assert reads.calls == [("get_record", {"model": "account.move", "record_id": 412})]
     assert await _row_count(app_session, tenant, m.AgentGuardrailRuleStatus) == statuses
-    assert await _row_count(app_session, tenant, m.AuditEvent) == events
+    # Only the read's own audit event, which holds no value.
+    assert await _row_count(app_session, tenant, m.AuditEvent) == events + 1
 
 
 async def test_record_sample_response_carries_no_values(
@@ -720,7 +791,9 @@ async def test_retest_resets_status(
     assert _spawned  # a refresh tests it
     assert missing.status_code == 404
     assert bad.status_code == 422
+    assert bad.json()["detail"] == {"error": "invalid_example_id"}
     assert flag.status_code == 422
+    assert flag.json()["detail"] == {"error": "invalid_example_id"}
 
 
 async def test_retest_refuses_a_rule_without_record_condition(
@@ -747,3 +820,253 @@ async def test_setup_endpoints_hide_an_agent_of_another_tenant(
         retest = await c.post(f"{_base(agent_id)}/rules/rec/retest", headers=_h(other))
     assert sample.status_code == 404
     assert retest.status_code == 404
+
+
+# -- fix round 1 ----------------------------------------------------------------------
+
+
+async def _audits(app_session: AppSessionFactory, tenant: uuid.UUID, action: str) -> list[Any]:
+    async with app_session(tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.AuditEvent)
+                    .where(m.AuditEvent.action == action)
+                    .order_by(m.AuditEvent.seq)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+SETUP_READ_KEYS = {
+    "agent_id",
+    "endpoint",
+    "connection",
+    "tool",
+    "read_tool",
+    "entity",
+    "field",
+    "example_id",
+    "outcome",
+}
+
+
+async def test_setup_reads_are_audited_without_record_values(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.guardrails.setup_read import SetupReadFailed
+
+    _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        fields = await c.post(
+            f"{_base(agent_id)}/record-fields",
+            json={"connection": "odoo", "tool": "update_record", "entity": "account.move"},
+            headers=_h(tenant),
+        )
+        sample = await c.post(
+            f"{_base(agent_id)}/record-sample", json=_read_body(), headers=_h(tenant)
+        )
+        value = await c.post(
+            f"{_base(agent_id)}/record-value", json=_read_body(), headers=_h(tenant)
+        )
+        _reads(monkeypatch, SetupReadFailed("timeout"))
+        failed = await c.post(
+            f"{_base(agent_id)}/record-value", json=_read_body(), headers=_h(tenant)
+        )
+    assert [r.status_code for r in (fields, sample, value, failed)] == [200, 200, 200, 502]
+    events = await _audits(app_session, tenant, "agent.guardrail_setup_read")
+    assert [e.resource["endpoint"] for e in events] == [
+        "record_fields",
+        "record_sample",
+        "record_value",
+        "record_value",
+    ]
+    for event in events:
+        assert set(event.resource) == SETUP_READ_KEYS
+        assert event.actor_type == "operator" and event.actor_id is not None
+        assert event.resource["agent_id"] == str(agent_id)
+        assert event.resource["connection"] == "odoo"
+        text = json.dumps(event.resource)
+        assert all(s not in text for s in ("3240", "SECRET-PARTNER", "INTERN-77"))
+    _fields, got_sample, got_value, got_failed = (e.resource for e in events)
+    assert _fields["tool"] == "update_record" and _fields["entity"] == "account.move"
+    assert got_sample["read_tool"] == "get_record"
+    assert got_sample["entity"] == "account.move"
+    assert got_sample["example_id"] == 412
+    assert got_sample["field"] is None  # the sample reads every field name
+    assert got_sample["outcome"] == "ok"
+    assert got_value["field"] == "record.amount_total"
+    assert got_failed["outcome"] == "read_failed"
+
+
+async def test_retest_is_audited(
+    app_session: AppSessionFactory, _odoo: None, _spawned: list[Any]
+) -> None:
+    rule = _snake(_record_rule())
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    async with _http() as c:
+        ok = await c.post(
+            f"{_base(agent_id)}/rules/rec/retest",
+            json={"exampleId": "y" * 64},
+            headers=_h(tenant),
+        )
+        missing = await c.post(f"{_base(agent_id)}/rules/nope/retest", headers=_h(tenant))
+    assert (ok.status_code, missing.status_code) == (204, 404)
+    events = await _audits(app_session, tenant, "agent.guardrail_rule.retested")
+    assert [e.resource["outcome"] for e in events] == ["ok", "not_found"]
+    first = events[0].resource
+    assert set(first) == {
+        "agent_id",
+        "rule_id",
+        "connection",
+        "read_tools",
+        "example_id",
+        "outcome",
+    }
+    assert first["rule_id"] == "rec"
+    assert first["connection"] == "odoo"
+    assert first["read_tools"] == ["get_record"]
+    assert first["example_id"] == "y" * 64
+    assert events[0].actor_id is not None
+
+
+async def test_retest_takes_from_the_read_budget(
+    app_session: AppSessionFactory,
+    _odoo: None,
+    _spawned: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.api.v1 import agent_guardrails
+
+    monkeypatch.setattr(agent_guardrails, "SETUP_READS_PER_WINDOW", 1)
+    _reads(monkeypatch)
+    rule = _snake(_record_rule())
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    async with _http() as c:
+        retested = await c.post(f"{_base(agent_id)}/rules/rec/retest", headers=_h(tenant))
+        sample = await c.post(
+            f"{_base(agent_id)}/record-sample", json=_read_body(), headers=_h(tenant)
+        )
+        again = await c.post(f"{_base(agent_id)}/rules/rec/retest", headers=_h(tenant))
+    assert retested.status_code == 204
+    assert sample.status_code == 429
+    assert again.status_code == 429
+
+
+async def test_record_value_reads_a_boolean_and_types_doubt_as_none(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, {"record": {"id": 412, "is_paid": False}})
+    tenant, _dept, agent_id = await _seed(app_session)
+    body = _read_body(field="record.is_paid")
+    async with _http() as c:
+        flag = await c.post(
+            f"{_base(agent_id)}/record-value", json={**body, "boolean": True}, headers=_h(tenant)
+        )
+        plain = await c.post(f"{_base(agent_id)}/record-value", json=body, headers=_h(tenant))
+    assert flag.status_code == 200, flag.text
+    assert flag.json() == {"path": "record.is_paid", "type": "boolean", "value": False}
+    # An empty Odoo field read as a value is doubt: no value, no type.
+    assert plain.json() == {"path": "record.is_paid", "type": None, "value": None}
+
+
+async def test_record_value_answers_an_id_mismatch_like_the_sample(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, {"record": {"id": 999, "amount_total": 1.0}})
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        value = await c.post(
+            f"{_base(agent_id)}/record-value", json=_read_body(), headers=_h(tenant)
+        )
+        sample = await c.post(
+            f"{_base(agent_id)}/record-sample", json=_read_body(), headers=_h(tenant)
+        )
+    assert value.status_code == sample.status_code == 422
+    assert value.json() == sample.json()
+    assert value.json()["detail"] == {"error": "record_unusable", "reason": "id_mismatch"}
+
+
+async def test_a_personal_agent_is_refused_to_anybody_but_its_owner(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.departments.personal import (
+        ENABLED_KEY,
+        FRAME_KEY,
+        get_or_create_personal_department,
+    )
+
+    reads = _reads(monkeypatch)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(
+            m.Organization(
+                id=tenant,
+                slug=f"t{tenant.hex[:8]}",
+                name="T",
+                tier="standard",
+                region="eu",
+                settings={ENABLED_KEY: True, FRAME_KEY: {"odoo": ODOO}},
+            )
+        )
+        owner = m.OrgMember(tenant_id=tenant, subject="ada", subject_uuid=subject_uuid_for("ada"))
+        db.add(owner)
+        await db.flush()
+        dept = await get_or_create_personal_department(db, member=owner)
+        agent = m.Agent(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Mia",
+            narrowing={"tools": {"odoo": ODOO}},
+            definition={},
+            guardrails=_stored(_snake(_record_rule()), own_actions=False),
+        )
+        db.add(agent)
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="odoo",
+                server_url="",
+                transport="stdio",
+                config={"_plugin_name": "odoo_mcp", "_connection_key": "primary"},
+            )
+        )
+        await db.flush()
+        agent_id = agent.id
+    admin = _h(tenant)  # an org admin, not the owner
+    async with _http() as c:
+        answers = [
+            await c.post(
+                f"{_base(agent_id)}/record-fields",
+                json={"connection": "odoo", "tool": "update_record"},
+                headers=admin,
+            ),
+            await c.post(f"{_base(agent_id)}/record-sample", json=_read_body(), headers=admin),
+            await c.post(f"{_base(agent_id)}/record-value", json=_read_body(), headers=admin),
+            await c.post(f"{_base(agent_id)}/rules/rec/retest", headers=admin),
+            await c.post(f"{_base(agent_id)}/own-action", json={"text": "Angebote"}, headers=admin),
+        ]
+    assert [r.status_code for r in answers] == [404] * 5
+    assert reads.calls == []
+
+
+async def test_put_caps_the_own_actions(app_session: AppSessionFactory, _odoo: None) -> None:
+    tenant, _dept, agent_id = await _seed(app_session)
+
+    def own(n: int) -> dict[str, Any]:
+        match = {"model": f"x.model{n}", "values.state": "sale"}
+        oid = own_action_id("odoo", "update_record", match)
+        return {**CONFIRM, "id": oid, "label": f"A{n}", "match": match}
+
+    def body(count: int) -> dict[str, Any]:
+        actions = [own(n) for n in range(count)]
+        return {"schemaVersion": 1, "basic": "ausgewogen", "rules": [], "ownActions": actions}
+
+    async with _http() as c:
+        full = await c.put(_base(agent_id), json=body(100), headers=_h(tenant))
+        over = await c.put(_base(agent_id), json=body(101), headers=_h(tenant))
+    assert full.status_code == 200, full.text
+    assert over.status_code == 422, over.text

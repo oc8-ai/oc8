@@ -1389,7 +1389,7 @@ class GuardrailSetRequest(_StrictCamel):
     schema_version: Any = None
     basic: Any = None
     rules: list[GuardrailRuleIn] = []
-    own_actions: list[OwnActionIn] = []
+    own_actions: list[OwnActionIn] = Field(default_factory=list, max_length=100)
 
     def to_storage(self) -> dict[str, Any]:
         """The set in the stored (snake_case) form, without what was left out."""
@@ -1451,6 +1451,14 @@ class GuardrailRecordReadRequest(CamelModel):
     example_id: ExampleId
 
 
+class GuardrailRecordValueRequest(GuardrailRecordReadRequest):
+    """`POST /agents/{id}/guardrails/record-value`; `boolean` when a boolean
+    condition reads the field (an empty Odoo field is then `false`, not
+    doubt)."""
+
+    boolean: bool = False
+
+
 class GuardrailOwnActionRequest(CamelModel):
     """`POST /agents/{id}/guardrails/own-action`: a person's words for one
     specific action, on `connection` when given."""
@@ -1461,6 +1469,8 @@ class GuardrailOwnActionRequest(CamelModel):
 
 class GuardrailRetestRequest(CamelModel):
     """`POST /agents/{id}/guardrails/rules/{rule_id}/retest`: the example
-    the person chose, if any (kept on the status row, never in the rule)."""
+    the person chose, if any (kept on the status row, never in the rule).
+    Checked by `status.retest`, which the route answers with 422
+    `invalid_example_id`."""
 
-    example_id: ExampleId | None = None
+    example_id: Any = None

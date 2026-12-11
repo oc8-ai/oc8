@@ -513,12 +513,25 @@ async def test_record_value_returns_only_the_chosen_field(
     assert "SECRET-PARTNER" not in repr(got) and "INTERN-77" not in repr(got)
 
 
-async def test_record_value_of_another_record_is_none(
+async def test_record_value_of_another_record_is_refused_like_the_sample(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     _reads(monkeypatch, get_record={"record": {"id": 99, "amount_total": 1.0}})
-    got = await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
-    assert got.value is None
+    with pytest.raises(rs.RecordUnusable) as value:
+        await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    with pytest.raises(rs.RecordUnusable) as sample:
+        await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    assert value.value.reason == sample.value.reason == "id_mismatch"
+
+
+async def test_record_value_of_unparseable_text_is_refused(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    _reads(monkeypatch, get_record="Record 412: amount 3240")
+    with pytest.raises(rs.RecordUnusable) as found:
+        await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    assert found.value.reason == "unparseable"
+    assert "3240" not in str(found.value)
 
 
 async def test_record_value_of_an_empty_odoo_field_is_none(
@@ -526,7 +539,8 @@ async def test_record_value_of_an_empty_odoo_field_is_none(
 ) -> None:
     _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": False}})
     got = await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
-    assert got.value is None
+    # Doubt has no type: an empty Odoo field says nothing of what it holds.
+    assert (got.value, got.type) == (None, None)
     flag = await record_value(
         DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, boolean=True
     )

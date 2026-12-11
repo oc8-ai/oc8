@@ -423,7 +423,7 @@ def _first_status(
     return RuleStatus(rule_hash(rule), "pending", {})
 
 
-def _own_actions_of(*sets: GuardrailSet | None) -> list[OwnAction]:
+def own_actions_of(*sets: GuardrailSet | None) -> list[OwnAction]:
     """The own actions of every set given, each id once (an id names one
     signature, so the same id is the same own action)."""
     out: dict[str, OwnAction] = {}
@@ -472,7 +472,7 @@ async def upsert_statuses(
     checked. Own actions are those of `gs` and of the published version."""
     known = await stored_statuses(db, agent_id=agent.id)
     published = await _published(db, agent)
-    own = _own_actions_of(gs, published[2] if published else None)
+    own = own_actions_of(gs, published[2] if published else None)
     new: dict[tuple[str, str], tuple[GuardrailRule, RuleStatus]] = {}
     for rule in gs.rules:
         key = (rule.id, rule_hash(rule))
@@ -769,7 +769,7 @@ async def pending_probe(
         rules = _all_rules(working, published[2] if published else None)
         if not any(_record_conditions(r) for r in rules.values()):
             return {}
-        own = _own_actions_of(working, published[2] if published else None)
+        own = own_actions_of(working, published[2] if published else None)
         known = await stored_statuses(db, agent_id=agent.id)
         catalog = await agent_catalog(db, agent)
         wanted: list[tuple[tuple[str, str], GuardrailRule, Any]] = []
@@ -927,7 +927,7 @@ async def refresh_statuses(
     rules = _all_rules(working, published[2] if published else None)
     if not rules:
         return []
-    own = _own_actions_of(working, published[2] if published else None)
+    own = own_actions_of(working, published[2] if published else None)
     catalog = await agent_catalog(db, agent)
 
     had = await stored_statuses(db, agent_id=agent.id)
@@ -997,18 +997,22 @@ def _valid_example_id(value: Any) -> bool:
     return isinstance(value, str) and 0 < len(value) <= _EVIDENCE_TEXT_MAX
 
 
-async def retest(
-    db: AsyncSession, agent: m.Agent, rule_id: str, *, example_id: str | int | None = None
-) -> None:
+class InvalidExampleId(ValueError):
+    """An example id `retest` cannot use: neither an int nor a text of 1 to
+    64 characters."""
+
+
+async def retest(db: AsyncSession, agent: m.Agent, rule_id: str, *, example_id: Any = None) -> None:
     """Test the working copy's rule `rule_id` again: its row goes back to
     `pending` (`test_pending`, out of effect until it passes again), with
     the person's `example_id` for the test when given (on the row, never in
     the rule), and a refresh is scheduled for after the commit. Raises
-    `LookupError` for a rule the working copy lacks and `ValueError` for one
-    with no record condition or an `example_id` that is neither an int nor
-    a text of 1 to 64 characters."""
+    `LookupError` for a rule the working copy lacks, `InvalidExampleId` (a
+    `ValueError`) for an `example_id` that is neither an int nor a text of 1
+    to 64 characters, and `ValueError` for a rule with no record
+    condition."""
     if example_id is not None and not _valid_example_id(example_id):
-        raise ValueError("example_id must be an integer or a text of 1 to 64 characters")
+        raise InvalidExampleId("example_id must be an integer or a text of 1 to 64 characters")
     working = parse_guardrails(agent.guardrails or None, strict=False)
     rule = next((r for r in working.rules if r.id == rule_id), None)
     if rule is None:

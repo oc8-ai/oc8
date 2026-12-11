@@ -290,7 +290,9 @@ def _example_request(cp: CheckPath, example_id: str | int) -> ReadRequest | None
     return req if isinstance(req, ReadRequest) else None
 
 
-def _entity(cp: CheckPath, spec: RecordLookupSpec | None) -> str | None:
+def fixed_entity(cp: CheckPath, spec: RecordLookupSpec | None) -> str | None:
+    """The entity `cp` reads when the check path fixes it (the seam's
+    `entity_arg`); None when it comes from each call or there is no seam."""
     if spec is None or spec.entity_arg is None:
         return None
     found = cp.fixed.get(spec.entity_arg)
@@ -453,11 +455,11 @@ async def sample_fields(
 
 @dataclass(frozen=True)
 class RecordValue:
-    """The chosen field of the example record; `value` None when it is
-    doubt (missing, not that record, not one value)."""
+    """The chosen field of the example record; `value` and `type` None when
+    it is doubt (missing, empty, not one value)."""
 
     path: str
-    type: FieldType
+    type: FieldType | None
     value: str | int | float | bool | None
 
 
@@ -474,17 +476,21 @@ async def record_value(
     else of the response; nothing stored or logged. As the lookup reads it:
     an empty field (`False`) is no value unless `boolean` (a boolean
     condition reads it). Raises `ValueError` without a field or a usable
-    example id (no read made), else as `sample_fields`."""
+    example id (no read made), else as `sample_fields` -- `RecordUnusable`
+    for an answer that is not that record (`id_mismatch`) or no JSON
+    (`unparseable`), as the sample answers them."""
     if not check_path.field or not check_path.field.strip():
         raise ValueError("record_value needs the chosen field")
     output, _entry = await _read_example(
         db, agent, connection=connection, cp=check_path, example_id=example_id
     )
-    found, _status = read_value(check_path, output, example_id, boolean=boolean)
+    found, status = read_value(check_path, output, example_id, boolean=boolean)
     del output
+    if status in ("id_mismatch", "unparseable"):
+        raise RecordUnusable(status)
     value = found.value if found.present else None
     if not isinstance(value, str | int | float | bool):
-        value = None
+        return RecordValue(path=check_path.field, type=None, value=None)
     return RecordValue(path=check_path.field, type=_type_of(value), value=value)
 
 
@@ -620,7 +626,7 @@ async def probe_check_path(
             spec = entry.record_lookup
             example = example_id
             if example is None:
-                entity = _entity(cp, spec)
+                entity = fixed_entity(cp, spec)
                 if entity not in examples:
                     examples[entity] = await _default_example(
                         db, agent, connection=connection, spec=spec, entity=entity

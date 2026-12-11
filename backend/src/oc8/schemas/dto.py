@@ -3098,6 +3098,18 @@ class GuardrailLimitDTO(CamelModel):
     tools: list[str] | None = None
 
 
+class RuleEvidenceDTO(CamelModel):
+    """What a passed real-example test read for one record condition: the
+    condition's `index`, the read tool, the example's id, the compared value
+    and when -- nothing else of the record."""
+
+    index: int
+    read_tool: str
+    example_id: str | int | None = None
+    value: str | int | float | bool | None = None
+    tested_at: str | None = None
+
+
 class RuleStatusInfoDTO(CamelModel):
     """A rule's check status for its current version. `in_effect`: accepted,
     checkable and in the published version. `needs_reconfirm`: a migrated
@@ -3108,10 +3120,10 @@ class RuleStatusInfoDTO(CamelModel):
     interpretation: dict[str, Any] | None = None
     in_effect: bool = False
     needs_reconfirm: bool = False
-    #: The real-example test's evidence (the status row's `check_path`:
-    #: `{"conditions": [{index, read_tool, example_id, value, tested_at}]}`),
-    #: shown to the person only; None until a test passed.
-    check_path: dict[str, Any] | None = None
+    #: The real-example test's evidence (the status row's `check_path`), per
+    #: record condition; only for a caller who may edit the agent (the
+    #: compared value is the record's); None until a test passed.
+    check_path: list[RuleEvidenceDTO] | None = None
 
 
 class RuleDTO(CamelModel):
@@ -3240,7 +3252,8 @@ class RecordValueDTO(CamelModel):
     None when it is doubt."""
 
     path: str
-    type: str
+    #: None when the value is doubt.
+    type: str | None = None
     value: str | int | float | bool | None = None
 
 
