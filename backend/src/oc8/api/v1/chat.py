@@ -60,6 +60,7 @@ from oc8.chat.service import (
     send_message,
 )
 from oc8.chat.tree import MessageGone, switch_leaf, visible_path
+from oc8.learning.outcomes import record_feedback
 from oc8.runtime.clarification import AnswerRefused
 from oc8.runtime.intake import publish_run
 from oc8.runtime.run_inputs import InputRefused, add_run_input, may_steer_run
@@ -1029,6 +1030,11 @@ async def message_feedback(
             "note": body.note,
         },
         principal=actor.principal,
+    )
+    # And an outcome on the run that wrote the answer, for the agent to learn
+    # from. Never fails the rating.
+    await record_feedback(
+        db, message=msg, rating=body.rating, note=body.note, actor_member_id=actor.member.id
     )
     await db.commit()
 
