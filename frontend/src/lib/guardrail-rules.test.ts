@@ -370,6 +370,15 @@ describe("stage 2 in the browser", () => {
     ).toEqual({ check: "uncheckable", detail: { reason: "limit_scope_unsupported" } });
   });
 
+  it("keys a check path the same with or without empty fixed and guard", () => {
+    const bare: CheckPath = { ...RECORD_CP };
+    delete bare.fixed;
+    delete bare.callGuard;
+    expect(stage2FieldKey({ source: "record", checkPath: bare })).toBe(
+      stage2FieldKey({ source: "record", checkPath: { ...bare, fixed: {}, callGuard: {} } }),
+    );
+  });
+
   it("keys a record field by its sorted-key check path, like the server", () => {
     const shuffled = Object.fromEntries(Object.entries(RECORD_CP).reverse()) as CheckPath;
     const a = stage2FieldKey({ source: "record", checkPath: RECORD_CP });
@@ -380,8 +389,14 @@ describe("stage 2 in the browser", () => {
 
   it("formats the test evidence like the spec", () => {
     const e = { index: 0, readTool: "get_record", exampleId: "RE-2026-0412", value: 3240 };
-    expect(formatTestEvidence(e, "de", "number")).toBe("Test an RE-2026-0412: 3.240,00 €");
-    expect(formatTestEvidence(e, "en", "number")).toBe("Tested on RE-2026-0412: €3,240.00");
+    expect(formatTestEvidence(e, "de", "number", true)).toBe("Test an RE-2026-0412: 3.240,00 €");
+    expect(formatTestEvidence(e, "en", "number", true)).toBe("Tested on RE-2026-0412: €3,240.00");
+    // A number not known to be money is a plain number.
+    expect(formatTestEvidence({ ...e, value: 5 }, "de", "number")).toBe("Test an RE-2026-0412: 5");
+    expect(formatTestEvidence(e, "de", "number")).toBe("Test an RE-2026-0412: 3.240");
+    expect(formatTestEvidence({ ...e, value: 1234.567 }, "en", "number")).toBe(
+      "Tested on RE-2026-0412: 1,234.57",
+    );
     expect(formatTestEvidence({ ...e, value: "draft" }, "de", "text")).toBe(
       "Test an RE-2026-0412: draft",
     );

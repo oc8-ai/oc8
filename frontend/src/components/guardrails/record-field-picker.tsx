@@ -20,6 +20,7 @@ import {
   useRecordSample,
   useRecordValue,
 } from "@/lib/guardrails-api";
+import { formatValue } from "@/lib/guardrail-rules";
 import type {
   CheckPath,
   FieldOption,
@@ -65,18 +66,23 @@ function errorWords(error: unknown, t: T): string {
   );
 }
 
-/** The one read value, in the person's language. */
+/** The one read value, in the person's language: a plain number (the
+ *  example does not say whether it is money), yes/no in words. */
 function valueText(found: RecordValue, lang: string, t: T): string {
   const { value } = found;
   if (value === null) return t("empty or not clear", "leer oder nicht eindeutig");
   if (typeof value === "boolean") return value ? t("yes", "ja") : t("no", "nein");
-  if (typeof value === "number") {
-    return new Intl.NumberFormat(lang === "de" ? "de-DE" : "en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 6,
-    }).format(value);
-  }
-  return value;
+  return formatValue(value, lang === "de" ? "de" : "en");
+}
+
+/** A spinner with words for a screen reader. */
+function Busy({ label, className = "" }: { label: string; className?: string }) {
+  return (
+    <span role="status" className={`inline-flex items-center gap-1.5 ${className}`}>
+      <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+      <span className="sr-only">{label}</span>
+    </span>
+  );
 }
 
 export function RecordFieldPicker({
@@ -105,14 +111,22 @@ export function RecordFieldPicker({
 
   if (fields.isPending || fields.isIdle) {
     return (
-      <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <div
+        role="status"
+        aria-live="polite"
+        className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+      >
         <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
         {t("Looking for the record's fields …", "Felder des Datensatzes werden gesucht …")}
       </div>
     );
   }
   if (fields.isError) {
-    return <p className="text-xs text-status-warning">{errorWords(fields.error, t)}</p>;
+    return (
+      <p role="status" aria-live="polite" className="text-xs text-status-warning">
+        {errorWords(fields.error, t)}
+      </p>
+    );
   }
   const options = fields.data ?? [];
   if (options.length > 0) {
@@ -310,9 +324,18 @@ function SampleFields({
         >
           {t("Read example", "Beispiel lesen")}
         </button>
-        {busy && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" aria-hidden />}
+        {busy && (
+          <Busy
+            label={t("Reading the example …", "Beispiel wird gelesen …")}
+            className="text-muted-foreground"
+          />
+        )}
       </form>
-      {error && <p className="text-status-warning">{error}</p>}
+      {error && (
+        <p role="status" aria-live="polite" className="text-status-warning">
+          {error}
+        </p>
+      )}
       {keys && keys.length === 0 && (
         <p className="text-muted-foreground">
           {t(
@@ -339,8 +362,10 @@ function SampleFields({
                   type="button"
                   aria-label={key.path}
                   aria-pressed={chosen === key.path}
+                  // A field whose type the example does not say cannot be compared.
+                  disabled={key.type === null}
                   onClick={() => void choose(key)}
-                  className="rounded-md px-1.5 py-0.5 font-mono text-[11px] hover:bg-accent aria-pressed:bg-primary/15"
+                  className="rounded-md px-1.5 py-0.5 font-mono text-[11px] hover:bg-accent aria-pressed:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {name}
                 </button>
@@ -351,10 +376,13 @@ function SampleFields({
         </ul>
       )}
       {chosen && value.isPending && (
-        <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" aria-hidden />
+        <Busy
+          label={t("Reading the value …", "Wert wird gelesen …")}
+          className="text-muted-foreground"
+        />
       )}
       {chosen && value.data && value.data.path === chosen && (
-        <p data-testid="record-value">
+        <p data-testid="record-value" role="status" aria-live="polite">
           {t("Value in the example: {value}", "Wert im Beispiel: {value}").replace("{value}", () =>
             valueText(value.data, lang, t),
           )}

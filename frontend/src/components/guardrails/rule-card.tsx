@@ -7,6 +7,7 @@ import {
   draftHints,
   EXACT_ADDRESS_DENY,
   formatTestEvidence,
+  isMoneyField,
   recordCheckPaths,
   isTextOnly,
   understoodAs,
@@ -31,7 +32,10 @@ export type Proposal =
 
 function Spinner({ label }: { label: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
+    <span
+      role="status"
+      className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"
+    >
       <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
       <span aria-hidden>⏳</span>
       {label}
@@ -157,16 +161,25 @@ export function RuleCard({
     }
   } else if (check === "checkable") {
     const test = typeof status?.detail.test === "string" ? status.detail.test : "";
-    const evidence = (status?.checkPath ?? []).map((e) =>
-      formatTestEvidence(e, lang === "de" ? "de" : "en", rule.conditions[e.index]?.type ?? "text"),
-    );
+    const evidence = (status?.checkPath ?? []).map((e) => {
+      const cond = rule.conditions[e.index];
+      return {
+        index: e.index,
+        text: formatTestEvidence(
+          e,
+          lang === "de" ? "de" : "en",
+          cond?.type ?? "text",
+          cond ? isMoneyField(cond.field) : false,
+        ),
+      };
+    });
     statusLine = (
       <>
         <TonePill label={`✅ ${t("checkable", "prüfbar")}`} color={OK} />
         {test && <span className="text-[11px] text-muted-foreground">{test}</span>}
         {evidence.map((line) => (
-          <span key={line} className="text-[11px] text-muted-foreground">
-            {line}
+          <span key={line.index} className="text-[11px] text-muted-foreground">
+            {line.text}
           </span>
         ))}
       </>

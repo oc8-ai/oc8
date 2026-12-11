@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, CircleCheck, Database, Plus, RotateCw, Trash2 } from "lucide-react";
 import {
   Select,
@@ -14,6 +14,7 @@ import { setupError, useRetestRule } from "@/lib/guardrails-api";
 import {
   fieldKey,
   formatTestEvidence,
+  isMoneyField,
   isOneTool,
   offeredOps,
   opLabel,
@@ -163,6 +164,12 @@ export function RuleEditForm({
   );
   // The row the picker fills ("new" for a new row), or null while closed.
   const [picking, setPicking] = useState<string | null>(null);
+  const pickerOpen = picking !== null;
+  const pickerRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Focus moves into the picker as it opens.
+    if (pickerOpen) pickerRef.current?.focus();
+  }, [pickerOpen]);
   const oneTool = isOneTool(scope);
   const fields = useMemo(
     () => [...scopeFields(scope, catalog), ...(isOneTool(scope) ? records : [])],
@@ -225,9 +232,18 @@ export function RuleEditForm({
         )
       : "";
   const test = typeof status?.detail.test === "string" ? status.detail.test : "";
-  const evidence = (status?.checkPath ?? []).map((e) =>
-    formatTestEvidence(e, lang === "de" ? "de" : "en", rule.conditions[e.index]?.type ?? "text"),
-  );
+  const evidence = (status?.checkPath ?? []).map((e) => {
+    const cond = rule.conditions[e.index];
+    return {
+      index: e.index,
+      text: formatTestEvidence(
+        e,
+        lang === "de" ? "de" : "en",
+        cond?.type ?? "text",
+        cond ? isMoneyField(cond.field, fields) : false,
+      ),
+    };
+  });
   const notYet = status && status.check !== "checkable" ? reasonWords(status.detail, t) : null;
   const failed = status?.check === "uncheckable" && status.detail.reason === "test_failed";
 
@@ -237,14 +253,17 @@ export function RuleEditForm({
     setRecords((prev) => [...prev.filter((f) => fieldKey(f.ref) !== k), option]);
     const op = offeredOps(option, "auto", state)[0];
     if (picking === "new") {
+      // The new row is the one a further pick in the same picker replaces.
+      const rowKey = key();
       setRows((prev) => [
         ...prev,
-        { key: key(), field: k, op, value: "", value2: "", then: "auto" },
+        { key: rowKey, field: k, op, value: "", value2: "", then: "auto" },
       ]);
+      setPicking(rowKey);
     } else if (picking) {
       update(picking, { field: k, op, value: "", value2: "" });
     }
-    setPicking(null);
+    // The picker stays open: it shows the chosen field's value until "Fertig".
   };
 
   return (
@@ -407,7 +426,12 @@ export function RuleEditForm({
           </div>
         )}
         {picking && agentId && scope.connection && scope.tool && (
-          <div className="rounded-md border border-border/70 bg-background/40 p-2.5 sm:ml-[7.5rem]">
+          <section
+            ref={pickerRef}
+            tabIndex={-1}
+            aria-label={t("Field of the record", "Feld aus dem Datensatz")}
+            className="rounded-md border border-border/70 bg-background/40 p-2.5 outline-none sm:ml-[7.5rem]"
+          >
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
                 {t("Field of the record", "Feld aus dem Datensatz")}
@@ -415,9 +439,9 @@ export function RuleEditForm({
               <button
                 type="button"
                 onClick={() => setPicking(null)}
-                className="text-[11px] text-muted-foreground hover:text-foreground"
+                className="rounded-md border border-border px-2 py-0.5 text-[11px] hover:bg-accent"
               >
-                {t("Close", "Schließen")}
+                {t("Done", "Fertig")}
               </button>
             </div>
             <RecordFieldPicker
@@ -430,7 +454,7 @@ export function RuleEditForm({
               }
               onPick={picked}
             />
-          </div>
+          </section>
         )}
         <div className="flex flex-wrap gap-3 sm:pl-[7.5rem]">
           {oneTool && agentId && (
@@ -471,8 +495,8 @@ export function RuleEditForm({
           {how && <span>{how}</span>}
           {test && <span className="text-muted-foreground">· {test}</span>}
           {evidence.map((line) => (
-            <span key={line} className="text-muted-foreground">
-              · {line}
+            <span key={line.index} className="text-muted-foreground">
+              · {line.text}
             </span>
           ))}
           {how && (
@@ -484,6 +508,8 @@ export function RuleEditForm({
           )}
           {notYet && (
             <span
+              role="status"
+              aria-live="polite"
               className="basis-full"
               style={{ color: failed ? "var(--status-warning)" : undefined }}
             >
@@ -629,10 +655,12 @@ function Retest({ agentId, ruleId }: { agentId: string; ruleId: string }) {
         {t("Test again", "Erneut testen")}
       </button>
       {retest.isSuccess && (
-        <span className="text-muted-foreground">{t("Being tested …", "Wird getestet …")}</span>
+        <span role="status" aria-live="polite" className="text-muted-foreground">
+          {t("Being tested …", "Wird getestet …")}
+        </span>
       )}
       {retest.isError && (
-        <span style={{ color: "var(--status-warning)" }}>
+        <span role="status" aria-live="polite" style={{ color: "var(--status-warning)" }}>
           {(code ? codeWords(code, t) : null) ??
             t("That did not work. Please try again.", "Das hat nicht geklappt. Bitte noch einmal.")}
         </span>

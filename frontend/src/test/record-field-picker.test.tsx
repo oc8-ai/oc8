@@ -38,7 +38,17 @@ const SAMPLE = [
   { path: "record.id", type: "number" },
   { path: "record.amount_total", type: "number" },
   { path: "record.ref", type: "text" },
+  { path: "record.note", type: null },
 ];
+/** A server that wrongly sends values along: none of them may render. */
+const HOSTILE_SAMPLE = SAMPLE.map((f) => ({ ...f, value: "SECRET-77", preview: "SECRET-77" }));
+const HOSTILE_VALUE = {
+  path: "record.amount_total",
+  type: "number",
+  value: 3240,
+  record: { ref: "SECRET-77" },
+  preview: "SECRET-77",
+};
 
 type Answers = Partial<Record<string, (body: Record<string, unknown>) => unknown>>;
 
@@ -161,8 +171,8 @@ describe("RecordFieldPicker", () => {
     serve({
       "record-fields": () => [],
       "record-check-path": (body) => (body.field ? CHOSEN : BASE),
-      "record-sample": () => SAMPLE,
-      "record-value": () => ({ path: "record.amount_total", type: "number", value: 3240 }),
+      "record-sample": () => HOSTILE_SAMPLE,
+      "record-value": () => HOSTILE_VALUE,
     });
     renderPicker();
     await readExample();
@@ -170,17 +180,21 @@ describe("RecordFieldPicker", () => {
     // Names and types only: no value of the record anywhere.
     expect(tree).toHaveTextContent("amount_total");
     expect(tree).toHaveTextContent("Zahl");
-    expect(document.body.textContent).not.toMatch(/3[.,]?240|412,|Wert im Beispiel/);
+    expect(document.body.textContent).not.toMatch(/3[.,]?240|412,|Wert im Beispiel|SECRET-77/);
+    expect(document.body.innerHTML).not.toContain("SECRET-77");
     expect(calls("record-value")).toEqual([]);
 
     fireEvent.click(screen.getByRole("button", { name: "record.amount_total" }));
     expect(await screen.findByTestId("record-value")).toHaveTextContent(
-      "Wert im Beispiel: 3.240,00",
+      /^Wert im Beispiel: 3\.240$/,
     );
     expect(calls("record-value")).toEqual([
       { connection: "odoo", checkPath: CHOSEN, exampleId: 412, boolean: false },
     ]);
-    expect(document.body.textContent?.match(/3\.240,00/g)).toHaveLength(1);
+    expect(document.body.textContent?.match(/3\.240/g)).toHaveLength(1);
+    expect(document.body.innerHTML).not.toContain("SECRET-77");
+    // A field whose type the example does not say cannot be chosen.
+    expect(screen.getByRole("button", { name: "record.note" })).toBeDisabled();
   });
 
   it("says why the sample could not be read", async () => {

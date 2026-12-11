@@ -282,12 +282,17 @@ describe("RuleEditForm, record conditions", () => {
         detail: {
           how: "Feld 'amount_total' aus dem Datensatz, vor dem Aufruf gelesen mit 'Kontakt lesen'",
         },
-        checkPath: [{ index: 0, readTool: "partner_read", exampleId: "RE-2026-0412", value: 3240 }],
+        checkPath: [
+          { index: 0, readTool: "partner_read", exampleId: "RE-2026-0412", value: 3240 },
+          { index: 1, readTool: "partner_read", exampleId: "RE-7", value: 5 },
+        ],
       },
       "ag-1",
     );
     expect(screen.getByText("So prüft oc8 das")).toBeInTheDocument();
-    expect(screen.getByText(/Test an RE-2026-0412: 3\.240,00 €/)).toBeInTheDocument();
+    // Not known to be money: plain numbers, a count as a count.
+    expect(screen.getByText(/Test an RE-2026-0412: 3\.240$/)).toBeInTheDocument();
+    expect(screen.getByText(/Test an RE-7: 5$/)).toBeInTheDocument();
     expect(screen.getByText(/aus dem Datensatz, vor dem Aufruf gelesen/)).toBeInTheDocument();
   });
 
@@ -351,5 +356,75 @@ describe("RuleEditForm, record conditions", () => {
     open("Feld");
     expect(options()).toContain("Nach dem Einstellen auf der Agent-Seite einrichten");
     expect(options().join(" ")).not.toContain("Feld aus dem Datensatz");
+  });
+});
+
+describe("RuleEditForm, picking a field of an example record", () => {
+  beforeEach(() => {
+    window.localStorage.setItem("oc8-lang", "de");
+    retestPost.mockReset();
+  });
+
+  it("keeps the picker open with the chosen value, replaces it, and closes with Fertig", async () => {
+    const base = {
+      readTool: "partner_read",
+      fromCall: { record_id: "record_id" },
+      idArg: "record_id",
+      responseId: "record.id",
+      field: "record",
+    };
+    retestPost.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+      if (url.endsWith("/record-fields")) return [];
+      if (url.endsWith("/record-check-path")) return { ...base, field: body.field ?? "record" };
+      if (url.endsWith("/record-sample")) {
+        return [
+          { path: "record.amount_total", type: "number" },
+          { path: "record.ref", type: "text" },
+        ];
+      }
+      if (url.endsWith("/record-value")) {
+        const field = (body.checkPath as { field: string }).field;
+        return field === "record.ref"
+          ? { path: field, type: "text", value: "INV/77" }
+          : { path: field, type: "number", value: 3240 };
+      }
+      throw new Error(url);
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <LanguageProvider>
+          <RuleEditForm
+            rule={rule({
+              id: "x",
+              scope: { connection: "odoo", tool: "invoice_send" },
+              state: "approval",
+              conditions: [],
+            })}
+            catalog={[MAIL, { ...ODOO, capa: true }]}
+            agentId="ag-1"
+            onDone={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </LanguageProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Feld aus dem Datensatz/ }));
+    const picker = await screen.findByRole("region", { name: "Feld aus dem Datensatz" });
+    fireEvent.change(await within(picker).findByLabelText("Beispiel-Nummer"), {
+      target: { value: "412" },
+    });
+    fireEvent.click(within(picker).getByRole("button", { name: "Beispiel lesen" }));
+    fireEvent.click(await within(picker).findByRole("button", { name: "record.amount_total" }));
+    expect(await within(picker).findByTestId("record-value")).toHaveTextContent(
+      /^Wert im Beispiel: 3\.240$/,
+    );
+    fireEvent.click(within(picker).getByRole("button", { name: "record.ref" }));
+    expect(await within(picker).findByText("Wert im Beispiel: INV/77")).toBeInTheDocument();
+    expect(within(picker).queryByText(/3\.240/)).toBeNull();
+    // One condition row, now on the second key.
+    expect(screen.getAllByTestId("condition-row")).toHaveLength(1);
+    expect(screen.getByRole("combobox", { name: "Feld" })).toHaveTextContent("record.ref");
+    fireEvent.click(within(picker).getByRole("button", { name: "Fertig" }));
+    expect(screen.queryByRole("region", { name: "Feld aus dem Datensatz" })).toBeNull();
   });
 });

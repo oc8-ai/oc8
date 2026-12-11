@@ -263,8 +263,11 @@ export interface RecordReadInput {
  *  value. */
 export function useRecordSample(agentId: string) {
   return useMutation({
-    mutationFn: (input: RecordReadInput) =>
-      api.post<SampleField[]>(`/agents/${agentId}/guardrails/record-sample`, input),
+    // Only the names and types, whatever else an answer carries (D1).
+    mutationFn: async (input: RecordReadInput): Promise<SampleField[]> =>
+      (await api.post<SampleField[]>(`/agents/${agentId}/guardrails/record-sample`, input)).map(
+        ({ path, type }) => ({ path, type: type ?? null }),
+      ),
   });
 }
 
@@ -272,8 +275,14 @@ export function useRecordSample(agentId: string) {
  *  nothing else of it. */
 export function useRecordValue(agentId: string) {
   return useMutation({
-    mutationFn: (input: RecordReadInput & { boolean?: boolean }) =>
-      api.post<RecordValue>(`/agents/${agentId}/guardrails/record-value`, input),
+    // Only the chosen field's value, whatever else an answer carries (D1).
+    mutationFn: async (input: RecordReadInput & { boolean?: boolean }): Promise<RecordValue> => {
+      const { path, type, value } = await api.post<RecordValue>(
+        `/agents/${agentId}/guardrails/record-value`,
+        input,
+      );
+      return { path, type: type ?? null, value: value ?? null };
+    },
   });
 }
 

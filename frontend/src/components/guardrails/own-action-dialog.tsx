@@ -154,10 +154,19 @@ export function OwnActionDialog({
             {resolve.isPending && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
             {t("Read it", "Verstehen")}
           </button>
+          {resolve.isPending && (
+            <span role="status" className="sr-only">
+              {t("Being read …", "Wird gelesen …")}
+            </span>
+          )}
         </form>
-        {error && <p className="text-xs text-status-warning">{error}</p>}
+        {error && (
+          <p role="status" aria-live="polite" className="text-xs text-status-warning">
+            {error}
+          </p>
+        )}
         {draft === null && (
-          <p className="text-xs text-status-warning">
+          <p role="status" aria-live="polite" className="text-xs text-status-warning">
             {t(
               "oc8 did not understand this. Please describe it differently, e.g. with the system and what it changes.",
               "oc8 hat das nicht verstanden. Bitte anders beschreiben, z. B. mit dem System und was sich ändert.",
@@ -172,6 +181,7 @@ export function OwnActionDialog({
                 draft.action.label}
             </div>
             <div
+              role="group"
               className="flex flex-wrap items-center gap-1.5"
               aria-label={t("The call", "Der Aufruf")}
             >
@@ -186,11 +196,11 @@ export function OwnActionDialog({
                     key={path}
                     className="rounded-full border border-border bg-background px-2 py-0.5 font-mono text-[11px]"
                   >
-                    {`${path} = ${String(draft.action.match[path])}`}
+                    {`${path} = ${JSON.stringify(draft.action.match[path])}`}
                   </span>
                 ))}
             </div>
-            <div className="text-muted-foreground">
+            <div role="status" aria-live="polite" className="text-muted-foreground">
               {checkText}
               {how && ` · ${how}`}
             </div>

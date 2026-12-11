@@ -1241,6 +1241,9 @@ msgstr ""
 msgid "being read …"
 msgstr ""
 
+msgid "Being read …"
+msgstr ""
+
 msgid "Being tested …"
 msgstr ""
 
@@ -6123,6 +6126,12 @@ msgid "Reading is always allowed"
 msgstr ""
 
 msgid "Reading its instructions"
+msgstr ""
+
+msgid "Reading the example …"
+msgstr ""
+
+msgid "Reading the value …"
 msgstr ""
 
 msgid "Reading this is not possible right now; please try again later"

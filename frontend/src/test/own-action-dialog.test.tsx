@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -88,8 +88,9 @@ describe("OwnActionDialog", () => {
     describeIt("Angebote bestätigen");
     expect(await screen.findByText(/Verstanden als/)).toBeInTheDocument();
     expect(screen.getByText("call_method")).toBeInTheDocument();
-    expect(screen.getByText("model = sale.order")).toBeInTheDocument();
-    expect(screen.getByText("method = action_confirm")).toBeInTheDocument();
+    const call = screen.getByRole("group", { name: "Der Aufruf" });
+    expect(within(call).getByText('model = "sale.order"')).toBeInTheDocument();
+    expect(within(call).getByText('method = "action_confirm"')).toBeInTheDocument();
     expect(screen.getByText(/oc8 erkennt diesen Aufruf/)).toBeInTheDocument();
     expect(post).toHaveBeenCalledWith("/agents/ag-1/guardrails/own-action", {
       text: "Angebote bestätigen",

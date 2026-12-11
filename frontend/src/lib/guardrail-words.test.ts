@@ -1,5 +1,3 @@
-import { readFileSync } from "fs";
-import { resolve } from "path";
 import { describe, expect, it } from "vitest";
 import {
   BROWSER_WORDS,
@@ -8,39 +6,26 @@ import {
   REASON_WORDS,
   TEST_FAILURE_WORDS,
 } from "@/lib/guardrail-words";
+// The server's words, exported from `copilot/guardrail_words.py` (a backend
+// test pins that this copy matches the module).
+import SERVER from "@/lib/guardrail-words.json";
 
-const SERVER = readFileSync(
-  resolve(__dirname, "../../../backend/src/oc8/copilot/guardrail_words.py"),
-  "utf8",
-);
-
-/** The keys and German words of one of the server's maps. Adjacent string
- *  literals are joined, as Python joins them. */
-function serverMap(name: string): Map<string, string> {
-  const start = SERVER.indexOf(`${name}: Final`);
-  const body = SERVER.slice(start, SERVER.indexOf("\n}\n", start));
-  const out = new Map<string, string>();
-  const entry = /"(\w+)": \(\s*((?:"(?:[^"\\]|\\.)*"\s*)+),/g;
-  for (const m of body.matchAll(entry)) {
-    const de = [...m[2].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]).join("");
-    out.set(m[1], de);
-  }
-  return out;
-}
-
-const de = (en: string, german: string) => german;
+const de = (_en: string, german: string) => german;
 const en = (english: string) => english;
 
 describe("guardrail words", () => {
   it.each([
-    ["REASON_WORDS", REASON_WORDS],
-    ["MATCH_PROBLEM_WORDS", MATCH_PROBLEM_WORDS],
-    ["TEST_FAILURE_WORDS", TEST_FAILURE_WORDS],
-  ] as const)("%s says what the server says", (name, words) => {
-    const server = serverMap(name);
-    expect(server.size).toBeGreaterThan(5);
-    expect(Object.keys(words).sort()).toEqual([...server.keys()].sort());
-    for (const [code, german] of server) expect(words[code](de)).toBe(german);
+    ["reason", REASON_WORDS],
+    ["match_problem", MATCH_PROBLEM_WORDS],
+    ["test_failure", TEST_FAILURE_WORDS],
+  ] as const)("%s says what the server says, in German and English", (name, words) => {
+    const server = SERVER[name] as Record<string, { de: string; en: string }>;
+    expect(Object.keys(server).length).toBeGreaterThan(5);
+    expect(Object.keys(words).sort()).toEqual(Object.keys(server).sort());
+    for (const [code, said] of Object.entries(server)) {
+      expect(words[code](de)).toBe(said.de);
+      expect(words[code](en)).toBe(said.en);
+    }
   });
 
   it("covers every code the rule editor can show", () => {

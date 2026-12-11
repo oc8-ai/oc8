@@ -171,6 +171,8 @@ export interface FieldOption {
   type: FieldType;
   ops: Op[];
   enumValues?: string[];
+  /** The value is an amount of money (a schema's monetary field). */
+  money?: boolean;
 }
 
 export interface ActionEntry {
@@ -395,7 +397,19 @@ export function scopeActions(scope: RuleScope, conn: ConnectionActions): ActionE
 export function fieldKey(ref: FieldRef): string {
   if (ref.source === "arg") return `arg\u0000${ref.path ?? ""}`;
   if (ref.source === "capa") return `capa\u0000${ref.key ?? ""}`;
-  return `record\u0000${JSON.stringify(canonical(ref.checkPath ?? null))}`;
+  return `record\u0000${JSON.stringify(canonical(keyedCheckPath(ref.checkPath)))}`;
+}
+
+/** A check path as its key reads it: an empty `fixed` or `callGuard` is
+ *  the same as none (the server leaves them out of the stored form). */
+function keyedCheckPath(cp: CheckPath | null | undefined): Record<string, unknown> | null {
+  if (!cp) return null;
+  const out: Record<string, unknown> = { ...cp };
+  for (const k of ["fixed", "callGuard"] as const) {
+    const v = cp[k];
+    if (v == null || Object.keys(v).length === 0) delete out[k];
+  }
+  return out;
 }
 
 /** Whether `scope` is exactly one action: one tool, or one own action
@@ -748,33 +762,50 @@ export function recordCheckPaths(
 
 // -- the real-example test ----------------------------------------------------------
 
-/** One test's evidence in words: "Test an RE-2026-0412: 3.240,00 €" /
- *  "Tested on RE-2026-0412: €3,240.00". A number field reads as an amount
- *  in euros; any other value as it is. */
+/** A number in the person's language: grouped, at most two decimals
+ *  ("3.240", "1.234,57"); in euros when it is `money` ("3.240,00 €"). */
+export function formatNumber(value: number, lang: "de" | "en", money = false): string {
+  return new Intl.NumberFormat(
+    lang === "de" ? "de-DE" : "en-US",
+    money ? { style: "currency", currency: "EUR" } : { maximumFractionDigits: 2 },
+  )
+    .format(value)
+    .replace(/\u00a0/g, " ");
+}
+
+/** One value of a record in the person's language: a number as
+ *  `formatNumber`, yes/no in words, anything else as it is. */
+export function formatValue(
+  value: string | number | boolean | null | undefined,
+  lang: "de" | "en",
+  money = false,
+): string {
+  if (typeof value === "number") return formatNumber(value, lang, money);
+  if (value === true) return lang === "de" ? "ja" : "yes";
+  if (value === false) return lang === "de" ? "nein" : "no";
+  return String(value ?? "");
+}
+
+/** One test's evidence in words: "Test an RE-2026-0412: 3.240" /
+ *  "Tested on RE-2026-0412: 3,240"; in euros ("3.240,00 €", "€3,240.00")
+ *  only when the field is known to be `money`. */
 export function formatTestEvidence(
   e: RecordTestEvidence,
   lang: "de" | "en",
   type: FieldType,
+  money = false,
 ): string {
-  const value =
-    type === "number" && typeof e.value === "number"
-      ? new Intl.NumberFormat(lang === "de" ? "de-DE" : "en-US", {
-          style: "currency",
-          currency: "EUR",
-        })
-          .format(e.value)
-          .replace(/\u00a0/g, " ")
-      : e.value === true
-        ? lang === "de"
-          ? "ja"
-          : "yes"
-        : e.value === false
-          ? lang === "de"
-            ? "nein"
-            : "no"
-          : String(e.value ?? "");
+  const value = formatValue(e.value, lang, money && type === "number");
   const example = String(e.exampleId ?? "");
   return lang === "de" ? `Test an ${example}: ${value}` : `Tested on ${example}: ${value}`;
+}
+
+/** Whether a condition's field holds money: the capa's amount (`value_eur`)
+ *  or a field an offered option marks as money. */
+export function isMoneyField(ref: FieldRef, options: readonly FieldOption[] = []): boolean {
+  if (ref.source === "capa" && ref.key === VALUE_EUR) return true;
+  const key = fieldKey(ref);
+  return options.some((o) => o.money === true && fieldKey(o.ref) === key);
 }
 
 // -- reading a rule back ----------------------------------------------------------
