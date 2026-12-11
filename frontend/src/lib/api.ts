@@ -8,7 +8,7 @@
 import { stopSpeech } from "@/components/conversation/voice/speech-player";
 
 import { purgeAppCaches } from "./app-worker";
-import { forgetFlowDrafts } from "./flow-draft-storage";
+import { allowFlowDrafts, forgetFlowDrafts } from "./flow-draft-storage";
 import { resetPython } from "./python-reset";
 
 const API_URL =
@@ -58,6 +58,7 @@ export function setCommunityToken(token: string): void {
   // Only a sign-in stores a token this way (the password login, a second
   // factor, setup) -- a refresh writes through `tokenStore` directly.
   if (typeof window !== "undefined") window.localStorage.removeItem(SIGNED_OUT_KEY);
+  allowFlowDrafts();
   tokenStore.set(token);
 }
 
@@ -178,6 +179,7 @@ export async function loginDev(opts: {
   if (!res.ok) throw new Error(`dev-login failed: ${res.status}`);
   const data = (await res.json()) as { token: string };
   window.localStorage.setItem(TOKEN_KEY, data.token);
+  allowFlowDrafts();
 }
 
 export async function listDevTenants(): Promise<DevTenant[]> {

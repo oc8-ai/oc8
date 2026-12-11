@@ -5,7 +5,7 @@
 import { newStageDraft } from "@/components/flows/flow-draft";
 import type { Layout } from "@/components/flows/flow-graph";
 import type { EditorDraft } from "@/components/flows/use-flow-editor";
-import { FLOW_DRAFT_PREFIX } from "@/lib/flow-draft-storage";
+import { FLOW_DRAFT_PREFIX, flowDraftsHeld } from "@/lib/flow-draft-storage";
 
 /** What is kept: the draft, where its stages sit, and the version it was
  *  made on (null for a new flow), so a restore can say the flow moved on. */
@@ -51,7 +51,9 @@ export function readFlowDraft(
   }
 }
 
+/** Keep `draft` under `key`; nothing once signed out (see `flowDraftsHeld`). */
 export function writeFlowDraft(key: string, draft: EditorDraft, baseSemver: string | null): void {
+  if (flowDraftsHeld()) return;
   const { layout, ...rest } = draft;
   const stored: StoredFlowDraft = { draft: rest, layout, baseSemver };
   try {

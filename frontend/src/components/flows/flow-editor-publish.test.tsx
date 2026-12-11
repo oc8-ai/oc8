@@ -13,7 +13,8 @@ import { FlowEditor } from "@/components/flows/flow-editor";
 import { flowDraftKey, writeFlowDraft } from "@/components/flows/flow-local-draft";
 import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { LOCAL_DRAFT_DELAY_MS } from "@/components/flows/use-flow-publish";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, endLocalSession } from "@/lib/api";
+import { allowFlowDrafts } from "@/lib/flow-draft-storage";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -63,6 +64,7 @@ let flows: { id: string; name: string }[] = [];
 
 beforeEach(() => {
   localStorage.clear();
+  allowFlowDrafts();
   flows = [{ id: "f1", name: "offer" }];
   vi.mocked(toast.success).mockReset();
   vi.mocked(api.post).mockReset();
@@ -357,6 +359,24 @@ describe("The draft kept in this browser", () => {
     expect(unload()).toBe(true);
     // Kept at once, without waiting for the autosave.
     expect(stored().draft.event).toBe("lead.won");
+  });
+});
+
+describe("Signing out with the editor open", () => {
+  it("writes no draft back and lets the page go", async () => {
+    edit();
+    await node("order");
+    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    await waitForSave();
+    expect(stored()).not.toBeNull();
+    endLocalSession();
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    // Nor a later edit's autosave.
+    fireEvent.change(field("Trigger event"), { target: { value: "lead.lost" } });
+    await waitForSave();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith("oc8-flow-draft-"))).toEqual([]);
   });
 });
 

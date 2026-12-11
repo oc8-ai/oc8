@@ -15,6 +15,7 @@ import {
 } from "@/components/flows/flow-local-draft";
 import type { EditorDraft } from "@/components/flows/use-flow-editor";
 import { ApiError } from "@/lib/api";
+import { flowDraftsHeld } from "@/lib/flow-draft-storage";
 import { describeFlowRefusal, type FlowRefusal } from "@/lib/flows";
 import { usePublishFlow } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -121,7 +122,8 @@ export function useFlowPublish({
   useEffect(() => {
     function onBeforeUnload(event: BeforeUnloadEvent) {
       const now = latest.current;
-      if (!now.dirty || leaving.current) return;
+      // Signed out: the drafts are gone and the page is on its way out.
+      if (!now.dirty || leaving.current || flowDraftsHeld()) return;
       if (draftKey && !now.held) writeFlowDraft(draftKey, now.draft, now.semver);
       event.preventDefault();
       // Older browsers show the warning only with a return value.
