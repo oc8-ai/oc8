@@ -430,12 +430,6 @@ async def close_ownerless_forced_run(
 
     The row is taken with SKIP LOCKED, never waited for, so a Stop never
     hangs on the run it is stopping."""
-    from oc8.agent.rehearsal import REHEARSAL_SOURCE
-    from oc8.chat.carry_over import end_queued_inputs
-    from oc8.observability import record_run_outcome
-    from oc8.runtime.repository import RunRepository
-    from oc8.runtime.run_context import merge_context
-    from oc8.runtime.run_inputs import lock_run_inputs
     from oc8.runtime.states import TERMINAL, RunState
 
     row = (
@@ -454,13 +448,61 @@ async def close_ownerless_forced_run(
     cutoff = (now or dt.datetime.now(tz=dt.UTC)) - FORCE_OWNERLESS_AFTER
     if state is RunState.RUNNING and row.updated_at >= cutoff:
         return False
+    await _close_forced(db, row)
+    logger.warning("run %s: force-stopped with no owner left, closed here", row.id)
+    return True
+
+
+async def close_forced_run(
+    db: AsyncSession, run_id: uuid.UUID, *, extra: dict[str, Any] | None = None
+) -> bool:
+    """End a force-stopped run from a session of the caller's own, waiting for
+    its row: the executor whose runtime call would not unwind after the force
+    (`executor._until_forced`) abandoned the run's own session and closes the
+    run here instead. True when closed; False when it had already ended."""
+    from oc8.runtime.states import TERMINAL, RunState
+
+    row = (
+        await db.execute(
+            select(m.AgentRun)
+            .where(m.AgentRun.id == run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if row is None or RunState(row.state) in TERMINAL:
+        return False
+    await _close_forced(db, row, extra=extra)
+    return True
+
+
+async def _close_forced(
+    db: AsyncSession, row: m.AgentRun, *, extra: dict[str, Any] | None = None
+) -> None:
+    """The writes that end a force-stopped run nobody else ends: `row` is
+    locked by the caller, who commits."""
+    from oc8.agent.rehearsal import REHEARSAL_SOURCE
+    from oc8.chat.carry_over import end_queued_inputs
+    from oc8.observability import record_run_outcome
+    from oc8.runtime.repository import RunRepository
+    from oc8.runtime.run_context import merge_context
+    from oc8.runtime.run_inputs import lock_run_inputs
+    from oc8.runtime.states import RunState
+
     kind = (
         await db.execute(
             select(m.RunCancellation.cancellation_kind).where(m.RunCancellation.run_id == row.id)
         )
     ).scalar_one_or_none() or "operator_interrupted"
     await merge_context(
-        db, row, {"cancellation_kind": kind, "output": FORCE_STOP_OUTPUT, "forced": True}
+        db,
+        row,
+        {
+            "cancellation_kind": kind,
+            "output": FORCE_STOP_OUTPUT,
+            "forced": True,
+            **(extra or {}),
+        },
     )
     if row.source != REHEARSAL_SOURCE:
         # A rehearsal never set its agent running (`leave_status_alone`).
@@ -471,8 +513,6 @@ async def close_ownerless_forced_run(
     await end_queued_inputs(db, run=row, carry_over=False)
     await RunRepository(db).transition(row, RunState.INTERRUPTED)
     record_run_outcome(RunState.INTERRUPTED.value)
-    logger.warning("run %s: force-stopped with no owner left, closed here", row.id)
-    return True
 
 
 async def _free_agent_nobody_works_for(db: AsyncSession, run: m.AgentRun) -> None:

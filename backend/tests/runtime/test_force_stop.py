@@ -529,3 +529,160 @@ async def test_a_plain_stop_still_waits_for_the_call_in_flight(
         assert "forced" not in run.context
         assert run.context["output"] != FORCE_STOP_OUTPUT
         assert agent is not None and agent.status == "idle"
+
+
+# --- a call that will not unwind, a worker shutting down, a commit mid-run ------
+
+
+async def test_a_call_that_will_not_unwind_is_left_its_session_and_the_run_ends_anyway(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cancelled call keeps going past the unwind cap: it is not cancelled
+    again, its session is closed to it (it can no longer write for a stopped
+    run), and the run is ended on a fresh session, the gap audited -- before
+    the call finishes; the executor then waits for it."""
+    monkeypatch.setattr("oc8.runtime.executor.FORCE_POLL_SECONDS", 0.2)
+    monkeypatch.setattr("oc8.runtime.executor.FORCE_UNWIND_SECONDS", 0.3)
+    run_id, agent_id = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    entered = asyncio.Event()
+    seen: dict[str, Any] = {}
+
+    class _SlowToUnwind:
+        async def execute(self, db: Any, **kw: Any) -> RunResult:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # A teardown that takes its time -- and is not cut short.
+                await asyncio.sleep(1.5)
+                async with app_session(TENANT) as other:
+                    closed = await other.get(m.AgentRun, run_id)
+                    seen["state_while_unwinding"] = closed.state if closed else None
+                try:
+                    await db.execute(sql_text("SELECT 1"))
+                    seen["old_session_usable"] = True
+                except Exception:
+                    seen["old_session_usable"] = False
+                seen["unwound"] = True
+                raise
+            raise AssertionError("unreachable")
+
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=_SlowToUnwind()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        await _record_cancel(app_session, TENANT, run_id, force=True)
+        await asyncio.wait_for(asyncio.shield(worker), timeout=10)
+    finally:
+        if not worker.done():
+            worker.cancel()
+
+    assert seen == {
+        "state_while_unwinding": RunState.INTERRUPTED.value,
+        "old_session_usable": False,
+        "unwound": True,
+    }
+    assert "run.force_stop.call_did_not_unwind" in await _audit_actions(app_session, TENANT, run_id)
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert run.context["output"] == FORCE_STOP_OUTPUT
+        assert run.context["call_did_not_unwind"] is True
+        assert agent is not None and agent.status == "idle"
+
+
+async def test_an_executor_cancelled_mid_call_still_awaits_the_calls_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker shutting down cancels the executor: the call is cancelled
+    with it, and its cleanup (a sandbox's teardown) finishes before the
+    executor goes on to close the session."""
+    from types import SimpleNamespace
+
+    from oc8.runtime.executor import _until_forced
+
+    monkeypatch.setattr("oc8.runtime.executor.FORCE_POLL_SECONDS", 3600)
+    entered = asyncio.Event()
+    cleaned_up = False
+
+    async def _work() -> str:
+        nonlocal cleaned_up
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.3)
+            cleaned_up = True
+        return "never"
+
+    fake_db: Any = SimpleNamespace(sync_session=SimpleNamespace(info={}))
+    executor = asyncio.create_task(
+        _until_forced(_work(), db=fake_db, tenant_id=TENANT, run_id=uuid.uuid4())
+    )
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    executor.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await executor
+    assert cleaned_up
+
+
+async def test_the_statement_count_is_the_sessions_own(app_session: AppSessionFactory) -> None:
+    """Another session's slow statement never counts for the run's session,
+    nor does a connection the run's session gave back with a commit."""
+    from oc8.db.session import tenant_session
+    from oc8.runtime.executor import _statements_in_flight
+
+    async with tenant_session(TENANT) as run_db:
+        await run_db.execute(sql_text("SELECT 1"))
+        assert _statements_in_flight(run_db) == 0
+        busy = asyncio.Event()
+
+        async def _other() -> None:
+            async with tenant_session(TENANT) as other:
+                await other.execute(sql_text("SELECT 1"))
+                busy.set()
+                await other.execute(sql_text("SELECT pg_sleep(1)"))
+
+        other_task = asyncio.create_task(_other())
+        await asyncio.wait_for(busy.wait(), timeout=5)
+        await asyncio.sleep(0.2)
+        assert _statements_in_flight(run_db) == 0
+        # A commit mid-run, as the isolated runtime's: no transaction, idle.
+        await run_db.commit()
+        assert _statements_in_flight(run_db) == 0
+        await other_task
+
+
+async def test_a_run_that_committed_mid_run_is_stopped_without_waiting_out_the_cap(
+    app_session: AppSessionFactory,
+) -> None:
+    """The isolated runtime commits its session before its container runs;
+    the force then finds the session idle at once -- no 5 s wait."""
+    from oc8.runtime.executor import FORCE_STATEMENT_WAIT_SECONDS
+
+    run_id, _agent = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    entered = asyncio.Event()
+
+    class _CommitsMidRun:
+        async def execute(self, db: Any, **kw: Any) -> RunResult:
+            await db.commit()
+            await db.execute(
+                sql_text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT)}
+            )
+            entered.set()
+            await asyncio.Event().wait()  # the container works
+            raise AssertionError("unreachable")
+
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=_CommitsMidRun()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        started = asyncio.get_running_loop().time()
+        await _record_cancel(app_session, TENANT, run_id, force=True)
+        await asyncio.wait_for(asyncio.shield(worker), timeout=10)
+        assert asyncio.get_running_loop().time() - started < FORCE_STATEMENT_WAIT_SECONDS
+    finally:
+        if not worker.done():
+            worker.cancel()
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
