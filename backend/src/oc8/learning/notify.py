@@ -7,9 +7,9 @@ rule `authorize_agent_write` applies, `guardrails.card_rule.may_edit_agent`);
 for the Copilot, whose lessons are one person's own notes, to that person
 alone. Never to whoever's chat produced the lesson, unless they are an editor.
 
-One notification per agent and kind per `LEARNED_NOTIFY_WINDOW`: a member who
-was told within the window is not told again (and an older unread row is
-refreshed by `notify`, which collapses per member, kind and subject).
+One notification per agent and kind per `LEARNED_NOTIFY_WINDOW`: a member with an
+unread one within the window is not told again (an older unread row is
+refreshed by `notify`; a read one never silences a new notification).
 
 Runs in the reflection background job, inside a SAVEPOINT: a failure here is
 logged and never undoes or fails the lesson.
@@ -39,14 +39,19 @@ def _short(text: str) -> str:
 
 
 async def lesson_recipients(
-    db: AsyncSession, *, agent: m.Agent, member_id: uuid.UUID | None
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    member_id: uuid.UUID | None,
+    exclude: frozenset[uuid.UUID] = frozenset(),
 ) -> list[uuid.UUID]:
-    """Live members who may edit `agent`; for the Copilot only the lesson's
-    own person. The person behind a shared lesson is not singled out."""
+    """Live members who may edit `agent`, minus `exclude` (checked first, so
+    nobody already told costs an authority lookup); for the Copilot only the
+    lesson's own person. The person behind a shared lesson is not singled out."""
     from oc8.guardrails.card_rule import may_edit_agent
 
     if agent.is_tenant_assistant:
-        if member_id is None:
+        if member_id is None or member_id in exclude:
             return []
         live = await db.scalar(
             select(m.OrgMember.id).where(
@@ -68,33 +73,31 @@ async def lesson_recipients(
     return [
         member.id
         for member in list(members)
-        if await may_edit_agent(
+        if member.id not in exclude
+        and await may_edit_agent(
             db, member_id=member.id, agent=agent, token_role=member.last_token_role
         )
     ]
 
 
-async def _not_yet_told(
-    db: AsyncSession, *, agent: m.Agent, kind: str, member_ids: list[uuid.UUID]
-) -> list[uuid.UUID]:
-    if not member_ids:
-        return []
+async def _already_told(db: AsyncSession, *, agent: m.Agent, kind: str) -> frozenset[uuid.UUID]:
+    """Members with an UNREAD row of `kind` for this agent made within the
+    window: they are not pushed again (a read row never silences a new one)."""
     since = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=LEARNED_NOTIFY_WINDOW)
     n = m.MemberNotification
-    told = set(
+    return frozenset(
         (
             await db.execute(
                 select(n.member_id).where(
                     n.tenant_id == agent.tenant_id,
                     n.kind == kind,
                     n.subject_id == agent.id,
-                    n.member_id.in_(member_ids),
+                    n.read_at.is_(None),
                     n.created_at >= since,
                 )
             )
         ).scalars()
     )
-    return [mid for mid in member_ids if mid not in told]
 
 
 async def _tell(
@@ -107,9 +110,15 @@ async def _tell(
     member_id: uuid.UUID | None,
 ) -> None:
     async def _hook() -> None:
-        members = await lesson_recipients(db, agent=agent, member_id=member_id)
-        members = await _not_yet_told(db, agent=agent, kind=kind, member_ids=members)
-        lesson = _short(record.content)
+        told = await _already_told(db, agent=agent, kind=kind)
+        members = await lesson_recipients(db, agent=agent, member_id=member_id, exclude=told)
+        # The lesson itself never travels: not in the row (the bell outlives
+        # the right to edit), not in push. It lives in the access-checked
+        # memory tab the link opens.
+        body: Localized = (
+            f"Open {agent.name}'s memory to see it.",
+            f"Öffne das Gedächtnis von {agent.name}, um sie anzusehen.",
+        )
         await notify(
             db,
             tenant_id=agent.tenant_id,
@@ -117,9 +126,10 @@ async def _tell(
             kind=kind,
             subject_id=agent.id,
             title=title,
-            body=(lesson, lesson),
+            body=body,
             link=f"/agents/{agent.id}?tab=memory",
-            classification="internal",
+            classification="confidential",
+            neutral_text=title[1],
             messenger=False,
         )
 

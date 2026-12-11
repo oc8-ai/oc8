@@ -109,7 +109,10 @@ async def test_only_members_who_may_edit_the_agent_are_told(
     assert row.member_id == editor
     assert (row.kind, row.subject_id) == ("agent_learned", agent_id)
     assert row.title == {"en": "Nora learned something", "de": "Nora hat etwas gelernt"}
-    assert row.body == {"en": LESSON, "de": LESSON}
+    assert LESSON not in str(row.body)
+    assert row.body["de"] == "Öffne das Gedächtnis von Nora, um sie anzusehen."
+    assert delivered[0]["classification"] == "confidential"
+    assert LESSON not in str(delivered[0]["body"])
     assert row.link == f"/agents/{agent_id}?tab=memory"
     assert [c["kind"] for c in delivered] == ["agent_learned"]
 
@@ -175,7 +178,7 @@ async def test_a_proposal_is_its_own_kind(
     [row] = await _rows(app_session, tenant)
     assert (row.member_id, row.kind) == (editor, "agent_lesson_proposed")
     assert row.title["de"] == "Nora schlägt eine neue Lehre vor"
-    assert row.body["de"] == LESSON
+    assert LESSON not in str(row.body)
     assert [c["kind"] for c in delivered] == ["agent_lesson_proposed"]
 
 
@@ -214,7 +217,7 @@ async def test_after_the_window_the_unread_row_is_refreshed_and_told_again(
             db, agent=agent, record=_record(agent, "Second."), member_id=None
         )
     [row] = await _rows(app_session, tenant)
-    assert row.body["en"] == "Second."  # collapsed into the one unread row
+    assert row.body["en"] == "Open Nora's memory to see it."  # the one unread row, refreshed
     assert len(delivered) == 2
 
 
@@ -270,3 +273,22 @@ async def test_a_failing_notification_never_breaks_the_lesson(
         await learn_notify.announce_learned(db, agent=agent, record=_record(agent), member_id=None)
         await learn_notify.announce_proposed(db, agent=agent, record=_record(agent), member_id=None)
     assert await _rows(app_session, tenant) == []
+
+
+async def test_a_read_row_within_the_window_does_not_silence_a_new_one(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _agent(db, tenant)
+        await _member(db, tenant, seat_in=agent.department_id, manage=True)
+        await learn_notify.announce_proposed(db, agent=agent, record=_record(agent), member_id=None)
+    async with app_session(tenant) as db:
+        await db.execute(update(m.MemberNotification).values(read_at=func.now()))
+    async with app_session(tenant) as db:
+        await learn_notify.announce_proposed(
+            db, agent=agent, record=_record(agent, "Other."), member_id=None
+        )
+    rows = await _rows(app_session, tenant)
+    assert sorted(r.read_at is None for r in rows) == [False, True]
+    assert len(delivered) == 2

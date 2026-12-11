@@ -85,6 +85,8 @@ describe("NotificationSettings", () => {
       settings[5],
       settings[6],
       settings[7],
+      settings[8],
+      settings[9],
     ]);
   });
 
