@@ -562,7 +562,11 @@ describe("specToDraft", () => {
     expect(assess.agent).toMatchObject({ agentId: AGENT_A, retries: 2, timeoutMinutes: "30" });
     expect(assess.agent.fields[0]).toMatchObject({ type: "list", name: "positions" });
     expect(assess.agent.fields[0].itemFields.map((f) => f.name)).toEqual(["article", "qty"]);
-    expect(assess.agent.fields[1]).toMatchObject({ type: "choice", optionsText: "low, high" });
+    expect(assess.agent.fields[1]).toMatchObject({
+      type: "choice",
+      options: ["low", "high"],
+      optionsText: "low, high",
+    });
     expect(price.after).toEqual(["assess.completed", "assess.failed"]);
     expect(price.forEach).toMatchObject({
       items: "stages.assess.result.positions",
@@ -620,6 +624,33 @@ describe("specToDraft", () => {
     expect(new Set(keys).size).toBe(keys.length);
     expect(specToDraft(EVERY_FIELD).stages.map((s) => s.key)).toEqual(keys);
     expect(keys).not.toContain(newStageDraft("x").key);
+  });
+
+  it("keeps result field data the editor does not split or model", () => {
+    const spec: Spec = {
+      ...EVERY_FIELD,
+      stages: (EVERY_FIELD.stages as Spec[]).map((s) => {
+        if (s.id !== "assess") return s;
+        const agent = s.agent as Spec;
+        const [positions, , urgent] = agent.result_fields as Spec[];
+        return {
+          ...s,
+          agent: {
+            ...agent,
+            result_fields: [
+              {
+                ...positions,
+                hint: "one per line",
+                item_fields: (positions.item_fields as Spec[]).map((f) => ({ ...f, min: 0 })),
+              },
+              { name: "risk", description: "", type: "choice", options: ["low, medium", "high"] },
+              urgent,
+            ],
+          },
+        };
+      }),
+    };
+    expect(republish(spec)).toStrictEqual(spec);
   });
 
   it("publishes the version it is given", () => {

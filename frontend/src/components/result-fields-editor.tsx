@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
 import { MAX_RESULT_COLUMNS, type ResultColumnType } from "@/lib/agent-batches";
-import { emptyResultField, type ResultFieldDraft } from "@/lib/result-fields";
+import { emptyResultField, parseOptions, type ResultFieldDraft } from "@/lib/result-fields";
 
 type Tr = (en: string, de: string) => string;
 
@@ -121,7 +121,12 @@ export function ResultFieldsEditor({
                 aria-label={t(`${en} options`, `${de} Optionen`)}
                 placeholder={t("Options, separated by commas", "Optionen, durch Kommas getrennt")}
                 value={c.optionsText}
-                onChange={(e) => patch(i, { optionsText: e.target.value })}
+                onChange={(e) =>
+                  patch(i, {
+                    optionsText: e.target.value,
+                    options: parseOptions(e.target.value),
+                  })
+                }
               />
             )}
             {c.type === "list" && allowList && !parent && (
