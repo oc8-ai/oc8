@@ -90,6 +90,11 @@ export function editorDraftFromSpec(
 
 const samePoint = (a: Point | undefined, b: Point) => !!a && a.x === b.x && a.y === b.y;
 
+function sameLayout(a: Layout, b: Layout): boolean {
+  const ids = Object.keys(b);
+  return ids.length === Object.keys(a).length && ids.every((id) => samePoint(a[id], b[id]));
+}
+
 export function useFlowEditor(initial: EditorDraft) {
   const t = useT();
   const history = useDraftHistory(initial);
@@ -140,11 +145,19 @@ export function useFlowEditor(initial: EditorDraft) {
       change(result.draft);
       if (result.repeat) {
         const source = result.draft.stages.find((s) => s.key === c.source)!;
+        const { when, backTo } = source.repeat!;
+        // A stage has one rule: say so when this one took another's place.
+        const old = draft.stages.find((s) => s.key === c.source)!.repeat;
         toast.success(
-          t(
-            `Repeat added: on ${source.repeat!.when}, ${source.id} goes back to ${source.repeat!.backTo}.`,
-            `Wiederholung hinzugefügt: Bei ${source.repeat!.when} geht ${source.id} zurück zu ${source.repeat!.backTo}.`,
-          ),
+          old
+            ? t(
+                `Repeat replaced: on ${when}, ${source.id} now goes back to ${backTo} (its rule back to ${old.backTo} is gone).`,
+                `Wiederholung ersetzt: Bei ${when} geht ${source.id} jetzt zurück zu ${backTo} (ihre Regel zurück zu ${old.backTo} ist entfernt).`,
+              )
+            : t(
+                `Repeat added: on ${when}, ${source.id} goes back to ${backTo}.`,
+                `Wiederholung hinzugefügt: Bei ${when} geht ${source.id} zurück zu ${backTo}.`,
+              ),
         );
       }
     },
@@ -189,7 +202,15 @@ export function useFlowEditor(initial: EditorDraft) {
     [change],
   );
 
-  const autoArrange = useCallback(() => change((d) => ({ ...d, layout: autoLayout(d) })), [change]);
+  /** Lay the stages out afresh; no undo step when that moves none. */
+  const autoArrange = useCallback(
+    () =>
+      change((d) => {
+        const layout = autoLayout(d);
+        return sameLayout(d.layout, layout) ? d : { ...d, layout };
+      }),
+    [change],
+  );
 
   return {
     draft,

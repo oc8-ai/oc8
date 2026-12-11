@@ -110,6 +110,34 @@ describe("FlowEditor", () => {
     expect(await node("deliver")).toBeTruthy();
   });
 
+  it("leaves keys typed elsewhere alone: a field, a dialog", async () => {
+    render(
+      <>
+        <FlowEditor initial={editorDraftFromSpec(spec, null)} />
+        <input aria-label="Other field" />
+        <div role="dialog">
+          <button type="button">Close</button>
+        </div>
+      </>,
+      { wrapper },
+    );
+    fireEvent.click(await node("deliver"));
+    fireEvent.keyDown(screen.getByLabelText("Other field"), { key: "Backspace" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "Backspace" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "z", ctrlKey: true });
+    // Already handled by someone else.
+    const handled = new KeyboardEvent("keydown", {
+      key: "Delete",
+      bubbles: true,
+      cancelable: true,
+    });
+    handled.preventDefault();
+    document.body.dispatchEvent(handled);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId("graph-stage-deliver")).toBeTruthy();
+    expect(within(screen.getByTestId("flow-inspector")).getByText("deliver")).toBeTruthy();
+  });
+
   it("deletes a selected edge from the toolbar", async () => {
     render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
     await node("deliver");
@@ -196,6 +224,29 @@ describe("FlowEditor", () => {
     expect(body.layout.draft).not.toEqual({ x: 900, y: 0 });
   });
 
+  it("saves a pending move once when the editor closes, and says when that fails", async () => {
+    const saved = { draft: { x: 900, y: 0 } };
+    vi.mocked(api.put).mockRejectedValue(new Error("offline"));
+    const { unmount } = render(
+      <FlowEditor
+        initial={editorDraftFromSpec(spec, saved)}
+        flowId="f1"
+        publishedIds={["draft", "finance", "deliver", "audit"]}
+        savedLayout={saved}
+      />,
+      { wrapper },
+    );
+    await node("draft");
+    fireEvent.click(screen.getByRole("button", { name: "Auto-arrange" }));
+    unmount();
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, LAYOUT_SAVE_DELAY_MS + 100));
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith("Could not save where the stages are", {
+      description: "offline",
+    });
+  });
+
   it("saves no positions for a new flow", async () => {
     render(<FlowEditor initial={emptyEditorDraft()} />, { wrapper });
     fireEvent.click(await screen.findByRole("button", { name: "Add stage: Agent" }));
@@ -271,6 +322,38 @@ describe("useFlowEditor", () => {
     const finance = editor.current.draft.stages.find((s) => s.id === "finance")!;
     expect(finance.repeat).toMatchObject({ backTo: "draft", when: "rejected", max: 3 });
     expect(toast.success).toHaveBeenCalled();
+  });
+
+  it("says which rule a dragged repeat replaced", () => {
+    const editor = open();
+    const d = editor.current.draft;
+    const drop = (target: string) =>
+      act(() =>
+        editor.current.connect({
+          source: keyOf(editor.current.draft, "deliver"),
+          sourceHandle: "rejected",
+          target: keyOf(editor.current.draft, target),
+        }),
+      );
+    expect(d.stages.find((s) => s.id === "deliver")!.repeat).toBeNull();
+    drop("finance");
+    expect(vi.mocked(toast.success).mock.calls.at(-1)?.[0]).toMatch(/^Repeat added/);
+    drop("draft");
+    expect(vi.mocked(toast.success).mock.calls.at(-1)?.[0]).toBe(
+      "Repeat replaced: on rejected, deliver now goes back to draft (its rule back to finance is gone).",
+    );
+  });
+
+  it("adds no undo step when auto-arrange moves nothing", () => {
+    const editor = open();
+    act(() => editor.current.autoArrange());
+    expect(editor.current.canUndo).toBe(false);
+    const key = keyOf(editor.current.draft, "deliver");
+    act(() => editor.current.moveStage(key, { x: 5, y: 7 }));
+    act(() => editor.current.autoArrange());
+    act(() => editor.current.autoArrange());
+    act(() => editor.current.undo());
+    expect(editor.current.draft.layout.deliver).toEqual({ x: 5, y: 7 });
   });
 
   it("says so when removing an edge takes a repeat rule with it", () => {

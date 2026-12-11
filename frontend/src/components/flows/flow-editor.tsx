@@ -62,7 +62,7 @@ function useLayoutAutosave(
   draft: EditorDraft,
 ) {
   const t = useT();
-  const { mutate } = useSaveFlowLayout();
+  const { mutateAsync } = useSaveFlowLayout();
   const json = useMemo(
     () => JSON.stringify(publishedPositions(publishedIds, saved, draft)),
     [publishedIds, saved, draft],
@@ -78,31 +78,37 @@ function useLayoutAutosave(
     const flush = () => {
       pending.current = null;
       sent.current = json;
-      mutate(
-        { flowId, layout: JSON.parse(json) as Layout },
-        {
-          onError: (error) =>
-            toast.error(
-              t(
-                "Could not save where the stages are",
-                "Die Positionen der Stufen konnten nicht gespeichert werden",
-              ),
-              { description: error instanceof Error ? error.message : String(error) },
-            ),
-        },
+      // The promise, not mutate's callbacks: those are dropped once the
+      // editor is gone, and the save on leaving would fail silently.
+      mutateAsync({ flowId, layout: JSON.parse(json) as Layout }).catch((error: unknown) =>
+        toast.error(
+          t(
+            "Could not save where the stages are",
+            "Die Positionen der Stufen konnten nicht gespeichert werden",
+          ),
+          { description: error instanceof Error ? error.message : String(error) },
+        ),
       );
     };
     pending.current = flush;
     const timer = setTimeout(flush, LAYOUT_SAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [flowId, json, mutate, t]);
+  }, [flowId, json, mutateAsync, t]);
 
   useEffect(() => () => pending.current?.(), []);
 }
 
-const isTyping = (el: EventTarget | null) =>
-  el instanceof HTMLElement &&
-  (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+/** Whether a key press is the editor's: not already handled, not typed into
+ *  a field, not inside a dialog, and on the editor itself (or on nothing in
+ *  particular: the page body, where a click on the canvas leaves focus). */
+function isEditorKey(event: KeyboardEvent, root: HTMLElement | null): boolean {
+  if (event.defaultPrevented || !root) return false;
+  const el = event.target;
+  if (!(el instanceof HTMLElement)) return false;
+  if (el !== document.body && !root.contains(el)) return false;
+  if (el.closest("[role=dialog], [role=alertdialog]")) return false;
+  return !(el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+}
 
 export function FlowEditor({
   initial,
@@ -126,12 +132,13 @@ export function FlowEditor({
   const editor = useFlowEditor(initial);
   const { draft, selection, selectedStage, select, undo, redo, removeSelection } = editor;
   const [focus, setFocus] = useState<{ key: string } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   useLayoutAutosave(flowId, publishedIds, savedLayout, draft);
 
   useEffect(() => {
     if (mobile) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (isTyping(event.target)) return;
+      if (!isEditorKey(event, root.current)) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === "z") {
@@ -186,7 +193,7 @@ export function FlowEditor({
   );
 
   return (
-    <div className="grid gap-3 lg:grid-cols-[11rem_minmax(0,1fr)_18rem]">
+    <div ref={root} className="grid gap-3 lg:grid-cols-[11rem_minmax(0,1fr)_18rem]">
       <Palette onAdd={(kind) => editor.addStage(kind)} />
 
       <div className="min-w-0 space-y-2">
