@@ -12,6 +12,7 @@ from sqlalchemy import (
     Computed,
     DateTime,
     Index,
+    Integer,
     Text,
     UniqueConstraint,
     Uuid,
@@ -331,9 +332,24 @@ class MemoryRecord(Base, PkMixin, TenantMixin, TimestampMixin):
     written_by: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="approved")
+    #: Who put the record there: an agent noting it with `memory_write`
+    #: ("agent"), an agent drawing a lesson from an outcome ("learned"), or a
+    #: person writing it by hand ("manual").
+    origin: Mapped[str] = mapped_column(
+        Text, nullable=False, default="agent", server_default="agent"
+    )
+    #: The run whose outcome a learned record came from, and why it was learned.
+    source_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    reason: Mapped[str | None] = mapped_column(Text)
+    #: Marked whenever the record is recalled into a run.
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    #: Set when the record is retired: kept and shown, never recalled.
+    archived_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(
             "status IN ('approved','pending','rejected')", name="ck_memory_record_status"
         ),
+        CheckConstraint("origin IN ('agent','learned','manual')", name="ck_memory_record_origin"),
     )

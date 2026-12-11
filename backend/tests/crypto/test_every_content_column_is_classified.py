@@ -241,6 +241,8 @@ EXEMPT: dict[str, str] = {
     "memory_record.content": "content column to encrypt as-is, not yet migrated, design spec §6a",
     "memory_record.metadata": "content column to encrypt as-is, not yet migrated, design spec §6a",
     "memory_record.status": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
+    "memory_record.origin": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained to 'agent'/'learned'/'manual' (ck_memory_record_origin), not content, design spec §6c",
+    "memory_record.reason": "content column to encrypt as-is, not yet migrated -- why a learned lesson was drawn, written beside memory_record.content and to be encrypted with it, design spec §6a",
     "memory_store.tier": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
     "model_config.provider": "counter/catalog/config field with no free-text content, design spec §6c",
     "model_config.model": "counter/catalog/config field with no free-text content, design spec §6c",
