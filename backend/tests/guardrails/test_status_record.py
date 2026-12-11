@@ -241,6 +241,30 @@ def test_a_capa_check_path_keeps_the_declared_id() -> None:
     assert check_rule(r, _capa()).detail["reason"] == "check_path_not_declared"
 
 
+@pytest.mark.parametrize(
+    "check_path",
+    [
+        {"from_call": {"record_id": "values.partner_id"}},
+        {"from_call": {"record_id": "record_id", "values": "values"}},
+        {"fixed": {"model": "account.move", "limit": 1}},
+    ],
+    ids=["id-from-another-argument", "extra-from-call", "extra-fixed"],
+)
+def test_a_capa_check_path_reads_the_calls_own_record(check_path: dict[str, Any]) -> None:
+    """With `record_id` from `values.partner_id`, oc8 would read record 9
+    while the call acts on record 5."""
+    found = check_rule(_rule(conditions=[_record(**check_path)]), _capa())
+    assert (found.check, found.detail) == ("uncheckable", {"reason": "check_path_not_declared"})
+
+
+def test_a_capa_pairs_the_id_with_the_focus_specs_id_fields() -> None:
+    """The pairing reads the catalog's focus spec, which on a capa
+    connection is the manifest's (`catalog.action_catalog`)."""
+    stale = _capa(focus={"entity_field": "model", "id_fields": ["values"]})
+    found = check_rule(_rule(), stale)
+    assert found.detail == {"reason": "check_path_not_declared"}
+
+
 def test_a_capa_read_entity_is_paired_with_the_acting_entity_field() -> None:
     """The acting tool names its entity in `res_model`, the read in `model`:
     a read of `account.move` guarded on `model` would not stop a call on

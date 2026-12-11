@@ -186,6 +186,7 @@ def test_proposed_path_reads_the_calls_own_entity() -> None:
     assert cp.field == "record.amount_total"
     assert cp.fixed == {"fields": ["amount_total"]} and cp.call_guard == {}
     assert (cp.read_tool, cp.id_arg, cp.response_id) == ("get_record", "record_id", "record.id")
+    assert seam_problem(_entry(), cp) is None
 
 
 def test_proposed_path_with_fixed_entity_guards_the_call() -> None:
@@ -194,6 +195,7 @@ def test_proposed_path_with_fixed_entity_guards_the_call() -> None:
     )
     assert cp is not None
     assert cp.fixed["model"] == "account.move" and cp.call_guard == {"model": "account.move"}
+    assert seam_problem(_entry(), cp) is None
     assert cp.from_call == {"record_id": "record_id"}
 
 
@@ -263,15 +265,32 @@ def test_the_read_entity_is_paired_with_the_calls(more: dict[str, Any]) -> None:
     assert seam_problem(_entry(), _cp(**more)) == ("check_path_unguarded", {"argument": "model"})
 
 
+@pytest.mark.parametrize(
+    "more",
+    [
+        # The id from another argument than the call's own record id.
+        {"from_call": {"record_id": "values.partner_id"}},
+        {"from_call": {"record_id": "model"}},
+        # A read argument the seam does not declare.
+        {"from_call": {"record_id": "record_id", "context": "values"}},
+        {"fixed": {"model": "account.move", "fields": ["amount_total"], "limit": 1}},
+    ],
+)
+def test_a_capa_check_path_reads_the_calls_own_record(more: dict[str, Any]) -> None:
+    """With `record_id` from `values.partner_id`, oc8 would read record 9
+    for a call on record 5."""
+    assert seam_problem(_entry(), _cp(**more)) == ("check_path_not_declared", {})
+
+
 def test_the_pairing_uses_the_acting_entity_field_by_name() -> None:
     """A read on `model` for a call naming its entity in `res_model`: the
     guard must sit on `res_model`, whatever the read argument is called."""
     entry = dataclasses.replace(
         _entry(), focus_spec={"entity_field": "res_model", "id_fields": ["res_id"]}
     )
-    unguarded = _cp(call_guard={"model": "account.move"})
+    unguarded = _cp(call_guard={"model": "account.move"}, from_call={"record_id": "res_id"})
     assert seam_problem(entry, unguarded) == ("check_path_unguarded", {"argument": "model"})
-    guarded = _cp(call_guard={"res_model": "account.move"})
+    guarded = _cp(call_guard={"res_model": "account.move"}, from_call={"record_id": "res_id"})
     assert seam_problem(entry, guarded) is None
 
 
@@ -405,6 +424,43 @@ async def test_sample_fields_carry_no_values(
     assert {f.name for f in dataclasses.fields(SampleField)} == {"path", "type"}
 
 
+async def test_sample_fields_drop_keys_that_are_data(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    _reads(
+        monkeypatch,
+        get_record={
+            "record": {
+                "id": 412,
+                "analytic_distribution": {"12": 100.0},
+                "x": {"max@acme.de": 1},
+                "amount_total": 3240.0,
+            }
+        },
+    )
+    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    text = repr(out)
+    assert "12" not in text and "max@acme.de" not in text and "100" not in text
+    assert "analytic_distribution" not in text and "record.x" not in text
+    assert {f.path for f in out} == {"record.id", "record.amount_total"}
+
+
+async def test_a_bare_false_on_a_capa_connection_has_no_type(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    """An empty Odoo field is `False`: not a yes/no field."""
+    _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": False, "ok": True}})
+    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    assert {f.path: f.type for f in out} == {
+        "record.id": "number",
+        "record.amount_total": None,
+        "record.ok": "boolean",
+    }
+    entry[0] = _entry(capa=False, spec=None)
+    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    assert SampleField("record.amount_total", "boolean") in out
+
+
 async def test_sample_fields_cap(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
@@ -465,6 +521,32 @@ async def test_record_value_of_another_record_is_none(
     assert got.value is None
 
 
+async def test_record_value_of_an_empty_odoo_field_is_none(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": False}})
+    got = await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    assert got.value is None
+    flag = await record_value(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, boolean=True
+    )
+    assert (flag.value, flag.type) == (False, "boolean")
+
+
+async def test_without_a_catalog_entry_nothing_is_read(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    entry[0] = None
+    reads = _reads(monkeypatch, get_record=SECRET_RECORD)
+    with pytest.raises(SetupReadRefused):
+        await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    with pytest.raises(SetupReadRefused):
+        await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
+    assert test is not None and (test.ok, test.reason) == (False, "refused")
+    assert reads.calls == []
+
+
 async def test_record_value_needs_a_field(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
@@ -487,7 +569,7 @@ async def test_sample_and_value_refuse_an_undeclared_read_tool(
     assert reads.calls == []
 
 
-@pytest.mark.parametrize("example_id", [True, "", "x" * 65, 1.5])
+@pytest.mark.parametrize("example_id", [True, False, "", "x" * 65, 1.5, 2**63, -(2**63)])
 async def test_an_unusable_example_id_is_refused(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None], example_id: Any
 ) -> None:
@@ -623,7 +705,7 @@ async def test_an_entity_from_the_call_has_no_default_example(
         call_guard={},
     )
     test = await probe_check_path(DB, _agent(), _rule(_cond(cp)), example_id=412)
-    assert test is not None and (test.ok, test.reason) == (False, "no_example")
+    assert test is not None and (test.ok, test.reason) == (False, "entity_from_call")
     assert reads.calls == []
 
 
@@ -696,3 +778,47 @@ def test_the_status_refresh_tests_with_probe_check_path() -> None:
     from oc8.guardrails import status
 
     assert status._tester is rs.probe_check_path
+
+
+async def test_a_capa_connection_pairs_with_the_manifests_focus_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row's `focus_spec` is copied at install and may be stale or
+    edited; a capa connection pairs with what its manifest declares."""
+    from oc8.agent import mcp_pool
+    from oc8.capas import discovery
+    from oc8.guardrails import catalog
+
+    row = m.McpConnection(
+        id=uuid.uuid4(),
+        name="odoo",
+        scopes={},
+        config={
+            "_plugin_name": "odoo_mcp",
+            "_connection_key": "primary",
+            "focus_spec": {"entity_field": "values", "id_fields": ["values"]},
+        },
+    )
+
+    async def manifest_row(*_a: Any) -> m.McpConnection:
+        return row
+
+    class _Manifest:
+        name = "Odoo"
+        scopes = {"read": ["get_record"], "modify": ["update_record"]}
+        tool_labels: dict[str, Any] = {}
+        guardrail_attributes: list[Any] = []
+        selbststaendig_suggestions: list[Any] = []
+        config = {"record_lookup": dict(SEAM), "focus_spec": dict(FOCUS)}
+
+    monkeypatch.setattr(catalog, "_manifest_row", manifest_row)
+    monkeypatch.setattr(discovery, "resolve_tool_pack_connection", lambda *_a: _Manifest())
+    monkeypatch.setattr(mcp_pool, "warm_tools", lambda _id: None)
+    [found] = await catalog.action_catalog(DB, tenant_id=uuid.uuid4(), connections=["odoo"])
+    assert found.capa and found.record_lookup == SPEC
+    assert found.focus_spec == FOCUS
+    assert seam_problem(found, _cp()) is None
+    assert seam_problem(found, _cp(from_call={"record_id": "values"})) == (
+        "check_path_not_declared",
+        {},
+    )

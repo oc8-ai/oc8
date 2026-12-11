@@ -19,7 +19,8 @@ condition can compare, plus the admin's locked rows.
   which the check of a record condition's check path reads.
 - whether a capa created the connection (`capa`), the capa's `record_lookup`
   seam read live from its manifest (`record_source.lookup_spec`), and the
-  connection's `focus_spec`: on a capa connection a record condition reads
+  connection's `focus_spec` (a capa's from its manifest, not the row): on a
+  capa connection a record condition reads
   only with the declared read, paired with the call's entity
   (`record_source.seam_problem`).
 
@@ -437,7 +438,13 @@ async def action_catalog(
             scopes = manifest.scopes
         elif row is not None and isinstance(row.scopes, dict):
             scopes = row.scopes
-        focus = cfg.get("focus_spec")
+        capa = bool(cfg.get("_plugin_name"))
+        # A capa's declarations are read live off its manifest, never the
+        # row (copied at install, possibly stale or edited).
+        if capa:
+            focus = manifest.config.get("focus_spec") if manifest is not None else None
+        else:
+            focus = cfg.get("focus_spec")
         out.append(
             build_connection_actions(
                 name,
@@ -450,8 +457,7 @@ async def action_catalog(
                 value_spec=bool(cfg.get("value_spec")),
                 listing=warm_tools(row.id) if row is not None else None,
                 suggestions=manifest.selbststaendig_suggestions if manifest is not None else (),
-                capa=bool(cfg.get("_plugin_name")),
-                # Declared by the capa: read live off its manifest, never the row.
+                capa=capa,
                 record_lookup=lookup_spec(manifest.config) if manifest is not None else None,
                 focus_spec=focus if isinstance(focus, Mapping) else None,
             )

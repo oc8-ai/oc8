@@ -37,6 +37,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -87,6 +88,11 @@ MAX_SAMPLE_FIELDS: Final = 200
 MAX_SAMPLE_DEPTH: Final = 6
 #: The longest example id a test keeps (`status._EVIDENCE_TEXT_MAX`).
 _EXAMPLE_ID_MAX: Final = 64
+#: An integer example id is a 64-bit id.
+_ID_INT_BOUND: Final = 2**63
+#: A key the setup sample may show: a field name, never data used as a key
+#: (an id, an address). A mapping with any other key is left out whole.
+_FIELD_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _ENTITY: Final = "{entity}"
 _NO_GUARD = object()
 
@@ -203,9 +209,20 @@ def seam_problem(conn: ConnectionActions, cp: CheckPath) -> tuple[str, dict[str,
         return "read_tool_not_declared", {"read_tool": cp.read_tool}
     if cp.id_arg != spec.id_arg or cp.response_id != spec.response_id:
         return "check_path_not_declared", {}
+    # Only the seam's arguments: the record id, the entity, the field list.
+    if not set(cp.from_call) <= {spec.id_arg, spec.entity_arg}:
+        return "check_path_not_declared", {}
+    if not set(cp.fixed) <= {spec.entity_arg, spec.fields_arg}:
+        return "check_path_not_declared", {}
+    focus = conn.focus_spec or {}
+    # The id is the call's own record id, never another argument's.
+    ids = focus.get("id_fields")
+    own_ids = {str(f) for f in ids} if isinstance(ids, list | tuple) else set()
+    if cp.from_call.get(spec.id_arg) not in own_ids:
+        return "check_path_not_declared", {}
     if spec.entity_arg is None:
         return None
-    entity_field = (conn.focus_spec or {}).get("entity_field")
+    entity_field = focus.get("entity_field")
     paired = False
     if isinstance(entity_field, str) and entity_field:
         if spec.entity_arg in cp.from_call:
@@ -246,7 +263,7 @@ def _usable_id(value: Any) -> bool:
     if isinstance(value, bool):
         return False
     if isinstance(value, int):
-        return True
+        return abs(value) < _ID_INT_BOUND
     return isinstance(value, str) and 0 < len(value) <= _EXAMPLE_ID_MAX
 
 
@@ -305,27 +322,29 @@ def _json(output: str) -> Any:
 
 async def _declared_read(
     db: AsyncSession, agent: m.Agent, connection: str, cp: CheckPath
-) -> ConnectionActions | None:
-    """The connection's entry; `SetupReadRefused` when `cp` is not the read
-    its capa declares."""
+) -> ConnectionActions:
+    """The connection's entry; `SetupReadRefused` when the catalog does not
+    know the connection or `cp` is not the read its capa declares."""
     entry = await _connection_entry(db, agent, connection)
-    if entry is not None and seam_problem(entry, cp) is not None:
+    if entry is None or seam_problem(entry, cp) is not None:
         raise SetupReadRefused(cp.read_tool)
     return entry
 
 
 async def _read_example(
     db: AsyncSession, agent: m.Agent, *, connection: str, cp: CheckPath, example_id: Any
-) -> str:
+) -> tuple[str, ConnectionActions]:
+    """The read's text output and the connection's entry."""
     if not _usable_id(example_id):
         raise ValueError("example_id must be an integer or a text of 1 to 64 characters")
-    await _declared_read(db, agent, connection, cp)
+    entry = await _declared_read(db, agent, connection, cp)
     req = _example_request(cp, example_id)
     if req is None:
-        raise RecordUnusable("guard")
-    return await setup_read(
+        raise RecordUnusable("entity_from_call")
+    output = await setup_read(
         db, agent, connection=connection, tool=req.read_tool, arguments=req.arguments
     )
+    return output, entry
 
 
 def _type_of(value: Any) -> FieldType:
@@ -354,24 +373,30 @@ class SampleField:
     value (D1)."""
 
     path: str
-    type: FieldType
+    #: None when the value does not say (an empty field on a capa
+    #: connection: Odoo writes `False` for any empty field).
+    type: FieldType | None
 
 
-def _leaves(node: Any, prefix: str, depth: int, out: list[SampleField]) -> None:
+def _leaves(node: Any, prefix: str, depth: int, out: list[SampleField], *, capa: bool) -> None:
     if len(out) >= MAX_SAMPLE_FIELDS:
         return
     if isinstance(node, Mapping):
         if depth >= MAX_SAMPLE_DEPTH:
             return
+        if not all(isinstance(k, str) and _FIELD_NAME.fullmatch(k) for k in node):
+            return  # keys that are data, not field names: left out whole (D1)
         for key, child in node.items():
-            _leaves(child, f"{prefix}.{key}" if prefix else str(key), depth + 1, out)
+            path = f"{prefix}.{key}" if prefix else str(key)
+            _leaves(child, path, depth + 1, out, capa=capa)
             if len(out) >= MAX_SAMPLE_FIELDS:
                 return
     elif isinstance(node, list | tuple):
         if node and depth < MAX_SAMPLE_DEPTH:
-            _leaves(node[0], f"{prefix}.0" if prefix else "0", depth + 1, out)
+            _leaves(node[0], f"{prefix}.0" if prefix else "0", depth + 1, out, capa=capa)
     elif prefix:
-        out.append(SampleField(prefix, _type_of(node)))
+        kind: FieldType | None = None if (capa and node is False) else _type_of(node)
+        out.append(SampleField(prefix, kind))
 
 
 async def sample_fields(
@@ -385,11 +410,14 @@ async def sample_fields(
     """The field names (dotted paths, lists at index 0) and types of record
     `example_id` as `check_path` reads it, from the record object its
     `response_id` sits in; at most `MAX_SAMPLE_FIELDS`, `MAX_SAMPLE_DEPTH`
-    deep. No value, preview or length; nothing stored or logged. Raises
+    deep. A mapping whose keys are not all field names
+    (`[A-Za-z_][A-Za-z0-9_]{0,63}`) is left out with everything under it:
+    such keys are data. No value, preview or length; nothing stored or
+    logged. Raises
     `ValueError` (an unusable example id), `SetupReadRefused` (a read the
     agent or the capa does not allow), `SetupReadFailed` or `RecordUnusable`
     (not that record)."""
-    output = await _read_example(
+    output, entry = await _read_example(
         db, agent, connection=connection, cp=check_path, example_id=example_id
     )
     data = _json(output)
@@ -402,7 +430,8 @@ async def sample_fields(
     record_path = check_path.response_id.rpartition(".")[0]
     record = dig(data, record_path.split(".")) if record_path else data
     out: list[SampleField] = []
-    _leaves(record, record_path, record_path.count(".") + 1 if record_path else 0, out)
+    depth = record_path.count(".") + 1 if record_path else 0
+    _leaves(record, record_path, depth, out, capa=entry.capa)
     return out
 
 
@@ -423,18 +452,19 @@ async def record_value(
     connection: str,
     check_path: CheckPath,
     example_id: str | int,
+    boolean: bool = False,
 ) -> RecordValue:
     """The value of `check_path.field` of record `example_id`, and nothing
-    else of the response; nothing stored or logged. Raises `ValueError`
-    without a field or a usable example id (no read made), else as
-    `sample_fields`."""
+    else of the response; nothing stored or logged. As the lookup reads it:
+    an empty field (`False`) is no value unless `boolean` (a boolean
+    condition reads it). Raises `ValueError` without a field or a usable
+    example id (no read made), else as `sample_fields`."""
     if not check_path.field or not check_path.field.strip():
         raise ValueError("record_value needs the chosen field")
-    output = await _read_example(
+    output, _entry = await _read_example(
         db, agent, connection=connection, cp=check_path, example_id=example_id
     )
-    # `boolean`: a `False` is shown as a value, as a boolean condition reads it.
-    found, _status = read_value(check_path, output, example_id, boolean=True)
+    found, _status = read_value(check_path, output, example_id, boolean=boolean)
     del output
     value = found.value if found.present else None
     if not isinstance(value, str | int | float | bool):
@@ -561,12 +591,17 @@ async def probe_check_path(
     examples: dict[str | None, str | int | None] = {}
     try:
         entry = await _connection_entry(db, agent, connection)
+        if entry is None:
+            return RecordTest(ok=False, reason="refused", evidence=[])
         for index, cond in records:
             cp = cond.field.check_path
             assert cp is not None  # a record field has one (model)
-            if entry is not None and seam_problem(entry, cp) is not None:
+            if seam_problem(entry, cp) is not None:
                 return RecordTest(ok=False, reason="refused", evidence=[])
-            spec = entry.record_lookup if entry is not None else None
+            if _example_request(cp, 1) is None:
+                # The entity comes from each call: no record to test on.
+                return RecordTest(ok=False, reason="entity_from_call", evidence=[])
+            spec = entry.record_lookup
             example = example_id
             if example is None:
                 entity = _entity(cp, spec)
@@ -579,7 +614,7 @@ async def probe_check_path(
                 return RecordTest(ok=False, reason="no_example", evidence=[])
             req = _example_request(cp, example)
             if req is None:
-                return RecordTest(ok=False, reason="no_example", evidence=[])
+                return RecordTest(ok=False, reason="entity_from_call", evidence=[])
             output = await setup_read(
                 db, agent, connection=connection, tool=req.read_tool, arguments=req.arguments
             )

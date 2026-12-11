@@ -18,7 +18,10 @@ grant never reads it (`tightening`, ruling I2).
   is not the one its `record_lookup` seam declares, or the capa declares
   none (`record_source.seam_problem`; on a generic connection the admin's
   `read` scope stays the proof); `check_path_not_declared` when the check
-  path's `id_arg` or `response_id` is not the seam's;
+  path's `id_arg` or `response_id` is not the seam's, it reads arguments
+  the seam does not declare (`from_call` beyond the id and the entity,
+  `fixed` beyond the entity and the field list), or its record id is not
+  one of the call's own id fields (`focus_spec.id_fields`);
 - `record_path_mismatch`: its `field` and `response_id` are not in the same
   object of the response (the id proves which record the field is from);
 - `check_path_unguarded`: a `fixed` read argument the acting tool takes
@@ -39,7 +42,9 @@ grant never reads it (`tightening`, ruling I2).
   an argument of the acting tool's input schema, `ActionEntry.input_schema`;
   a listed schema without readable `properties` declares none);
 - `test_failed`: its record conditions failed their real-example test
-  (`detail.failure`: `no_example`, `missing`, `type`, `ambiguous`,
+  (`detail.failure`: `no_example`, `entity_from_call` -- the check path
+  reads the entity each call names, so no example record can be chosen --,
+  `missing`, `type`, `ambiguous`,
   `id_mismatch`, `refused`, or `incomplete` for a pass whose evidence does
   not name exactly the rule's record conditions). Final until the rule is
   edited or `retest`.
@@ -690,7 +695,16 @@ MAX_TESTED: Final = 5
 #: Structural failures: the rule cannot be checked as it is (final). Any
 #: other failure (a timeout, an unreachable system) leaves it pending.
 TEST_FAILURES: frozenset[str] = frozenset(
-    {"no_example", "missing", "type", "ambiguous", "id_mismatch", "refused", "incomplete"}
+    {
+        "no_example",
+        "entity_from_call",
+        "missing",
+        "type",
+        "ambiguous",
+        "id_mismatch",
+        "refused",
+        "incomplete",
+    }
 )
 
 #: What a test result may store and show: the example's id (at most this
