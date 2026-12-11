@@ -11,8 +11,9 @@ import uuid
 from collections.abc import Awaitable
 from typing import Any, Final, NamedTuple, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy import text as sql_text
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -102,13 +103,50 @@ async def _cancellation_kind(db: AsyncSession, run_id: uuid.UUID) -> str | None:
 
 
 #: How often the executor of a run asks, while the runtime works, whether a
-#: forced stop arrived. One small read of an unlocked row a second per run in
-#: flight: the price of `Stopp erzwingen` working from any replica.
-FORCE_POLL_SECONDS: Final = 1.0
+#: forced stop arrived. One small read of an unlocked row every two seconds
+#: per run in flight: the price of `Stopp erzwingen` working from any replica.
+FORCE_POLL_SECONDS: Final = 2.0
+#: How long a forced stop waits for the run's database statement in flight to
+#: end before it cuts it off anyway (`_until_forced`), and how often it looks.
+FORCE_STATEMENT_WAIT_SECONDS: Final = 5.0
+_FORCE_STATEMENT_STEP_SECONDS: Final = 0.025
+#: How long the aborted call may take to unwind (its cleanup: MCP sessions, a
+#: sandbox's teardown) before the run is ended without waiting for it.
+FORCE_UNWIND_SECONDS: Final = 5.0
+
+#: Where a connection counts the statements it is executing right now
+#: (`_statements_in_flight`): the key in the DBAPI connection's `info`.
+_IN_STATEMENT_KEY: Final = "oc8_statements_in_flight"
+
+
+def _statement_started(conn: Any, *_args: Any) -> None:
+    conn.info[_IN_STATEMENT_KEY] = conn.info.get(_IN_STATEMENT_KEY, 0) + 1
+
+
+def _statement_ended(conn: Any, *_args: Any) -> None:
+    conn.info[_IN_STATEMENT_KEY] = max(0, conn.info.get(_IN_STATEMENT_KEY, 0) - 1)
+
+
+def _statement_failed(context: Any) -> None:
+    conn = getattr(context, "connection", None)
+    if conn is not None:
+        _statement_ended(conn)
+
+
+# Every engine, so the run's session is counted whatever engine it came from;
+# two dictionary writes per statement.
+event.listen(Engine, "before_cursor_execute", _statement_started)
+event.listen(Engine, "after_cursor_execute", _statement_ended)
+event.listen(Engine, "handle_error", _statement_failed)
 
 
 class ForcedStop:
-    """What `_until_forced` answers when the run was force-stopped mid-call."""
+    """What `_until_forced` answers when the run was force-stopped mid-call.
+    `cut_statement`: the stop could not wait for the run's database statement
+    in flight any longer and cut it off -- the leg's writes may be lost."""
+
+    def __init__(self, *, cut_statement: bool = False) -> None:
+        self.cut_statement = cut_statement
 
 
 async def _force_requested(tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool:
@@ -136,8 +174,27 @@ async def _force_watch(tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
             logger.debug("force poll missed for run %s", run_id, exc_info=True)
 
 
+async def _no_statement_in_flight(counter: dict[Any, Any]) -> bool:
+    """Wait until the run's connection executes no statement, up to
+    `FORCE_STATEMENT_WAIT_SECONDS`; False when it still does then. The event
+    loop runs one task at a time: seen idle here, the call is suspended in an
+    await that is no statement -- a model or tool request -- and that is
+    where the cancel lands."""
+    try:
+        async with asyncio.timeout(FORCE_STATEMENT_WAIT_SECONDS):
+            # Polled, not an Event: the count is kept by SQLAlchemy's sync
+            # cursor hooks, which cannot await anything.
+            while True:
+                if counter.get(_IN_STATEMENT_KEY, 0) <= 0:
+                    break
+                await asyncio.sleep(_FORCE_STATEMENT_STEP_SECONDS)
+    except TimeoutError:
+        return False
+    return True
+
+
 async def _until_forced[T](
-    work: Awaitable[T], *, tenant_id: uuid.UUID, run_id: uuid.UUID
+    work: Awaitable[T], *, db: AsyncSession, tenant_id: uuid.UUID, run_id: uuid.UUID
 ) -> T | ForcedStop:
     """Await the runtime call, unless the run is force-stopped first: then the
     call is cancelled -- the model or tool call in flight raises
@@ -145,34 +202,63 @@ async def _until_forced[T](
     sessions, a sandbox's teardown) runs on the way out -- and `ForcedStop`
     is answered. A call that finished in the same instant keeps its result.
     Cancelling the executor itself (a worker shutting down) cancels the call
-    too, as before."""
+    too, as before.
+
+    Never inside one of the run's own database statements, if it can help
+    it: a statement cut off breaks the run's transaction, and its rollback
+    would take every audit event and tool record the leg staged with it -- a
+    side-effecting call left unaudited. So the cancel waits (up to
+    `FORCE_STATEMENT_WAIT_SECONDS`) for the run's connection to be idle.
+    Counted on the connection the session holds as the call starts: the
+    in-process engine keeps it the whole run."""
+    sync_conn = (await db.connection()).sync_connection
+    counter: dict[Any, Any] = sync_conn.info if sync_conn is not None else {}
     call = asyncio.ensure_future(work)
     watch = asyncio.create_task(_force_watch(tenant_id, run_id))
     try:
         await asyncio.wait({call, watch}, return_when=asyncio.FIRST_COMPLETED)
         if call.done():
             return call.result()
-        logger.warning("run %s: force-stopped, aborting the call in flight", run_id)
+        cut_statement = not await _no_statement_in_flight(counter)
+        if call.done():
+            return call.result()
+        if cut_statement:
+            # Cut off after all: the count would stay up for ever otherwise.
+            counter[_IN_STATEMENT_KEY] = 0
+            logger.warning("run %s: force-stopped mid-statement after waiting for it", run_id)
+        else:
+            logger.warning("run %s: force-stopped, aborting the call in flight", run_id)
         call.cancel()
-        try:
-            return await call
-        except asyncio.CancelledError:
+        done, _ = await asyncio.wait({call}, timeout=FORCE_UNWIND_SECONDS)
+        if not done:
             current = asyncio.current_task()
             if current is not None and current.cancelling():
-                raise  # the executor itself is being cancelled
-        except Exception:
+                raise asyncio.CancelledError
+            logger.warning("run %s: the aborted call did not unwind; ending the run", run_id)
+            return ForcedStop(cut_statement=cut_statement)
+        if call.cancelled():
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise asyncio.CancelledError  # the executor itself is being cancelled
+        elif call.exception() is not None:
             # The runtime's cleanup failed on the way out; the run is still
             # stopped, and the stop is what it ends as.
-            logger.warning("run %s: the aborted call failed as it unwound", run_id, exc_info=True)
-        return ForcedStop()
+            logger.warning(
+                "run %s: the aborted call failed as it unwound",
+                run_id,
+                exc_info=call.exception(),
+            )
+        else:
+            return call.result()
+        return ForcedStop(cut_statement=cut_statement)
     finally:
-        for pending in (call, watch):
-            if not pending.done():
-                pending.cancel()
-        for pending in (call, watch):
-            if not pending.done():
-                with contextlib.suppress(BaseException):
-                    await pending
+        watch.cancel()
+        with contextlib.suppress(BaseException):
+            await watch
+        if not call.done():
+            # Cancelled, and not waited for past `FORCE_UNWIND_SECONDS`: it
+            # winds down on its own.
+            call.cancel()
 
 
 async def _session_after_force(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
@@ -198,6 +284,41 @@ async def _session_after_force(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
         sql_text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
     )
     return True
+
+
+#: The audit action written when a forced stop had to roll the run's
+#: transaction back, so the leg's own staged audit events are gone.
+LEG_DISCARDED_ACTION: Final = "run.force_stop.leg_discarded"
+
+
+async def _record_discarded_leg(
+    db: AsyncSession, *, run: m.AgentRun, agent_id: uuid.UUID, cut_statement: bool
+) -> None:
+    """Say in the audit chain that this leg's own records were rolled back
+    with its transaction -- the tool calls it made, their audit events among
+    them -- so the gap is visible rather than silent."""
+    from oc8.audit.chain import append_event
+
+    await append_event(
+        db,
+        tenant_id=run.tenant_id,
+        actor_type="system",
+        actor_id=None,
+        category="run",
+        action=LEG_DISCARDED_ACTION,
+        resource={"run_id": str(run.id), "agent_id": str(agent_id)},
+        decision="allow",
+        reason=(
+            "A forced stop cut a database statement of the run off after waiting "
+            f"{FORCE_STATEMENT_WAIT_SECONDS:g} s for it; the run's transaction was "
+            "rolled back, and what this leg recorded -- its tool calls' audit "
+            "events included -- was discarded."
+            if cut_statement
+            else "A forced stop left the run's transaction broken; it was rolled "
+            "back, and what this leg recorded -- its tool calls' audit events "
+            "included -- was discarded."
+        ),
+    )
 
 
 async def _forced_leg_task(
@@ -1851,6 +1972,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             task_images_raw=task_images_raw,
                             **in_process_only,
                         ),
+                        db=db,
                         tenant_id=tenant_id,
                         run_id=run_id,
                     )
@@ -1859,9 +1981,19 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     # step boundary -- with what was in flight cut off. The
                     # leg's tool calls lived in the engine and end with it.
                     forced_stop = True
-                    if await _session_after_force(db, tenant_id):
+                    rolled_back = await _session_after_force(db, tenant_id)
+                    if rolled_back:
                         await db.refresh(agent)
-                    stopped_run = await repo.get(run_id)
+                    # Rolled back, the row lock went with the transaction:
+                    # taken again before this executor decides the ending.
+                    stopped_run = await repo.get(run_id, for_update=rolled_back)
+                    if rolled_back and stopped_run is not None:
+                        await _record_discarded_leg(
+                            db,
+                            run=stopped_run,
+                            agent_id=agent_id,
+                            cut_statement=outcome.cut_statement,
+                        )
                     if stopped_run is not None:
                         run = stopped_run
                     result = RunResult(

@@ -209,8 +209,9 @@ async def test_force_stop_aborts_an_in_flight_call_within_seconds(
         await asyncio.wait_for(runtime.entered.wait(), timeout=10)
         started = asyncio.get_running_loop().time()
         await _record_cancel(app_session, TENANT, run_id, force=True)
-        await asyncio.wait_for(asyncio.shield(worker), timeout=3)
-        assert asyncio.get_running_loop().time() - started < 3
+        # One poll (2 s) and the unwind.
+        await asyncio.wait_for(asyncio.shield(worker), timeout=4.5)
+        assert asyncio.get_running_loop().time() - started < 4.5
     finally:
         runtime.release.set()
         if not worker.done():
@@ -227,11 +228,86 @@ async def test_force_stop_aborts_an_in_flight_call_within_seconds(
         assert agent is not None and agent.status == "idle"
 
 
-async def test_force_stop_mid_statement_still_ends_the_run(
+async def _audit_actions(
+    app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID
+) -> list[str]:
+    async with app_session(tenant) as db:
+        events = (
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(
+                        m.AuditEvent.tenant_id == tenant,
+                        m.AuditEvent.resource["run_id"].astext == str(run_id),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [e.action for e in events]
+
+
+async def test_force_stop_waits_for_the_statement_in_flight_and_keeps_the_legs_audit(
     app_session: AppSessionFactory,
 ) -> None:
-    """Cut off inside a database statement, the run's transaction is broken:
-    it is rolled back and the run still ends, interrupted, its agent free."""
+    """A force arriving while the run's session executes a statement waits for
+    it, and cancels in the next await that is no statement (here a model
+    call). The transaction stays whole: the audit event the leg staged for
+    its tool call commits with the run's end."""
+    from oc8.audit.chain import append_event
+
+    run_id, agent_id = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    entered = asyncio.Event()
+    statements_done = 0
+
+    class _SlowTool:
+        async def execute(self, db: Any, **kw: Any) -> RunResult:
+            nonlocal statements_done
+            await append_event(
+                db,
+                tenant_id=TENANT,
+                actor_type="agent",
+                actor_id=kw["agent"].id,
+                category="tool",
+                action="tool.call:crm_write",
+                resource={"run_id": str(run_id)},
+                decision="allow",
+            )
+            entered.set()
+            while True:
+                # A tool's slow statement, then the next model call.
+                await db.execute(sql_text("SELECT pg_sleep(0.5)"))
+                statements_done += 1
+                await asyncio.sleep(0.05)
+
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=_SlowTool()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        await _record_cancel(app_session, TENANT, run_id, force=True)
+        await asyncio.wait_for(asyncio.shield(worker), timeout=10)
+    finally:
+        if not worker.done():
+            worker.cancel()
+
+    assert statements_done >= 1
+    actions = await _audit_actions(app_session, TENANT, run_id)
+    assert "tool.call:crm_write" in actions
+    assert "run.force_stop.leg_discarded" not in actions
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert run.context["output"] == FORCE_STOP_OUTPUT
+        assert agent is not None and agent.status == "idle"
+
+
+async def test_a_statement_that_outlasts_the_wait_is_cut_off_and_the_gap_audited(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A statement that runs past the wait is cut off after all: the run's
+    transaction breaks and is rolled back, the run still ends, interrupted,
+    its agent free -- and the audit chain says the leg's records were lost."""
+    monkeypatch.setattr("oc8.runtime.executor.FORCE_STATEMENT_WAIT_SECONDS", 0.5)
     run_id, agent_id = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
     entered = asyncio.Event()
 
@@ -250,6 +326,7 @@ async def test_force_stop_mid_statement_still_ends_the_run(
         if not worker.done():
             worker.cancel()
 
+    assert "run.force_stop.leg_discarded" in await _audit_actions(app_session, TENANT, run_id)
     async with app_session(TENANT) as db:
         run = await db.get(m.AgentRun, run_id)
         agent = await db.get(m.Agent, agent_id)
@@ -279,7 +356,7 @@ async def test_force_stop_through_the_api_reaches_the_owning_executor(
                 )
                 assert r.status_code == expected_status, r.text
                 assert r.json()["stopping"] is True
-        await asyncio.wait_for(asyncio.shield(worker), timeout=3)
+        await asyncio.wait_for(asyncio.shield(worker), timeout=4.5)
     finally:
         runtime.release.set()
         if not worker.done():
