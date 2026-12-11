@@ -1,0 +1,357 @@
+"""A real pause: a paused agent is started by nothing automatic -- no schedule,
+webhook, event, Copilot follow-up, batch or flow stage -- and stays paused
+through a person's own run of it. Resume lifts a person's pause only."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import uuid
+from typing import Any
+
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select, update
+
+from oc8 import models as m
+from oc8.agent.assistant import get_or_create_assistant
+from oc8.agents.pause import AGENT_PAUSED, apply_lifecycle
+from oc8.auth import get_identity_provider
+from oc8.batches.driver import BatchUnavailable, start
+from oc8.collab.flow_agent_stage import _agent_refusal
+from oc8.copilot.followups import fire_followup
+from oc8.events.types import InboundEvent
+from oc8.main import create_app
+from oc8.runtime.executor import execute_run
+from oc8.runtime.states import RunState
+from oc8.triggers.handler import handle_inbound_event
+from oc8.triggers.scheduler import run_scheduler_tick
+from oc8.triggers.service import create_trigger
+from tests.api.test_webhooks_endpoint import _webhook_trigger
+from tests.batches.test_driver import _setup as _batch_setup
+from tests.conftest import AppSessionFactory
+from tests.copilot.test_followups import _world as _followup_world
+from tests.runtime.test_turn_locks import _message, _office_with_queued_runs, _ThinkingRuntime
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+
+def _headers(tenant: uuid.UUID) -> dict[str, str]:
+    token = get_identity_provider().mint(tenant_id=tenant, subject="op", role="org_admin")
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _org_agent(app_session: AppSessionFactory, **values: Any) -> tuple[uuid.UUID, uuid.UUID]:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:10]}", name="T"))
+        dept = m.Department(tenant_id=tenant, name="Ops", frame={})
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(
+            tenant_id=tenant, department_id=dept.id, name="Rep", status="idle", **values
+        )
+        db.add(agent)
+        await db.flush()
+        return tenant, agent.id
+
+
+async def _agent(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID) -> m.Agent:
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        return agent
+
+
+async def _lifecycle(tenant: uuid.UUID, agent_id: uuid.UUID, action: str) -> Any:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            return await c.post(
+                f"/api/v1/agents/{agent_id}/lifecycle",
+                json={"action": action},
+                headers=_headers(tenant),
+            )
+
+
+async def _pause(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID) -> None:
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        apply_lifecycle(agent, "pause")
+        await db.flush()
+
+
+async def _runs(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[m.AgentRun]:
+    async with app_session(tenant) as db:
+        return list((await db.execute(select(m.AgentRun))).scalars().all())
+
+
+# ------------------------------------------------------------- pause / resume
+
+
+async def test_pause_records_a_manual_pause_and_resume_lifts_it(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = await _org_agent(app_session)
+    r = await _lifecycle(tenant, agent_id, "pause")
+    assert r.status_code == 200, r.text
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")
+    assert agent.paused_at is not None
+
+    r = await _lifecycle(tenant, agent_id, "start")
+    assert r.status_code == 200, r.text
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason, agent.paused_at) == ("idle", None, None)
+
+    async with app_session(tenant) as db:
+        events = (
+            (
+                await db.execute(
+                    select(m.AuditEvent)
+                    .where(m.AuditEvent.action.in_(("agent.pause", "agent.start")))
+                    .order_by(m.AuditEvent.seq)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [(e.action, e.resource["pause_reason"]) for e in events] == [
+        ("agent.pause", "manual"),
+        ("agent.start", None),
+    ]
+
+
+async def test_stop_pauses_like_pause(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _org_agent(app_session)
+    r = await _lifecycle(tenant, agent_id, "stop")
+    assert r.status_code == 200, r.text
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("stopped", "manual")
+
+
+async def test_resume_leaves_a_budget_pause_alone(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _org_agent(
+        app_session, pause_reason="budget", paused_at=dt.datetime.now(tz=dt.UTC)
+    )
+    async with app_session(tenant) as db:
+        await db.execute(update(m.Agent).where(m.Agent.id == agent_id).values(status="paused"))
+
+    r = await _lifecycle(tenant, agent_id, "start")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["error"] == "budget_paused"
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "budget")
+
+    # Pausing on top keeps the budget's reason: only the budget lifts it.
+    r = await _lifecycle(tenant, agent_id, "pause")
+    assert r.status_code == 200, r.text
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "budget")
+
+
+# ----------------------------------------------------------------- schedules
+
+
+async def test_a_due_schedule_of_a_paused_agent_is_skipped_and_not_caught_up(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = await _org_agent(app_session)
+    async with app_session(tenant) as db:
+        trigger = await create_trigger(
+            db,
+            tenant_id=tenant,
+            agent_id=agent_id,
+            kind="cron",
+            task_text="daily",
+            cron_expression="0 9 * * *",
+        )
+        trigger.next_run_at = dt.datetime.now(tz=dt.UTC) - dt.timedelta(seconds=1)
+        trigger_id = trigger.id
+    await _pause(app_session, tenant, agent_id)
+
+    await run_scheduler_tick()
+
+    assert await _runs(app_session, tenant) == []
+    async with app_session(tenant) as db:
+        t = await db.get(m.Trigger, trigger_id)
+        assert t is not None
+        assert t.last_skip_reason == AGENT_PAUSED
+        assert t.next_run_at is not None and t.next_run_at > dt.datetime.now(tz=dt.UTC)
+        assert t.last_run_at is None
+        assert t.enabled is True
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        apply_lifecycle(agent, "start")
+
+    # Resumed: nothing is caught up; the schedule fires at its next time.
+    await run_scheduler_tick()
+    assert await _runs(app_session, tenant) == []
+
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.Trigger)
+            .where(m.Trigger.id == trigger_id)
+            .values(next_run_at=dt.datetime.now(tz=dt.UTC) - dt.timedelta(seconds=1))
+        )
+    await run_scheduler_tick()
+    assert len(await _runs(app_session, tenant)) == 1
+    async with app_session(tenant) as db:
+        t = await db.get(m.Trigger, trigger_id)
+        assert t is not None and t.last_skip_reason is None
+
+
+# ------------------------------------------------------------ webhook, events
+
+
+async def test_a_webhook_to_a_paused_agent_starts_nothing(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    agent_id, token, _ = await _webhook_trigger(app_session, tenant)
+    await _pause(app_session, tenant, agent_id)
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(f"/api/v1/webhooks/{token}", json={"x": 1})
+    assert r.status_code == 202, r.text
+    assert r.json() == {"status": "skipped", "reason": AGENT_PAUSED}
+    assert await _runs(app_session, tenant) == []
+    async with app_session(tenant) as db:
+        (t,) = (await db.execute(select(m.Trigger))).scalars().all()
+        assert t.enabled is True and t.last_skip_reason == AGENT_PAUSED
+
+
+async def test_a_pushed_event_for_a_paused_agent_starts_nothing(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = await _org_agent(app_session)
+    async with app_session(tenant) as db:
+        trigger = await create_trigger(
+            db,
+            tenant_id=tenant,
+            agent_id=agent_id,
+            kind="event",
+            task_text="on push",
+            event_source="github",
+            event_type="push",
+        )
+        trigger_id = trigger.id
+    await _pause(app_session, tenant, agent_id)
+
+    await handle_inbound_event(InboundEvent(source="github", type="push", payload={}))
+
+    assert await _runs(app_session, tenant) == []
+    async with app_session(tenant) as db:
+        t = await db.get(m.Trigger, trigger_id)
+        assert t is not None and t.last_skip_reason == AGENT_PAUSED
+
+
+async def test_a_polled_trigger_of_a_paused_agent_is_not_polled(
+    app_session: AppSessionFactory,
+) -> None:
+    """Nothing is read while paused, and the position is dropped: once
+    resumed, the trigger starts from a fresh baseline -- what happened while
+    paused is not news."""
+    from oc8.events.sources import _poll_trigger
+
+    tenant, agent_id = await _org_agent(app_session)
+    async with app_session(tenant) as db:
+        trigger = m.Trigger(
+            tenant_id=tenant,
+            agent_id=agent_id,
+            kind="event",
+            task_text="on new lead",
+            event_source="crm",
+            event_type="lead.created",
+            enabled=True,
+        )
+        db.add(trigger)
+        await db.flush()
+        db.add(
+            m.EventSourceCursor(
+                tenant_id=tenant, trigger_id=trigger.id, failures=0, cursor={"since": "x"}
+            )
+        )
+        trigger_id = trigger.id
+    await _pause(app_session, tenant, agent_id)
+
+    assert await _poll_trigger(tenant, trigger_id, 60.0) == 0
+
+    async with app_session(tenant) as db:
+        t = await db.get(m.Trigger, trigger_id)
+        assert t is not None and t.last_skip_reason == AGENT_PAUSED
+        row = (
+            await db.execute(
+                select(m.EventSourceCursor).where(m.EventSourceCursor.trigger_id == trigger_id)
+            )
+        ).scalar_one()
+        assert row.cursor is None
+        assert row.next_poll_at is not None and row.next_poll_at > dt.datetime.now(tz=dt.UTC)
+
+
+# ---------------------------------------------------------------- follow-ups
+
+
+async def test_a_copilot_followup_of_a_paused_agent_is_skipped(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, _member_id, _session_id, _r_id, t_id = await _followup_world(app_session)
+    async with app_session(tenant) as db:
+        assistant = await get_or_create_assistant(db, tenant_id=tenant)
+        apply_lifecycle(assistant, "pause")
+        await db.flush()
+        trigger = await db.get(m.Trigger, t_id)
+        assert trigger is not None
+        assert await fire_followup(db, trigger, tenant_id=tenant) == AGENT_PAUSED
+    assert await _runs(app_session, tenant) == []
+    async with app_session(tenant) as db:
+        t = await db.get(m.Trigger, t_id)
+        assert t is not None and t.last_skip_reason == AGENT_PAUSED
+
+
+# ------------------------------------------------------------- batch, flows
+
+
+async def test_a_batch_of_a_paused_agent_is_refused(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _batch_setup(app_session, 2)
+    await _pause(app_session, agent.tenant_id, agent.id)
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        with pytest.raises(BatchUnavailable) as refused:
+            await start(db, batch=batch, agent=live)
+        assert refused.value.reason == "paused"
+        await db.rollback()
+    assert await _runs(app_session, agent.tenant_id) == []
+
+
+async def test_a_flow_stage_of_a_paused_agent_is_refused(app_session: AppSessionFactory) -> None:
+    tenant, agent_id = await _org_agent(app_session)
+    await _pause(app_session, tenant, agent_id)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert await _agent_refusal(db, agent, agent_id) == "The agent 'Rep' is paused"
+
+
+# ------------------------------------------------------------- a person's run
+
+
+async def test_a_persons_run_of_a_paused_agent_runs_and_it_stays_paused(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    agent_id, (run_id,) = await _office_with_queued_runs(app_session, tenant, 1)
+    await _pause(app_session, tenant, agent_id)
+
+    runtime = _ThinkingRuntime()
+    runtime.release.set()
+    await asyncio.wait_for(execute_run(_message(run_id, tenant), runtime=runtime), timeout=30)
+
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.state == RunState.DONE.value
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")

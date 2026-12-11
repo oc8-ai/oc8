@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agents.pause import clear_paused_skip, is_paused, note_paused_skip
 from oc8.agents.retire import AGENT_MISSING
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
@@ -113,6 +114,9 @@ async def fire_trigger(
 
     Returns False, without enqueueing, when the trigger's agent is archived or
     no longer exists: the trigger is disabled instead, so it stops coming due.
+    Also False when the agent is paused (`oc8.agents.pause`): the trigger stays
+    on, records `last_skip_reason = "agent_paused"`, and a schedule still moves
+    on to its next time.
     Deleting an agent retires its triggers (`oc8.agents.retire`); this catches
     the ones left behind before it did, and anything that got past it.
     """
@@ -125,11 +129,18 @@ async def fire_trigger(
         )
         return False
     now = datetime.now(tz=UTC)
-    trigger.last_run_at = now
     if trigger.kind == "cron" and trigger.cron_expression is not None:
         trigger.next_run_at = compute_next_run(
             trigger.cron_expression, after=now, timezone=trigger.timezone
         )
+    if is_paused(agent):
+        # Paused: nothing starts it automatically. A schedule moves on (above)
+        # so nothing is caught up on resume; an event or webhook is dropped.
+        note_paused_skip(trigger)
+        logger.info("trigger %s skipped: its agent is paused", trigger.id)
+        return False
+    clear_paused_skip(trigger)
+    trigger.last_run_at = now
     task = trigger.task_text
     if payload is not None:
         task = f"{task}\n\nWebhook payload:\n{json.dumps(payload, indent=2, default=str)}"
@@ -229,7 +240,7 @@ async def run_scheduler_tick() -> int:
                         trigger.enabled = False
                         continue
                     elif not await fire_trigger(db, trigger, tenant_id=tenant_id):
-                        continue  # its agent is gone; fire_trigger disabled it
+                        continue  # its agent is gone (disabled) or paused (skipped)
                     fired += 1
             except TenantInactive:
                 # The organisation stopped being allowed to run after the

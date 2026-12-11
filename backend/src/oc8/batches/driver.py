@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.rehearsal import REHEARSAL_SOURCE
 from oc8.agent.run_limits import run_tokens
+from oc8.agents.pause import is_paused
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY, batch_context, batch_of
 from oc8.batches.template import unknown_placeholders
 from oc8.notifications.service import notify
@@ -61,8 +62,8 @@ TOKEN_CAP = "token_cap"
 TENANT_INACTIVE = "tenant_inactive"
 NO_FROZEN_VERSION = "batch has no frozen version"
 NO_CREATOR = "the batch's creator is no longer a member"
-#: Pause reason of a batch whose agent is paused for its budget: every row
-#: started now would only park on the budget stop.
+#: Pause reason of a batch whose agent is paused -- by a person, or for its
+#: budget, when every row started now would only park on the budget stop.
 AGENT_PAUSED = "agent_paused"
 AGENT_ARCHIVED = "The agent was archived"
 BUDGET_STOPPED = "The agent's budget is used up"
@@ -85,10 +86,10 @@ _ENDED_BATCHES = ("completed", "cancelled", "failed")
 
 
 class BatchUnavailable(Exception):
-    """The agent cannot run a batch: its runtime does not rehearse, or it has
-    no published version."""
+    """The agent cannot run a batch: its runtime does not rehearse, it has
+    no published version, or it is paused (`oc8.agents.pause`)."""
 
-    def __init__(self, reason: Literal["runtime", "unpublished"]) -> None:
+    def __init__(self, reason: Literal["runtime", "unpublished", "paused"]) -> None:
         super().__init__(reason)
         self.reason = reason
 
@@ -183,6 +184,8 @@ async def tokens_used(db: AsyncSession, batch_id: uuid.UUID) -> int:
 
 
 async def _check_available(db: AsyncSession, agent: m.Agent) -> None:
+    if is_paused(agent):
+        raise BatchUnavailable("paused")
     if agent.current_version_id is None:
         raise BatchUnavailable("unpublished")
     if not await runtime_supports_rehearsal(db, agent):
@@ -235,8 +238,11 @@ async def _notify_end(db: AsyncSession, batch: m.AgentBatch) -> None:
     )
 
 
-def _budget_paused(agent: m.Agent) -> bool:
-    return agent.status == "paused" and agent.pause_reason == "budget"
+def _agent_paused(agent: m.Agent) -> bool:
+    """Paused by a person or for its budget (`oc8.agents.pause`): a row
+    started now would run a paused agent automatically, or only park on the
+    budget stop."""
+    return is_paused(agent)
 
 
 async def _stopped_by_budget(db: AsyncSession, run: m.AgentRun) -> bool:
@@ -528,7 +534,7 @@ async def _agent_stops(db: AsyncSession, batch: m.AgentBatch) -> bool:
     if agent is None or agent.deleted_at is not None:
         await _end_archived(db, batch)
         return True
-    if batch.status == "running" and _budget_paused(agent):
+    if batch.status == "running" and _agent_paused(agent):
         batch.status = "paused"
         batch.pause_reason = AGENT_PAUSED
         await db.flush()
@@ -1232,7 +1238,7 @@ async def _resume_flow_batches(db: AsyncSession, tenant_id: uuid.UUID) -> None:
             ):
                 continue
             agent = await db.get(m.Agent, batch.agent_id, populate_existing=True)
-            if agent is None or agent.deleted_at is not None or _budget_paused(agent):
+            if agent is None or agent.deleted_at is not None or _agent_paused(agent):
                 # Still paused (an archived agent's batch is ended below).
                 await db.rollback()
                 await _rebind(db, tenant_id)

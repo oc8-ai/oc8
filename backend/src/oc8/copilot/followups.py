@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.assistant import _load_assistant
+from oc8.agents.pause import AGENT_PAUSED, is_paused
 from oc8.authz.authority import member_holds_assigned_permission
 from oc8.authz.permissions import COPILOT_USE
 from oc8.copilot.profile import get_or_create_profile
@@ -260,6 +261,10 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
         outcome = TENANT_INACTIVE_KIND
     elif not await member_holds_assigned_permission(db, member=member, permission=COPILOT_USE):
         outcome = "no_permission"
+    elif (agent := await db.get(m.Agent, session.agent_id)) is not None and is_paused(agent):
+        # The agent the follow-up talks to is paused: nothing starts it
+        # automatically (`oc8.agents.pause`).
+        outcome = AGENT_PAUSED
     elif (
         await get_or_create_profile(db, tenant_id=tenant_id, member_id=member.id)
     ).paused_at is not None:

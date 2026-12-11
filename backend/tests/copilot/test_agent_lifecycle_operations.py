@@ -46,6 +46,7 @@ async def test_agent_lifecycle_set_starts_a_stopped_agent(app_session, acme_tena
     async with app_session(acme_tenant) as db:
         agent = await _agent(db, acme_tenant)
         agent.status = "stopped"
+        agent.pause_reason = "manual"
         await db.flush()
         proposal = await create_proposal(
             db,
@@ -55,7 +56,8 @@ async def test_agent_lifecycle_set_starts_a_stopped_agent(app_session, acme_tena
         result = await apply_proposal(db, proposal.id, actor)
         assert result.status == "applied"
         await db.refresh(agent)
-        assert agent.status == "running"
+        # Resumed: ready for work ("running" is only ever shown for a run).
+        assert (agent.status, agent.pause_reason) == ("idle", None)
 
 
 async def test_agent_delete_archives_when_it_has_run_history(

@@ -3151,7 +3151,7 @@ class AgentBatchDTO(CamelModel):
 
 class AgentBatchesDTO(CamelModel):
     available: bool
-    unavailable_reason: Literal["runtime", "unpublished"] | None = None
+    unavailable_reason: Literal["runtime", "unpublished", "paused"] | None = None
     may_start: bool
     batches: list[AgentBatchDTO]
 

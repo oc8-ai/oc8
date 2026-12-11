@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.hire import initial_status, require_hire_approval
+from oc8.agents.pause import BudgetPaused, apply_lifecycle
 from oc8.agents.presentation import show_model
 from oc8.agents.publish_hooks import PublishHookFailed
 from oc8.agents.retire import delete_or_archive_agent
@@ -107,9 +108,6 @@ class _Operation(BaseModel):
     # JSON UUID references arrive as strings. Strict primitive validation still
     # comes from each field's declared type and the closed extra-key policy.
     model_config = ConfigDict(extra="forbid")
-
-
-_LIFECYCLE = {"start": "running", "pause": "paused", "stop": "stopped"}
 
 
 class MissionSet(_Operation):
@@ -1037,7 +1035,10 @@ async def apply_operation(
             raise InvalidOperation()
         if agent.status == "pending_approval":
             raise InvalidOperation()
-        agent.status = _LIFECYCLE[operation.action]
+        try:
+            apply_lifecycle(agent, operation.action)
+        except BudgetPaused as exc:
+            raise InvalidOperation() from exc
         await db.flush()
         return None
     if isinstance(operation, AgentDelete):

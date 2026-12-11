@@ -413,6 +413,8 @@ def _start_refusal(exc: Exception) -> str:
     if isinstance(exc, driver.BatchUnavailable):
         if exc.reason == "unpublished":
             return "The agent has no published version"
+        if exc.reason == "paused":
+            return "The agent is paused"
         return "The agent does not run on a built-in runtime"
     if isinstance(exc, driver.BatchIncomplete):
         return "The batch could not start: " + "; ".join(exc.errors)

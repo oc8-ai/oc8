@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.hire import create_hire_request, hire_is_gated, initial_status
+from oc8.agents.pause import BudgetPaused, apply_lifecycle
 from oc8.agents.presentation import show_model
 from oc8.agents.publish_hooks import PublishHookFailed
 from oc8.agents.retire import delete_or_archive_agent
@@ -93,6 +94,7 @@ from oc8.modelrouter.subscription_guard import (
     assert_manual_only_compatible,
 )
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.realtime.emit import publish_agent_status
 from oc8.runtime.registry import (
     RuntimeCapabilityError,
     RuntimeNotExecutableError,
@@ -611,7 +613,16 @@ async def lifecycle(
     principal = actor.principal
     if agent.status == "pending_approval":
         raise HTTPException(status.HTTP_409_CONFLICT, "agent awaiting hire approval")
-    agent.status = _LIFECYCLE[body.action]
+    try:
+        apply_lifecycle(agent, body.action)  # type: ignore[arg-type]  # checked above
+    except BudgetPaused as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {
+                "error": "budget_paused",
+                "message": "The agent is paused for its budget; raising the budget resumes it",
+            },
+        ) from exc
     await db.flush()
     await append_event(
         db,
@@ -620,9 +631,15 @@ async def lifecycle(
         actor_id=None,
         category="admin",
         action=f"agent.{body.action}",
-        resource={"agent_id": str(agent.id), "status": agent.status, "by": principal.subject},
+        resource={
+            "agent_id": str(agent.id),
+            "status": agent.status,
+            "pause_reason": agent.pause_reason,
+            "by": principal.subject,
+        },
         principal=principal,
     )
+    await publish_agent_status(agent)
     return agent_to_dto(agent)
 
 
