@@ -130,6 +130,29 @@ describe("useWatchRuns", () => {
     unmount();
   });
 
+  it("watches a run that joins the list once, without watching the others again", async () => {
+    const qc = new QueryClient();
+    const tree = (ids: string[]) => (
+      <QueryClientProvider client={qc}>
+        <LiveUpdatesProvider>
+          <Watcher runIds={ids} />
+        </LiveUpdatesProvider>
+      </QueryClientProvider>
+    );
+    const { rerender, unmount } = render(tree(["r1"]));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const ws = FakeWebSocket.instances[0];
+    act(() => ws.open());
+    // The Live tab's timeline refetched: a run a webhook started joins it.
+    rerender(tree(["r1", "r2"]));
+    rerender(tree(["r1", "r2"]));
+    expect(ws.sent.map((f) => JSON.parse(f) as unknown)).toEqual([
+      { type: "run.watch", runId: "r1" },
+      { type: "run.watch", runId: "r2" },
+    ]);
+    unmount();
+  });
+
   it("refetches a run whose watch the server dropped", async () => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, "invalidateQueries");
