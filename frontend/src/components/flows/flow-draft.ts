@@ -46,6 +46,21 @@ const ITEM_PATH = /^item(\.|$)/;
  *  Unicode `\w` reads it. */
 const START_KEY = /^[\p{L}\p{N}_-]+$/u;
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
+/** How often a repeat may send the run back (`StageRepeat.max`). */
+export const DEFAULT_REPEAT_MAX = 3;
+export const MIN_REPEAT_MAX = 1;
+export const MAX_REPEAT_MAX = 5;
+/** What a stage inside a round set may read of its repeat (`REPEAT_FIELDS`). */
+export const REPEAT_PLACEHOLDERS = ["repeat.reason", "repeat.round", "repeat.previous"];
+const REPEAT_PATH = /^repeat(\.|$)/;
+
+/** A stage's repeat rule: when it ends with `when`, the run goes back to
+ *  `backTo` (an earlier stage it waits for), at most `max` times. */
+export interface RepeatDraft {
+  backTo: string;
+  when: string;
+  max: number;
+}
 
 /** An agent or for-each stage's retries (0..3) and its time limit in minutes
  *  per attempt or item: the text as typed, empty for none. */
@@ -87,6 +102,8 @@ export interface StageDraft {
     maxTokensPerItem: string;
   } & RetryDraft;
   approval: { departmentId: string; title: string; detail: string; expiresAfterHours: number };
+  /** Optional: go back to an earlier stage on an outcome; null for none. */
+  repeat: RepeatDraft | null;
 }
 
 let keys = 0;
@@ -120,6 +137,7 @@ export function newStageDraft(id: string): StageDraft {
       maxTokensPerItem: "",
     },
     approval: { departmentId: "", title: "", detail: "", expiresAfterHours: DEFAULT_EXPIRY_HOURS },
+    repeat: null,
   };
 }
 
@@ -211,20 +229,151 @@ export function itemPlaceholders(stages: StageDraft[], index: number): string[] 
   return fields.map((f) => `item.${f}`);
 }
 
+/** The outcomes the stage at `index` waits for as it publishes: its ticked
+ *  `after` entries still offered (an earlier stage's current id and kind),
+ *  in option order. A tick left behind by a renamed, removed or re-kinded
+ *  stage is dropped, here as in the spec, so every check reads the edges
+ *  the server will see. */
+export function publishedAfter(stages: StageDraft[], index: number): string[] {
+  const ticked = stages[index].after;
+  return outcomeOptions(stages, index).filter((o) => ticked.includes(o));
+}
+
+const refOf = (outcome: string) => outcome.slice(0, outcome.lastIndexOf("."));
+
 /** Every stage `index` waits for, theirs, and so on: what has ended before it
- *  fires (`_runs_before`). Stages are matched by id. */
+ *  fires (`_runs_before`), over the published edges. Stages are matched by
+ *  id. */
 function runsBefore(stages: StageDraft[], index: number): Set<string> {
-  const byId = new Map(stages.map((s) => [s.id, s]));
+  const at = new Map(stages.map((s, i) => [s.id, i]));
   const seen = new Set<string>();
-  const ref = (o: string) => o.slice(0, o.lastIndexOf("."));
-  const todo = stages[index].after.map(ref);
+  const todo = publishedAfter(stages, index).map(refOf);
   while (todo.length > 0) {
     const id = todo.pop()!;
     if (seen.has(id)) continue;
     seen.add(id);
-    todo.push(...(byId.get(id)?.after ?? []).map(ref));
+    const i = at.get(id);
+    if (i !== undefined) todo.push(...publishedAfter(stages, i).map(refOf));
   }
   return seen;
+}
+
+/** The stages a repeat of the stage at `index` may go back to: the ones it
+ *  waits for, directly or through others (`_runs_before`), in form order. */
+export function repeatBackToOptions(stages: StageDraft[], index: number): string[] {
+  const before = runsBefore(stages, index);
+  return stages
+    .slice(0, index)
+    .map((s) => s.id)
+    .filter((id) => STAGE_ID.test(id) && before.has(id));
+}
+
+/** The outcomes a repeat may go back on: the stage's own, never skipped. */
+export function repeatWhenOptions(kind: FlowStageKind): string[] {
+  return STAGE_OUTCOMES[kind].filter((o) => o !== "skipped");
+}
+
+/** A new rule for the stage at `index`: back to the nearest stage it waits
+ *  for, on its failing outcome, the default number of times. */
+export function newRepeatDraft(stages: StageDraft[], index: number): RepeatDraft {
+  const kind = stages[index].kind;
+  return {
+    backTo: repeatBackToOptions(stages, index).at(-1) ?? "",
+    when: kind === "agent" || kind === "for_each" ? "failed" : "rejected",
+    max: DEFAULT_REPEAT_MAX,
+  };
+}
+
+/** `start` and every stage that waits for it, directly or through others
+ *  (`_successors`), over the published edges. */
+function successors(stages: StageDraft[], start: string): Set<string> {
+  const seen = new Set([start]);
+  const edges = stages.map((_, i) => publishedAfter(stages, i).map(refOf));
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [i, s] of stages.entries()) {
+      if (!seen.has(s.id) && edges[i].some((ref) => seen.has(ref))) {
+        seen.add(s.id);
+        grew = true;
+      }
+    }
+  }
+  return seen;
+}
+
+/** The stages the repeat of the stage at `index` runs again: its `backTo`
+ *  and every stage downstream of it (`round_set`). Empty without a rule. */
+export function roundSet(stages: StageDraft[], index: number): Set<string> {
+  const rule = stages[index].repeat;
+  return rule && rule.backTo ? successors(stages, rule.backTo) : new Set();
+}
+
+/** Whether the stage at `index` is inside some repeat's round set: only
+ *  there does `{{repeat.*}}` mean its repeat (elsewhere it is start data). */
+export function inRoundSet(stages: StageDraft[], index: number): boolean {
+  const id = stages[index].id;
+  return stages.some((_, i) => roundSet(stages, i).has(id));
+}
+
+/** Why the repeat rule of the stage at `index` cannot be published, as
+ *  `StageRepeat` and `_check_repeats` see it: it goes back to a stage it
+ *  waits for, on one of its outcomes, 1 to 5 times. Lower-case, for `at`. */
+export function repeatRuleProblems(stages: StageDraft[], index: number, t: Tr): string[] {
+  const s = stages[index];
+  const rule = s.repeat;
+  if (!rule) return [];
+  const problems: string[] = [];
+  const options = repeatWhenOptions(s.kind);
+  if (!repeatBackToOptions(stages, index).includes(rule.backTo)) {
+    problems.push(
+      t(
+        "go back only to a stage this one waits for (Starts after), directly or through others.",
+        "geh nur zu einer Stufe zurück, auf die diese wartet (Startet nach), direkt oder über andere.",
+      ),
+    );
+  }
+  if (!options.includes(rule.when)) {
+    problems.push(
+      t(
+        `go back on one of its outcomes (${options.join(", ")}).`,
+        `geh bei einem ihrer Ergebnisse zurück (${options.join(", ")}).`,
+      ),
+    );
+  }
+  if (!Number.isInteger(rule.max) || rule.max < MIN_REPEAT_MAX || rule.max > MAX_REPEAT_MAX) {
+    problems.push(t("go back 1 to 5 times.", "geh 1- bis 5-mal zurück."));
+  }
+  return problems;
+}
+
+/** Why the stages' repeat rules cannot be published: each rule's own
+ *  problems, and no two rules may share a stage (`_check_repeats`). */
+export function repeatProblems(stages: StageDraft[], t: Tr): string[] {
+  const problems: string[] = [];
+  const owner = new Map<string, string>();
+  stages.forEach((s, i) => {
+    if (!s.repeat) return;
+    const n = i + 1;
+    problems.push(
+      ...repeatRuleProblems(stages, i, (en, de) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`)),
+    );
+    if (!repeatBackToOptions(stages, i).includes(s.repeat.backTo)) return;
+    for (const member of [...roundSet(stages, i)].sort()) {
+      const other = owner.get(member);
+      if (other !== undefined) {
+        problems.push(
+          t(
+            `Stages '${other}' and '${s.id}': their repeats overlap (both would run '${member}' again); repeats must not share stages.`,
+            `Stufen '${other}' und '${s.id}': Ihre Wiederholungen überschneiden sich (beide würden '${member}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
+          ),
+        );
+        return;
+      }
+      owner.set(member, s.id);
+    }
+  });
+  return problems;
 }
 
 function placeholderPaths(text: string): string[] {
@@ -399,6 +548,21 @@ export function flowProblems(
         : s.kind === "approval"
           ? [s.approval.title, s.approval.detail]
           : [];
+    // Inside a round set `repeat.` is the stage's repeat (`_check_repeat_path`).
+    if (inRoundSet(form.stages, i)) {
+      const own = s.kind === "for_each" ? [s.forEach.instruction] : texts;
+      const wrong = own
+        .flatMap(placeholderPaths)
+        .filter((p) => REPEAT_PATH.test(p) && !REPEAT_PLACEHOLDERS.includes(p));
+      for (const path of new Set(wrong)) {
+        problems.push(
+          at(
+            `{{${path}}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.`,
+            `{{${path}}} -- eine Stufe, die sich wiederholen kann, liest {{repeat.reason}}, {{repeat.round}} oder {{repeat.previous}}.`,
+          ),
+        );
+      }
+    }
     if (texts.some((text) => placeholderPaths(text).some((p) => ITEM_PATH.test(p)))) {
       problems.push(
         at(
@@ -502,6 +666,7 @@ export function flowProblems(
       }
     }
   });
+  problems.push(...repeatProblems(form.stages, t));
   return problems;
 }
 
@@ -514,10 +679,8 @@ function retrySpec(r: RetryDraft): Record<string, number> {
   return out;
 }
 
-function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown> {
+function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = { id: stage.id, kind: stage.kind };
-  // Outcomes of a stage since renamed or removed are dropped, in option order.
-  const after = valid.filter((o) => stage.after.includes(o));
   if (after.length > 0) {
     if (stage.joinAll) out.after_all = after;
     else out.after = after.length === 1 ? after[0] : after;
@@ -556,6 +719,14 @@ function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown
       expires_after_hours: stage.approval.expiresAfterHours,
     };
   }
+  // Only a stage with a rule carries one, so other specs publish as before.
+  if (stage.repeat) {
+    out.repeat = {
+      back_to: stage.repeat.backTo,
+      when: stage.repeat.when,
+      max: stage.repeat.max,
+    };
+  }
   return out;
 }
 
@@ -569,7 +740,7 @@ export function buildFlowSpec(form: {
     id: form.id,
     version: "1.0.0",
     trigger: { event: form.event.trim(), from_department_id: form.fromDepartmentId },
-    stages: form.stages.map((s, i) => toSpecStage(s, outcomeOptions(form.stages, i))),
+    stages: form.stages.map((s, i) => toSpecStage(s, publishedAfter(form.stages, i))),
   };
 }
 

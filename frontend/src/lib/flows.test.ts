@@ -121,6 +121,38 @@ describe("startDataKeys", () => {
       }),
     ).toEqual(["lines", "customer"]);
   });
+
+  it("skips repeat.* inside a round set, keeps it outside, never offers __ keys", () => {
+    const approval = (title: string) => ({ department_id: "d", title });
+    expect(
+      startDataKeys({
+        stages: [
+          { id: "kickoff", kind: "approval", approval: approval("Mode {{repeat.mode}}") },
+          {
+            id: "draft",
+            kind: "agent",
+            agent: {
+              instruction: "Fix {{repeat.reason}} (round {{repeat.round}}) for {{customer}}",
+            },
+          },
+          {
+            id: "check",
+            kind: "approval",
+            after: ["draft.completed"],
+            approval: approval("Was {{ repeat.previous }}"),
+          },
+          {
+            id: "finance",
+            kind: "approval",
+            after: "check.approved",
+            condition: "$.__history.finance == x",
+            repeat: { back_to: "draft", when: "rejected", max: 2 },
+            approval: approval("Offer {{__repeat.finance.reason}}"),
+          },
+        ],
+      }),
+    ).toEqual(["repeat.mode", "customer"]);
+  });
 });
 
 describe("downloadFlowStageTable", () => {

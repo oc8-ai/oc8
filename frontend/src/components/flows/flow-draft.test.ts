@@ -4,8 +4,14 @@ import {
   buildFlowSpec,
   flowProblems,
   itemPlaceholders,
+  inRoundSet,
   listSources,
+  newRepeatDraft,
   newStageDraft,
+  publishedAfter,
+  repeatBackToOptions,
+  repeatWhenOptions,
+  roundSet,
   resultPlaceholders,
   type StageDraft,
 } from "@/components/flows/flow-draft";
@@ -257,6 +263,148 @@ describe("for-each validation", () => {
     ]);
     expect(problems([a, forEachStage({ timeoutMinutes: "1.5" })])).toEqual([
       expect.stringContaining("1 to 1440"),
+    ]);
+  });
+});
+
+/** A stage of `kind` waiting for `after`, with a filled-in body. */
+function plain(id: string, kind: StageDraft["kind"], after: string[] = []): StageDraft {
+  const s = newStageDraft(id);
+  s.kind = kind;
+  s.after = after;
+  s.agent = { ...s.agent, agentId: "a-1", instruction: "Write", fields: [field("text")] };
+  s.approval = { ...s.approval, departmentId: "d-finance", title: "Go?" };
+  s.handoff = { ...s.handoff, toDepartmentId: "d-finance" };
+  return s;
+}
+
+/** draft -> finance (repeats back to draft on rejected) -> notify, and a
+ *  side stage `audit` that starts with the run. */
+function offerStages(): StageDraft[] {
+  const finance = plain("finance", "approval", ["draft.completed"]);
+  finance.repeat = { backTo: "draft", when: "rejected", max: 2 };
+  return [
+    plain("draft", "agent"),
+    finance,
+    plain("notify", "agent", ["finance.approved"]),
+    plain("audit", "agent"),
+  ];
+}
+
+describe("repeat authoring", () => {
+  it("goes back only to stages that run before this one", () => {
+    const stages = offerStages();
+    stages.splice(2, 0, plain("legal", "approval", ["finance.approved"]));
+    // notify now waits for legal, which waits for finance, which waits for draft.
+    stages[3].after = ["legal.approved"];
+    expect(repeatBackToOptions(stages, 0)).toEqual([]);
+    expect(repeatBackToOptions(stages, 1)).toEqual(["draft"]);
+    expect(repeatBackToOptions(stages, 3)).toEqual(["draft", "finance", "legal"]);
+    // audit waits for nothing: an earlier stage in the list is no predecessor.
+    expect(repeatBackToOptions(stages, 4)).toEqual([]);
+  });
+
+  it("repeats on the stage's outcomes, never on skipped", () => {
+    expect(repeatWhenOptions("approval")).toEqual(["approved", "rejected"]);
+    expect(repeatWhenOptions("agent")).toEqual(["completed", "failed"]);
+    expect(repeatWhenOptions("handoff")).toEqual(["completed", "rejected"]);
+    expect(repeatWhenOptions("for_each")).toEqual(["completed", "failed"]);
+  });
+
+  it("starts a rule at the nearest earlier stage, on the failing outcome, 3 times", () => {
+    const stages = offerStages();
+    expect(newRepeatDraft(stages, 1)).toEqual({ backTo: "draft", when: "rejected", max: 3 });
+    expect(newRepeatDraft(stages, 2)).toEqual({ backTo: "finance", when: "failed", max: 3 });
+  });
+
+  it("runs back_to and everything downstream of it again", () => {
+    const stages = offerStages();
+    expect([...roundSet(stages, 1)].sort()).toEqual(["draft", "finance", "notify"]);
+    expect(roundSet(stages, 0).size).toBe(0);
+    expect(stages.map((_, i) => inRoundSet(stages, i))).toEqual([true, true, true, false]);
+  });
+
+  it("publishes a rule only where one is set, so other specs stay the same", () => {
+    const stages = offerStages();
+    const spec = buildFlowSpec({ id: "offer", ...form(stages) });
+    const out = spec.stages as Record<string, unknown>[];
+    expect(out[1].repeat).toEqual({ back_to: "draft", when: "rejected", max: 2 });
+    for (const i of [0, 2, 3]) expect(out[i]).not.toHaveProperty("repeat");
+    expect(flowProblems(form(stages), t)).toEqual([]);
+  });
+
+  it("refuses a rule going back to a stage that does not run before it", () => {
+    const stages = offerStages();
+    stages[1].repeat = { backTo: "audit", when: "rejected", max: 2 };
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stage 2: go back only to a stage this one waits for (Starts after), directly or through others.",
+    ]);
+  });
+
+  it("refuses an outcome the stage cannot end with and a max outside 1 to 5", () => {
+    const stages = offerStages();
+    stages[1].repeat = { backTo: "draft", when: "skipped", max: 6 };
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stage 2: go back on one of its outcomes (approved, rejected).",
+      "Stage 2: go back 1 to 5 times.",
+    ]);
+    stages[1].repeat = { backTo: "draft", when: "failed", max: 0 };
+    expect(flowProblems(form(stages), t)).toHaveLength(2);
+  });
+
+  it("refuses two rules whose round sets overlap", () => {
+    const stages = offerStages();
+    stages[2].repeat = { backTo: "finance", when: "failed", max: 1 };
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stages 'finance' and 'notify': their repeats overlap (both would run 'finance' again); repeats must not share stages.",
+    ]);
+    // A rule over a separate part of the flow is fine.
+    const separate = offerStages();
+    separate.push(plain("recheck", "agent", ["audit.completed"]));
+    separate[4].repeat = { backTo: "audit", when: "failed", max: 1 };
+    expect(flowProblems(form(separate), t)).toEqual([]);
+  });
+
+  it("refuses an unknown {{repeat.*}} inside a round set, not outside one", () => {
+    const stages = offerStages();
+    stages[0].agent.instruction = "Revise: {{repeat.reason}} {{repeat.why}}";
+    stages[3].agent.instruction = "Audit {{repeat.why}}"; // start data out here
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stage 1: {{repeat.why}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.",
+    ]);
+  });
+});
+
+describe("repeats follow the published edges", () => {
+  it("drops a tick left behind by a kind change, as the spec does", () => {
+    const stages = offerStages();
+    stages[0].kind = "approval"; // finance still has draft.completed ticked
+    expect(stages[1].after).toEqual(["draft.completed"]);
+    expect(publishedAfter(stages, 1)).toEqual([]);
+    expect(repeatBackToOptions(stages, 1)).toEqual([]);
+    const spec = buildFlowSpec({ id: "offer", ...form(stages) });
+    expect((spec.stages as Record<string, unknown>[])[1]).not.toHaveProperty("after");
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stage 2: go back only to a stage this one waits for (Starts after), directly or through others.",
+    ]);
+    // Neither finance nor notify is downstream of draft any more.
+    expect([...roundSet(stages, 1)]).toEqual(["draft"]);
+    expect(stages.map((_, i) => inRoundSet(stages, i))).toEqual([true, false, false, false]);
+  });
+
+  it("finds no overlap through a stale tick", () => {
+    const stages = offerStages();
+    const recheck = plain("recheck", "agent", ["audit.completed"]);
+    recheck.repeat = { backTo: "audit", when: "failed", max: 1 };
+    stages.push(recheck);
+    // draft is an agent: draft.rejected is no outcome of it, so no edge.
+    stages[3].after = ["draft.rejected"];
+    expect(roundSet(stages, 1).has("audit")).toBe(false);
+    expect(flowProblems(form(stages), t)).toEqual([]);
+    // Ticked for real, audit joins finance's round set and the rules clash.
+    stages[3].after = ["draft.completed"];
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stages 'finance' and 'recheck': their repeats overlap (both would run 'audit' again); repeats must not share stages.",
     ]);
   });
 });

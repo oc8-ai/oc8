@@ -2859,6 +2859,46 @@ export interface FlowStageDTO {
   pausedReason?: string | null;
   /** The reader may open the batch in the agent's Batch tab. */
   canOpenBatch?: boolean | null;
+  /** For an approval stage waiting on its card: the reader may see that
+   *  card, so open it in My work. */
+  canOpenCard?: boolean | null;
+  /** The round the stage is in (1 until a repeat sent the run back over it),
+   *  and inside a repeat's round set the most rounds it can have (the rule's
+   *  `max` + 1); null outside every round set. */
+  round?: number;
+  maxRounds?: number | null;
+  /** The stage's own repeat rule, if it has one. */
+  repeat?: FlowStageRepeatDTO | null;
+  /** The stage's earlier rounds, oldest first. */
+  history?: FlowStageRoundDTO[];
+}
+
+/** A stage's repeat rule: on `when` the run goes back to `backTo`, at most
+ *  `max` times. */
+export interface FlowStageRepeatDTO {
+  backTo: string;
+  when: string;
+  max: number;
+}
+
+/** An earlier round of a stage, as it ended when the run went back. `reason`
+ *  is why it sent the run back: an error, or an approval's note only for a
+ *  reader who may see the card (like the `decision*` fields). */
+export interface FlowStageRoundDTO {
+  round: number;
+  status: FlowStageStatus | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  runId: string | null;
+  approvalId: string | null;
+  batchId: string | null;
+  handoffId: string | null;
+  at: string | null;
+  reason: string | null;
+  decision: "approved" | "rejected" | "expired" | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
 }
 
 /** One row of a for-each stage's table: the item (a text, or an object of
@@ -2882,6 +2922,9 @@ export interface FlowRunDTO {
   startedBy?: string | null;
   /** Every stage of the run's spec, in spec order. */
   stages: FlowStageDTO[];
+  /** The repeats that sent the run back, by the stage with the rule: its
+   *  round and the most rounds (as a stage's `maxRounds`). */
+  rounds?: Record<string, { round: number; maxRounds: number }>;
 }
 
 export interface FlowListDTO {

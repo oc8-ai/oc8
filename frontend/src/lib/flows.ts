@@ -147,16 +147,52 @@ export function startDataListProblem(
   );
 }
 
+type SpecStage = {
+  id?: string;
+  condition?: string | null;
+  after?: string | string[] | null;
+  after_all?: string[] | null;
+  repeat?: { back_to?: string } | null;
+  agent?: { instruction?: string };
+  for_each?: { items?: string; instruction?: string };
+  approval?: { title?: string; detail?: string };
+};
+
+/** Every stage of a spec inside some repeat's round set: a rule's `back_to`
+ *  and every stage downstream of it (`round_set` on the server). */
+function specRoundSetMembers(stages: SpecStage[]): Set<string> {
+  const triggers = (s: SpecStage): string[] => {
+    const raw = s.after_all ?? s.after ?? [];
+    return (typeof raw === "string" ? [raw] : raw).map((t) => t.slice(0, t.lastIndexOf(".")));
+  };
+  const members = new Set<string>();
+  for (const rule of stages) {
+    const start = rule.repeat?.back_to;
+    if (!start) continue;
+    const seen = new Set([start]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const s of stages) {
+        if (s.id && !seen.has(s.id) && triggers(s).some((ref) => seen.has(ref))) {
+          seen.add(s.id);
+          grew = true;
+        }
+      }
+    }
+    for (const id of seen) members.add(id);
+  }
+  return members;
+}
+
 /** The start-data fields a spec reads: `{{field}}` in a stage's texts,
  *  `$.field` in its condition and a for-each stage's start data `items`,
- *  never an earlier stage's result or a for-each stage's current item. */
+ *  never an earlier stage's result, a for-each stage's current item, an
+ *  engine-owned `__` key, or `{{repeat.*}}` of a stage inside a round set
+ *  (there it is the stage's repeat; elsewhere it stays start data). */
 export function startDataKeys(spec: Record<string, unknown> | undefined): string[] {
-  const stages = (spec?.stages ?? []) as {
-    condition?: string | null;
-    agent?: { instruction?: string };
-    for_each?: { items?: string; instruction?: string };
-    approval?: { title?: string; detail?: string };
-  }[];
+  const stages = (spec?.stages ?? []) as SpecStage[];
+  const inRounds = specRoundSetMembers(stages);
   const keys = new Set<string>();
   for (const s of stages) {
     const items = s.for_each?.items;
@@ -167,14 +203,17 @@ export function startDataKeys(spec: Record<string, unknown> | undefined): string
       s.approval?.title,
       s.approval?.detail,
     ];
+    const ownRepeat = s.id !== undefined && inRounds.has(s.id);
     for (const text of texts) {
       for (const m of (text ?? "").matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) {
-        if (!(s.for_each && /^item(\.|$)/.test(m[1]))) keys.add(m[1]);
+        if (s.for_each && /^item(\.|$)/.test(m[1])) continue;
+        if (ownRepeat && /^repeat(\.|$)/.test(m[1])) continue;
+        keys.add(m[1]);
       }
     }
     for (const m of (s.condition ?? "").matchAll(/\$\.([\w-]+(?:\.[\w-]+)*)/g)) keys.add(m[1]);
   }
-  return [...keys].filter((k) => k !== "stages" && !k.startsWith("stages."));
+  return [...keys].filter((k) => k !== "stages" && !k.startsWith("stages.") && !k.startsWith("__"));
 }
 
 /** Why a for-each stage's batch is paused, as its chip says it. */

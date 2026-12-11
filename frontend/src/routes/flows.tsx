@@ -20,8 +20,8 @@ import {
 import { Panel } from "@/components/app-shell";
 import { useConfirm } from "@/hooks/use-confirm";
 import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
-import { kindLabel } from "@/components/flows/flow-draft";
-import { FlowRunStages, RunStatusBadge } from "@/components/flows/flow-run-stages";
+import { DEFAULT_REPEAT_MAX, kindLabel } from "@/components/flows/flow-draft";
+import { FlowRunStages, RunRounds, RunStatusBadge } from "@/components/flows/flow-run-stages";
 import { StartFlowDialog } from "@/components/flows/start-flow-dialog";
 import {
   flowToYaml,
@@ -52,6 +52,7 @@ type SpecStage = {
   agent?: { agent_id?: string };
   for_each?: { agent_id?: string };
   approval?: { department_id?: string };
+  repeat?: { back_to?: string; when?: string; max?: number } | null;
 };
 type SpecShape = { trigger?: { from_department_id?: string }; stages?: SpecStage[] };
 
@@ -78,6 +79,13 @@ function mapFlow(
           : deptName(s.approval?.department_id ?? s.handoff?.to_department_id ?? ""),
       gate: kind === "approval" || s.handoff?.gate === "approval" ? "approval" : "auto",
       timeout: "",
+      repeat: s.repeat?.back_to
+        ? {
+            backTo: s.repeat.back_to,
+            when: s.repeat.when ?? "",
+            max: s.repeat.max ?? DEFAULT_REPEAT_MAX,
+          }
+        : undefined,
     };
   });
   const departments = Array.from(
@@ -535,6 +543,14 @@ function FlowCanvas({
                 <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted-foreground">
                   <Clock className="h-2.5 w-2.5" /> {st.timeout}
                 </div>
+                {st.repeat && (
+                  <div className="mt-0.5 font-mono text-[10px] text-[color:var(--status-warning)]">
+                    {t(
+                      `↺ back to ${st.repeat.backTo} on ${st.repeat.when} (max ${st.repeat.max})`,
+                      `↺ zurück zu ${st.repeat.backTo} bei ${st.repeat.when} (max. ${st.repeat.max})`,
+                    )}
+                  </div>
+                )}
                 {invalid && (
                   <div className="mt-1 text-[10px] text-[color:var(--status-error)]">{invalid}</div>
                 )}
@@ -617,6 +633,11 @@ function RunDetail({
           <div className="text-[11px] text-muted-foreground">
             {t("Run", "Run")} · <RunStatusBadge status={run.status} />
           </div>
+          {run.status === "running" && run.rounds && Object.keys(run.rounds).length > 0 && (
+            <div className="mt-1">
+              <RunRounds rounds={run.rounds} runStatus={run.status} />
+            </div>
+          )}
         </div>
         {cancellable && (
           <button

@@ -1,7 +1,8 @@
 // A flow run, stage by stage: each stage's kind, status, the result an agent
 // stage handed back (and on which attempt), a for-each stage's progress and
 // table, a way to the agent's run, batch or the waiting approval card, how a
-// closed approval was decided, and why it failed.
+// closed approval was decided, and why it failed; for a stage a repeat runs
+// again, the round it is in and its earlier rounds.
 
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
@@ -11,7 +12,13 @@ import { MyWorkSheet } from "@/components/my-work-sheet";
 import { DEFAULT_TOKENS_PER_ITEM, kindLabel } from "@/components/flows/flow-draft";
 import { downloadFlowStageTable } from "@/lib/api";
 import { pausedText, stageStatusColor } from "@/lib/flows";
-import type { FlowStageDTO, FlowStageStatus, FlowTableRow } from "@/lib/hooks";
+import type {
+  FlowRunDTO,
+  FlowStageDTO,
+  FlowStageRoundDTO,
+  FlowStageStatus,
+  FlowTableRow,
+} from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { saveDownload } from "@/lib/save-download";
 
@@ -75,7 +82,7 @@ function triggerText(stage: FlowStageDTO, t: Tr): string | null {
   return t(`after ${after.join(" or ")}`, `nach ${after.join(" oder ")}`);
 }
 
-function decisionText(stage: FlowStageDTO, t: Tr): string | null {
+function decisionText(stage: Pick<FlowStageDTO, "decision" | "decidedBy">, t: Tr): string | null {
   const by = stage.decidedBy;
   switch (stage.decision) {
     case "approved":
@@ -299,6 +306,128 @@ function ForEach({ stage, runId }: { stage: FlowStageDTO; runId?: string }) {
   );
 }
 
+/** The repeats that sent a run back, for its header while it runs: which
+ *  stage's rule, and the round the run is in of the most it can reach. Once
+ *  the run has ended the stages' rounds tell it. */
+export function RunRounds({
+  rounds,
+  runStatus,
+}: {
+  rounds: NonNullable<FlowRunDTO["rounds"]>;
+  runStatus: FlowRunDTO["status"];
+}) {
+  const t = useT();
+  const entries = Object.entries(rounds);
+  if (entries.length === 0 || runStatus !== "running") return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {entries.map(([id, { round, maxRounds }]) => (
+        <Chip key={id} color="var(--status-warning)">
+          {t(
+            `${id} sent the run back: round ${round} of ${maxRounds}`,
+            `${id} hat den Run zurückgeschickt: Runde ${round} von ${maxRounds}`,
+          )}
+        </Chip>
+      ))}
+    </div>
+  );
+}
+
+/** How long a result preview of an earlier round may get. */
+const PREVIEW_CHARS = 160;
+
+function resultPreview(result: Record<string, unknown> | null): string | null {
+  if (!result) return null;
+  const text = Object.entries(result)
+    .map(([key, value]) => `${key}: ${formatValue(value)}`)
+    .join(" · ");
+  if (!text) return null;
+  return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text;
+}
+
+/** A stage's earlier rounds, oldest first, folded away: each round's status,
+ *  a preview of its result, its error, why it sent the run back (when the
+ *  API says so to this reader), how its approval was decided, and the way
+ *  to its agent run or batch. */
+function History({ stage, runEnded }: { stage: FlowStageDTO; runEnded: boolean }) {
+  const t = useT();
+  const history = stage.history ?? [];
+  if (history.length === 0) return null;
+  const agentId = stage.kind === "agent" || stage.kind === "for_each" ? stage.agentId : null;
+  return (
+    <details className="mt-1.5 text-[11px]">
+      <summary className="cursor-pointer text-muted-foreground">
+        {t(`Earlier rounds (${history.length})`, `Frühere Runden (${history.length})`)}
+      </summary>
+      <ul className="mt-1 grid gap-1.5">
+        {history.map((entry: FlowStageRoundDTO, i) => {
+          const preview = stage.kind === "for_each" ? null : resultPreview(entry.result);
+          const decided = stage.kind === "approval" ? decisionText(entry, t) : null;
+          return (
+            <li
+              key={`${entry.round}-${i}`}
+              data-testid={`round-${stage.id}-${entry.round}`}
+              className="rounded border border-border/70 px-2 py-1"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">
+                  {t(`Round ${entry.round}`, `Runde ${entry.round}`)}
+                </span>
+                {entry.status && (
+                  <Chip color={stageStatusColor(entry.status)}>
+                    {stageStatusText(entry.status, t, runEnded)}
+                  </Chip>
+                )}
+                {entry.at && (
+                  <time dateTime={entry.at} className="text-muted-foreground">
+                    {new Date(entry.at).toLocaleString()}
+                  </time>
+                )}
+                <span className="ml-auto flex items-center gap-2">
+                  {agentId && entry.runId && (
+                    <Link
+                      to="/agents/$id"
+                      params={{ id: agentId }}
+                      search={{ tab: "livelog", runId: entry.runId }}
+                      className="text-primary hover:underline"
+                    >
+                      {t("Open run", "Lauf öffnen")}
+                    </Link>
+                  )}
+                  {stage.kind === "for_each" && agentId && entry.batchId && stage.canOpenBatch && (
+                    <Link
+                      to="/agents/$id"
+                      params={{ id: agentId }}
+                      search={{ tab: "batch", batchId: entry.batchId }}
+                      className="text-primary hover:underline"
+                    >
+                      {t("Open batch", "Batch öffnen")}
+                    </Link>
+                  )}
+                </span>
+              </div>
+              {decided && <p className="mt-0.5 text-muted-foreground">{decided}</p>}
+              {preview && <p className="mt-0.5 break-words">{preview}</p>}
+              {entry.error && entry.error !== entry.reason && (
+                <p className="mt-0.5 text-[color:var(--status-error)]">{entry.error}</p>
+              )}
+              {entry.reason ? (
+                <p className="mt-0.5 whitespace-pre-wrap">
+                  {t(`Reason: ${entry.reason}`, `Grund: ${entry.reason}`)}
+                </p>
+              ) : (
+                entry.decisionNote && (
+                  <p className="mt-0.5 whitespace-pre-wrap">{`“${entry.decisionNote}”`}</p>
+                )
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
 export function FlowRunStages({
   runId,
   stages,
@@ -355,6 +484,14 @@ export function FlowRunStages({
                       {t("Open batch", "Batch öffnen")}
                     </Link>
                   )}
+                  {stage.maxRounds && (
+                    <Chip color="var(--status-warning)">
+                      {t(
+                        `Round ${stage.round ?? 1} of ${stage.maxRounds}`,
+                        `Runde ${stage.round ?? 1} von ${stage.maxRounds}`,
+                      )}
+                    </Chip>
+                  )}
                   {attempts && <Chip color="var(--muted-foreground)">{attempts}</Chip>}
                   {agentId && stage.runId && (
                     <Link
@@ -374,15 +511,18 @@ export function FlowRunStages({
                         {t("Waiting for approval →", "Wartet auf Freigabe →")}
                       </Link>
                     )}
-                  {stage.kind === "approval" && stage.status === "waiting" && stage.approvalId && (
-                    <button
-                      type="button"
-                      onClick={() => setApprovalOpen(stage.approvalId)}
-                      className="text-primary hover:underline"
-                    >
-                      {t("Open in My work", "In Meine Arbeit öffnen")}
-                    </button>
-                  )}
+                  {stage.kind === "approval" &&
+                    stage.status === "waiting" &&
+                    stage.approvalId &&
+                    stage.canOpenCard && (
+                      <button
+                        type="button"
+                        onClick={() => setApprovalOpen(stage.approvalId)}
+                        className="text-primary hover:underline"
+                      >
+                        {t("Open in My work", "In Meine Arbeit öffnen")}
+                      </button>
+                    )}
                   <Chip color={stageStatusColor(stage.status)}>
                     {stageStatusText(stage.status, t, runEnded)}
                   </Chip>
@@ -396,6 +536,14 @@ export function FlowRunStages({
                   ]
                     .filter(Boolean)
                     .join(" · ")}
+                </div>
+              )}
+              {stage.repeat && (
+                <div className="mt-1 font-mono text-[10px] text-muted-foreground">
+                  {t(
+                    `On ${stage.repeat.when}, goes back to ${stage.repeat.backTo} (at most ${stage.repeat.max} times)`,
+                    `Bei ${stage.repeat.when} zurück zu ${stage.repeat.backTo} (höchstens ${stage.repeat.max}-mal)`,
+                  )}
                 </div>
               )}
               {result.length > 0 && (
@@ -416,6 +564,7 @@ export function FlowRunStages({
               {stage.error && (
                 <p className="mt-1 text-[11px] text-[color:var(--status-error)]">{stage.error}</p>
               )}
+              <History stage={stage} runEnded={runEnded} />
             </li>
           );
         })}

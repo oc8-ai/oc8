@@ -140,12 +140,15 @@ async def _decide(
     card: m.ApprovalRequest,
     dept_id: uuid.UUID,
     decision: str,
+    reason: str | None = None,
 ) -> None:
     async with app_session(card.tenant_id) as db:
         actor = await _approver(db, card.tenant_id, dept_id)
         live = await db.get(m.ApprovalRequest, card.id)
         assert live is not None
-        await decide_approval(db, live, decision=decision, tenant_id=card.tenant_id, actor=actor)
+        await decide_approval(
+            db, live, decision=decision, tenant_id=card.tenant_id, actor=actor, reason=reason
+        )
     await flow_approval_stage.wait_idle()
 
 

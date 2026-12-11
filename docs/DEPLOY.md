@@ -1058,6 +1058,12 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.65.0:** flows can repeat part of themselves. **No
+  migration.** Agent stages that run again in a repeat round get a new run key,
+  `flow:{run}:{stage}:r{n}[:{attempt}]`, from round 2 on; round 1 keeps the old
+  `flow:{run}:{stage}[:{attempt}]`, so runs already in flight are unaffected.
+  Anything that matches flow run keys by pattern must accept the `:r{n}` part.
+  The Helm `appVersion` changes to 0.65.0 (chart files otherwise unchanged).
 - **Upgrading to 0.63.0:** flow for-each stages, retries and timeouts.
   **Migration 0167** adds `agent_batch.flow_run_id` and `flow_stage_id` and
   makes the batch's `source_key`, `source_filename` and `source_content_type`
