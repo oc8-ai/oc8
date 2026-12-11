@@ -59,6 +59,13 @@ export type RenameRefusal = "id_taken";
 export const NODE_WIDTH = 240;
 export const NODE_HEIGHT = 96;
 
+/** The one funnel every draft change goes through, the canvas's and the
+ *  inspector's (a rename, a kind change, a join): it ends in `topoSort`, so
+ *  `publishedAfter`'s earlier-stages rule keeps every edge by id. */
+export function normalizeDraft(stages: StageDraft[]): StageDraft[] {
+  return topoSort(stages);
+}
+
 const outcomeOf = (entry: string) => entry.slice(entry.lastIndexOf(".") + 1);
 const refOf = (entry: string) => entry.slice(0, entry.lastIndexOf("."));
 
@@ -176,7 +183,7 @@ export function connect<D extends Draft>(
   const stages = draft.stages.map((s) =>
     s.key === targetKey ? { ...s, after: [...s.after, entry] } : s,
   );
-  return { draft: { ...draft, stages: topoSort(stages) } };
+  return { draft: { ...draft, stages: normalizeDraft(stages) } };
 }
 
 /** Whether `connect` would take this connection (React Flow's check while
@@ -201,7 +208,7 @@ export function disconnect<D extends Draft>(draft: D, edgeId: string): D {
     const entry = `${source.id}.${edge.sourceHandle}`;
     return { ...s, after: s.after.filter((a) => a !== entry) };
   });
-  return { ...draft, stages: topoSort(stages) };
+  return { ...draft, stages: normalizeDraft(stages) };
 }
 
 /** Remove a stage, every `after` entry naming it and every repeat rule going
@@ -211,13 +218,13 @@ export function removeStage<D extends Draft>(draft: D, key: string): D {
   if (!gone) return draft;
   const left = draft.stages.filter((s) => s.key !== key);
   // Another stage with the same id still answers to its references.
-  if (left.some((s) => s.id === gone.id)) return { ...draft, stages: topoSort(left) };
+  if (left.some((s) => s.id === gone.id)) return { ...draft, stages: normalizeDraft(left) };
   const stages = left.map((s) => {
     const after = s.after.filter((a) => refOf(a) !== gone.id);
     const repeat = s.repeat?.backTo === gone.id ? null : s.repeat;
     return after.length === s.after.length && repeat === s.repeat ? s : { ...s, after, repeat };
   });
-  return { ...draft, stages: topoSort(stages) };
+  return { ...draft, stages: normalizeDraft(stages) };
 }
 
 /** A new unconnected stage of `kind` at the end, with an id no stage has. */
@@ -234,7 +241,9 @@ export function addStage<D extends Draft>(
 export function setJoin<D extends Draft>(draft: D, targetKey: string, all: boolean): D {
   return {
     ...draft,
-    stages: draft.stages.map((s) => (s.key === targetKey ? { ...s, joinAll: all } : s)),
+    stages: normalizeDraft(
+      draft.stages.map((s) => (s.key === targetKey ? { ...s, joinAll: all } : s)),
+    ),
   };
 }
 
@@ -261,7 +270,7 @@ export function renameStage<D extends Draft>(
       repeat: own.repeat?.backTo === old ? { ...own.repeat, backTo: id } : own.repeat,
     };
   });
-  return { draft: { ...draft, stages } };
+  return { draft: { ...draft, stages: normalizeDraft(stages) } };
 }
 
 /** Top-to-bottom positions (top-left corners) for every stage, by id. */

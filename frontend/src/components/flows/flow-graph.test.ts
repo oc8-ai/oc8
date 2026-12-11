@@ -16,6 +16,7 @@ import {
   disconnect,
   draftToGraph,
   graphEdges,
+  normalizeDraft,
   isValidConnection,
   pushHistory,
   redoHistory,
@@ -201,6 +202,24 @@ describe("renameStage", () => {
     const draft: Draft = { stages: [stage("a"), stage("b", "handoff", ["a.completed"])] };
     expect(renameStage(draft, draft.stages[1].key, "a")).toEqual({ refusal: "id_taken" });
     expect(refusalMessage("id_taken", t)).toMatch(/already/);
+  });
+});
+
+describe("normalizeDraft", () => {
+  it("re-sorts after a rename gives a waited-for id to a later stage", () => {
+    const draft: Draft = { stages: [stage("x", "handoff", ["ghost.completed"]), stage("a")] };
+    const next = ok(renameStage(draft, draft.stages[1].key, "ghost"));
+    expect(ids(next)).toEqual(["ghost", "x"]);
+    expect(publishedEdges(next)).toEqual({ ghost: null, x: "ghost.completed" });
+  });
+
+  it("re-sorts after an inspector edit such as a kind change", () => {
+    // `a` turns from agent into handoff: b's a.completed now publishes ...
+    const a = stage("a", "agent");
+    const stages = [stage("b", "handoff", ["a.rejected"]), a];
+    expect(normalizeDraft(stages)).toBe(stages);
+    const changed = stages.map((s) => (s.key === a.key ? { ...s, kind: "handoff" as const } : s));
+    expect(normalizeDraft(changed).map((s) => s.id)).toEqual(["a", "b"]);
   });
 });
 

@@ -1,22 +1,36 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { newStageDraft } from "@/components/flows/flow-draft";
 import { useDraftHistory } from "@/components/flows/use-draft-history";
+
+const ids = (d: { stages: { id: string }[] }) => d.stages.map((s) => s.id);
 
 describe("useDraftHistory", () => {
   it("changes, undoes, redoes and resets the draft", () => {
-    const { result } = renderHook(() => useDraftHistory({ n: 1 }));
+    const { result } = renderHook(() => useDraftHistory({ name: "1", stages: [] }));
     expect(result.current.canUndo).toBe(false);
-    act(() => result.current.change((d) => ({ n: d.n + 1 })));
-    act(() => result.current.change({ n: 5 }));
-    expect(result.current.draft).toEqual({ n: 5 });
+    act(() => result.current.change((d) => ({ ...d, name: "2" })));
+    act(() => result.current.change({ name: "5", stages: [] }));
+    expect(result.current.draft.name).toBe("5");
     act(() => result.current.undo());
-    expect(result.current.draft).toEqual({ n: 2 });
+    expect(result.current.draft.name).toBe("2");
     expect(result.current.canRedo).toBe(true);
     act(() => result.current.redo());
-    expect(result.current.draft).toEqual({ n: 5 });
-    act(() => result.current.reset({ n: 0 }));
-    expect(result.current.draft).toEqual({ n: 0 });
+    expect(result.current.draft.name).toBe("5");
+    act(() => result.current.reset({ name: "0", stages: [] }));
+    expect(result.current.draft.name).toBe("0");
     expect(result.current.canUndo).toBe(false);
+  });
+
+  it("re-sorts the stages of every change", () => {
+    const b = newStageDraft("b");
+    b.after = ["a.completed"];
+    const a = newStageDraft("a");
+    const { result } = renderHook(() => useDraftHistory({ stages: [a] }));
+    act(() => result.current.change((d) => ({ ...d, stages: [b, ...d.stages] })));
+    expect(ids(result.current.draft)).toEqual(["a", "b"]);
+    act(() => result.current.reset({ stages: [b, a] }));
+    expect(ids(result.current.draft)).toEqual(["a", "b"]);
   });
 });
