@@ -57,6 +57,7 @@ from oc8.guardrails.model import (
     GuardrailRule,
 )
 from oc8.guardrails.setup_read import (
+    PERSONAL_LOGIN,
     SetupReadError,
     SetupReadFailed,
     SetupReadRefused,
@@ -740,8 +741,9 @@ async def probe_check_path(
                     "tested_at": dt.datetime.now(dt.UTC).isoformat(),
                 }
             )
-    except SetupReadRefused:
-        return RecordTest(ok=False, reason="refused", evidence=[])
+    except SetupReadRefused as exc:
+        reason = PERSONAL_LOGIN if exc.reason == PERSONAL_LOGIN else "refused"
+        return RecordTest(ok=False, reason=reason, evidence=[])
     except (SetupReadFailed, RecordUnusable):
         return None
     return RecordTest(ok=True, reason="", evidence=evidence)

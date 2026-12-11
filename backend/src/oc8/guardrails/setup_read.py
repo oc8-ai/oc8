@@ -5,16 +5,22 @@ field names, a schema resource).
 Safety properties, the same as the lookup before a call
 (`guardrails.lookup`):
 
-- **The run's identity.** The connection is resolved exactly as a run
-  resolves it (`runtime.executor._resolve_mcp_connection`): the agent's
-  pinned login, else the department's default login, else the department's
+- **The run's identity.** The connection is resolved as a run resolves
+  it (`runtime.executor._resolve_mcp_connection`): the agent's pinned
+  login, else the department's default login, else the department's
   connected systems (`connections.usable.department_connections`, the
-  oldest of a name wins). A resolution a run would fail on fails here too,
-  so a setup read never uses another identity than the agent's runs.
-  It resolves with the live `agent.narrowing`, so a working-copy re-pin
-  tests with the working copy's login.
-  Connections the agent reaches only through an integration's login
-  resolver (no pin, no department row) are not reachable here.
+  oldest of a name wins), else the integration's row a run is handed
+  (`runtime_env.integration_connections`). Its launch environment comes
+  from the run path itself (`runtime_env.run_mcp_env`, for a run that
+  acts for nobody): the agent's fixed access, the login its department
+  chose, the row's copied login, the organisation's single login -- in the
+  resolver's order (`connections.login.resolve_login`). An agent that acts
+  with each person's own login (access "user") has no one identity to
+  test with: the read is refused (`personal_login`). A resolution a run
+  would fail on fails here too, so a setup read never uses another
+  identity than the agent's runs. It resolves with the live
+  `agent.narrowing`, so a working-copy re-pin tests with the working
+  copy's login.
 - **Read-only, proven.** `setup_read` calls a tool only when
   `lookup.lookup_permitted` allows it, under both the published version's
   rules and the working copy's (the stricter wins); a write or outward tool
@@ -41,6 +47,7 @@ import time
 from collections.abc import Awaitable, Mapping
 from typing import Any, Final
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -48,7 +55,6 @@ from oc8.agent import mcp_pool
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import mcp_auth
 from oc8.agent.mcp_client import resolve_auth_header
-from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.guardrails.lookup import DeadlinePassed, lookup_permitted, within_deadline
 from oc8.guardrails.runtime import GuardrailContext, load_guardrail_context, threshold_of
@@ -68,14 +74,27 @@ class SetupReadFailed(SetupReadError):
     """The read failed (unreachable, timeout, error); try again later."""
 
 
+#: `SetupReadRefused.reason`: the agent acts with each person's own login.
+PERSONAL_LOGIN: Final = "personal_login"
+
+
 class SetupReadRefused(SetupReadError):
-    """The agent may not make this read on its own."""
+    """The agent may not make this read on its own. `reason`: `not_allowed`
+    (the agent's rules or rights), or `PERSONAL_LOGIN`."""
+
+    def __init__(self, what: str, *, reason: str = "not_allowed") -> None:
+        super().__init__(what)
+        self.reason = reason
 
 
-async def _connection(db: AsyncSession, agent: m.Agent, name: str) -> m.McpConnection:
+async def _connection(
+    db: AsyncSession, agent: m.Agent, name: str, contexts: list[GuardrailContext]
+) -> m.McpConnection:
     """The connection named `name` a run of `agent` would use (module
-    docstring)."""
+    docstring). `contexts`: the agent's rules (`_contexts`); an
+    integration's row is reached only through a policy every one enables."""
     # Deferred: the executor reaches the runtimes, which reach this package.
+    from oc8.connections.runtime_env import integration_connections
     from oc8.connections.usable import department_connections
     from oc8.runtime.executor import _resolve_mcp_connection
 
@@ -91,6 +110,14 @@ async def _connection(db: AsyncSession, agent: m.Agent, name: str) -> m.McpConne
         found = next((c for c in rows if c.name == name), None)  # oldest first
     else:
         found = None
+    if found is None and not choice.pinned:
+        policies = [ctx.assigned.get(name) for ctx in contexts]
+        policy = policies[0] if policies else None
+        if policy is not None and all(p is not None and p.enabled for p in policies):
+            reached = await integration_connections(
+                db, agent=agent, policies={name: policy}, have=set()
+            )
+            found = next((c for c in reached if c.name == name), None)
     if found is None:
         raise SetupReadFailed("connection_unreachable")
     return found
@@ -130,13 +157,39 @@ def _annotations(conn: m.McpConnection, tool: str) -> Mapping[str, Any] | None:
 
 
 async def _env(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[str, str]:
-    """The connection's launch environment, as a run without a run row
-    resolves it (`engine._open_mcp_session`)."""
-    from oc8.connections.runtime_env import require_enabled
+    """The connection's launch environment, as a run of `agent` that acts
+    for nobody resolves it (module docstring): the run path's own
+    `run_mcp_env`, with a run that is never stored and records nothing.
+    Refuses (`PERSONAL_LOGIN`) an agent acting with each person's login."""
+    from oc8.connections.access import ConnectionRequired
+    from oc8.connections.integrations import integration_for_connection
+    from oc8.connections.runtime_env import run_mcp_env
 
-    await require_enabled(db, conn)
-    cfg = conn.config if isinstance(conn.config, dict) else {}
-    return await resolve_mcp_env(db, tenant_id=agent.tenant_id, cfg=cfg, connection_name=conn.name)
+    if integration_for_connection(conn) is not None:
+        access = await db.scalar(
+            select(m.AgentToolAccess).where(
+                m.AgentToolAccess.agent_id == agent.id, m.AgentToolAccess.tool_key == conn.name
+            )
+        )
+        if access is not None and access.mode == "user":
+            raise SetupReadRefused(conn.name, reason=PERSONAL_LOGIN)
+    # No person, no chat, no trigger: steps 1 (fixed access), 3 to 5 of the
+    # resolver's order apply. Not added to the session: never stored.
+    run = m.AgentRun(
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        agent_version_id=agent.current_version_id,
+        source="manual",
+        context={},
+    )
+    try:
+        launch = await run_mcp_env(db, run=run, conn=conn, right="read", record=False)
+    except ConnectionRequired as exc:
+        if exc.reason == "no_acting_person":
+            # A sign-in integration without an app's setup: each person's own.
+            raise SetupReadRefused(conn.name, reason=PERSONAL_LOGIN) from None
+        raise
+    return launch.env
 
 
 async def _bounded[T](aw: Awaitable[T], *, what: str, conn: m.McpConnection) -> T:
@@ -166,10 +219,10 @@ async def setup_read(
     if agent.is_tenant_assistant:
         raise SetupReadRefused(tool)
     try:
-        conn = await _connection(db, agent, connection)
+        contexts = await _contexts(db, agent)
+        conn = await _connection(db, agent, connection, contexts)
         auth = mcp_auth(conn)
         cfg = conn.config if isinstance(conn.config, dict) else {}
-        contexts = await _contexts(db, agent)
         permitted = all(
             lookup_permitted(
                 ctx,
@@ -198,6 +251,8 @@ async def setup_read(
         raise SetupReadRefused(tool)
     try:
         env = await _env(db, agent, conn)
+    except SetupReadError:
+        raise
     except Exception as exc:
         logger.warning(
             "guardrail setup read has no launch environment: %s on %s",
@@ -240,8 +295,8 @@ async def setup_read_resource(
     if agent.is_tenant_assistant:
         raise SetupReadRefused(uri)
     try:
-        conn = await _connection(db, agent, connection)
         contexts = await _contexts(db, agent)
+        conn = await _connection(db, agent, connection, contexts)
     except SetupReadError:
         raise
     except Exception as exc:
@@ -257,6 +312,8 @@ async def setup_read_resource(
             raise SetupReadRefused(uri)
     try:
         env = await _env(db, agent, conn)
+    except SetupReadError:
+        raise
     except Exception as exc:
         logger.warning(
             "guardrail setup read has no launch environment: %s on %s",

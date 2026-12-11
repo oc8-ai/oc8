@@ -104,6 +104,10 @@
       "de": "es wurde kein Beispiel-Datensatz gefunden",
       "en": "no example record was found"
     },
+    "personal_login": {
+      "de": "der Agent liest mit dem eigenen Login der jeweiligen Person, also gibt es keinen einen Login zum Testen",
+      "en": "the agent reads with each person's own login, so there is no single login to test with"
+    },
     "refused": {
       "de": "die Verbindung hat das Lesen abgelehnt",
       "en": "the connection refused the read"

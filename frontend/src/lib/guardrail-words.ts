@@ -123,6 +123,11 @@ export const TEST_FAILURE_WORDS: Readonly<Record<string, Words>> = {
     t("the test did not cover every condition", "der Test hat nicht jede Bedingung geprüft"),
   no_example: (t) => t("no example record was found", "es wurde kein Beispiel-Datensatz gefunden"),
   refused: (t) => t("the connection refused the read", "die Verbindung hat das Lesen abgelehnt"),
+  personal_login: (t) =>
+    t(
+      "the agent reads with each person's own login, so there is no single login to test with",
+      "der Agent liest mit dem eigenen Login der jeweiligen Person, also gibt es keinen einen Login zum Testen",
+    ),
   missing: (t) => t("the field is missing from the record", "das Feld fehlt im Datensatz"),
   type: (t) =>
     t(
@@ -182,6 +187,11 @@ export const BROWSER_WORDS: Readonly<Record<string, Words>> = {
     ),
   read_not_allowed: (t) =>
     t("The agent may not make this read on its own", "Dieses Lesen darf der Agent nicht selbst"),
+  personal_login: (t) =>
+    t(
+      "The agent reads with each person's own login, so there is no single login to test with",
+      "Der Agent liest mit dem eigenen Login der jeweiligen Person, also gibt es keinen einen Login zum Testen",
+    ),
   read_failed: (t) => t("The connection did not answer", "Die Verbindung hat nicht geantwortet"),
   invalid_check_path: (t) =>
     t("The field cannot be read like this", "So lässt sich das Feld nicht lesen"),

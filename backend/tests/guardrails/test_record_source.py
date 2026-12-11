@@ -805,6 +805,9 @@ async def test_a_refused_read_fails_and_a_failed_read_waits(
     _reads(monkeypatch, get_record=SetupReadRefused("get_record"))
     test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
     assert test is not None and (test.ok, test.reason) == (False, "refused")
+    _reads(monkeypatch, get_record=SetupReadRefused("odoo", reason="personal_login"))
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
+    assert test is not None and (test.ok, test.reason) == (False, "personal_login")
     _reads(monkeypatch, get_record=SetupReadFailed("timeout"))
     assert await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412) is None
     _reads(monkeypatch, get_record="not json")

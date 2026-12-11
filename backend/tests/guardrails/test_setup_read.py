@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -276,4 +277,154 @@ async def test_setup_read_resource_needs_the_connection_assigned(
         await db.flush()
         with pytest.raises(SetupReadRefused):
             await setup_read_resource(db, agent, connection="odoo", uri="odoo://x/fields")
+    assert pool.calls == []
+
+
+# -- the login a run would use (owner rule F4) -------------------------------------
+
+ODOO_CFG: dict[str, Any] = {
+    "_plugin_name": "odoo_mcp",
+    "_connection_key": "primary",
+    "command": "uv",
+    "args": ["tool", "run", "mcp-server-odoo"],
+    "env": {},
+    "secret_env": {},
+}
+
+
+@pytest.fixture
+def login_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The plugins on disk (Odoo is a login integration) and a key for the
+    logins' stored secrets."""
+    import base64
+    from pathlib import Path
+
+    from oc8 import config
+
+    monkeypatch.setenv("OC8_CAPAS_PATH", str(Path(__file__).resolve().parents[3] / "capas"))
+    config.get_settings.cache_clear()
+    settings = config.get_settings()
+    monkeypatch.setattr(
+        settings, "secret_kek", base64.b64encode(bytes(range(32))).decode(), raising=False
+    )
+    yield
+    config.get_settings.cache_clear()
+
+
+async def _login_world(
+    app_session: AppSessionFactory, *, shared: bool = False
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
+    """An agent with Odoo (a login integration): the department's own row
+    (`shared`: the organisation's one consolidated row instead), and one
+    complete organisation login "erp-bot" with its password stored. Returns
+    the tenant, the agent, the department and the login."""
+    from oc8.secrets.service import store_secret
+    from tests.connections.helpers import enable_plugin_row
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept = m.Department(tenant_id=tenant, name="Buchhaltung", frame={"tools": {"odoo": RW}})
+        db.add(dept)
+        await db.flush()
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                department_id=None if shared else dept.id,
+                name="odoo",
+                server_url="",
+                transport="stdio",
+                connected=True,
+                config=dict(ODOO_CFG),
+            )
+        )
+        cred = m.Credential(
+            tenant_id=tenant,
+            name="ERP bot",
+            credential_type="odoo_login",
+            field_values={"url": "https://erp.acme.test", "username": "erp-bot", "database": "erp"},
+            secret_refs={},
+        )
+        db.add(cred)
+        await db.flush()
+        cred.secret_refs = {"password": f"credential/{cred.id}/password"}
+        await store_secret(
+            db,
+            tenant_id=tenant,
+            name=f"credential/{cred.id}/password",
+            value="pw",
+            kind="credential",
+        )
+        agent = m.Agent(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Bea",
+            narrowing={"tools": {"odoo": dict(RW)}},
+            definition={},
+        )
+        db.add(agent)
+        await db.flush()
+        ids = (tenant, agent.id, dept.id, cred.id)
+    await enable_plugin_row(app_session, tenant, "odoo_mcp")
+    return ids
+
+
+async def _read(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID) -> str:
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        return await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+
+
+@pytest.mark.usefixtures("login_settings")
+@pytest.mark.parametrize("shared", [False, True])
+async def test_setup_read_uses_the_agents_fixed_login(
+    app_session: AppSessionFactory, pool: _Pool, shared: bool
+) -> None:
+    """An access row fixed to one login: the read acts with that login, as
+    the agent's runs do -- on the department's row and on the organisation's
+    consolidated one."""
+    tenant, agent_id, _dept, cred = await _login_world(app_session, shared=shared)
+    async with app_session(tenant) as db:
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                tool_key="odoo",
+                mode="fixed",
+                credential_id=cred,
+                set_with_manage=True,
+            )
+        )
+    await _read(app_session, tenant, agent_id)
+    [(_conn_id, kwargs)] = pool.calls
+    assert (kwargs["env"]["ODOO_USER"], kwargs["env"]["ODOO_PASSWORD"]) == ("erp-bot", "pw")
+
+
+@pytest.mark.usefixtures("login_settings")
+async def test_setup_read_uses_the_login_the_department_chose(
+    app_session: AppSessionFactory, pool: _Pool
+) -> None:
+    tenant, agent_id, dept, cred = await _login_world(app_session)
+    async with app_session(tenant) as db:
+        db.add(m.CredentialDepartment(tenant_id=tenant, credential_id=cred, department_id=dept))
+    await _read(app_session, tenant, agent_id)
+    [(_conn_id, kwargs)] = pool.calls
+    assert (kwargs["env"]["ODOO_USER"], kwargs["env"]["ODOO_URL"]) == (
+        "erp-bot",
+        "https://erp.acme.test",
+    )
+
+
+@pytest.mark.usefixtures("login_settings")
+async def test_setup_read_refuses_an_agent_that_acts_with_each_persons_login(
+    app_session: AppSessionFactory, pool: _Pool
+) -> None:
+    """User mode: each person's own login, so no one identity to test with."""
+    tenant, agent_id, dept, cred = await _login_world(app_session)
+    async with app_session(tenant) as db:
+        db.add(m.CredentialDepartment(tenant_id=tenant, credential_id=cred, department_id=dept))
+        db.add(m.AgentToolAccess(tenant_id=tenant, agent_id=agent_id, tool_key="odoo", mode="user"))
+    with pytest.raises(SetupReadRefused) as caught:
+        await _read(app_session, tenant, agent_id)
+    assert caught.value.reason == "personal_login"
     assert pool.calls == []

@@ -29,7 +29,7 @@ describe("guardrail words", () => {
   });
 
   it("covers every code the rule editor can show", () => {
-    for (const code of ["entity_from_call", "incomplete"]) {
+    for (const code of ["entity_from_call", "incomplete", "personal_login"]) {
       expect(TEST_FAILURE_WORDS[code]).toBeDefined();
     }
     for (const code of [
@@ -47,6 +47,7 @@ describe("guardrail words", () => {
       "entity_required",
       "no_record_lookup",
       "record_unusable",
+      "personal_login",
     ]) {
       expect(BROWSER_WORDS[code]).toBeDefined();
     }

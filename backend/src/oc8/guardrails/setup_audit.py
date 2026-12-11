@@ -52,7 +52,7 @@ _setup_reads: dict[uuid.UUID, deque[float]] = {}
 #: `unknown_connection`, `unknown_tool`, `invalid_check_path`,
 #: `field_required` (record-value without a field), `not_found`,
 #: `invalid_example_id`, `no_record_condition`; a read that gave no record --
-#: `read_not_allowed`, `read_failed`, or a `RecordUnusable` reason
+#: `read_not_allowed`, `personal_login`, `read_failed`, or a `RecordUnusable` reason
 #: (`id_mismatch`, `unparseable`, `entity_from_call`, ...); for record-fields
 #: also `no_schema_resource`, `entity_required`, `unusable`
 #: (`record_source.FieldOptionsRead`) and, from the Copilot,

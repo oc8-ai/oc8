@@ -52,7 +52,9 @@ grant never reads it (`tightening`, ruling I2).
   (`detail.failure`: `no_example`, `entity_from_call` -- the check path
   reads the entity each call names, so no example record can be chosen --,
   `missing`, `type`, `ambiguous`,
-  `id_mismatch`, `refused`, or `incomplete` for a pass whose evidence does
+  `id_mismatch`, `refused`, `personal_login` -- the agent acts with each
+  person's own login, so there is no one login to test with --, or
+  `incomplete` for a pass whose evidence does
   not name exactly the rule's record conditions). Final until the rule is
   edited or `retest`.
 
@@ -729,6 +731,7 @@ TEST_FAILURES: frozenset[str] = frozenset(
         "ambiguous",
         "id_mismatch",
         "refused",
+        "personal_login",
         "incomplete",
     }
 )

@@ -660,6 +660,8 @@ async def test_record_reads_answer_refused_and_failed_reads(
     async with _http() as c:
         _reads(monkeypatch, SetupReadRefused("get_record"))
         refused = await c.post(url, json=_read_body(), headers=_h(tenant))
+        _reads(monkeypatch, SetupReadRefused("odoo", reason="personal_login"))
+        personal = await c.post(url, json=_read_body(), headers=_h(tenant))
         _reads(monkeypatch, SetupReadFailed("timeout"))
         failed = await c.post(url, json=_read_body(), headers=_h(tenant))
         _reads(monkeypatch, {"record": {"id": 999, "amount_total": 1.0}})
@@ -668,6 +670,9 @@ async def test_record_reads_answer_refused_and_failed_reads(
         )
     assert refused.status_code == 422
     assert refused.json()["detail"] == {"error": "read_not_allowed"}
+    # Each person's own login: no one identity to read with.
+    assert personal.status_code == 422
+    assert personal.json()["detail"] == {"error": "personal_login"}
     assert failed.status_code == 502
     assert failed.json()["detail"] == {"error": "read_failed"}
     assert other.status_code == 422

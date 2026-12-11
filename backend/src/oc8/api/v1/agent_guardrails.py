@@ -62,7 +62,8 @@ or failed read is audited too; a retest as
 `agent.guardrail_rule.retested` (rule, read tools, example id, outcome).
 They answer 404 for
 an agent the caller cannot edit; 422 `read_not_allowed` for a read the
-agent may not make on its own (`SetupReadRefused`), 502 `read_failed` when
+agent may not make on its own (`SetupReadRefused`; 422 `personal_login`
+when the agent acts with each person's own login), 502 `read_failed` when
 the system did not answer, 422 `record_unusable` (`reason`) when it did not
 answer with that record (`record-value` as `record-sample`), 422
 `invalid_example_id` for a retest example that is neither an integer nor
@@ -152,7 +153,7 @@ from oc8.guardrails.setup_audit import (
     read_resource,
     take_setup_read,
 )
-from oc8.guardrails.setup_read import SetupReadFailed, SetupReadRefused
+from oc8.guardrails.setup_read import PERSONAL_LOGIN, SetupReadFailed, SetupReadRefused
 from oc8.guardrails.status import (
     InvalidExampleId,
     agent_catalog,
@@ -809,7 +810,9 @@ def _read_refused(exc: Exception) -> HTTPException:
     """The answer for a setup read that did not give the record; never the
     far system's words."""
     if isinstance(exc, SetupReadRefused):
-        return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "read_not_allowed"})
+        # `personal_login`: the agent acts with each person's own login.
+        error = PERSONAL_LOGIN if exc.reason == PERSONAL_LOGIN else "read_not_allowed"
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": error})
     if isinstance(exc, RecordUnusable):
         return HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,

@@ -7889,6 +7889,12 @@ msgstr ""
 msgid "The agent may not make this read on its own"
 msgstr ""
 
+msgid "the agent reads with each person's own login, so there is no single login to test with"
+msgstr ""
+
+msgid "The agent reads with each person's own login, so there is no single login to test with"
+msgstr ""
+
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
 

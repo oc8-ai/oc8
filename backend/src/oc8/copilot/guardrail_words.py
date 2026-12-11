@@ -116,6 +116,11 @@ TEST_FAILURE_WORDS: Final[dict[str, tuple[str, str]]] = {
     ),
     "no_example": ("es wurde kein Beispiel-Datensatz gefunden", "no example record was found"),
     "refused": ("die Verbindung hat das Lesen abgelehnt", "the connection refused the read"),
+    "personal_login": (
+        "der Agent liest mit dem eigenen Login der jeweiligen Person, also gibt es keinen "
+        "einen Login zum Testen",
+        "the agent reads with each person's own login, so there is no single login to test with",
+    ),
     "missing": ("das Feld fehlt im Datensatz", "the field is missing from the record"),
     "type": (
         "das Feld hat eine andere Art als die Regel",
