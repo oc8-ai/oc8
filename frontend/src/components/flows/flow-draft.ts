@@ -279,6 +279,52 @@ export function publishedAfter(stages: StageDraft[], index: number): string[] {
 
 const refOf = (outcome: string) => outcome.slice(0, outcome.lastIndexOf("."));
 
+/** The stages each stage waits for, as indexes, read by id and regardless
+ *  of order: an `after` entry counts when a stage has that id and its kind
+ *  has that outcome. The edges `publishedAfter` keeps once the stages are in
+ *  topological order. */
+export function stageEdges(stages: StageDraft[]): number[][] {
+  const at = new Map<string, number>();
+  stages.forEach((s, i) => {
+    if (STAGE_ID.test(s.id) && !at.has(s.id)) at.set(s.id, i);
+  });
+  return stages.map((s, i) => {
+    const from = new Set<number>();
+    for (const entry of s.after) {
+      const j = at.get(refOf(entry));
+      const outcome = entry.slice(entry.lastIndexOf(".") + 1);
+      if (j !== undefined && j !== i && STAGE_OUTCOMES[stages[j].kind].includes(outcome)) {
+        from.add(j);
+      }
+    }
+    return [...from];
+  });
+}
+
+/** The stages in an order where each comes after every stage it waits for,
+ *  otherwise as they were: a stage moves only when it must. A cycle (which
+ *  the server refuses) keeps its stages in their old order, at the end. */
+export function topoSort(stages: StageDraft[]): StageDraft[] {
+  const edges = stageEdges(stages);
+  const waiting = edges.map((from) => from.length);
+  const next = stages.map(() => [] as number[]);
+  edges.forEach((from, i) => from.forEach((j) => next[j].push(i)));
+  const placed = new Set<number>();
+  const order: number[] = [];
+  for (;;) {
+    // The first stage, in the old order, with nothing left to wait for.
+    const i = waiting.findIndex((n, k) => n === 0 && !placed.has(k));
+    if (i < 0) break;
+    placed.add(i);
+    order.push(i);
+    for (const k of next[i]) waiting[k]--;
+  }
+  stages.forEach((_, i) => {
+    if (!placed.has(i)) order.push(i);
+  });
+  return order.every((i, k) => i === k) ? stages : order.map((i) => stages[i]);
+}
+
 /** Every stage `index` waits for, theirs, and so on: what has ended before it
  *  fires (`_runs_before`), over the published edges. Stages are matched by
  *  id. */
@@ -708,6 +754,35 @@ export function flowProblems(
   return problems;
 }
 
+// The spec fields the draft models, per level: everything else is `extra`.
+// `extra` is filtered by these before it is written back, so it can never add
+// or override one, even one the draft writes only sometimes (`after`,
+// `condition`, `retries`, ...).
+const SPEC_KEYS = ["id", "version", "trigger", "stages"];
+const TRIGGER_KEYS = ["event", "from_department_id"];
+const STAGE_KEYS = [
+  "id",
+  "kind",
+  "after",
+  "after_all",
+  "condition",
+  "repeat",
+  "handoff",
+  "agent",
+  "for_each",
+  "approval",
+];
+const HANDOFF_KEYS = ["type", "to_department_id", "gate", "payload_map"];
+const AGENT_KEYS = ["agent_id", "instruction", "result_fields", "retries", "timeout_minutes"];
+const FOR_EACH_KEYS = [...AGENT_KEYS, "items", "max_tokens_per_item"];
+const APPROVAL_KEYS = ["department_id", "title", "detail", "expires_after_hours"];
+const REPEAT_KEYS = ["back_to", "when", "max"];
+
+/** `raw` without the fields the draft models. */
+function rest(raw: Raw | undefined, modelled: string[]): Extra {
+  return Object.fromEntries(Object.entries(raw ?? {}).filter(([k]) => !modelled.includes(k)));
+}
+
 /** Retries and time limit, left out at their defaults (none), so a stage
  *  without them publishes as before. */
 function retrySpec(r: RetryDraft): Record<string, number> {
@@ -718,8 +793,12 @@ function retrySpec(r: RetryDraft): Record<string, number> {
 }
 
 function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown> {
-  // What the draft does not model goes first: the fields it does model win.
-  const out: Record<string, unknown> = { ...stage.extra, id: stage.id, kind: stage.kind };
+  // What the draft does not model goes first, without any key it does model.
+  const out: Record<string, unknown> = {
+    ...rest(stage.extra, STAGE_KEYS),
+    id: stage.id,
+    kind: stage.kind,
+  };
   if (after.length > 0) {
     if (stage.joinAll) out.after_all = after;
     else out.after = after.length === 1 ? after[0] : after;
@@ -727,7 +806,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   if (stage.condition.trim()) out.condition = stage.condition.trim();
   if (stage.kind === "handoff") {
     out.handoff = {
-      ...stage.handoff.extra,
+      ...rest(stage.handoff.extra, HANDOFF_KEYS),
       type: stage.handoff.type.trim(),
       to_department_id: stage.handoff.toDepartmentId,
       gate: stage.handoff.gate,
@@ -738,7 +817,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
     };
   } else if (stage.kind === "agent") {
     out.agent = {
-      ...stage.agent.extra,
+      ...rest(stage.agent.extra, AGENT_KEYS),
       agent_id: stage.agent.agentId,
       instruction: stage.agent.instruction,
       result_fields: toResultFields(stage.agent.fields),
@@ -746,7 +825,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
     };
   } else if (stage.kind === "for_each") {
     out.for_each = {
-      ...stage.forEach.extra,
+      ...rest(stage.forEach.extra, FOR_EACH_KEYS),
       agent_id: stage.forEach.agentId,
       items: stage.forEach.items.trim(),
       instruction: stage.forEach.instruction,
@@ -759,7 +838,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
     };
   } else {
     out.approval = {
-      ...stage.approval.extra,
+      ...rest(stage.approval.extra, APPROVAL_KEYS),
       department_id: stage.approval.departmentId,
       title: stage.approval.title.trim(),
       detail: stage.approval.detail,
@@ -769,7 +848,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   // Only a stage with a rule carries one, so other specs publish as before.
   if (stage.repeat) {
     out.repeat = {
-      ...stage.repeat.extra,
+      ...rest(stage.repeat.extra, REPEAT_KEYS),
       back_to: stage.repeat.backTo,
       when: stage.repeat.when,
       max: stage.repeat.max,
@@ -793,11 +872,11 @@ export function buildFlowSpec(
   version: string,
 ): Record<string, unknown> {
   return {
-    ...form.extra,
+    ...rest(form.extra, SPEC_KEYS),
     id: form.id,
     version,
     trigger: {
-      ...form.triggerExtra,
+      ...rest(form.triggerExtra, TRIGGER_KEYS),
       event: form.event.trim(),
       from_department_id: form.fromDepartmentId,
     },
@@ -812,11 +891,6 @@ const asRaw = (v: unknown): Raw => (isRaw(v) ? v : {});
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const strings = (v: unknown): string[] =>
   typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-
-/** `raw` without the fields the draft models. */
-function rest(raw: Raw, modelled: string[]): Extra {
-  return Object.fromEntries(Object.entries(raw).filter(([k]) => !modelled.includes(k)));
-}
 
 /** Retries and time limit as the form holds them: 0 and empty for none. */
 function retryDraft(raw: Raw): RetryDraft {
@@ -837,18 +911,7 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
   stage.joinAll = raw.after_all != null;
   stage.after = strings(stage.joinAll ? raw.after_all : raw.after);
   stage.condition = text(raw.condition);
-  stage.extra = rest(raw, [
-    "id",
-    "kind",
-    "after",
-    "after_all",
-    "condition",
-    "repeat",
-    "handoff",
-    "agent",
-    "for_each",
-    "approval",
-  ]);
+  stage.extra = rest(raw, STAGE_KEYS);
   // Only the stage's own kind carries a body (`Stage._check_shape`).
   const body = asRaw(raw[stage.kind]);
   if (stage.kind === "handoff") {
@@ -859,7 +922,7 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
       payloadMap: Object.fromEntries(
         Object.entries(asRaw(body.payload_map)).map(([k, v]) => [k, text(v)]),
       ),
-      extra: rest(body, ["type", "to_department_id", "gate", "payload_map"]),
+      extra: rest(body, HANDOFF_KEYS),
     };
   } else if (stage.kind === "agent") {
     stage.agent = {
@@ -868,7 +931,7 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
       instruction: text(body.instruction),
       fields: resultFieldDrafts(body.result_fields),
       ...retryDraft(body),
-      extra: rest(body, ["agent_id", "instruction", "result_fields", "retries", "timeout_minutes"]),
+      extra: rest(body, AGENT_KEYS),
     };
   } else if (stage.kind === "for_each") {
     const items = text(body.items);
@@ -883,15 +946,7 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
       ...retryDraft(body),
       maxTokensPerItem:
         typeof body.max_tokens_per_item === "number" ? String(body.max_tokens_per_item) : "",
-      extra: rest(body, [
-        "agent_id",
-        "items",
-        "instruction",
-        "result_fields",
-        "retries",
-        "timeout_minutes",
-        "max_tokens_per_item",
-      ]),
+      extra: rest(body, FOR_EACH_KEYS),
     };
   } else {
     stage.approval = {
@@ -902,7 +957,7 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
         typeof body.expires_after_hours === "number"
           ? body.expires_after_hours
           : DEFAULT_EXPIRY_HOURS,
-      extra: rest(body, ["department_id", "title", "detail", "expires_after_hours"]),
+      extra: rest(body, APPROVAL_KEYS),
     };
   }
   if (isRaw(raw.repeat)) {
@@ -911,14 +966,14 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
       backTo: text(r.back_to),
       when: text(r.when),
       max: typeof r.max === "number" ? r.max : DEFAULT_REPEAT_MAX,
-      extra: rest(r, ["back_to", "when", "max"]),
+      extra: rest(r, REPEAT_KEYS),
     };
   }
   return stage;
 }
 
 /** A published spec as the form edits it, the inverse of `buildFlowSpec`:
- *  stages in spec order, and every field the form does not model kept in
+ *  stages in spec order (moved only where a stage waits for a later one), and every field the form does not model kept in
  *  `extra` (spec, trigger, stage and body) so publishing it again drops
  *  nothing. */
 export function specToDraft(spec: Raw): {
@@ -936,9 +991,11 @@ export function specToDraft(spec: Raw): {
       fromDepartmentId: text(trigger.from_department_id),
       event: text(trigger.event),
     },
-    stages: stages.map((s, i) => stageFromSpec(asRaw(s), i)),
-    extra: rest(spec, ["id", "version", "trigger", "stages"]),
-    triggerExtra: rest(trigger, ["event", "from_department_id"]),
+    // A spec may list a stage before one it waits for; `publishedAfter`
+    // keeps only edges to earlier stages, so sort or lose those edges.
+    stages: topoSort(stages.map((s, i) => stageFromSpec(asRaw(s), i))),
+    extra: rest(spec, SPEC_KEYS),
+    triggerExtra: rest(trigger, TRIGGER_KEYS),
   };
 }
 
