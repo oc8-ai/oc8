@@ -72,9 +72,19 @@ export function clearFlowDraft(key: string): void {
 }
 
 /** Whether two drafts are the same edit: stage keys aside, which differ
- *  between page loads. */
-export function sameDraft(a: EditorDraft, b: EditorDraft): boolean {
+ *  between page loads, and the positions of the `published` stages, which
+ *  are saved to the flow as they move (no publish needed). */
+export function sameDraft(
+  a: EditorDraft,
+  b: EditorDraft,
+  published: readonly string[] = [],
+): boolean {
+  const saved = new Set(published);
   const plain = (d: EditorDraft) =>
-    JSON.stringify({ ...d, stages: d.stages.map((s) => ({ ...s, key: "" })) });
+    JSON.stringify({
+      ...d,
+      stages: d.stages.map((s) => ({ ...s, key: "" })),
+      layout: Object.fromEntries(Object.entries(d.layout).filter(([id]) => !saved.has(id))),
+    });
   return plain(a) === plain(b);
 }

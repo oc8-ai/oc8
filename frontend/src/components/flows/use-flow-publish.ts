@@ -84,7 +84,9 @@ export function useFlowPublish({
   const [collision, setCollision] = useState(false);
   const [offer, setOffer] = useState<RestoreOffer | null>(null);
   const [checked, setChecked] = useState(draftKey === null);
-  const dirty = useMemo(() => !sameDraft(draft, loaded), [draft, loaded]);
+  // A published stage's move is saved to the flow by itself: not a change
+  // to publish, keep or warn about.
+  const dirty = useMemo(() => !sameDraft(draft, loaded, base.ids), [draft, loaded, base.ids]);
   const version = flowId ? nextVersion(base.semver, base.versionCount) : "1.0.0";
 
   // What leaving the page keeps: read by the unload and unmount handlers.
@@ -98,7 +100,7 @@ export function useFlowPublish({
   useEffect(() => {
     if (!draftKey) return;
     const kept = readFlowDraft(draftKey);
-    if (kept && sameDraft(kept.draft, loaded)) clearFlowDraft(draftKey);
+    if (kept && sameDraft(kept.draft, loaded, base.ids)) clearFlowDraft(draftKey);
     else if (kept) setOffer(kept);
     setChecked(true);
     // Read once per key: `loaded` is the draft as the editor opened.

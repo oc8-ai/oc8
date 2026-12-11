@@ -362,6 +362,40 @@ describe("The draft kept in this browser", () => {
   });
 });
 
+describe("Moving stages", () => {
+  const unload = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it("counts a published stage's move as no unpublished change", async () => {
+    const onDirtyChange = vi.fn();
+    edit({ onDirtyChange });
+    await node("order");
+    // Every stage here is published: arranging moves them all.
+    fireEvent.click(screen.getByRole("button", { name: "Auto-arrange" }));
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 2000 });
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+    expect(unload()).toBe(false);
+    await waitForSave();
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("counts a move of a stage not yet published as a change", async () => {
+    const onDirtyChange = vi.fn();
+    const key = flowDraftKey("t1", "u1", null)!;
+    render(<FlowEditor initial={opened()} draftKey={key} onDirtyChange={onDirtyChange} />, {
+      wrapper,
+    });
+    await node("order");
+    fireEvent.click(screen.getByRole("button", { name: "Auto-arrange" }));
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
+    expect(unload()).toBe(true);
+    expect(stored(key).layout).not.toEqual(saved);
+  });
+});
+
 describe("Signing out with the editor open", () => {
   it("writes no draft back and lets the page go", async () => {
     edit();
