@@ -558,11 +558,19 @@ async def test_a_call_that_will_not_unwind_is_left_its_session_and_the_run_ends_
                 async with app_session(TENANT) as other:
                     closed = await other.get(m.AgentRun, run_id)
                     seen["state_while_unwinding"] = closed.state if closed else None
+                # Every way back into the abandoned session is refused: a
+                # first statement, a second one, a commit.
+                for attempt in ("first", "second"):
+                    try:
+                        await db.execute(sql_text("SELECT 1"))
+                        seen[f"{attempt}_statement_ran"] = True
+                    except Exception:
+                        seen[f"{attempt}_statement_ran"] = False
                 try:
-                    await db.execute(sql_text("SELECT 1"))
-                    seen["old_session_usable"] = True
+                    await db.commit()
+                    seen["commit_ran"] = True
                 except Exception:
-                    seen["old_session_usable"] = False
+                    seen["commit_ran"] = False
                 seen["unwound"] = True
                 raise
             raise AssertionError("unreachable")
@@ -578,7 +586,9 @@ async def test_a_call_that_will_not_unwind_is_left_its_session_and_the_run_ends_
 
     assert seen == {
         "state_while_unwinding": RunState.INTERRUPTED.value,
-        "old_session_usable": False,
+        "first_statement_ran": False,
+        "second_statement_ran": False,
+        "commit_ran": False,
         "unwound": True,
     }
     assert "run.force_stop.call_did_not_unwind" in await _audit_actions(app_session, TENANT, run_id)
@@ -686,3 +696,119 @@ async def test_a_run_that_committed_mid_run_is_stopped_without_waiting_out_the_c
     async with app_session(TENANT) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None and run.state == RunState.INTERRUPTED.value
+
+
+async def test_a_call_that_never_ends_is_let_go_after_the_teardown_cap(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An abandoned call that never ends does not pin the worker: after the
+    teardown cap the executor lets it go, held so it is not collected."""
+    from oc8.runtime import executor as ex
+
+    monkeypatch.setattr(ex, "FORCE_POLL_SECONDS", 0.2)
+    monkeypatch.setattr(ex, "FORCE_UNWIND_SECONDS", 0.2)
+    monkeypatch.setattr(ex, "FORCE_TEARDOWN_SECONDS", 0.3)
+    run_id, _agent = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    entered = asyncio.Event()
+    stuck = asyncio.Event()
+
+    class _NeverEnds:
+        async def execute(self, db: Any, **kw: Any) -> RunResult:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stuck.set()
+                await asyncio.Event().wait()  # a teardown that hangs
+            raise AssertionError("unreachable")
+
+    before = set(ex._DETACHED)
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=_NeverEnds()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        await _record_cancel(app_session, TENANT, run_id, force=True)
+        await asyncio.wait_for(asyncio.shield(worker), timeout=10)
+        assert stuck.is_set()
+        let_go = ex._DETACHED - before
+        assert len(let_go) == 1
+    finally:
+        if not worker.done():
+            worker.cancel()
+        for call in ex._DETACHED - before:
+            call.cancel()
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+
+
+async def test_a_shutdown_during_the_unwind_does_not_cancel_the_call_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The executor cancelled while the aborted call unwinds: the call is not
+    cancelled a second time, and is waited for only up to the teardown cap."""
+    from types import SimpleNamespace
+
+    from oc8.runtime import executor as ex
+
+    monkeypatch.setattr(ex, "FORCE_UNWIND_SECONDS", 5.0)
+    monkeypatch.setattr(ex, "FORCE_TEARDOWN_SECONDS", 0.3)
+    entered = asyncio.Event()
+    unwinding = asyncio.Event()
+    release = asyncio.Event()
+    cancels = 0
+
+    async def _forced(*_a: Any) -> None:
+        await entered.wait()
+
+    monkeypatch.setattr(ex, "_force_watch", _forced)
+
+    async def _work() -> None:
+        nonlocal cancels
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancels += 1
+            unwinding.set()
+            while not release.is_set():  # a teardown that takes long
+                try:
+                    await asyncio.sleep(0.05)
+                except asyncio.CancelledError:
+                    cancels += 1
+
+    fake_db: Any = SimpleNamespace(sync_session=SimpleNamespace(info={}))
+    before = set(ex._DETACHED)
+    executor = asyncio.create_task(
+        ex._until_forced(_work(), db=fake_db, tenant_id=TENANT, run_id=uuid.uuid4())
+    )
+    try:
+        await asyncio.wait_for(unwinding.wait(), timeout=5)
+        executor.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(executor, timeout=3)
+        assert cancels == 1
+        assert len(ex._DETACHED - before) == 1
+    finally:
+        release.set()
+        left = ex._DETACHED - before
+        if left:
+            await asyncio.wait(left, timeout=5)
+
+
+async def test_closing_a_forced_run_gives_up_on_a_row_still_held(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old transaction still holds the run's row: the close waits only
+    `_CLOSE_LOCK_TIMEOUT`, then leaves the run to the force sweep."""
+    from oc8.db.session import tenant_session
+    from oc8.runtime import cancellation
+
+    monkeypatch.setattr(cancellation, "_CLOSE_LOCK_TIMEOUT", "300ms")
+    run_id, _agent = await _chat_run(app_session, TENANT, state=RunState.RUNNING.value)
+    async with tenant_session(TENANT) as holder:
+        await holder.execute(select(m.AgentRun).where(m.AgentRun.id == run_id).with_for_update())
+        async with tenant_session(TENANT) as closer:
+            assert await cancellation.close_forced_run(closer, run_id) is False
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.state == RunState.RUNNING.value

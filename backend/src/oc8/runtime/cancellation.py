@@ -453,23 +453,45 @@ async def close_ownerless_forced_run(
     return True
 
 
+#: How long `close_forced_run` waits for the run's row.
+_CLOSE_LOCK_TIMEOUT: Final = "10s"
+
+
 async def close_forced_run(
     db: AsyncSession, run_id: uuid.UUID, *, extra: dict[str, Any] | None = None
 ) -> bool:
     """End a force-stopped run from a session of the caller's own, waiting for
     its row: the executor whose runtime call would not unwind after the force
     (`executor._until_forced`) abandoned the run's own session and closes the
-    run here instead. True when closed; False when it had already ended."""
+    run here instead. True when closed; False when it had already ended, or
+    its row stayed held past `_CLOSE_LOCK_TIMEOUT` (the old transaction not
+    yet gone): the force sweep (`reconcile.close_force_stopped_runs`) closes
+    it then."""
+    from sqlalchemy import text as sql_text
+    from sqlalchemy.exc import DBAPIError
+
     from oc8.runtime.states import TERMINAL, RunState
 
-    row = (
-        await db.execute(
-            select(m.AgentRun)
-            .where(m.AgentRun.id == run_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
+    try:
+        async with db.begin_nested():
+            await db.execute(
+                sql_text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _CLOSE_LOCK_TIMEOUT},
+            )
+            row = (
+                await db.execute(
+                    select(m.AgentRun)
+                    .where(m.AgentRun.id == run_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+    except DBAPIError:
+        logger.warning(
+            "run %s: its row is still held; the force sweep closes it", run_id, exc_info=True
         )
-    ).scalar_one_or_none()
+        return False
+    await db.execute(sql_text("SELECT set_config('lock_timeout', '0', true)"))
     if row is None or RunState(row.state) in TERMINAL:
         return False
     await _close_forced(db, row, extra=extra)

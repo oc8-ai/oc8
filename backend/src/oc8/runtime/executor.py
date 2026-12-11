@@ -124,9 +124,63 @@ _IN_STATEMENT_KEY: Final = "oc8_statements_in_flight"
 #: now (`_session_connection_info`), so the count read is always this
 #: session's own -- also after a commit mid-run moved it to another one.
 _SESSION_CONNECTION_KEY: Final = "oc8_connection_info"
-#: Set on a run's session once a forced stop abandoned it (`_until_forced`):
-#: the call that would not unwind may not begin anything on it any more.
+#: Set on a run's session once a forced stop abandoned it (`_until_forced`),
+#: to the executor's own task: from then on only that task may use the
+#: session -- the call that would not unwind, and anything it started, is
+#: refused (`_refuse_if_abandoned`).
 _ABANDONED_KEY: Final = "oc8_abandoned_by_force"
+#: How long an aborted call's cleanup is waited for at most -- a sandbox's
+#: last output pass and workspace save included -- before the executor lets
+#: it finish on its own (`_detach`) rather than hold the worker for ever.
+FORCE_TEARDOWN_SECONDS: Final = 300.0
+#: Calls let go of after `FORCE_TEARDOWN_SECONDS`: a strong reference until
+#: they end, so they are neither collected mid-teardown nor reported as
+#: destroyed while pending.
+_DETACHED: set[asyncio.Future[Any]] = set()
+
+
+def _detach(call: asyncio.Future[Any], run_id: uuid.UUID) -> None:
+    """Let `call` finish on its own, held and its outcome logged."""
+    _DETACHED.add(call)
+
+    def _done(fut: asyncio.Future[Any]) -> None:
+        _DETACHED.discard(fut)
+        if not fut.cancelled() and fut.exception() is not None:
+            logger.warning(
+                "run %s: a detached call ended with an error", run_id, exc_info=fut.exception()
+            )
+
+    call.add_done_callback(_done)
+    logger.warning(
+        "run %s: the aborted call is still unwinding after %ss; letting it finish on its own",
+        run_id,
+        FORCE_TEARDOWN_SECONDS,
+    )
+
+
+def _abandoned_for_caller(session: Session) -> bool:
+    """Whether `session` was abandoned by a forced stop and the caller is not
+    the executor that kept it."""
+    owner = session.info.get(_ABANDONED_KEY)
+    if owner is None:
+        return False
+    try:
+        current = asyncio.current_task()
+    except RuntimeError:
+        current = None
+    return current is not owner
+
+
+_ABANDONED_REFUSAL: Final = "this run was force-stopped; its session is closed to the call"
+
+
+def _refuse_if_abandoned(session: Session, *_args: Any) -> None:
+    if _abandoned_for_caller(session):
+        raise RuntimeError(_ABANDONED_REFUSAL)
+
+
+def _refuse_orm_execute(state: Any) -> None:
+    _refuse_if_abandoned(state.session)
 
 
 def _statement_started(conn: Any, *_args: Any) -> None:
@@ -148,8 +202,11 @@ def _connection_checked_in(_dbapi_conn: Any, record: Any) -> None:
 
 
 def _session_began(session: Session, _transaction: Any, connection: Any) -> None:
-    if session.info.get(_ABANDONED_KEY):
-        raise RuntimeError("this run was force-stopped; its session is closed to it")
+    if _abandoned_for_caller(session):
+        # The connection is already the transaction's: made unusable, so a
+        # second statement on it fails too rather than slipping through.
+        connection.invalidate()
+        raise RuntimeError(_ABANDONED_REFUSAL)
     session.info[_SESSION_CONNECTION_KEY] = connection.info
 
 
@@ -166,6 +223,10 @@ event.listen(Engine, "handle_error", _statement_failed)
 event.listen(Pool, "checkin", _connection_checked_in)
 event.listen(Session, "after_begin", _session_began)
 event.listen(Session, "after_transaction_end", _session_transaction_ended)
+# An abandoned session refuses every way in, not only a new transaction.
+event.listen(Session, "do_orm_execute", _refuse_orm_execute)
+event.listen(Session, "before_flush", _refuse_if_abandoned)
+event.listen(Session, "before_commit", _refuse_if_abandoned)
 
 
 def _statements_in_flight(db: AsyncSession) -> int:
@@ -265,6 +326,7 @@ async def _until_forced[T](
     call = asyncio.ensure_future(work)
     watch = asyncio.create_task(_force_watch(tenant_id, run_id))
     abandoned = False
+    cancelled_once = False
     try:
         await asyncio.wait({call, watch}, return_when=asyncio.FIRST_COMPLETED)
         if call.done():
@@ -277,6 +339,7 @@ async def _until_forced[T](
         else:
             logger.warning("run %s: force-stopped, aborting the call in flight", run_id)
         call.cancel()
+        cancelled_once = True
         done, _ = await asyncio.wait({call}, timeout=FORCE_UNWIND_SECONDS)
         if not done:
             logger.warning(
@@ -284,7 +347,7 @@ async def _until_forced[T](
                 run_id,
                 FORCE_UNWIND_SECONDS,
             )
-            db.sync_session.info[_ABANDONED_KEY] = True
+            db.sync_session.info[_ABANDONED_KEY] = asyncio.current_task()
             with contextlib.suppress(Exception):
                 await db.invalidate()
             abandoned = True
@@ -313,9 +376,12 @@ async def _until_forced[T](
             # call is cancelled with it and its cleanup -- a sandbox's
             # teardown, the session it still uses -- awaited before the
             # executor closes that session.
-            call.cancel()
-            with contextlib.suppress(BaseException):
-                await call
+            # Cancelled once already, it is not cut short a second time.
+            if not cancelled_once:
+                call.cancel()
+            await asyncio.wait({call}, timeout=FORCE_TEARDOWN_SECONDS)
+            if not call.done():
+                _detach(call, run_id)
 
 
 async def _session_after_force(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
@@ -398,7 +464,8 @@ async def _end_after_abandoned_call(
     with it. So the run is closed on a fresh session (its row locked again,
     the same closing writes as any forced end, the audit chain told), and
     only then is the call waited for, not cancelled a second time: a
-    sandbox's teardown runs to its end. Its errors are logged. Whatever it
+    sandbox's teardown runs to its end (at most `FORCE_TEARDOWN_SECONDS`, then
+    it is let go, `_detach`). Its errors are logged. Whatever it
     began on the old session afterwards is refused (`_session_began`) and
     rolled back here. A close that fails leaves the run to the force sweep
     (`reconcile.close_force_stopped_runs`)."""
@@ -426,8 +493,10 @@ async def _end_after_abandoned_call(
                 )
     except Exception:
         logger.exception("run %s: could not end it after its call would not unwind", run_id)
-    await asyncio.wait({leftover})
-    if not leftover.cancelled() and leftover.exception() is not None:
+    await asyncio.wait({leftover}, timeout=FORCE_TEARDOWN_SECONDS)
+    if not leftover.done():
+        _detach(leftover, run_id)
+    elif not leftover.cancelled() and leftover.exception() is not None:
         logger.warning(
             "run %s: the abandoned call ended with an error",
             run_id,
