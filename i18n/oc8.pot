@@ -89,6 +89,12 @@ msgstr ""
 msgid "{from}–{to} of {total}"
 msgstr ""
 
+msgid "{knowledge} knowledge sources not carried over — no access"
+msgstr ""
+
+msgid "{knowledge} knowledge sources, {skills} skills not carried over — no access"
+msgstr ""
+
 msgid "{label} may write content to knowledge bases"
 msgstr ""
 
@@ -132,6 +138,12 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr ""
 
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
+msgid "{rules} rules not carried over — they do not fit this department."
+msgstr ""
+
+msgid "{skills} skills not carried over — no access"
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
@@ -221,6 +233,9 @@ msgstr ""
 msgid "A cell has more than 2,000 characters."
 msgstr ""
 
+msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
+msgstr ""
+
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr ""
 
@@ -242,6 +257,12 @@ msgstr ""
 msgid "a deleting or irreversible action may only run on its own after you confirm it."
 msgstr ""
 
+msgid "A failed attempt (no result, an error, past its time limit) starts again up to 3 times; the time limit counts per attempt, only while the run is working."
+msgstr ""
+
+msgid "A failed item starts again up to 3 times; the time limit counts per item, only while its run is working."
+msgstr ""
+
 msgid "A field of the record only works for exactly one action"
 msgstr ""
 
@@ -249,6 +270,9 @@ msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
 msgid "A field's type can't change; add a new field instead."
+msgstr ""
+
+msgid "A flow runs this batch: it resumes by itself and can only be cancelled."
 msgstr ""
 
 msgid "a former member"
@@ -261,6 +285,12 @@ msgid "A guardrail for this action has not been checked yet, so it needs approva
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
+msgstr ""
+
+msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] or [{\"name\": \"a\"}, {\"name\": \"b\"}]."
+msgstr ""
+
+msgid "A list result field of an earlier agent stage; let this stage wait for it."
 msgstr ""
 
 msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
@@ -302,6 +332,9 @@ msgstr ""
 msgid "A skill needs a system this agent would not have."
 msgstr ""
 
+msgid "A start data field…"
+msgstr ""
+
 msgid "A system cannot report amounts, so it cannot take an amount limit."
 msgstr ""
 
@@ -315,6 +348,9 @@ msgid "A system needs a login chosen for this agent first. Set it up under Conne
 msgstr ""
 
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
+msgstr ""
+
+msgid "A template that fits"
 msgstr ""
 
 msgid "A transcription is already running. Try again in a moment."
@@ -692,6 +728,9 @@ msgstr ""
 msgid "Already running"
 msgstr ""
 
+msgid "Also fits"
+msgstr ""
+
 msgid "Also fits: "
 msgstr ""
 
@@ -723,6 +762,9 @@ msgid "Amount"
 msgstr ""
 
 msgid "Amount (USD)"
+msgstr ""
+
+msgid "An admin has to install this template."
 msgstr ""
 
 msgid "An agent can have at most 50 test cases."
@@ -968,6 +1010,9 @@ msgstr ""
 msgid "as the starting point"
 msgstr ""
 
+msgid "Ask an admin"
+msgstr ""
+
 msgid "Ask an admin to allow this"
 msgstr ""
 
@@ -1053,6 +1098,9 @@ msgid "at most"
 msgstr ""
 
 msgid "at most … per day"
+msgstr ""
+
+msgid "At most (times)"
 msgstr ""
 
 msgid "At most {n} entries."
@@ -1152,6 +1200,9 @@ msgid "Awaiting Approval"
 msgstr ""
 
 msgid "Back"
+msgstr ""
+
+msgid "Back to"
 msgstr ""
 
 msgid "Back to agents"
@@ -1364,10 +1415,16 @@ msgstr ""
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr ""
 
+msgid "Capa"
+msgstr ""
+
 msgid "Capa exported"
 msgstr ""
 
 msgid "Capa name"
+msgstr ""
+
+msgid "Capa templates"
 msgstr ""
 
 msgid "Capability"
@@ -1733,6 +1790,9 @@ msgstr ""
 msgid "Confirm rollback"
 msgstr ""
 
+msgid "Confirm the copy"
+msgstr ""
+
 msgid "Confirm your sign-in"
 msgstr ""
 
@@ -2021,6 +2081,9 @@ msgstr ""
 msgid "Could not disable."
 msgstr ""
 
+msgid "Could not download the table"
+msgstr ""
+
 msgid "Could not duplicate the skill."
 msgstr ""
 
@@ -2031,6 +2094,9 @@ msgid "Could not finish onboarding"
 msgstr ""
 
 msgid "Could not hire agent"
+msgstr ""
+
+msgid "Could not install the template"
 msgstr ""
 
 msgid "Could not link this credential"
@@ -2322,6 +2388,9 @@ msgid "Couldn't save guardrails"
 msgstr ""
 
 msgid "Couldn't save instructions"
+msgstr ""
+
+msgid "Couldn't save sharing"
 msgstr ""
 
 msgid "Couldn't save the test case"
@@ -2978,6 +3047,9 @@ msgstr ""
 msgid "e.g. Legal & Compliance"
 msgstr ""
 
+msgid "e.g. lines"
+msgstr ""
+
 msgid "e.g. max"
 msgstr ""
 
@@ -3000,6 +3072,9 @@ msgid "e.g. Work laptop"
 msgstr ""
 
 msgid "Each code works once. Store them somewhere safe — you will not see them again."
+msgstr ""
+
+msgid "Each item of the list has these fields (1 to 10):"
 msgstr ""
 
 msgid "Each member can get a private department of their own. Admins see only who owns one and how many agents it holds, never its content."
@@ -3290,6 +3365,9 @@ msgstr ""
 msgid "execution environment"
 msgstr ""
 
+msgid "Existing agents"
+msgstr ""
+
 msgid "Existing personal departments"
 msgstr ""
 
@@ -3431,6 +3509,9 @@ msgstr ""
 msgid "Filter:"
 msgstr ""
 
+msgid "Find a price for {{item.article}}."
+msgstr ""
+
 msgid "Find more integrations under Capas →"
 msgstr ""
 
@@ -3483,6 +3564,9 @@ msgid "Follow default"
 msgstr ""
 
 msgid "Follow source permissions"
+msgstr ""
+
+msgid "For each item"
 msgstr ""
 
 msgid "For everything that changes something, you decide: on its own, only with approval, or never. Reading is always allowed."
@@ -3543,6 +3627,9 @@ msgid "From scratch"
 msgstr ""
 
 msgid "From scratch or from a template?"
+msgstr ""
+
+msgid "From scratch or one of {count} agents"
 msgstr ""
 
 msgid "From scratch or one of {count} templates"
@@ -3612,6 +3699,15 @@ msgid "Give the flow a name with letters or digits."
 msgstr ""
 
 msgid "Give this tool a name."
+msgstr ""
+
+msgid "go back 1 to 5 times."
+msgstr ""
+
+msgid "Go back on…"
+msgstr ""
+
+msgid "go back only to a stage this one waits for (Starts after), directly or through others."
 msgstr ""
 
 msgid "Go to my work"
@@ -3902,6 +3998,9 @@ msgstr ""
 msgid "Install"
 msgstr ""
 
+msgid "Install and use as template"
+msgstr ""
+
 msgid "Install oc8"
 msgstr ""
 
@@ -3927,6 +4026,9 @@ msgid "Instance not yet initialized. Please complete setup."
 msgstr ""
 
 msgid "Instruction"
+msgstr ""
+
+msgid "Instruction per item"
 msgstr ""
 
 msgid "Instructions"
@@ -3974,13 +4076,22 @@ msgstr ""
 msgid "It takes effect when you publish this version."
 msgstr ""
 
+msgid "Item"
+msgstr ""
+
+msgid "Items"
+msgstr ""
+
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
 msgstr ""
 
 msgid "its model configuration"
 msgstr ""
 
-msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent and for-each stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr ""
 
 msgid "Its runs then use the creator's personal accounts. Anyone who can reach this trigger can start them."
@@ -4155,6 +4266,9 @@ msgid "Link your own Telegram or WhatsApp so approvals reach you there. This is 
 msgstr ""
 
 msgid "Linked in this tenant"
+msgstr ""
+
+msgid "List"
 msgstr ""
 
 msgid "Listening"
@@ -4382,6 +4496,9 @@ msgstr ""
 msgid "Max tokens must be a positive whole number"
 msgstr ""
 
+msgid "Max tokens per item"
+msgstr ""
+
 msgid "Max. active follow-ups per person"
 msgstr ""
 
@@ -4469,6 +4586,9 @@ msgstr ""
 msgid "Model updated"
 msgstr ""
 
+msgid "Model: {model}"
+msgstr ""
+
 msgid "models"
 msgstr ""
 
@@ -4542,6 +4662,9 @@ msgid "My Copilot"
 msgstr ""
 
 msgid "My personal assistants"
+msgstr ""
+
+msgid "My personal department"
 msgstr ""
 
 msgid "My work"
@@ -4751,10 +4874,16 @@ msgstr ""
 msgid "No activity yet for this agent."
 msgstr ""
 
+msgid "No agent matches your search."
+msgstr ""
+
 msgid "No agents match your filters."
 msgstr ""
 
 msgid "No agents outside a selected department."
+msgstr ""
+
+msgid "No agents yet that you can use as a template."
 msgstr ""
 
 msgid "No API keys yet."
@@ -5096,6 +5225,12 @@ msgstr ""
 msgid "no version"
 msgstr ""
 
+msgid "No, let's start from scratch."
+msgstr ""
+
+msgid "No, start from scratch"
+msgstr ""
+
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
@@ -5405,6 +5540,9 @@ msgstr ""
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr ""
 
+msgid "Only if: {condition}"
+msgstr ""
+
 msgid "Only if: {text}"
 msgstr ""
 
@@ -5475,6 +5613,9 @@ msgid "Open"
 msgstr ""
 
 msgid "Open approvals"
+msgstr ""
+
+msgid "Open batch"
 msgstr ""
 
 msgid "Open guardrails →"
@@ -5555,6 +5696,9 @@ msgstr ""
 msgid "organisation account"
 msgstr ""
 
+msgid "Organisation default"
+msgstr ""
+
 msgid "Organisation ID"
 msgstr ""
 
@@ -5583,6 +5727,9 @@ msgid "Other answer"
 msgstr ""
 
 msgid "Others"
+msgstr ""
+
+msgid "Others in your organisation see this agent as a template and can create a copy. They see its instructions and its persona — not your logins, your memory or your history. The published version is what gets copied."
 msgstr ""
 
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
@@ -5699,10 +5846,25 @@ msgstr ""
 msgid "Paused by a person."
 msgstr ""
 
+msgid "Paused: the agent is paused, its budget is used up"
+msgstr ""
+
+msgid "Paused: the budget is used up"
+msgstr ""
+
+msgid "Paused: the organisation can't run agents right now"
+msgstr ""
+
 msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
 msgstr ""
 
+msgid "Paused: this agent's budget is used up. Raise the budget; the flow then resumes it by itself."
+msgstr ""
+
 msgid "Paused: this organisation can't run agents right now."
+msgstr ""
+
+msgid "Paused: token cap reached"
 msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
@@ -5862,6 +6024,9 @@ msgid "Preparing a summary"
 msgstr ""
 
 msgid "Preparing the workspace"
+msgstr ""
+
+msgid "Preselected: {model}, the model “{agent}” runs on."
 msgstr ""
 
 msgid "Preset saved"
@@ -6425,6 +6590,9 @@ msgstr ""
 msgid "Resume"
 msgstr ""
 
+msgid "Retries"
+msgstr ""
+
 msgid "Retry"
 msgstr ""
 
@@ -6570,6 +6738,9 @@ msgid "Runs"
 msgstr ""
 
 msgid "Runs on this server, no API key needed."
+msgstr ""
+
+msgid "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start."
 msgstr ""
 
 msgid "Runs, durations, and waiting time across the tenant."
@@ -6974,6 +7145,9 @@ msgstr ""
 msgid "Share account"
 msgstr ""
 
+msgid "Share as an agent template with the organisation"
+msgstr ""
+
 msgid "Share dashboard"
 msgstr ""
 
@@ -6987,6 +7161,9 @@ msgid "Share this reset link"
 msgstr ""
 
 msgid "Share your account with this agent?"
+msgstr ""
+
+msgid "Shared"
 msgstr ""
 
 msgid "Shared memory & private stores."
@@ -7083,6 +7260,9 @@ msgid "Shown without scripts: the preview setting could not be read."
 msgstr ""
 
 msgid "Shown without scripts: this page could not be read safely."
+msgstr ""
+
+msgid "Shows the first 50 rows, long texts shortened. The download has every row in full."
 msgstr ""
 
 msgid "Shows the reasoning-level control in chats on this model and sends the chosen level to the provider."
@@ -7289,7 +7469,7 @@ msgstr ""
 msgid "Stages"
 msgstr ""
 
-msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgid "Stages hand work to a department, run an agent (once or for each item of a list), or ask a department yes or no. A stage without a predecessor starts with the run."
 msgstr ""
 
 msgid "Standalone agents"
@@ -7424,6 +7604,9 @@ msgstr ""
 msgid "Suggested rules were added for Independent -- review them on the agent's page under \"Was darf er?\"."
 msgstr ""
 
+msgid "Suggested template"
+msgstr ""
+
 msgid "Summarise this"
 msgstr ""
 
@@ -7551,6 +7734,9 @@ msgid "Temperature"
 msgstr ""
 
 msgid "Temperature must be a number"
+msgstr ""
+
+msgid "Template"
 msgstr ""
 
 msgid "Temporary — not saved"
@@ -7838,6 +8024,9 @@ msgstr ""
 msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
 msgstr ""
 
+msgid "The copy brings no triggers."
+msgstr ""
+
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr ""
 
@@ -8081,7 +8270,16 @@ msgstr ""
 msgid "The source did not answer. Try again."
 msgstr ""
 
+msgid "The stage it goes back to and everything after it run again as a new round; after the last round the outcome counts as usual. Inside that round {{repeat.reason}}, {{repeat.round}} and {{repeat.previous}} say why, which round, and what the stage handed back last time."
+msgstr ""
+
+msgid "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over."
+msgstr ""
+
 msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
+msgid "The start value is a JSON list: [\"a\", \"b\"] or [{\"name\": \"a\"}]. 1 to 1000 items."
 msgstr ""
 
 msgid "The status of an agent handoff changed."
@@ -8204,6 +8402,9 @@ msgstr ""
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
+msgid "This agent changed while you were looking at it. Please review it again."
+msgstr ""
+
 msgid "This agent has no published versions yet."
 msgstr ""
 
@@ -8217,6 +8418,9 @@ msgid "This agent hasn't written any memories yet."
 msgstr ""
 
 msgid "This agent is archived."
+msgstr ""
+
+msgid "This agent is no longer available as a template."
 msgstr ""
 
 msgid "This agent only"
@@ -8585,6 +8789,9 @@ msgstr ""
 msgid "Time"
 msgstr ""
 
+msgid "Time limit (minutes)"
+msgstr ""
+
 msgid "Times in"
 msgstr ""
 
@@ -8853,6 +9060,9 @@ msgid "Unknown person"
 msgstr ""
 
 msgid "Unknown widget type"
+msgstr ""
+
+msgid "Unless you pick one, the copy runs on the organisation's default model."
 msgstr ""
 
 msgid "Unnamed department"
@@ -9248,6 +9458,9 @@ msgstr ""
 msgid "Webhook removed"
 msgstr ""
 
+msgid "Webhook, with a new address"
+msgstr ""
+
 msgid "Week"
 msgstr ""
 
@@ -9329,6 +9542,9 @@ msgstr ""
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr ""
 
+msgid "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts."
+msgstr ""
+
 msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
 msgstr ""
 
@@ -9389,6 +9605,9 @@ msgstr ""
 msgid "which systems it uses"
 msgstr ""
 
+msgid "who can start from this agent"
+msgstr ""
+
 msgid "Who is this agent?"
 msgstr ""
 
@@ -9417,6 +9636,9 @@ msgid "With approval"
 msgstr ""
 
 msgid "With approval under conditions"
+msgstr ""
+
+msgid "With triggers"
 msgstr ""
 
 msgid "within … days"
@@ -9498,6 +9720,9 @@ msgid "Yes, cancel batch"
 msgstr ""
 
 msgid "Yes, remove them"
+msgstr ""
+
+msgid "Yes, use as template"
 msgstr ""
 
 msgid "Yes, without approval"
@@ -9702,6 +9927,15 @@ msgid "Your own answer replaces the ticked options."
 msgstr ""
 
 msgid "Your password"
+msgstr ""
+
+msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."
+msgstr ""
+
+msgid "Your personal department is open. Loading what the copy brings there …"
+msgstr ""
+
+msgid "Your personal department is opened at the last step. Then you see what the copy of “{agent}” brings there — its triggers, logins and instructions — and confirm the hire."
 msgstr ""
 
 msgid "Your pins were not saved. Try again."

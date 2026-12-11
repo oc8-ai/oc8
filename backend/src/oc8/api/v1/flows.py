@@ -7,23 +7,47 @@ import datetime as dt
 import hashlib
 import json
 import uuid
-from typing import Annotated, Any
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import and_, func, select
 
 from oc8 import models as m
-from oc8.agents.repo import RunReach, runnable_agent_clause, start_reach
+from oc8.agents.repo import (
+    RunReach,
+    resolve_run_reach,
+    run_reachable_agent_ids,
+    runnable_agent_clause,
+    start_reach,
+)
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
-from oc8.approvals.repo import decided_flow_cards
+from oc8.api.v1.agent_batches import _safe_filename, batch_results, results_response
+from oc8.approvals.repo import decided_flow_cards, visible_flow_cards
+from oc8.audit import append_event
 from oc8.auth.principal import Principal
-from oc8.authz.authority import authority_for_member
-from oc8.authz.permissions import FLOW, MANAGE, RUN_START, VIEW, perm
+from oc8.authz.authority import authority_for_member, authority_for_principal
+from oc8.authz.permissions import FLOW, MANAGE, RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
 from oc8.collab.flow_agent_stage import check_start_reach
-from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, stage_state
+from oc8.collab.flow_context import (
+    HISTORY_KEY,
+    REPEAT_KEY,
+    STARTER_TOKEN_ROLE_KEY,
+    attempt_of,
+    round_of,
+    stage_state,
+)
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
-from oc8.collab.flow_spec import FlowSpec, FlowSpecError, parse_flow_spec
+from oc8.collab.flow_for_each_stage import ITEMS_COUNT_KEY
+from oc8.collab.flow_spec import (
+    FlowSpec,
+    FlowSpecError,
+    Stage,
+    parse_flow_spec,
+    repeat_rule_of,
+)
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.runtime.registry import rehearsal_runtime_clause
 from oc8.schemas.base import CamelModel
@@ -44,6 +68,39 @@ class FlowVersionDTO(CamelModel):
     flow_id: str
     name: str
     semver: str
+
+
+class FlowStageRepeatDTO(CamelModel):
+    """A stage's repeat rule (from the spec): when it ends with `when`, the
+    run goes back to `back_to`, at most `max` times."""
+
+    back_to: str
+    when: str
+    max: int
+
+
+class FlowStageRoundDTO(CamelModel):
+    """An earlier round of a stage, as it ended when the run went back.
+
+    `reason` is why that round sent the run back (on the stage whose rule
+    did): an agent or for-each stage's error, shown like its `error`; an
+    approval's note only to a reader who may see its card, like the
+    `decision*` fields of an approval stage's round."""
+
+    round: int
+    status: str | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    run_id: str | None = None
+    approval_id: str | None = None
+    batch_id: str | None = None
+    handoff_id: str | None = None
+    at: str | None = None
+    reason: str | None = None
+    decision: str | None = None
+    decided_by: str | None = None
+    decided_at: str | None = None
+    decision_note: str | None = None
 
 
 class FlowStageDTO(CamelModel):
@@ -73,6 +130,60 @@ class FlowStageDTO(CamelModel):
     decided_by: str | None = None
     decided_at: str | None = None
     decision_note: str | None = None
+    #: An agent or for-each stage's retry settings (from the spec), and for
+    #: a fired agent stage the attempt it is on (1 for the first).
+    retries: int | None = None
+    timeout_minutes: int | None = None
+    #: A for-each stage's tokens per item (its batch's cap is this times
+    #: its items, at most the batch ceiling).
+    max_tokens_per_item: int | None = None
+    attempt: int | None = None
+    #: Why the previous attempt failed, once a retry started.
+    last_attempt_error: str | None = None
+    #: A for-each stage's batch once created, and its counts: live from the
+    #: batch while the stage runs, from its result once it has settled.
+    batch_id: str | None = None
+    done: int | None = None
+    failed: int | None = None
+    total: int | None = None
+    #: A settled for-each stage's table: its first rows, and whether rows
+    #: or text were left out (the export has them all).
+    rows: list[dict[str, Any]] | None = None
+    truncated: bool | None = None
+    #: How many items the for-each stage runs, once it started.
+    items_count: int | None = None
+    #: The for-each stage's batch's status, and why it is paused (only while
+    #: it is: e.g. `agent_paused` for a used-up budget).
+    batch_status: str | None = None
+    paused_reason: str | None = None
+    #: Whether the reader may open the batch in the agent's Batch tab (they
+    #: may see the agent's runs). A for-each stage's table and its export
+    #: (`GET /flow-runs/{id}/stages/{stage}/table`) need only `flow:view`.
+    can_open_batch: bool | None = None
+    #: For an approval stage waiting on its card: whether the reader may
+    #: see that card (`approvals.repo.visible_to`), so open it in My work.
+    can_open_card: bool | None = None
+    #: The round the stage is in (1 until a repeat sent the run back over
+    #: it), and for a stage inside a repeat rule's round set the most rounds
+    #: it can have (the rule's `max` + 1); None outside every round set.
+    round: int = 1
+    max_rounds: int | None = None
+    #: The stage's own repeat rule, if it has one.
+    repeat: FlowStageRepeatDTO | None = None
+    #: The stage's earlier rounds, oldest first.
+    history: list[FlowStageRoundDTO] = []
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class FlowRunRoundDTO(CamelModel):
+    """Where a repeat rule is: its current round and the most it can reach
+    (the rule's `max` + 1, as a stage's `max_rounds`)."""
+
+    round: int
+    max_rounds: int
 
 
 class FlowRunDTO(CamelModel):
@@ -86,6 +197,9 @@ class FlowRunDTO(CamelModel):
     trigger_event: str | None = None
     started_by: str | None = None
     stages: list[FlowStageDTO] = []
+    #: The repeat rules that sent the run back, by the stage that has the
+    #: rule. Why they did shows per stage (`history`), to who may see it.
+    rounds: dict[str, FlowRunRoundDTO] = {}
 
 
 class FlowListDTO(CamelModel):
@@ -130,10 +244,12 @@ async def _caller_member(db: DbSession, principal: Principal) -> m.OrgMember | N
 async def _refuse_unreachable_agents(
     db: DbSession, spec: FlowSpec, member: m.OrgMember | None, principal: Principal
 ) -> None:
-    """403 listing every agent of the spec's agent stages that `member` may
-    not start, each with the reason. Checked as an agent stage is when it
-    fires, with the caller's own live token role: fails closed."""
-    agent_ids = list(dict.fromkeys(s.agent.agent_id for s in spec.stages if s.agent is not None))
+    """403 listing every agent of the spec's agent and for-each stages that
+    `member` may not start, each with the reason. Checked as such a stage is
+    when it fires, with the caller's own live token role: fails closed."""
+    agent_ids = list(
+        dict.fromkeys(body.agent_id for s in spec.stages if (body := s.agent or s.for_each))
+    )
     if not agent_ids:
         return
     refused: list[dict[str, str]] = []
@@ -261,7 +377,11 @@ async def publish(
     dependencies=[Depends(require_permission(RUN_START))],
 )
 async def start(
-    version_id: uuid.UUID, body: StartFlowRequest, db: DbSession, principal: CurrentPrincipal
+    version_id: uuid.UUID,
+    body: StartFlowRequest,
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
 ) -> FlowRunDTO:
     version = await db.get(m.FlowVersion, version_id)
     if version is None:
@@ -293,7 +413,7 @@ async def start(
         # A stage naming a handoff type that no longer exists, or a condition
         # the engine cannot read: the caller's flow, not a server fault.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return await _run_dto(db, run, await _approval_reader(db, principal))
+    return await _one_run_dto(request, db, run, principal)
 
 
 @router.get(
@@ -301,11 +421,78 @@ async def start(
     response_model=FlowRunDTO,
     dependencies=[Depends(require_permission(perm(FLOW, VIEW)))],
 )
-async def get_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal) -> FlowRunDTO:
+async def get_run(
+    run_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
+) -> FlowRunDTO:
     run = await db.get(m.FlowRun, run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
-    return await _run_dto(db, run, await _approval_reader(db, principal))
+    return await _one_run_dto(request, db, run, principal)
+
+
+@router.get(
+    "/flow-runs/{run_id}/stages/{stage_id}/table",
+    dependencies=[Depends(require_permission(perm(FLOW, VIEW)))],
+)
+async def stage_table(
+    run_id: uuid.UUID,
+    stage_id: str,
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    format: Literal["csv", "xlsx"] = "csv",
+) -> Response:
+    """A for-each stage's whole table (every item, its result, status and
+    error), as the batch's own download writes it. Whoever may see the flow
+    run may download it (`flow:view`); each row links to its run only for a
+    reader who may see the agent's runs. 404 for a stage that is no for-each
+    stage or has no batch (yet)."""
+    run = await db.get(m.FlowRun, run_id)
+    if run is None or run.tenant_id != principal.tenant_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
+    state = stage_state(run, stage_id)
+    batch_id = _uuid(state.get("batch_id")) if state.get("kind") == "for_each" else None
+    batch = (
+        None
+        if batch_id is None
+        else (
+            await db.execute(
+                select(m.AgentBatch).where(
+                    m.AgentBatch.id == batch_id,
+                    m.AgentBatch.tenant_id == principal.tenant_id,
+                    m.AgentBatch.flow_run_id == run.id,
+                    m.AgentBatch.flow_stage_id == stage_id,
+                )
+            )
+        ).scalar_one_or_none()
+    )
+    if batch is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this stage has no table")
+    reader = await _approval_reader(db, principal)
+    openable = await _openable_agents(request, db, reader, {batch.agent_id})
+    data = await batch_results(request, db, batch, fmt=format, link_runs=batch.agent_id in openable)
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="flow_run.table_download",
+        resource={
+            "flow_run_id": str(run.id),
+            "stage_id": stage_id,
+            "batch_id": str(batch.id),
+            "format": format,
+        },
+        principal=principal,
+    )
+    flow_name = await db.scalar(
+        select(m.Flow.name)
+        .join(m.FlowVersion, m.FlowVersion.flow_id == m.Flow.id)
+        .where(m.FlowVersion.id == run.flow_version_id)
+    )
+    filename = _safe_filename(f"{flow_name or 'flow'}-{stage_id}", "flow")
+    return results_response(data, format, f"{filename}-results.{format}")
 
 
 @router.post(
@@ -313,7 +500,9 @@ async def get_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal)
     response_model=FlowRunDTO,
     dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
 )
-async def cancel_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal) -> FlowRunDTO:
+async def cancel_run(
+    run_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
+) -> FlowRunDTO:
     """Stop a running flow: its open handoffs are rejected and the agent runs
     working them cancelled. 409 once the run has ended.
 
@@ -329,7 +518,7 @@ async def cancel_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincip
         await cancel_flow_run(db, run, principal=principal)
     except FlowError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    return await _run_dto(db, run, await _approval_reader(db, principal))
+    return await _one_run_dto(request, db, run, principal)
 
 
 @router.get(
@@ -337,12 +526,16 @@ async def cancel_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincip
     response_model=list[FlowRunDTO],
     dependencies=[Depends(require_permission(perm(FLOW, VIEW)))],
 )
-async def list_runs(db: DbSession, principal: CurrentPrincipal) -> list[FlowRunDTO]:
+async def list_runs(
+    request: Request, db: DbSession, principal: CurrentPrincipal
+) -> list[FlowRunDTO]:
     rows = (await db.execute(select(m.FlowRun))).scalars().all()
     reader = await _approval_reader(db, principal)
-    # Every run's cards in one query, not one per run.
+    # Every run's cards in one query, not one per run; so their batches.
     decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
-    return [await _run_dto(db, r, reader, decisions) for r in rows]
+    openable = await _openable_cards(db, reader, set().union(*(_pending_cards(r) for r in rows)))
+    batches = await _batch_view(request, db, reader, rows)
+    return [await _run_dto(db, r, reader, decisions, batches, openable) for r in rows]
 
 
 class StartableAgentDTO(CamelModel):
@@ -488,46 +681,305 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _stage_dto(run: m.FlowRun, stage_id: str, kind: str, **spec_fields: Any) -> FlowStageDTO:
+def _uuid(value: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value)) if value is not None else None
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class _BatchStats:
+    agent_id: uuid.UUID
+    status: str
+    pause_reason: str | None
+    #: Row status -> how many rows have it (rehearsal rows aside).
+    counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class _BatchView:
+    """What the run DTOs show of their for-each stages' batches: each
+    batch's live state, and the agents whose batches the reader may open."""
+
+    stats: dict[uuid.UUID, _BatchStats] = field(default_factory=dict)
+    openable: frozenset[uuid.UUID] = frozenset()
+
+
+def _batch_ids(runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, uuid.UUID]:
+    """Every batch the runs' stages name -> its run."""
+    out: dict[uuid.UUID, uuid.UUID] = {}
+    for run in runs:
+        for state in ((run.context or {}).get("stages") or {}).values():
+            batch_id = _uuid(state.get("batch_id")) if isinstance(state, dict) else None
+            if batch_id is not None:
+                out[batch_id] = run.id
+    return out
+
+
+async def _batch_stats(
+    db: DbSession, batches: dict[uuid.UUID, uuid.UUID]
+) -> dict[uuid.UUID, _BatchStats]:
+    """Each batch's status, pause reason and row counts by status, in ONE
+    query for every batch however many stages and runs name them. Only a
+    batch its flow run owns counts."""
+    if not batches:
+        return {}
+    rows = await db.execute(
+        select(
+            m.AgentBatch.id,
+            m.AgentBatch.flow_run_id,
+            m.AgentBatch.agent_id,
+            m.AgentBatch.status,
+            m.AgentBatch.pause_reason,
+            m.AgentBatchRow.status,
+            func.count(m.AgentBatchRow.id),
+        )
+        .select_from(m.AgentBatch)
+        .outerjoin(
+            m.AgentBatchRow,
+            and_(
+                m.AgentBatchRow.batch_id == m.AgentBatch.id,
+                m.AgentBatchRow.rehearsal.is_(False),
+            ),
+        )
+        .where(m.AgentBatch.id.in_(batches))
+        .group_by(m.AgentBatch.id, m.AgentBatchRow.status)
+    )
+    out: dict[uuid.UUID, _BatchStats] = {}
+    for batch_id, flow_run_id, agent_id, status_, pause_reason, row_status, count in rows:
+        if flow_run_id != batches[batch_id]:
+            continue
+        stats = out.setdefault(batch_id, _BatchStats(agent_id, status_, pause_reason, {}))
+        if row_status is not None:
+            stats.counts[row_status] = int(count)
+    return out
+
+
+async def _openable_agents(
+    request: Request, db: DbSession, reader: HumanActor | None, agent_ids: set[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Which of `agent_ids` the reader may open a batch of: the batch routes'
+    own check (`require_departmental(run:view)`, then the agent inside the
+    reader's `run:view` reach)."""
+    if reader is None or not agent_ids:
+        return set()
+    permission = perm(RUN, VIEW)
+    authority = await authority_for_principal(request, db, reader.principal)
+    if permission not in authority.tenant_wide and not reader.scope.holds_anywhere(permission):
+        return set()
+    reach = await resolve_run_reach(request, db, reader, permission)
+    return await run_reachable_agent_ids(
+        db, reach=reach, tenant_id=reader.principal.tenant_id, agent_ids=agent_ids
+    )
+
+
+async def _batch_view(
+    request: Request, db: DbSession, reader: HumanActor | None, runs: Iterable[m.FlowRun]
+) -> _BatchView:
+    stats = await _batch_stats(db, _batch_ids(runs))
+    openable = await _openable_agents(request, db, reader, {s.agent_id for s in stats.values()})
+    return _BatchView(stats=stats, openable=frozenset(openable))
+
+
+def _for_each_fields(
+    state: dict[str, Any], table: dict[str, Any], view: _BatchView
+) -> dict[str, Any]:
+    """A for-each stage's batch, counts, table and pause state: the counts
+    live from its batch while it runs (or once it ended without a table),
+    from its result once settled."""
+    batch_id = _uuid(state.get("batch_id"))
+    live = view.stats.get(batch_id) if batch_id is not None else None
+    items_count = _count(state.get(ITEMS_COUNT_KEY))
+    done: int | None
+    failed: int | None
+    total: int | None
+    if live is not None and (state.get("status") == "running" or "done" not in table):
+        # Running, or ended without a table (stopped before one was kept):
+        # the counts its batch got to.
+        done, failed = live.counts.get("done", 0), live.counts.get("failed", 0)
+        total = sum(live.counts.values()) or items_count
+    else:
+        done, failed = _count(table.get("done")), _count(table.get("failed"))
+        total = _count(table.get("total", items_count))
+    rows = table.get("rows")
+    truncated = table.get("truncated")
+    return {
+        "done": done,
+        "failed": failed,
+        "total": total,
+        "rows": rows if isinstance(rows, list) else None,
+        "truncated": truncated if isinstance(truncated, bool) else None,
+        "items_count": items_count,
+        "batch_status": live.status if live is not None else None,
+        "paused_reason": (
+            live.pause_reason if live is not None and live.status == "paused" else None
+        ),
+        "can_open_batch": live is not None and live.agent_id in view.openable,
+    }
+
+
+def _decision_fields(found: _Decision | None) -> dict[str, Any]:
+    """How a card was decided, as a stage or a round shows it: nothing for a
+    card the reader may not see (or that is still open)."""
+    if found is None:
+        return {}
+    decision, decided_at, reason, decider = found
+    return {
+        "decision": decision,
+        "decided_by": decider or None,
+        "decided_at": decided_at.isoformat() if decided_at is not None else None,
+        "decision_note": reason or None,
+    }
+
+
+def _history(
+    run: m.FlowRun, stage_id: str, kind: str, decisions: dict[uuid.UUID, _Decision]
+) -> list[FlowStageRoundDTO]:
+    """A stage's earlier rounds (`__history`), oldest first. An approval's
+    reason and decision show only when its card is among `decisions` (the
+    ones the reader may see); an error's reason shows like the error."""
+    histories = (run.context or {}).get(HISTORY_KEY)
+    entries = histories.get(stage_id) if isinstance(histories, dict) else None
+    out: list[FlowStageRoundDTO] = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        card = _uuid(entry.get("approval_id"))
+        found = decisions.get(card) if card is not None else None
+        source = entry.get("reason_source")
+        shown = source == "error" or (source == "approval" and found is not None)
+        result = entry.get("result")
+        out.append(
+            FlowStageRoundDTO(
+                round=round_of(entry),
+                status=_text(entry.get("status")),
+                result=result if isinstance(result, dict) else None,
+                error=_text(entry.get("error")),
+                run_id=_text(entry.get("run_id")),
+                approval_id=_text(entry.get("approval_id")),
+                batch_id=_text(entry.get("batch_id")),
+                handoff_id=_text(entry.get("handoff_id")),
+                at=_text(entry.get("at")),
+                reason=(_text(entry.get("reason")) or None) if shown else None,
+                **(_decision_fields(found) if kind == "approval" else {}),
+            )
+        )
+    return out
+
+
+def _stage_dto(
+    run: m.FlowRun,
+    stage_id: str,
+    kind: str,
+    view: _BatchView,
+    decisions: dict[uuid.UUID, _Decision],
+    **spec_fields: Any,
+) -> FlowStageDTO:
     state = stage_state(run, stage_id)
     result = state.get("result")
+    kind = str(state.get("kind") or kind)
+    table = result if kind == "for_each" and isinstance(result, dict) else {}
+    for_each = _for_each_fields(state, table, view) if kind == "for_each" else {}
     return FlowStageDTO(
         id=stage_id,
-        kind=str(state.get("kind") or kind),
+        kind=kind,
         status=str(state.get("status") or "pending"),
         result=result if isinstance(result, dict) else None,
         run_id=_text(state.get("run_id")),
         approval_id=_text(state.get("approval_id")),
         handoff_id=_text(state.get("handoff_id")),
         error=_text(state.get("error")),
+        last_attempt_error=_text(state.get("last_attempt_error")),
         fired_at=_text(state.get("fired_at")),
+        attempt=attempt_of(state) if kind == "agent" and state.get("fired_at") else None,
+        batch_id=_text(state.get("batch_id")),
+        round=round_of(state),
+        history=_history(run, stage_id, kind, decisions),
+        **for_each,
         **spec_fields,
     )
 
 
-def _stage_dtos(run: m.FlowRun, version: m.FlowVersion | None) -> list[FlowStageDTO]:
-    """Every stage of the run's spec in spec order, or, when the stored spec
-    no longer parses, the stages the run recorded."""
+def _retry_fields(stage: Stage) -> dict[str, int | None]:
+    """An agent or for-each stage's `retries` and `timeout_minutes`, and a
+    for-each stage's `max_tokens_per_item`."""
+    body = stage.agent or stage.for_each
+    if body is None:
+        return {}
+    fields = {"retries": body.retries, "timeout_minutes": body.timeout_minutes}
+    if stage.for_each is not None:
+        fields["max_tokens_per_item"] = stage.for_each.max_tokens_per_item
+    return fields
+
+
+def _repeat_fields(spec: FlowSpec, stage: Stage) -> dict[str, Any]:
+    """A stage's own repeat rule, and the most rounds of the rule whose
+    round set holds it (none outside every round set)."""
+    rule = repeat_rule_of(spec, stage.id)
+    own = stage.repeat
+    return {
+        "max_rounds": rule.repeat.max + 1 if rule is not None and rule.repeat else None,
+        "repeat": (
+            FlowStageRepeatDTO(back_to=own.back_to, when=own.when, max=own.max)
+            if own is not None
+            else None
+        ),
+    }
+
+
+def _spec_of(version: m.FlowVersion | None) -> FlowSpec | None:
+    """The version's spec, or None when there is none or it no longer parses."""
     try:
-        spec = parse_flow_spec(version.spec) if version is not None else None
+        return parse_flow_spec(version.spec) if version is not None else None
     except FlowSpecError:
-        spec = None
+        return None
+
+
+def _stage_dtos(
+    run: m.FlowRun,
+    spec: FlowSpec | None,
+    view: _BatchView,
+    decisions: dict[uuid.UUID, _Decision],
+) -> list[FlowStageDTO]:
+    """Every stage of the run's spec in spec order, or, without a spec (one
+    that no longer parses), the stages the run recorded. `decisions` are the
+    cards the reader may see, for the rounds' reasons."""
     if spec is not None:
         return [
             _stage_dto(
                 run,
                 s.id,
                 s.kind,
-                agent_id=str(s.agent.agent_id) if s.agent is not None else None,
+                view,
+                decisions,
+                agent_id=str(body.agent_id) if (body := s.agent or s.for_each) else None,
                 gate=s.handoff.gate if s.handoff is not None else None,
                 after=s.after,
                 after_all=s.after_all,
                 condition=s.condition,
+                **_retry_fields(s),
+                **_repeat_fields(spec, s),
             )
             for s in spec.stages
         ]
     recorded = (run.context or {}).get("stages") or {}
-    return [_stage_dto(run, str(stage_id), "handoff") for stage_id in recorded]
+    return [_stage_dto(run, str(stage_id), "handoff", view, decisions) for stage_id in recorded]
+
+
+def _rounds(run: m.FlowRun, spec: FlowSpec | None) -> dict[str, FlowRunRoundDTO]:
+    """The rules that sent the run back: their round and the most rounds."""
+    rules = (run.context or {}).get(REPEAT_KEY)
+    if spec is None or not isinstance(rules, dict):
+        return {}
+    out: dict[str, FlowRunRoundDTO] = {}
+    for stage in spec.stages:
+        current = rules.get(stage.id)
+        if stage.repeat is not None and isinstance(current, dict):
+            out[stage.id] = FlowRunRoundDTO(
+                round=round_of(current), max_rounds=stage.repeat.max + 1
+            )
+    return out
 
 
 async def _approval_reader(db: DbSession, principal: Principal) -> HumanActor | None:
@@ -547,16 +999,19 @@ _Decision = tuple[str, dt.datetime | None, str | None, str | None]
 
 
 def _card_ids(run: m.FlowRun) -> set[uuid.UUID]:
-    """The approval cards a run's stages raised, from its recorded state."""
+    """The approval cards a run's stages raised, from its recorded state:
+    the current round's and every earlier round's (`__history`)."""
+    context = run.context or {}
+    states: list[Any] = list((context.get("stages") or {}).values())
+    histories = context.get(HISTORY_KEY)
+    if isinstance(histories, dict):
+        for entries in histories.values():
+            states.extend(entries if isinstance(entries, list) else [])
     ids: set[uuid.UUID] = set()
-    for state in ((run.context or {}).get("stages") or {}).values():
-        raw = state.get("approval_id") if isinstance(state, dict) else None
-        if raw is None:
-            continue
-        try:
-            ids.add(uuid.UUID(str(raw)))
-        except ValueError:
-            continue
+    for state in states:
+        card = _uuid(state.get("approval_id")) if isinstance(state, dict) else None
+        if card is not None:
+            ids.add(card)
     return ids
 
 
@@ -571,6 +1026,41 @@ async def _decisions(
     return {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
 
 
+def _pending_cards(run: m.FlowRun) -> set[uuid.UUID]:
+    """The cards of the run's approval stages still waiting on them."""
+    stages = (run.context or {}).get("stages") or {}
+    ids: set[uuid.UUID] = set()
+    for state in stages.values():
+        if isinstance(state, dict) and state.get("status") == "waiting":
+            card = _uuid(state.get("approval_id"))
+            if card is not None:
+                ids.add(card)
+    return ids
+
+
+async def _openable_cards(
+    db: DbSession, reader: HumanActor | None, card_ids: set[uuid.UUID]
+) -> frozenset[uuid.UUID]:
+    """Which of these pending cards `reader` may see, in ONE query."""
+    if not card_ids or reader is None:
+        return frozenset()
+    return frozenset(await visible_flow_cards(db, card_ids, actor=reader))
+
+
+def _with_card_access(
+    stages: list[FlowStageDTO], openable: frozenset[uuid.UUID]
+) -> list[FlowStageDTO]:
+    """Each approval stage waiting on its card says whether the reader may
+    open that card (`openable`); every other stage says nothing."""
+    out: list[FlowStageDTO] = []
+    for stage in stages:
+        card = _uuid(stage.approval_id)
+        if stage.kind == "approval" and stage.status == "waiting" and card is not None:
+            stage = stage.model_copy(update={"can_open_card": card in openable})
+        out.append(stage)
+    return out
+
+
 def _with_decisions(
     stages: list[FlowStageDTO], decisions: dict[uuid.UUID, _Decision]
 ) -> list[FlowStageDTO]:
@@ -583,35 +1073,38 @@ def _with_decisions(
         except ValueError:
             card = None
         found = decisions.get(card) if card is not None and stage.kind == "approval" else None
-        if found is None:
-            out.append(stage)
-            continue
-        decision, decided_at, reason, decider = found
-        out.append(
-            stage.model_copy(
-                update={
-                    "decision": decision,
-                    "decided_by": decider or None,
-                    "decided_at": decided_at.isoformat() if decided_at is not None else None,
-                    "decision_note": reason or None,
-                }
-            )
-        )
+        out.append(stage.model_copy(update=_decision_fields(found)) if found else stage)
     return out
+
+
+async def _one_run_dto(
+    request: Request, db: DbSession, run: m.FlowRun, principal: Principal
+) -> FlowRunDTO:
+    reader = await _approval_reader(db, principal)
+    return await _run_dto(
+        db,
+        run,
+        reader,
+        await _decisions(db, reader, _card_ids(run)),
+        await _batch_view(request, db, reader, [run]),
+        await _openable_cards(db, reader, _pending_cards(run)),
+    )
 
 
 async def _run_dto(
     db: DbSession,
     run: m.FlowRun,
     reader: HumanActor | None,
-    decisions: dict[uuid.UUID, _Decision] | None = None,
+    decisions: dict[uuid.UUID, _Decision],
+    batches: _BatchView,
+    openable: frozenset[uuid.UUID] = frozenset(),
 ) -> FlowRunDTO:
-    """A run as `reader` (`_approval_reader`) sees it. `decisions` are its
-    cards' (`_decisions`), read here when not given: a list reads every
-    run's at once."""
+    """A run as `reader` (`_approval_reader`) sees it, given its cards'
+    decisions (`_decisions`), its batches (`_batch_view`) and the pending
+    cards the reader may open (`_openable_cards`): a list reads every run's
+    of each at once."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
-    if decisions is None:
-        decisions = await _decisions(db, reader, _card_ids(run))
+    spec = _spec_of(version)
     return FlowRunDTO(
         id=str(run.id),
         flow_version_id=str(run.flow_version_id),
@@ -621,5 +1114,8 @@ async def _run_dto(
         context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
-        stages=_with_decisions(_stage_dtos(run, version), decisions),
+        stages=_with_card_access(
+            _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
+        ),
+        rounds=_rounds(run, spec),
     )

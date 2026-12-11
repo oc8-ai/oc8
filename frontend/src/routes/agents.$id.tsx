@@ -162,6 +162,7 @@ import { chatModels } from "@/lib/model-capability";
 import { AgentRulesPanel } from "@/components/guardrails/agent-rules-panel";
 import { AddToolPicker } from "@/components/add-tool-picker";
 import { Switch } from "@/components/ui/switch";
+import { AgentTemplateSharingPanel } from "@/components/agent-template-sharing-panel";
 import { AgentWebSearchPanel } from "@/components/agent-web-search-panel";
 
 // One empty list for a reader who may not list knowledge bases (403): a
@@ -616,6 +617,9 @@ function AgentDetail() {
           </Panel>
           <div className="md:col-span-2">
             <AgentWebSearchPanel agent={agent} mayManage={mayManage} />
+          </div>
+          <div className="md:col-span-2">
+            <AgentTemplateSharingPanel agent={agent} mayManage={mayManage} />
           </div>
           <AssignedModelPanel agent={agent} models={models} mayManage={mayManage} />
           <AgentRuntimePanel

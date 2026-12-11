@@ -246,3 +246,32 @@ def test_malformed_condition_is_refused_at_publish(condition: str, message: str)
     # A version stored before conditions were checked still loads: the
     # engine fails the stage readably when the run reaches it.
     parse_flow_spec(spec)
+
+
+_POSITIONS = {
+    "name": "positions",
+    "type": "list",
+    "item_fields": [{"name": "article", "type": "string"}, {"name": "qty", "type": "number"}],
+}
+
+
+def test_agent_stage_may_return_a_list() -> None:
+    later = _agent("b", after="a.completed")
+    later["agent"] = {**later["agent"], "instruction": "Check {{stages.a.result.positions}}"}
+    first = {**_agent("a"), "agent": {**_agent("a")["agent"], "result_fields": [_POSITIONS]}}
+    spec = parse_flow_spec(_spec(first, later))
+    (col,) = spec.stages[0].agent.result_fields  # type: ignore[union-attr]
+    assert col["type"] == "list"
+
+
+def test_list_result_items_must_be_scalar_and_referenceable() -> None:
+    nested = {**_POSITIONS, "item_fields": [_POSITIONS]}
+    with pytest.raises(FlowSpecError, match="positions"):
+        parse_flow_spec(
+            _spec({**_agent("a"), "agent": {**_agent("a")["agent"], "result_fields": [nested]}})
+        )
+    dotted = {**_POSITIONS, "item_fields": [{"name": "a.b"}]}
+    with pytest.raises(FlowSpecError, match="positions"):
+        parse_flow_spec(
+            _spec({**_agent("a"), "agent": {**_agent("a")["agent"], "result_fields": [dotted]}})
+        )

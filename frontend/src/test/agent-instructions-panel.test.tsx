@@ -81,6 +81,9 @@ vi.mock("@tanstack/react-router", () => ({
     to: string;
     search?: Record<string, unknown>;
   }) => <a href={`${to}?${new URLSearchParams(search ?? {}).toString()}`}>{children}</a>,
+  // The chat's template card reaches the hire dialog, whose model picker
+  // imports a route module.
+  createFileRoute: () => (opts: unknown) => opts,
 }));
 
 vi.mock("@/lib/hooks-chat", async (orig) => ({

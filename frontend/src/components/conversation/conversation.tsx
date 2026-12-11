@@ -57,6 +57,7 @@ import { useWatchRuns } from "@/lib/live/provider";
 import type { ReasoningLevel } from "@/lib/reasoning-levels";
 import { useWebChoice, useWebSearchAvailable } from "@/lib/web-search";
 import { useAgentAccessHint } from "@/lib/knowledge-connector-hooks";
+import { templateCandidates } from "@/lib/hooks-agent-templates";
 import { SourceAccessHintNotice } from "@/components/knowledge/source-access";
 import { cn } from "@/lib/utils";
 
@@ -81,6 +82,7 @@ import { SuggestionChips, type ReplyChip } from "./suggestion-chips";
 import type { AssistantTurnModel, ConversationVariant, TurnModel } from "./types";
 import { useTimelineRuns } from "./timeline-runs";
 import { AgentBuilderCard } from "./agent-builder-card";
+import { TemplateSuggestionCard } from "./template-suggestion-card";
 import { TurnApprovalCards } from "./turn-approval-cards";
 import { TURN_APPROVAL_CARDS } from "./turn-approval-registry";
 import { useConversation } from "./use-conversation";
@@ -1209,6 +1211,15 @@ function ConversationBody(props: ConversationProps) {
           onPropose={sendText}
         />
       ) : null;
+    // The Copilot's template suggestion (agents as templates), a core part
+    // too; a builder card on the same answer wins (the person moved past it).
+    const templates = builder
+      ? []
+      : templateCandidates(shown?.parts?.find((p) => p.type === "template_suggestion")?.candidates);
+    const templateCard =
+      templates.length > 0 ? (
+        <TemplateSuggestionCard candidates={templates} readOnly={readOnly} onSend={sendText} />
+      ) : null;
     const chips =
       turn === lastTurn && suggestions.length > 0 ? (
         <SuggestionChips
@@ -1219,9 +1230,10 @@ function ConversationBody(props: ConversationProps) {
       ) : null;
     return {
       cards:
-        builder || approvals || own.cards || decisions ? (
+        builder || templateCard || approvals || own.cards || decisions ? (
           <>
             {builder}
+            {templateCard}
             {approvals}
             {own.cards}
             {decisions}

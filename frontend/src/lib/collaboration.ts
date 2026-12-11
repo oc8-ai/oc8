@@ -218,13 +218,15 @@ export const handoffs: Handoff[] = [
 export interface FlowStage {
   id: string;
   /** Absent on the mock flows: a handoff. */
-  kind?: "handoff" | "agent" | "approval";
+  kind?: "handoff" | "agent" | "approval" | "for_each";
   label: string;
   handoffType: string;
   sourceDept: string;
   targetDept: string;
   gate: "auto" | "approval";
   timeout: string;
+  /** The stage's repeat rule: back to `backTo` on `when`, at most `max` times. */
+  repeat?: { backTo: string; when: string; max: number };
 }
 
 export interface FlowDef {
@@ -400,13 +402,17 @@ export function flowToYaml(flow: FlowDef): string {
     if (s.kind && s.kind !== "handoff") {
       lines.push(`    kind: ${s.kind}`);
       lines.push(`    ${s.kind === "agent" ? "agent" : "department"}: ${s.targetDept}`);
-      continue;
+    } else {
+      lines.push(`    handoff: ${s.handoffType}`);
+      lines.push(`    from: ${s.sourceDept}`);
+      lines.push(`    to: ${s.targetDept}`);
+      lines.push(`    gate: ${s.gate}`);
+      lines.push(`    timeout: "${s.timeout}"`);
     }
-    lines.push(`    handoff: ${s.handoffType}`);
-    lines.push(`    from: ${s.sourceDept}`);
-    lines.push(`    to: ${s.targetDept}`);
-    lines.push(`    gate: ${s.gate}`);
-    lines.push(`    timeout: "${s.timeout}"`);
+    if (s.repeat) {
+      const r = s.repeat;
+      lines.push(`    repeat: { back_to: ${r.backTo}, when: ${r.when}, max: ${r.max} }`);
+    }
   }
   if (flow.compensations.length) {
     lines.push(`compensations:`);

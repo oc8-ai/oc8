@@ -27,6 +27,19 @@ def test_read_path_reads_start_data_and_stage_results() -> None:
     assert read_path(CTX, "stages.nope.result.amount") is None
 
 
+def test_read_path_never_reads_engine_keys() -> None:
+    context = {
+        **CTX,
+        "__repeat": {"finance": {"reason": "secret"}},
+        "__history": {"finance": [{"reason": "secret"}]},
+    }
+    assert read_path(context, "$.__repeat.finance.reason") is None
+    assert read_path(context, "__history") is None
+    assert read_path(context, "$.__repeat") is None
+    assert render("Why: {{__repeat.finance.reason}}", context) == "Why: "
+    assert not condition_ok("$.__repeat.finance.reason == secret", context)
+
+
 def test_condition_reads_stage_result() -> None:
     assert condition_ok("$.stages.assess.result.amount > 5000", CTX)
     assert not condition_ok("$.stages.assess.result.amount > 9000", CTX)
@@ -64,3 +77,23 @@ def test_flow_stage_of_parses_or_returns_none() -> None:
     assert flow_stage_of({FLOW_STAGE_KEY: {"flow_run_id": "bad", "stage_id": "a"}}) is None
     assert flow_stage_of({FLOW_STAGE_KEY: {"flow_run_id": str(rid), "stage_id": 3}}) is None
     assert flow_stage_of({FLOW_STAGE_KEY: {"flow_run_id": str(rid)}}) is None
+
+
+def test_render_writes_a_list_of_objects_one_line_per_item() -> None:
+    ctx = {
+        "stages": {
+            "assess": {
+                "result": {
+                    "positions": [
+                        {"article": "Bolt", "quantity": 12},
+                        {"article": "Nut", "quantity": 3.5, "ok": True},
+                    ],
+                    "empty": [],
+                }
+            }
+        }
+    }
+    assert render("{{stages.assess.result.positions}}", ctx) == (
+        "article: Bolt; quantity: 12\narticle: Nut; quantity: 3.5; ok: True"
+    )
+    assert render("[{{stages.assess.result.empty}}]", ctx) == "[[]]"

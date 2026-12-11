@@ -14,8 +14,10 @@ import {
 import {
   describeFlowRefusal,
   startData,
+  forEachStartKeys,
   startDataKeyProblem,
   startDataKeys,
+  startDataListProblem,
   type FlowRefusal,
 } from "@/lib/flows";
 import { useStartFlow, type FlowRunDTO } from "@/lib/hooks";
@@ -55,7 +57,8 @@ export function StartFlowDialog({
     setRows((all) => all.map((r, j) => (j === i ? { ...r, ...over } : r)));
 
   const submit = () => {
-    const problem = startDataKeyProblem(rows, t);
+    const problem =
+      startDataKeyProblem(rows, t) ?? startDataListProblem(rows, forEachStartKeys(spec), t);
     if (problem) {
       setRefusal({ message: problem, lines: [] });
       return;
@@ -121,6 +124,12 @@ export function StartFlowDialog({
           >
             <Plus className="h-3.5 w-3.5" /> {t("Add field", "Feld hinzufügen")}
           </button>
+          <p className="text-[11px] text-muted-foreground">
+            {t(
+              'A list for a "for each item" stage is entered as JSON: ["a", "b"] or [{"name": "a"}, {"name": "b"}].',
+              'Eine Liste für eine "Für jeden Eintrag"-Stufe gibst du als JSON ein: ["a", "b"] oder [{"name": "a"}, {"name": "b"}].',
+            )}
+          </p>
           {refusal && <RefusalAlert refusal={refusal} />}
         </div>
         <div className="flex justify-end gap-2">

@@ -801,6 +801,18 @@ export function downloadBatch(
   );
 }
 
+/** A for-each stage's whole table (`flow:view` suffices). */
+export function downloadFlowStageTable(
+  runId: string,
+  stageId: string,
+  format: "xlsx" | "csv",
+): Promise<BatchDownload> {
+  return fetchBatchFile(
+    `/flow-runs/${encodeURIComponent(runId)}/stages/${encodeURIComponent(stageId)}/table?format=${format}`,
+    `flow-table.${format}`,
+  );
+}
+
 /** The uploaded sheet itself; a 404 `source_missing` when it is gone. */
 export function downloadBatchSource(agentId: string, batchId: string): Promise<BatchDownload> {
   return fetchBatchFile(`/agents/${agentId}/batches/${batchId}/source`, "source");

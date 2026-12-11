@@ -18,12 +18,56 @@ export const STAGE_OUTCOMES: Record<FlowStageKind, string[]> = {
   handoff: ["completed", "rejected", "skipped"],
   agent: ["completed", "failed", "skipped"],
   approval: ["approved", "rejected", "skipped"],
+  for_each: ["completed", "failed", "skipped"],
 };
 
 export const STAGE_ID = /^[\w-]+$/;
 export const MIN_EXPIRY_HOURS = 1;
 export const MAX_EXPIRY_HOURS = 720;
 export const DEFAULT_EXPIRY_HOURS = 72;
+export const MAX_RETRIES = 3;
+export const MIN_TIMEOUT_MINUTES = 1;
+export const MAX_TIMEOUT_MINUTES = 1440;
+/** Tokens one item of a for-each stage may spend (`max_tokens_per_item`):
+ *  its batch's cap is this times the items. */
+export const DEFAULT_TOKENS_PER_ITEM = 400_000;
+export const MIN_TOKENS_PER_ITEM = 10_000;
+export const MAX_TOKENS_PER_ITEM = 2_000_000;
+/** What a for-each stage hands later stages (`FOR_EACH_RESULT`): its table
+ *  and its counts; a condition compares the counts only (`FOR_EACH_COUNTS`). */
+export const FOR_EACH_COUNTS = ["done", "failed", "total"];
+export const FOR_EACH_RESULT = [...FOR_EACH_COUNTS, "rows"];
+/** The batch column that holds each item's instruction: no result field of a
+ *  for-each stage may take its name (`TASK_COLUMN`). */
+export const TASK_COLUMN = "task";
+/** The placeholder a for-each instruction reads the current item from. */
+const ITEM_PATH = /^item(\.|$)/;
+/** A start data key a for-each stage may run over: `[\w-]+` as Python's
+ *  Unicode `\w` reads it. */
+const START_KEY = /^[\p{L}\p{N}_-]+$/u;
+const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
+/** How often a repeat may send the run back (`StageRepeat.max`). */
+export const DEFAULT_REPEAT_MAX = 3;
+export const MIN_REPEAT_MAX = 1;
+export const MAX_REPEAT_MAX = 5;
+/** What a stage inside a round set may read of its repeat (`REPEAT_FIELDS`). */
+export const REPEAT_PLACEHOLDERS = ["repeat.reason", "repeat.round", "repeat.previous"];
+const REPEAT_PATH = /^repeat(\.|$)/;
+
+/** A stage's repeat rule: when it ends with `when`, the run goes back to
+ *  `backTo` (an earlier stage it waits for), at most `max` times. */
+export interface RepeatDraft {
+  backTo: string;
+  when: string;
+  max: number;
+}
+
+/** An agent or for-each stage's retries (0..3) and its time limit in minutes
+ *  per attempt or item: the text as typed, empty for none. */
+export interface RetryDraft {
+  retries: number;
+  timeoutMinutes: string;
+}
 
 export interface StageDraft {
   /** The card's React key: stays put while the id is retyped or a card goes. */
@@ -39,8 +83,27 @@ export interface StageDraft {
   // Every kind's body is kept, so switching the kind back loses nothing.
   handoff: { type: string; toDepartmentId: string; gate: string };
   /** `name` is the chosen agent's, for the picker; only `agentId` is published. */
-  agent: { agentId: string; name: string; instruction: string; fields: ResultFieldDraft[] };
+  agent: {
+    agentId: string;
+    name: string;
+    instruction: string;
+    fields: ResultFieldDraft[];
+  } & RetryDraft;
+  /** `items` is an earlier list result (`stages.<id>.result.<field>`), or the
+   *  start data key typed in when `itemsFromStart`. */
+  forEach: {
+    agentId: string;
+    name: string;
+    items: string;
+    itemsFromStart: boolean;
+    instruction: string;
+    fields: ResultFieldDraft[];
+    /** Tokens per item as typed; empty for the default. */
+    maxTokensPerItem: string;
+  } & RetryDraft;
   approval: { departmentId: string; title: string; detail: string; expiresAfterHours: number };
+  /** Optional: go back to an earlier stage on an outcome; null for none. */
+  repeat: RepeatDraft | null;
 }
 
 let keys = 0;
@@ -54,8 +117,27 @@ export function newStageDraft(id: string): StageDraft {
     joinAll: false,
     condition: "",
     handoff: { type: "work_item", toDepartmentId: "", gate: "auto" },
-    agent: { agentId: "", name: "", instruction: "", fields: [emptyResultField()] },
+    agent: {
+      agentId: "",
+      name: "",
+      instruction: "",
+      fields: [emptyResultField()],
+      retries: 0,
+      timeoutMinutes: "",
+    },
+    forEach: {
+      agentId: "",
+      name: "",
+      items: "",
+      itemsFromStart: false,
+      instruction: "",
+      fields: [emptyResultField()],
+      retries: 0,
+      timeoutMinutes: "",
+      maxTokensPerItem: "",
+    },
     approval: { departmentId: "", title: "", detail: "", expiresAfterHours: DEFAULT_EXPIRY_HOURS },
+    repeat: null,
   };
 }
 
@@ -75,18 +157,371 @@ export function outcomeOptions(stages: StageDraft[], index: number): string[] {
     .flatMap((s) => STAGE_OUTCOMES[s.kind].map((o) => `${s.id}.${o}`));
 }
 
+const usableName = (name: string) => name !== "" && !/[.{}]/.test(name);
+
 /** `stages.<id>.result.<field>` for every named result field of an agent
- *  stage before `index`: what a template there may read. */
-export function resultPlaceholders(stages: StageDraft[], index: number): string[] {
+ *  stage before `index`, and a for-each stage's table and counts: what a
+ *  template there may read. A condition compares scalars only: a for-each
+ *  stage's counts, not its table, and no list result field. */
+export function resultPlaceholders(
+  stages: StageDraft[],
+  index: number,
+  { condition = false }: { condition?: boolean } = {},
+): string[] {
+  return stages
+    .slice(0, index)
+    .filter((s) => STAGE_ID.test(s.id))
+    .flatMap((s) => {
+      const names =
+        s.kind === "agent"
+          ? toResultFields(s.agent.fields)
+              .filter((f) => !(condition && f.type === "list"))
+              .map((f) => f.name)
+              .filter(usableName)
+          : s.kind === "for_each"
+            ? condition
+              ? FOR_EACH_COUNTS
+              : FOR_EACH_RESULT
+            : [];
+      return names.map((name) => `stages.${s.id}.result.${name}`);
+    });
+}
+
+export interface ListSource {
+  /** `stages.<id>.result.<field>`: what a for-each stage's `items` names. */
+  path: string;
+  stageId: string;
+  itemFields: string[];
+}
+
+/** Every list result field of an agent stage before `index`: what a for-each
+ *  stage there may run over (besides a start data key). */
+export function listSources(stages: StageDraft[], index: number): ListSource[] {
   return stages
     .slice(0, index)
     .filter((s) => s.kind === "agent" && STAGE_ID.test(s.id))
     .flatMap((s) =>
       toResultFields(s.agent.fields)
-        .map((f) => f.name)
-        .filter((name) => name !== "" && !/[.{}]/.test(name))
-        .map((name) => `stages.${s.id}.result.${name}`),
+        .filter((f) => f.type === "list" && usableName(f.name))
+        .map((f) => ({
+          path: `stages.${s.id}.result.${f.name}`,
+          stageId: s.id,
+          itemFields: (f.item_fields ?? []).map((g) => g.name).filter(usableName),
+        })),
     );
+}
+
+/** The item fields a for-each stage's instruction may read: its source's,
+ *  null for start data (no declared shape), undefined while no list is
+ *  chosen. */
+function itemFieldsOf(stages: StageDraft[], index: number): string[] | null | undefined {
+  const fe = stages[index].forEach;
+  if (fe.itemsFromStart) return null;
+  return listSources(stages, index).find((s) => s.path === fe.items)?.itemFields;
+}
+
+/** `item.<field>` per item field of a for-each stage's source, `item` for
+ *  start data (a list of texts), none while no source is chosen. */
+export function itemPlaceholders(stages: StageDraft[], index: number): string[] {
+  const fields = itemFieldsOf(stages, index);
+  if (fields === undefined) return [];
+  if (fields === null) return ["item"];
+  return fields.map((f) => `item.${f}`);
+}
+
+/** The outcomes the stage at `index` waits for as it publishes: its ticked
+ *  `after` entries still offered (an earlier stage's current id and kind),
+ *  in option order. A tick left behind by a renamed, removed or re-kinded
+ *  stage is dropped, here as in the spec, so every check reads the edges
+ *  the server will see. */
+export function publishedAfter(stages: StageDraft[], index: number): string[] {
+  const ticked = stages[index].after;
+  return outcomeOptions(stages, index).filter((o) => ticked.includes(o));
+}
+
+const refOf = (outcome: string) => outcome.slice(0, outcome.lastIndexOf("."));
+
+/** Every stage `index` waits for, theirs, and so on: what has ended before it
+ *  fires (`_runs_before`), over the published edges. Stages are matched by
+ *  id. */
+function runsBefore(stages: StageDraft[], index: number): Set<string> {
+  const at = new Map(stages.map((s, i) => [s.id, i]));
+  const seen = new Set<string>();
+  const todo = publishedAfter(stages, index).map(refOf);
+  while (todo.length > 0) {
+    const id = todo.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const i = at.get(id);
+    if (i !== undefined) todo.push(...publishedAfter(stages, i).map(refOf));
+  }
+  return seen;
+}
+
+/** The stages a repeat of the stage at `index` may go back to: the ones it
+ *  waits for, directly or through others (`_runs_before`), in form order. */
+export function repeatBackToOptions(stages: StageDraft[], index: number): string[] {
+  const before = runsBefore(stages, index);
+  return stages
+    .slice(0, index)
+    .map((s) => s.id)
+    .filter((id) => STAGE_ID.test(id) && before.has(id));
+}
+
+/** The outcomes a repeat may go back on: the stage's own, never skipped. */
+export function repeatWhenOptions(kind: FlowStageKind): string[] {
+  return STAGE_OUTCOMES[kind].filter((o) => o !== "skipped");
+}
+
+/** A new rule for the stage at `index`: back to the nearest stage it waits
+ *  for, on its failing outcome, the default number of times. */
+export function newRepeatDraft(stages: StageDraft[], index: number): RepeatDraft {
+  const kind = stages[index].kind;
+  return {
+    backTo: repeatBackToOptions(stages, index).at(-1) ?? "",
+    when: kind === "agent" || kind === "for_each" ? "failed" : "rejected",
+    max: DEFAULT_REPEAT_MAX,
+  };
+}
+
+/** `start` and every stage that waits for it, directly or through others
+ *  (`_successors`), over the published edges. */
+function successors(stages: StageDraft[], start: string): Set<string> {
+  const seen = new Set([start]);
+  const edges = stages.map((_, i) => publishedAfter(stages, i).map(refOf));
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [i, s] of stages.entries()) {
+      if (!seen.has(s.id) && edges[i].some((ref) => seen.has(ref))) {
+        seen.add(s.id);
+        grew = true;
+      }
+    }
+  }
+  return seen;
+}
+
+/** The stages the repeat of the stage at `index` runs again: its `backTo`
+ *  and every stage downstream of it (`round_set`). Empty without a rule. */
+export function roundSet(stages: StageDraft[], index: number): Set<string> {
+  const rule = stages[index].repeat;
+  return rule && rule.backTo ? successors(stages, rule.backTo) : new Set();
+}
+
+/** Whether the stage at `index` is inside some repeat's round set: only
+ *  there does `{{repeat.*}}` mean its repeat (elsewhere it is start data). */
+export function inRoundSet(stages: StageDraft[], index: number): boolean {
+  const id = stages[index].id;
+  return stages.some((_, i) => roundSet(stages, i).has(id));
+}
+
+/** Why the repeat rule of the stage at `index` cannot be published, as
+ *  `StageRepeat` and `_check_repeats` see it: it goes back to a stage it
+ *  waits for, on one of its outcomes, 1 to 5 times. Lower-case, for `at`. */
+export function repeatRuleProblems(stages: StageDraft[], index: number, t: Tr): string[] {
+  const s = stages[index];
+  const rule = s.repeat;
+  if (!rule) return [];
+  const problems: string[] = [];
+  const options = repeatWhenOptions(s.kind);
+  if (!repeatBackToOptions(stages, index).includes(rule.backTo)) {
+    problems.push(
+      t(
+        "go back only to a stage this one waits for (Starts after), directly or through others.",
+        "geh nur zu einer Stufe zurück, auf die diese wartet (Startet nach), direkt oder über andere.",
+      ),
+    );
+  }
+  if (!options.includes(rule.when)) {
+    problems.push(
+      t(
+        `go back on one of its outcomes (${options.join(", ")}).`,
+        `geh bei einem ihrer Ergebnisse zurück (${options.join(", ")}).`,
+      ),
+    );
+  }
+  if (!Number.isInteger(rule.max) || rule.max < MIN_REPEAT_MAX || rule.max > MAX_REPEAT_MAX) {
+    problems.push(t("go back 1 to 5 times.", "geh 1- bis 5-mal zurück."));
+  }
+  return problems;
+}
+
+/** Why the stages' repeat rules cannot be published: each rule's own
+ *  problems, and no two rules may share a stage (`_check_repeats`). */
+export function repeatProblems(stages: StageDraft[], t: Tr): string[] {
+  const problems: string[] = [];
+  const owner = new Map<string, string>();
+  stages.forEach((s, i) => {
+    if (!s.repeat) return;
+    const n = i + 1;
+    problems.push(
+      ...repeatRuleProblems(stages, i, (en, de) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`)),
+    );
+    if (!repeatBackToOptions(stages, i).includes(s.repeat.backTo)) return;
+    for (const member of [...roundSet(stages, i)].sort()) {
+      const other = owner.get(member);
+      if (other !== undefined) {
+        problems.push(
+          t(
+            `Stages '${other}' and '${s.id}': their repeats overlap (both would run '${member}' again); repeats must not share stages.`,
+            `Stufen '${other}' und '${s.id}': Ihre Wiederholungen überschneiden sich (beide würden '${member}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
+          ),
+        );
+        return;
+      }
+      owner.set(member, s.id);
+    }
+  });
+  return problems;
+}
+
+function placeholderPaths(text: string): string[] {
+  return [...text.matchAll(PLACEHOLDER)].map((m) => m[1]);
+}
+
+/** Why a stage's retries or time limit cannot be published, if so. */
+function retryProblems(r: RetryDraft, per: "attempt" | "item", at: Tr): string[] {
+  const problems: string[] = [];
+  if (!Number.isInteger(r.retries) || r.retries < 0 || r.retries > MAX_RETRIES) {
+    problems.push(at("retries are 0 to 3.", "Wiederholungen sind 0 bis 3."));
+  }
+  const raw = r.timeoutMinutes.trim();
+  const minutes = Number(raw);
+  if (
+    raw !== "" &&
+    (!/^\d+$/.test(raw) || minutes < MIN_TIMEOUT_MINUTES || minutes > MAX_TIMEOUT_MINUTES)
+  ) {
+    problems.push(
+      per === "attempt"
+        ? at(
+            "the time limit is empty or 1 to 1440 minutes per attempt.",
+            "das Zeitlimit ist leer oder 1 bis 1440 Minuten pro Versuch.",
+          )
+        : at(
+            "the time limit is empty or 1 to 1440 minutes per item.",
+            "das Zeitlimit ist leer oder 1 bis 1440 Minuten pro Eintrag.",
+          ),
+    );
+  }
+  return problems;
+}
+
+/** A for-each stage's own problems: its items, item placeholders and result
+ *  fields, as `_check_items`, `_check_item_path` and
+ *  `_check_item_result_clash` in flow_spec.py see them. */
+function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] {
+  const problems: string[] = [];
+  const fe = stages[index].forEach;
+  if (!fe.agentId) problems.push(at("pick an agent.", "wähle einen Agenten."));
+  if (!fe.instruction.trim())
+    problems.push(at("write the instruction.", "schreibe die Anweisung."));
+  const items = fe.items.trim();
+  if (fe.itemsFromStart) {
+    if (!START_KEY.test(items) || items === "stages") {
+      problems.push(
+        at(
+          "name the start data field that holds the list (letters, digits, '_' and '-').",
+          "nenne das Startdaten-Feld mit der Liste (Buchstaben, Ziffern, '_' und '-').",
+        ),
+      );
+    }
+  } else if (!items) {
+    problems.push(at("choose the items to run over.", "wähle die Einträge, über die sie läuft."));
+  } else {
+    const source = listSources(stages, index).find((s) => s.path === items);
+    if (!source) {
+      problems.push(
+        at(
+          "the items must be a list result field of an earlier agent stage.",
+          "die Einträge müssen ein Listen-Ergebnisfeld einer früheren Agenten-Stufe sein.",
+        ),
+      );
+    } else if (!runsBefore(stages, index).has(source.stageId)) {
+      problems.push(
+        at(
+          `let it wait for '${source.stageId}' (Starts after): its items come from there.`,
+          `lass sie auf '${source.stageId}' warten (Startet nach): Ihre Einträge kommen von dort.`,
+        ),
+      );
+    }
+  }
+  const itemFields = itemFieldsOf(stages, index);
+  for (const path of placeholderPaths(fe.instruction).filter((p) => ITEM_PATH.test(p))) {
+    const parts = path.split(".");
+    const shown = `{{${path}}}`;
+    if (parts.length > 2 || parts[1] === "") {
+      problems.push(
+        at(
+          `${shown} must look like {{item}} or {{item.<field>}}.`,
+          `${shown} muss wie {{item}} oder {{item.<feld>}} aussehen.`,
+        ),
+      );
+    } else if (itemFields && parts.length === 1) {
+      problems.push(
+        at(
+          `${shown}: the items have fields; use {{item.<field>}}.`,
+          `${shown}: Die Einträge haben Felder; nutze {{item.<feld>}}.`,
+        ),
+      );
+    } else if (itemFields && !itemFields.includes(parts[1])) {
+      problems.push(
+        at(
+          `${shown} names no field of the items (${itemFields.join(", ")}).`,
+          `${shown} nennt kein Feld der Einträge (${itemFields.join(", ")}).`,
+        ),
+      );
+    }
+  }
+  const tokens = fe.maxTokensPerItem.trim();
+  if (
+    tokens !== "" &&
+    (!/^\d+$/.test(tokens) ||
+      Number(tokens) < MIN_TOKENS_PER_ITEM ||
+      Number(tokens) > MAX_TOKENS_PER_ITEM)
+  ) {
+    problems.push(
+      at(
+        "tokens per item are empty or 10,000 to 2,000,000.",
+        "Tokens pro Eintrag sind leer oder 10.000 bis 2.000.000.",
+      ),
+    );
+  }
+  const fields = toResultFields(fe.fields);
+  if (!resultFieldsValid(fields) || fields.some((f) => f.type === "list")) {
+    problems.push(
+      at(
+        "name every result field and give a choice its options.",
+        "benenne jedes Ergebnisfeld und gib einer Auswahl ihre Optionen.",
+      ),
+    );
+  } else if (fields.some((f) => /[.{}]/.test(f.name))) {
+    problems.push(
+      at(
+        "a result field name may not contain '.', '{' or '}'.",
+        "ein Ergebnisfeld darf weder '.' noch '{' oder '}' enthalten.",
+      ),
+    );
+  }
+  if (fields.some((f) => f.name.toLowerCase() === TASK_COLUMN)) {
+    problems.push(
+      at(
+        "the result field name 'task' is reserved (it holds each item's instruction); choose another.",
+        "der Ergebnisfeld-Name 'task' ist reserviert (er hält die Anweisung je Eintrag); wähle einen anderen.",
+      ),
+    );
+  }
+  const taken = new Set((itemFields ?? []).map((f) => f.toLowerCase()));
+  for (const f of fields.filter((f) => taken.has(f.name.toLowerCase()))) {
+    problems.push(
+      at(
+        `result field '${f.name}' is also a field of the items; choose another name.`,
+        `das Ergebnisfeld '${f.name}' ist auch ein Feld der Einträge; wähle einen anderen Namen.`,
+      ),
+    );
+  }
+  problems.push(...retryProblems(fe, "item", at));
+  return problems;
 }
 
 /** What keeps the form from publishing, in the person's words. */
@@ -107,6 +542,35 @@ export function flowProblems(
   form.stages.forEach((s, i) => {
     const n = i + 1;
     const at = (en: string, de: string) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`);
+    const texts =
+      s.kind === "agent"
+        ? [s.agent.instruction]
+        : s.kind === "approval"
+          ? [s.approval.title, s.approval.detail]
+          : [];
+    // Inside a round set `repeat.` is the stage's repeat (`_check_repeat_path`).
+    if (inRoundSet(form.stages, i)) {
+      const own = s.kind === "for_each" ? [s.forEach.instruction] : texts;
+      const wrong = own
+        .flatMap(placeholderPaths)
+        .filter((p) => REPEAT_PATH.test(p) && !REPEAT_PLACEHOLDERS.includes(p));
+      for (const path of new Set(wrong)) {
+        problems.push(
+          at(
+            `{{${path}}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.`,
+            `{{${path}}} -- eine Stufe, die sich wiederholen kann, liest {{repeat.reason}}, {{repeat.round}} oder {{repeat.previous}}.`,
+          ),
+        );
+      }
+    }
+    if (texts.some((text) => placeholderPaths(text).some((p) => ITEM_PATH.test(p)))) {
+      problems.push(
+        at(
+          "only a for-each stage's instruction can read the current item ({{item}}).",
+          "nur die Anweisung einer Für-jeden-Eintrag-Stufe kann den aktuellen Eintrag ({{item}}) lesen.",
+        ),
+      );
+    }
     if (!STAGE_ID.test(s.id)) {
       problems.push(
         at(
@@ -118,6 +582,32 @@ export function flowProblems(
       problems.push(at(`the id '${s.id}' is used twice.`, `die ID '${s.id}' kommt zweimal vor.`));
     }
     seen.add(s.id);
+    // A condition compares scalars: never a list result field (`_check_condition`).
+    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.([^\s.]+)/g)) {
+      const source = form.stages.find((o) => o.id === m[1] && o.kind === "agent");
+      if (
+        source &&
+        toResultFields(source.agent.fields).some((f) => f.name === m[2] && f.type === "list")
+      ) {
+        problems.push(
+          at(
+            `the condition reads '${m[2]}', which is a list; compare a text, a number, a yes/no or a date.`,
+            `die Bedingung liest '${m[2]}', eine Liste; vergleiche einen Text, eine Zahl, ein Ja/Nein oder ein Datum.`,
+          ),
+        );
+      }
+    }
+    // A condition compares a for-each stage's counts, never its table.
+    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.rows\b/g)) {
+      if (form.stages.some((o) => o.id === m[1] && o.kind === "for_each")) {
+        problems.push(
+          at(
+            `the condition can read only done, failed or total of for-each stage '${m[1]}', not its rows.`,
+            `die Bedingung kann von der Für-jeden-Eintrag-Stufe '${m[1]}' nur done, failed oder total lesen, nicht ihre rows.`,
+          ),
+        );
+      }
+    }
     if (s.kind === "handoff") {
       if (!s.handoff.toDepartmentId || !s.handoff.type.trim()) {
         problems.push(
@@ -143,7 +633,9 @@ export function flowProblems(
             "benenne jedes Ergebnisfeld und gib einer Auswahl ihre Optionen.",
           ),
         );
-      } else if (fields.some((f) => /[.{}]/.test(f.name))) {
+      } else if (
+        fields.some((f) => [f, ...(f.item_fields ?? [])].some((g) => /[.{}]/.test(g.name)))
+      ) {
         problems.push(
           at(
             "a result field name may not contain '.', '{' or '}'.",
@@ -151,6 +643,9 @@ export function flowProblems(
           ),
         );
       }
+      problems.push(...retryProblems(s.agent, "attempt", at));
+    } else if (s.kind === "for_each") {
+      problems.push(...forEachProblems(form.stages, i, at));
     } else {
       const hours = s.approval.expiresAfterHours;
       if (!s.approval.departmentId || !s.approval.title.trim()) {
@@ -171,13 +666,21 @@ export function flowProblems(
       }
     }
   });
+  problems.push(...repeatProblems(form.stages, t));
   return problems;
 }
 
-function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown> {
+/** Retries and time limit, left out at their defaults (none), so a stage
+ *  without them publishes as before. */
+function retrySpec(r: RetryDraft): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (r.retries > 0) out.retries = r.retries;
+  if (r.timeoutMinutes.trim()) out.timeout_minutes = Number(r.timeoutMinutes.trim());
+  return out;
+}
+
+function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = { id: stage.id, kind: stage.kind };
-  // Outcomes of a stage since renamed or removed are dropped, in option order.
-  const after = valid.filter((o) => stage.after.includes(o));
   if (after.length > 0) {
     if (stage.joinAll) out.after_all = after;
     else out.after = after.length === 1 ? after[0] : after;
@@ -194,6 +697,19 @@ function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown
       agent_id: stage.agent.agentId,
       instruction: stage.agent.instruction,
       result_fields: toResultFields(stage.agent.fields),
+      ...retrySpec(stage.agent),
+    };
+  } else if (stage.kind === "for_each") {
+    out.for_each = {
+      agent_id: stage.forEach.agentId,
+      items: stage.forEach.items.trim(),
+      instruction: stage.forEach.instruction,
+      result_fields: toResultFields(stage.forEach.fields),
+      ...retrySpec(stage.forEach),
+      // Left out when empty: the server's default applies.
+      ...(stage.forEach.maxTokensPerItem.trim()
+        ? { max_tokens_per_item: Number(stage.forEach.maxTokensPerItem.trim()) }
+        : {}),
     };
   } else {
     out.approval = {
@@ -201,6 +717,14 @@ function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown
       title: stage.approval.title.trim(),
       detail: stage.approval.detail,
       expires_after_hours: stage.approval.expiresAfterHours,
+    };
+  }
+  // Only a stage with a rule carries one, so other specs publish as before.
+  if (stage.repeat) {
+    out.repeat = {
+      back_to: stage.repeat.backTo,
+      when: stage.repeat.when,
+      max: stage.repeat.max,
     };
   }
   return out;
@@ -216,7 +740,7 @@ export function buildFlowSpec(form: {
     id: form.id,
     version: "1.0.0",
     trigger: { event: form.event.trim(), from_department_id: form.fromDepartmentId },
-    stages: form.stages.map((s, i) => toSpecStage(s, outcomeOptions(form.stages, i))),
+    stages: form.stages.map((s, i) => toSpecStage(s, publishedAfter(form.stages, i))),
   };
 }
 
@@ -228,5 +752,7 @@ export function kindLabel(kind: FlowStageKind, t: Tr): string {
       return t("Agent", "Agent");
     case "approval":
       return t("Approval", "Freigabe");
+    case "for_each":
+      return t("For each item", "Für jeden Eintrag");
   }
 }

@@ -242,6 +242,7 @@ async def _batch_dtos(
     for batch in batches:
         creator = members.get(batch.created_by)
         mine = batch.created_by == actor.member.id
+        flow = driver.is_flow_batch(batch)
         first_rows: list[dict[str, str]] = []
         if preview:
             first_rows = [
@@ -287,12 +288,16 @@ async def _batch_dtos(
                     name=(creator.display_name or creator.subject) if creator else "",
                 ),
                 may_control=mine or cancel_all,
-                may_resume=mine and startable,
-                may_edit=mine and startable and batch.status in _CAP_EDITABLE,
+                # A flow's batch runs by itself: nobody resumes, retries or
+                # re-caps it (the routes answer 409 `flow_batch`).
+                may_resume=mine and startable and not flow,
+                may_edit=mine and startable and batch.status in _CAP_EDITABLE and not flow,
                 created_at=batch.created_at.isoformat(),
                 started_at=batch.started_at.isoformat() if batch.started_at else None,
                 finished_at=batch.finished_at.isoformat() if batch.finished_at else None,
                 preview=first_rows,
+                flow_run_id=str(batch.flow_run_id) if flow else None,
+                has_source=batch.source_key is not None,
             )
         )
     return out
@@ -347,6 +352,9 @@ async def _run_action(db: DbSession, call: Any) -> Any:
     except driver.BatchStateError as exc:
         if exc.status == driver.TOKEN_CAP:
             raise _fail(status.HTTP_409_CONFLICT, "token_cap") from exc
+        if exc.status == driver.FLOW_BATCH:
+            # A flow's batch runs by itself and can only be cancelled.
+            raise _fail(status.HTTP_409_CONFLICT, "flow_batch") from exc
         raise _fail(status.HTTP_409_CONFLICT, "invalid_state", status=exc.status) from exc
 
 
@@ -501,6 +509,9 @@ async def update_agent_batch(
     content = {"instruction", "result_columns"} & sent
     if content and batch.status not in _EDITABLE:
         raise _fail(status.HTTP_409_CONFLICT, "invalid_state", status=batch.status)
+    if "token_cap" in sent and driver.is_flow_batch(batch):
+        # Its flow set the cap (per item); a flow batch never waits on it.
+        raise _fail(status.HTTP_409_CONFLICT, "flow_batch")
     if "token_cap" in sent and batch.status not in _CAP_EDITABLE:
         raise _fail(status.HTTP_409_CONFLICT, "invalid_state", status=batch.status)
 
@@ -750,6 +761,23 @@ async def download_agent_batch(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
+    data = await batch_results(request, db, batch, fmt=format, link_runs=True)
+    await _audit(db, actor, "agent_batch.download", agent, batch, format=format)
+    filename = _safe_filename(batch.name, "batch")
+    return results_response(data, format, f"{filename}-results.{format}")
+
+
+async def batch_results(
+    request: Request,
+    db: AsyncSession,
+    batch: m.AgentBatch,
+    *,
+    fmt: Literal["xlsx", "csv"],
+    link_runs: bool,
+) -> bytes:
+    """Every (non-rehearsal) row of `batch` with its result, as a file
+    (`export_rows`: no live formulas). `link_runs`: each row's run as a link
+    into the agent's live log, for a reader who may open it."""
     # The configured public URL, as every other link oc8 hands out: never the
     # request's Origin, which the client chooses.
     base = (get_settings().frontend_base_url.strip() or str(request.base_url)).rstrip("/")
@@ -771,26 +799,28 @@ async def download_agent_batch(
             status=r.status,
             error=r.error,
             run_url=(
-                f"{base}/agents/{agent.id}?tab=livelog&runId={r.agent_run_id}"
-                if r.agent_run_id
+                f"{base}/agents/{batch.agent_id}?tab=livelog&runId={r.agent_run_id}"
+                if link_runs and r.agent_run_id
                 else None
             ),
         )
         for r in rows
     ]
-    data = await asyncio.to_thread(
+    return await asyncio.to_thread(
         export_rows,
         columns=list(batch.columns),
         result_columns=[str(c["name"]) for c in batch.result_columns],
         rows=export,
-        fmt=format,
+        fmt=fmt,
     )
-    await _audit(db, actor, "agent_batch.download", agent, batch, format=format)
-    filename = _safe_filename(batch.name, "batch")
+
+
+def results_response(data: bytes, fmt: Literal["xlsx", "csv"], filename: str) -> Response:
+    """An export as a download named `filename` (any name; `_attachment`)."""
     return Response(
         content=data,
-        media_type=_XLSX_TYPE if format == "xlsx" else _CSV_TYPE,
-        headers=_attachment(f"{filename}-results.{format}"),
+        media_type=_XLSX_TYPE if fmt == "xlsx" else _CSV_TYPE,
+        headers=_attachment(filename),
     )
 
 
@@ -800,14 +830,16 @@ async def download_agent_batch_source(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
+    if batch.source_key is None:  # a flow's batch: nothing was uploaded
+        raise _fail(status.HTTP_404_NOT_FOUND, "source_missing")
     try:
         data = await s3.get_object(batch.source_key)
     except Exception as exc:
         raise _fail(status.HTTP_404_NOT_FOUND, "source_missing") from exc
     await _audit(db, actor, "agent_batch.source_download", agent, batch)
-    filename = _safe_filename(batch.source_filename, "source")
+    filename = _safe_filename(batch.source_filename or "", "source")
     return Response(
         content=data,
-        media_type=batch.source_content_type,
+        media_type=batch.source_content_type or "application/octet-stream",
         headers=_attachment(filename),
     )

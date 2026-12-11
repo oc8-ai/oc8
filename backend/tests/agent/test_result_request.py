@@ -131,6 +131,29 @@ def test_the_tool_names_the_request_not_a_row() -> None:
     assert submit_result_tool(None) is None
 
 
+LIST_COLUMNS = [
+    ResultColumn(
+        "positions",
+        "the lines",
+        "list",
+        item_fields=(ResultColumn("article", "name"), ResultColumn("qty", "", "number")),
+    )
+]
+
+
+def test_list_request_round_trips_and_offers_an_array() -> None:
+    ctx = {RESULT_REQUEST_KEY: request_context(LIST_COLUMNS, label="x", result_key="result")}
+    req = result_request_of(ctx)
+    assert req is not None and req.columns == LIST_COLUMNS
+    tool = submit_result_tool(req)
+    assert tool is not None
+    prop = tool.parameters["properties"]["positions"]
+    assert prop["type"] == "array"
+    assert prop["maxItems"] == 200
+    assert prop["items"]["required"] == ["article", "qty"]
+    assert prop["items"]["properties"]["qty"]["type"] == "number"
+
+
 # -- the control tool -------------------------------------------------------------
 
 

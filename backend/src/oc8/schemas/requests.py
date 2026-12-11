@@ -205,6 +205,13 @@ class AgentWebSearchRequest(CamelModel):
     enabled: bool
 
 
+class AgentTemplateSharingRequest(CamelModel):
+    """Whether the organisation may start a copy from this agent
+    (`agent.shared_as_template`)."""
+
+    enabled: bool
+
+
 class InstructionsRequest(CamelModel):
     instructions: str = ""
 

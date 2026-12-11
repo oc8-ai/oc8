@@ -175,7 +175,7 @@ REASONS: Final[dict[str, str]] = {
     "secret_value": ("a text contains a credential. Remove it; logins are set up on /connections"),
     "board_spec_invalid": (
         "the dashboard's layout is not valid. Check its datasets, fields and blocks "
-        "against the catalogue builder_options gives"
+        "against the catalogue builder_options gives (section dashboards)"
     ),
     "board_unknown": (
         "the dashboard no longer exists or is out of reach. Pick one from builder_options"

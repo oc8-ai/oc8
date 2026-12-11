@@ -35,12 +35,64 @@ single approval (that is [My work](my-work.md)).
 |------|--------------|----------|
 | **Handoff** | Creates a handoff for another department. A person accepts it and marks it complete; no result comes back. This is what flows did before and still does. | `completed`, `rejected` |
 | **Agent** | Runs one agent with your instruction and waits for a structured result: the result fields you define (up to 10, such as `category` and `amount`). | `completed`, `failed` |
+| **For each** | Runs one agent once per item of a list (for example every line item of an enquiry) and collects one table of results. | `completed`, `failed` |
 | **Approval** | Asks the approvers of a department a yes/no question. It shows up in [My work](my-work.md) as a card titled `Flow '<name>': ...`. If nobody decides within the expiry (72 hours unless you set 1 to 720), it counts as rejected. | `approved`, `rejected` |
 
 Any stage can also end `skipped`, when its condition is not true.
 
-Agent stages only offer published agents that run on a built-in runtime. The
-instruction is a template of at most 2,000 characters once filled in.
+Agent and for-each stages only offer published agents that run on a built-in
+runtime. The instruction is a template of at most 2,000 characters once filled
+in; the instruction of an agent stage that comes after a for-each stage may be
+up to 12,000 characters, so it can hold the table. A for-each stage's own
+instruction stays at 2,000 characters per item.
+
+### List results
+
+A result field of an agent stage can have the type **list**. You then define
+its **item fields** (1 to 10 fields of the types text, number, yes/no, date or
+choice), and the agent returns a list of objects with exactly those fields: up
+to 200 items. Lists cannot be nested, and a for-each stage's own result fields
+cannot be lists. You can also start a run with a list: type a value that starts
+with `[` in the start dialog (JSON, a list of texts or of flat objects).
+
+### For each
+
+A for-each stage takes an **items** path: a list result of an earlier agent
+stage (`stages.assess.result.positions`) or a list in the start data. It runs
+the agent once per item (1 to 1,000 items). The instruction can use
+`{{item.<field>}}` (or `{{item}}` when the items are plain texts) as well as
+the usual start data and stage placeholders; filled in for one item it may be
+up to 2,000 characters, otherwise the stage fails with the reason. You define
+the result fields the agent returns for each item, like for an agent stage.
+
+The items run as a batch that belongs to the flow: they are worked off like any
+other batch, and each item runs with the same rights as an agent stage (the
+person who started the run). The stage is `completed` when every item is done,
+`failed` when the batch is cancelled or any item failed after its retries; the
+table is kept in either case, so a stage listening to `<stage>.failed` can still
+read it. The stage's result is `rows` (one entry per item with the `item` as
+its source typed it -- a number stays a number --, its `result`, `status` and
+`error`), `done`, `failed` and `total`. In a later
+instruction `{{stages.check_each.result.rows}}` renders one line per item; a
+condition can use for example `$.stages.check_each.result.failed > 0`. The
+run keeps the first 50 rows with texts cut at 500 characters (`truncated` is
+set when it cut); the full table is in the export.
+
+### Retries and timeouts
+
+Agent and for-each stages have two optional settings:
+
+- **Retries** (0 to 3, default 0): if an agent stage's run fails, ends without
+  a result or times out, it starts again, up to that many times, before the
+  stage ends `failed`. In a for-each stage, each failed item is tried again up
+  to that many times.
+- **Timeout** (1 to 1,440 minutes): for an agent stage the limit of one
+  attempt, for a for-each stage the limit of one item. Only the time the run is
+  actually *running* counts. Waiting in the queue, for an approval or an answer,
+  and being parked for budget do not. A run past its limit is cancelled and
+  counts as a failed attempt ("Timed out after N minutes"), and a retry follows
+  if one is left. The stage's `failed` outcome can therefore fire while the old
+  run is still winding down.
 
 ## When a stage starts
 
@@ -70,9 +122,55 @@ failed, a readable error.
   always `<path> <operator> <value>`: the operator is one of `>`, `<`, `>=`,
   `<=`, `==`, `!=`, and the value is a number, a quoted text (`'won'`) or a
   single word, never another path. Publishing refuses a condition that does
-  not fit, or that reads a stage or result field that does not exist. If a
+  not fit, that reads a stage or result field that does not exist, or that
+  reads a list result field or a for-each stage's `rows` (a list is no
+  single value to compare). If a
   condition cannot be checked when the run gets there (for example it
   compares a number with a text), its stage fails with the reason.
+
+## Repeat
+
+A stage can send the flow back when its outcome means the work did not fit yet.
+Add `repeat` to that stage with `back_to` (the stage to return to), `when` (the
+stage's own outcome that sends it back, written bare, such as `rejected`) and
+`max` (how many times, 1 to 5, default 3).
+
+Example: draft, then finance approval. When finance rejects, go back to the
+draft, at most 2 times. If finance still rejects after that, `finance.rejected`
+settles as usual and hands the matter over to a person.
+
+1. `draft`: an agent stage that writes the proposal.
+2. `finance`: an approval stage after `draft.completed`, with `repeat`
+   `back_to: draft`, `when: rejected`, `max: 2`.
+3. `escalate`: a handoff stage after `finance.rejected`.
+
+**What runs again.** The round set: `back_to` plus every stage downstream of
+it. All of them start over, not only `back_to`. Round sets of different repeats
+must not overlap; publishing refuses a flow where they do.
+
+**What carries over.** In instructions, titles and details of stages inside the
+round set you can use:
+
+- `{{repeat.reason}}`: why the last round was sent back. An approval note is the
+  reason; an agent or for-each error is the reason. A handoff has no reason.
+- `{{repeat.round}}`: the current round, starting at 1.
+- `{{repeat.previous}}`: what the same stage produced in the round before.
+
+They resolve inside a round set only. There a start data key named `repeat`
+is shadowed: the paths `repeat.round`, `repeat.reason` and `repeat.previous`
+read the repeat, not the start data. Outside a round set they stay start data.
+
+**When it repeats.** Only on a matching outcome and only while repeats remain.
+Only a decided rejection repeats: an approval that expired does not. After the
+last allowed repeat the outcome settles normally. If every stage of the new
+round is skipped, the original outcome settles instead and its listeners (such
+as `escalate` above) still run. The round number still advances in that case.
+A stage whose own condition cannot be evaluated fails without repeating.
+Results that arrive late from an earlier round are ignored.
+
+**Seeing it.** The run shows a round badge, each stage's history of earlier
+rounds, and any repeats still active. An approval note appears in the history
+only for people who may see that approval card.
 
 ## Example: enquiry to offer
 
@@ -96,6 +194,30 @@ draft    agent     after: [finance.approved, finance.skipped]
 4. If finance rejects, nothing listens to `finance.rejected`, so the run ends
    **rejected** and `draft` never starts.
 
+## Example: check every position
+
+```text
+assess       agent     returns positions (list: article, quantity)
+check_each   for each  position in stages.assess.result.positions
+                       returns price and weeks; retries 1, timeout 30 min
+summary      agent     reads {{stages.check_each.result.rows}}
+handover     handoff   after: [check_each.failed]
+```
+
+1. **assess** reads the enquiry and returns `positions`, a list whose items
+   have the fields `article` and `quantity`.
+2. **check_each** starts after `assess.completed` and runs the agent once per
+   position. Its instruction can say `Find the price and delivery time of
+   {{item.quantity}} x {{item.article}}.` It returns `price` and `weeks` per
+   item. A failed or stuck item is tried once more, and an attempt that runs
+   for more than 30 minutes is cancelled.
+3. **summary** starts after `check_each.completed` and sees the table with
+   `{{stages.check_each.result.rows}}`.
+4. **handover** is the failure path. If any position still fails after its
+   retry, `check_each` ends `failed`. Because `handover` listens to
+   `check_each.failed` the run does not fail: a person gets a handoff and
+   can read the partial table in the run view.
+
 ## What you do here
 
 1. Open **Flows**; create a flow or open an existing one.
@@ -103,7 +225,10 @@ draft    agent     after: [finance.approved, finance.skipped]
    instruction and result fields, or the department and question. The agent
    list only shows agents you may start yourself: the first 50 by name. Type
    in the search box above it to find others by name; the agent you picked
-   stays selected while you search.
+   stays selected while you search. For a for-each stage the editor offers the
+   list results of earlier stages and the start keys as the items path, and
+   chips for the `{{item.<field>}}` placeholders. Retries and timeout are
+   fields of the agent and for-each stages.
 3. Say when each stage starts (`after` or `after_all`) and add a condition if
    needed.
 4. **Start run.** Fill in the start data. If you may not start one of the
@@ -116,6 +241,13 @@ draft    agent     after: [finance.approved, finance.skipped]
    so the run view is where you read the decision. You see these details only
    if you may see the card itself (a seat in its department, or the right to
    view all approvals); otherwise only the stage's status shows.
+   A for-each stage shows its progress (done, failed and total items), the
+   first 50 rows of its table and **Export** as CSV or XLSX of the full table
+   (anyone who may view flows can read and export it). A link opens the batch in
+   the agent's **Batch** tab, if you may see that agent's runs. There the batch
+   is labelled `Flow '<name>', stage <id>` and can only be cancelled: pausing,
+   resuming, retrying and changing the token cap are refused, and no
+   `batch.finished` notification is sent (the flow's own notification is).
 6. **Cancel run** on a run that should stop: its open handoffs are rejected,
    open approval cards are closed, and agent runs are asked to stop (a run
    waiting for an answer or approval stops too). Completed stages stay. Needs
@@ -123,6 +255,29 @@ draft    agent     after: [finance.approved, finance.skipped]
 7. **Archive** a flow you no longer use: it leaves the list, cannot be started
    again, and its runs still going are cancelled as above. Publishing the flow
    again brings it back.
+
+## Limits and pauses of for-each
+
+- 1 to 1,000 items per stage. The batch's token cap is **Max tokens per item**
+  (10,000 to 2,000,000, default 400,000; a tool-using agent often needs
+  150,000 to 200,000 per item) times the items, at most 100,000,000. It is
+  checked between items, as for every batch, so the item running when the cap
+  is reached may go over it. If it is reached the stage ends `failed` ("token
+  cap reached") and keeps the partial table.
+- If the agent is paused, the organisation is inactive or a budget is used up,
+  the batch waits ("paused: <reason>" in the run view) and resumes by itself
+  once the cause is gone.
+- If the agent is archived, the batch ends and the stage ends `failed` ("The
+  agent was archived"); add an `after: <stage>.failed` path if the run must go
+  on.
+- Reach is checked again before every item: if the person who started the run
+  has lost the right to start the agent, the stage ends `failed` with the reason
+  and the remaining items are skipped.
+- Items: at most 50 fields per item, field names up to 100 characters, values up
+  to 2,000 characters. The names `task`, `status`, `error` and `run` are taken,
+  and an item field may not share its name with a result field.
+- Cancelling the run cancels the batch; the stage ends `skipped` and keeps the
+  table so far (its counts and the rows done before the cancel).
 
 ## Rights
 

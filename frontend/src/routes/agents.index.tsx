@@ -7,7 +7,8 @@ import { Panel, StatusPill } from "@/components/app-shell";
 import { ListToolbar, groupItems, type ListQueryState } from "@/components/list-toolbar";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 import { useT } from "@/lib/i18n";
-import { useAgents, useDepartments, useRestoreAgent } from "@/lib/hooks";
+import { useMay } from "@/lib/governance-hooks";
+import { useAgents, useDepartments, useMyPersonalDepartment, useRestoreAgent } from "@/lib/hooks";
 import type { Agent, AgentStatus } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 
@@ -30,7 +31,7 @@ export function AgentsPage() {
   const [queryState, setQueryState] = useState<ListQueryState>({
     search: "",
     filters: {},
-    groupBy: null,
+    groupBy: "departmentId",
     includeArchived: false,
     page: 1,
     pageSize: 20,
@@ -50,8 +51,16 @@ export function AgentsPage() {
   // screen uses (see e.g. skills.tsx, knowledge.tsx).
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
   const departments = departmentsPage?.items ?? [];
-  const departmentLabel = (id: string | null | undefined) =>
-    departments.find((d) => d.id === id)?.name ?? t("No department", "Keine Abteilung");
+  // The list endpoint never returns the member's own personal department, so
+  // resolve it separately -- otherwise its agents would land under "No
+  // department". It is labelled by kind ("Personal"), like the departments page.
+  const may = useMay();
+  const { data: mine } = useMyPersonalDepartment(may("department:own"));
+  const personalId = mine?.enabled ? (mine.department?.id ?? null) : null;
+  const departmentLabel = (id: string | null | undefined) => {
+    if (id && id === personalId) return t("Personal", "Persönlich");
+    return departments.find((d) => d.id === id)?.name ?? t("No department", "Keine Abteilung");
+  };
   const statusLabel = (id: string) => {
     const s = agentStatuses.find((x) => x.id === id);
     return s ? t(...s.label) : id;
@@ -63,7 +72,7 @@ export function AgentsPage() {
         queryState.groupBy === "status" ? statusLabel(a.status) : departmentLabel(a.departmentId),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, queryState.groupBy, departments],
+    [items, queryState.groupBy, departments, personalId],
   );
 
   const isTeamLead = (id: string) => items.some((a) => a.id !== id && a.supervisorId === id);

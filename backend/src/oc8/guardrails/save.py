@@ -16,6 +16,10 @@ agent's (`legacy.rules_from_legacy`), plus a `never` for every connection
 the department switched off -- so a new agent is never looser than its
 colleagues. The hire route and the Copilot's `agent.create` both use it;
 a template hire through `start_template_rules`.
+
+`copy_rules` is what a copy of another agent starts from
+(`agents.hire_copy`): the same floor, plus the source's own published rules
+as far as they still fit the copy (`plan_copy_rules`).
 """
 
 from __future__ import annotations
@@ -31,11 +35,17 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.pdp import ToolPolicy
-from oc8.guardrails.catalog import action_catalog
+from oc8.guardrails.catalog import ConnectionActions, action_catalog, admin_rule_ids
 from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope, parse_guardrails, rule_hash
+from oc8.guardrails.runtime import assigned_policies
 from oc8.guardrails.status import schedule_refresh, upsert_statuses
-from oc8.guardrails.validate import parse_for_save, validate_for_agent
+from oc8.guardrails.validate import (
+    RuleRefused,
+    check_against,
+    parse_for_save,
+    validate_for_agent,
+)
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
 
@@ -186,3 +196,156 @@ async def start_template_rules(db: AsyncSession, agent: m.Agent, dept: m.Departm
     agent.guardrails = guardrails_json(converted)
     seed_statuses(db, agent, converted)
     await db.flush()
+
+
+#: The origins of a source's rules a copy carries: what a person (or the
+#: Copilot, or an approval card, for them) decided for that agent. `migrated`
+#: rules are the source department's settings, which the copy's own floor
+#: replaces.
+_COPIED_ORIGINS: frozenset[str] = frozenset({"user", "copilot", "approval_card"})
+
+
+def _runs_owner_risk(rule: GuardrailRule, actions: Mapping[str, ConnectionActions]) -> bool:
+    """Whether `rule` would let a delete or irreversible action run on its
+    own: it says `auto` (as its state or a condition's `then`) and is
+    acknowledged, scoped to deletes, or on a tool the catalog tiers
+    destructive or irreversible."""
+    lets_run = rule.state == "auto" or any(c.then == "auto" for c in rule.conditions)
+    if not lets_run:
+        return False
+    if rule.risk_acknowledged or rule.scope.kind == "delete":
+        return True
+    conn = actions.get(rule.scope.connection or "")
+    if conn is None or rule.scope.tool is None:
+        return False
+    entry = next((a for a in conn.actions if a.tool == rule.scope.tool), None)
+    return entry is not None and entry.tier in ("destructive", "irreversible")
+
+
+def _ask_instead(rule: GuardrailRule) -> GuardrailRule:
+    """`rule` with every `auto` lowered to approval ("ask")."""
+    return rule.model_copy(
+        update={
+            "state": "approval" if rule.state == "auto" else rule.state,
+            "conditions": [
+                c.model_copy(update={"then": "approval"}) if c.then == "auto" else c
+                for c in rule.conditions
+            ],
+        }
+    )
+
+
+async def plan_copy_rules(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    dept: m.Department,
+    narrowing: Mapping[str, Any],
+    source_rules: GuardrailSet,
+) -> tuple[GuardrailSet, GuardrailSet, int]:
+    """The rules a copy of an agent starts with in `dept`, hired with
+    `narrowing` (already fitted to `dept`'s frame), and how many of the
+    source's own rules it leaves out. Writes nothing. Returns (all rules,
+    the floor among them, dropped).
+
+    1. The floor: `starting_rules` for `dept` -- its settings and its "off"
+       connections stay, as for every hire.
+    2. The source's basic setting.
+    3. The source's rules a person decided (`_COPIED_ORIGINS`); never its
+       `migrated` ones (its department's, not the copy's).
+    4. Only those on a connection the copy still has (or on none).
+    5. A rule that let a delete or irreversible action run on its own asks
+       instead, and its acknowledged risk is cleared: that was the source
+       owner's acknowledgment, not the hirer's.
+    6. Each one checked as a save would check it (`validate.check_against`,
+       against the floor as stored); a refused one is left out."""
+    frame = dict(dept.frame or {})
+    raw_tools = narrowing.get("tools")
+    floor = starting_rules(
+        frame,
+        narrowing_tools=dict(raw_tools) if isinstance(raw_tools, Mapping) else {},
+        agent_threshold_eur=None,
+        personal=dept.kind == DEPARTMENT_KIND_PERSONAL,
+    )
+    assigned = {k for k, p in assigned_policies(frame, dict(narrowing)).items() if p.enabled}
+    taken = [r for r in source_rules.rules if r.origin in _COPIED_ORIGINS]
+    dropped = 0
+    candidates: list[GuardrailRule] = []
+    for rule in taken:
+        if rule.scope.connection is not None and rule.scope.connection not in assigned:
+            dropped += 1
+            continue
+        candidates.append(rule)
+    named = sorted({r.scope.connection for r in candidates if r.scope.connection})
+    catalog = await action_catalog(db, tenant_id=tenant_id, connections=named)
+    by_conn = {c.connection: c for c in catalog}
+    locked_ids = admin_rule_ids(floor, frame)
+    locked = {r.id: rule_hash(r) for r in floor.rules if r.id in locked_ids}
+    unchanged = frozenset((r.id, rule_hash(r)) for r in floor.rules)
+    ids = {r.id for r in floor.rules}
+    kept: list[GuardrailRule] = []
+    for rule in candidates:
+        if rule.id in ids:
+            dropped += 1
+            continue
+        if _runs_owner_risk(rule, by_conn):
+            rule = _ask_instead(rule)
+        rule = rule.model_copy(update={"risk_acknowledged": False})
+        try:
+            check_against(
+                floor.model_copy(update={"rules": [*floor.rules, rule]}),
+                assigned=assigned,
+                catalog=catalog,
+                locked=locked,
+                unchanged=unchanged,
+            )
+        except RuleRefused:
+            dropped += 1
+            continue
+        ids.add(rule.id)
+        kept.append(rule)
+    gs = GuardrailSet(basic=source_rules.basic, rules=[*floor.rules, *kept])
+    return gs, floor, dropped
+
+
+async def copy_rules(
+    db: AsyncSession,
+    agent: m.Agent,
+    dept: m.Department,
+    *,
+    source_rules: GuardrailSet,
+) -> int:
+    """The rules of a copy of another agent (`agents.hire_copy`), written
+    onto `agent` before its v1 is published, in place of
+    `start_template_rules`: `plan_copy_rules`, checked once more against the
+    agent as a save would (`validate_for_agent`; should that refuse, the
+    copy keeps only the floor and every source rule counts as left out).
+    The floor's rules get their status rows as a template hire's do
+    (`seed_statuses`), the copied ones as a save's (`upsert_statuses`), and
+    the background check runs once the hire commits. Returns how many of
+    the source's rules were left out. `agent` is flushed."""
+    narrowing = dict(agent.narrowing) if isinstance(agent.narrowing, dict) else {}
+    gs, floor, dropped = await plan_copy_rules(
+        db,
+        tenant_id=agent.tenant_id,
+        dept=dept,
+        narrowing=narrowing,
+        source_rules=source_rules,
+    )
+    agent.guardrails = guardrails_json(floor)
+    try:
+        await validate_for_agent(db, agent, gs)
+    except RuleRefused:
+        dropped += len(gs.rules) - len(floor.rules)
+        gs = floor.model_copy(update={"basic": source_rules.basic})
+    agent.guardrails = guardrails_json(gs)
+    seed_statuses(db, agent, floor)
+    await db.flush()
+    copied = gs.model_copy(update={"rules": gs.rules[len(floor.rules) :]})
+    if copied.rules:
+        connections = sorted({r.scope.connection for r in copied.rules if r.scope.connection})
+        catalog = await action_catalog(db, tenant_id=agent.tenant_id, connections=connections)
+        await upsert_statuses(db, agent=agent, gs=copied, catalog=catalog)
+        schedule_refresh(agent.tenant_id, agent.id, db=db)
+    await db.flush()
+    return dropped

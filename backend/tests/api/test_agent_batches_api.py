@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from oc8 import config
 from oc8 import models as m
@@ -668,6 +668,34 @@ async def test_a_missing_source_is_404(app_session: AppSessionFactory) -> None:
         assert res.json()["detail"] == {"error": "source_missing"}
 
 
+async def test_a_batch_without_a_file_has_no_source(app_session: AppSessionFactory) -> None:
+    """A flow's batch was never uploaded: it shows and exports like any
+    other, and its source is simply missing."""
+    world = await _world(app_session)
+    bid = await _batch(app_session, world)
+    async with app_session(world.tenant) as db:
+        batch = await db.get(m.AgentBatch, bid)
+        assert batch is not None
+        batch.source_key = batch.source_filename = batch.source_content_type = None
+        batch.flow_run_id = uuid.uuid4()
+        batch.flow_stage_id = "check"
+    base = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        res = await client.get(f"{base}/source", headers=_h(world, "vera"))
+        assert res.status_code == 404, res.text
+        assert res.json()["detail"] == {"error": "source_missing"}
+        shown = await client.get(base, headers=_h(world, "vera"))
+        assert shown.status_code == 200, shown.text
+        # The Batch tab offers no "Original file" for it.
+        assert shown.json()["hasSource"] is False
+        listed = await client.get(
+            f"/api/v1/agents/{world.agent}/batches", headers=_h(world, "vera")
+        )
+        assert listed.status_code == 200, listed.text
+        exported = await client.get(f"{base}/download?format=csv", headers=_h(world, "vera"))
+        assert exported.status_code == 200, exported.text
+
+
 async def test_a_crafted_upload_filename_is_sanitised(app_session: AppSessionFactory) -> None:
     world = await _world(app_session)
     evil = '../x/"evil\r\nX: y.csv'
@@ -798,3 +826,38 @@ async def test_resume_and_retry_refuse_an_archived_agent(app_session: AppSession
         # Stopping it stays possible.
         cancelled = await client.post(f"{url}/cancel", headers=_h(world, "anna"))
         assert cancelled.status_code == 200, cancelled.text
+
+
+async def test_flow_batch_cannot_be_paused_resumed_or_retried(
+    app_session: AppSessionFactory,
+) -> None:
+    """A flow's batch runs by itself (its pauses resume on their own, its
+    rows retry by the stage's `retries`): pause, resume and retry answer
+    409; cancel still works."""
+    world = await _world(app_session)
+    version = await _current_version(app_session, world)
+    bid = await _batch(app_session, world, status="running", version_id=version)
+    async with app_session(world.tenant) as db:
+        await db.execute(
+            update(m.AgentBatch)
+            .where(m.AgentBatch.id == bid)
+            .values(flow_run_id=uuid.uuid4(), flow_stage_id="check")
+        )
+    url = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        # The Batch tab knows it for a flow's and offers none of them.
+        shown = await client.get(url, headers=_h(world, "anna"))
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["flowRunId"] is not None
+        assert (shown.json()["mayResume"], shown.json()["mayEdit"]) == (False, False)
+        assert shown.json()["hasSource"] is True
+        for path in ("pause", "resume", "retry"):
+            res = await client.post(f"{url}/{path}", headers=_h(world, "anna"))
+            assert res.status_code == 409, (path, res.text)
+            assert res.json()["detail"]["error"] == "flow_batch"
+        capped = await client.patch(url, json={"tokenCap": 5_000_000}, headers=_h(world, "anna"))
+        assert capped.status_code == 409, capped.text
+        assert capped.json()["detail"]["error"] == "flow_batch"
+        cancelled = await client.post(f"{url}/cancel", headers=_h(world, "anna"))
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"

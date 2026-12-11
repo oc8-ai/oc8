@@ -207,7 +207,10 @@ async def test_builder_options_say_why_a_system_is_missing(
         assert outcome is not None and not outcome.output.startswith("ERROR")
         line = next(ln for ln in outcome.output.splitlines() if "Entwicklung" in ln)
         assert "| none |" in line or line.rstrip().endswith("| none"), line
-        assert "no organisation login yet" in line and "/connections" in line, line
+        # The reason is written once and the department line refers to it.
+        assert "| odoo [1]" in line, line
+        legend = next(ln for ln in outcome.output.splitlines() if ln.startswith("[1] "))
+        assert "no organisation login yet" in legend and "/connections" in legend, legend
         assert "/knowledge" not in outcome.output
 
 

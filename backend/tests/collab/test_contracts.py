@@ -27,3 +27,9 @@ def test_payload_map_extracts_dotted_paths() -> None:
         event,
     )
     assert out == {"customer": "Acme", "budget": 5000, "scope": "big", "missing": None}
+
+
+def test_payload_map_never_reads_engine_keys() -> None:
+    context = {"customer": "Acme", "__repeat": {"finance": {"reason": "secret"}}}
+    out = apply_payload_map({"why": "$.__repeat.finance.reason", "all": "__repeat"}, context)
+    assert out == {"why": None, "all": None}

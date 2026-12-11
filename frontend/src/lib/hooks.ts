@@ -1217,6 +1217,9 @@ export interface TemplateTriggerPreview {
   /** An event trigger's settings as the template writes them (each a
    *  string): what the wizard's form for it starts with. */
   config?: Record<string, string> | null;
+  /** A copied event trigger's condition, as its source words it: shown,
+   *  carried over as it is. */
+  precondition?: string | null;
 }
 /** The settings the person hiring filled in for one template trigger, named
  *  by its position in the template's `agent.triggers`. */
@@ -2786,7 +2789,7 @@ export function useEmitEvent() {
   });
 }
 
-export type FlowStageKind = "handoff" | "agent" | "approval";
+export type FlowStageKind = "handoff" | "agent" | "approval" | "for_each";
 export type FlowStageStatus =
   | "pending"
   | "running"
@@ -2830,6 +2833,81 @@ export interface FlowStageDTO {
   decidedBy: string | null;
   decidedAt: string | null;
   decisionNote: string | null;
+  /** An agent or for-each stage's retries and time limit in minutes (per
+   *  attempt, per item), and for a fired agent stage the attempt it is on. */
+  retries?: number | null;
+  timeoutMinutes?: number | null;
+  /** A for-each stage's tokens per item: its batch's cap is this times its
+   *  items. */
+  maxTokensPerItem?: number | null;
+  attempt?: number | null;
+  /** Why the previous attempt failed, once a retry started. */
+  lastAttemptError?: string | null;
+  /** A for-each stage's batch once created, and its counts: live while the
+   *  stage runs, from its result once settled. */
+  batchId?: string | null;
+  done?: number | null;
+  failed?: number | null;
+  total?: number | null;
+  /** A settled for-each stage's first rows (`{item, result, status, error}`)
+   *  and whether rows or text were left out (the export has them all). */
+  rows?: FlowTableRow[] | null;
+  truncated?: boolean | null;
+  itemsCount?: number | null;
+  batchStatus?: string | null;
+  /** Why the batch is paused, only while it is (`agent_paused`, ...). */
+  pausedReason?: string | null;
+  /** The reader may open the batch in the agent's Batch tab. */
+  canOpenBatch?: boolean | null;
+  /** For an approval stage waiting on its card: the reader may see that
+   *  card, so open it in My work. */
+  canOpenCard?: boolean | null;
+  /** The round the stage is in (1 until a repeat sent the run back over it),
+   *  and inside a repeat's round set the most rounds it can have (the rule's
+   *  `max` + 1); null outside every round set. */
+  round?: number;
+  maxRounds?: number | null;
+  /** The stage's own repeat rule, if it has one. */
+  repeat?: FlowStageRepeatDTO | null;
+  /** The stage's earlier rounds, oldest first. */
+  history?: FlowStageRoundDTO[];
+}
+
+/** A stage's repeat rule: on `when` the run goes back to `backTo`, at most
+ *  `max` times. */
+export interface FlowStageRepeatDTO {
+  backTo: string;
+  when: string;
+  max: number;
+}
+
+/** An earlier round of a stage, as it ended when the run went back. `reason`
+ *  is why it sent the run back: an error, or an approval's note only for a
+ *  reader who may see the card (like the `decision*` fields). */
+export interface FlowStageRoundDTO {
+  round: number;
+  status: FlowStageStatus | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  runId: string | null;
+  approvalId: string | null;
+  batchId: string | null;
+  handoffId: string | null;
+  at: string | null;
+  reason: string | null;
+  decision: "approved" | "rejected" | "expired" | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+}
+
+/** One row of a for-each stage's table: the item (a text, or an object of
+ *  fields), the agent's result, and how the row ended. */
+export interface FlowTableRow {
+  item: unknown;
+  result: Record<string, unknown> | null;
+  status: string;
+  error: string | null;
 }
 
 export interface FlowRunDTO {
@@ -2844,6 +2922,9 @@ export interface FlowRunDTO {
   startedBy?: string | null;
   /** Every stage of the run's spec, in spec order. */
   stages: FlowStageDTO[];
+  /** The repeats that sent the run back, by the stage with the rule: its
+   *  round and the most rounds (as a stage's `maxRounds`). */
+  rounds?: Record<string, { round: number; maxRounds: number }>;
 }
 
 export interface FlowListDTO {

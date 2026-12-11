@@ -709,7 +709,10 @@ async def test_builder_options_lists_editable_boards(app_session: AppSessionFact
         office = await builder_office(db, tenant)
         agent, board = await _producer_and_board(db, office)
         run, task = await _run(db, office, chat_mode="agent")
-        outcome = await _call(db, office, run, task, "builder_options")
+        overview = await _call(db, office, run, task, "builder_options")
+        assert "Agents you may give a dashboard" not in overview.output
+        assert "section dashboards" in overview.output, "the overview points there"
+        outcome = await _call(db, office, run, task, "builder_options", section="dashboards")
         assert outcome is not None and not outcome.output.startswith("ERROR")
         assert "Agents you may give a dashboard (agentId | name):" in outcome.output
         assert f"- {agent.id} | Zahlenwerk" in outcome.output
@@ -770,8 +773,11 @@ async def test_builder_options_lists_no_board_the_member_may_not_edit(
         await db.flush()
         employee_task = await db.get(m.Task, office.employee.task_id)
         assert employee_task is not None
-        outcome = await _call(db, office, run, employee_task, "builder_options")
+        outcome = await _call(
+            db, office, run, employee_task, "builder_options", section="dashboards"
+        )
         assert outcome is not None and not outcome.output.startswith("ERROR"), outcome.output
+        assert "Dashboards you may change" in outcome.output
         assert str(agent.id) not in outcome.output and str(board.id) not in outcome.output
 
 
@@ -944,6 +950,6 @@ async def test_builder_options_offers_the_artifact_block_with_canvas(
         office = await builder_office(db, tenant)
         run, task = await _run(db, office, chat_mode="agent")
         with use_edition_tools([], canvas):
-            outcome = await _call(db, office, run, task, "builder_options")
+            outcome = await _call(db, office, run, task, "builder_options", section="dashboards")
         assert outcome is not None
         assert "| artifact (artifact_ref, datasets)" in outcome.output

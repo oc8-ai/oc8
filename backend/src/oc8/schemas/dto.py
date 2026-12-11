@@ -1034,6 +1034,9 @@ class AgentDetailDTO(AgentDTO):
     #: `PUT /agents/{id}/web-search`. (The tenant Assistant has no such
     #: switch -- its web search is per message -- and no agent page either.)
     web_search: bool = True
+    #: `agent.shared_as_template`: offered to the organisation as a template.
+    #: Not versioned. See `PUT /agents/{id}/template-sharing`.
+    shared_as_template: bool = False
     #: The version that actually runs. The thin shape `lib/skills.ts` already
     #: uses for skills -- an id plus the number, and no client-side version
     #: state machine. Whether the working copy has DRIFTED from it is a separate
@@ -3048,6 +3051,12 @@ class AgentBatchDTO(CamelModel):
     finished_at: str | None = None
     #: The first rows of the sheet; filled on upload and on the detail.
     preview: list[dict[str, str]] = []
+    #: The flow run a flow's batch belongs to: it runs by itself, so it can
+    #: only be cancelled (no pause, resume, retry or cap edit).
+    flow_run_id: str | None = None
+    #: Whether a file was uploaded for it ("Original file"); a flow's batch
+    #: has none.
+    has_source: bool = True
 
 
 class AgentBatchesDTO(CamelModel):
