@@ -34,7 +34,7 @@ import { useDraftHistory } from "@/components/flows/use-draft-history";
 import type { FlowStageKind } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
-/** What the editor edits: the flow as `flowProblems` and `buildFlowSpec`
+/** What the editor edits: the flow as `flowProblemList` and `buildFlowSpec`
  *  read it, plus where each stage sits (by stage id). The positions are part
  *  of the draft so that undo puts a moved stage back too. */
 export interface EditorDraft {

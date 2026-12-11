@@ -329,7 +329,7 @@ describe("renameStage", () => {
     });
   });
 
-  it("is left to flowProblems when a stage is removed", () => {
+  it("is left to flowProblemList when a stage is removed", () => {
     const agent = stage("b", "agent", ["a.completed"]);
     agent.condition = "$.stages.a.result.sum > 1";
     const draft: Draft = { stages: [stage("a", "agent"), agent] };

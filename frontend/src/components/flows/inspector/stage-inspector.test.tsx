@@ -354,10 +354,12 @@ describe("Stage inspector: agent and approval stages", () => {
     expect((field("Condition") as HTMLInputElement).value).toBe(
       "$.stages.research.result.score > $.budget_eur",
     );
-
+    // The server compares with a literal, never another path.
+    typeInto("Condition", "$.stages.research.result.score > 3");
     await fillBasics();
+
     const body = await publish();
-    expect(body.spec.stages[1].condition).toBe("$.stages.research.result.score > $.budget_eur");
+    expect(body.spec.stages[1].condition).toBe("$.stages.research.result.score > 3");
     // An empty condition is left out.
     expect(body.spec.stages[0]).not.toHaveProperty("condition");
   });

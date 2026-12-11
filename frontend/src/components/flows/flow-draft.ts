@@ -465,13 +465,9 @@ export function repeatRuleProblems(stages: StageDraft[], index: number, t: Tr): 
   return problems;
 }
 
-/** Why the stages' repeat rules cannot be published: each rule's own
- *  problems, and no two rules may share a stage (`_check_repeats`). */
-export function repeatProblems(stages: StageDraft[], t: Tr): string[] {
-  return repeatProblemList(stages, t).map((p) => p.message);
-}
-
-/** `repeatProblems`, each with the key of the stage whose rule it is. */
+/** Why the stages' repeat rules cannot be published, each with the key of
+ *  the stage whose rule it is: each rule's own problems, and no two rules
+ *  may share a stage (`_check_repeats`). */
 function repeatProblemList(stages: StageDraft[], t: Tr): FlowProblem[] {
   const problems: FlowProblem[] = [];
   const owner = new Map<string, string>();
@@ -657,12 +653,150 @@ export interface FlowProblem {
 
 type ProblemForm = { name: string; fromDepartmentId: string; event: string; stages: StageDraft[] };
 
-/** What keeps the form from publishing, in the person's words. */
-export function flowProblems(form: ProblemForm, t: Tr): string[] {
-  return flowProblemList(form, t).map((p) => p.message);
+/** The most stages the canvas can publish: the layout sent along holds a
+ *  position per stage, and `PUT /flows` refuses more (`MAX_LAYOUT_STAGES`). */
+export const MAX_CANVAS_STAGES = 200;
+
+/** The comparisons a condition may use (`CONDITION_OPS`). */
+const CONDITION_OPS = [">", "<", ">=", "<=", "==", "!="];
+
+/** A condition's value: a number, a quoted text, or a single bare word
+ *  (`_is_literal`; anything a number parses as is a bare word too). */
+function isLiteral(raw: string): boolean {
+  if (raw.length >= 2 && raw[0] === raw[raw.length - 1] && (raw[0] === "'" || raw[0] === '"')) {
+    return !raw.slice(1, -1).includes(raw[0]);
+  }
+  return !raw.startsWith("$") && !/[ \t'"]/.test(raw);
 }
 
-/** `flowProblems`, each with the stage it belongs to (the canvas marks it). */
+/** What later stages may read of each stage, by id (`fields` in
+ *  `_check_graph`): an agent stage's result fields, a for-each stage's table
+ *  and counts; nothing of a handoff or an approval. */
+function readableFields(stages: StageDraft[]): Map<string, string[] | null> {
+  const out = new Map<string, string[] | null>();
+  for (const s of stages) {
+    if (out.has(s.id)) continue;
+    out.set(
+      s.id,
+      s.kind === "agent"
+        ? toResultFields(s.agent.fields).map((f) => f.name)
+        : s.kind === "for_each"
+          ? FOR_EACH_RESULT
+          : null,
+    );
+  }
+  return out;
+}
+
+/** Why a `stages.` path cannot be read, if so (`_check_template_path`):
+ *  it must be `stages.<stage>.result.<field>` of an agent or for-each stage
+ *  that has that field. Any other path is start data, free-form. */
+function stagePathProblem(
+  path: string,
+  shown: { en: string; de: string },
+  form: string,
+  readable: Map<string, string[] | null>,
+  at: Tr,
+): string | null {
+  if (!path.startsWith("stages.")) return null;
+  const parts = path.split(".");
+  if (parts.length !== 4 || parts[2] !== "result") {
+    return at(`${shown.en} must look like ${form}.`, `${shown.de} muss wie ${form} aussehen.`);
+  }
+  const [, ref, , field] = parts;
+  if (!readable.has(ref)) {
+    return at(
+      `${shown.en} reads stage '${ref}', which does not exist.`,
+      `${shown.de} liest die Stufe '${ref}', die es nicht gibt.`,
+    );
+  }
+  const fields = readable.get(ref);
+  if (!fields) {
+    return at(
+      `${shown.en} reads stage '${ref}', which is no agent or for-each stage.`,
+      `${shown.de} liest die Stufe '${ref}', die keine Agenten- oder Für-jeden-Eintrag-Stufe ist.`,
+    );
+  }
+  if (!fields.includes(field)) {
+    return at(
+      `${shown.en} reads stage '${ref}', which has no result field '${field}'.`,
+      `${shown.de} liest die Stufe '${ref}', die kein Ergebnisfeld '${field}' hat.`,
+    );
+  }
+  return null;
+}
+
+/** Why the stage's condition cannot be published, if so (`_check_condition`):
+ *  `<path> <operator> <value>`, the path starts with `$.`, the value is a
+ *  literal, and a stage result it reads is there and is a scalar. */
+function conditionProblem(
+  stages: StageDraft[],
+  condition: string,
+  readable: Map<string, string[] | null>,
+  at: Tr,
+): string | null {
+  const shown = `condition '${condition}'`;
+  const shownDe = `Bedingung '${condition}'`;
+  const m = /^(\S+)\s+(\S+)\s+([\s\S]+)$/.exec(condition);
+  if (!m) {
+    return at(
+      `the ${shown} must look like $.<path> <operator> <value>.`,
+      `die ${shownDe} muss wie $.<pfad> <operator> <wert> aussehen.`,
+    );
+  }
+  const [, path, op, raw] = m;
+  if (!CONDITION_OPS.includes(op)) {
+    return at(
+      `the ${shown} uses an unknown operator '${op}'; use one of ${CONDITION_OPS.join(", ")}.`,
+      `die ${shownDe} nutzt einen unbekannten Operator '${op}'; nutze einen von ${CONDITION_OPS.join(", ")}.`,
+    );
+  }
+  if (!path.startsWith("$.") || path.length === 2) {
+    return at(
+      `the ${shown}: the path must start with '$.'.`,
+      `die ${shownDe}: Der Pfad muss mit '$.' beginnen.`,
+    );
+  }
+  if (!isLiteral(raw)) {
+    return at(
+      `the ${shown}: the value must be a number, a quoted text or a single word.`,
+      `die ${shownDe}: Der Wert muss eine Zahl, ein Text in Anführungszeichen oder ein einzelnes Wort sein.`,
+    );
+  }
+  const parts = path.slice(2).split(".");
+  if (parts.length === 4 && parts[0] === "stages") {
+    const ref = parts[1];
+    if (
+      stages.some((o) => o.id === ref && o.kind === "for_each") &&
+      !FOR_EACH_COUNTS.includes(parts[3])
+    ) {
+      return at(
+        `the ${shown} can read only done, failed or total of for-each stage '${ref}'.`,
+        `die ${shownDe} kann von der Für-jeden-Eintrag-Stufe '${ref}' nur done, failed oder total lesen.`,
+      );
+    }
+    const source = stages.find((o) => o.id === ref);
+    if (
+      source?.kind === "agent" &&
+      toResultFields(source.agent.fields).some((f) => f.name === parts[3] && f.type === "list")
+    ) {
+      return at(
+        `the ${shown} reads '${parts[3]}', which is a list; compare a text, a number, a yes/no or a date.`,
+        `die ${shownDe} liest '${parts[3]}', eine Liste; vergleiche einen Text, eine Zahl, ein Ja/Nein oder ein Datum.`,
+      );
+    }
+  }
+  return stagePathProblem(
+    path.slice(2),
+    { en: `the ${shown}`, de: `die ${shownDe}` },
+    "$.stages.<stage>.result.<field>",
+    readable,
+    at,
+  );
+}
+
+/** What keeps the form from publishing, in the person's words, each with
+ *  the stage it belongs to (the canvas marks it; null: the flow's own). */
 export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
   const list: FlowProblem[] = [];
   const problems: string[] = [];
@@ -674,6 +808,15 @@ export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
       ),
     );
   }
+  if (form.stages.length > MAX_CANVAS_STAGES) {
+    problems.push(
+      t(
+        `A flow can have at most ${MAX_CANVAS_STAGES} stages on the canvas.`,
+        `Ein Flow kann höchstens ${MAX_CANVAS_STAGES} Stufen auf der Arbeitsfläche haben.`,
+      ),
+    );
+  }
+  const readable = readableFields(form.stages);
   list.push(...problems.map((message) => ({ stageKey: null, message })));
   const seen = new Set<string>();
   form.stages.forEach((s, i) => {
@@ -687,9 +830,10 @@ export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
           ? [s.approval.title, s.approval.detail]
           : [];
     // Inside a round set `repeat.` is the stage's repeat (`_check_repeat_path`).
-    if (inRoundSet(form.stages, i)) {
-      const own = s.kind === "for_each" ? [s.forEach.instruction] : texts;
-      const wrong = own
+    const ownTexts = s.kind === "for_each" ? [s.forEach.instruction] : texts;
+    const repeats = inRoundSet(form.stages, i);
+    if (repeats) {
+      const wrong = ownTexts
         .flatMap(placeholderPaths)
         .filter((p) => REPEAT_PATH.test(p) && !REPEAT_PLACEHOLDERS.includes(p));
       for (const path of new Set(wrong)) {
@@ -720,31 +864,25 @@ export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
       problems.push(at(`the id '${s.id}' is used twice.`, `die ID '${s.id}' kommt zweimal vor.`));
     }
     seen.add(s.id);
-    // A condition compares scalars: never a list result field (`_check_condition`).
-    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.([^\s.]+)/g)) {
-      const source = form.stages.find((o) => o.id === m[1] && o.kind === "agent");
-      if (
-        source &&
-        toResultFields(source.agent.fields).some((f) => f.name === m[2] && f.type === "list")
-      ) {
-        problems.push(
-          at(
-            `the condition reads '${m[2]}', which is a list; compare a text, a number, a yes/no or a date.`,
-            `die Bedingung liest '${m[2]}', eine Liste; vergleiche einen Text, eine Zahl, ein Ja/Nein oder ein Datum.`,
-          ),
-        );
-      }
+    // What the server reads of other stages: the stage's texts' `stages.`
+    // placeholders (`_check_template_path`) and its condition.
+    const paths = ownTexts
+      .flatMap(placeholderPaths)
+      .filter((p) => !ITEM_PATH.test(p) && !(repeats && REPEAT_PATH.test(p)));
+    for (const path of new Set(paths)) {
+      const problem = stagePathProblem(
+        path,
+        { en: `{{${path}}}`, de: `{{${path}}}` },
+        "{{stages.<stage>.result.<field>}}",
+        readable,
+        at,
+      );
+      if (problem) problems.push(problem);
     }
-    // A condition compares a for-each stage's counts, never its table.
-    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.rows\b/g)) {
-      if (form.stages.some((o) => o.id === m[1] && o.kind === "for_each")) {
-        problems.push(
-          at(
-            `the condition can read only done, failed or total of for-each stage '${m[1]}', not its rows.`,
-            `die Bedingung kann von der Für-jeden-Eintrag-Stufe '${m[1]}' nur done, failed oder total lesen, nicht ihre rows.`,
-          ),
-        );
-      }
+    const condition = s.condition.trim();
+    if (condition) {
+      const problem = conditionProblem(form.stages, condition, readable, at);
+      if (problem) problems.push(problem);
     }
     if (s.kind === "handoff") {
       if (!s.handoff.toDepartmentId || !s.handoff.type.trim()) {
@@ -753,10 +891,6 @@ export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
             "pick the department and the handoff type.",
             "wähle die Abteilung und den Übergabetyp.",
           ),
-        );
-      } else if (s.handoff.toDepartmentId === form.fromDepartmentId) {
-        problems.push(
-          at("choose two different departments.", "wähle zwei verschiedene Abteilungen."),
         );
       }
       problems.push(...payloadMapProblems(form.stages, i, at));

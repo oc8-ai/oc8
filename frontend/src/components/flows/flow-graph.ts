@@ -1,6 +1,6 @@
 // The flow draft as a graph the canvas edits: stages are nodes, `after`
 // entries and repeat rules are edges. Pure functions over the draft model in
-// flow-draft.ts, so `flowProblems` and `buildFlowSpec` stay the single source
+// flow-draft.ts, so `flowProblemList` and `buildFlowSpec` stay the single source
 // of truth; nothing here knows about React Flow.
 
 import dagre from "@dagrejs/dagre";
@@ -230,7 +230,7 @@ function tryConnect(
   const next = normalizeDraft(
     stages.map((s) => (s.key === targetKey ? { ...s, after: [...s.after, entry] } : s)),
   );
-  // Only an overlap this edge makes: one already there is flowProblems' to show.
+  // Only an overlap this edge makes: one already there is for flowProblemList to show.
   const before = sharedRoundMembers(stages);
   if ([...sharedRoundMembers(next)].some((id) => !before.has(id))) {
     return { refusal: "repeat_overlap" };
@@ -602,7 +602,7 @@ export interface History<T> {
   future: T[];
 }
 
-export const HISTORY_LIMIT = 100;
+const HISTORY_LIMIT = 100;
 
 export function createHistory<T>(present: T): History<T> {
   return { past: [], present, future: [] };
