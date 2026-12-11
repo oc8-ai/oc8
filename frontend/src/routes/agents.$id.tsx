@@ -58,6 +58,7 @@ import {
   useDeleteAgentMemory,
   useUpdateAgentMemory,
   useDeleteAgentTrigger,
+  useUpdateAgentTrigger,
   isTerminalRunState,
   useKnowledgeBases,
   useRenameAgent,
@@ -153,6 +154,8 @@ import {
   polledEventTabLabels,
 } from "@/components/polled-event-trigger";
 import { ScheduleEditor } from "@/components/schedule-editor";
+import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
+import { cronWords } from "@/components/conversation/cron-words";
 import { RunStateBadge } from "@/components/run-state-badge";
 import { StatCard } from "@/components/stat-card";
 import { formatMs } from "@/lib/format";
@@ -2328,11 +2331,20 @@ export function TriggerEditor({
       tr.kind === "event" &&
       polledEvents.some((event) => event.source === tr.eventSource && event.type === tr.eventType),
   );
-  const [tab, setTab] = useState<string>(webhookTrigger ? "webhook" : "cron");
-
+  const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
+  const cronOn = !!cronTrigger?.enabled;
+  const webhookOn = !!webhookTrigger?.enabled;
+  // Opens on the first kind that is on, so an enabled schedule is never hidden
+  // behind the webhook tab; picked again once, when the triggers have loaded.
+  const firstTab = () =>
+    cronOn ? "cron" : webhookOn ? "webhook" : !cronTrigger && webhookTrigger ? "webhook" : "cron";
+  const [tab, setTab] = useState<string>(firstTab);
+  const opened = useRef(triggers !== undefined);
   useEffect(() => {
-    if (webhookTrigger) setTab("webhook");
-  }, [webhookTrigger?.id]);
+    if (opened.current || triggers === undefined) return;
+    opened.current = true;
+    setTab(firstTab());
+  }, [triggers]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (polledTrigger) setTab(eventTab(polledTrigger.eventSource, polledTrigger.eventType));
   }, [polledTrigger?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2355,8 +2367,25 @@ export function TriggerEditor({
         (!!row.credentialId || !!row.oauthConnectionId),
     );
 
+  const activeLine =
+    cronOn && webhookOn
+      ? t("Active: schedule + webhook", "Aktiv: Zeitplan + Webhook")
+      : cronOn
+        ? t("Active: schedule", "Aktiv: Zeitplan")
+        : webhookOn
+          ? t("Active: webhook", "Aktiv: Webhook")
+          : t("No automatic start", "Kein automatischer Start");
+  const dot = (
+    <span
+      data-testid="tab-dot"
+      aria-hidden
+      className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-primary align-middle"
+    />
+  );
+
   return (
     <div className="space-y-3">
+      <div className="text-xs text-muted-foreground">{activeLine}</div>
       <div className="flex flex-wrap gap-1.5">
         <button
           type="button"
@@ -2366,6 +2395,7 @@ export function TriggerEditor({
         >
           <Clock className="mr-1 inline h-3 w-3" />
           {t("Schedule", "Zeitplan")}
+          {cronOn && dot}
         </button>
         <button
           type="button"
@@ -2375,6 +2405,7 @@ export function TriggerEditor({
         >
           <Webhook className="mr-1 inline h-3 w-3" />
           {t("Webhook", "Webhook")}
+          {webhookOn && dot}
         </button>
       </div>
       {polledEvents.length > 0 && (
@@ -2455,11 +2486,34 @@ function WebhookTriggerPanel({
   trigger: TriggerDTO | undefined;
 }) {
   const t = useT();
+  const { data: triggers } = useAgentTriggers(agentId);
   const createTrigger = useCreateAgentTrigger();
+  const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
   const [copied, setCopied] = useState(false);
+  const [askSchedule, setAskSchedule] = useState(false);
+  const cron = triggers?.find((tr) => tr.kind === "cron");
 
-  function create() {
+  // A schedule that is on keeps firing unseen next to a new webhook: ask first.
+  function requestCreate() {
+    if (cron?.enabled) setAskSchedule(true);
+    else create();
+  }
+
+  function create(disableCron?: string) {
+    if (disableCron) {
+      updateTrigger.mutate(
+        { agentId, triggerId: disableCron, enabled: false },
+        {
+          onSuccess: () => create(),
+          onError: () =>
+            toast.error(
+              t("Couldn't switch the schedule off", "Zeitplan konnte nicht abgeschaltet werden"),
+            ),
+        },
+      );
+      return;
+    }
     createTrigger.mutate(
       {
         agentId,
@@ -2507,7 +2561,7 @@ function WebhookTriggerPanel({
         </p>
         <button
           type="button"
-          onClick={create}
+          onClick={requestCreate}
           disabled={createTrigger.isPending}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -2516,6 +2570,23 @@ function WebhookTriggerPanel({
             ? t("Creating…", "Wird erstellt…")
             : t("Create webhook URL", "Webhook-URL erstellen")}
         </button>
+        <TriggerAlsoRunsDialog
+          open={askSchedule}
+          message={t(
+            "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?",
+            "Dieser Agent läuft auch nach Zeitplan ({schedule}). Zeitplan behalten oder abschalten?",
+          ).replace("{schedule}", cronWords(cron?.cronExpression ?? "", t))}
+          disableLabel={t("Switch schedule off", "Zeitplan abschalten")}
+          onDisable={() => {
+            setAskSchedule(false);
+            create(cron?.id);
+          }}
+          onKeep={() => {
+            setAskSchedule(false);
+            create();
+          }}
+          onDismiss={() => setAskSchedule(false)}
+        />
       </div>
     );
   }
@@ -2539,15 +2610,30 @@ function WebhookTriggerPanel({
           "Trage diese URL in die Webhook-/Automatisierungs-Konfiguration des externen Systems ein — z. B. Odoos Automation Rules → Send Webhook Notification.",
         )}
       </p>
-      <button
-        type="button"
-        onClick={remove}
-        disabled={deleteTrigger.isPending}
-        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
-      >
-        <Trash2 className="h-3 w-3" />
-        {t("Remove webhook", "Webhook entfernen")}
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
+          <Switch
+            checked={trigger.enabled}
+            disabled={updateTrigger.isPending}
+            aria-label={t("Webhook active", "Webhook aktiv")}
+            onCheckedChange={(enabled) =>
+              updateTrigger.mutate({ agentId, triggerId: trigger.id, enabled })
+            }
+          />
+          {trigger.enabled
+            ? t("Webhook is on", "Webhook ist an")
+            : t("Webhook is off", "Webhook ist aus")}
+        </label>
+        <button
+          type="button"
+          onClick={remove}
+          disabled={deleteTrigger.isPending}
+          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+        >
+          <Trash2 className="h-3 w-3" />
+          {t("Remove webhook", "Webhook entfernen")}
+        </button>
+      </div>
       <TriggerOwner agentId={agentId} trigger={trigger} />
     </div>
   );

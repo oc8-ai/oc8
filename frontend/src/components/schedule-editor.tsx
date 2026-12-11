@@ -6,12 +6,14 @@
 // scheduled run is handed -- because that is the half of a schedule a person
 // otherwise cannot read: the cron says when, the task text says what.
 import { useEffect, useState } from "react";
-import { Save } from "lucide-react";
+import { Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "@tanstack/react-router";
 
 import { TriggerOwner } from "@/components/connections/trigger-owner";
 import { CronBuilder } from "@/components/cron-builder";
+import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
+import { Switch } from "@/components/ui/switch";
 import {
   useAgentTriggers,
   useCreateAgentTrigger,
@@ -36,6 +38,13 @@ const TRIGGER_PRESETS: { id: TriggerMode; label: string; example: string }[] = [
   { id: "custom", label: "Time scheduled", example: "0 */2 * * *" },
 ];
 
+function presetLabel(id: TriggerMode, label: string, t: (en: string, de?: string) => string) {
+  if (id === "continuous") return t("Continuous", "Dauerhaft");
+  if (id === "on-demand") return t("On-Demand", "Auf Abruf");
+  if (id === "custom") return t("Time scheduled", "Nach Zeitplan");
+  return label;
+}
+
 function detectTriggerMode(value: string): TriggerMode {
   const v = value.trim().toLowerCase();
   if (v === "continuous") return "continuous";
@@ -57,6 +66,9 @@ export function ScheduleEditor({
   const t = useT();
   const { data: triggers } = useAgentTriggers(agentId);
   const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
+  const webhookTrigger = triggers?.find((tr) => tr.kind === "webhook");
+  // A new schedule next to a webhook that is on asks whether the webhook stays.
+  const [askWebhook, setAskWebhook] = useState(false);
   const createTrigger = useCreateAgentTrigger();
   const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
@@ -142,12 +154,50 @@ export function ScheduleEditor({
         },
         { onSuccess: onSaved, onError: onFailed },
       );
+    } else if (webhookTrigger?.enabled) {
+      setAskWebhook(true);
     } else {
-      createTrigger.mutate(
-        { agentId, cronExpression: value, timezone, taskText: task.trim() },
-        { onSuccess: onSaved, onError: onFailed },
-      );
+      createCron(onSaved, onFailed);
     }
+  }
+
+  function createCron(onSaved: () => void, onFailed: (error: unknown) => void) {
+    createTrigger.mutate(
+      { agentId, cronExpression: value, timezone, taskText: task.trim() },
+      { onSuccess: onSaved, onError: onFailed },
+    );
+  }
+
+  function finishNewSchedule(disableWebhook: boolean) {
+    setAskWebhook(false);
+    const onFailed = (error: unknown) =>
+      toast.error(t("Couldn't update schedule", "Zeitplan konnte nicht aktualisiert werden"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    const onSaved = () =>
+      toast.success(t("Schedule updated", "Zeitplan aktualisiert"), {
+        description: `${agentName} · ${value} (${timezone})`,
+      });
+    if (disableWebhook && webhookTrigger) {
+      updateTrigger.mutate(
+        { agentId, triggerId: webhookTrigger.id, enabled: false },
+        { onSuccess: () => createCron(onSaved, onFailed), onError: onFailed },
+      );
+    } else {
+      createCron(onSaved, onFailed);
+    }
+  }
+
+  function removeSchedule() {
+    if (!cronTrigger) return;
+    deleteTrigger.mutate(
+      { agentId, triggerId: cronTrigger.id },
+      {
+        onSuccess: () => toast.success(t("Schedule removed", "Zeitplan entfernt")),
+        onError: () =>
+          toast.error(t("Couldn't remove schedule", "Zeitplan konnte nicht entfernt werden")),
+      },
+    );
   }
 
   const showTextInput = mode === "schedule" || mode === "custom";
@@ -172,7 +222,7 @@ export function ScheduleEditor({
                   : "border-border bg-background/40 text-muted-foreground hover:text-foreground",
               )}
             >
-              {p.label}
+              {presetLabel(p.id, p.label, t)}
             </button>
           );
         })}
@@ -255,7 +305,44 @@ export function ScheduleEditor({
           "Wähle einen Preset oder definiere einen exakten Zeitplan / Cron-Ausdruck.",
         )}
       </p>
+      {cronTrigger && (
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
+            <Switch
+              checked={cronTrigger.enabled}
+              disabled={updateTrigger.isPending}
+              aria-label={t("Schedule active", "Zeitplan aktiv")}
+              onCheckedChange={(enabled) =>
+                updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled })
+              }
+            />
+            {cronTrigger.enabled
+              ? t("Schedule is on", "Zeitplan ist an")
+              : t("Schedule is off", "Zeitplan ist aus")}
+          </label>
+          <button
+            type="button"
+            onClick={removeSchedule}
+            disabled={deleteTrigger.isPending}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+          >
+            <Trash2 className="h-3 w-3" />
+            {t("Remove schedule", "Zeitplan entfernen")}
+          </button>
+        </div>
+      )}
       {cronTrigger && <TriggerOwner agentId={agentId} trigger={cronTrigger} />}
+      <TriggerAlsoRunsDialog
+        open={askWebhook}
+        message={t(
+          "This agent also starts by webhook. Keep the webhook or switch it off?",
+          "Dieser Agent startet auch per Webhook. Webhook behalten oder abschalten?",
+        )}
+        disableLabel={t("Switch webhook off", "Webhook abschalten")}
+        onDisable={() => finishNewSchedule(true)}
+        onKeep={() => finishNewSchedule(false)}
+        onDismiss={() => setAskWebhook(false)}
+      />
     </div>
   );
 }
