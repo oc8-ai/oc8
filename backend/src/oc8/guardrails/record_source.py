@@ -198,6 +198,55 @@ def proposed_check_path(
         return None
 
 
+class NoCheckPath(Exception):
+    """Why `base_check_path` has none: `no_record_lookup` (no capa seam, or
+    the acting tool declares no id or entity field), `entity_required` (the
+    seam names an entity and none was given) or `invalid_field` (a field
+    outside the record)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def base_check_path(
+    conn: ConnectionActions, tool: str, *, entity: str | None, field: str | None = None
+) -> CheckPath:
+    """The check path the picker reads a sample and the chosen value with,
+    for a call of `tool` on a capa connection with a `record_lookup` seam:
+    the entity fixed (and guarded on the call) when the seam names one.
+    Without `field` its field is the record object (`record_path`) and the
+    seam's field list is left out; with `field` (a full key path in the
+    record, as the sample lists it) the field list names its top field.
+    Pure: nothing is read. Raises `NoCheckPath`."""
+    spec = conn.record_lookup
+    acting = next((a for a in conn.actions if a.tool == tool), None)
+    if not conn.capa or spec is None or acting is None:
+        raise NoCheckPath("no_record_lookup")
+    if spec.entity_arg is not None and not entity:
+        raise NoCheckPath("entity_required")
+    prefix = spec.record_path
+    rel = ""
+    if field is not None and field != prefix:
+        if not field.startswith(prefix + ".") or not field[len(prefix) + 1 :]:
+            raise NoCheckPath("invalid_field")
+        rel = field[len(prefix) + 1 :]
+    top = rel.split(".")[0] if rel else spec.response_id.rpartition(".")[2]
+    cp = proposed_check_path(
+        spec,
+        conn.focus_spec or {},
+        acting_schema=acting.input_schema,
+        entity=entity if spec.entity_arg is not None else None,
+        field=top,
+    )
+    if cp is None:
+        raise NoCheckPath("no_record_lookup")
+    if not rel:
+        fixed = {k: v for k, v in cp.fixed.items() if k != spec.fields_arg}
+        return cp.model_copy(update={"fixed": fixed, "field": prefix})
+    return cp.model_copy(update={"field": f"{prefix}.{rel}"})
+
+
 def seam_problem(conn: ConnectionActions, cp: CheckPath) -> tuple[str, dict[str, Any]] | None:
     """Why `cp` is not the read the capa of `conn` declares (reason and
     detail), or None; always None on a generic connection. See the module

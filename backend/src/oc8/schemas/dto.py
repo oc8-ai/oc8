@@ -3222,6 +3222,9 @@ class ConnectionActionsDTO(CamelModel):
     actions: list[ActionDTO] = []
     connection_fields: list[FieldOptionDTO] = []
     schema_known: bool = False
+    #: A capa created the connection; on a generic one a check path pairs
+    #: the read with the call by argument name only.
+    capa: bool = False
     #: Rules proposed when a person picks "Selbstständig".
     selbststaendig_suggestions: list[SuggestionDTO] = []
 

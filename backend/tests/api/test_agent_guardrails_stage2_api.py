@@ -1220,3 +1220,138 @@ async def test_viewers_do_not_see_the_retest_example_id(
     assert viewer.json()["rules"][0]["status"]["detail"] == {"reason": "test_pending"}
     assert "INV-7" not in viewer.text
     assert editor.json()["rules"][0]["status"]["detail"]["example_id"] == "INV-7"
+
+
+# -- the base check path the picker reads with ----------------------------------------
+
+
+async def _check_path(
+    agent_id: uuid.UUID, tenant: uuid.UUID, headers: dict[str, str] | None = None, **body: Any
+) -> Any:
+    async with _http() as c:
+        return await c.post(
+            f"{_base(agent_id)}/record-check-path",
+            json={"connection": "odoo", "tool": "update_record", **body},
+            headers=headers or _h(tenant),
+        )
+
+
+async def test_record_check_path_fixes_the_entity_and_reads_nothing(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.guardrails.model import CheckPath
+    from oc8.guardrails.record_source import seam_problem
+    from oc8.guardrails.status import agent_catalog
+
+    reads = _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    r = await _check_path(agent_id, tenant, entity="account.move")
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "readTool": "get_record",
+        "fromCall": {"record_id": "record_id"},
+        "idArg": "record_id",
+        "fixed": {"model": "account.move"},
+        "callGuard": {"model": "account.move"},
+        "responseId": "record.id",
+        "field": "record",
+    }
+    chosen = await _check_path(agent_id, tenant, entity="account.move", field="record.amount_total")
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["fixed"] == {"model": "account.move", "fields": ["amount_total"]}
+    assert chosen.json()["field"] == "record.amount_total"
+    assert reads.calls == []
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        conn = next(c for c in await agent_catalog(db, agent) if c.connection == "odoo")
+    for got in (r.json(), chosen.json()):
+        cp = CheckPath.model_validate(
+            {
+                "read_tool": got["readTool"],
+                "from_call": got["fromCall"],
+                "id_arg": got["idArg"],
+                "fixed": got["fixed"],
+                "call_guard": got["callGuard"],
+                "response_id": got["responseId"],
+                "field": got["field"],
+            }
+        )
+        assert seam_problem(conn, cp) is None
+
+
+async def test_record_check_path_needs_the_entity_the_call_names(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """Odoo's update_record takes its model from the call: the sample can
+    only be read for a model the person names."""
+    tenant, _dept, agent_id = await _seed(app_session)
+    without = await _check_path(agent_id, tenant)
+    assert without.status_code == 422, without.text
+    assert without.json()["detail"] == {"error": "entity_required"}
+    bad = await _check_path(agent_id, tenant, entity="account.move; drop")
+    assert bad.status_code == 422
+    outside = await _check_path(agent_id, tenant, entity="account.move", field="other.x")
+    assert outside.status_code == 422
+    assert outside.json()["detail"] == {"error": "invalid_check_path"}
+
+
+async def test_record_check_path_refuses_a_connection_without_a_seam(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.guardrails.record_source.lookup_spec", lambda _config: None)
+    tenant, _dept, agent_id = await _seed(app_session)
+    r = await _check_path(agent_id, tenant, entity="account.move")
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"error": "no_record_lookup"}
+    events = await _audits(app_session, tenant, "agent.guardrail_setup_read")
+    assert events[-1].resource["endpoint"] == "record_check_path"
+    assert events[-1].resource["outcome"] == "no_record_lookup"
+
+
+async def test_record_check_path_is_for_editors_and_audited_without_values(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    from oc8.authz.permissions import SEAT_VIEWER
+    from oc8.guardrails import setup_audit
+
+    tenant, dept_id, agent_id = await _seed(app_session)
+    async with app_session(tenant) as db:
+        member = m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic"))
+        db.add(member)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=member.id,
+                department_id=dept_id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=False,
+            )
+        )
+    viewer = await _check_path(
+        agent_id, tenant, headers=_h(tenant, "vic", "member"), entity="account.move"
+    )
+    assert viewer.status_code in (403, 404), viewer.text
+    editor = await _check_path(agent_id, tenant, entity="account.move", field="record.ref")
+    assert editor.status_code == 200, editor.text
+    # Nothing was read, so nothing was counted against the read budget.
+    assert not setup_audit._setup_reads.get(agent_id)
+    events = await _audits(app_session, tenant, "agent.guardrail_setup_read")
+    got = events[-1].resource
+    assert set(got) == SETUP_READ_KEYS
+    assert got["endpoint"] == "record_check_path"
+    assert got["outcome"] == "check_path_only"
+    assert got["read_tool"] == "get_record" and got["entity"] == "account.move"
+    assert got["field"] == "record.ref" and got["example_id"] is None
+    assert all(s not in json.dumps(got) for s in ("3240", "SECRET-PARTNER", "INTERN-77"))
+
+
+async def test_catalog_says_which_connection_a_capa_created(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        r = await c.get(_base(agent_id), headers=_h(tenant))
+    assert r.status_code == 200, r.text
+    assert [a["capa"] for a in r.json()["actions"]] == [True]

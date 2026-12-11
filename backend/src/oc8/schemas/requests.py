@@ -1441,6 +1441,19 @@ class GuardrailRecordFieldsRequest(CamelModel):
     entity: str | None = Field(default=None, min_length=1, max_length=200)
 
 
+class GuardrailRecordCheckPathRequest(CamelModel):
+    """`POST /agents/{id}/guardrails/record-check-path`: the check path that
+    reads the record a call of `tool` on `connection` acts on, for `entity`
+    (a plain name such as `account.move`) when the system needs one, and
+    `field` (a key path of the sample, e.g. `record.amount_total`) once the
+    person chose one. Nothing is read."""
+
+    connection: str = Field(min_length=1, max_length=200)
+    tool: str = Field(min_length=1, max_length=200)
+    entity: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")
+    field: str | None = Field(default=None, min_length=1, max_length=500)
+
+
 class GuardrailRecordReadRequest(CamelModel):
     """`POST /agents/{id}/guardrails/record-sample` and `record-value`: read
     record `example_id` as `check_path` reads it. `check_path.field` may be

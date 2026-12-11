@@ -37,6 +37,11 @@ Setting up a record rule, on an agent the caller may edit
 - `POST .../guardrails/record-fields` -- the record fields a rule on a tool
   can compare, each with the check path that reads it
   (`record_source.field_options_read`), audited with how the read went;
+- `POST .../guardrails/record-check-path` -- the check path that reads the
+  record a call of a tool acts on (`record_source.base_check_path`, from the
+  capa's seam; the entity fixed and guarded), for the sample and, with the
+  chosen field, for the rule; nothing is read and no read is counted, 422
+  `no_record_lookup` / `entity_required` when there is none;
 - `POST .../guardrails/record-sample` -- the field names and types of an
   example record as a check path reads it (`record_source.sample_fields`),
   read without the seam's field list so the system answers with its
@@ -129,7 +134,9 @@ from oc8.guardrails.model import (
 )
 from oc8.guardrails.own_actions import check as own_action_check
 from oc8.guardrails.record_source import (
+    NoCheckPath,
     RecordUnusable,
+    base_check_path,
     field_options_read,
     fixed_entity,
     record_value,
@@ -162,6 +169,7 @@ from oc8.schemas.dto import (
     ActionDTO,
     AdminRowDTO,
     AgentGuardrailsDTO,
+    CheckPathDTO,
     ConnectionActionsDTO,
     FieldOptionDTO,
     GuardrailCatalogDTO,
@@ -181,6 +189,7 @@ from oc8.schemas.requests import (
     GuardrailCheckRequest,
     GuardrailInterpretRequest,
     GuardrailOwnActionRequest,
+    GuardrailRecordCheckPathRequest,
     GuardrailRecordFieldsRequest,
     GuardrailRecordReadRequest,
     GuardrailRecordValueRequest,
@@ -358,6 +367,7 @@ def _connection_dto(
         ],
         connection_fields=[_field_dto(f) for f in catalog.connection_fields],
         schema_known=catalog.schema_known,
+        capa=catalog.capa,
         selbststaendig_suggestions=[
             SuggestionDTO(
                 key=s.key,
@@ -893,6 +903,43 @@ async def guardrail_record_fields(
         audit["read_tool"] = found.resource
         audit["outcome"] = found.outcome
     return [_field_dto(o) for o in found.options]
+
+
+@router.post("/agents/{agent_id}/guardrails/record-check-path", response_model=CheckPathDTO)
+async def guardrail_record_check_path(
+    agent_id: uuid.UUID,
+    body: GuardrailRecordCheckPathRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> CheckPathDTO:
+    """The check path that reads the record a call of `tool` acts on, from
+    the capa's `record_lookup` seam (`record_source.base_check_path`): the
+    entity fixed with a matching call guard; its field the record object,
+    or `field` once the person chose one. Nothing is read, so no read is
+    counted; audited (outcome `check_path_only`). 422 `no_record_lookup`
+    without a seam that can build one, `entity_required` when the seam
+    names an entity and none was given, `invalid_check_path` for a field
+    outside the record."""
+    agent = await _editable_agent(db, request, actor, agent_id)
+    resource = read_resource(
+        agent, "record_check_path", body.connection, tool=body.tool, entity=body.entity
+    )
+    async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
+        await _assigned(db, agent, body.connection)
+        found = await action_catalog(db, tenant_id=agent.tenant_id, connections=[body.connection])
+        conn = next((c for c in found if c.connection == body.connection), None)
+        try:
+            if conn is None:
+                raise NoCheckPath("no_record_lookup")
+            cp = base_check_path(conn, body.tool, entity=body.entity, field=body.field)
+        except NoCheckPath as exc:
+            error = "invalid_check_path" if exc.reason == "invalid_field" else exc.reason
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": error}) from None
+        audit["read_tool"] = cp.read_tool
+        audit["field"] = body.field
+        audit["outcome"] = "check_path_only"
+    return CheckPathDTO.model_validate(cp.model_dump(mode="json"))
 
 
 @router.post("/agents/{agent_id}/guardrails/record-sample", response_model=list[SampleFieldDTO])
