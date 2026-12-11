@@ -96,8 +96,7 @@ def newly_satisfied_lines(
             else:
                 next_part = "(none)"
             lines.append(
-                f"Procedure '{display_name}': step {k} '{step.title}' satisfied; "
-                f"next: {next_part}"
+                f"Procedure '{display_name}': step {k} '{step.title}' satisfied; next: {next_part}"
             )
     return lines
 
@@ -161,17 +160,13 @@ def procedure_continuation_reminder(
             "You indicated you are finished, but required procedure steps are still "
             f"open (continuation round {round_no}/{PROCEDURE_CONTINUATION_MAX_ROUNDS}):"
         )
-        lines = "\n".join(
-            f"- {name} / {sid}: {title}" for name, sid, title in open_steps
-        )
+        lines = "\n".join(f"- {name} / {sid}: {title}" for name, sid, title in open_steps)
     return f"{header}\n{lines}\nContinue until they are satisfied."
 
 
 def procedure_exhausted_note(open_steps: Sequence[tuple[str, str, str]]) -> str:
     """Appended when D2 gives up after PROCEDURE_CONTINUATION_MAX_ROUNDS."""
-    lines = "\n".join(
-        f"- {name} / {sid}: {title}" for name, sid, title in open_steps
-    )
+    lines = "\n".join(f"- {name} / {sid}: {title}" for name, sid, title in open_steps)
     return (
         "[Note: this run ended with required procedure steps still open after "
         f"{PROCEDURE_CONTINUATION_MAX_ROUNDS} continuation attempt(s):\n{lines}]"

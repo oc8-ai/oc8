@@ -75,9 +75,7 @@ def substitute_call(tc: ToolCall, facts: str, *, chat: bool) -> ToolCall:
     )
 
 
-def apply_clarification(
-    tc: ToolCall, reply: str, *, chat: bool, state: HarnessState
-) -> ToolCall:
+def apply_clarification(tc: ToolCall, reply: str, *, chat: bool, state: HarnessState) -> ToolCall:
     """Always sets state.clarification_done=True. Returns original tc on NONE/empty; substitute otherwise."""
     state.clarification_done = True
     facts = parse_clarification(reply)

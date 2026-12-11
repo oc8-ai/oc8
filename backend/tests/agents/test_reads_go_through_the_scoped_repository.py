@@ -68,7 +68,19 @@ ALLOWED: dict[str, str] = {
         "checks a rule set against the department of an agent its caller was "
         "already authorized to write (authorize_agent_write runs first)"
     ),
+    "api/v1/agent_memory.py": (
+        "_writable_agent loads the agent like agents_write._load_agent and runs "
+        "authorize_agent_write before anything else; a viewer gets the 404 of a missing agent"
+    ),
     "api/v1/skills_write.py": "loads the agent it is about to assign a skill to",
+    "learning/calls.py": (
+        "agent_of loads the agent of a run that ended, to learn from it in the "
+        "background; there is no human caller"
+    ),
+    "learning/reflect.py": (
+        "claims an ended run for its reflection (an UPDATE of agent_run) in the "
+        "background; there is no human caller"
+    ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (
         "the judge loads the suite's own agent to grade a finished rehearsal; there "

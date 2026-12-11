@@ -56,9 +56,7 @@ def records_per_run(frame: dict[str, Any] | None) -> int:
     return max(0, value)
 
 
-async def records_touched(
-    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID
-) -> int:
+async def records_touched(db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID) -> int:
     """How many distinct records this run has already changed."""
     return int(
         (

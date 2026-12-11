@@ -116,6 +116,31 @@ async def test_todays_usage_is_listed_per_agent(app_session: AppSessionFactory) 
     assert row["resetsAt"].endswith(("+00:00", "Z"))
 
 
+async def test_the_learning_cap_is_not_a_listed_limit(app_session: AppSessionFactory) -> None:
+    """The learning daily cap counts on the same table under "@learning":
+    an internal counter, not a limit of the guardrail editor's."""
+    from oc8.learning.calls import charge_learning_call
+
+    tenant, _dept, agent_id = await _seed(app_session)
+    limit = UsageLimit.from_json(SENDING)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        assert await charge_learning_call(db, agent=agent)
+        assert await take(
+            db,
+            tenant_id=tenant,
+            agent_id=agent_id,
+            tool_key="email",
+            limit=limit,
+            now=dt.datetime.now(dt.UTC),
+        )
+    async with _http() as http:
+        r = await http.get(f"/api/v1/agents/{agent_id}/tool-usage", headers=_headers(tenant))
+    assert r.status_code == 200, r.text
+    assert [row["toolKey"] for row in r.json()] == ["email"]
+
+
 @pytest.fixture
 def _capas(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from pathlib import Path

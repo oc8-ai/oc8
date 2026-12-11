@@ -19,7 +19,7 @@ import uuid
 from dataclasses import replace
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -80,7 +80,6 @@ from oc8.departments.personal import (
     PersonalFrameViolation,
     enforce_personal_narrowing,
     ensure_personal_capacity,
-    withholds_content_from_trail,
 )
 from oc8.guardrails.assignment import assignment_entry, guardrail_fields
 from oc8.guardrails.legacy import guardrails_json
@@ -109,6 +108,7 @@ from oc8.schemas.dto import (
     FileAttachmentDTO,
 )
 from oc8.schemas.requests import (
+    AgentLearningRequest,
     AgentRenameRequest,
     AgentTemplateSharingRequest,
     AgentWebSearchRequest,
@@ -1013,6 +1013,52 @@ async def set_template_sharing(
     return await _agent_detail_dto(db, agent, reader_scope=None)
 
 
+@router.put(
+    "/agents/{agent_id}/learning",
+    response_model=AgentDetailDTO,
+)
+async def set_learning(
+    agent_id: uuid.UUID,
+    body: AgentLearningRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> AgentDetailDTO:
+    """Switch the agent's "Aus Ergebnissen lernen" on or off
+    (`agent.learn_from_outcomes`). An operational setting like the test gate:
+    written straight to the column, never versioned, effective at once --
+    the next outcome is learnt from or not (`learning.calls`). What the agent
+    already learned stays; the tenant-wide switch is `PUT /settings/learning`."""
+    agent = await _load_agent(db, agent_id)
+    await authorize_agent_write(
+        request,
+        db,
+        actor,
+        agent.department_id,
+        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
+    )
+    principal = actor.principal
+    before = agent.learn_from_outcomes
+    agent.learn_from_outcomes = body.enabled
+    await db.flush()
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="agent.learning.updated",
+        resource={
+            "agent_id": str(agent.id),
+            "before": {"learn_from_outcomes": before},
+            "after": {"learn_from_outcomes": body.enabled},
+            "by": principal.subject,
+        },
+        principal=principal,
+    )
+    return await _agent_detail_dto(db, agent, reader_scope=None)
+
+
 @router.patch(
     "/agents/{agent_id}/instructions",
     response_model=AgentDetailDTO,
@@ -1134,79 +1180,8 @@ async def upload_instruction_file(
 # more restrictive than downloading or deleting an individual file by id.
 
 
-@router.delete(
-    "/agents/{agent_id}/memory/{record_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-async def delete_agent_memory(
-    agent_id: uuid.UUID,
-    record_id: uuid.UUID,
-    db: DbSession,
-    request: Request,
-    actor: Annotated[HumanActor, Depends(require_agent_write())],
-) -> Response:
-    agent = await _load_agent(db, agent_id)
-    await authorize_agent_write(
-        request,
-        db,
-        actor,
-        agent.department_id,
-        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
-    )
-    principal = actor.principal
-    # Scoped by store_id, not just tenant_id -- a record id that exists but
-    # belongs to a DIFFERENT agent's (or the department's) store must 404
-    # here the same way a foreign agent_id does, not silently delete across
-    # owners just because RLS already narrowed the query to this tenant.
-    store = (
-        await db.execute(
-            select(m.MemoryStore).where(
-                m.MemoryStore.tenant_id == principal.tenant_id,
-                m.MemoryStore.tier == "agent",
-                m.MemoryStore.owner_id == agent_id,
-            )
-        )
-    ).scalar_one_or_none()
-    record = (
-        None
-        if store is None
-        else (
-            await db.execute(
-                select(m.MemoryRecord).where(
-                    m.MemoryRecord.id == record_id, m.MemoryRecord.store_id == store.id
-                )
-            )
-        ).scalar_one_or_none()
-    )
-    if (
-        record is not None
-        and agent.is_tenant_assistant
-        and "member_id" in (record.record_metadata or {})
-    ):
-        # A member's personal Copilot note (§7a.5): only that member deletes it,
-        # through /copilot/notes. An admin here gets the same 404 as a miss.
-        record = None
-    if record is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "memory record not found")
-    resource = {"agent_id": str(agent_id), "record_id": str(record_id)}
-    if not agent.is_tenant_assistant and not await withholds_content_from_trail(db, agent.id):
-        # Never a Copilot note's content in the audit trail, nor a personal
-        # agent's memory (spec A4): both are personal.
-        resource["content_snippet"] = record.content[:200]
-    resource["by"] = principal.subject
-    await db.delete(record)
-    await db.flush()
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="admin",
-        action="agent.memory.deleted",
-        resource=resource,
-        principal=principal,
-    )
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+# The memory routes (`/agents/{agent_id}/memory...`) live in
+# `api/v1/agent_memory.py`, behind the same door.
 
 
 @router.post(

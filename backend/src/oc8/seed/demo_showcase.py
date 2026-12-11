@@ -43,6 +43,7 @@ def _agents() -> list[tuple[Any, ...]]:
 
     return AGENTS
 
+
 # Capas that make the Installed tab look like a real ACME stack. Skipped when
 # the folder is missing on disk (local pytest without the capas mount).
 SHOWCASE_CAPAS: tuple[str, ...] = (
@@ -134,9 +135,7 @@ async def seed_showcase_capas(session: AsyncSession, *, tenant_id: uuid.UUID) ->
     # Enable the department template already installed by seed_department_templates.
     sales = (
         await session.execute(
-            select(m.Capa).where(
-                m.Capa.name == "sales-department", m.Capa.tenant_id == tenant_id
-            )
+            select(m.Capa).where(m.Capa.name == "sales-department", m.Capa.tenant_id == tenant_id)
         )
     ).scalar_one_or_none()
     if sales is not None and sales.current_version_id is not None:

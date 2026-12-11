@@ -79,6 +79,9 @@ export interface AgentDetail {
   // runs may search the web when the organisation has a provider. Absent
   // reads as on, like on the server.
   webSearch?: boolean;
+  // `agent.learn_from_outcomes`: the agent's "Aus Ergebnissen lernen" switch.
+  // Not versioned; takes effect at once. Absent on older servers (reads on).
+  learnFromOutcomes?: boolean;
   // `agent.shared_as_template`: offered to the organisation as a template.
   // Not versioned; takes effect at once. Absent on older servers (reads off).
   sharedAsTemplate?: boolean;
@@ -169,6 +172,18 @@ export function useSetAgentWebSearch(agentId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["agents", agentId] });
       qc.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
+// PUT /agents/{id}/learning expects { enabled }: "Aus Ergebnissen lernen".
+export function useSetAgentLearning(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { enabled: boolean }) =>
+      api.put<AgentDetail>(`/agents/${encodeURIComponent(agentId)}/learning`, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["agents", agentId] });
     },
   });
 }

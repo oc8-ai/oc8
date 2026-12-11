@@ -21,6 +21,7 @@ import { CopilotSkillsSetting } from "@/components/settings/copilot-skills-setti
 import { PreviewScriptsSetting } from "@/components/settings/preview-scripts-setting";
 import { SpeechSetting } from "@/components/settings/speech-setting";
 import { WebSearchSetting } from "@/components/settings/web-search-setting";
+import { LearningSetting } from "@/components/settings/learning-setting";
 import { OnboardingWizard } from "@/components/onboarding/onboarding-wizard";
 import { TimezoneSelect } from "@/components/timezone-select";
 import { EditionSettingsSections } from "@/edition/slots";
@@ -60,6 +61,7 @@ function SettingsPage() {
         <CopilotSettingsPanel />
         <PreviewScriptsSetting />
         <WebSearchSetting />
+        <LearningSetting />
         <SpeechSetting />
         <PersonalDepartmentsAdminPanel />
         <BackupPanel />

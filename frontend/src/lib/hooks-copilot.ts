@@ -55,6 +55,12 @@ export interface CopilotNoteDTO {
   id: string;
   content: string;
   createdAt: string;
+  /** "pending": a lesson the Copilot proposes, waiting for the member. */
+  status?: string;
+  /** "agent" (noted), "learned" (drawn from an outcome) or "manual". */
+  origin?: string;
+  /** Retired: recalled by no run, restorable. */
+  archived?: boolean;
 }
 
 export const copilotKeys = {
@@ -171,6 +177,36 @@ export function useDeleteCopilotNote(): UseMutationResult<void, Error, string> {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.delete<void>(`/copilot/notes/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: copilotKeys.notes });
+    },
+  });
+}
+
+/** Reword one of the caller's own notes (`PATCH /copilot/notes/{id}`). */
+export function useUpdateCopilotNote(): UseMutationResult<
+  CopilotNoteDTO,
+  Error,
+  { id: string; content: string }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, content }) =>
+      api.patch<CopilotNoteDTO>(`/copilot/notes/${encodeURIComponent(id)}`, { content }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: copilotKeys.notes });
+    },
+  });
+}
+
+/** Restore an archived note, or accept/reject a lesson the Copilot proposed. */
+export function useCopilotNoteAction(
+  action: "restore" | "accept" | "reject",
+): UseMutationResult<CopilotNoteDTO, Error, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.post<CopilotNoteDTO>(`/copilot/notes/${encodeURIComponent(id)}/${action}`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: copilotKeys.notes });
     },

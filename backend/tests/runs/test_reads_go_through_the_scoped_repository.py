@@ -77,10 +77,10 @@ ALLOWED: dict[str, str] = {
         "_steerable loads the run by id, then may_steer_run decides: the caller's own "
         "run, or an autonomous one only with run:control reach (private applied)"
     ),
-    "api/v1/agents_write.py": (
-        "DELETE /agents/{id}/memory/{record_id} loads the record only after "
+    "api/v1/agent_memory.py": (
+        "every /agents/{id}/memory route loads records only after _writable_agent ran "
         "authorize_agent_write, which refuses a personal agent to all but its owner "
-        "(is_private_to); answers 204, no content"
+        "(is_private_to), and only from that agent's own store"
     ),
     "api/v1/_serializers.py": (
         "resolve_approval_names decorates cards visible_approvals/load_for_actor already "

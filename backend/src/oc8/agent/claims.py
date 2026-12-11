@@ -101,8 +101,12 @@ async def claim_record(
     ).scalar_one_or_none()
     if existing is None:  # released between the insert and the read
         return await claim_record(
-            db, tenant_id=tenant_id, entity=entity, record_ref=record_ref,
-            run_id=run_id, agent_id=agent_id,
+            db,
+            tenant_id=tenant_id,
+            entity=entity,
+            record_ref=record_ref,
+            run_id=run_id,
+            agent_id=agent_id,
         )
     if existing.run_id == run_id:
         return None
@@ -124,9 +128,7 @@ async def claim_record(
     )
 
 
-async def release_run_claims(
-    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID
-) -> int:
+async def release_run_claims(db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID) -> int:
     """Give up every record this run held. Returns how many."""
     rows = (
         (

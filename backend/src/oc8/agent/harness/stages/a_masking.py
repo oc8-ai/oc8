@@ -26,8 +26,7 @@ def mask_observations(
     protected_steps = {
         entity.last_read_step
         for key in ledger.writes_unverified
-        if (entity := ledger.entities.get(key)) is not None
-        and entity.last_read_step is not None
+        if (entity := ledger.entities.get(key)) is not None and entity.last_read_step is not None
     }
 
     for index, message in enumerate(messages):

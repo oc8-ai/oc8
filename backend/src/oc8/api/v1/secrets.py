@@ -112,9 +112,7 @@ async def list_secrets(
     rows = (
         (
             await db.execute(
-                select(m.Secret)
-                .where(m.Secret.kind != _TOTP_SECRET_KIND)
-                .order_by(m.Secret.name)
+                select(m.Secret).where(m.Secret.kind != _TOTP_SECRET_KIND).order_by(m.Secret.name)
             )
         )
         .scalars()

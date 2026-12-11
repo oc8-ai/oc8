@@ -88,9 +88,7 @@ class ClaudeHookExecutors:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=COMMAND_TIMEOUT_S
-            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=COMMAND_TIMEOUT_S)
         except TimeoutError:
             return HookResult(blocked=True, reason="hook command timed out")
         except Exception as exc:

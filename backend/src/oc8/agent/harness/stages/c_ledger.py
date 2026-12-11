@@ -40,9 +40,7 @@ def render_ledger_block(ledger: Ledger) -> str:
 
     lines.append("Decisions requested:")
     if ledger.decisions:
-        lines.extend(
-            f"- {ref.tool} at step {ref.step}: {ref.question}" for ref in ledger.decisions
-        )
+        lines.extend(f"- {ref.tool} at step {ref.step}: {ref.question}" for ref in ledger.decisions)
     else:
         lines.append("- none")
 

@@ -1482,7 +1482,11 @@ async def revoke_all_sessions(
     "/auth/logout",
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
-    dependencies=[Depends(unguarded("logout is always available; a remember cookie, when sent, is CSRF-checked"))],
+    dependencies=[
+        Depends(
+            unguarded("logout is always available; a remember cookie, when sent, is CSRF-checked")
+        )
+    ],
 )
 async def password_logout(request: Request) -> Response:
     """Logout endpoint.
