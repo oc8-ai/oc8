@@ -148,3 +148,25 @@ def reason_words(detail: Mapping[str, Any]) -> dict[str, str] | None:
         if said is not None:
             de, en = f"{de}: {said[0]}", f"{en}: {said[1]}"
     return {"de": de, "en": en}
+
+
+def words_json() -> dict[str, dict[str, dict[str, str]]]:
+    """Every map of this module as the browser's copy keeps it
+    (`frontend/src/lib/guardrail-words.json`): code -> {de, en}."""
+    maps = {
+        "reason": REASON_WORDS,
+        "match_problem": MATCH_PROBLEM_WORDS,
+        "test_failure": TEST_FAILURE_WORDS,
+    }
+    return {
+        name: {code: {"de": de, "en": en} for code, (de, en) in words.items()}
+        for name, words in maps.items()
+    }
+
+
+if __name__ == "__main__":  # pragma: no cover - regenerates the browser's copy
+    import json
+    import sys
+
+    json.dump(words_json(), sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
+    sys.stdout.write("\n")

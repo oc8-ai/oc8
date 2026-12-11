@@ -253,6 +253,7 @@ def _field_dto(option: FieldOption) -> FieldOptionDTO:
         type=option.type,
         ops=list(option.ops),
         enum_values=list(option.enum_values),
+        money=option.money,
     )
 
 

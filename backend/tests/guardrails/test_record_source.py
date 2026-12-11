@@ -332,6 +332,9 @@ async def test_field_options_from_odoo_schema(
     assert total.ref.check_path.field == "record.amount_total"
     assert total.ref.check_path.call_guard == {"model": "account.move"}
     assert "gt" in total.ops
+    # A monetary field is money; the browser shows its value in euros.
+    assert total.money is True
+    assert next(o for o in options if o.label == "Status").money is False
 
 
 async def test_field_options_read_says_how_the_read_went(
@@ -880,3 +883,25 @@ async def test_a_capa_connection_pairs_with_the_manifests_focus_spec(
         "check_path_not_declared",
         {},
     )
+
+
+# -- the base check path the picker reads with --------------------------------------
+
+
+@pytest.mark.parametrize("field", ["record..amount_total", "record.amount_total.", "record."])
+def test_base_check_path_refuses_empty_field_segments(field: str) -> None:
+    from oc8.guardrails.record_source import NoCheckPath, base_check_path
+
+    with pytest.raises(NoCheckPath) as found:
+        base_check_path(_entry(), "update_record", entity="account.move", field=field)
+    assert found.value.reason == "invalid_field"
+
+
+def test_base_check_path_keeps_a_nested_field() -> None:
+    from oc8.guardrails.record_source import base_check_path
+
+    cp = base_check_path(
+        _entry(), "update_record", entity="account.move", field="record.partner_id.0"
+    )
+    assert cp.field == "record.partner_id.0"
+    assert cp.fixed == {"model": "account.move", "fields": ["partner_id"]}

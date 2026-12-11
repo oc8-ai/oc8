@@ -3184,6 +3184,8 @@ class FieldOptionDTO(CamelModel):
     type: str
     ops: list[str]
     enum_values: list[str] = []
+    #: The value is an amount of money: the browser shows it in euros.
+    money: bool = False
 
 
 class ActionDTO(CamelModel):

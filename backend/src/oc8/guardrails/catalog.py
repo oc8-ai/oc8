@@ -116,6 +116,8 @@ class FieldOption:
     type: FieldType
     ops: tuple[Op, ...]
     enum_values: tuple[str, ...] = ()
+    #: The value is an amount of money (a schema's monetary field).
+    money: bool = False
 
 
 @dataclass(frozen=True)

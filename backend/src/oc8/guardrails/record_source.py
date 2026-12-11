@@ -82,6 +82,8 @@ SCHEMA_TYPES: dict[str, FieldType] = {
     "datetime": "date",
     "boolean": "boolean",
 }
+#: Schema field types that hold money: their values show as amounts.
+MONEY_TYPES: Final = frozenset({"monetary"})
 
 #: The most field names one sample lists, and how deep it looks.
 MAX_SAMPLE_FIELDS: Final = 200
@@ -228,9 +230,9 @@ def base_check_path(
     prefix = spec.record_path
     rel = ""
     if field is not None and field != prefix:
-        if not field.startswith(prefix + ".") or not field[len(prefix) + 1 :]:
-            raise NoCheckPath("invalid_field")
         rel = field[len(prefix) + 1 :]
+        if not field.startswith(prefix + ".") or not all(rel.split(".")):
+            raise NoCheckPath("invalid_field")
     top = rel.split(".")[0] if rel else spec.response_id.rpartition(".")[2]
     cp = proposed_check_path(
         spec,
@@ -591,7 +593,8 @@ async def field_options_read(
     for name, info in fields.items():
         if not isinstance(info, Mapping):
             continue
-        kind = SCHEMA_TYPES.get(str(info.get(spec.type_key)))
+        schema_type = str(info.get(spec.type_key))
+        kind = SCHEMA_TYPES.get(schema_type)
         if kind is None:
             continue
         cp = proposed_check_path(
@@ -610,6 +613,7 @@ async def field_options_read(
                 label=label if isinstance(label, str) and label else str(name),
                 type=kind,
                 ops=tuple(sorted(UI_OPS_BY_TYPE[kind])),
+                money=schema_type in MONEY_TYPES,
             )
         )
     return FieldOptionsRead(out, "ok", uri)
