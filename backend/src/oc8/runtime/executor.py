@@ -3,15 +3,20 @@ outcome. Runs outside any HTTP request, so it binds the tenant explicitly."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import datetime as dt
 import logging
 import uuid
-from typing import Any, NamedTuple
+from collections.abc import Awaitable
+from typing import Any, Final, NamedTuple, cast
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.engine import RunResult
 from oc8.agent.preamble import Resume
 from oc8.agent.rehearsal import (
     REHEARSAL_SOURCE,
@@ -53,7 +58,12 @@ from oc8.runtime.agent_status import (
     settle_agent_status,
     take_run_slot,
 )
-from oc8.runtime.cancellation import AGENT_ARCHIVED, AGENT_ARCHIVED_OUTPUT, agent_archived
+from oc8.runtime.cancellation import (
+    AGENT_ARCHIVED,
+    AGENT_ARCHIVED_OUTPUT,
+    FORCE_STOP_OUTPUT,
+    agent_archived,
+)
 from oc8.runtime.chat_turn import CHAT_TURN_KEY, wake_context
 from oc8.runtime.intake import publish_run
 from oc8.runtime.person import FOR_PERSON, SEVERAL_PEOPLE, person_behind
@@ -89,6 +99,130 @@ async def _cancellation_kind(db: AsyncSession, run_id: uuid.UUID) -> str | None:
             select(m.RunCancellation.cancellation_kind).where(m.RunCancellation.run_id == run_id)
         )
     ).scalar_one_or_none()
+
+
+#: How often the executor of a run asks, while the runtime works, whether a
+#: forced stop arrived. One small read of an unlocked row a second per run in
+#: flight: the price of `Stopp erzwingen` working from any replica.
+FORCE_POLL_SECONDS: Final = 1.0
+
+
+class ForcedStop:
+    """What `_until_forced` answers when the run was force-stopped mid-call."""
+
+
+async def _force_requested(tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool:
+    """Whether the run's cancellation row says `force`. Its own session, as the
+    heartbeat's: the run's session is busy with the runtime call."""
+    async with tenant_session(tenant_id) as db:
+        forced = (
+            await db.execute(
+                select(m.RunCancellation.force).where(m.RunCancellation.run_id == run_id)
+            )
+        ).scalar_one_or_none()
+    return bool(forced)
+
+
+async def _force_watch(tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+    """Return once a forced stop of the run is recorded. The stop may have
+    reached any replica's API: the database row is the signal, so the owner
+    learns of it wherever it runs. A failed read is a missed poll, not a stop."""
+    while True:
+        await asyncio.sleep(FORCE_POLL_SECONDS)
+        try:
+            if await _force_requested(tenant_id, run_id):
+                return
+        except Exception:
+            logger.debug("force poll missed for run %s", run_id, exc_info=True)
+
+
+async def _until_forced[T](
+    work: Awaitable[T], *, tenant_id: uuid.UUID, run_id: uuid.UUID
+) -> T | ForcedStop:
+    """Await the runtime call, unless the run is force-stopped first: then the
+    call is cancelled -- the model or tool call in flight raises
+    CancelledError where it waits, and the runtime's own cleanup (MCP
+    sessions, a sandbox's teardown) runs on the way out -- and `ForcedStop`
+    is answered. A call that finished in the same instant keeps its result.
+    Cancelling the executor itself (a worker shutting down) cancels the call
+    too, as before."""
+    call = asyncio.ensure_future(work)
+    watch = asyncio.create_task(_force_watch(tenant_id, run_id))
+    try:
+        await asyncio.wait({call, watch}, return_when=asyncio.FIRST_COMPLETED)
+        if call.done():
+            return call.result()
+        logger.warning("run %s: force-stopped, aborting the call in flight", run_id)
+        call.cancel()
+        try:
+            return await call
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise  # the executor itself is being cancelled
+        except Exception:
+            # The runtime's cleanup failed on the way out; the run is still
+            # stopped, and the stop is what it ends as.
+            logger.warning("run %s: the aborted call failed as it unwound", run_id, exc_info=True)
+        return ForcedStop()
+    finally:
+        for pending in (call, watch):
+            if not pending.done():
+                pending.cancel()
+        for pending in (call, watch):
+            if not pending.done():
+                with contextlib.suppress(BaseException):
+                    await pending
+
+
+async def _session_after_force(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Make the run's session usable after its runtime call was cancelled;
+    True when its transaction had to be rolled back.
+
+    Usually the call was cut off in a model or tool request, with the session
+    idle, and everything the run wrote stays. Cut off inside a database
+    statement, the session's transaction is broken: it is rolled back (the
+    run row's lock goes with it) and the tenant re-bound, and the run is then
+    closed in a fresh transaction from its committed state."""
+    try:
+        await db.execute(select(1))
+        return False
+    except Exception:
+        logger.warning(
+            "tenant %s: a forced stop cut a statement off; rolling the run's transaction back",
+            tenant_id,
+            exc_info=True,
+        )
+    await db.rollback()
+    await db.execute(
+        sql_text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+    )
+    return True
+
+
+async def _forced_leg_task(
+    db: AsyncSession, run: m.AgentRun, agent_id: uuid.UUID
+) -> uuid.UUID | None:
+    """The task the force-stopped leg was working: the run's own on a resumed
+    leg, else the one the engine opened for this agent in this transaction
+    (a server-set `created_at` is the transaction's start, `now()`), so its
+    end closes that task rather than leaving it in progress on the board."""
+    if run.task_id is not None:
+        return run.task_id
+    opened = (
+        (
+            await db.execute(
+                select(m.Task.id).where(
+                    m.Task.assigned_agent_id == agent_id,
+                    m.Task.state == "in_progress",
+                    m.Task.created_at == func.now(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return opened[0] if len(opened) == 1 else None
 
 
 async def _tell_channel(*, tenant_id: uuid.UUID, channel: str, external_id: str, text: str) -> None:
@@ -1608,6 +1742,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             stopped_by_gate = False
             stopped_by_owner_change = False
             stopped_by_archive = False
+            forced_stop = False
 
             async def _cancel_check() -> bool:
                 nonlocal stopped_by_gate, stopped_by_owner_change, stopped_by_archive
@@ -1692,38 +1827,67 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 # inside each adapter: there are three of them, and a liveness
                 # signal one of them forgets does not read as "unknown", it
                 # reads as a death.
+                agent_id = agent.id
                 async with heartbeat(tenant_id=tenant_id, run_id=run_id):
-                    result = await runtime_adapter.execute(
-                        db,
-                        agent=agent,
-                        task_text=task_text,
+                    # Watched for a forced stop the whole time it works: one
+                    # aborts the call in flight rather than waiting for the
+                    # next step boundary (`_until_forced`).
+                    outcome = await _until_forced(
+                        runtime_adapter.execute(
+                            db,
+                            agent=agent,
+                            task_text=task_text,
+                            tenant_id=tenant_id,
+                            run_id=run_id,
+                            mcp_conn=mcp_conn,
+                            parent_task_id=parent_task_id,
+                            delegation_depth=delegation_depth,
+                            cancel_check=_cancel_check,
+                            inbox_check=_inbox_check,
+                            pre_decided=pre_decided,
+                            originating_operator=(
+                                str(originating_operator) if originating_operator else None
+                            ),
+                            task_images_raw=task_images_raw,
+                            **in_process_only,
+                        ),
                         tenant_id=tenant_id,
                         run_id=run_id,
-                        mcp_conn=mcp_conn,
-                        parent_task_id=parent_task_id,
-                        delegation_depth=delegation_depth,
-                        cancel_check=_cancel_check,
-                        inbox_check=_inbox_check,
-                        pre_decided=pre_decided,
-                        originating_operator=(
-                            str(originating_operator) if originating_operator else None
-                        ),
-                        task_images_raw=task_images_raw,
-                        **in_process_only,
                     )
-                # One check for every runtime and every destination: the saved
-                # run output, the chat message, messenger doors and a parent's
-                # wake all read `result.output` after this line (spec §5).
-                # Scoped like the run's tool calls were: by its conversation,
-                # else its task chain (the result's task; the row gets it only
-                # further down). The context was read before the runtime ran:
-                # the isolated runtime's commit expires `run`.
-                result.output = await vet_answer_links(
-                    db,
-                    tenant_id=tenant_id,
-                    scope=await link_scope(db, context=links_context, task_id=result.task_id),
-                    text=result.output,
-                )
+                if isinstance(outcome, ForcedStop):
+                    # Ended as an operator's stop, below, like one seen at a
+                    # step boundary -- with what was in flight cut off. The
+                    # leg's tool calls lived in the engine and end with it.
+                    forced_stop = True
+                    if await _session_after_force(db, tenant_id):
+                        await db.refresh(agent)
+                    stopped_run = await repo.get(run_id)
+                    if stopped_run is not None:
+                        run = stopped_run
+                    result = RunResult(
+                        # None only on a first leg cut off before its task
+                        # existed: the run then keeps the task it had.
+                        task_id=cast(uuid.UUID, await _forced_leg_task(db, run, agent_id)),
+                        agent_id=agent_id,
+                        status="interrupted",
+                        output=FORCE_STOP_OUTPUT,
+                    )
+                else:
+                    result = outcome
+                    # One check for every runtime and every destination: the
+                    # saved run output, the chat message, messenger doors and a
+                    # parent's wake all read `result.output` after this line
+                    # (spec §5). Scoped like the run's tool calls were: by its
+                    # conversation, else its task chain (the result's task; the
+                    # row gets it only further down). The context was read
+                    # before the runtime ran: the isolated runtime's commit
+                    # expires `run`.
+                    result.output = await vet_answer_links(
+                        db,
+                        tenant_id=tenant_id,
+                        scope=await link_scope(db, context=links_context, task_id=result.task_id),
+                        text=result.output,
+                    )
             except Exception as exc:  # persist failure, never crash the worker
                 run_error = repr(exc)
 
@@ -2054,6 +2218,10 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             else:
                                 kind = "operator_interrupted"
                         stop: dict[str, Any] = {"cancellation_kind": kind}
+                        if forced_stop:
+                            # Said on the run: what was in flight was cut off.
+                            stop["output"] = FORCE_STOP_OUTPUT
+                            stop["forced"] = True
                         if kind == AGENT_ARCHIVED:
                             # The engine's interrupted result names the operator;
                             # this run was stopped because its agent was deleted.

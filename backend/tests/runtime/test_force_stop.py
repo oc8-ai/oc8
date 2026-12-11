@@ -1,0 +1,454 @@
+"""Stopping a run for good: also mid-call, and while it waits for an answer.
+
+A plain Stop is cooperative: the run ends at its next step boundary, so an
+in-flight model or tool call (up to 180 s) runs to its end first. A forced
+stop (`force: true`, the same permission as Stop) aborts that call: the
+executor that owns the run -- whichever replica it is -- sees the force flag
+on the run's cancellation row within about a second and cancels the call.
+When nothing owns the run any more (its heartbeat went stale), the force
+closes it at once, the way the abandoned-run reconciler does.
+
+A run waiting for input is woken by any Stop: its questions are closed and it
+is re-queued, so the worker's before-start check ends it and frees the agent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import uuid
+from typing import Any
+
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select, update
+from sqlalchemy import text as sql_text
+
+from oc8 import models as m
+from oc8.agent.engine import RunResult
+from oc8.auth import get_identity_provider
+from oc8.constants import ACME_TENANT_ID
+from oc8.main import create_app
+from oc8.runtime.cancellation import FORCE_STOP_OUTPUT
+from oc8.runtime.executor import execute_run
+from oc8.runtime.queue import RunMessage
+from oc8.runtime.reconcile import close_force_stopped_runs
+from oc8.runtime.states import RunState
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+TENANT = uuid.UUID(str(ACME_TENANT_ID))
+
+
+class _RecordingQueue:
+    def __init__(self) -> None:
+        self.enqueued: list[uuid.UUID] = []
+
+    async def enqueue(self, *, run_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+        self.enqueued.append(run_id)
+
+
+def _h(tenant: uuid.UUID, subject: str, role: str = "org_admin") -> dict[str, str]:
+    token = get_identity_provider().mint(tenant_id=tenant, subject=subject, role=role)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(tz=dt.UTC)
+
+
+async def _chat_run(
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    *,
+    state: str,
+    agent_status: str = "idle",
+    operator: str = "alice",
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A chat run of `operator`'s, in `state`: (run, agent)."""
+    async with app_session(tenant) as db:
+        dept = m.Department(tenant_id=tenant, name="Ops", frame={})
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="A", status=agent_status)
+        db.add(agent)
+        await db.flush()
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            source="chat",
+            state=state,
+            context={"originating_operator": operator, "task": "work"},
+        )
+        db.add(run)
+        await db.flush()
+        return run.id, agent.id
+
+
+class _BlockingRuntime:
+    """A runtime whose call never returns on its own: a model call in flight."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.aborted = False
+        self.release = asyncio.Event()
+
+    async def execute(self, db: Any, **kw: Any) -> RunResult:
+        self.entered.set()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.aborted = True
+            raise
+        stopped = await kw["cancel_check"]()
+        return RunResult(
+            task_id=uuid.uuid4(),
+            agent_id=kw["agent"].id,
+            status="interrupted" if stopped else "done",
+            output="Run cancelled by operator." if stopped else "finished",
+        )
+
+
+def _message(run_id: uuid.UUID, tenant: uuid.UUID) -> RunMessage:
+    return RunMessage(run_id=str(run_id), tenant_id=str(tenant), entry_id="0-0", redelivered=False)
+
+
+async def _record_cancel(
+    app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID, *, force: bool
+) -> None:
+    """What the API of ANOTHER replica writes: only the cancellation row."""
+    async with app_session(tenant) as db:
+        db.add(
+            m.RunCancellation(
+                tenant_id=tenant,
+                run_id=run_id,
+                requested_at=_now(),
+                cancellation_kind="operator_interrupted",
+                force=force,
+            )
+        )
+
+
+async def _cancel_rows(
+    app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID
+) -> list[m.RunCancellation]:
+    async with app_session(tenant) as db:
+        return list(
+            (await db.execute(select(m.RunCancellation).where(m.RunCancellation.run_id == run_id)))
+            .scalars()
+            .all()
+        )
+
+
+# --- stop while waiting for input ------------------------------------------------
+
+
+@pytest.mark.parametrize(("door", "expected_status"), [("/stop", 202), ("/cancel", 200)])
+async def test_stop_ends_a_run_waiting_for_input_and_frees_the_agent(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    door: str,
+    expected_status: int,
+) -> None:
+    queue = _RecordingQueue()
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: queue)
+    tenant = uuid.uuid4()
+    run_id, agent_id = await _chat_run(
+        app_session, tenant, state=RunState.WAITING_FOR_INPUT.value, agent_status="running"
+    )
+    async with app_session(tenant) as db:
+        clar = m.Clarification(
+            tenant_id=tenant, run_id=run_id, agent_id=agent_id, question="Which one?"
+        )
+        db.add(clar)
+        await db.flush()
+        clar_id = clar.id
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(f"/api/v1/runs/{run_id}{door}", headers=_h(tenant, "alice"))
+            assert r.status_code == expected_status, r.text
+            assert r.json()["state"] == RunState.QUEUED.value
+            assert r.json()["stopping"] is True
+
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        clar_row = await db.get(m.Clarification, clar_id)
+        assert run is not None and run.state == RunState.QUEUED.value
+        assert clar_row is not None and clar_row.status == "answered"
+    assert queue.enqueued == [run_id]
+
+    class _MustNotRun:
+        async def execute(self, db: Any, **kw: Any) -> Any:
+            raise AssertionError("a stopped run must not execute")
+
+    await execute_run(_message(run_id, tenant), runtime=_MustNotRun())
+
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert agent is not None and agent.status == "idle"
+
+
+# --- force stop of an in-flight call ---------------------------------------------
+
+
+async def test_force_stop_aborts_an_in_flight_call_within_seconds(
+    app_session: AppSessionFactory,
+) -> None:
+    """The force flag lands from another session -- another replica's API --
+    and the owning executor aborts the call in flight and ends the run."""
+    run_id, agent_id = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    runtime = _BlockingRuntime()
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=runtime))
+    try:
+        await asyncio.wait_for(runtime.entered.wait(), timeout=10)
+        started = asyncio.get_running_loop().time()
+        await _record_cancel(app_session, TENANT, run_id, force=True)
+        await asyncio.wait_for(asyncio.shield(worker), timeout=3)
+        assert asyncio.get_running_loop().time() - started < 3
+    finally:
+        runtime.release.set()
+        if not worker.done():
+            worker.cancel()
+    assert runtime.aborted
+
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert run.context["cancellation_kind"] == "operator_interrupted"
+        assert run.context["output"] == FORCE_STOP_OUTPUT
+        assert run.context["forced"] is True
+        assert agent is not None and agent.status == "idle"
+
+
+async def test_force_stop_mid_statement_still_ends_the_run(
+    app_session: AppSessionFactory,
+) -> None:
+    """Cut off inside a database statement, the run's transaction is broken:
+    it is rolled back and the run still ends, interrupted, its agent free."""
+    run_id, agent_id = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    entered = asyncio.Event()
+
+    class _InTheDatabase:
+        async def execute(self, db: Any, **kw: Any) -> RunResult:
+            entered.set()
+            await db.execute(sql_text("SELECT pg_sleep(30)"))
+            raise AssertionError("the statement should have been cut off")
+
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=_InTheDatabase()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        await _record_cancel(app_session, TENANT, run_id, force=True)
+        await asyncio.wait_for(asyncio.shield(worker), timeout=10)
+    finally:
+        if not worker.done():
+            worker.cancel()
+
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert run.context["output"] == FORCE_STOP_OUTPUT
+        assert agent is not None and agent.status == "idle"
+
+
+@pytest.mark.parametrize(("door", "expected_status"), [("/stop", 202), ("/cancel", 200)])
+async def test_force_stop_through_the_api_reaches_the_owning_executor(
+    app_session: AppSessionFactory, door: str, expected_status: int
+) -> None:
+    """The API answers at once with `stopping: true`; the owner -- reached only
+    through the database, as a run on another replica is -- ends the run."""
+    run_id, agent_id = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    runtime = _BlockingRuntime()
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=runtime))
+    app = create_app()
+    try:
+        await asyncio.wait_for(runtime.entered.wait(), timeout=10)
+        async with LifespanManager(app):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                r = await c.post(
+                    f"/api/v1/runs/{run_id}{door}",
+                    json={"force": True},
+                    headers=_h(TENANT, "alice"),
+                )
+                assert r.status_code == expected_status, r.text
+                assert r.json()["stopping"] is True
+        await asyncio.wait_for(asyncio.shield(worker), timeout=3)
+    finally:
+        runtime.release.set()
+        if not worker.done():
+            worker.cancel()
+    assert runtime.aborted
+    rows = await _cancel_rows(app_session, TENANT, run_id)
+    assert len(rows) == 1 and rows[0].force is True
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert agent is not None and agent.status == "idle"
+
+
+async def test_a_force_after_a_plain_stop_upgrades_the_same_row(
+    app_session: AppSessionFactory,
+) -> None:
+    """Stop first, `Stopp erzwingen` 15 s later: one row, now forced."""
+    tenant = uuid.uuid4()
+    run_id, _agent = await _chat_run(app_session, tenant, state=RunState.RUNNING.value)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            plain = await c.post(f"/api/v1/runs/{run_id}/stop", headers=_h(tenant, "alice"))
+            assert plain.status_code == 202
+            forced = await c.post(
+                f"/api/v1/runs/{run_id}/stop", json={"force": True}, headers=_h(tenant, "alice")
+            )
+            assert forced.status_code == 202
+            # A live owner (fresh heartbeat): it is the owner that ends it.
+            assert forced.json() == {"state": RunState.RUNNING.value, "stopping": True}
+    rows = await _cancel_rows(app_session, tenant, run_id)
+    assert len(rows) == 1 and rows[0].force is True
+
+
+# --- force stop with the owner gone ----------------------------------------------
+
+
+@pytest.mark.parametrize(("door", "expected_status"), [("/stop", 202), ("/cancel", 200)])
+async def test_force_stop_closes_a_run_whose_owner_is_gone(
+    app_session: AppSessionFactory, door: str, expected_status: int
+) -> None:
+    tenant = uuid.uuid4()
+    run_id, agent_id = await _chat_run(
+        app_session, tenant, state=RunState.RUNNING.value, agent_status="running"
+    )
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id == run_id)
+            .values(updated_at=_now() - dt.timedelta(minutes=5))
+        )
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/runs/{run_id}{door}", json={"force": True}, headers=_h(tenant, "alice")
+            )
+            assert r.status_code == expected_status, r.text
+            assert r.json()["state"] == RunState.INTERRUPTED.value
+            assert r.json()["stopping"] is False
+
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert run.context["cancellation_kind"] == "operator_interrupted"
+        assert run.context["output"] == FORCE_STOP_OUTPUT
+        assert agent is not None and agent.status == "idle"
+
+
+async def test_the_sweep_closes_a_forced_run_once_its_owner_falls_silent(
+    app_session: AppSessionFactory,
+) -> None:
+    """Forced while the owner still beat, then the owner died: the sweep
+    closes it once the heartbeat is stale; a forced run still beating, or a
+    plainly stopped one, is left to its owner."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        # A real organisation: the sweep finds tenants the way production does.
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:8]}", name="T"))
+    stale_id, stale_agent = await _chat_run(
+        app_session, tenant, state=RunState.RUNNING.value, agent_status="running"
+    )
+    fresh_id, _ = await _chat_run(app_session, tenant, state=RunState.RUNNING.value)
+    plain_id, _ = await _chat_run(app_session, tenant, state=RunState.RUNNING.value)
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id.in_([stale_id, plain_id]))
+            .values(updated_at=_now() - dt.timedelta(minutes=5))
+        )
+    await _record_cancel(app_session, tenant, stale_id, force=True)
+    await _record_cancel(app_session, tenant, fresh_id, force=True)
+    await _record_cancel(app_session, tenant, plain_id, force=False)
+
+    closed = await close_force_stopped_runs()
+
+    assert stale_id in closed
+    assert fresh_id not in closed and plain_id not in closed
+    async with app_session(tenant) as db:
+        stale = await db.get(m.AgentRun, stale_id)
+        fresh = await db.get(m.AgentRun, fresh_id)
+        plain = await db.get(m.AgentRun, plain_id)
+        agent = await db.get(m.Agent, stale_agent)
+        assert stale is not None and stale.state == RunState.INTERRUPTED.value
+        assert fresh is not None and fresh.state == RunState.RUNNING.value
+        assert plain is not None and plain.state == RunState.RUNNING.value
+        assert agent is not None and agent.status == "idle"
+
+
+# --- permission and the plain stop -------------------------------------------------
+
+
+async def test_force_needs_the_same_permission_as_stop(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    run_id, _agent = await _chat_run(app_session, tenant, state=RunState.RUNNING.value)
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id == run_id)
+            .values(updated_at=_now() - dt.timedelta(minutes=5))
+        )
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            for body in (None, {"force": True}):
+                # Not alice's run to stop: bob is refused either way.
+                r = await c.post(
+                    f"/api/v1/runs/{run_id}/stop", json=body, headers=_h(tenant, "bob")
+                )
+                assert r.status_code == 404
+                # A member may not cancel through the admin door either way.
+                r = await c.post(
+                    f"/api/v1/runs/{run_id}/cancel",
+                    json=body,
+                    headers=_h(tenant, "emp", "member"),
+                )
+                assert r.status_code in (403, 404)
+    assert await _cancel_rows(app_session, tenant, run_id) == []
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.state == RunState.RUNNING.value
+
+
+async def test_a_plain_stop_still_waits_for_the_call_in_flight(
+    app_session: AppSessionFactory,
+) -> None:
+    """Without force nothing is aborted: the call ends, and the run stops at
+    its step boundary, as before."""
+    run_id, agent_id = await _chat_run(app_session, TENANT, state=RunState.QUEUED.value)
+    runtime = _BlockingRuntime()
+    worker = asyncio.create_task(execute_run(_message(run_id, TENANT), runtime=runtime))
+    try:
+        await asyncio.wait_for(runtime.entered.wait(), timeout=10)
+        await _record_cancel(app_session, TENANT, run_id, force=False)
+        await asyncio.sleep(2.0)
+        assert not worker.done() and not runtime.aborted
+        runtime.release.set()
+        await asyncio.wait_for(asyncio.shield(worker), timeout=10)
+    finally:
+        runtime.release.set()
+        if not worker.done():
+            worker.cancel()
+    assert not runtime.aborted
+    async with app_session(TENANT) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and run.state == RunState.INTERRUPTED.value
+        assert "forced" not in run.context
+        assert run.context["output"] != FORCE_STOP_OUTPUT
+        assert agent is not None and agent.status == "idle"

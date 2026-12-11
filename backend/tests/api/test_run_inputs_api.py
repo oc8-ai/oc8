@@ -182,7 +182,7 @@ async def test_stop_records_a_cancellation_for_the_operator(app_session: AppSess
             await c.post(f"/api/v1/runs/{run_id}/stop", headers=_h(tenant, "bob"))
         ).status_code == 404
         r = await c.post(f"/api/v1/runs/{run_id}/stop", headers=_h(tenant, "alice"))
-        assert r.status_code == 202 and r.json() == {"state": "running"}
+        assert r.status_code == 202 and r.json() == {"state": "running", "stopping": True}
         again = await c.post(f"/api/v1/runs/{run_id}/stop", headers=_h(tenant, "alice"))
         assert again.status_code == 202
     async with app_session(tenant) as db:

@@ -1785,6 +1785,14 @@ class RunDTO(CamelModel):
     tool_denied: dict[str, Any] | None = None
 
 
+class StoppedRunDTO(RunDTO):
+    """What `POST /runs/{id}/cancel` answers: the run as it is now, and whether
+    it is still on its way to its end (`Wird gestoppt …`) -- false once it has
+    ended, as a stop of a parked or ownerless run may do at once."""
+
+    stopping: bool
+
+
 class RunSummaryDTO(CamelModel):
     """One row of an agent's run history (`GET /agents/{id}/runs`).
 
