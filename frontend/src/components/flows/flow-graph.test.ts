@@ -275,7 +275,7 @@ describe("renameStage", () => {
     });
   });
 
-  it("rewrites placeholders, conditions and for-each items naming it, nothing else", () => {
+  it("rewrites placeholders, conditions, payload maps and for-each items naming it, nothing else", () => {
     const a = stage("a", "agent");
     const agent = stage("b", "agent", ["a.completed"]);
     agent.agent = {
@@ -299,7 +299,14 @@ describe("renameStage", () => {
       detail: "See {{stages.a.result.n}} ({{start.a}})",
     };
     const hand = stage("f", "handoff", ["a.completed"]);
-    hand.handoff = { ...hand.handoff, payloadMap: { total: "$.stages.a.result.sum" } };
+    hand.handoff = {
+      ...hand.handoff,
+      payloadMap: {
+        total: "$.stages.a.result.sum",
+        other: "$.stages.ab.result.x",
+        start: "$.a",
+      },
+    };
     const draft: Draft = { stages: [a, agent, fe, fromStart, ap, hand] };
     const next = ok(renameStage(draft, a.key, "assess"));
     expect(byId(next, "b").agent.instruction).toBe(
@@ -315,7 +322,11 @@ describe("renameStage", () => {
     expect(byId(next, "d").forEach.items).toBe("a");
     expect(byId(next, "e").approval.title).toBe("Approve {{stages.assess.result.sum}}");
     expect(byId(next, "e").approval.detail).toBe("See {{stages.assess.result.n}} ({{start.a}})");
-    expect(byId(next, "f").handoff.payloadMap).toEqual({ total: "$.stages.a.result.sum" });
+    expect(byId(next, "f").handoff.payloadMap).toEqual({
+      total: "$.stages.assess.result.sum",
+      other: "$.stages.ab.result.x",
+      start: "$.a",
+    });
   });
 
   it("is left to flowProblems when a stage is removed", () => {

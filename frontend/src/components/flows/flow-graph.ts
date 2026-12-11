@@ -423,7 +423,8 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 
 /** `stage` with every reference to stage `old` by text made one to `id`: a
  *  `{{stages.<old>.…}}` placeholder in its texts, `$.stages.<old>.…` in its
- *  condition and a for-each's `stages.<old>.result.<field>` items. */
+ *  condition and its handoff's payload map sources (paths, never templates),
+ *  and a for-each's `stages.<old>.result.<field>` items. */
 function renameRefs(stage: StageDraft, old: string, id: string): StageDraft {
   const placeholder = new RegExp(`\\{\\{(\\s*)stages\\.${escapeRegExp(old)}\\.`, "g");
   // A function, so a `$` in the new id is taken as typed.
@@ -431,9 +432,17 @@ function renameRefs(stage: StageDraft, old: string, id: string): StageDraft {
     text.replace(placeholder, (_, space: string) => `{{${space}stages.${id}.`);
   const items = `stages.${old}.result.`;
   const fe = stage.forEach;
+  const path = `$.stages.${old}.`;
+  const payloadMap = Object.fromEntries(
+    Object.entries(stage.handoff.payloadMap).map(([field, source]) => [
+      field,
+      source.startsWith(path) ? `$.stages.${id}.${source.slice(path.length)}` : source,
+    ]),
+  );
   return {
     ...stage,
     condition: stage.condition.split(`$.stages.${old}.`).join(`$.stages.${id}.`),
+    handoff: { ...stage.handoff, payloadMap },
     agent: { ...stage.agent, instruction: inText(stage.agent.instruction) },
     forEach: {
       ...fe,

@@ -690,6 +690,30 @@ describe("flowProblemList", () => {
   });
 });
 
+describe("payload map problems", () => {
+  /** assess (agent), then a handoff `send` whose payload map is `map`. */
+  function send(map: Record<string, string>, after: string[] = ["assess.completed"]) {
+    const h = newStageDraft("send");
+    h.handoff = { ...h.handoff, toDepartmentId: "d-ops", payloadMap: map };
+    h.after = after;
+    return flowProblems(form([assessStage(), h]), t);
+  }
+
+  it("accepts start data and a stage that ran before", () => {
+    expect(send({ customer: "$.customer", sum: "$.stages.assess.result.summary" })).toEqual([]);
+  });
+
+  it("refuses an empty source, a stage that is not there, and one that does not run before", () => {
+    expect(send({ customer: " " })).toEqual(["Stage 2: payload field 'customer' has no source."]);
+    expect(send({ sum: "$.stages.gone.result.x" })).toEqual([
+      "Stage 2: payload field 'sum' reads stage 'gone', which does not exist.",
+    ]);
+    expect(send({ sum: "$.stages.assess.result.summary" }, [])).toEqual([
+      "Stage 2: payload field 'sum' reads stage 'assess'; let this stage wait for it (Starts after).",
+    ]);
+  });
+});
+
 describe("nextVersion", () => {
   it("bumps the patch of x.y.z", () => {
     expect(nextVersion("1.0.0", 1)).toBe("1.0.1");

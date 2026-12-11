@@ -342,6 +342,40 @@ function runsBefore(stages: StageDraft[], index: number): Set<string> {
   return seen;
 }
 
+/** A handoff's payload map: every field has a source, and a source reading a
+ *  stage's result (`$.stages.<id>.…`) names a stage that has ended before
+ *  this one fires, or the field would be empty when the work is handed off. */
+function payloadMapProblems(stages: StageDraft[], index: number, at: Tr): string[] {
+  const problems: string[] = [];
+  const before = runsBefore(stages, index);
+  for (const [field, source] of Object.entries(stages[index].handoff.payloadMap)) {
+    const m = /^\$\.stages\.([\w-]+)\./.exec(source.trim());
+    if (!source.trim()) {
+      problems.push(
+        at(
+          `payload field '${field}' has no source.`,
+          `das Nutzdaten-Feld '${field}' hat keine Quelle.`,
+        ),
+      );
+    } else if (m && !stages.some((o) => o.id === m[1])) {
+      problems.push(
+        at(
+          `payload field '${field}' reads stage '${m[1]}', which does not exist.`,
+          `das Nutzdaten-Feld '${field}' liest die Stufe '${m[1]}', die es nicht gibt.`,
+        ),
+      );
+    } else if (m && !before.has(m[1])) {
+      problems.push(
+        at(
+          `payload field '${field}' reads stage '${m[1]}'; let this stage wait for it (Starts after).`,
+          `das Nutzdaten-Feld '${field}' liest die Stufe '${m[1]}'; lass diese Stufe darauf warten (Startet nach).`,
+        ),
+      );
+    }
+  }
+  return problems;
+}
+
 /** The stages a repeat of the stage at `index` may go back to: the ones it
  *  waits for, directly or through others (`_runs_before`), in form order. */
 export function repeatBackToOptions(stages: StageDraft[], index: number): string[] {
@@ -725,6 +759,7 @@ export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
           at("choose two different departments.", "wähle zwei verschiedene Abteilungen."),
         );
       }
+      problems.push(...payloadMapProblems(form.stages, i, at));
     } else if (s.kind === "agent") {
       const fields = toResultFields(s.agent.fields);
       if (!s.agent.agentId) problems.push(at("pick an agent.", "wähle einen Agenten."));

@@ -89,6 +89,14 @@ export function PayloadMapEditor({
               )}
             </span>
           )}
+          {r.target.trim() && !r.source.trim() && (
+            <span className="text-[11px] text-[color:var(--status-error)]">
+              {t(
+                "Say where this field's value comes from.",
+                "Gib an, woher der Wert dieses Felds kommt.",
+              )}
+            </span>
+          )}
         </div>
       ))}
       <button

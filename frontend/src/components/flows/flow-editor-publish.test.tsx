@@ -39,7 +39,7 @@ const spec = {
         type: "lead",
         to_department_id: "d-finance",
         gate: "auto",
-        payload_map: { customer: "$.customer", total: "$.stages.rate.result.sum" },
+        payload_map: { customer: "$.customer", total: "$.order_total" },
       },
     },
     {
@@ -425,7 +425,7 @@ describe("Inspector edits", () => {
     const map = within(screen.getByTestId("payload-map"));
     expect((map.getByLabelText("Payload field 1") as HTMLInputElement).value).toBe("customer");
     expect((map.getByLabelText("Payload field 2 source") as HTMLInputElement).value).toBe(
-      "$.stages.rate.result.sum",
+      "$.order_total",
     );
     fireEvent.change(map.getByLabelText("Payload field 1 source"), {
       target: { value: "$.company" },
@@ -433,6 +433,9 @@ describe("Inspector edits", () => {
     fireEvent.click(map.getByRole("button", { name: "Remove payload field 2" }));
     fireEvent.click(map.getByRole("button", { name: "Add payload field" }));
     fireEvent.change(map.getByLabelText("Payload field 2"), { target: { value: "budget" } });
+    // A field without a source is said there, and holds the publish.
+    expect(map.getByText("Say where this field's value comes from.")).toBeTruthy();
+    expect(publishButton().disabled).toBe(true);
     fireEvent.change(map.getByLabelText("Payload field 2 source"), {
       target: { value: "$.budget_eur" },
     });
