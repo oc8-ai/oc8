@@ -67,6 +67,7 @@ from oc8.models.knowledge import (
     MemoryStore,
 )
 from oc8.models.kpi import RunStateTransition
+from oc8.models.learning import RunOutcome
 from oc8.models.notifications import (
     MemberNotification,
     MemberNotificationSetting,
@@ -189,6 +190,7 @@ __all__ = [
     "RunCancellation",
     "RunInput",
     "RunMessage",
+    "RunOutcome",
     "RunStateTransition",
     "SecondFactor",
     "Secret",

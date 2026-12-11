@@ -87,7 +87,11 @@ async def check_provider_budget(
     canonical = _canonical(provider)
     row = await get_provider_budget(db, tenant_id=tenant_id, provider=canonical)
     limit = row.monthly_token_limit if row is not None else None
-    used = 0 if limit is None else await provider_month_tokens(db, tenant_id=tenant_id, provider=canonical)
+    used = (
+        0
+        if limit is None
+        else await provider_month_tokens(db, tenant_id=tenant_id, provider=canonical)
+    )
     return ProviderBudgetCheck(
         provider=canonical,
         limit=limit,

@@ -2206,12 +2206,29 @@ export function useDeleteInstructionFile(agentId: string) {
 
 export type { FileAttachmentDTO };
 
+/** Who put a note in memory: the agent itself ("agent"), learning from a
+ *  run's outcome ("learned"), or a person ("manual"). */
+export type MemoryOrigin = "agent" | "learned" | "manual";
+
+/** One `memory_record` (`MemoryRecordDTO`). `status` "pending" is a proposed
+ *  lesson waiting for a person (Übernehmen / Verwerfen); `archived` ones are
+ *  recalled by no run and can be restored. The learning fields are absent on
+ *  older servers. */
 export interface MemoryRecord {
   id: string;
   content: string;
   status: string;
   createdAt: string;
   writtenBy: string;
+  origin?: MemoryOrigin | string;
+  reason?: string | null;
+  sourceRunId?: string | null;
+  archived?: boolean;
+  archivedAt?: string | null;
+  lastUsedAt?: string | null;
+  useCount?: number;
+  edited?: boolean;
+  editedAt?: string | null;
 }
 
 export interface MemoryList {
@@ -2232,6 +2249,31 @@ export function useDeleteAgentMemory(agentId: string) {
     mutationFn: (recordId: string) =>
       api.delete<void>(`/agents/${agentId}/memory/${encodeURIComponent(recordId)}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["agents", agentId, "memory"] }),
+  });
+}
+
+const agentMemoryKey = (agentId: string) => ["agents", agentId, "memory"];
+const memoryRecordPath = (agentId: string, recordId: string) =>
+  `/agents/${encodeURIComponent(agentId)}/memory/${encodeURIComponent(recordId)}`;
+
+/** A person rewords a note (`PATCH /agents/{id}/memory/{rid}`); a learned
+ *  lesson worded too long is refused with a 422. */
+export function useUpdateAgentMemory(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ recordId, content }: { recordId: string; content: string }) =>
+      api.patch<MemoryRecord>(memoryRecordPath(agentId, recordId), { content }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: agentMemoryKey(agentId) }),
+  });
+}
+
+/** Restore an archived note, or decide a proposed lesson. */
+export function useAgentMemoryAction(agentId: string, action: "restore" | "accept" | "reject") {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (recordId: string) =>
+      api.post<MemoryRecord>(`${memoryRecordPath(agentId, recordId)}/${action}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: agentMemoryKey(agentId) }),
   });
 }
 

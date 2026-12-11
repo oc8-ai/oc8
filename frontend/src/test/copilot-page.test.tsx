@@ -98,7 +98,9 @@ vi.mock("@/components/conversation/copilot-sidebar", () => ({
   ),
 }));
 vi.mock("@/components/copilot-work-panel", () => ({
-  CopilotWorkPanel: () => <div data-testid="work-panel" />,
+  CopilotWorkPanel: ({ initialTab }: { initialTab?: string }) => (
+    <div data-testid="work-panel" data-tab={initialTab ?? "activity"} />
+  ),
 }));
 
 import { CopilotPhoneHeaderContext } from "@/components/copilot-phone-header";
@@ -296,6 +298,34 @@ describe("CopilotPage", () => {
 
   describe("work rail", () => {
     const toggle = () => screen.getByRole("button", { name: /work panel/i });
+
+    it("a ?work=notes link (a Copilot lesson's notification) opens the panel on Notes", () => {
+      const handled = vi.fn();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <CopilotPage workTab="notes" onWorkHandled={handled} />
+        </QueryClientProvider>,
+      );
+      const panel = screen.getByTestId("work-panel");
+      expect(panel.closest("aside")).not.toBeNull();
+      expect(panel).toHaveAttribute("data-tab", "notes");
+      expect(toggle()).toHaveAttribute("aria-expanded", "true");
+      expect(handled).toHaveBeenCalledTimes(1);
+      // Opened for this visit only: the member's own choice is not changed.
+      expect(window.localStorage.getItem("oc8-copilot-work-rail-me")).toBeNull();
+    });
+
+    it("on a phone the link opens the work sheet on Notes", () => {
+      m.mobile = true;
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <CopilotPage workTab="notes" />
+        </QueryClientProvider>,
+      );
+      const panel = screen.getByTestId("work-panel");
+      expect(panel).toHaveAttribute("data-tab", "notes");
+      expect(panel.closest('[role="dialog"]')).not.toBeNull();
+    });
 
     it("stays folded while there is nothing to show", () => {
       wrap();

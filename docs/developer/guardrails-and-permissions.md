@@ -181,7 +181,7 @@ An own-action "Nie" is not a robust ban: a slightly different call shape is
 not that own action. For a real ban, use "Nie" on the tool or the
 connection.
 
-Rollback to 0.65.0 or earlier (no earlier release knows `own_actions`):
+Rollback to 0.66.0 or earlier (no earlier release knows `own_actions`):
 those releases do not know the stored key `own_actions` (in
 `agent.guardrails`, and in `guardrails` of `agent_version.payload` and
 `agent_test_suite_run.payload`). They read a set that has it as broken:

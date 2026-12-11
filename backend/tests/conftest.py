@@ -212,6 +212,9 @@ def _no_background_chat_titles(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("oc8.previews.card._spawn", lambda job: None)
     # And a guardrail rule's background check (`oc8.guardrails.status`).
     monkeypatch.setattr("oc8.guardrails.status._spawn", lambda job: None)
+    # And an agent's learning work: a correction's check, a run's judge
+    # (`oc8.learning.background`).
+    monkeypatch.setattr("oc8.learning.background._spawn", lambda job: None)
 
 
 class _NoRunStateStorage:

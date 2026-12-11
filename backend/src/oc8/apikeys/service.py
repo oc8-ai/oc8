@@ -81,9 +81,7 @@ async def get_own_api_key(
     """Scoped to `member_id` on every call -- there is no path to another
     member's key, by construction, not by a check a route could forget."""
     return (
-        await db.execute(
-            select(ApiKey).where(ApiKey.id == key_id, ApiKey.member_id == member_id)
-        )
+        await db.execute(select(ApiKey).where(ApiKey.id == key_id, ApiKey.member_id == member_id))
     ).scalar_one_or_none()
 
 
@@ -130,4 +128,3 @@ async def find_enabled_by_token(db: AsyncSession, *, token: str) -> ApiKey | Non
 async def touch_last_used(db: AsyncSession, api_key: ApiKey) -> None:
     api_key.last_used_at = dt.datetime.now(tz=dt.UTC)
     await db.flush()
-

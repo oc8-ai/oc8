@@ -10,7 +10,7 @@ import { CopilotPersonaHeader, CopilotPhoneMenu } from "@/components/copilot-per
 import { useCopilotPhoneHeader } from "@/components/copilot-phone-header";
 import { CopilotGreeting } from "@/components/copilot-greeting";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
-import { useWorkRail } from "@/components/copilot-work-rail";
+import { isWorkPanelTab, useWorkRail, type WorkPanelTab } from "@/components/copilot-work-rail";
 import { isPlainClick } from "@/components/conversation/object-links";
 import { parsePin, useOpenPinnedChat } from "@/components/conversation/open-pinned-chat";
 import { useObjectNavigation } from "@/components/conversation/use-object-navigation";
@@ -41,22 +41,27 @@ export interface CopilotSearch {
    *  with Copilot" and the Live tab's "Continue" send it. Untrusted: kept
    *  here as text and checked by `parsePin` before anything is created. */
   pin?: string;
+  /** A work panel tab to open -- a Copilot lesson's notification links to
+   *  "notes", the person's own notes. Dropped from the address once shown. */
+  work?: WorkPanelTab;
 }
 
 export const Route = createFileRoute("/copilot")({
   validateSearch: (search: Record<string, unknown>): CopilotSearch => {
     const session = urlId(search.session);
     const pin = typeof search.pin === "string" && search.pin.length <= 4200 ? search.pin : null;
+    const work = isWorkPanelTab(search.work) ? search.work : null;
     return {
       ...(session ? { session } : {}),
       ...(pin ? { pin } : {}),
+      ...(work ? { work } : {}),
     };
   },
   component: CopilotRoute,
 });
 
 function CopilotRoute() {
-  const { session, pin } = Route.useSearch();
+  const { session, pin, work } = Route.useSearch();
   const navigate = useNavigate();
   // Every navigation gets a fresh history key, so following the same link
   // again (after switching conversations) selects it again.
@@ -87,6 +92,14 @@ function CopilotRoute() {
       initialSessionId={session ?? null}
       navKey={navKey}
       pin={pin}
+      workTab={work}
+      onWorkHandled={() => {
+        void navigate({
+          to: "/copilot",
+          search: (prev: CopilotSearch) => ({ ...prev, work: undefined }),
+          replace: true,
+        });
+      }}
       // The address follows the open chat, without a history entry per click.
       onSessionOpened={(next) => {
         void navigate({ to: "/copilot", search: next ? { session: next } : {}, replace: true });
@@ -131,6 +144,8 @@ export function CopilotPage({
   initialSessionId = null,
   navKey,
   pin,
+  workTab,
+  onWorkHandled,
   onPinHandled,
   onSessionOpened,
 }: {
@@ -138,6 +153,10 @@ export function CopilotPage({
   navKey?: string;
   /** The raw `?pin=` value: a new chat is opened with that object pinned. */
   pin?: string;
+  /** `?work=`: open the work panel (the sheet on a phone) on this tab. */
+  workTab?: WorkPanelTab;
+  /** The work tab was shown: drop it from the address. */
+  onWorkHandled?: () => void;
   /** The pin was handled (chat created, or the link refused): drop it from
    *  the address, selecting `sessionId` when there is one. */
   onPinHandled?: (sessionId: string | null) => void;
@@ -240,7 +259,7 @@ export function CopilotPage({
   // The work rail stays folded while it has nothing to show (and opens when
   // the first item turns up), unless the member chose otherwise.
   const workCount = useCopilotWorkCount(agentId || null);
-  const { open: panelOpen, toggle: togglePanel } = useWorkRail(workCount);
+  const { open: panelOpen, toggle: togglePanel, show: showPanel } = useWorkRail(workCount);
   const railId = useId();
   // The next new chat is a temporary one (spec §5.6) until it is created or
   // another chat is opened; once created, the chat itself says so.
@@ -272,6 +291,18 @@ export function CopilotPage({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const { data: current } = useChatSession(sessionId);
   const mobile = useIsMobile();
+  // A `?work=` link (a Copilot lesson's notification: "notes"): the panel
+  // opens on that tab, remounted so a second click switches back to it.
+  const [workRequest, setWorkRequest] = useState<{ tab: WorkPanelTab; n: number } | null>(null);
+  useEffect(() => {
+    if (!workTab) return;
+    setWorkRequest((prev) => ({ tab: workTab, n: (prev?.n ?? 0) + 1 }));
+    if (mobile) setWorkSheetOpen(true);
+    else showPanel();
+    onWorkHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per link; the address drops it
+  }, [workTab]);
+  const workPanel = <CopilotWorkPanel key={workRequest?.n ?? 0} initialTab={workRequest?.tab} />;
   // Agent ideas for this tenant's systems first (Copilot Agent Builder §3.6),
   // then the Copilot's own ways in.
   const { data: me, isPending: authPending } = useAuth();
@@ -326,7 +357,7 @@ export function CopilotPage({
     <CopilotPersonaHeader variant="page">
       <ChatHeaderActions sessionId={sessionId} readOnly={!!current?.readOnly} />
       {mobile ? (
-        <Sheet>
+        <Sheet open={workSheetOpen} onOpenChange={setWorkSheetOpen}>
           <SheetTrigger asChild>
             <Button variant="outline" size="sm">
               {t("Work", "Arbeit")}
@@ -341,7 +372,7 @@ export function CopilotPage({
           </SheetTrigger>
           <SheetContent side="bottom" className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]">
             <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
-            <CopilotWorkPanel />
+            {workPanel}
           </SheetContent>
         </Sheet>
       ) : (
@@ -392,7 +423,7 @@ export function CopilotPage({
       <Sheet open={workSheetOpen} onOpenChange={setWorkSheetOpen}>
         <SheetContent side="bottom" className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]">
           <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
-          <CopilotWorkPanel />
+          {workPanel}
         </SheetContent>
       </Sheet>
     </>
@@ -453,9 +484,7 @@ export function CopilotPage({
             )}
           >
             {panelOpen && (
-              <div className="flex min-h-0 w-[23.75rem] flex-1 flex-col">
-                <CopilotWorkPanel />
-              </div>
+              <div className="flex min-h-0 w-[23.75rem] flex-1 flex-col">{workPanel}</div>
             )}
           </aside>
         )}

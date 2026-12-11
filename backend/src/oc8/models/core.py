@@ -380,6 +380,12 @@ class Agent(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     shared_as_template: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # Whether the agent draws lessons from the outcomes of its runs
+    # ("Aus Ergebnissen lernen"; `oc8.learning.calls.learning_switched_on`).
+    # Operational setting, not behaviour: never versioned, effective at once.
+    learn_from_outcomes: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
 
     __table_args__ = (
         CheckConstraint(

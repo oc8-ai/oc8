@@ -133,7 +133,5 @@ async def route_to_team_lead(
     await db.execute(
         text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
     )
-    logger.info(
-        "handoff %s routed to team lead %s as task %s", handoff.id, lead.name, task.id
-    )
+    logger.info("handoff %s routed to team lead %s as task %s", handoff.id, lead.name, task.id)
     return task.id

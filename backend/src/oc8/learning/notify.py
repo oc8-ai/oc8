@@ -1,0 +1,178 @@
+"""Telling an agent's editors what it learned.
+
+Two kinds: `agent_learned` for a lesson applied at once, and
+`agent_lesson_proposed` for a control lesson waiting for a person's
+"Übernehmen" / "Verwerfen". Both go to the people who may edit the agent (the
+rule `authorize_agent_write` applies, `guardrails.card_rule.may_edit_agent`);
+for the Copilot, whose lessons are one person's own notes, to that person
+alone. Never to whoever's chat produced the lesson, unless they are an editor.
+
+One notification per agent and kind per `LEARNED_NOTIFY_WINDOW`: a member with an
+unread one within the window is not told again (an older unread row is
+refreshed by `notify`; a read one never silences a new notification).
+
+Runs in the reflection background job, inside a SAVEPOINT: a failure here is
+logged and never undoes or fails the lesson.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.notifications.events import _guarded
+from oc8.notifications.service import Localized, NotificationKind, notify
+
+#: Seconds in which one agent tells one member about one kind only once.
+LEARNED_NOTIFY_WINDOW = 600
+
+#: Where the Copilot's lessons live: the person's own notes, in the work
+#: panel's Notes tab (`routes/copilot.tsx`, search `work`). The agent's
+#: memory tab hides member notes and is closed to people who may not edit it.
+COPILOT_NOTES_LINK = "/copilot?work=notes"
+
+
+def lesson_link(agent: m.Agent) -> str:
+    """Where a lesson of `agent` is seen: the Copilot's in the person's own
+    notes, any other agent's in its memory tab."""
+    if agent.is_tenant_assistant:
+        return COPILOT_NOTES_LINK
+    return f"/agents/{agent.id}?tab=memory"
+
+
+async def lesson_recipients(
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    member_id: uuid.UUID | None,
+    exclude: frozenset[uuid.UUID] = frozenset(),
+) -> list[uuid.UUID]:
+    """Live members who may edit `agent`, minus `exclude` (checked first, so
+    nobody already told costs an authority lookup); for the Copilot only the
+    lesson's own person. The person behind a shared lesson is not singled out."""
+    from oc8.guardrails.card_rule import may_edit_agent
+
+    if agent.is_tenant_assistant:
+        if member_id is None or member_id in exclude:
+            return []
+        live = await db.scalar(
+            select(m.OrgMember.id).where(
+                m.OrgMember.id == member_id,
+                m.OrgMember.tenant_id == agent.tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+            )
+        )
+        return [live] if live is not None else []
+    if agent.deleted_at is not None:
+        return []
+    members = (
+        await db.execute(
+            select(m.OrgMember)
+            .where(m.OrgMember.tenant_id == agent.tenant_id, m.OrgMember.deleted_at.is_(None))
+            .order_by(m.OrgMember.id)
+        )
+    ).scalars()
+    return [
+        member.id
+        for member in list(members)
+        if member.id not in exclude
+        and await may_edit_agent(
+            db, member_id=member.id, agent=agent, token_role=member.last_token_role
+        )
+    ]
+
+
+async def _already_told(db: AsyncSession, *, agent: m.Agent, kind: str) -> frozenset[uuid.UUID]:
+    """Members with an UNREAD row of `kind` for this agent made within the
+    window: they are not pushed again (a read row never silences a new one)."""
+    since = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=LEARNED_NOTIFY_WINDOW)
+    n = m.MemberNotification
+    return frozenset(
+        (
+            await db.execute(
+                select(n.member_id).where(
+                    n.tenant_id == agent.tenant_id,
+                    n.kind == kind,
+                    n.subject_id == agent.id,
+                    n.read_at.is_(None),
+                    n.created_at >= since,
+                )
+            )
+        ).scalars()
+    )
+
+
+async def _tell(
+    db: AsyncSession,
+    *,
+    kind: NotificationKind,
+    title: Localized,
+    agent: m.Agent,
+    record: m.MemoryRecord,
+    member_id: uuid.UUID | None,
+) -> None:
+    async def _hook() -> None:
+        told = await _already_told(db, agent=agent, kind=kind)
+        members = await lesson_recipients(db, agent=agent, member_id=member_id, exclude=told)
+        # The lesson itself never travels: not in the row (the bell outlives
+        # the right to edit), not in push. It lives in the access-checked
+        # memory tab (the Copilot's: the person's notes) the link opens.
+        body: Localized = (
+            (
+                "Open your notes in the Copilot's work panel to see it.",
+                "Öffne deine Notizen im Arbeitsbereich des Copilots, um sie anzusehen.",
+            )
+            if agent.is_tenant_assistant
+            else (
+                f"Open {agent.name}'s memory to see it.",
+                f"Öffne das Gedächtnis von {agent.name}, um sie anzusehen.",
+            )
+        )
+        await notify(
+            db,
+            tenant_id=agent.tenant_id,
+            member_ids=members,
+            kind=kind,
+            subject_id=agent.id,
+            title=title,
+            body=body,
+            link=lesson_link(agent),
+            classification="confidential",
+            neutral_text=title[1],
+            messenger=False,
+        )
+
+    await _guarded(db, f"lesson {record.id}", _hook)
+
+
+async def announce_learned(
+    db: AsyncSession, *, agent: m.Agent, record: m.MemoryRecord, member_id: uuid.UUID | None
+) -> None:
+    await _tell(
+        db,
+        kind="agent_learned",
+        title=(f"{agent.name} learned something", f"{agent.name} hat etwas gelernt"),
+        agent=agent,
+        record=record,
+        member_id=member_id,
+    )
+
+
+async def announce_proposed(
+    db: AsyncSession, *, agent: m.Agent, record: m.MemoryRecord, member_id: uuid.UUID | None
+) -> None:
+    await _tell(
+        db,
+        kind="agent_lesson_proposed",
+        title=(
+            f"{agent.name} wants to learn something",
+            f"{agent.name} möchte etwas dazulernen",
+        ),
+        agent=agent,
+        record=record,
+        member_id=member_id,
+    )

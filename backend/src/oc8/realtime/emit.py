@@ -430,6 +430,12 @@ def _run_pending(session: Any) -> None:
         return
     loop = asyncio.get_running_loop()
     for factory in pending:
+        if isinstance(factory, _Call):
+            try:
+                factory.callback()
+            except Exception:
+                logger.warning("after-commit callback failed", exc_info=True)
+            continue
         task = loop.create_task(factory())
         _after_commit_tasks.add(task)
         task.add_done_callback(_after_commit_tasks.discard)
@@ -451,6 +457,16 @@ def _drop_pending(session: Any, previous_transaction: Any) -> None:
         del session.info.get(_AFTER_COMMIT_KEY, [])[mark:]
 
 
+class _Call:
+    """A plain callback queued with the after-commit publishes: called right
+    in the root commit's `after_commit`, not started as a task."""
+
+    __slots__ = ("callback",)
+
+    def __init__(self, callback: Callable[[], None]) -> None:
+        self.callback = callback
+
+
 def publish_after_commit(db: AsyncSession, factory: Callable[[], Awaitable[None]]) -> None:
     """Publish only once the row the event names is visible to a reader.
 
@@ -460,6 +476,19 @@ def publish_after_commit(db: AsyncSession, factory: Callable[[], Awaitable[None]
     lib/live/apply-event.ts). Dropped on rollback: an event for a row that never
     existed is worse than none -- including one queued inside a SAVEPOINT that
     is rolled back while the transaction around it commits."""
+    _queue_after_commit(db, factory)
+
+
+def call_after_commit(db: AsyncSession, callback: Callable[[], None]) -> None:
+    """Call `callback` once `db`'s ROOT transaction commits, with the same
+    guarantees as `publish_after_commit`: a released SAVEPOINT does not fire
+    it, a rollback (of the transaction, or of a savepoint it was queued in)
+    drops it. Called synchronously inside the commit's `after_commit`, so it
+    must be quick (start a background job, say); a raise is logged."""
+    _queue_after_commit(db, _Call(callback))
+
+
+def _queue_after_commit(db: AsyncSession, factory: Callable[[], Awaitable[None]] | _Call) -> None:
     sync = db.sync_session
     if not sa_event.contains(sync, "after_commit", _run_pending):
         sa_event.listen(sync, "after_commit", _run_pending)

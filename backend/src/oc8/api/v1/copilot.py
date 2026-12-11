@@ -45,9 +45,17 @@ def _safe_invalid() -> HTTPException:
 
 
 async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
-    operations = (await db.execute(select(CopilotOperation).where(
-        CopilotOperation.proposal_id == proposal.id
-    ).order_by(CopilotOperation.ordinal))).scalars().all()
+    operations = (
+        (
+            await db.execute(
+                select(CopilotOperation)
+                .where(CopilotOperation.proposal_id == proposal.id)
+                .order_by(CopilotOperation.ordinal)
+            )
+        )
+        .scalars()
+        .all()
+    )
     statuses = (proposal.result or {}).get(STATUSES_KEY)
     removals = (proposal.result or {}).get(REMOVALS_KEY)
     own_checks = (proposal.result or {}).get(OWN_ACTIONS_KEY)
@@ -60,7 +68,9 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
         if agent is not None and agent.deleted_at is None:
             awaiting.append({"agentId": str(agent.id), "name": agent.name})
     return {
-        "id": str(proposal.id), "status": proposal.status, "revision": proposal.revision,
+        "id": str(proposal.id),
+        "status": proposal.status,
+        "revision": proposal.revision,
         # Applied, but held in these agents' pending drafts: publish to take effect.
         "awaitingPublish": awaiting,
         "operations": [
@@ -124,8 +134,11 @@ def _removed(configuration: dict[str, Any], removals: Any) -> list[dict[str, Any
     return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
 
 
-@router.post("/copilot/proposals", status_code=status.HTTP_201_CREATED,
-             dependencies=[Depends(require_permission(perm(COPILOT, MANAGE)))])
+@router.post(
+    "/copilot/proposals",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission(perm(COPILOT, MANAGE)))],
+)
 async def propose(request: Request, db: DbSession, principal: CurrentPrincipal) -> dict[str, Any]:
     try:
         body = await request.json()
@@ -133,7 +146,9 @@ async def propose(request: Request, db: DbSession, principal: CurrentPrincipal) 
             raise InvalidOperation()
         key = body.get("idempotencyKey")
         proposal = await create_proposal(
-            db, principal, body.get("operations"),
+            db,
+            principal,
+            body.get("operations"),
             idempotency_key=uuid.UUID(key) if key is not None else None,
         )
     except (InvalidOperation, ValueError, TypeError):
@@ -141,8 +156,7 @@ async def propose(request: Request, db: DbSession, principal: CurrentPrincipal) 
     return await _response(db, proposal)
 
 
-@router.get("/copilot/proposals",
-            dependencies=[Depends(require_permission(perm(COPILOT, VIEW)))])
+@router.get("/copilot/proposals", dependencies=[Depends(require_permission(perm(COPILOT, VIEW)))])
 async def list_proposals(
     db: DbSession, principal: CurrentPrincipal, status_filter: str = "draft"
 ) -> list[dict[str, Any]]:
@@ -159,21 +173,27 @@ async def list_proposals(
     else), so "draft" is this system's word for "waiting for a human".
     """
     rows = (
-        await db.execute(
-            select(CopilotProposal)
-            .where(
-                CopilotProposal.tenant_id == principal.tenant_id,
-                CopilotProposal.status == status_filter,
-                CopilotProposal.kind == "operations",
+        (
+            await db.execute(
+                select(CopilotProposal)
+                .where(
+                    CopilotProposal.tenant_id == principal.tenant_id,
+                    CopilotProposal.status == status_filter,
+                    CopilotProposal.kind == "operations",
+                )
+                .order_by(CopilotProposal.created_at.desc())
             )
-            .order_by(CopilotProposal.created_at.desc())
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [await _response(db, row) for row in rows]
 
 
-@router.get("/copilot/proposals/{proposal_id}",
-            dependencies=[Depends(require_permission(perm(COPILOT, VIEW)))])
+@router.get(
+    "/copilot/proposals/{proposal_id}",
+    dependencies=[Depends(require_permission(perm(COPILOT, VIEW)))],
+)
 async def review(proposal_id: uuid.UUID, db: DbSession) -> dict[str, Any]:
     proposal = await db.get(CopilotProposal, proposal_id)
     # A builder proposal is its owner's chat content, read through its own
@@ -183,8 +203,10 @@ async def review(proposal_id: uuid.UUID, db: DbSession) -> dict[str, Any]:
     return await _response(db, proposal)
 
 
-@router.post("/copilot/proposals/{proposal_id}/apply",
-             dependencies=[Depends(require_permission(perm(COPILOT, MANAGE)))])
+@router.post(
+    "/copilot/proposals/{proposal_id}/apply",
+    dependencies=[Depends(require_permission(perm(COPILOT, MANAGE)))],
+)
 async def apply(
     proposal_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
 ) -> dict[str, Any]:

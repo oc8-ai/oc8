@@ -42,7 +42,9 @@ def tool_event(*, tool_name: str, tool_input: dict[str, Any], **kwargs: Any) -> 
     return payload
 
 
-def tool_result(*, tool_name: str, tool_input: dict[str, Any], result: str, **kwargs: Any) -> dict[str, Any]:
+def tool_result(
+    *, tool_name: str, tool_input: dict[str, Any], result: str, **kwargs: Any
+) -> dict[str, Any]:
     payload = tool_event(tool_name=tool_name, tool_input=tool_input, **kwargs)
     payload["tool_response"] = result
     return payload

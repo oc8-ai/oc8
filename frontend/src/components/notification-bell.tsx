@@ -37,6 +37,8 @@ const KIND_ICON = {
   "agent.message": BellRing,
   "batch.finished": Table2,
   "flow.finished": Workflow,
+  agent_learned: BellRing,
+  agent_lesson_proposed: ShieldQuestionMark,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

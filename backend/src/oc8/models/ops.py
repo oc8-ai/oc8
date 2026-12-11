@@ -289,6 +289,10 @@ class TokenUsageRecord(Base, PkMixin, TenantMixin):
     #: before it and for calls made for nobody. No foreign key: usage records
     #: are immutable and must survive the member's deletion.
     member_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: What oc8 made the call for when it was not a run's own step (migration
+    #: 0170): ``"learning"`` for an agent learning from an outcome
+    #: (`oc8.learning.calls`). NULL for an ordinary call.
+    purpose: Mapped[str | None] = mapped_column(Text)
     request_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, unique=True)
 
     __table_args__ = (

@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from oc8.api.v1 import (
     agent_batches,
     agent_guardrails,
+    agent_memory,
     agent_templates,
     agent_tests,
     agent_tool_access,
@@ -85,6 +86,7 @@ api_router.include_router(personal_departments.router, tags=["departments"])
 api_router.include_router(onboarding.router, tags=["onboarding"])
 api_router.include_router(agents.router, tags=["agents"])
 api_router.include_router(agents_write.router, tags=["agents"])
+api_router.include_router(agent_memory.router, tags=["agents"])
 api_router.include_router(agent_guardrails.router, tags=["agents"])
 api_router.include_router(agent_templates.router, tags=["agents"])
 api_router.include_router(agent_tool_access.router, tags=["agents"])

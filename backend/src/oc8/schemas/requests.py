@@ -212,6 +212,27 @@ class AgentTemplateSharingRequest(CamelModel):
     enabled: bool
 
 
+class AgentLearningRequest(CamelModel):
+    """Whether the agent learns from the outcomes of its runs
+    (`agent.learn_from_outcomes`)."""
+
+    enabled: bool
+
+
+class MemoryRecordUpdateRequest(CamelModel):
+    """A person's new wording of a memory record."""
+
+    content: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+
 class InstructionsRequest(CamelModel):
     instructions: str = ""
 

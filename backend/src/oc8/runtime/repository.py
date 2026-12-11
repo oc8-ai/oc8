@@ -313,6 +313,16 @@ class RunRepository:
             # stage's run: its failure is the stage's, and the flow tells its
             # starter once when it finishes.
             await on_run_failed(self._s, run)
+        if dst in (RunState.FAILED, RunState.DONE):
+            # What the agent learns from its end -- a failure it caused, the
+            # signals from while it ran, a judge's verdict on a sample of
+            # unattended runs -- once per run whichever site ended it, in the
+            # background once this commits. Nothing in this transaction: no
+            # read under the row lock, no SAVEPOINT (its release would fire
+            # the hooks above before the commit). Never fails the transition.
+            from oc8.learning.outcomes import learn_from_run_end
+
+            learn_from_run_end(self._s, run)
         from oc8.realtime.bus import get_event_bus
 
         await get_event_bus().publish_event(

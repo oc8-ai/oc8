@@ -54,8 +54,19 @@ DEFAULT_BUDGET_TOKENS = NO_BUDGET
 #: Tools a Claude Code skill may name that no oc8 agent has. An agent here sits
 #: on a network with no route off the host and acts only through its connections.
 _ALIEN_TOOLS = {
-    "bash", "read", "write", "edit", "glob", "grep", "notebookedit",
-    "webfetch", "websearch", "task", "todowrite", "bashoutput", "killshell",
+    "bash",
+    "read",
+    "write",
+    "edit",
+    "glob",
+    "grep",
+    "notebookedit",
+    "webfetch",
+    "websearch",
+    "task",
+    "todowrite",
+    "bashoutput",
+    "killshell",
 }
 
 #: Same three names read_reference_file (agent/control_tools.py) will ever
@@ -145,7 +156,8 @@ def parse_skill(text: str, *, path: str, budget_tokens: int) -> Candidate | None
     alien = sorted({str(t).strip().lower() for t in tools} & _ALIEN_TOOLS)
     if alien:
         warnings.append(
-            "names tools that do not exist here: " + ", ".join(alien)
+            "names tools that do not exist here: "
+            + ", ".join(alien)
             + " — the skill was written for an agent with a shell and a file system"
         )
     if re.search(r"\b(references?|scripts?|assets)/[\w./-]+", body):
@@ -271,7 +283,7 @@ def read_archive(
                 for skill_dir in skill_dirs:
                     if skill_dir and not stripped.startswith(skill_dir):
                         continue
-                    rel = stripped[len(skill_dir):] if skill_dir else stripped
+                    rel = stripped[len(skill_dir) :] if skill_dir else stripped
                     if not rel.startswith(_REFERENCE_SUBDIRS):
                         continue
                     if member.size > _MAX_BUNDLED_FILE_BYTES:

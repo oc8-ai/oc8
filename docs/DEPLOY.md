@@ -1058,13 +1058,13 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.66.0:** guardrails can judge a record and a person's
+- **Upgrading to 0.67.0:** guardrails can judge a record and a person's
   own actions. A rule's condition can read a field of the record the call is
   about (for example an invoice's total) and a rule can be scoped to an
   "own action", one exact call the person defines. A record rule is tested
   once at setup on a real example; an own action is checked against the
   tool's schema, not tested on a real call. **No migration**; the Helm chart's values are
-  unchanged (chart 0.20.0, `appVersion` 0.66.0). See
+  unchanged (chart 0.21.0, `appVersion` 0.67.0). See
   [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)
   and [Guardrails & Permissions](developer/guardrails-and-permissions.md).
   - **Odoo capa 1.12.0** adds the `record_lookup` seam. Reinstall or upgrade
@@ -1090,7 +1090,7 @@ connections themselves.
     spelled entity on a generic connection whose far system accepts both
     spellings (Odoo model names are exact). Learning from approvals is still
     not implemented.
-  - **Rollback to 0.65.0 or earlier** (no earlier release knows
+  - **Rollback to 0.66.0 or earlier** (no earlier release knows
     `own_actions`) needs no data repair and loses no data, and it fails
     closed. Those releases read a set with the stored key `own_actions` as
     broken: its envelope fails, so the whole set is dropped, every call
@@ -1110,6 +1110,17 @@ connections themselves.
     other rule holds every call of it for approval. Stripping the payloads
     also changes the content their stored `payload_hash` was computed from,
     so test-suite gate matches break; that is the stricter outcome.
+- **Upgrading to 0.66.0:** agents learn from the outcomes of their runs.
+  **Migrations 0169–0172:** 0169 adds the tenant-isolated `run_outcome` table
+  (one row per outcome signal on a run); 0170 adds the nullable
+  `token_usage_record.purpose` (`'learning'` marks the model calls oc8 makes
+  to learn from a run, booked on the run's budget); 0171 adds `origin`,
+  `source_run_id`, `reason`, `last_used_at`, `use_count` and `archived_at` to
+  `memory_record`; 0172 adds `agent.learn_from_outcomes` (default on) and a
+  partial index for live learned lessons. All are catalogue-only (no table
+  rewrite). The worker's housekeeping archives learned lessons no run recalled
+  for 90 days, once a day per deployment (a Redis gate). The Helm chart
+  becomes 0.20.0, `appVersion` 0.66.0.
 - **Upgrading to 0.65.0:** flows can repeat part of themselves. **No
   migration.** Agent stages that run again in a repeat round get a new run key,
   `flow:{run}:{stage}:r{n}[:{attempt}]`, from round 2 on; round 1 keeps the old
