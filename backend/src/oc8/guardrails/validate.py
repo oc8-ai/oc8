@@ -3,7 +3,11 @@
 Shared by `PUT /agents/{id}/guardrails` and the Copilot. Two steps:
 
 1. `parse_for_save` -- the strict parse, rule by rule, so a refusal names
-   the rule (`invalid_rule`, `stage_not_available`). A rule that would fail
+   the rule (`invalid_rule`; `unknown_own_action` when a rule's own action
+   is not one of the set's, or the rule's connection or tool is not the own
+   action's). The own actions are part of the envelope: an invalid one, an
+   id that does not pin its signature or a duplicate id refuses the set as a
+   whole (`invalid_rule`, no index). A rule that would fail
    only the strict value check but is unchanged from the stored working
    copy (same id and `rule_hash`) is accepted: migration 0164 wrote some old
    conditions as always doubt, and those must not block an unrelated save.
@@ -18,6 +22,11 @@ Shared by `PUT /agents/{id}/guardrails` and the Copilot. Two steps:
    row that lets a delete or irreversible action run on its own carries the
    acknowledged risk (`risk_not_acknowledged`), and the admin's migrated
    rules (`catalog.admin_rule_ids`) stay as they are (`admin_rule_locked`).
+   Each own action is checked like a tool row: its connection is assigned
+   (`unknown_connection`; an own action already stored is exempt, like a
+   stored rule) and its tool is one the catalog lists (`unknown_tool`); a
+   rule on an own action names the own action's connection and tool, so the
+   rule's own checks cover its risk.
 """
 
 from __future__ import annotations
@@ -33,6 +42,7 @@ from oc8.guardrails.catalog import ConnectionActions, action_catalog, admin_rule
 from oc8.guardrails.model import (
     GuardrailRule,
     GuardrailSet,
+    own_action_problems,
     parse_guardrails,
     rule_hash,
     rule_misfits,
@@ -61,12 +71,6 @@ def needs_reconfirm(rule: GuardrailRule) -> bool:
     return bool(rule_misfits(rule))
 
 
-def _stage2(rule: GuardrailRule) -> bool:
-    return rule.scope.own_action is not None or any(
-        c.field.check_path is not None for c in rule.conditions
-    )
-
-
 def parse_for_save(raw: Any, *, stored: GuardrailSet) -> GuardrailSet:
     """The submitted set, parsed strictly rule by rule; see the module
     docstring. Raises `RuleRefused`."""
@@ -91,8 +95,9 @@ def parse_for_save(raw: Any, *, stored: GuardrailSet) -> GuardrailSet:
             rule = GuardrailRule.model_validate(item)
         except ValidationError as exc:
             raise RuleRefused("invalid_rule", index, str(exc)) from exc
-        if _stage2(rule):
-            raise RuleRefused("stage_not_available", index, "not available yet")
+        dangling = own_action_problems(parsed.model_copy(update={"rules": [rule]}))
+        if dangling:
+            raise RuleRefused("unknown_own_action", index, "; ".join(dangling))
         problems = rule_misfits(rule)
         if problems and (rule.id, rule_hash(rule)) not in unchanged:
             raise RuleRefused("invalid_rule", index, "; ".join(problems))
@@ -126,10 +131,12 @@ def check_against(
     catalog: list[ConnectionActions],
     locked: Mapping[str, str],
     unchanged: frozenset[tuple[str, str]] = frozenset(),
+    stored_own_actions: frozenset[str] = frozenset(),
 ) -> None:
     """`validate_for_agent`'s checks, pure: `assigned` the agent's
     connections, `locked` the admin rules' id -> hash, `unchanged` the
-    (id, hash) of the stored rules. Raises `RuleRefused`."""
+    (id, hash) of the stored rules, `stored_own_actions` the ids of the
+    stored own actions. Raises `RuleRefused`."""
     known = {c.connection: {a.tool: a for a in c.actions} for c in catalog if c.actions}
     for index, rule in enumerate(gs.rules):
         conn = rule.scope.connection
@@ -154,6 +161,13 @@ def check_against(
                 and not rule.risk_acknowledged
             ):
                 raise RuleRefused("risk_not_acknowledged", index, entry.tool)
+    for action in gs.own_actions:
+        # Ids pin the signature, so a stored id is the same own action.
+        if action.connection not in assigned and action.id not in stored_own_actions:
+            raise RuleRefused("unknown_connection", None, action.connection)
+        actions = known.get(action.connection)
+        if actions is not None and action.tool not in actions:
+            raise RuleRefused("unknown_tool", None, action.tool)
     submitted = {rule.id: rule_hash(rule) for rule in gs.rules}
     for rule_id, digest in sorted(locked.items()):
         if submitted.get(rule_id) != digest:
@@ -168,7 +182,13 @@ async def validate_for_agent(db: AsyncSession, agent: m.Agent, gs: GuardrailSet)
     frame = dict(dept.frame or {}) if dept is not None else {}
     narrowing = agent.narrowing if isinstance(agent.narrowing, dict) else {}
     assigned = {k for k, p in assigned_policies(frame, narrowing).items() if p.enabled}
-    named = sorted({r.scope.connection for r in gs.rules if r.scope.connection} & assigned)
+    named = sorted(
+        (
+            {r.scope.connection for r in gs.rules if r.scope.connection}
+            | {a.connection for a in gs.own_actions}
+        )
+        & assigned
+    )
     catalog = await action_catalog(db, tenant_id=agent.tenant_id, connections=named)
     stored = parse_guardrails(agent.guardrails or None, strict=False)
     locked_ids = admin_rule_ids(stored, frame)
@@ -179,4 +199,5 @@ async def validate_for_agent(db: AsyncSession, agent: m.Agent, gs: GuardrailSet)
         catalog=catalog,
         locked=locked,
         unchanged=frozenset((r.id, rule_hash(r)) for r in stored.rules),
+        stored_own_actions=frozenset(a.id for a in stored.own_actions),
     )

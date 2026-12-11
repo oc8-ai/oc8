@@ -224,6 +224,7 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "find_templates",
         "propose_agent",
         "propose_board",
+        "guardrail_setup",
         "offer_direct_access",
         "submit_result",
     }

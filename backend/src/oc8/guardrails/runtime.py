@@ -384,16 +384,27 @@ def _is_threshold(cond: RuleCondition) -> bool:
     )
 
 
+def _attribute(cond: RuleCondition) -> str:
+    """The name the approval card shows for a condition's field: the
+    argument path, the capa key, or the record field a check path compares."""
+    ref = cond.field
+    if ref.check_path is not None:
+        return ref.check_path.field
+    return ref.key or ref.path or ""
+
+
 def _condition_terms(cond: RuleCondition, facts: CallFacts) -> tuple[str, dict[str, Any]]:
     """The approval card's code and terms for a matched condition. The card
     translates `condition_matched` and `value_threshold_exceeded`
-    (`approvals-widget.tsx`), so a rule condition speaks those."""
+    (`approvals-widget.tsx`), so a rule condition speaks those. `actual`
+    (a looked-up record value too) is for the person on the card only; the
+    decision's reason, which the model reads, never carries it."""
     fv = facts.values.get(field_key(cond.field))
     actual = fv.value if fv is not None and fv.present else None
     if _is_threshold(cond):
         return "value_threshold_exceeded", {"threshold": cond.value, "actual": actual}
     return "condition_matched", {
-        "attribute": cond.field.key or cond.field.path or "",
+        "attribute": _attribute(cond),
         "operator": _CARD_OPERATORS.get(cond.op, cond.op),
         "threshold": cond.value,
         "actual": actual,
@@ -405,6 +416,7 @@ def _condition_terms(cond: RuleCondition, facts: CallFacts) -> tuple[str, dict[s
 _BECAUSE: dict[str, str] = {
     "basic": "the agent's basic setting",
     "row": "the agent's guardrails",
+    "own_action": "the agent's guardrails",
     "rule": "the agent's guardrails",
     "condition": "a condition in the agent's guardrails",
     "strict": "a guardrail that is not in effect yet",

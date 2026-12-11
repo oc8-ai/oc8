@@ -1,6 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+const post = vi.fn();
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { ...actual.api, post: (...a: unknown[]) => post(...a) } };
+});
+
 import { WasDarfErSection } from "@/components/guardrails/was-darf-er-section";
 import { LanguageProvider } from "@/lib/i18n";
 import type {
@@ -24,6 +32,7 @@ interface HarnessProps {
   mayEdit?: boolean;
   onInterpret?: Interpret;
   onChange?: (next: GuardrailSet) => void;
+  agentId?: string;
 }
 
 /** Statuses as the GET hands them over: each with the rule content it was
@@ -49,6 +58,7 @@ function Harness({
   mayEdit = true,
   onInterpret = vi.fn(async () => null),
   onChange,
+  agentId,
 }: HarnessProps) {
   const [value, setValue] = useState(initial);
   return (
@@ -65,12 +75,17 @@ function Harness({
       mayEdit={mayEdit}
       onInterpret={onInterpret}
       internalDomains={["firma.de"]}
+      agentId={agentId}
     />
   );
 }
 
 function withLang(node: React.ReactNode) {
-  return <LanguageProvider>{node}</LanguageProvider>;
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <LanguageProvider>{node}</LanguageProvider>
+    </QueryClientProvider>
+  );
 }
 
 function renderSection(props: HarnessProps) {
@@ -931,5 +946,59 @@ describe("WasDarfErSection: what 'Selbstständig' proposes", () => {
     renderSection({ initial: { basic: "ausgewogen", rules: [] }, catalog: [MAIL], onChange });
     fireEvent.click(await tile(/Selbstständig/));
     expect(lastSet(onChange)).toEqual({ basic: "selbststaendig", rules: [] });
+  });
+});
+
+describe("WasDarfErSection, own actions", () => {
+  beforeEach(() => {
+    window.localStorage.setItem("oc8-lang", "de");
+    post.mockReset();
+  });
+
+  it("adds an own action and the row rule that gives it its state", async () => {
+    const action = {
+      id: "oa_1",
+      label: "Bezahlte Rechnung senden",
+      connection: "odoo",
+      tool: "invoice_send",
+      match: { paid: true },
+    };
+    post.mockResolvedValue({
+      action,
+      understoodAs: { de: "Eigene Aktion „Bezahlte Rechnung senden“", en: "Own action" },
+      check: { check: "checkable", detail: {} },
+    });
+    const onChange = vi.fn();
+    renderSection({
+      initial: { basic: "ausgewogen", rules: [] },
+      catalog: [ODOO],
+      onChange,
+      agentId: "ag-1",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Eigene Aktion anlegen/ }));
+    fireEvent.change(await screen.findByLabelText("Welche Aktion?"), {
+      target: { value: "bezahlte Rechnungen senden" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Verstehen" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Übernehmen" }));
+    const set = lastSet(onChange);
+    expect(set.ownActions).toEqual([action]);
+    expect(set.rules).toEqual([
+      expect.objectContaining({
+        scope: { connection: "odoo", tool: "invoice_send", ownAction: "oa_1" },
+        state: "approval",
+        accepted: true,
+      }),
+    ]);
+  });
+
+  it("before hire offers neither a record field nor an own action", async () => {
+    renderSection({ initial: { basic: "ausgewogen", rules: [] }, catalog: [ODOO] });
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
+    expect(
+      await screen.findByText("Nach dem Einstellen auf der Agent-Seite einrichten"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Eigene Aktion anlegen/ })).toBeNull();
   });
 });

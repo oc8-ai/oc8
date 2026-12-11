@@ -10,14 +10,25 @@ anyway -- a threshold must still hold for a value the schema forgot to
 declare. A capa attribute applies only to the tools it names (all of the
 connection's tools when it names none). `value_eur` applies only where the
 connection declares a value spec, and is rounded to the cent. A capa key
-the connection's capa does not declare, and a Stage 2 record field, are
-applicable without a value: doubt, which never loosens (a loosening
-condition in doubt does not match, a tightening one does), so a key a capa
-drops later cannot open anything.
+the connection's capa does not declare is applicable without a value:
+doubt, which never loosens (a loosening condition in doubt does not match,
+a tightening one does), so a key a capa drops later cannot open anything.
 
-A path through a list maps over its elements and keeps a None for every
-element without a value, so one unreadable recipient is doubt, never a
-silently dropped one.
+A record field takes the value the lookup before the call found for its
+check path (`record_values`, keyed by `field_key`). Without one it is
+doubt. A looked-up list or object is doubt too: a record field compares
+one scalar, never an element of a list (an Odoo many2one is
+`[id, "name"]`).
+
+An argument path through a list maps over its elements and keeps a None
+for every element without a value, so one unreadable recipient is doubt,
+never a silently dropped one.
+
+`CallFacts.own_actions` names the own actions the call is
+(`own_actions.matching`, exact and type-strict, never through a list), or
+is None when the caller did not pass the set's own actions: unknown, which
+the evaluator treats as doubt (an own-action rule floors), never as "none
+match". Only a computed set, even an empty one, says which match.
 """
 
 from __future__ import annotations
@@ -25,12 +36,14 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Literal
 
 from oc8.agent.harness.stages.b_risk_tier import RiskTier
 from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.guardrails.compare import FieldValue
-from oc8.guardrails.model import FieldRef
+from oc8.guardrails.model import FieldRef, OwnAction
+from oc8.guardrails.own_actions import matching
 
 VALUE_EUR = "value_eur"
 _MAX_DEPTH = 8
@@ -43,18 +56,30 @@ class CallFacts:
     tier: RiskTier
     right: Literal["read", "modify"]
     values: Mapping[tuple[str, str], FieldValue]
+    #: The ids of the own actions the call is; None: not known (doubt).
+    own_actions: frozenset[str] | None = None
+
+
+#: No looked-up record values (an immutable default).
+_NO_RECORD_VALUES: Mapping[tuple[str, str], FieldValue] = MappingProxyType({})
 
 
 def field_key(ref: FieldRef) -> tuple[str, str]:
-    """The key a field's value is stored under in `CallFacts.values`."""
+    """The key a field's value is stored under in `CallFacts.values`. A
+    record field's is its check path as a sorted canonical dump without
+    defaults, so the same check path always gives the same key."""
     if ref.source == "arg":
         return ("arg", ref.path or "")
     if ref.source == "capa":
         return ("capa", ref.key or "")
-    return ("record", json.dumps(ref.check_path, sort_keys=True, default=str))
+    assert ref.check_path is not None  # a record field has one (`FieldRef`)
+    return (
+        "record",
+        json.dumps(ref.check_path.model_dump(mode="json", exclude_defaults=True), sort_keys=True),
+    )
 
 
-def _dig(obj: Any, parts: Sequence[str]) -> Any:
+def dig(obj: Any, parts: Sequence[str]) -> Any:
     """Follow a dotted path; a numeric part indexes a list, any other part
     maps over a list (`lines.price` gives every line's price, None where a
     line has none)."""
@@ -62,12 +87,12 @@ def _dig(obj: Any, parts: Sequence[str]) -> Any:
         return obj
     head, rest = parts[0], parts[1:]
     if isinstance(obj, Mapping):
-        return _dig(obj.get(head), rest) if head in obj else None
+        return dig(obj.get(head), rest) if head in obj else None
     if isinstance(obj, list | tuple):
         if head.isdigit():
             i = int(head)
-            return _dig(obj[i], rest) if i < len(obj) else None
-        return [_dig(item, parts) for item in obj]
+            return dig(obj[i], rest) if i < len(obj) else None
+        return [dig(item, parts) for item in obj]
     return None
 
 
@@ -126,7 +151,7 @@ def _value(applicable: bool, raw: Any) -> FieldValue:
 
 def _arg(path: str, arguments: Mapping[str, Any], schema: Mapping[str, Any] | None) -> FieldValue:
     parts = path.split(".")
-    raw = _dig(arguments, parts)
+    raw = dig(arguments, parts)
     return _value(_declared(schema, roots=[parts[0]], anywhere=()), raw)
 
 
@@ -163,6 +188,14 @@ def _attribute(
     return _value(_declared(schema, roots=roots, anywhere=anywhere), raw)
 
 
+def _record(fv: FieldValue | None) -> FieldValue:
+    """A looked-up record value; doubt without one, or for a list or an
+    object (only a scalar is compared)."""
+    if fv is None or (fv.present and isinstance(fv.value, list | tuple | Mapping)):
+        return FieldValue(applicable=True, present=False, value=None)
+    return fv
+
+
 def call_facts(
     *,
     connection: str,
@@ -174,8 +207,13 @@ def call_facts(
     value_spec: Mapping[str, Any] | None,
     attribute_specs: Sequence[Mapping[str, Any]],
     refs: Iterable[FieldRef],
+    record_values: Mapping[tuple[str, str], FieldValue] = _NO_RECORD_VALUES,
+    own_actions: Sequence[OwnAction] | None = None,
 ) -> CallFacts:
-    """Resolve every field in `refs` for this call; see the module docstring."""
+    """Resolve every field in `refs` for this call, and which of
+    `own_actions` it is; see the module docstring. `record_values`: what
+    the lookups before the call found, by `field_key`. `own_actions`: the
+    set's own actions; None leaves the call's own actions unknown."""
     values: dict[tuple[str, str], FieldValue] = {}
     for ref in refs:
         key = field_key(ref)
@@ -187,6 +225,8 @@ def call_facts(
             values[key] = _value_eur(arguments, input_schema, value_spec)
         elif ref.source == "capa" and ref.key:
             values[key] = _attribute(ref.key, tool, arguments, input_schema, attribute_specs)
+        elif ref.source == "record":
+            values[key] = _record(record_values.get(key))
         else:
             values[key] = FieldValue(applicable=True, present=False, value=None)
     return CallFacts(
@@ -195,4 +235,9 @@ def call_facts(
         tier=tier,
         right="read" if right == "read" else "modify",
         values=values,
+        own_actions=(
+            None
+            if own_actions is None
+            else matching(own_actions, connection=connection, tool=tool, arguments=arguments)
+        ),
     )

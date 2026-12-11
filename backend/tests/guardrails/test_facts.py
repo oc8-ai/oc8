@@ -4,11 +4,19 @@ whether each field applies to the call at all."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 from typing import Any
 
 from oc8.guardrails.compare import FieldValue, condition_outcome
 from oc8.guardrails.facts import CallFacts, call_facts, field_key
-from oc8.guardrails.model import FieldRef, RuleCondition
+from oc8.guardrails.model import (
+    CheckPath,
+    FieldRef,
+    JsonScalar,
+    OwnAction,
+    RuleCondition,
+    own_action_id,
+)
 
 SCHEMA = {"type": "object", "properties": {"to": {"type": "array"}, "subject": {"type": "string"}}}
 VALUE_SPEC = {"direct_fields": ["amount_total"]}
@@ -157,5 +165,117 @@ def test_value_eur_is_rounded_to_cents() -> None:
 
 
 def test_record_field_is_doubt() -> None:
-    ref = FieldRef(source="record", check_path={"model": "res.partner"})
+    check_path = CheckPath(
+        read_tool="get_record",
+        from_call={"record_id": "id"},
+        id_arg="record_id",
+        response_id="id",
+        field="partner_id",
+    )
+    ref = FieldRef(source="record", check_path=check_path)
     assert value(facts([ref], {}), ref) == FieldValue(True, False, None)
+
+
+# --- Stage 2: record values and own actions ---------------------------------
+
+INVOICE = CheckPath(
+    read_tool="read_record",
+    from_call={"record_id": "id", "model": "model"},
+    id_arg="record_id",
+    call_guard={"model": "account.move"},
+    response_id="id",
+    field="amount_total",
+)
+INVOICE_REF = FieldRef(source="record", check_path=INVOICE)
+
+
+def _odoo(
+    arguments: dict[str, Any],
+    *,
+    record_values: dict[tuple[str, str], FieldValue] | None = None,
+    own_actions: list[OwnAction] | None = None,
+) -> CallFacts:
+    return call_facts(
+        connection="odoo",
+        tool="call_method",
+        tier="write",
+        right="modify",
+        arguments=arguments,
+        input_schema=None,
+        value_spec=None,
+        attribute_specs=[],
+        refs=[INVOICE_REF],
+        record_values=record_values or {},
+        own_actions=own_actions or (),
+    )
+
+
+def test_record_field_key_is_a_sorted_canonical_dump_without_defaults() -> None:
+    key = field_key(INVOICE_REF)
+    assert key == (
+        "record",
+        json.dumps(INVOICE.model_dump(mode="json", exclude_defaults=True), sort_keys=True),
+    )
+    assert '"fixed"' not in key[1]  # a default is left out
+    # The same check path, written in another key order, has the same key.
+    again = CheckPath.model_validate(
+        dict(reversed(list(INVOICE.model_dump(exclude_defaults=True).items())))
+    )
+    assert field_key(FieldRef(source="record", check_path=again)) == key
+    other = INVOICE.model_copy(update={"field": "amount_untaxed"})
+    assert field_key(FieldRef(source="record", check_path=other)) != key
+
+
+def test_record_field_takes_its_looked_up_value() -> None:
+    fv = FieldValue(True, True, 3240.0)
+    got = _odoo({"id": 7, "model": "account.move"}, record_values={field_key(INVOICE_REF): fv})
+    assert got.values[field_key(INVOICE_REF)] == fv
+    not_applicable = FieldValue(False, False, None)
+    got = _odoo({}, record_values={field_key(INVOICE_REF): not_applicable})
+    assert got.values[field_key(INVOICE_REF)] == not_applicable
+
+
+def test_record_field_without_a_looked_up_value_is_doubt() -> None:
+    got = _odoo({"id": 7, "model": "account.move"})
+    assert got.values[field_key(INVOICE_REF)] == FieldValue(True, False, None)
+
+
+def test_a_record_value_that_is_a_list_or_object_is_doubt() -> None:
+    """An Odoo many2one (`[id, "name"]`) or an object is never compared."""
+    for raw in ([7, "Kunde"], [3240.0], {"amount": 3240.0}):
+        got = _odoo({}, record_values={field_key(INVOICE_REF): FieldValue(True, True, raw)})
+        assert got.values[field_key(INVOICE_REF)] == FieldValue(True, False, None)
+
+
+def test_call_facts_names_the_matching_own_actions() -> None:
+    match: dict[str, JsonScalar] = {"model": "sale.order", "method": "action_confirm"}
+    confirm = OwnAction(
+        id=own_action_id("odoo", "call_method", match),
+        label="Angebote bestätigen",
+        connection="odoo",
+        tool="call_method",
+        match=match,
+    )
+    got = _odoo({**match, "ids": [7]}, own_actions=[confirm])
+    assert got.own_actions == frozenset({confirm.id})
+    assert _odoo({"model": "sale.order"}, own_actions=[confirm]).own_actions == frozenset()
+    assert _odoo(dict(match)).own_actions == frozenset()
+
+
+def test_own_actions_are_unknown_unless_computed() -> None:
+    """Without the set's own actions the call's own actions are unknown
+    (None), never "none match": an own-action rule then floors."""
+    got = call_facts(
+        connection="odoo",
+        tool="call_method",
+        tier="write",
+        right="modify",
+        arguments={"model": "sale.order"},
+        input_schema=None,
+        value_spec=None,
+        attribute_specs=[],
+        refs=[],
+    )
+    assert got.own_actions is None
+    assert CallFacts("odoo", "call_method", "write", "modify", {}).own_actions is None
+    assert _odoo({"model": "sale.order"}, own_actions=[]).own_actions == frozenset()

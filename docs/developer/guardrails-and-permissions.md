@@ -107,13 +107,101 @@ as not matched, one that would tighten counts as matched. Address values are
 compared as lowercase ASCII addr-specs (`addresses.py`, `compare.py`);
 anything else about an address is doubt.
 
-### Stage 2 slots
+### Record lookups
 
-`FieldRef.source = "record"` with `check_path` (a value read from the
-record the call is about) and `RuleScope.own_action` (an action the person
-defines) are reserved. A write refuses them (`StageNotAvailable`); a stored
-one is kept and evaluated as doubt (strict). Learning from approvals is not
-implemented either.
+`FieldRef.source = "record"` is a value read from the record the call is
+about, for example "send invoice 123" judged by the invoice's total. The
+rule stores a `CheckPath`: the read tool, the arguments taken from the call
+(the record id) and the field of the response to compare. It is found once,
+at setup, and is part of the rule hash; editing it is a new rule version and
+a new test. No model runs at run time.
+
+- **Where the field list comes from.** Odoo, through the capa's
+  `record_lookup` seam (Odoo capa 1.12.0; reinstall or upgrade the capa to
+  get record fields on an existing connection), and connections whose schema
+  lists record fields. Other capas refuse record conditions until they
+  declare a seam. A generic connection without a listed schema shows "not
+  available". On a generic connection the record a check path reads is
+  paired with the action's record by argument name only; the UI asks the
+  person to confirm.
+- **Setup reads** (`setup_read.py`, `setup_audit.py`) run on the agent's own
+  connection with `SETUP_TIMEOUT_S` = 10 s, under the identity its runs use:
+  the launch environment comes from `runtime_env.run_mcp_env` for a run
+  that acts for nobody (a fixed access, the login the department chose, the
+  row's copied login, the organisation's single login). An agent whose
+  access is "user" (each person's own login) has no one identity to test
+  with: the read is refused as `personal_login`. The picker gets field names and
+  types, and only the chosen field's value; examples are shown by id, never
+  by label. Test evidence (the compared value) goes only to people who may
+  edit the agent. Every setup read is audited (`agent.guardrail_setup_read`:
+  who, connection, tool, entity, field, example id; never values), and a
+  retest as `agent.guardrail_rule.retested`. Setup reads are rate-limited
+  per agent: `SETUP_READS_PER_WINDOW` = 20 per `SETUP_READ_WINDOW_S` = 60 s,
+  per API process.
+- **Testing.** A record rule waits in `test_pending` until a real record
+  proves the path (`agent.guardrail_rule.tested`). A check path whose record
+  type comes from each call ("entity from call") cannot be tested yet
+  (`entity_from_call`), so it stays out of effect.
+- **Run time** (`lookup.py`). Per call, one read per distinct request,
+  before `authorize`, on the agent's own connection and only for rules in
+  effect: `LOOKUP_TIMEOUT_S` = 4 s per read, `LOOKUP_BUDGET_S` = 8 s per call,
+  `MAX_LOOKUPS_PER_CALL` = 3. Reads count against usage limits on the read
+  tool. Every failure is doubt (never loosens). Nothing a lookup reads goes
+  to the model; `audit_lookups` writes one `agent.guardrail.lookup` event per
+  lookup (read tool, record id, rule ids, status, duration, and the compared
+  value only when the read succeeded).
+- **TOCTOU residual risk (owner decision).** oc8 reads the record once,
+  immediately before the call, and checks that the response is the
+  requested record (`response_id`). It does not read again right before
+  dispatching, so the far system can still change the field in between (a
+  window of the gate time plus at most `LOOKUP_BUDGET_S` = 8 s). A rule that
+  must hold against concurrent edits needs the target system's own
+  permissions as the backstop.
+- Odoo record values show as plain numbers, not as currency.
+
+#### Known limits
+
+- A tightening record condition does not fire when the call's `call_guard`
+  value differs from the check path's: for example a differently spelled
+  entity on a generic connection whose far system accepts both spellings.
+  The lookup is then not for this call, so the condition does not apply.
+  Odoo model names are exact, so Odoo is not affected.
+
+### Own actions
+
+`RuleScope.own_action` names an action the person defines: one exact call
+signature on a generic tool (`OwnAction` in `GuardrailSet.own_actions`),
+found once at setup and checked against the tool's schema
+(`match_not_in_schema`); it is not tested on a real call. Its id derives from the
+signature, so editing it makes a new id. It is the most specific scope
+(5, above a tool at 4). The evaluator matches the call's signature exactly;
+a call that merely looks similar is not that own action.
+
+An own-action "Nie" is not a robust ban: a slightly different call shape is
+not that own action. For a real ban, use "Nie" on the tool or the
+connection.
+
+Rollback to 0.66.0 or earlier (no earlier release knows `own_actions`):
+those releases do not know the stored key `own_actions` (in
+`agent.guardrails`, and in `guardrails` of `agent_version.payload` and
+`agent_test_suite_run.payload`). They read a set that has it as broken:
+every call needs approval, and a `never` rule needs approval instead of
+refusing. Optional pre-rollback strip, for operators who want them to keep
+their other rules:
+
+```sql
+UPDATE agent SET guardrails = guardrails - 'own_actions' WHERE guardrails ? 'own_actions';
+UPDATE agent_version SET payload = payload #- '{guardrails,own_actions}' WHERE payload->'guardrails' ? 'own_actions';
+UPDATE agent_test_suite_run SET payload = payload #- '{guardrails,own_actions}' WHERE payload->'guardrails' ? 'own_actions';
+```
+
+After the strip, a rule scoped to an own action stays behind and floors its
+whole generic tool on 0.65: a "Nie" rule refuses every call of that tool,
+any other rule holds every call for approval. Stripping the payloads changes
+the content their stored `payload_hash` was computed from, so suite-gate
+matches break; that is the stricter outcome.
+
+Learning from approvals is not implemented (Stage 3).
 
 ## Statuses
 
@@ -144,7 +232,7 @@ Audit events: `agent.guardrails.updated`, `agent.guardrails.set` (Copilot),
 `evaluate.py` is pure (no database, no I/O). Precedence:
 
 1. `never` always wins, from any applicable rule, in effect or not.
-2. The most specific rule wins: tool 4, connection with kind 3, connection
+2. The most specific rule wins: own action 5, tool 4, connection with kind 3, connection
    or kind 2, every action 1, the basic setting 0.
 3. A matched condition beats a base state of the same or a narrower scope.
 4. A broader matched condition against a narrower row's explicit state: the
@@ -189,7 +277,9 @@ The in-process engine (`agent/engine.py`, through the harness's
 rule decides use `basic_posture`, so the gateway applies the basic setting
 too. `tests/agent/test_guardrail_runtime_parity.py` runs the same agent
 through each path and asserts the same effect, offer and usage limit. Any
-new runtime path must go through `runtime.py` and be added there.
+new runtime path must go through `runtime.py` and be added there. Record lookups
+(`resolve_record_facts`) run in every one of these paths before `authorize`,
+and the parity test covers a record rule and an own action too.
 
 ## Confirmation grants
 

@@ -22,6 +22,12 @@ from oc8.auth.principal import Principal
 from oc8.capas.service import HireReport
 from oc8.connections.integrations import Integration
 from oc8.departments.personal_hire import HireBinding
+from oc8.guardrails.model import (
+    own_action_id,
+    own_action_problems,
+    parse_guardrails,
+    rule_hash,
+)
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.triggers.service import create_trigger
 from tests.conftest import AppSessionFactory
@@ -795,3 +801,130 @@ async def test_a_copy_never_keeps_the_sources_login_pins(app_session: AppSession
             .where(m.AgentToolAccess.agent_id == copy.id)
         )
         assert access == 0
+
+
+# -- Stage 2: own actions and record rules in a copy ---------------------------
+
+_OWN_MATCH: dict[str, Any] = {"model": "sale.order", "method": "action_confirm"}
+_OWN_ID = own_action_id("github_mcp", "call_method", _OWN_MATCH)
+_OWN_ACTION = {
+    "id": _OWN_ID,
+    "label": "Confirm quotes",
+    "connection": "github_mcp",
+    "tool": "call_method",
+    "match": _OWN_MATCH,
+}
+_CHECK_PATH = {
+    "read_tool": "get_record",
+    "from_call": {"model": "model", "record_id": "record_id"},
+    "id_arg": "record_id",
+    "call_guard": {"model": "account.move"},
+    "response_id": "record.id",
+    "field": "record.amount_total",
+}
+
+
+def _record_rule(rule_id: str) -> dict[str, Any]:
+    return _rule(
+        rule_id,
+        {"connection": "github_mcp", "tool": "update_record"},
+        "approval",
+        conditions=[
+            {
+                "field": {"source": "record", "check_path": dict(_CHECK_PATH)},
+                "type": "number",
+                "op": "gt",
+                "value": 1000,
+                "then": "never",
+            }
+        ],
+    )
+
+
+async def test_a_copy_carries_its_own_actions_with_the_rules_on_them(
+    app_session: AppSessionFactory,
+) -> None:
+    """A rule on an own action keeps that own action in the copy: without it
+    the rule would dangle and floor every call of its tool."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        on_own = _rule(
+            "u-own",
+            {"connection": "github_mcp", "tool": "call_method", "own_action": _OWN_ID},
+            "never",
+        )
+        w = await _world(
+            db,
+            tenant,
+            guardrails={
+                "schema_version": 1,
+                "basic": "vorsichtig",
+                "own_actions": [_OWN_ACTION],
+                "rules": [on_own],
+            },
+        )
+        report = HireReport()
+        copy = await _copy(db, w, report=report)
+        assert copy.guardrails.get("own_actions") == [_OWN_ACTION]
+        assert _by_id(copy)["u-own"]["scope"]["own_action"] == _OWN_ID
+        assert own_action_problems(parse_guardrails(copy.guardrails, strict=True)) == []
+        assert report.dropped_rules == 0
+        v1 = await db.get(m.AgentVersion, copy.current_version_id)
+        assert v1 is not None and v1.payload["guardrails"] == copy.guardrails
+
+
+async def test_a_rule_on_an_own_action_the_source_lacks_is_left_out(
+    app_session: AppSessionFactory,
+) -> None:
+    """A source rule that already dangles is one a save would refuse
+    (`unknown_own_action`): the copy leaves it out and counts it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dangling = _rule(
+            "u-dangling",
+            {"connection": "github_mcp", "tool": "call_method", "own_action": "oa_missing"},
+            "auto",
+        )
+        keep = _rule("u-keep", {"connection": "github_mcp", "kind": "outward"}, "approval")
+        w = await _rules_world(db, tenant, [dangling, keep])
+        report = HireReport()
+        copy = await _copy(db, w, report=report)
+        rules = _by_id(copy)
+        assert "u-dangling" not in rules and "u-keep" in rules
+        assert not copy.guardrails.get("own_actions")
+        assert report.dropped_rules == 1
+
+
+async def test_a_copied_record_rule_keeps_its_check_path_and_starts_untested(
+    app_session: AppSessionFactory,
+) -> None:
+    """The check path travels unchanged (it names a connection and tools, no
+    login); the source's passing test does not: it was run with the source's
+    login, so the copy's record rule needs its own."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        record = _record_rule("u-record")
+        w = await _rules_world(db, tenant, [record])
+        source_rule = parse_guardrails(w.source.guardrails, strict=False).rules[0]
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=w.source.id,
+                rule_id="u-record",
+                rule_hash=rule_hash(source_rule),
+                check="checkable",
+                detail={"how": "tested"},
+            )
+        )
+        await db.flush()
+        copy = await _copy(db, w)
+        copied = _by_id(copy)["u-record"]
+        assert copied["conditions"][0]["field"]["check_path"] == {**_CHECK_PATH, "fixed": {}}
+        row = await db.scalar(
+            select(m.AgentGuardrailRuleStatus).where(
+                m.AgentGuardrailRuleStatus.agent_id == copy.id,
+                m.AgentGuardrailRuleStatus.rule_id == "u-record",
+            )
+        )
+        assert row is not None and row.check == "pending"
+        assert row.effective_since is None

@@ -71,6 +71,7 @@ SIMULATED_CONTROL_TOOLS: frozenset[str] = frozenset(
         "delegate_task",
         "enter_agent_mode",
         "fetch_url",
+        "guardrail_setup",
         "memory_write",
         "notify_owner",
         "offer_direct_access",

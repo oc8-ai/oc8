@@ -1058,6 +1058,58 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.67.0:** guardrails can judge a record and a person's
+  own actions. A rule's condition can read a field of the record the call is
+  about (for example an invoice's total) and a rule can be scoped to an
+  "own action", one exact call the person defines. A record rule is tested
+  once at setup on a real example; an own action is checked against the
+  tool's schema, not tested on a real call. **No migration**; the Helm chart's values are
+  unchanged (chart 0.21.0, `appVersion` 0.67.0). See
+  [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)
+  and [Guardrails & Permissions](developer/guardrails-and-permissions.md).
+  - **Odoo capa 1.12.0** adds the `record_lookup` seam. Reinstall or upgrade
+    the capa to get record fields for Odoo; other capas refuse record
+    conditions until they declare a seam.
+  - **Extra read calls.** Lookups are read calls on the agent's own
+    connection (at most 3 per call, 4 s each, 8 s per call). They count
+    against usage limits on that read tool and are audited as
+    `agent.guardrail.lookup`. Setup reads are audited as
+    `agent.guardrail_setup_read` (never values) and limited to 20 per
+    minute per agent per API process.
+  - **Residual risk (TOCTOU).** oc8 reads the record once, immediately before
+    the call, and checks that the response is the requested record. It does
+    not read again right before dispatching, so the far system can still
+    change the field in between (the gate time plus at most 8 s). A rule that
+    must hold against concurrent edits needs the target system's own
+    permissions as the backstop.
+  - **Known limits.** An own-action "Nie" is not a robust ban (a slightly
+    different call is not that action; use "Nie" on the tool or connection).
+    A check path whose record type comes from each call can't be tested yet
+    and stays out of effect. A tightening record condition does not fire
+    when the call's `call_guard` value differs, for example a differently
+    spelled entity on a generic connection whose far system accepts both
+    spellings (Odoo model names are exact). Learning from approvals is still
+    not implemented.
+  - **Rollback to 0.66.0 or earlier** (no earlier release knows
+    `own_actions`) needs no data repair and loses no data, and it fails
+    closed. Those releases read a set with the stored key `own_actions` as
+    broken: its envelope fails, so the whole set is dropped, every call
+    needs approval, and a `never` rule needs approval instead of refusing.
+    A record rule counts as doubt. To let them keep the other rules, strip
+    the key first (optional), from the agents, their versions and their
+    test suite runs:
+
+    ```sql
+    UPDATE agent SET guardrails = guardrails - 'own_actions' WHERE guardrails ? 'own_actions';
+    UPDATE agent_version SET payload = payload #- '{guardrails,own_actions}' WHERE payload->'guardrails' ? 'own_actions';
+    UPDATE agent_test_suite_run SET payload = payload #- '{guardrails,own_actions}' WHERE payload->'guardrails' ? 'own_actions';
+    ```
+
+    After the strip, a rule on an own action stays behind and floors its
+    whole generic tool: a "Nie" rule refuses every call of that tool, any
+    other rule holds every call of it for approval. Stripping the payloads
+    also changes the content their stored `payload_hash` was computed from,
+    so test-suite gate matches break; that is the stricter outcome.
 - **Upgrading to 0.66.0:** agents learn from the outcomes of their runs.
   **Migrations 0169–0172:** 0169 adds the tenant-isolated `run_outcome` table
   (one row per outcome signal on a run); 0170 adds the nullable

@@ -632,3 +632,75 @@ def test_today_is_read_at_decision_time() -> None:
     )
     assert decide(ctx, f).effect is Effect.DENY
     assert isinstance(ctx.tz, dt.tzinfo)
+
+
+def test_a_record_condition_names_its_field_on_the_card() -> None:
+    """The card's attribute for a record field is the field it reads, never
+    empty; the looked-up value is the card's `actual` only, not in the
+    reason the model reads."""
+    from oc8.guardrails.facts import field_key
+    from oc8.guardrails.model import CheckPath, FieldRef
+
+    ref = FieldRef(
+        source="record",
+        check_path=CheckPath(
+            read_tool="read_record",
+            from_call={"record_id": "id"},
+            id_arg="record_id",
+            response_id="id",
+            field="amount_total",
+        ),
+    )
+    cond = {
+        "field": ref.model_dump(mode="json", exclude_defaults=True),
+        "type": "number",
+        "op": "lt",
+        "value": 5000,
+        "then": "approval",
+    }
+    p = payload(rule("r1", {"connection": "mail"}, "auto", conditions=[cond]))
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        values={field_key(ref): FieldValue(True, True, 3240.0)},
+    )
+    d = decide(ctx_of(p), f)
+    assert d.reason_code == "condition_matched"
+    assert d.context["attribute"] == "amount_total"
+    assert d.context["actual"] == 3240.0
+    assert "3240" not in d.reason
+
+
+def test_an_own_action_verdict_says_why() -> None:
+    from oc8.guardrails.model import own_action_id
+
+    match = {"subject": "Angebot"}
+    oa = own_action_id("mail", "mail_send", match)
+    p = payload(
+        rule("o", {"connection": "mail", "tool": "mail_send", "own_action": oa}, "approval"),
+        basic="selbststaendig",
+    )
+    p["guardrails"]["own_actions"] = [
+        {
+            "id": oa,
+            "label": "Angebot senden",
+            "connection": "mail",
+            "tool": "mail_send",
+            "match": match,
+        }
+    ]
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        values={},
+        own_actions=frozenset({oa}),
+    )
+    d = decide(ctx_of(p), f)
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.context["guardrail"]["source"] == "own_action"
+    assert d.reason_code == "guardrail_approval"
+    assert "the agent's guardrails" in d.reason

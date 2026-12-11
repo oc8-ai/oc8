@@ -19,7 +19,7 @@ a template hire through `start_template_rules`.
 
 `copy_rules` is what a copy of another agent starts from
 (`agents.hire_copy`): the same floor, plus the source's own published rules
-as far as they still fit the copy (`plan_copy_rules`).
+and own actions as far as they still fit the copy (`plan_copy_rules`).
 """
 
 from __future__ import annotations
@@ -37,7 +37,15 @@ from oc8.auth import Principal
 from oc8.authz.pdp import ToolPolicy
 from oc8.guardrails.catalog import ConnectionActions, action_catalog, admin_rule_ids
 from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
-from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope, parse_guardrails, rule_hash
+from oc8.guardrails.model import (
+    GuardrailRule,
+    GuardrailSet,
+    OwnAction,
+    RuleScope,
+    own_action_problems,
+    parse_guardrails,
+    rule_hash,
+)
 from oc8.guardrails.runtime import assigned_policies
 from oc8.guardrails.status import schedule_refresh, upsert_statuses
 from oc8.guardrails.validate import (
@@ -253,7 +261,13 @@ async def plan_copy_rules(
     2. The source's basic setting.
     3. The source's rules a person decided (`_COPIED_ORIGINS`); never its
        `migrated` ones (its department's, not the copy's).
-    4. Only those on a connection the copy still has (or on none).
+    4. Only those on a connection the copy still has (or on none). The
+       source's own actions come along on the same terms, each checked as
+       a save checks one; a rule on an own action the copy does not carry
+       is left out (a save would refuse it, `unknown_own_action`), never
+       kept dangling. Check paths travel as they are: they name the
+       connection and its tools, no login. The source's check statuses
+       never do: a copied record rule starts untested (`copy_rules`).
     5. A rule that let a delete or irreversible action run on its own asks
        instead, and its acknowledged risk is cleared: that was the source
        owner's acknowledgment, not the hirer's.
@@ -276,16 +290,33 @@ async def plan_copy_rules(
             dropped += 1
             continue
         candidates.append(rule)
-    named = sorted({r.scope.connection for r in candidates if r.scope.connection})
+    named = sorted(
+        {r.scope.connection for r in candidates if r.scope.connection}
+        | {a.connection for a in source_rules.own_actions if a.connection in assigned}
+    )
     catalog = await action_catalog(db, tenant_id=tenant_id, connections=named)
     by_conn = {c.connection: c for c in catalog}
     locked_ids = admin_rule_ids(floor, frame)
     locked = {r.id: rule_hash(r) for r in floor.rules if r.id in locked_ids}
     unchanged = frozenset((r.id, rule_hash(r)) for r in floor.rules)
+    own: list[OwnAction] = []
+    for action in source_rules.own_actions:
+        try:
+            check_against(
+                floor.model_copy(update={"own_actions": [action]}),
+                assigned=assigned,
+                catalog=catalog,
+                locked=locked,
+                unchanged=unchanged,
+            )
+        except RuleRefused:
+            continue
+        own.append(action)
+    with_own = floor.model_copy(update={"own_actions": own})
     ids = {r.id for r in floor.rules}
     kept: list[GuardrailRule] = []
     for rule in candidates:
-        if rule.id in ids:
+        if rule.id in ids or own_action_problems(with_own.model_copy(update={"rules": [rule]})):
             dropped += 1
             continue
         if _runs_owner_risk(rule, by_conn):
@@ -293,7 +324,7 @@ async def plan_copy_rules(
         rule = rule.model_copy(update={"risk_acknowledged": False})
         try:
             check_against(
-                floor.model_copy(update={"rules": [*floor.rules, rule]}),
+                with_own.model_copy(update={"rules": [*floor.rules, rule]}),
                 assigned=assigned,
                 catalog=catalog,
                 locked=locked,
@@ -304,7 +335,13 @@ async def plan_copy_rules(
             continue
         ids.add(rule.id)
         kept.append(rule)
-    gs = GuardrailSet(basic=source_rules.basic, rules=[*floor.rules, *kept])
+    # Only the own actions a kept rule is on: one without a rule decides nothing.
+    used = {r.scope.own_action for r in kept if r.scope.own_action is not None}
+    gs = GuardrailSet(
+        basic=source_rules.basic,
+        rules=[*floor.rules, *kept],
+        own_actions=[a for a in own if a.id in used],
+    )
     return gs, floor, dropped
 
 
@@ -317,9 +354,12 @@ async def copy_rules(
 ) -> int:
     """The rules of a copy of another agent (`agents.hire_copy`), written
     onto `agent` before its v1 is published, in place of
-    `start_template_rules`: `plan_copy_rules`, checked once more against the
-    agent as a save would (`validate_for_agent`; should that refuse, the
-    copy keeps only the floor and every source rule counts as left out).
+    `start_template_rules`: `plan_copy_rules`, checked once more as a save
+    would check it -- the strict parse with its own actions
+    (`validate.parse_for_save`; every rule counts as stored, since a copy
+    carries the source's `approval_card` rules as they are) and against the
+    agent (`validate_for_agent`); should either refuse, the copy keeps only
+    the floor and every source rule counts as left out.
     The floor's rules get their status rows as a template hire's do
     (`seed_statuses`), the copied ones as a save's (`upsert_statuses`), and
     the background check runs once the hire commits. Returns how many of
@@ -334,6 +374,7 @@ async def copy_rules(
     )
     agent.guardrails = guardrails_json(floor)
     try:
+        gs = parse_for_save(guardrails_json(gs), stored=gs)
         await validate_for_agent(db, agent, gs)
     except RuleRefused:
         dropped += len(gs.rules) - len(floor.rules)

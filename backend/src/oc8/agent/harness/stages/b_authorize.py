@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 from oc8 import models as m
@@ -37,12 +38,16 @@ from oc8.authz.pdp import (
 )
 from oc8.chat.modes import MODE_WITHHELD, ChatMode, mode_refusal
 from oc8.edition.tools import NO_EDITION_OFFER, EditionOffer
+from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.facts import call_facts
 from oc8.guardrails.model import FieldRef
 from oc8.guardrails.runtime import GuardrailContext, decide_connection_call
 from oc8.memory.policy import authorize_memory_write
 from oc8.memory.router import MAX_MEMORY_CONTENT_LENGTH
 from oc8.modelrouter import ToolCall
+
+#: No lookup was made for the call: every record field is doubt.
+NO_RECORD_VALUES: Mapping[tuple[str, str], FieldValue] = MappingProxyType({})
 
 
 def authorize(
@@ -66,6 +71,7 @@ def authorize(
     edition_offer: EditionOffer = NO_EDITION_OFFER,
     routed: bool = False,
     direct_access: DirectAccessView = NO_DIRECT_ACCESS,
+    record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
 ) -> Decision:
     """PEP for a tool call. Every connection tool is decided by the agent's
     guardrail rules (`oc8.guardrails.runtime.decide_connection_call`): its
@@ -115,7 +121,13 @@ def authorize(
     `direct_access` is the Copilot's per-call view of its grants
     (`b_direct_access`). For the tenant Assistant every connection tool is
     decided against it alone -- its own department grants it no system --
-    and the default refuses every one."""
+    and the default refuses every one.
+
+    `record_values` are what the lookups before this call found
+    (`oc8.guardrails.lookup.resolve_record_facts`), by `field_key`. A caller
+    that made none (a pre-pass) passes nothing: every record field is then
+    doubt, which never loosens. The call's own actions are always matched
+    (`own_actions.matching`, through `call_facts`)."""
     if narrowing is None:
         narrowing = agent.narrowing or {}
     if is_team_lead is None:
@@ -187,6 +199,7 @@ def authorize(
             skill_thresholds=skill_thresholds,
             value_spec=value_spec,
             guardrail_attribute_specs=guardrail_attribute_specs,
+            record_values=record_values,
         )
     if tc.name == "ask_user":
         return Decision(Effect.ALLOW)
@@ -383,6 +396,19 @@ def is_core_call(name: str, *, routed: bool) -> bool:
     return name in CONTROL_TOOL_NAMES and not routed
 
 
+def mode_withholds(
+    chat_mode: ChatMode | None, tool: str, *, tool_scopes: dict[str, Any] | None
+) -> bool:
+    """Whether the turn's mode refuses a connection's own call: `authorize`'s
+    first check for a call that is neither a core tool, an edition tool nor a
+    skill. No record value can lift that refusal, so no lookup is made for
+    such a call."""
+    return (
+        mode_refusal(chat_mode, tool, tool_scopes=tool_scopes, connection_tool=True, core=False)
+        is not None
+    )
+
+
 def _applicable_attributes(tc: ToolCall, specs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """The guardrail attribute specs that apply to this tool."""
     return [spec for spec in specs if not spec.get("tools") or tc.name in spec["tools"]]
@@ -399,8 +425,11 @@ def _rules_decision(
     skill_thresholds: Sequence[float | None],
     value_spec: dict[str, Any] | None,
     guardrail_attribute_specs: Sequence[dict[str, Any]],
+    record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
 ) -> Decision:
-    """The agent's guardrail rules' verdict on a connection tool."""
+    """The agent's guardrail rules' verdict on a connection tool: its record
+    fields from `record_values` (doubt without one), and the own actions of
+    the set it is."""
     if connection_key is None:
         denied = frame_denial(guardrails.assigned, connection_key=None, right=right, tool=tc.name)
         assert denied is not None  # no connection is always a denial
@@ -417,6 +446,8 @@ def _rules_decision(
         value_spec=value_spec,
         attribute_specs=guardrail_attribute_specs,
         refs=refs,
+        record_values=record_values,
+        own_actions=guardrails.rules.own_actions,
     )
     return decide_connection_call(
         guardrails,
