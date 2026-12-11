@@ -1142,6 +1142,11 @@ msgstr "maximaal"
 msgid "at most … per day"
 msgstr ""
 
+#, fuzzy
+#| msgid "At most {n} entries."
+msgid "At most (times)"
+msgstr "Maximaal {n} items."
+
 msgid "At most {n} entries."
 msgstr "Maximaal {n} items."
 
@@ -1250,6 +1255,11 @@ msgstr "Wacht op goedkeuring"
 
 msgid "Back"
 msgstr "Terug"
+
+#, fuzzy
+#| msgid "Back to Live"
+msgid "Back to"
+msgstr "Terug naar Live"
 
 msgid "Back to agents"
 msgstr "Terug naar agents"
@@ -3831,6 +3841,15 @@ msgstr ""
 
 msgid "Give this tool a name."
 msgstr "Geef dit hulpmiddel een naam."
+
+msgid "go back 1 to 5 times."
+msgstr ""
+
+msgid "Go back on…"
+msgstr ""
+
+msgid "go back only to a stage this one waits for (Starts after), directly or through others."
+msgstr ""
 
 msgid "Go to my work"
 msgstr "Naar mijn werk"
@@ -8474,6 +8493,9 @@ msgstr "De skill heeft een systeem nodig dat deze agent niet heeft. Voeg het sys
 
 msgid "The source did not answer. Try again."
 msgstr "De bron antwoordde niet. Probeer het opnieuw."
+
+msgid "The stage it goes back to and everything after it run again as a new round; after the last round the outcome counts as usual. Inside that round {{repeat.reason}}, {{repeat.round}} and {{repeat.previous}} say why, which round, and what the stage handed back last time."
+msgstr ""
 
 msgid "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over."
 msgstr ""

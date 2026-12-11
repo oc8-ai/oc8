@@ -1264,6 +1264,9 @@ msgstr ""
 msgid "at most … per day"
 msgstr ""
 
+msgid "At most (times)"
+msgstr ""
+
 msgid "At most {n} entries."
 msgstr ""
 
@@ -1372,6 +1375,11 @@ msgstr "Afventer godkendelse"
 
 msgid "Back"
 msgstr "Tilbage"
+
+#, fuzzy
+#| msgid "Back to office"
+msgid "Back to"
+msgstr "Tilbage til kontoret"
 
 msgid "Back to agents"
 msgstr "Tilbage til agenter"
@@ -4367,6 +4375,15 @@ msgstr ""
 #| msgid "File is too large"
 msgid "Give this tool a name."
 msgstr "Filen er for stor"
+
+msgid "go back 1 to 5 times."
+msgstr ""
+
+msgid "Go back on…"
+msgstr ""
+
+msgid "go back only to a stage this one waits for (Starts after), directly or through others."
+msgstr ""
 
 msgid "Go to my work"
 msgstr "Gå til mit arbejde"
@@ -9646,6 +9663,9 @@ msgstr ""
 #| msgid "Could not create user. Try again."
 msgid "The source did not answer. Try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
+
+msgid "The stage it goes back to and everything after it run again as a new round; after the last round the outcome counts as usual. Inside that round {{repeat.reason}}, {{repeat.round}} and {{repeat.previous}} say why, which round, and what the stage handed back last time."
+msgstr ""
 
 msgid "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over."
 msgstr ""

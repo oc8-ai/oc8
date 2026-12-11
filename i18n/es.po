@@ -1346,6 +1346,9 @@ msgstr ""
 msgid "at most … per day"
 msgstr ""
 
+msgid "At most (times)"
+msgstr ""
+
 msgid "At most {n} entries."
 msgstr ""
 
@@ -1470,6 +1473,10 @@ msgstr "Esperando aprobación"
 #, fuzzy
 msgid "Back"
 msgstr "Atrás"
+
+#, fuzzy
+msgid "Back to"
+msgstr "Volver a la oficina"
 
 #, fuzzy
 msgid "Back to agents"
@@ -4662,6 +4669,15 @@ msgstr ""
 #, fuzzy
 msgid "Give this tool a name."
 msgstr "Dale un nombre a esta herramienta."
+
+msgid "go back 1 to 5 times."
+msgstr ""
+
+msgid "Go back on…"
+msgstr ""
+
+msgid "go back only to a stage this one waits for (Starts after), directly or through others."
+msgstr ""
 
 #, fuzzy
 msgid "Go to my work"
@@ -10301,6 +10317,9 @@ msgstr "La habilidad necesita un sistema que este agente no tiene. Añade el sis
 #, fuzzy
 msgid "The source did not answer. Try again."
 msgstr "La fuente no respondió. Inténtalo de nuevo."
+
+msgid "The stage it goes back to and everything after it run again as a new round; after the last round the outcome counts as usual. Inside that round {{repeat.reason}}, {{repeat.round}} and {{repeat.previous}} say why, which round, and what the stage handed back last time."
+msgstr ""
 
 msgid "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over."
 msgstr ""
