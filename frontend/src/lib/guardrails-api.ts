@@ -9,6 +9,15 @@
 // there is an agent: each names the agent (`agentId`) or the department a new
 // one is hired into (`departmentId`). Without one they answer 422, so the
 // hooks refuse to call without one.
+//
+// Setting up a record rule or an own action is the agent's (editors only):
+// `record-fields` lists a tool's record fields with their check paths;
+// without any, `record-check-path` names the path the picker reads with,
+// `record-sample` lists an example record's field names and types -- never a
+// value -- and `record-value` the one value of the field the person chose.
+// `own-action` reads words as an own action (a draft, never saved) and
+// `retest` tests a record rule again. The reads share a per-agent budget
+// (429 `too_many_reads`); `setupError` reads a refusal's code.
 
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,13 +25,18 @@ import { api, ApiError } from "@/lib/api";
 import {
   ruleForSave,
   type AgentGuardrails,
+  type CheckPath,
   type ConnectionActions,
+  type FieldOption,
   type GuardrailRule,
   type GuardrailSet,
+  type OwnAction,
+  type RecordValue,
   type RuleCheck,
   type RuleDraft,
   type RuleScope,
   type RuleWithStatus,
+  type SampleField,
 } from "@/lib/guardrail-rules";
 
 /** Whom a catalog, check or interpret call is for: the agent being edited,
@@ -67,9 +81,20 @@ export function useAgentGuardrails(agentId: string | null | undefined) {
   });
 }
 
-/** The set as `PUT` takes it: no statuses, no locks. */
+/** The set as `PUT` takes it: no statuses, no locks; its own actions
+ *  always (a `PUT` without them would drop them). */
 export function setForSave(set: GuardrailSet): Required<GuardrailSet> {
-  return { schemaVersion: 1, basic: set.basic, rules: set.rules.map(ruleForSave) };
+  return {
+    schemaVersion: 1,
+    basic: set.basic,
+    rules: set.rules.map(ruleForSave),
+    ownActions: (set.ownActions ?? []).map(ownActionForSave),
+  };
+}
+
+/** An own action as `PUT` and `/guardrails/check` take it. */
+export function ownActionForSave(a: OwnAction): OwnAction {
+  return { id: a.id, label: a.label, connection: a.connection, tool: a.tool, match: a.match };
 }
 
 /** Save the working copy; the answer (with fresh statuses) replaces the
@@ -172,6 +197,9 @@ export interface CheckInput {
   rules: readonly GuardrailRule[];
   connections: readonly string[];
   target: GuardrailTarget;
+  /** The own actions the rules may name; when sent (even empty), only
+   *  these count. */
+  ownActions?: readonly OwnAction[];
 }
 
 /** Each rule's check status against the named connections (stateless, for
@@ -183,6 +211,108 @@ export function useCheckRules() {
         rules: input.rules.map(ruleForSave),
         connections: [...input.connections],
         ...input.target,
+        ...(input.ownActions ? { ownActions: input.ownActions.map(ownActionForSave) } : {}),
       }),
+  });
+}
+
+// -- setting up a record rule or an own action ---------------------------------------
+
+/** A setup endpoint's refusal: its code (`too_many_reads`,
+ *  `invalid_example_id`, `record_unusable`, ...) and, for `record_unusable`,
+ *  the reason; null for anything that is no such refusal. */
+export function setupError(error: unknown): { code: string; reason?: string } | null {
+  if (!(error instanceof ApiError)) return null;
+  const detail = (error.body as { detail?: unknown } | undefined)?.detail as
+    | { error?: unknown; reason?: unknown }
+    | undefined;
+  if (detail && typeof detail.error === "string") {
+    return typeof detail.reason === "string"
+      ? { code: detail.error, reason: detail.reason }
+      : { code: detail.error };
+  }
+  if (error.status === 429) return { code: "too_many_reads" };
+  return null;
+}
+
+/** The record fields a rule on `tool` can compare, each with the check path
+ *  that reads it; `[]` when the system lists none. */
+export function useRecordFields(agentId: string) {
+  return useMutation({
+    mutationFn: (input: { connection: string; tool: string; entity?: string }) =>
+      api.post<FieldOption[]>(`/agents/${agentId}/guardrails/record-fields`, input),
+  });
+}
+
+/** The check path the picker reads with, from the capa's seam (nothing is
+ *  read): the record object, or the chosen `field` once there is one. */
+export function useRecordCheckPath(agentId: string) {
+  return useMutation({
+    mutationFn: (input: { connection: string; tool: string; entity?: string; field?: string }) =>
+      api.post<CheckPath>(`/agents/${agentId}/guardrails/record-check-path`, input),
+  });
+}
+
+export interface RecordReadInput {
+  connection: string;
+  checkPath: CheckPath;
+  exampleId: string | number;
+}
+
+/** The field names and types of example record `exampleId` -- never a
+ *  value. */
+export function useRecordSample(agentId: string) {
+  return useMutation({
+    mutationFn: (input: RecordReadInput) =>
+      api.post<SampleField[]>(`/agents/${agentId}/guardrails/record-sample`, input),
+  });
+}
+
+/** The value of `checkPath.field` of example record `exampleId`, and
+ *  nothing else of it. */
+export function useRecordValue(agentId: string) {
+  return useMutation({
+    mutationFn: (input: RecordReadInput & { boolean?: boolean }) =>
+      api.post<RecordValue>(`/agents/${agentId}/guardrails/record-value`, input),
+  });
+}
+
+/** An own action read from words (`OwnActionDraftDTO`), never saved. */
+export interface OwnActionDraft {
+  action: OwnAction;
+  understoodAs: { de?: string; en?: string };
+  check: { check: RuleCheck; detail: Record<string, unknown> };
+}
+
+/** Words read as an own action on one of the agent's connections; `null`
+ *  when they are not understood (422 `not_understood`). */
+export function useResolveOwnAction(agentId: string) {
+  return useMutation({
+    mutationFn: async (input: {
+      text: string;
+      connection?: string;
+    }): Promise<OwnActionDraft | null> => {
+      try {
+        return await api.post<OwnActionDraft>(`/agents/${agentId}/guardrails/own-action`, input);
+      } catch (error) {
+        if (setupError(error)?.code === "not_understood") return null;
+        throw error;
+      }
+    },
+  });
+}
+
+/** Test the saved record rule `ruleId` again, on `exampleId` when given;
+ *  the rule is pending until the test passes, so the rules are fetched
+ *  again (and polled while pending). */
+export function useRetestRule(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { ruleId: string; exampleId?: string | number }) =>
+      api.post<void>(
+        `/agents/${agentId}/guardrails/rules/${encodeURIComponent(input.ruleId)}/retest`,
+        input.exampleId === undefined ? {} : { exampleId: input.exampleId },
+      ),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: guardrailKeys.agent(agentId) }),
   });
 }

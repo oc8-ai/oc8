@@ -108,7 +108,12 @@ export function AgentRulesPanel({ agentId, mayManage }: { agentId: string; mayMa
     );
   }
 
-  const stored: GuardrailSet = { schemaVersion: 1, basic: data.basic, rules: data.rules };
+  const stored: GuardrailSet = {
+    schemaVersion: 1,
+    basic: data.basic,
+    rules: data.rules,
+    ownActions: data.ownActions ?? [],
+  };
   const value = draft ?? stored;
   const mayEdit = mayManage && data.mayEdit;
   const connections = data.actions.map((c) => c.connection);
@@ -144,6 +149,7 @@ export function AgentRulesPanel({ agentId, mayManage }: { agentId: string; mayMa
         mayEdit={mayEdit}
         onInterpret={onInterpret}
         internalDomains={data.internalDomains}
+        agentId={agentId}
       />
       {mayEdit && draft && (
         <Panel className="flex flex-wrap items-center justify-between gap-3 p-4">

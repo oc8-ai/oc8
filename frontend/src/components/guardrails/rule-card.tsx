@@ -2,9 +2,12 @@ import { Info, Loader2, Lock, Pencil, Trash2, TriangleAlert } from "lucide-react
 import { TonePill } from "@/components/run-state-badge";
 import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { reasonWords } from "@/lib/guardrail-words";
 import {
   draftHints,
   EXACT_ADDRESS_DENY,
+  formatTestEvidence,
+  recordCheckPaths,
   isTextOnly,
   understoodAs,
   type ConnectionActions,
@@ -13,6 +16,7 @@ import {
   type RuleScope,
   type RuleStatus,
 } from "@/lib/guardrail-rules";
+import { CheckPaths } from "@/components/guardrails/check-paths";
 import { RuleEditForm } from "@/components/guardrails/rule-edit-form";
 import { ScopeSelect } from "@/components/guardrails/state-meta";
 import { scopeChoices, scopeLabel } from "@/components/guardrails/state-words";
@@ -42,6 +46,7 @@ export function RuleCard({
   status,
   locked,
   catalog,
+  agentId,
   readonly,
   editing,
   interpreting,
@@ -60,6 +65,8 @@ export function RuleCard({
   status?: RuleStatus;
   locked: boolean;
   catalog: readonly ConnectionActions[];
+  /** The agent being edited; none in the hire wizard. */
+  agentId?: string;
   readonly: boolean;
   editing: boolean;
   interpreting: boolean;
@@ -100,6 +107,7 @@ export function RuleCard({
           rule={rule}
           catalog={catalog}
           status={status}
+          agentId={agentId}
           onDone={onSave}
           onCancel={onCancelEdit}
         />
@@ -149,13 +157,22 @@ export function RuleCard({
     }
   } else if (check === "checkable") {
     const test = typeof status?.detail.test === "string" ? status.detail.test : "";
+    const evidence = (status?.checkPath ?? []).map((e) =>
+      formatTestEvidence(e, lang === "de" ? "de" : "en", rule.conditions[e.index]?.type ?? "text"),
+    );
     statusLine = (
       <>
         <TonePill label={`✅ ${t("checkable", "prüfbar")}`} color={OK} />
         {test && <span className="text-[11px] text-muted-foreground">{test}</span>}
+        {evidence.map((line) => (
+          <span key={line} className="text-[11px] text-muted-foreground">
+            {line}
+          </span>
+        ))}
       </>
     );
   } else if (check === "uncheckable") {
+    const why = reasonWords(status?.detail, t);
     statusLine = (
       <>
         <Uncheckable
@@ -164,6 +181,7 @@ export function RuleCard({
             "nicht prüfbar → dort immer mit Freigabe",
           )}
         />
+        {why && <span className="text-[11px] text-muted-foreground">{why}</span>}
         {canEdit && (
           <button type="button" onClick={onEdit} className="text-xs text-primary hover:underline">
             {t("change", "ändern")}
@@ -172,8 +190,15 @@ export function RuleCard({
       </>
     );
   } else {
-    statusLine = <Spinner label={t("being checked …", "wird geprüft …")} />;
+    const why = reasonWords(status?.detail, t);
+    statusLine = (
+      <>
+        <Spinner label={t("being checked …", "wird geprüft …")} />
+        {why && <span className="text-[11px] text-muted-foreground">{why}</span>}
+      </>
+    );
   }
+  const checkPaths = recordCheckPaths(rule, catalog);
 
   return (
     <div
@@ -219,6 +244,11 @@ export function RuleCard({
             </div>
           )}
           {hints.includes(EXACT_ADDRESS_DENY) && <AddressHint />}
+          {checkPaths.length > 0 && (
+            <div className="mt-1.5">
+              <CheckPaths paths={checkPaths} />
+            </div>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <span className="shrink-0 text-[11px] uppercase tracking-wider text-muted-foreground">
               {t("Applies to", "Gilt für")}

@@ -16,6 +16,7 @@ import {
   currentStatus,
   draftFromInterpretation,
   euro,
+  isOwnRowRule,
   isRowRule,
   isTextOnly,
   newRuleId,
@@ -29,11 +30,13 @@ import {
   type RuleDraft,
   type RuleScope,
   type RuleStatus,
+  type OwnAction,
   type State,
 } from "@/lib/guardrail-rules";
 import { ActionList } from "@/components/guardrails/action-list";
 import { BasicSettingTiles } from "@/components/guardrails/basic-setting-tiles";
 import { RuleCard, type Proposal } from "@/components/guardrails/rule-card";
+import { OwnActionDialog } from "@/components/guardrails/own-action-dialog";
 import { RuleFreeText, type FocusRequest } from "@/components/guardrails/rule-free-text";
 import { StatePill } from "@/components/guardrails/state-meta";
 import { scopeLabel } from "@/components/guardrails/state-words";
@@ -102,7 +105,10 @@ function adminNote(note: string, t: T): string {
  *  free-text field read at once in the browser, the rules as cards, every
  *  action of the agent's systems with its state, and the admin's locked
  *  rows. Controlled: every change goes through `onChange`; a save never
- *  waits for a check (`statuses` arrive later). */
+ *  waits for a check (`statuses` arrive later). With an agent (`agentId`)
+ *  a rule can compare a field of the record and own actions can be created;
+ *  before hire (the wizard) there is no agent to read with, so both say
+ *  where to set them up. */
 export function WasDarfErSection({
   value,
   onChange,
@@ -113,6 +119,7 @@ export function WasDarfErSection({
   mayEdit,
   onInterpret,
   internalDomains,
+  agentId,
 }: {
   value: GuardrailSet;
   onChange: (next: GuardrailSet) => void;
@@ -123,6 +130,8 @@ export function WasDarfErSection({
   mayEdit: boolean;
   onInterpret: (text: string, scopeHint?: RuleScope) => Promise<RuleDraft | null>;
   internalDomains: string[];
+  /** The agent being edited; none in the hire wizard. */
+  agentId?: string;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -135,6 +144,7 @@ export function WasDarfErSection({
     ruleId: string;
   } | null>(null);
   const [focus, setFocus] = useState<FocusRequest | null>(null);
+  const [ownOpen, setOwnOpen] = useState(false);
   // The latest value, for answers that arrive after other changes.
   const latest = useRef(value);
   latest.current = value;
@@ -201,9 +211,34 @@ export function WasDarfErSection({
     );
   };
 
+  /** A new own action, and the row rule that gives it `state`. */
+  const addOwnAction = (action: OwnAction, state: State) => {
+    const current = latest.current;
+    const own = current.ownActions ?? [];
+    const row: GuardrailRule = {
+      id: newRuleId(),
+      scope: { connection: action.connection, tool: action.tool, ownAction: action.id },
+      state,
+      conditions: [],
+      accepted: true,
+      origin: "user",
+    };
+    commit(
+      {
+        ...current,
+        ownActions: own.some((a) => a.id === action.id) ? own : [...own, action],
+        rules: [...current.rules.filter((r) => !isOwnRowRule(r, action.id)), row],
+      },
+      row,
+    );
+  };
+
   const setRow = (connection: string, action: ActionEntry, state: State | null) => {
     const rules = latest.current.rules;
-    const existing = rules.find((r) => isRowRule(r, connection, action.tool));
+    const ownId = action.ownActionId;
+    const existing = rules.find((r) =>
+      ownId ? isOwnRowRule(r, ownId) : isRowRule(r, connection, action.tool),
+    );
     if (state === null) {
       if (existing) onChange({ ...latest.current, rules: rules.filter((r) => r !== existing) });
       return;
@@ -212,7 +247,9 @@ export function WasDarfErSection({
       ? { ...existing, state, accepted: true, origin: "user" }
       : {
           id: newRuleId(),
-          scope: { connection, tool: action.tool },
+          scope: ownId
+            ? { connection, tool: action.tool, ownAction: ownId }
+            : { connection, tool: action.tool },
           state,
           conditions: [],
           accepted: true,
@@ -317,6 +354,7 @@ export function WasDarfErSection({
                   status={currentStatus(rule, statuses[rule.id])}
                   locked={isLocked(rule)}
                   catalog={catalog}
+                  agentId={agentId}
                   readonly={readonly}
                   editing={editing === rule.id}
                   interpreting={interpreting.has(rule.id)}
@@ -383,6 +421,16 @@ export function WasDarfErSection({
             readonly={readonly}
             onSetRow={setRow}
             onDescribe={(scope) => setFocus({ scope, nonce: Date.now() })}
+            onCreateOwnAction={agentId ? () => setOwnOpen(true) : undefined}
+          />
+        )}
+        {agentId && !readonly && (
+          <OwnActionDialog
+            agentId={agentId}
+            connections={catalog}
+            open={ownOpen}
+            onOpenChange={setOwnOpen}
+            onAdd={addOwnAction}
           />
         )}
 

@@ -179,6 +179,7 @@ describe("GuardrailsStep", () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(putRules).toHaveBeenCalledWith("/agents/a1/guardrails", {
       schemaVersion: 1,
+      ownActions: [],
       basic: "vorsichtig",
       rules: [
         {

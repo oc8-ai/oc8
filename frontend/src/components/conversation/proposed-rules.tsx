@@ -5,6 +5,7 @@
 // acceptance; nothing here accepts a rule on its own. A record condition shows
 // how oc8 checks it -- the read tool and the whole field it compares, never a
 // value -- and an own action the proposal adds shows with its own check.
+import { CheckPaths } from "@/components/guardrails/check-paths";
 import { StatePill } from "@/components/guardrails/state-meta";
 import type { BuilderOwnActionDTO, BuilderRuleDTO } from "@/lib/agent-builder-api";
 import type { State } from "@/lib/guardrail-rules";
@@ -83,30 +84,6 @@ function RemovedRules({ rules }: { rules: BuilderRuleDTO[] }) {
         ))}
       </ul>
     </div>
-  );
-}
-
-/** How oc8 checks a record condition: the read tool's label and the whole
- *  field, read before the call. */
-function CheckPaths({ rule }: { rule: BuilderRuleDTO }) {
-  const t = useT();
-  if (!rule.checkPaths?.length) return null;
-  return (
-    <>
-      {rule.checkPaths.map((path) => (
-        <span
-          key={`${path.readTool}:${path.field}`}
-          className="block text-xs text-muted-foreground"
-        >
-          {t(
-            "How oc8 checks it: reads “{field}” with {tool} before the call",
-            "So prüft oc8 das: liest „{field}“ mit {tool} vor dem Aufruf",
-          )
-            .replace("{field}", () => path.field)
-            .replace("{tool}", () => path.readToolLabel || path.readTool)}
-        </span>
-      ))}
-    </>
   );
 }
 
@@ -203,7 +180,7 @@ export function ProposedRules({
                     )}
                   </span>
                 )}
-                <CheckPaths rule={rule} />
+                <CheckPaths paths={rule.checkPaths ?? []} />
                 {(!read ||
                   overridden(rule) ||
                   (rule.check !== "checkable" && rule.reasonWords)) && (

@@ -123,7 +123,13 @@ describe("RuleEditForm", () => {
   it("offers only the checkable fields of the scope", async () => {
     renderForm(AMOUNT_RULE);
     open("Feld");
-    expect(options()).toEqual(["Betrag (€)", "Bezahlt", "Fällig am"]);
+    // On one action, before hire, the record field says where it is set up.
+    expect(options()).toEqual([
+      "Betrag (€)",
+      "Bezahlt",
+      "Fällig am",
+      "Nach dem Einstellen auf der Agent-Seite einrichten",
+    ]);
   });
 
   it("offers vor / nach / innerhalb von … Tagen on a date and ist on a yes/no field", async () => {
@@ -205,5 +211,145 @@ describe("RuleEditForm", () => {
     renderForm(AMOUNT_RULE);
     fireEvent.click(screen.getByRole("button", { name: /weitere Bedingung/ }));
     expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
+  });
+});
+
+// -- record conditions: picker, "So prüft oc8 das", retest -------------------------
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiError } from "@/lib/api";
+
+const retestPost = vi.fn();
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { ...actual.api, post: (...a: unknown[]) => retestPost(...a) } };
+});
+
+const RECORD_RULE = rule({
+  id: "rec",
+  scope: { connection: "odoo", tool: "invoice_send" },
+  state: null,
+  conditions: [
+    {
+      field: {
+        source: "record",
+        checkPath: {
+          readTool: "partner_read",
+          fromCall: { record_id: "record_id" },
+          idArg: "record_id",
+          responseId: "record.id",
+          field: "record.amount_total",
+        },
+      },
+      type: "number",
+      op: "gt",
+      value: 1000,
+      then: "approval",
+    },
+  ],
+});
+
+function renderWithAgent(initial: GuardrailRule, status?: RuleStatus, agentId?: string) {
+  const onDone = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <LanguageProvider>
+        <RuleEditForm
+          rule={initial}
+          catalog={[MAIL, ODOO]}
+          status={status}
+          agentId={agentId}
+          onDone={onDone}
+          onCancel={vi.fn()}
+        />
+      </LanguageProvider>
+    </QueryClientProvider>,
+  );
+  return { onDone };
+}
+
+describe("RuleEditForm, record conditions", () => {
+  beforeEach(() => {
+    window.localStorage.setItem("oc8-lang", "de");
+    retestPost.mockReset();
+  });
+
+  it("shows So prüft oc8 das with the test result", () => {
+    renderWithAgent(
+      RECORD_RULE,
+      {
+        check: "checkable",
+        detail: {
+          how: "Feld 'amount_total' aus dem Datensatz, vor dem Aufruf gelesen mit 'Kontakt lesen'",
+        },
+        checkPath: [{ index: 0, readTool: "partner_read", exampleId: "RE-2026-0412", value: 3240 }],
+      },
+      "ag-1",
+    );
+    expect(screen.getByText("So prüft oc8 das")).toBeInTheDocument();
+    expect(screen.getByText(/Test an RE-2026-0412: 3\.240,00 €/)).toBeInTheDocument();
+    expect(screen.getByText(/aus dem Datensatz, vor dem Aufruf gelesen/)).toBeInTheDocument();
+  });
+
+  it("keeps the rule's record field as a field it can save", () => {
+    const { onDone } = renderWithAgent(RECORD_RULE, undefined, "ag-1");
+    expect(screen.getByRole("combobox", { name: "Feld" })).toHaveTextContent("record.amount_total");
+    fireEvent.click(screen.getByRole("button", { name: /Fertig/ }));
+    expect(onDone.mock.calls[0][0].conditions[0].field).toEqual(RECORD_RULE.conditions[0].field);
+  });
+
+  it("offers Erneut testen after a failed test", async () => {
+    retestPost.mockResolvedValue(undefined);
+    renderWithAgent(
+      RECORD_RULE,
+      { check: "uncheckable", detail: { reason: "test_failed", failure: "missing" } },
+      "ag-1",
+    );
+    expect(
+      screen.getByText(
+        "Der Test an einem echten Datensatz hat nicht geklappt: das Feld fehlt im Datensatz",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Beispiel-Nummer"), { target: { value: "412" } });
+    fireEvent.click(screen.getByRole("button", { name: /Erneut testen/ }));
+    expect(await screen.findByText("Wird getestet …")).toBeInTheDocument();
+    expect(retestPost).toHaveBeenCalledWith("/agents/ag-1/guardrails/rules/rec/retest", {
+      exampleId: 412,
+    });
+  });
+
+  it("words a refused retest", async () => {
+    retestPost.mockRejectedValue(
+      new ApiError("x", 422, { detail: { error: "invalid_example_id" } }),
+    );
+    renderWithAgent(
+      RECORD_RULE,
+      { check: "uncheckable", detail: { reason: "test_failed", failure: "no_example" } },
+      "ag-1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Erneut testen/ }));
+    expect(await screen.findByText(/Die Beispiel-Nummer passt nicht/)).toBeInTheDocument();
+  });
+
+  it("offers Feld aus dem Datensatz on one action with an agent", () => {
+    renderWithAgent(
+      rule({
+        id: "x",
+        scope: { connection: "odoo", tool: "invoice_send" },
+        state: "approval",
+        conditions: [],
+      }),
+      undefined,
+      "ag-1",
+    );
+    expect(screen.getByRole("button", { name: /Feld aus dem Datensatz/ })).toBeInTheDocument();
+  });
+
+  it("before hire says where to set up a record field instead", () => {
+    renderWithAgent(AMOUNT_RULE);
+    expect(screen.queryByRole("button", { name: /Feld aus dem Datensatz/ })).toBeNull();
+    open("Feld");
+    expect(options()).toContain("Nach dem Einstellen auf der Agent-Seite einrichten");
+    expect(options().join(" ")).not.toContain("Feld aus dem Datensatz");
   });
 });

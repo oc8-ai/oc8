@@ -29,6 +29,15 @@ msgstr ""
 msgid "· 1 rule"
 msgstr ""
 
+msgid "“{path}” goes through a list, which oc8 cannot recognise safely"
+msgstr ""
+
+msgid "“{path}” leads into a field that has no sub-fields"
+msgstr ""
+
+msgid "“{path}” lies under another field of the action; a call never has both"
+msgstr ""
+
 msgid "(empty)"
 msgstr ""
 
@@ -233,6 +242,9 @@ msgstr ""
 msgid "a deleting or irreversible action may only run on its own after you confirm it."
 msgstr ""
 
+msgid "A field of the record only works for exactly one action"
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
@@ -249,6 +261,9 @@ msgid "A guardrail for this action has not been checked yet, so it needs approva
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
+msgstr ""
+
+msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
 msgstr ""
 
 msgid "A message for after the answer is text only. Remove the attachments, or send them once it's done."
@@ -800,6 +815,9 @@ msgstr ""
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
 msgstr ""
 
+msgid "Any connection"
+msgstr ""
+
 msgid "Any of them"
 msgstr ""
 
@@ -1223,6 +1241,12 @@ msgstr ""
 msgid "being read …"
 msgstr ""
 
+msgid "Being tested …"
+msgstr ""
+
+msgid "Being tested … on a real record; until then it needs approval"
+msgstr ""
+
 msgid "between"
 msgstr ""
 
@@ -1500,6 +1524,9 @@ msgid "Checking what needs a decision"
 msgstr ""
 
 msgid "Checking your approvals …"
+msgstr ""
+
+msgid "choice"
 msgstr ""
 
 msgid "Choice"
@@ -2354,6 +2381,9 @@ msgstr ""
 msgid "Create agent"
 msgstr ""
 
+msgid "Create an own action"
+msgstr ""
+
 msgid "Create company"
 msgstr ""
 
@@ -2502,6 +2532,9 @@ msgid "Data Sources"
 msgstr ""
 
 msgid "Data sources (optional)"
+msgstr ""
+
+msgid "date"
 msgstr ""
 
 msgid "Date"
@@ -2747,6 +2780,9 @@ msgstr ""
 msgid "Describe it in your own words"
 msgstr ""
 
+msgid "Describe one specific action, e.g. “confirm quotations”. It gets its own row and state."
+msgstr ""
+
 msgid "Describe roughly what this agent should do"
 msgstr ""
 
@@ -2921,6 +2957,9 @@ msgstr ""
 msgid "e.g. Close deals"
 msgstr ""
 
+msgid "e.g. Confirm quotations"
+msgstr ""
+
 msgid "e.g. Customer service, research, marketing …"
 msgstr ""
 
@@ -3039,6 +3078,9 @@ msgid "Empty"
 msgstr ""
 
 msgid "Empty means no limit. A number here, or a context window recorded on the model, is what makes size a verdict at all."
+msgstr ""
+
+msgid "empty or not clear"
 msgstr ""
 
 msgid "en"
@@ -3227,6 +3269,12 @@ msgstr ""
 msgid "Everything: selected"
 msgstr ""
 
+msgid "Example number"
+msgstr ""
+
+msgid "Example number (optional)"
+msgstr ""
+
 msgid "except"
 msgstr ""
 
@@ -3323,7 +3371,19 @@ msgstr ""
 msgid "Field"
 msgstr ""
 
+msgid "Field of the record"
+msgstr ""
+
+msgid "Field of the record …"
+msgstr ""
+
 msgid "Fields marked * are required."
+msgstr ""
+
+msgid "Fields of the example"
+msgstr ""
+
+msgid "Fields of the record"
 msgstr ""
 
 msgid "File"
@@ -3731,6 +3791,9 @@ msgstr ""
 msgid "I check it and tell you when it matters"
 msgstr ""
 
+msgid "I confirm: {tool} reads the same kind of record this action acts on (oc8 pairs them by argument name only)."
+msgstr ""
+
 msgid "I've saved it"
 msgstr ""
 
@@ -3954,6 +4017,12 @@ msgid "Key name"
 msgstr ""
 
 msgid "Kind"
+msgstr ""
+
+msgid "Kind of record"
+msgstr ""
+
+msgid "Kind of record, e.g. account.move"
 msgstr ""
 
 msgid "Knowledge"
@@ -4227,6 +4296,9 @@ msgid "Looked through its notes"
 msgstr ""
 
 msgid "Looking for a tool"
+msgstr ""
+
+msgid "Looking for the record's fields …"
 msgstr ""
 
 msgid "Looking through its notes"
@@ -4799,6 +4871,9 @@ msgstr ""
 msgid "No documents yet."
 msgstr ""
 
+msgid "no example record was found"
+msgstr ""
+
 msgid "No feedback for this filter."
 msgstr ""
 
@@ -4851,6 +4926,9 @@ msgid "No mail server is configured for this instance, so the reset could not be
 msgstr ""
 
 msgid "No matches"
+msgstr ""
+
+msgid "No matching record came back for this number"
 msgstr ""
 
 msgid "No MCP connections yet."
@@ -5051,6 +5129,9 @@ msgstr ""
 msgid "Not available"
 msgstr ""
 
+msgid "Not available for this connection"
+msgstr ""
+
 msgid "Not available: "
 msgstr ""
 
@@ -5204,6 +5285,9 @@ msgstr ""
 msgid "Now follows the default"
 msgstr ""
 
+msgid "number"
+msgstr ""
+
 msgid "Number"
 msgstr ""
 
@@ -5219,7 +5303,16 @@ msgstr ""
 msgid "oc8 cannot check this"
 msgstr ""
 
+msgid "oc8 cannot check this field for this action"
+msgstr ""
+
 msgid "oc8 checks this"
+msgstr ""
+
+msgid "oc8 did not understand this"
+msgstr ""
+
+msgid "oc8 did not understand this. Please describe it differently, e.g. with the system and what it changes."
 msgstr ""
 
 msgid "oc8 object"
@@ -5292,6 +5385,9 @@ msgid "Once it is uploaded, verify it: oc8 signs in with it once."
 msgstr ""
 
 msgid "One sentence"
+msgstr ""
+
+msgid "One specific action with its own state, e.g. confirming quotations."
 msgstr ""
 
 msgid "Only .csv and .xlsx files are supported."
@@ -5519,6 +5615,9 @@ msgstr ""
 msgid "Overview"
 msgstr ""
 
+msgid "Own action"
+msgstr ""
+
 msgid "Own action: {label}"
 msgstr ""
 
@@ -5739,6 +5838,9 @@ msgid "Please confirm that the assistant may use your account."
 msgstr ""
 
 msgid "Please include it when you contact support."
+msgstr ""
+
+msgid "Please name the kind of record, e.g. account.move"
 msgstr ""
 
 msgid "Plugin setup failed."
@@ -5975,7 +6077,13 @@ msgstr ""
 msgid "Read aloud is not available for restricted answers with this speech model."
 msgstr ""
 
+msgid "Read example"
+msgstr ""
+
 msgid "Read from {connection}"
+msgstr ""
+
+msgid "Read it"
 msgstr ""
 
 msgid "Read its instructions"
@@ -6015,6 +6123,9 @@ msgid "Reading is always allowed"
 msgstr ""
 
 msgid "Reading its instructions"
+msgstr ""
+
+msgid "Reading this is not possible right now; please try again later"
 msgstr ""
 
 msgid "Reading…"
@@ -6812,6 +6923,9 @@ msgstr ""
 msgid "Set up now →"
 msgstr ""
 
+msgid "Set up on the agent's page after hiring"
+msgstr ""
+
 msgid "Set up two-factor authentication"
 msgstr ""
 
@@ -7232,6 +7346,12 @@ msgstr ""
 msgid "Still being checked"
 msgstr ""
 
+msgid "Still being checked: oc8 does not know this action's fields right now"
+msgstr ""
+
+msgid "Still being checked: oc8 does not know this connection's actions right now"
+msgstr ""
+
 msgid "Still in use"
 msgstr ""
 
@@ -7487,6 +7607,9 @@ msgstr ""
 msgid "Tests running…"
 msgstr ""
 
+msgid "text"
+msgstr ""
+
 msgid "Text"
 msgstr ""
 
@@ -7526,6 +7649,9 @@ msgstr ""
 msgid "That name is already taken."
 msgstr ""
 
+msgid "That read action is not offered on this connection, or it does more than read"
+msgstr ""
+
 msgid "That reasoning level isn't available. Pick another one."
 msgstr ""
 
@@ -7541,6 +7667,9 @@ msgstr ""
 msgid "The account's owner or an administrator can confirm it."
 msgstr ""
 
+msgid "The action has no field “{path}”"
+msgstr ""
+
 msgid "The admin's settings"
 msgstr ""
 
@@ -7553,10 +7682,16 @@ msgstr ""
 msgid "The agent changed since this access was confirmed. Runs that need it fail until it is confirmed again."
 msgstr ""
 
+msgid "The agent does not have this connection"
+msgstr ""
+
 msgid "The agent is waiting for your input."
 msgstr ""
 
 msgid "The agent isn't reachable right now. Your message wasn't sent – try again in a moment."
+msgstr ""
+
+msgid "The agent may not make this read on its own"
 msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
@@ -7589,6 +7724,12 @@ msgstr ""
 msgid "The answer limit caps how long one answer of the model may be -- it is not a budget for the run. Every step sends the whole conversation again (instructions, skills, the tool list and every earlier result), so a run uses far more tokens than this. To cap a run, set a token limit per run below."
 msgstr ""
 
+msgid "the answer was a different record"
+msgstr ""
+
+msgid "the answer was not clear"
+msgstr ""
+
 msgid "The answer was not stopped. Try again."
 msgstr ""
 
@@ -7617,6 +7758,9 @@ msgid "The base URL contains a login. Logins belong in the login fields, not in 
 msgstr ""
 
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
+msgstr ""
+
+msgid "The call"
 msgstr ""
 
 msgid "The call could not be made."
@@ -7661,13 +7805,22 @@ msgstr ""
 msgid "The configuration version this run is pinned to"
 msgstr ""
 
+msgid "The connection did not answer"
+msgstr ""
+
 msgid "The connection did not work. Please check your entries and try again."
+msgstr ""
+
+msgid "The connection does not read records with this action"
 msgstr ""
 
 msgid "The connection in the department you moved away from could not be removed yet. It is tried again on the next test or save."
 msgstr ""
 
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
+msgstr ""
+
+msgid "the connection refused the read"
 msgstr ""
 
 msgid "The copilot is still answering. Try again when it's done."
@@ -7707,6 +7860,24 @@ msgid "The endpoints are saved."
 msgstr ""
 
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
+msgstr ""
+
+msgid "The example has no fields oc8 can show."
+msgstr ""
+
+msgid "The example number does not fit: a number or a text of 1 to 64 characters"
+msgstr ""
+
+msgid "The field and the record number do not come from the same record"
+msgstr ""
+
+msgid "The field cannot be read like this"
+msgstr ""
+
+msgid "the field is a different kind than the rule's"
+msgstr ""
+
+msgid "the field is missing from the record"
 msgstr ""
 
 msgid "The file could not be read."
@@ -7787,6 +7958,9 @@ msgstr ""
 msgid "The other version was not opened. Try again."
 msgstr ""
 
+msgid "The own action can never be recognised like this"
+msgstr ""
+
 msgid "The owner is no longer active, so the change stays held."
 msgstr ""
 
@@ -7842,6 +8016,15 @@ msgid "The result columns are not valid."
 msgstr ""
 
 msgid "The role list could not be loaded."
+msgstr ""
+
+msgid "The rule could read a different record than the one the call is about"
+msgstr ""
+
+msgid "The rule names a connection or action this agent does not have"
+msgstr ""
+
+msgid "The rule names an own action that does not exist"
 msgstr ""
 
 msgid "The rules could not be loaded."
@@ -7907,7 +8090,13 @@ msgstr ""
 msgid "The test call failed."
 msgstr ""
 
+msgid "the test did not cover every condition"
+msgstr ""
+
 msgid "The test failed. Please try again."
+msgstr ""
+
+msgid "The test on a real record did not work"
 msgstr ""
 
 msgid "The text contains a credential. Remove it and set it up under Credentials."
@@ -7938,6 +8127,12 @@ msgid "The username or API key is not correct."
 msgstr ""
 
 msgid "The usual choice"
+msgstr ""
+
+msgid "The value for “{path}” is not one of the allowed values"
+msgstr ""
+
+msgid "The value for “{path}” is the wrong kind, for example text instead of a number"
 msgstr ""
 
 msgid "their own login"
@@ -8096,6 +8291,9 @@ msgstr ""
 msgid "This comparison is not allowed here: on an address it would let too much through."
 msgstr ""
 
+msgid "This connection does not say how it reads the record"
+msgstr ""
+
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."
 msgstr ""
 
@@ -8186,6 +8384,9 @@ msgstr ""
 msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
+msgid "This is not how the connection reads the record"
+msgstr ""
+
 msgid "This is required."
 msgstr ""
 
@@ -8258,6 +8459,9 @@ msgstr ""
 msgid "This replaces your current arrangement. You can switch back at any time."
 msgstr ""
 
+msgid "This rule reads no field of a record"
+msgstr ""
+
 msgid "this run"
 msgstr ""
 
@@ -8298,6 +8502,9 @@ msgid "This source is no longer available to you. Go back and pick another."
 msgstr ""
 
 msgid "This step used its whole answer budget."
+msgstr ""
+
+msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
 msgstr ""
 
 msgid "This temporary chat was deleted."
@@ -8439,6 +8646,9 @@ msgid "too large"
 msgstr ""
 
 msgid "Too many messages are waiting for this run. Wait until it has read them."
+msgstr ""
+
+msgid "Too many reads just now; please try again in a minute"
 msgstr ""
 
 msgid "Tool"
@@ -8619,6 +8829,9 @@ msgid "Understood as …"
 msgstr ""
 
 msgid "Understood as {text}"
+msgstr ""
+
+msgid "unknown"
 msgstr ""
 
 msgid "Unknown columns"
@@ -8859,6 +9072,9 @@ msgid "value"
 msgstr ""
 
 msgid "Value"
+msgstr ""
+
+msgid "Value in the example: {value}"
 msgstr ""
 
 msgid "Values couldn't be loaded"
@@ -9152,7 +9368,13 @@ msgstr ""
 msgid "Which accounts should it use?"
 msgstr ""
 
+msgid "Which action?"
+msgstr ""
+
 msgid "Which model should think?"
+msgstr ""
+
+msgid "which record is read is only known from each call, so there is no example"
 msgstr ""
 
 msgid "which systems it uses"
@@ -9270,6 +9492,9 @@ msgid "Yes, remove them"
 msgstr ""
 
 msgid "Yes, without approval"
+msgstr ""
+
+msgid "yes/no"
 msgstr ""
 
 msgid "you"
