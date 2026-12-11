@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,6 +46,12 @@ DETAIL_MAX = 1000
 #: not imported: that module pulls in the control tools). The source alone
 #: decides -- it is server-set, and no rehearsal-sourced run ever teaches.
 _REHEARSAL_SOURCE = "rehearsal"
+_NO_LEARNING_SOURCES = frozenset({_REHEARSAL_SOURCE})
+
+#: Sources whose failed runs are not the agent's run-end outcome: a batch
+#: row's failure is its batch's, a flow stage's is the flow's
+#: (`oc8.batches.context.BATCH_SOURCE`, `oc8.collab.flow_context.FLOW_SOURCE`).
+_NO_RUN_END_SOURCES = frozenset({"batch", "flow"})
 
 #: Approval kinds that are a verdict on something the agent chose to do: a
 #: held tool call. A budget incident, a hire or a memory tier write is a
@@ -84,8 +91,10 @@ def is_learning_failure(run: m.AgentRun) -> bool:
     ctx = run.context or {}
     if run.state not in ("failed", "done"):
         return False
-    output = ctx.get("output")
-    if isinstance(output, str) and output.startswith(NO_PROGRESS_OUTPUT):
+    # Exactly the fixed line the engine stops with: the output is otherwise
+    # the model's answer, and an answer that merely starts with the phrase
+    # (a prompt-injected one, say) must not forge a failure.
+    if ctx.get("output") == NO_PROGRESS_OUTPUT:
         return True
     if run.state != "failed" or ctx.get("connection_required"):
         return False
@@ -123,25 +132,30 @@ async def record_outcome(
 
 async def record_run_signal(
     db: AsyncSession,
-    run: m.AgentRun | None,
+    resolve: Callable[[], Awaitable[m.AgentRun | None]],
     *,
     kind: OutcomeKind,
     verdict: Verdict,
     detail: str | None,
     actor_member_id: uuid.UUID | None,
 ) -> None:
-    """Record a signal on `run`, unless there is none or it teaches nothing
-    (a rehearsal, a temporary chat). Never raises.
+    """Record a signal on the run `resolve` finds, unless there is none or it
+    teaches nothing (a rehearsal, a temporary chat). Never raises.
 
     The caller's pending rows are flushed first and outside the guard (as in
     `notifications.events._guarded`): a business write that fails there must
-    raise from the caller, not be logged here. Only the outcome's own work
-    runs in the SAVEPOINT, so a failure rolls back just that."""
-    if run is None or run.source == _REHEARSAL_SOURCE:
-        return
+    raise from the caller, not be logged here. Everything of the outcome's
+    own -- finding the run included -- runs in the SAVEPOINT, so a failing
+    read or write rolls back just that and leaves the caller's transaction
+    usable."""
     await db.flush()
+    run_id: uuid.UUID | None = None
     try:
         async with db.begin_nested():
+            run = await resolve()
+            if run is None or run.source in _NO_LEARNING_SOURCES:
+                return
+            run_id = run.id
             if await in_temporary_chat(db, run.context):
                 return
             await record_outcome(
@@ -155,7 +169,7 @@ async def record_run_signal(
                 actor_member_id=actor_member_id,
             )
     except Exception:
-        logger.warning("learning: could not record %s on run %s", kind, run.id, exc_info=True)
+        logger.warning("learning: could not record %s on run %s", kind, run_id, exc_info=True)
 
 
 async def record_feedback(
@@ -168,16 +182,19 @@ async def record_feedback(
 ) -> None:
     """A thumbs rating of a chat answer, on the run that wrote it. An answer
     without a run (written before runs were linked, or no run at all) is
-    skipped."""
-    if message.run_id is None:
+    skipped. Never raises."""
+    run_id = message.run_id
+    if run_id is None:
         return
-    run = await db.get(m.AgentRun, message.run_id)
-    if run is None or run.tenant_id != message.tenant_id:
-        return
+
+    async def _run() -> m.AgentRun | None:
+        run = await db.get(m.AgentRun, run_id)
+        return run if run is not None and run.tenant_id == message.tenant_id else None
+
     down = rating == "down"
     await record_run_signal(
         db,
-        run,
+        _run,
         kind="feedback_down" if down else "feedback_up",
         verdict="bad" if down else "good",
         detail=note,
@@ -201,15 +218,13 @@ async def record_approval_decision(
     # and the run repository it pulls in reaches back here at a run's end.
     from oc8.runtime.approval_resume import run_of_approval
 
-    try:
-        run = await run_of_approval(db, approval)
-    except Exception:
-        logger.warning("learning: no run for approval %s", approval.id, exc_info=True)
-        return
+    async def _run() -> m.AgentRun | None:
+        return await run_of_approval(db, approval)
+
     rejected = decision == "reject"
     await record_run_signal(
         db,
-        run,
+        _run,
         kind="approval_rejected" if rejected else "approval_approved",
         verdict="bad" if rejected else "good",
         detail=reason if rejected else None,
@@ -219,17 +234,23 @@ async def record_approval_decision(
 
 async def record_run_end(db: AsyncSession, run: m.AgentRun) -> None:
     """A run that just ended: a failure the agent caused is a bad outcome
-    carrying its error; any other end records nothing. Never raises."""
-    if not is_learning_failure(run):
+    carrying its error (or the fixed no-progress line -- never the model's
+    answer); any other end records nothing. Batch rows and flow stages are
+    left out, as `runtime.repository` leaves them out of the failure notice:
+    their failure belongs to the batch or the flow. Never raises."""
+    if run.source in _NO_RUN_END_SOURCES or not is_learning_failure(run):
         return
     ctx = run.context or {}
     error = ctx.get("error")
-    detail = error if isinstance(error, str) and error else ctx.get("output")
+    detail = (
+        NO_PROGRESS_OUTPUT
+        if ctx.get("output") == NO_PROGRESS_OUTPUT or not isinstance(error, str)
+        else error
+    )
+
+    async def _run() -> m.AgentRun | None:
+        return run
+
     await record_run_signal(
-        db,
-        run,
-        kind="run_failed",
-        verdict="bad",
-        detail=detail if isinstance(detail, str) else None,
-        actor_member_id=None,
+        db, _run, kind="run_failed", verdict="bad", detail=detail, actor_member_id=None
     )
