@@ -37,12 +37,16 @@ Its verdict, with `detail.reason` when it is not `checkable`:
   `properties` declares nothing), `through_list` (the path runs through or
   ends on an array, which never matches), `not_an_object` (it runs into a
   declared scalar), `not_in_enum` (the value is not one of the property's
-  `enum`, compared type-strict) or `wrong_type` (the value's JSON type is
-  not the property's).
+  `enum`, compared type-strict), `wrong_type` (the value's JSON type is
+  not the property's) or `overlapping_paths` (one path lies under another,
+  `a` and `a.b`: no call carries both; the model refuses these too).
 
 Otherwise `checkable`, with `detail.how` / `detail.how_en` ("Erkannt am
 Aufruf ..."). Where the schema says nothing (an object without listed
-properties, a property without a type) the path is taken as declared.
+properties, a property without a type) the path is taken as declared. A
+local `$ref` (`#/$defs/<name>`) is followed one level deep: a target that
+is itself a `$ref` (a cycle included) says nothing. Any other `$ref`, and
+`allOf` / `if` / `then`, are not read, so they leave the path lenient.
 """
 
 from __future__ import annotations
@@ -51,7 +55,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from oc8.guardrails.model import JsonScalar, OwnAction, RuleCheck
+from oc8.guardrails.model import JsonScalar, OwnAction, RuleCheck, overlapping_paths
 
 if TYPE_CHECKING:
     from oc8.guardrails.catalog import ConnectionActions
@@ -98,9 +102,29 @@ def matching(
 # -- the static check -----------------------------------------------------------------
 
 
-def _types(spec: Mapping[str, Any]) -> frozenset[str]:
+_DEFS_PREFIX = "#/$defs/"
+
+
+def _resolved(spec: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any]:
+    """`spec`, with a local `#/$defs/<name>` `$ref` followed one level deep;
+    a target that is itself a `$ref` (a cycle included), or any other
+    `$ref`, resolves to an empty spec, which says nothing."""
+    ref = spec.get("$ref")
+    if ref is None:
+        return spec
+    if not isinstance(ref, str) or not ref.startswith(_DEFS_PREFIX):
+        return {}
+    defs = root.get("$defs")
+    target = defs.get(ref.removeprefix(_DEFS_PREFIX)) if isinstance(defs, Mapping) else None
+    if not isinstance(target, Mapping) or "$ref" in target:
+        return {}
+    return target
+
+
+def _types(spec: Mapping[str, Any], root: Mapping[str, Any]) -> frozenset[str]:
     """The JSON types `spec` declares (its `type`, or those of an
     `anyOf`/`oneOf`); empty when it does not say."""
+    spec = _resolved(spec, root)
     raw = spec.get("type")
     if isinstance(raw, str):
         return frozenset({raw})
@@ -114,7 +138,7 @@ def _types(spec: Mapping[str, Any]) -> frozenset[str]:
         for option in options:
             if not isinstance(option, Mapping):
                 return frozenset()  # an option that says nothing: anything goes
-            sub = _types(option)
+            sub = _types(option, root)
             if not sub:
                 return frozenset()
             found |= sub
@@ -132,9 +156,9 @@ def _json_type_fits(value: JsonScalar, types: frozenset[str]) -> bool:
     return "string" in types
 
 
-def _properties(spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+def _properties(spec: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """An object spec's listed properties; None when it lists none."""
-    props = spec.get("properties")
+    props = _resolved(spec, root).get("properties")
     return props if isinstance(props, Mapping) else None
 
 
@@ -143,28 +167,28 @@ def _path_problem(schema: Mapping[str, Any], path: str, value: JsonScalar) -> st
     module docstring), or None."""
     parts = path.split(".")
     # A listed schema without readable `properties` declares no arguments.
-    level: Mapping[str, Any] | None = _properties(schema) or {}
+    level: Mapping[str, Any] | None = _properties(schema, schema) or {}
     spec: Mapping[str, Any] = {}
     for depth, part in enumerate(parts):
         if depth:
-            types = _types(spec)
+            types = _types(spec, schema)
             if "array" in types and "object" not in types:
                 return "through_list"
             if types and "object" not in types:
                 return "not_an_object"
-            level = _properties(spec)
+            level = _properties(spec, schema)
         if level is None:
             return None  # an object without listed properties: any key
         found = level.get(part)
         if found is None:
             return "not_declared"
-        spec = found if isinstance(found, Mapping) else {}
+        spec = _resolved(found, schema) if isinstance(found, Mapping) else {}
     enum = spec.get("enum")
     if isinstance(enum, list):
         if not any(type(v) is type(value) and v == value for v in enum):
             return "not_in_enum"
         return None
-    types = _types(spec)
+    types = _types(spec, schema)
     if "array" in types and not ({"string", "number", "integer", "boolean"} & types):
         return "through_list"
     if types and not _json_type_fits(value, types):
@@ -195,6 +219,13 @@ def check(
         return "uncheckable", {"reason": "unknown_tool", "tool": action.tool}
     if not conn.schema_known or entry.input_schema is None:
         return "pending", {"reason": "schema_unknown"}
+    overlap = overlapping_paths(action.match)
+    if overlap is not None:
+        return "uncheckable", {
+            "reason": "match_not_in_schema",
+            "path": overlap[1],
+            "problem": "overlapping_paths",
+        }
     for path in sorted(action.match):
         problem = _path_problem(entry.input_schema, path, action.match[path])
         if problem is not None:

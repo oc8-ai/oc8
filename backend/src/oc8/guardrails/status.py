@@ -16,7 +16,7 @@ grant never reads it (`tightening`, ruling I2).
   own action that checks out is checked further like one on its tool, and
   its "So prüft oc8 das" starts with how the own action is recognised;
 - `stage_not_available`: only on a row stored before own actions could be
-  checked; final until the rule is edited;
+  checked; the next refresh checks it again;
 - `record_scope_unsupported`: it compares a record field (`source
   "record"`) on anything but one tool or one own action;
 - `read_tool_not_offered`: a record condition's `check_path.read_tool` is
@@ -156,9 +156,9 @@ logger = logging.getLogger(__name__)
 #: A pending row older than this, with no proposal, is re-scheduled by GET.
 STALE_AFTER: Final = dt.timedelta(seconds=60)
 
-#: Verdicts a re-check never revisits. `stage_not_available` keeps a row
-#: stored before Stage 2 final until its rule is edited.
-_FINAL_REASONS: frozenset[str] = frozenset({"not_understood", "stage_not_available", "test_failed"})
+#: Verdicts a re-check never revisits. A `stage_not_available` row (stored
+#: before own actions could be checked) is not one: it is checked again.
+_FINAL_REASONS: frozenset[str] = frozenset({"not_understood", "test_failed"})
 
 TOOK_EFFECT = "agent.guardrail_rule.took_effect"
 TESTED = "agent.guardrail_rule.tested"

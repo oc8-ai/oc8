@@ -285,3 +285,68 @@ def test_check_rule_own_action_limit_unsupported() -> None:
     rule = _own_rule(CONFIRM.id, state=None, limit={"max": 3, "per": "day"})
     found = check_rule(rule, CAT, [CONFIRM])
     assert (found.check, found.detail["reason"]) == ("uncheckable", "limit_scope_unsupported")
+
+
+def _unchecked_own(match: dict[str, JsonScalar]) -> OwnAction:
+    """An own action built past the model's validators (as an old stored
+    one could be), to test the check's own refusal."""
+    return OwnAction.model_construct(
+        id=own_action_id("odoo", "call_method", match),
+        label="x",
+        connection="odoo",
+        tool="call_method",
+        match=match,
+    )
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [{}, {"type": ["string", "object"]}, {"anyOf": [{"type": "string"}, {"type": "object"}]}],
+)
+def test_check_refuses_overlapping_paths_on_an_open_type(spec: dict[str, Any]) -> None:
+    schema = {"properties": {"a": spec}}
+    action = _unchecked_own({"a": "x", "a.b": "y"})
+    verdict, detail = check(action, _catalog(schema))
+    assert (verdict, detail["reason"], detail["problem"]) == (
+        "uncheckable",
+        "match_not_in_schema",
+        "overlapping_paths",
+    )
+
+
+_DEFS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "opts": {"$ref": "#/$defs/Opts"},
+        "items": {"$ref": "#/$defs/Items"},
+        "loop": {"$ref": "#/$defs/Loop"},
+        "remote": {"$ref": "https://example.com/schema.json"},
+        "both": {"allOf": [{"type": "string"}]},
+    },
+    "$defs": {
+        "Opts": {"type": "object", "properties": {"lang": {"type": "string"}}},
+        "Items": {"type": "array", "items": {"type": "integer"}},
+        "Loop": {"$ref": "#/$defs/Loop"},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("match", "problem"),
+    [
+        ({"opts.lang": "de"}, None),
+        ({"opts.region": "EU"}, "not_declared"),
+        ({"opts.lang": 7}, "wrong_type"),
+        ({"items": 7}, "through_list"),
+        ({"items.0": 7}, "through_list"),
+        ({"loop.x": 1}, None),  # a cycle: lenient
+        ({"remote.x": 1}, None),  # not a local ref: lenient
+        ({"both": 7}, None),  # allOf: lenient
+    ],
+)
+def test_check_resolves_local_defs_refs(match: dict[str, JsonScalar], problem: str | None) -> None:
+    verdict, detail = check(own(match), _catalog(_DEFS_SCHEMA))
+    if problem is None:
+        assert verdict == "checkable", detail
+    else:
+        assert (verdict, detail["problem"]) == ("uncheckable", problem)

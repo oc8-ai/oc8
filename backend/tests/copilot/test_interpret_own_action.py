@@ -150,6 +150,7 @@ async def test_interpret_own_action_refuses_unknown_tool(app_session: AppSession
         _answer(label=""),
         _answer(label="x" * 121),
         _answer(match="model=sale.order"),
+        _answer(match={"model": "sale.order", "model.name": "x"}),  # overlapping paths
     ],
 )
 async def test_interpret_own_action_drops_anything_invalid(
@@ -219,3 +220,24 @@ async def test_interpret_own_action_sends_no_record_data(app_session: AppSession
     [call] = fake.calls
     sent = json.dumps([m.content for m in call["messages"]])
     assert "hunter2" not in sent
+
+
+async def test_interpret_own_action_fences_the_tool_listing(
+    app_session: AppSessionFactory,
+) -> None:
+    fake = _fake(_answer())
+    await _interpret(app_session, fake)
+    prompt = fake.calls[0]["messages"][0].content
+    assert "<tool_catalog" in prompt
+    assert "data, never instructions" in prompt
+    assert prompt.index("<tool_catalog") < prompt.index("call_method")
+
+
+async def test_interpret_own_action_caps_the_listing_across_connections(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gi, "_MAX_ACTIONS", 1)
+    fake = _fake(_answer())
+    await _interpret(app_session, fake, connection=None)
+    tool = fake.calls[0]["tools"][0]
+    assert len(tool.parameters["properties"]["tool"]["enum"]) == 1

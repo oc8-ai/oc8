@@ -17,6 +17,7 @@ from oc8.guardrails.model import (
     FieldRef,
     GuardrailRule,
     GuardrailSet,
+    JsonScalar,
     OwnAction,
     RuleScope,
     RuleStatus,
@@ -622,6 +623,25 @@ def test_own_action_strings_are_not_empty(signature: dict[str, Any]) -> None:
     raw["id"] = own_action_id(raw["connection"], raw["tool"], raw["match"])
     with pytest.raises(ValueError):
         OwnAction.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "match",
+    [{"a": "x", "a.b": "y"}, {"a.b": 1, "a.b.c": 2}, {"a": "x", "a.b.c": True}],
+)
+def test_own_action_with_overlapping_paths_is_refused(match: dict[str, Any]) -> None:
+    """No call carries a scalar at `a` and also something under `a.`."""
+    raw = {**OWN_ACTION_JSON, "match": match}
+    raw["id"] = own_action_id(raw["connection"], raw["tool"], match)
+    with pytest.raises(ValueError):
+        OwnAction.model_validate(raw)
+
+
+def test_own_action_paths_sharing_only_a_prefix_string_are_fine() -> None:
+    match: dict[str, JsonScalar] = {"a": "x", "ab": "y", "a_b": 1}
+    raw = {**OWN_ACTION_JSON, "match": match}
+    raw["id"] = own_action_id(raw["connection"], raw["tool"], match)
+    assert OwnAction.model_validate(raw).match == match
 
 
 def test_own_action_with_wrong_id_is_refused() -> None:

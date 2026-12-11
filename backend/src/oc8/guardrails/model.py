@@ -274,6 +274,16 @@ def own_action_id(connection: str, tool: str, match: Mapping[str, JsonScalar]) -
     return "oa_" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
 
 
+def overlapping_paths(match: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Two match paths of which one lies under the other (`a` and `a.b`),
+    or None."""
+    for path in sorted(match):
+        for other in match:
+            if other.startswith(path + "."):
+                return path, other
+    return None
+
+
 class OwnAction(_Strict):
     """An action the person defines on a generic tool: exactly the calls of
     `tool` on `connection` whose arguments carry every `match` value (dotted
@@ -284,6 +294,14 @@ class OwnAction(_Strict):
     connection: NonEmpty
     tool: NonEmpty
     match: dict[NonEmpty, JsonScalar] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _paths_do_not_overlap(self) -> OwnAction:
+        """No call carries a scalar at `a` and also anything under `a.`, so
+        such a signature could never match."""
+        if overlapping_paths(self.match):
+            raise ValueError("own action match paths overlap")
+        return self
 
     @model_validator(mode="after")
     def _id_pins_signature(self) -> OwnAction:

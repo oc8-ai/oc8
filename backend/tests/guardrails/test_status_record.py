@@ -773,3 +773,32 @@ async def test_every_check_sees_the_own_actions_of_both_versions(
     await _refresh(app_session, tenant, agent_id)
     assert seen
     assert all(ids == {published.id, working.id} for ids in seen)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_stage_not_available_row_is_recomputed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row stored while own actions could not be checked yet is checked
+    again once its own action is there."""
+    oa = _own_action()
+    raw = {
+        "id": "own",
+        "scope": {"connection": "odoo", "tool": "update_record", "own_action": oa.id},
+        "state": "never",
+        "accepted": True,
+    }
+    tenant, agent_id = await _agent(app_session, [raw], own_actions=[oa])
+    async with app_session(tenant) as db:
+        row = (await _rows_in(db))[0]
+        row.check = "uncheckable"
+        row.detail = {"reason": "stage_not_available"}
+    _tester(monkeypatch, None)
+    await _refresh(app_session, tenant, agent_id)
+    found = await _row(app_session, tenant, raw)
+    assert found.check == "checkable"
+    assert found.detail["how"].startswith("Erkannt am Aufruf 'update_record'")
+
+
+async def _rows_in(db: Any) -> list[m.AgentGuardrailRuleStatus]:
+    return list((await db.execute(select(m.AgentGuardrailRuleStatus))).scalars().all())
