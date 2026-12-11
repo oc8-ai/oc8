@@ -135,7 +135,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   const { data: runDtos = [] } = useFlowRuns();
   // Picker over the whole tenant, not a paginated list view.
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
-  const departments = departmentsPage?.items ?? [];
+  const departments = useMemo(() => departmentsPage?.items ?? [], [departmentsPage]);
   const { data: agentsPage } = useAgents({ pageSize: 200 });
   const [picked, setSelected] = useState<string | null>(null);
   const [view, setView] = useState<"canvas" | "yaml">("canvas");
