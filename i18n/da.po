@@ -31,6 +31,15 @@ msgstr ""
 msgid "· 1 rule"
 msgstr ""
 
+msgid "“{path}” goes through a list, which oc8 cannot recognise safely"
+msgstr ""
+
+msgid "“{path}” leads into a field that has no sub-fields"
+msgstr ""
+
+msgid "“{path}” lies under another field of the action; a call never has both"
+msgstr ""
+
 msgid "(empty)"
 msgstr "(tom)"
 
@@ -294,6 +303,9 @@ msgstr ""
 msgid "A failed item starts again up to 3 times; the time limit counts per item, only while its run is working."
 msgstr ""
 
+msgid "A field of the record only works for exactly one action"
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
@@ -319,6 +331,9 @@ msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] o
 msgstr ""
 
 msgid "A list result field of an earlier agent stage; let this stage wait for it."
+msgstr ""
+
+msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
 msgstr ""
 
 msgid "A message for after the answer is text only. Remove the attachments, or send them once it's done."
@@ -1000,6 +1015,11 @@ msgstr ""
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
 msgstr ""
 
+#, fuzzy
+#| msgid "MCP Connections"
+msgid "Any connection"
+msgstr "MCP-forbindelser"
+
 msgid "Any of them"
 msgstr ""
 
@@ -1508,6 +1528,19 @@ msgstr "Indlæser rollen…"
 msgid "being read …"
 msgstr "Læser arkiv…"
 
+#, fuzzy
+#| msgid "Reading archive…"
+msgid "Being read …"
+msgstr "Læser arkiv…"
+
+#, fuzzy
+#| msgid "Reading archive…"
+msgid "Being tested …"
+msgstr "Læser arkiv…"
+
+msgid "Being tested … on a real record; until then it needs approval"
+msgstr ""
+
 msgid "between"
 msgstr ""
 
@@ -1858,6 +1891,9 @@ msgid "Checking what needs a decision"
 msgstr ""
 
 msgid "Checking your approvals …"
+msgstr ""
+
+msgid "choice"
 msgstr ""
 
 msgid "Choice"
@@ -2965,6 +3001,11 @@ msgstr "Opret admin-konto"
 msgid "Create agent"
 msgstr "Opret agent"
 
+#, fuzzy
+#| msgid "Create agent"
+msgid "Create an own action"
+msgstr "Opret agent"
+
 msgid "Create company"
 msgstr "Opret virksomhed"
 
@@ -3140,6 +3181,11 @@ msgstr "Datakilder"
 
 msgid "Data sources (optional)"
 msgstr "Datakilder (valgfrit)"
+
+#, fuzzy
+#| msgid "Update"
+msgid "date"
+msgstr "Opdatér"
 
 msgid "Date"
 msgstr ""
@@ -3452,6 +3498,9 @@ msgstr "Afdeling arkiveret"
 msgid "Describe it in your own words"
 msgstr "Svar med egne ord"
 
+msgid "Describe one specific action, e.g. “confirm quotations”. It gets its own row and state."
+msgstr ""
+
 msgid "Describe roughly what this agent should do"
 msgstr "Beskriv groft, hvad denne agent skal gøre"
 
@@ -3650,6 +3699,11 @@ msgstr "f.eks. Claude Desktop"
 msgid "e.g. Close deals"
 msgstr "f.eks. Luk aftaler"
 
+#, fuzzy
+#| msgid "Configuration"
+msgid "e.g. Confirm quotations"
+msgstr "Konfiguration"
+
 msgid "e.g. Customer service, research, marketing …"
 msgstr "f.eks. Kundeservice, research, marketing …"
 
@@ -3805,6 +3859,9 @@ msgstr "Tom"
 
 msgid "Empty means no limit. A number here, or a context window recorded on the model, is what makes size a verdict at all."
 msgstr "Tom betyder ingen grænse. Først et tal her — eller et kontekstvindue registreret på modellen — gør størrelsen til en vurdering."
+
+msgid "empty or not clear"
+msgstr ""
 
 msgid "en"
 msgstr "da"
@@ -4012,6 +4069,14 @@ msgstr ""
 msgid "Everything: selected"
 msgstr ""
 
+msgid "Example number"
+msgstr ""
+
+#, fuzzy
+#| msgid "Display name (optional)"
+msgid "Example number (optional)"
+msgstr "Vist navn (valgfrit)"
+
 #, fuzzy
 #| msgid "Accept"
 msgid "except"
@@ -4134,9 +4199,29 @@ msgid "Field"
 msgstr ""
 
 #, fuzzy
+#| msgid "e.g. delete_record"
+msgid "Field of the record"
+msgstr "f.eks. delete_record"
+
+#, fuzzy
+#| msgid "e.g. delete_record"
+msgid "Field of the record …"
+msgstr "f.eks. delete_record"
+
+#, fuzzy
 #| msgid "Provider and model tag are required"
 msgid "Fields marked * are required."
 msgstr "Udbyder og model-tag er påkrævet"
+
+#, fuzzy
+#| msgid "from the department"
+msgid "Fields of the example"
+msgstr "fra afdelingen"
+
+#, fuzzy
+#| msgid "e.g. delete_record"
+msgid "Fields of the record"
+msgstr "f.eks. delete_record"
 
 #, fuzzy
 #| msgid "Files"
@@ -4624,6 +4709,9 @@ msgstr "Hvor mange tool-brugende trin denne agent må tage i én kørsel, før d
 msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the server default (4096, or OC8_DEFAULT_MAX_TOKENS). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
 msgstr "Hvor meget en agent på denne model må skrive pr. tur, før oc8 afbryder den. Lad stå tom for framework-standarden (1536). Sæt den højere for reasoning-tunge modeller på store opgaver — skjulte reasoning-tokens tæller også med i dette budget."
 
+msgid "How oc8 checks it: reads “{field}” with {tool} before the call"
+msgstr ""
+
 msgid "How oc8 checks this"
 msgstr ""
 
@@ -4649,6 +4737,9 @@ msgid "Human reviewer"
 msgstr "Menneskelig reviewer"
 
 msgid "I check it and tell you when it matters"
+msgstr ""
+
+msgid "I confirm: {tool} reads the same kind of record this action acts on (oc8 pairs them by argument name only)."
 msgstr ""
 
 msgid "I've saved it"
@@ -4917,6 +5008,14 @@ msgid "Key name"
 msgstr "Omdøb"
 
 msgid "Kind"
+msgstr ""
+
+#, fuzzy
+#| msgid "Open my work"
+msgid "Kind of record"
+msgstr "Åbn mit arbejde"
+
+msgid "Kind of record, e.g. account.move"
 msgstr ""
 
 msgid "Knowledge"
@@ -5244,6 +5343,11 @@ msgstr ""
 
 msgid "Looking for a tool"
 msgstr ""
+
+#, fuzzy
+#| msgid "Loading the rights…"
+msgid "Looking for the record's fields …"
+msgstr "Indlæser rettighederne…"
 
 msgid "Looking through its notes"
 msgstr ""
@@ -5964,6 +6068,9 @@ msgstr ""
 msgid "No documents yet."
 msgstr "Endnu ingen dokumenter."
 
+msgid "no example record was found"
+msgstr ""
+
 #, fuzzy
 #| msgid "No data for this filter."
 msgid "No feedback for this filter."
@@ -6032,6 +6139,9 @@ msgid "No mail server is configured for this instance, so the reset could not be
 msgstr "Der er ikke konfigureret nogen mailserver for denne instans, så invitationen kunne ikke sendes pr. e-mail. Kopiér dette link og send det selv til den nye bruger — det lader vedkommende sætte sin egen adgangskode."
 
 msgid "No matches"
+msgstr ""
+
+msgid "No matching record came back for this number"
 msgstr ""
 
 msgid "No MCP connections yet."
@@ -6285,6 +6395,11 @@ msgstr ""
 msgid "Not available"
 msgstr "Ikke tilgængelig: "
 
+#, fuzzy
+#| msgid "Models are now available for agents."
+msgid "Not available for this connection"
+msgstr "Modeller er nu tilgængelige for agenter."
+
 msgid "Not available: "
 msgstr "Ikke tilgængelig: "
 
@@ -6476,6 +6591,9 @@ msgstr "Ny nøgle"
 msgid "Now follows the default"
 msgstr ""
 
+msgid "number"
+msgstr ""
+
 msgid "Number"
 msgstr ""
 
@@ -6493,16 +6611,30 @@ msgstr "oc8 beregnet"
 msgid "oc8 cannot check this"
 msgstr ""
 
+msgid "oc8 cannot check this field for this action"
+msgstr ""
+
 #, fuzzy
 #| msgid "No usage recorded yet."
 msgid "oc8 checks this"
 msgstr "Endnu intet forbrug registreret."
+
+msgid "oc8 did not understand this"
+msgstr ""
+
+msgid "oc8 did not understand this. Please describe it differently, e.g. with the system and what it changes."
+msgstr ""
 
 msgid "oc8 object"
 msgstr ""
 
 msgid "oc8 reads it as a rule in the background."
 msgstr ""
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "oc8 recognises this call"
+msgstr "Endnu intet forbrug registreret."
 
 msgid "of which from cache"
 msgstr ""
@@ -6583,6 +6715,9 @@ msgstr ""
 
 msgid "One sentence"
 msgstr "Én sætning"
+
+msgid "One specific action with its own state, e.g. confirming quotations."
+msgstr ""
 
 msgid "Only .csv and .xlsx files are supported."
 msgstr ""
@@ -6878,6 +7013,19 @@ msgid "Overview"
 msgstr "Oversigt"
 
 #, fuzzy
+#| msgid "Last action"
+msgid "Own action"
+msgstr "Sidste handling"
+
+msgid "Own action: {label}"
+msgstr ""
+
+#, fuzzy
+#| msgid "Actions"
+msgid "Own actions"
+msgstr "Handlinger"
+
+#, fuzzy
 #| msgid "Could not save budget"
 msgid "Own budget"
 msgstr "Kunne ikke gemme budget"
@@ -7142,6 +7290,9 @@ msgid "Please confirm that the assistant may use your account."
 msgstr ""
 
 msgid "Please include it when you contact support."
+msgstr ""
+
+msgid "Please name the kind of record, e.g. account.move"
 msgstr ""
 
 msgid "Plugin setup failed."
@@ -7429,9 +7580,19 @@ msgid "Read aloud is not available for restricted answers with this speech model
 msgstr ""
 
 #, fuzzy
+#| msgid "Attach a file"
+msgid "Read example"
+msgstr "Vedhæft en fil"
+
+#, fuzzy
 #| msgid "Add connection"
 msgid "Read from {connection}"
 msgstr "Tilføj forbindelse"
+
+#, fuzzy
+#| msgid "Read"
+msgid "Read it"
+msgstr "Læs"
 
 #, fuzzy
 #| msgid "Couldn't save instructions"
@@ -7485,6 +7646,21 @@ msgstr ""
 #| msgid "Couldn't save instructions"
 msgid "Reading its instructions"
 msgstr "Kunne ikke gemme instruktioner"
+
+#, fuzzy
+#| msgid "Loading the role…"
+msgid "Reading the example …"
+msgstr "Indlæser rollen…"
+
+#, fuzzy
+#| msgid "Loading the role…"
+msgid "Reading the value …"
+msgstr "Indlæser rollen…"
+
+#, fuzzy
+#| msgid "The user list could not be loaded."
+msgid "Reading this is not possible right now; please try again later"
+msgstr "Brugerlisten kunne ikke indlæses."
 
 msgid "Reading…"
 msgstr "Læser…"
@@ -8451,6 +8627,9 @@ msgstr ""
 msgid "Set up now →"
 msgstr ""
 
+msgid "Set up on the agent's page after hiring"
+msgstr ""
+
 #, fuzzy
 #| msgid "Two-factor authentication"
 msgid "Set up two-factor authentication"
@@ -8974,6 +9153,12 @@ msgstr ""
 msgid "Still being checked"
 msgstr "Skill tildelt"
 
+msgid "Still being checked: oc8 does not know this action's fields right now"
+msgstr ""
+
+msgid "Still being checked: oc8 does not know this connection's actions right now"
+msgstr ""
+
 #, fuzzy
 #| msgid "Skill assigned"
 msgid "Still in use"
@@ -9287,6 +9472,9 @@ msgstr "kører"
 msgid "Tests running…"
 msgstr "Tester…"
 
+msgid "text"
+msgstr ""
+
 msgid "Text"
 msgstr ""
 
@@ -9328,6 +9516,9 @@ msgstr ""
 msgid "That name is already taken."
 msgstr ""
 
+msgid "That read action is not offered on this connection, or it does more than read"
+msgstr ""
+
 msgid "That reasoning level isn't available. Pick another one."
 msgstr ""
 
@@ -9349,6 +9540,9 @@ msgstr "Rollelisten kunne ikke indlæses."
 msgid "The account's owner or an administrator can confirm it."
 msgstr ""
 
+msgid "The action has no field “{path}”"
+msgstr ""
+
 #, fuzzy
 #| msgid "Save sampling settings"
 msgid "The admin's settings"
@@ -9365,6 +9559,11 @@ msgstr "Omkostninger pr. agent"
 msgid "The agent changed since this access was confirmed. Runs that need it fail until it is confirmed again."
 msgstr ""
 
+#, fuzzy
+#| msgid "Delete connection?"
+msgid "The agent does not have this connection"
+msgstr "Slet forbindelse?"
+
 msgid "The agent is waiting for your input."
 msgstr "Agenten venter på dit input."
 
@@ -9375,9 +9574,20 @@ msgid "The agent learns from outcomes"
 msgstr ""
 
 #, fuzzy
+#| msgid "Could not create user. Try again."
+msgid "The agent may not make this read on its own"
+msgstr "Kunne ikke oprette bruger. Prøv igen."
+
+#, fuzzy
 #| msgid "This runtime is no longer available."
 msgid "The agent no longer learns from outcomes"
 msgstr "Denne runtime er ikke længere tilgængelig."
+
+msgid "the agent reads with each person's own login, so there is no single login to test with"
+msgstr ""
+
+msgid "The agent reads with each person's own login, so there is no single login to test with"
+msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
@@ -9413,6 +9623,14 @@ msgstr "Rollelisten kunne ikke indlæses."
 msgid "The answer limit caps how long one answer of the model may be -- it is not a budget for the run. Every step sends the whole conversation again (instructions, skills, the tool list and every earlier result), so a run uses far more tokens than this. To cap a run, set a token limit per run below."
 msgstr ""
 
+msgid "the answer was a different record"
+msgstr ""
+
+#, fuzzy
+#| msgid "Could not create user. Try again."
+msgid "the answer was not clear"
+msgstr "Kunne ikke oprette bruger. Prøv igen."
+
 msgid "The answer was not stopped. Try again."
 msgstr ""
 
@@ -9444,6 +9662,11 @@ msgstr ""
 
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
 msgstr ""
+
+#, fuzzy
+#| msgid "Avg. tool call"
+msgid "The call"
+msgstr "Gns. tool-kald"
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
@@ -9495,7 +9718,15 @@ msgstr "Koden udløb, før den blev bekræftet. Start forfra for at få en ny."
 msgid "The configuration version this run is pinned to"
 msgstr ""
 
+#, fuzzy
+#| msgid "Could not create user. Try again."
+msgid "The connection did not answer"
+msgstr "Kunne ikke oprette bruger. Prøv igen."
+
 msgid "The connection did not work. Please check your entries and try again."
+msgstr ""
+
+msgid "The connection does not read records with this action"
 msgstr ""
 
 msgid "The connection in the department you moved away from could not be removed yet. It is tried again on the next test or save."
@@ -9503,6 +9734,11 @@ msgstr ""
 
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
 msgstr ""
+
+#, fuzzy
+#| msgid "No MCP connections yet."
+msgid "the connection refused the read"
+msgstr "Endnu ingen MCP-forbindelser."
 
 msgid "The copilot is still answering. Try again when it's done."
 msgstr ""
@@ -9551,6 +9787,30 @@ msgstr ""
 
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "The example has no fields oc8 can show."
+msgstr "Denne runtime er ikke længere tilgængelig."
+
+msgid "The example number does not fit: a number or a text of 1 to 64 characters"
+msgstr ""
+
+msgid "The field and the record number do not come from the same record"
+msgstr ""
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "The field cannot be read like this"
+msgstr "Rollelisten kunne ikke indlæses."
+
+msgid "the field is a different kind than the rule's"
+msgstr ""
+
+#, fuzzy
+#| msgid "Entries are missing from this log."
+msgid "the field is missing from the record"
+msgstr "Der mangler poster i denne log."
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
@@ -9652,6 +9912,9 @@ msgstr "Rollen org_admin er ikke opsat for denne tenant."
 msgid "The other version was not opened. Try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
 
+msgid "The own action can never be recognised like this"
+msgstr ""
+
 #, fuzzy
 #| msgid "This runtime is no longer available."
 msgid "The owner is no longer active, so the change stays held."
@@ -9716,6 +9979,15 @@ msgstr "Opgavetavlen kunne ikke indlæses"
 
 msgid "The role list could not be loaded."
 msgstr "Rollelisten kunne ikke indlæses."
+
+msgid "The rule could read a different record than the one the call is about"
+msgstr ""
+
+msgid "The rule names a connection or action this agent does not have"
+msgstr ""
+
+msgid "The rule names an own action that does not exist"
+msgstr ""
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
@@ -9801,10 +10073,16 @@ msgstr "Teamlederen observerer reasoning-spor og daglig adfærd for at forhindre
 msgid "The test call failed."
 msgstr "Den sidste synkronisering mislykkedes."
 
+msgid "the test did not cover every condition"
+msgstr ""
+
 #, fuzzy
 #| msgid "2FA enabled. Please sign in again."
 msgid "The test failed. Please try again."
 msgstr "2FA aktiveret. Log venligst ind igen."
+
+msgid "The test on a real record did not work"
+msgstr ""
 
 msgid "The text contains a credential. Remove it and set it up under Credentials."
 msgstr ""
@@ -9838,6 +10116,12 @@ msgid "The username or API key is not correct."
 msgstr ""
 
 msgid "The usual choice"
+msgstr ""
+
+msgid "The value for “{path}” is not one of the allowed values"
+msgstr ""
+
+msgid "The value for “{path}” is the wrong kind, for example text instead of a number"
 msgstr ""
 
 msgid "their own login"
@@ -10046,6 +10330,9 @@ msgstr "Denne virksomhed har ikke defineret nogen egne roller. Så længe alle m
 msgid "This comparison is not allowed here: on an address it would let too much through."
 msgstr ""
 
+msgid "This connection does not say how it reads the record"
+msgstr ""
+
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."
 msgstr ""
 
@@ -10154,6 +10441,9 @@ msgstr ""
 msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
+msgid "This is not how the connection reads the record"
+msgstr ""
+
 #, fuzzy
 #| msgid "Provider is required"
 msgid "This is required."
@@ -10244,6 +10534,9 @@ msgstr ""
 msgid "This replaces your current arrangement. You can switch back at any time."
 msgstr "Dette erstatter dit nuværende layout. Du kan altid skifte tilbage."
 
+msgid "This rule reads no field of a record"
+msgstr ""
+
 #, fuzzy
 #| msgid "Stop this run"
 msgid "this run"
@@ -10290,6 +10583,9 @@ msgid "This source is no longer available to you. Go back and pick another."
 msgstr ""
 
 msgid "This step used its whole answer budget."
+msgstr ""
+
+msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
 msgstr ""
 
 msgid "This temporary chat was deleted."
@@ -10454,6 +10750,9 @@ msgid "too large"
 msgstr "Filen er for stor"
 
 msgid "Too many messages are waiting for this run. Wait until it has read them."
+msgstr ""
+
+msgid "Too many reads just now; please try again in a minute"
 msgstr ""
 
 msgid "Tool"
@@ -10678,6 +10977,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Connection error"
+msgid "unknown"
+msgstr "Forbindelsesfejl"
+
+#, fuzzy
+#| msgid "Connection error"
 msgid "Unknown columns"
 msgstr "Forbindelsesfejl"
 
@@ -10817,6 +11121,11 @@ msgstr ""
 
 msgid "Use as test case"
 msgstr ""
+
+#, fuzzy
+#| msgid "Add model"
+msgid "Use field"
+msgstr "Tilføj model"
 
 msgid "Use local transcription (Whisper)"
 msgstr ""
@@ -10972,6 +11281,9 @@ msgstr "værdi"
 #| msgid "value"
 msgid "Value"
 msgstr "værdi"
+
+msgid "Value in the example: {value}"
+msgstr ""
 
 #, fuzzy
 #| msgid "Your queue could not be loaded"
@@ -11338,7 +11650,15 @@ msgstr ""
 msgid "Which accounts should it use?"
 msgstr ""
 
+#, fuzzy
+#| msgid "Last action"
+msgid "Which action?"
+msgstr "Sidste handling"
+
 msgid "Which model should think?"
+msgstr ""
+
+msgid "which record is read is only known from each call, so there is no example"
 msgstr ""
 
 msgid "which systems it uses"
@@ -11501,6 +11821,9 @@ msgstr "Søg efter personer"
 #| msgid "Yes, approve"
 msgid "Yes, without approval"
 msgstr "Ja, godkend"
+
+msgid "yes/no"
+msgstr ""
 
 msgid "you"
 msgstr "De"
