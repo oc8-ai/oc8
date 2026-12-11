@@ -33,7 +33,8 @@ import { RefusalAlert } from "@/components/flows/refusal-alert";
 import { useFlowEditor, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { useFlowPublish, type PublishedBase } from "@/components/flows/use-flow-publish";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useDepartments, useFlows, useSaveFlowLayout } from "@/lib/hooks";
+import { useMay } from "@/lib/governance-hooks";
+import { useDepartments, useFlows, useHandoffTypes, useSaveFlowLayout } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -168,7 +169,19 @@ export function FlowEditor({
 }) {
   const t = useT();
   const mobile = useIsMobile();
-  const editor = useFlowEditor(initial);
+  // The registered handoff types: the inspector's picker and the problem a
+  // type nobody registered raises. Asked only by whoever may read them.
+  const may = useMay();
+  const { data: handoffTypeRows } = useHandoffTypes(may("handoff:view"));
+  const handoffTypes = useMemo(
+    () => (handoffTypeRows ? handoffTypeRows.map((ht) => ht.name).sort() : null),
+    [handoffTypeRows],
+  );
+  const handoffTypeSet = useMemo(
+    () => (handoffTypes ? new Set(handoffTypes) : null),
+    [handoffTypes],
+  );
+  const editor = useFlowEditor(initial, { handoffTypes: handoffTypeSet });
   const { draft, selection, selectedStage, select, undo, redo, removeSelection } = editor;
   const [focus, setFocus] = useState<{ key: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -445,6 +458,7 @@ export function FlowEditor({
               index={stageIndex}
               stages={draft.stages}
               departments={departments}
+              handoffTypes={handoffTypes}
               onChange={(next) =>
                 editor.updateStage(selectedStage.key, next, typingKey(selectedStage.key))
               }

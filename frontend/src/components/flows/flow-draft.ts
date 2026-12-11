@@ -795,9 +795,20 @@ function conditionProblem(
   );
 }
 
+/** What the editor knows of the tenant, for problems only it can see. */
+export interface ProblemContext {
+  /** The registered handoff types' names; null or absent while they are not
+   *  loaded (or may not be read), which raises no problem about them. */
+  handoffTypes?: ReadonlySet<string> | null;
+}
+
 /** What keeps the form from publishing, in the person's words, each with
  *  the stage it belongs to (the canvas marks it; null: the flow's own). */
-export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
+export function flowProblemList(
+  form: ProblemForm,
+  t: Tr,
+  known: ProblemContext = {},
+): FlowProblem[] {
   const list: FlowProblem[] = [];
   const problems: string[] = [];
   if (!form.name.trim() || !form.fromDepartmentId || !form.event.trim()) {
@@ -890,6 +901,16 @@ export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
           at(
             "pick the department and the handoff type.",
             "wähle die Abteilung und den Übergabetyp.",
+          ),
+        );
+      } else if (known.handoffTypes && !known.handoffTypes.has(s.handoff.type.trim())) {
+        // The engine finds the type by name when the stage fires; without
+        // it the run fails there (and publishing refuses it).
+        const type = s.handoff.type.trim();
+        problems.push(
+          at(
+            `the handoff type '${type}' is not registered; pick one that is.`,
+            `der Übergabetyp '${type}' ist nicht angelegt; wähle einen angelegten.`,
           ),
         );
       }

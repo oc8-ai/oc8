@@ -627,3 +627,84 @@ describe("Stage inspector: repeats", () => {
     expect(within(inspector()).getByText("Go back 1 to 5 times.")).toBeTruthy();
   });
 });
+
+describe("Stage inspector: handoff types", () => {
+  /** The caller may read handoff types, and these are registered. */
+  function registered(names: string[]) {
+    const base = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/governance") return { callerPermissions: ["handoff:view"] };
+      if (path === "/handoff-types")
+        return names.map((name, i) => ({ id: `ht${i}`, name, classification: "internal" }));
+      return base(path);
+    });
+  }
+  const problems = () => ({ textContent: problemsText() });
+
+  it("picks the type from the registered ones and publishes it", async () => {
+    registered(["kunde.onboarding", "it.access"]);
+    vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "x", semver: "1.0.0" });
+    await openEditor();
+    await add("Handoff", "handover");
+    typeInto("To department", "d-finance");
+    const picker = field("Handoff type");
+    await waitFor(() => within(picker).getByRole("option", { name: "it.access" }));
+    expect(picker.tagName).toBe("SELECT");
+    typeInto("Handoff type", "it.access");
+    await fillBasics();
+    const body = await publish();
+    expect(body.spec.stages[0]).toMatchObject({ handoff: { type: "it.access" } });
+  });
+
+  it("keeps a type nobody registered shown, and holds publishing until another is picked", async () => {
+    registered(["it.access"]);
+    await openEditor();
+    // A new handoff stage starts at `work_item`, which this tenant lacks.
+    await add("Handoff", "handover");
+    typeInto("To department", "d-finance");
+    await fillBasics();
+    await waitFor(() =>
+      expect(problems().textContent).toContain(
+        "Stage 1: the handoff type 'work_item' is not registered; pick one that is.",
+      ),
+    );
+    await select("handover");
+    const picker = field("Handoff type") as HTMLSelectElement;
+    expect(picker.value).toBe("work_item");
+    expect(within(picker).getByRole("option", { name: "work_item (not registered)" })).toBeTruthy();
+    expect(publishButton().disabled).toBe(true);
+    typeInto("Handoff type", "it.access");
+    await waitFor(() => expect(problems().textContent).not.toContain("not registered"));
+  });
+
+  it("lets the type be typed when the types cannot be read, raising nothing about it", async () => {
+    await openEditor();
+    await add("Handoff", "handover");
+    expect(field("Handoff type").tagName).toBe("INPUT");
+    typeInto("Handoff type", "anything.goes");
+    await fillBasics();
+    expect(problems().textContent).not.toContain("not registered");
+    expect(api.get).not.toHaveBeenCalledWith("/handoff-types");
+  });
+
+  it("says which stage names a type the server does not know", async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError("refused", 400, {
+        detail: {
+          error: "unknown_handoff_type",
+          message: "stage 'handover': unknown handoff type 'gone'",
+          stages: [{ stageId: "handover", type: "gone" }],
+        },
+      }),
+    );
+    await openEditor();
+    await add("Handoff", "handover");
+    typeInto("To department", "d-finance");
+    typeInto("Handoff type", "gone");
+    await fillBasics();
+    await publish();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("not registered");
+    expect(alert.textContent).toContain("Stage 'handover': gone");
+  });
+});

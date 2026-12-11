@@ -11,6 +11,7 @@ import {
   specToDraft,
   type Extra,
   type FlowProblem,
+  type ProblemContext,
   type StageDraft,
 } from "@/components/flows/flow-draft";
 import {
@@ -97,7 +98,7 @@ function sameLayout(a: Layout, b: Layout): boolean {
   return ids.length === Object.keys(a).length && ids.every((id) => samePoint(a[id], b[id]));
 }
 
-export function useFlowEditor(initial: EditorDraft) {
+export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) {
   const t = useT();
   const history = useDraftHistory(initial);
   const { draft, change, seal } = history;
@@ -113,7 +114,11 @@ export function useFlowEditor(initial: EditorDraft) {
       ? (draft.stages.find((s) => s.key === selection.stage) ?? null)
       : null;
 
-  const problems: FlowProblem[] = useMemo(() => flowProblemList(draft, t), [draft, t]);
+  const { handoffTypes } = known;
+  const problems: FlowProblem[] = useMemo(
+    () => flowProblemList(draft, t, { handoffTypes }),
+    [draft, t, handoffTypes],
+  );
   /** Problems by stage id, for the badges. */
   const stageProblems = useMemo(() => {
     const idOf = new Map(draft.stages.map((s) => [s.key, s.id]));

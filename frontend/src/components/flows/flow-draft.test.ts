@@ -760,3 +760,42 @@ describe("nextVersion", () => {
     expect(nextVersion(null, 0)).toBe("1.0.0");
   });
 });
+
+describe("handoff types", () => {
+  /** A handoff stage to operations of `type`. */
+  function handoff(type: string): StageDraft {
+    const s = newStageDraft("handover");
+    s.handoff = { ...s.handoff, type, toDepartmentId: "d-ops" };
+    return s;
+  }
+  const messages = (type: string, handoffTypes?: ReadonlySet<string> | null) =>
+    flowProblemList(form([handoff(type)]), t, { handoffTypes }).map((p) => p.message);
+
+  it("flags a type that is not registered, on its stage", () => {
+    const list = flowProblemList(form([handoff("kunde.onboarding")]), t, {
+      handoffTypes: new Set(["it.access"]),
+    });
+    expect(list).toEqual([
+      {
+        stageKey: expect.any(String),
+        message:
+          "Stage 1: the handoff type 'kunde.onboarding' is not registered; pick one that is.",
+      },
+    ]);
+  });
+
+  it("accepts a registered type", () => {
+    expect(messages("it.access", new Set(["it.access"]))).toEqual([]);
+  });
+
+  it("says nothing about the type while the types are not loaded", () => {
+    expect(messages("kunde.onboarding")).toEqual([]);
+    expect(messages("kunde.onboarding", null)).toEqual([]);
+  });
+
+  it("asks for a type before checking it", () => {
+    expect(messages("", new Set(["it.access"]))).toEqual([
+      "Stage 1: pick the department and the handoff type.",
+    ]);
+  });
+});

@@ -196,3 +196,26 @@ async def test_without_a_flow_id_the_spec_id_names_the_flow(
     )
     assert again.json()["flowId"] == r.json()["flowId"]
     assert await _flow_count(app_session) == before + 1
+
+
+async def test_an_unregistered_handoff_type_is_refused(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    # The engine fails the run at that stage; publish says so first.
+    before = await _flow_count(app_session)
+    spec = _spec(f"flow-{_suffix()}", f"ht.missing.{_suffix()}")
+    r = await client.post("/api/v1/flows", json={"spec": spec}, headers=_headers())
+    assert r.status_code == 400
+    detail = r.json()["detail"]
+    assert detail["error"] == "unknown_handoff_type"
+    assert [s["stageId"] for s in detail["stages"]] == ["kickoff"]
+    assert await _flow_count(app_session) == before
+
+
+async def test_another_tenants_handoff_type_is_unknown(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    spec = _spec(f"flow-{_suffix()}", await _type(app_session))
+    r = await client.post("/api/v1/flows", json={"spec": spec}, headers=_headers(GLOBEX_TENANT_ID))
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"] == "unknown_handoff_type"

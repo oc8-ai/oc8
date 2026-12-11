@@ -25,7 +25,13 @@ import {
 } from "@/components/flows/flow-draft";
 import { refusalMessage, type RenameRefusal } from "@/components/flows/flow-graph";
 import { AgentPicker } from "@/components/flows/inspector/agent-picker";
-import { DepartmentSelect, FIELD, HINT, type Option } from "@/components/flows/inspector/fields";
+import {
+  DepartmentSelect,
+  FIELD,
+  HandoffTypeSelect,
+  HINT,
+  type Option,
+} from "@/components/flows/inspector/fields";
 import { PayloadMapEditor } from "@/components/flows/inspector/payload-map-editor";
 import { Placeholders } from "@/components/flows/inspector/placeholders";
 import { RepeatInputs } from "@/components/flows/inspector/repeat-inputs";
@@ -44,6 +50,7 @@ export function StageInspector({
   index,
   stages,
   departments,
+  handoffTypes = null,
   onChange,
   onRename,
 }: {
@@ -51,6 +58,9 @@ export function StageInspector({
   index: number;
   stages: StageDraft[];
   departments: Option[];
+  /** The registered handoff types' names; null while not loaded (or not
+   *  readable), when the type is typed in. */
+  handoffTypes?: string[] | null;
   onChange: (next: StageDraft) => void;
   onRename: (id: string) => RenameRefusal | null;
 }) {
@@ -167,12 +177,21 @@ export function StageInspector({
           </label>
           <label className="grid gap-1.5">
             <span>{t("Handoff type", "Übergabetyp")}</span>
-            <input
-              aria-label={t("Handoff type", "Übergabetyp")}
-              value={stage.handoff.type}
-              onChange={(e) => set("handoff", { type: e.target.value })}
-              className={FIELD}
-            />
+            {handoffTypes ? (
+              <HandoffTypeSelect
+                label={t("Handoff type", "Übergabetyp")}
+                value={stage.handoff.type}
+                onChange={(type) => set("handoff", { type })}
+                types={handoffTypes}
+              />
+            ) : (
+              <input
+                aria-label={t("Handoff type", "Übergabetyp")}
+                value={stage.handoff.type}
+                onChange={(e) => set("handoff", { type: e.target.value })}
+                className={FIELD}
+              />
+            )}
           </label>
           <label className="grid gap-1.5">
             <span>{t("Gate", "Gate")}</span>

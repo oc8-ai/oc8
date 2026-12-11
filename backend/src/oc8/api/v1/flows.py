@@ -379,6 +379,37 @@ async def _flow_to_republish(db: DbSession, flow_id: uuid.UUID, tenant_id: uuid.
     return flow
 
 
+async def _refuse_unknown_handoff_types(db: DbSession, spec: FlowSpec) -> None:
+    """400 when a handoff stage names a type the tenant has not registered.
+    The engine looks the type up by name when the stage fires and fails the
+    run without it; types are the tenant's own rows, and one a live flow names
+    cannot be deleted, so what passes here still exists when the run starts."""
+    names = {s.handoff.type for s in spec.stages if s.handoff is not None}
+    if not names:
+        return
+    known = set(
+        (
+            await db.execute(select(m.HandoffType.name).where(m.HandoffType.name.in_(names)))
+        ).scalars()
+    )
+    refused = [
+        {"stageId": s.id, "type": s.handoff.type}
+        for s in spec.stages
+        if s.handoff is not None and s.handoff.type not in known
+    ]
+    if refused:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            {
+                "error": "unknown_handoff_type",
+                "message": "; ".join(
+                    f"stage '{r['stageId']}': unknown handoff type '{r['type']}'" for r in refused
+                ),
+                "stages": refused,
+            },
+        )
+
+
 def _hash(spec: dict[str, Any]) -> bytes:
     canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).digest()
@@ -399,6 +430,7 @@ async def publish(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     await _refuse_unusable_departments(db, spec, principal.tenant_id)
     await _refuse_unreachable_agents(db, spec, await _caller_member(db, principal), principal)
+    await _refuse_unknown_handoff_types(db, spec)
 
     named = (
         await db.execute(
