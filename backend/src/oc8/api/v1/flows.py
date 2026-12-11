@@ -255,6 +255,9 @@ class FlowListDTO(CamelModel):
     version_id: str
     spec: dict[str, Any]
     run_count: int
+    #: How many versions the flow has: the editor publishes a non-semver
+    #: current version's successor as `1.0.<version_count + 1>`.
+    version_count: int = 0
     #: Where the canvas draws each stage (`{stage_id: {x, y}}`), if saved.
     layout: dict[str, Any] | None = None
 
@@ -691,6 +694,13 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 .where(m.FlowRun.flow_version_id == version.id)
             )
         ).scalar_one()
+        version_count = (
+            await db.execute(
+                select(func.count())
+                .select_from(m.FlowVersion)
+                .where(m.FlowVersion.flow_id == flow.id)
+            )
+        ).scalar_one()
         out.append(
             FlowListDTO(
                 id=str(flow.id),
@@ -699,6 +709,7 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 version_id=str(version.id),
                 spec=version.spec,
                 run_count=int(run_count),
+                version_count=int(version_count),
                 layout=flow.layout,
             )
         )

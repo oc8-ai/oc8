@@ -197,6 +197,30 @@ async def test_publishing_a_new_version_keeps_the_layout_unless_given(
     assert count == 2
 
 
+async def test_the_list_counts_the_flows_versions(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    # The editor bumps a non-semver version to 1.0.<versions + 1>.
+    flow_id, _, spec = await _publish(app_session, client)
+    assert (await _listed(client, flow_id))["versionCount"] == 1
+    r = await client.post(
+        "/api/v1/flows", json={"spec": {**spec, "version": "1.0.1"}}, headers=_headers()
+    )
+    assert r.status_code == 201, r.text
+    listed = await _listed(client, flow_id)
+    assert (listed["semver"], listed["versionCount"]) == ("1.0.1", 2)
+
+
+async def test_a_duplicate_version_is_refused_with_its_message(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    # The editor tells a publish that lost a race by this 400 and its detail.
+    _, _, spec = await _publish(app_session, client)
+    r = await client.post("/api/v1/flows", json={"spec": spec}, headers=_headers())
+    assert r.status_code == 400
+    assert r.json()["detail"] == "flow version 1.0.0 already exists"
+
+
 async def test_the_run_carries_the_flows_layout(
     app_session: AppSessionFactory, client: AsyncClient
 ) -> None:
