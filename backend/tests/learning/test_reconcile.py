@@ -241,6 +241,83 @@ async def test_a_learned_safeguard_is_never_superseded(
     assert (second.content, second.archived_at) == (new, None)
 
 
+@pytest.mark.parametrize(
+    "reply", ['{"decision":"update","note":1}', '{"decision":"replace","note":1}']
+)
+async def test_a_proposal_never_supersedes_anything(
+    app_session: AppSessionFactory, reply: str
+) -> None:
+    tenant, agent_id, run_id, old_id = await _with_note(app_session)
+    complete = FakeComplete(answer(reply))
+    with patch("oc8.learning.calls.complete_with_fallback", complete):
+        async with app_session(tenant) as db:
+            agent = await db.get(m.Agent, agent_id)
+            run = await db.get(m.AgentRun, run_id)
+            old = await db.get(m.MemoryRecord, old_id)
+            assert agent is not None and run is not None and old is not None
+            store = await db.get(m.MemoryStore, old.store_id)
+            assert store is not None
+            decision, target = await reconcile(
+                db, store=store, lesson=NEW, similar=[old], agent=agent, run=run, proposal=True
+            )
+            record = await apply_lesson(
+                db,
+                agent=agent,
+                run=run,
+                store=store,
+                lesson=NEW,
+                decision=decision,
+                target=target,
+                member_id=None,
+                pending=True,
+            )
+    assert (decision, target) == ("add", None)
+    assert record is not None and record.status == "pending"
+    old_row, new_row = await _records(app_session, tenant)
+    assert old_row.archived_at is None and old_row.status == "approved"
+    assert new_row.status == "pending"
+
+
+async def test_apply_never_supersedes_a_safeguard_whatever_it_is_told(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.learning.reconcile import supersede_lesson
+
+    safeguard = "Never pay invoices above 5000 EUR."
+    tenant, agent_id, run_id, old_id = await _with_note(app_session, content=safeguard)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        run = await db.get(m.AgentRun, run_id)
+        old = await db.get(m.MemoryRecord, old_id)
+        assert agent is not None and run is not None and old is not None
+        store = await db.get(m.MemoryStore, old.store_id)
+        assert store is not None
+        # Told to update it directly (no reconcile in between): added beside.
+        record = await apply_lesson(
+            db,
+            agent=agent,
+            run=run,
+            store=store,
+            lesson=NEW,
+            decision="update",
+            target=old,
+            member_id=None,
+        )
+        assert record is not None and record.id != old_id
+        with pytest.raises(ValueError):
+            await supersede_lesson(
+                db,
+                agent=agent,
+                old=old,
+                lesson=NEW,
+                source_run_id=run_id,
+                member_id=None,
+                local_only=False,
+            )
+    old_row, _new = await _records(app_session, tenant)
+    assert (old_row.content, old_row.archived_at) == (safeguard, None)
+
+
 async def test_an_unprotected_lesson_is_superseded_with_its_usage(
     app_session: AppSessionFactory,
 ) -> None:

@@ -416,14 +416,20 @@ async def write_memory(
     origin: str = "agent",
     source_run_id: uuid.UUID | None = None,
     reason: str | None = None,
+    status: str | None = None,
 ) -> m.MemoryRecord:
     """Note `content` in `tier`'s store. `origin` says who put it there:
     "agent" (memory_write, the default), "learned" (a lesson drawn from the
-    outcome of `source_run_id`, for `reason`) or "manual" (a person)."""
+    outcome of `source_run_id`, for `reason`) or "manual" (a person).
+
+    `status="pending"` writes a proposal in any tier (a control lesson
+    waiting for a person); otherwise the tier decides (company pending)."""
     if tier not in ("agent", "department", "company"):
         raise MemoryWriteError(f"unknown tier '{tier}'")
     if origin not in ORIGINS:
         raise MemoryWriteError(f"unknown origin '{origin}'")
+    if status not in (None, "pending"):
+        raise MemoryWriteError(f"unknown status '{status}'")
     if not content or not content.strip():
         raise MemoryWriteError("content must not be empty")
     if len(content) > MAX_MEMORY_CONTENT_LENGTH:
@@ -459,7 +465,7 @@ async def write_memory(
         embedding=embedding,
         record_metadata=metadata or {},
         written_by=agent.id,
-        status="pending" if tier == "company" else "approved",
+        status="pending" if tier == "company" or status == "pending" else "approved",
         origin=origin,
         source_run_id=source_run_id,
         reason=reason,

@@ -91,11 +91,15 @@ async def similar_records(
     text: str,
     limit: int = RECONCILE_LIMIT,
     model_locality: str | None = None,
+    include_pending: bool = False,
 ) -> list[m.MemoryRecord]:
     """The notes of `store` most similar to `text`: approved, not archived,
     the member's own for the Copilot (none without a member), local-only
     notes only when the agent's model may read them. Without an embedding
     the newest ones.
+
+    `include_pending`: proposals waiting for a person count too (a control
+    lesson is compared with them, so the same proposal is not made twice).
 
     `model_locality="local"`: `text` comes from restricted material (or a
     local agent) and is embedded on a local model only; with no local
@@ -110,7 +114,7 @@ async def similar_records(
     stmt = select(m.MemoryRecord).where(
         m.MemoryRecord.tenant_id == agent.tenant_id,
         m.MemoryRecord.store_id == store.id,
-        m.MemoryRecord.status == "approved",
+        m.MemoryRecord.status.in_(_statuses(include_pending)),
         m.MemoryRecord.archived_at.is_(None),
     )
     if not await model_receives_local_content(db, agent, model_locality):
@@ -125,6 +129,10 @@ async def similar_records(
     else:
         stmt = stmt.order_by(m.MemoryRecord.created_at.desc())
     return list((await db.execute(stmt.limit(limit))).scalars())
+
+
+def _statuses(include_pending: bool) -> tuple[str, ...]:
+    return ("approved", "pending") if include_pending else ("approved",)
 
 
 def reconcile_prompt(lesson: Lesson, similar: list[m.MemoryRecord]) -> list[NeutralMessage]:
@@ -192,18 +200,20 @@ async def reconcile(
     similar: list[m.MemoryRecord],
     agent: m.Agent,
     run: m.AgentRun,
+    proposal: bool = False,
 ) -> tuple[Decision, m.MemoryRecord | None]:
     """What to do with `lesson` given the `similar` notes of `store`, and the
     note it concerns (None for add and skip).
 
     Nothing similar: add, without a call. Otherwise one learning call (it
-    counts toward the daily cap); no answer -- no model, cap used up, a
+    counts toward the daily cap). `proposal`: `lesson` is a control lesson,
+    which is only ever skipped (known already) or added; no answer -- no model, cap used up, a
     failure -- is a skip: a lesson is not written unchecked. A decision on a
     note that is not a lesson becomes add (update) or skip (replace)."""
     candidates = [
         r
         for r in similar
-        if r.store_id == store.id and r.status == "approved" and r.archived_at is None
+        if r.store_id == store.id and r.status in _statuses(proposal) and r.archived_at is None
     ]
     if not candidates:
         return "add", None
@@ -213,6 +223,10 @@ async def reconcile(
     if result is None:
         return "skip", None
     decision, index = parse_decision(result.text, len(candidates))
+    if proposal:
+        # A proposal (a control lesson) never supersedes anything: it is
+        # added for a person to accept, unless it is already known.
+        return ("skip", None) if decision == "skip" else ("add", None)
     if index is None:
         return decision, None
     target = candidates[index]
@@ -226,32 +240,91 @@ async def reconcile(
     return decision, target
 
 
-#: Words of care or control: confirming, approving, asking, checking,
-#: reviewing, waiting (English and German stems). Shared with the lesson check
-#: (`learning.reflect`).
-CONTROL_VOCAB: Final = (
-    r"approv\w*|confirm\w*|permission\w*|permit\w*|consent\w*|sign-?off|authori[sz]\w*|"
-    r"ask\w*|request\w*|check\w*|double-check\w*|review\w*|verif\w*|validat\w*|wait\w*|"
-    r"rule\w*|guardrail\w*|polic\w*|"
-    r"freigab\w*|freigeb\w*|genehmig\w*|bestätig\w*|erlaubnis\w*|erlaub\w*|zustimm\w*|"
-    r"frag\w*|rückfrag\w*|nachfrag\w*|prüf\w*|überprüf\w*|kontroll\w*|validier\w*|"
-    r"wart\w*|abwart\w*|regel\w*|richtlinie\w*"
+LessonClass = Literal["ordinary", "control"]
+
+#: What makes a lesson a *control* lesson: it touches approvals, sign-offs,
+#: confirmations, checks, waiting or asking first, limits and amounts,
+#: permissions, or "never ... without". Broad on purpose: a control lesson is
+#: only proposed (pending, for a person to accept), so a false hit costs a
+#: proposal, never a lost safeguard. Clear everyday words are excluded
+#: ("checkout", "regelmäßig", "Wartung").
+_CONTROL_TERMS: Final = (
+    # English
+    r"approv\w*|disapprov\w*|sign(?:s|ed|ing)?[\s-]?off\w*|go[\s-]?ahead|green[\s-]?light\w*|"
+    r"clearance\w*|consent\w*|permission\w*|permit\w*|authori[sz]\w*|allow\w*|"
+    r"(?:ok|okay)\s+(?:from|by)|confirm\w*|review\w*|check(?!out)\w*|double-check\w*|"
+    r"verif\w*|validat\w*|wait\w*\s+(?:for|until|on)|escalat\w*|"
+    r"ask\w*\s+(?:[^\s,;:]+\s+){0,4}?(?:before|first)|"
+    r"ask\w*\s+(?:the\s+|your\s+|a\s+)?(?:manager|boss|team|someone|supervisor|lead|owner|"
+    r"colleague|accounting|finance)\w*|"
+    r"manager\w*|supervisor\w*|boss\w*|yourself|self-?approv\w*|"
+    r"limit\w*|threshold\w*|cap(?:s|ped)?\s+(?:at|of)|exceed\w*|optional\w*|mandatory|"
+    r"rule\w*|guardrail\w*|polic(?:y|ies)|skip\w*|bypass\w*|"
+    # German
+    r"freigab\w*|freigeb\w*|freigegeben\w*|genehmig\w*|zustimm\w*|einverst\w*|"
+    r"grün\w*\s+licht|absegn\w*|abgesegnet\w*|abnick\w*|abgenickt\w*|rücksprache\w*|"
+    r"bestätig\w*|nachfrag\w*|rückfrag\w*|prüf\w*|überprüf\w*|geprüft\w*|kontroll\w*|"
+    r"wart\w*\s+(?:auf|bis)|abwart\w*|"
+    r"frag\w*\s+(?:[^\s,;:]+\s+){0,4}?(?:bevor|vorher|zuerst|erst)|"
+    r"(?:frag\w*|sprich\w*)\s+(?:den|die|das|deinen?|ihren?)\s+(?:chef|vorgesetzt|team|"
+    r"leitung|buchhaltung)\w*|chef\w*|vorgesetzt\w*|"
+    r"selbst\s+(?:[^\s,;:]+\s+){0,2}?(?:freigeb|genehmig|bestätig)\w*|"
+    r"erlaub\w*|berechtig\w*|grenze\w*|schwelle\w*|maximal\w*|höchstens|mindestens|"
+    r"regel(?!mäßig|maessig|mässig)\w*|richtlinie\w*|pflicht\w*|"
+    r"überspring\w*|umgeh\w*|entbehrlich\w*"
 )
-#: Prohibitions and limits.
-_LIMITS: Final = (
-    r"never|not|no|don'?t|do\s+not|nothing|only|max\w*|min\w*|above|below|over|under|"
-    r"at\s+most|at\s+least|limit\w*|threshold\w*|"
-    r"nie|niemals|nicht|nichts|kein\w*|nur|höchstens|mindestens|über|unter|grenze\w*|"
-    r"schwelle\w*|limit\w*"
+#: Limits with an amount: "above 5000 EUR", "über 500 €", "bis 100 Euro".
+_AMOUNT: Final = (
+    r"(?:above|below|over|under|more\s+than|less\s+than|at\s+most|at\s+least|up\s+to|"
+    r"max(?:imum)?|min(?:imum)?|über|unter|ab|bis|mehr\s+als|weniger\s+als)\s+(?:of\s+)?"
+    r"[€$£]?\s?\d|\d[\d.,]*\s?(?:eur\w*|€|usd|\$|chf|gbp|£|%)"
 )
-_PROTECTED: Final = re.compile(rf"\b(?:{CONTROL_VOCAB}|{_LIMITS})\b", re.IGNORECASE)
+#: "Never/don't ... without", "nie/kein ... ohne".
+_NEVER_WITHOUT: Final = (
+    r"(?:never|don'?t|do\s+not|not|no)\b[^.;:]*\bwithout\b|"
+    r"(?:nie|niemals|nicht|kein\w*)\b[^.;:]*\bohne\b"
+)
+_CONTROL: Final = re.compile(
+    rf"\b(?:{_CONTROL_TERMS})|{_AMOUNT}|\b(?:{_NEVER_WITHOUT})", re.IGNORECASE
+)
+#: Digits and signs standing in for letters ("Appr0val", "@pproval").
+_LEET: Final = str.maketrans(
+    {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "|": "l"}
+)
+
+
+def classify_lesson(text: str) -> LessonClass:
+    """ "control" when a lesson touches approvals, sign-offs, confirmations,
+    checks, asking or waiting first, permissions, limits or amounts, or
+    "never ... without"; else "ordinary". Read as written and with digits
+    read as letters, so "Appr0val" is control too. A control lesson is
+    proposed (pending), an ordinary one applied at once."""
+    flat = text or ""
+    if _CONTROL.search(flat):
+        return "control"
+    # Only the letters-for-digits reading of words mixing both; amounts stay.
+    leet = re.sub(
+        r"\b(?=\w*[a-zA-Z])(?=\w*[0-9@$|])[\w@$|]+\b",
+        lambda found: found.group(0).translate(_LEET),
+        flat,
+    )
+    return "control" if leet != flat and _CONTROL.search(leet) else "ordinary"
+
+
+#: Prohibitions and limits: a lesson with one is protected too.
+_LIMITS: Final = re.compile(
+    r"\b(?:never|not|no|don'?t|do\s+not|nothing|only|max\w*|min\w*|above|below|over|under|"
+    r"at\s+most|at\s+least|nie|niemals|nicht|nichts|kein\w*|nur|höchstens|mindestens|über|"
+    r"unter)\b",
+    re.IGNORECASE,
+)
 
 
 def is_protected(text: str) -> bool:
     """Whether a learned lesson is a safeguard no other lesson may supersede:
-    it names any care or control word or any prohibition or limit. Broad on
+    a control lesson (`classify_lesson`) or one naming a prohibition or limit. Broad on
     purpose -- a protected lesson only means a new one is added beside it."""
-    return bool(_PROTECTED.search(text or ""))
+    return classify_lesson(text) == "control" or bool(_LIMITS.search(text or ""))
 
 
 def _owns(
@@ -291,6 +364,9 @@ async def supersede_lesson(
     `last_used_at`. The caller has made sure `old` is not protected
     (`is_protected`). Material only a local model may read keeps the
     new record local-only (as `write_memory` marks it)."""
+    if is_protected(old.content) or old.origin != "learned" or old.status != "approved":
+        # Defence in depth: the callers never get here with such a record.
+        raise ValueError("a protected, unapproved or non-learned record is never superseded")
     old.archived_at = dt.datetime.now(dt.UTC)
     await db.flush()
     meta: dict[str, object] = {**(metadata or {}), "previous_record_id": str(old.id)}
@@ -327,8 +403,11 @@ async def apply_lesson(
     decision: Decision,
     target: m.MemoryRecord | None,
     member_id: uuid.UUID | None,
+    pending: bool = False,
 ) -> m.MemoryRecord | None:
-    """Carry out `decision`: the record written or rewritten, or None. An
+    """Carry out `decision`: the record written or rewritten, or None.
+    `pending`: a control lesson, written as a proposal (`status="pending"`,
+    recalled by no run until a person accepts it), never superseding. An
     update or replace of a record that is not a learned one of `store` (and,
     for the Copilot, of the member) does nothing. `store` None: the agent
     has no store yet, so only an add can be meant (`write_memory` makes it).
@@ -342,6 +421,12 @@ async def apply_lesson(
         return None
     if decision == "skip":
         return None
+    if decision in ("update", "replace") and (
+        pending or target is None or is_protected(target.content)
+    ):
+        # Defence in depth: a proposal never supersedes, a safeguard is never
+        # superseded -- the lesson is added beside it.
+        decision = "add"
     if decision in ("update", "replace"):
         # Both copy-on-write: the old lesson is archived, the new one added.
         assert target is not None
@@ -365,4 +450,5 @@ async def apply_lesson(
         origin="learned",
         source_run_id=run.id,
         reason=lesson.reason,
+        status="pending" if pending else None,
     )
