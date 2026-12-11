@@ -132,6 +132,8 @@ from oc8.agent.harness.wrap_up import (
     wrap_up_reply,
 )
 from oc8.agent.http_tools import resolve_http_login
+from oc8.agent.mcp_auth import McpAuth as _McpAuth
+from oc8.agent.mcp_auth import mcp_auth as _mcp_auth
 from oc8.agent.mcp_client import open_tool_session, resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.agent.mcp_pool import never_reached_the_tool
@@ -188,7 +190,6 @@ from oc8.capas.claude_hooks.context import (
     task_created as claude_task_created,
 )
 from oc8.capas.claude_hooks.runner import DispatchResult, has_claude_hook
-from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.chat.modes import AGENT, mode_from_context
 from oc8.chat.replay import chat_replay_of, prompt_cache_key
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, in_temporary_chat
@@ -541,64 +542,6 @@ async def open_run_task(
         ),
     )
     return task
-
-
-@dataclass(frozen=True)
-class _McpAuth:
-    connection_key: str
-    tool_scopes: dict[str, Any] | None
-    value_spec: dict[str, Any] | None
-    focus_spec: dict[str, Any] | None
-    outward_tools: list[str] | None
-    guardrail_attribute_specs: list[dict[str, Any]]
-
-
-def _mcp_auth(mcp_conn: m.McpConnection) -> _McpAuth:
-    """Frame-check inputs for one connection -- scopes, value, focus, attributes."""
-    cfg = mcp_conn.config if isinstance(mcp_conn.config, dict) else {}
-    # The read/write/send classification `required_right` needs lives
-    # on the manifest's own ToolPackConnection, not this row's
-    # `scopes` column -- that column is an unrelated, list-shaped
-    # field (see `resolve_tool_pack_connection`'s docstring). Reading
-    # it here used to fail closed to "write" for every tool call
-    # whenever the row's `scopes` wasn't itself a dict, which is the
-    # common case.
-    manifest_conn = resolve_tool_pack_connection(
-        str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
-    )
-    if manifest_conn is not None and isinstance(manifest_conn.scopes, dict):
-        tool_scopes: dict[str, Any] | None = manifest_conn.scopes
-    elif isinstance(mcp_conn.scopes, dict):
-        # A connection with no manifest (plugin removed from disk, or
-        # never plugin-backed at all) that still carries an operator-
-        # supplied dict on the row itself -- `CreateMcpConnectionRequest`
-        # allows this. Kept as a fallback, not the primary path.
-        tool_scopes = mcp_conn.scopes
-    else:
-        tool_scopes = None
-    vs = cfg.get("value_spec")
-    fs = cfg.get("focus_spec")
-    ot = cfg.get("outward_tools")
-    return _McpAuth(
-        connection_key=mcp_conn.name,
-        tool_scopes=tool_scopes,
-        value_spec=vs if isinstance(vs, dict) else None,
-        focus_spec=fs if isinstance(fs, dict) else None,
-        outward_tools=ot if isinstance(ot, list) else None,
-        guardrail_attribute_specs=(
-            [
-                {
-                    "key": a.key,
-                    "datatype": a.datatype,
-                    "tools": a.tools,
-                    "extract": a.extract,
-                }
-                for a in manifest_conn.guardrail_attributes
-            ]
-            if manifest_conn is not None
-            else []
-        ),
-    )
 
 
 async def _open_mcp_session(

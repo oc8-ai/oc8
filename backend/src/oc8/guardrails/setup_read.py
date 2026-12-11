@@ -46,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.agent.http_tools import resolve_http_login
+from oc8.agent.mcp_auth import mcp_auth
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.agent.mcp_requirements import wrap_with_requirements
@@ -162,13 +163,11 @@ async def setup_read(
     """The text output of read tool `tool` of the agent's `connection`
     called with `arguments`; see the module docstring. Raises
     `SetupReadRefused` or `SetupReadFailed`."""
-    from oc8.agent.engine import _mcp_auth
-
     if agent.is_tenant_assistant:
         raise SetupReadRefused(tool)
     try:
         conn = await _connection(db, agent, connection)
-        auth = _mcp_auth(conn)
+        auth = mcp_auth(conn)
         cfg = conn.config if isinstance(conn.config, dict) else {}
         contexts = await _contexts(db, agent)
         permitted = all(

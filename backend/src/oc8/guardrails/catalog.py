@@ -455,7 +455,7 @@ async def action_catalog(
                 config=cfg,
                 tool_labels=manifest.tool_labels if manifest is not None else {},
                 guardrail_attributes=manifest.guardrail_attributes if manifest is not None else [],
-                # What the runtime extracts the amount by (`engine._mcp_auth`).
+                # What the runtime extracts the amount by (`agent.mcp_auth`).
                 value_spec=bool(cfg.get("value_spec")),
                 listing=warm_tools(row.id) if row is not None else None,
                 suggestions=manifest.selbststaendig_suggestions if manifest is not None else (),
