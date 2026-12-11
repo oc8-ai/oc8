@@ -300,3 +300,14 @@ async def test_the_mission_sha_does_not_make_the_draft_dirty(
         assert "builtin_mission_sha" in (agent.definition or {})
         again = await get_or_create_assistant(db, tenant_id=tenant)
         assert not (await draft_status(db, again)).dirty
+
+
+def test_mission_guides_the_rich_answer_components() -> None:
+    """Agent-control spec §7: the Copilot reaches for the rich layouts when
+    they help and stays prose otherwise, and uses what was attached with @."""
+    from oc8.agent.assistant import _MISSION
+
+    for key in ("render_component", "document", "status_cards", "progress_bars", "steps_flow"):
+        assert key in _MISSION
+    assert "a short answer stays a sentence" in _MISSION
+    assert "points at something with @" in _MISSION

@@ -1738,6 +1738,10 @@ _MINIMAL_PROPS: dict[str, dict[str, Any]] = {
     "data_table": {"title": "x", "columns": [{"key": "a", "label": "A"}], "rows": [{"a": "1"}]},
     "bar_chart": {"title": "x", "labels": ["a"], "series": [{"name": "s", "values": [1.0]}]},
     "line_chart": {"title": "x", "labels": ["a"], "series": [{"name": "s", "values": [1.0]}]},
+    "document": {"title": "x", "body": "# a"},
+    "status_cards": {"cards": [{"tone": "ok", "title": "x"}]},
+    "progress_bars": {"rows": [{"label": "a", "value": 1}]},
+    "steps_flow": {"steps": [{"title": "a"}]},
 }
 
 
@@ -1788,9 +1792,11 @@ def test_render_component_is_not_asked_for_a_single_figure() -> None:
 
 
 def test_render_component_stays_small() -> None:
-    """Sent with every request of every agent."""
+    """Sent with every request of every agent. Raised from 2000 when the four
+    rich-answer layouts (document, status_cards, progress_bars, steps_flow)
+    joined the catalogue (agent-control spec §7)."""
     size = len(RENDER_COMPONENT.description) + len(json.dumps(RENDER_COMPONENT.parameters))
-    assert size < 2000, size
+    assert size < 3000, size
 
 
 @pytest.mark.asyncio

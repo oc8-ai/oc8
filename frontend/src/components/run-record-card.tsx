@@ -3,6 +3,12 @@ import type { RunComponentDTO } from "@/lib/hooks";
 import { DataTable } from "@/components/run-data-table";
 import { BarChart, LineChart } from "@/components/run-chart";
 import { FollowupCard, ResponsibilityCard } from "@/components/copilot-cards";
+import {
+  DocumentBox,
+  ProgressBars,
+  StatusCards,
+  StepsFlow,
+} from "@/components/run-rich-components";
 
 interface RecordCardField {
   label: string;
@@ -79,7 +85,7 @@ export function RecordCard({ props }: { props: Record<string, unknown> }) {
 // boundary, and both are a short, compiled list.
 export const RUN_COMPONENT_REGISTRY: Record<
   string,
-  (props: { props: Record<string, unknown> }) => ReactElement
+  (props: { props: Record<string, unknown> }) => ReactElement | null
 > = {
   record_card: RecordCard,
   data_table: DataTable,
@@ -87,6 +93,10 @@ export const RUN_COMPONENT_REGISTRY: Record<
   line_chart: LineChart,
   responsibility_card: ResponsibilityCard,
   followup_card: FollowupCard,
+  document: DocumentBox,
+  status_cards: StatusCards,
+  progress_bars: ProgressBars,
+  steps_flow: StepsFlow,
 };
 
 /** The one way a run's rendered components reach the screen: each through

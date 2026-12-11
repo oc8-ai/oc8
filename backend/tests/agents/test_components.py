@@ -359,3 +359,90 @@ def test_what_the_model_is_told_is_bounded_whatever_it_sent() -> None:
     assert len(message) <= 300
     assert "x" * 41 not in message
     assert message.endswith(PROPS_SHAPE["data_table"])
+
+
+# --- rich answers (agent-control spec §7)
+
+
+def test_the_rich_answer_layouts_are_in_the_catalog() -> None:
+    from oc8.agent.components import (
+        DocumentProps,
+        ProgressBarsProps,
+        StatusCardsProps,
+        StepsFlowProps,
+    )
+
+    assert COMPONENT_CATALOG["document"] is DocumentProps
+    assert COMPONENT_CATALOG["status_cards"] is StatusCardsProps
+    assert COMPONENT_CATALOG["progress_bars"] is ProgressBarsProps
+    assert COMPONENT_CATALOG["steps_flow"] is StepsFlowProps
+
+
+def test_a_document_takes_content_as_its_body_and_keeps_markup_as_text() -> None:
+    props, ignored = validate_props(
+        "document",
+        {"title": "OPI - System Prompt", "content": "## Rolle\n<script>x</script>", "x": 1},
+    )
+    dumped = props.model_dump()
+    # Stored as text: the page renders it as markdown without raw HTML.
+    assert dumped["body"] == "## Rolle\n<script>x</script>"
+    assert ignored == ["x"]
+
+
+def test_a_document_needs_a_body() -> None:
+    with pytest.raises(ComponentPropsError, match="body"):
+        validate_props("document", {"title": "x"})
+
+
+def test_status_card_tones_are_normalised_and_unknown_ones_are_info() -> None:
+    props, _ = validate_props(
+        "status_cards",
+        {
+            "cards": [
+                {"tone": "success", "label": "Akzeptiert", "title": "Zuweisung"},
+                {"tone": "Warning", "title": "3 Unklarheiten", "subtitle": "vorher klären"},
+                {"tone": "javascript:alert(1)", "title": 5},
+                {"title": "ohne Ton", "items": [{"title": "a", "subtitle": "b"}]},
+            ]
+        },
+    )
+    cards = props.model_dump()["cards"]
+    assert [c["tone"] for c in cards] == ["ok", "warn", "info", "info"]
+    assert cards[2]["title"] == "5"
+    assert cards[3]["items"] == [{"title": "a", "subtitle": "b"}]
+
+
+def test_status_cards_hold_at_most_four() -> None:
+    with pytest.raises(ComponentPropsError):
+        validate_props("status_cards", {"cards": [{"title": str(i)} for i in range(5)]})
+
+
+def test_progress_bars_take_a_mapping_and_refuse_negative_values() -> None:
+    props, _ = validate_props(
+        "progress_bars",
+        {"title": "Tokenbedarf", "rows": {"Triage": 470, "Analyse": "520"}, "total_label": "Alle"},
+    )
+    rows = props.model_dump()["rows"]
+    assert [(r["label"], r["value"]) for r in rows] == [("Triage", 470.0), ("Analyse", 520.0)]
+    with pytest.raises(ComponentPropsError):
+        validate_props("progress_bars", {"rows": [{"label": "a", "value": -1}]})
+
+
+def test_a_steps_flow_takes_plain_text_steps_and_tinted_branches() -> None:
+    props, ignored = validate_props(
+        "steps_flow",
+        {
+            "steps": ["Triage", {"title": "Validation", "subtitle": "Zuständigkeit"}],
+            "branches": [
+                {"tone": "green", "label": "Akzeptiert", "title": "Analyse"},
+                {"tone": "yellow", "label": "Abgewiesen", "title": "Begründung", "x": 1},
+            ],
+        },
+    )
+    dumped = props.model_dump()
+    assert dumped["steps"] == [
+        {"title": "Triage", "detail": None},
+        {"title": "Validation", "detail": "Zuständigkeit"},
+    ]
+    assert [b["tone"] for b in dumped["branches"]] == ["ok", "warn"]
+    assert ignored == ["branches[].x"]

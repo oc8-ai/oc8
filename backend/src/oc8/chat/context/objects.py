@@ -46,7 +46,16 @@ from oc8 import models as m
 from oc8.agents.repo import visible_agent, visible_agents
 from oc8.approvals.repo import load_for_actor
 from oc8.authz.authority import tenant_wide_read
-from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, MANAGE, VIEW, perm
+from oc8.authz.permissions import (
+    AGENT,
+    COPILOT_USE,
+    DEPARTMENT,
+    FLOW,
+    MANAGE,
+    SKILL,
+    VIEW,
+    perm,
+)
 from oc8.authz.scope import APPROVAL_VIEW, AgentActor
 from oc8.chat.context.base import ContextPage, Viewer
 from oc8.chat.context.registry import register
@@ -534,6 +543,129 @@ class ChatSessionResolver(_Summarized):
         return list(rows.scalars())
 
 
+# ----------------------------------------------------------------------- skill
+
+
+class SkillResolver(_Summarized):
+    """A skill in the tenant's library, as `GET /skills` shows it: the
+    library is tenant-wide, so `skill:view` held tenant-wide is the whole
+    rule. An archived (soft-deleted) skill is not offered and not resolved."""
+
+    kind = "skill"
+
+    def admits(self, viewer: Viewer) -> bool:
+        return perm(SKILL, VIEW) in viewer.authority.tenant_wide
+
+    async def load(self, db: AsyncSession, tenant_id: Any, ref_id: str) -> Any | None:
+        return (
+            await db.execute(
+                select(m.Skill).where(
+                    m.Skill.id == uuid.UUID(ref_id),
+                    m.Skill.tenant_id == tenant_id,
+                    m.Skill.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+
+    async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
+        return bool(obj.tenant_id == viewer.member.tenant_id)
+
+    def ref_id(self, obj: Any) -> str:
+        return str(obj.id)
+
+    def label(self, obj: Any) -> str:
+        return str(obj.name)
+
+    async def summary(self, db: AsyncSession, obj: Any) -> str:
+        category = f" ({obj.category})" if obj.category else ""
+        return _compact(f"Skill {obj.name}{category}. {obj.description or 'No description.'}")
+
+    def deep_link(self, obj: Any) -> str | None:
+        return "/skills"
+
+    async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
+        if not self.admits(viewer):
+            return []
+        rows = await db.execute(
+            select(m.Skill)
+            .where(
+                m.Skill.tenant_id == viewer.member.tenant_id,
+                m.Skill.deleted_at.is_(None),
+                m.Skill.name.icontains(query, autoescape=True),
+            )
+            .order_by(m.Skill.name)
+            .limit(limit)
+        )
+        return list(rows.scalars())
+
+
+# ------------------------------------------------------------------------ flow
+
+
+class FlowResolver(_Summarized):
+    """A published, not archived flow, as `GET /flows` lists it: `flow:view`
+    held tenant-wide. The summary names its stages, never a run's data."""
+
+    kind = "flow"
+
+    def admits(self, viewer: Viewer) -> bool:
+        return perm(FLOW, VIEW) in viewer.authority.tenant_wide
+
+    async def load(self, db: AsyncSession, tenant_id: Any, ref_id: str) -> Any | None:
+        return (
+            await db.execute(
+                select(m.Flow).where(
+                    m.Flow.id == uuid.UUID(ref_id),
+                    m.Flow.tenant_id == tenant_id,
+                    m.Flow.archived_at.is_(None),
+                    m.Flow.current_version_id.is_not(None),
+                )
+            )
+        ).scalar_one_or_none()
+
+    async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
+        return bool(obj.tenant_id == viewer.member.tenant_id)
+
+    def ref_id(self, obj: Any) -> str:
+        return str(obj.id)
+
+    def label(self, obj: Any) -> str:
+        return str(obj.name)
+
+    async def summary(self, db: AsyncSession, obj: Any) -> str:
+        version = await db.get(m.FlowVersion, obj.current_version_id)
+        spec = version.spec if version is not None and isinstance(version.spec, dict) else {}
+        raw = spec.get("stages")
+        stages: list[Any] = raw if isinstance(raw, list) else []
+        names = [
+            str(st.get("id") or st.get("name"))
+            for st in stages
+            if isinstance(st, dict) and (st.get("id") or st.get("name"))
+        ][:12]
+        semver = f" v{version.semver}" if version is not None else ""
+        stage_text = f" Stages: {', '.join(names)}." if names else ""
+        return _compact(f"Flow {obj.name}{semver}.{stage_text}")
+
+    def deep_link(self, obj: Any) -> str | None:
+        return "/flows"
+
+    async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
+        if not self.admits(viewer):
+            return []
+        rows = await db.execute(
+            select(m.Flow)
+            .where(
+                m.Flow.tenant_id == viewer.member.tenant_id,
+                m.Flow.archived_at.is_(None),
+                m.Flow.current_version_id.is_not(None),
+                m.Flow.name.icontains(query, autoescape=True),
+            )
+            .order_by(m.Flow.name)
+            .limit(limit)
+        )
+        return list(rows.scalars())
+
+
 for _resolver in (
     AgentResolver(),
     DepartmentResolver(),
@@ -541,5 +673,7 @@ for _resolver in (
     ApprovalResolver(),
     ResponsibilityResolver(),
     ChatSessionResolver(),
+    SkillResolver(),
+    FlowResolver(),
 ):
     register(_resolver)

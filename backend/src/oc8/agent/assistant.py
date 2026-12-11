@@ -127,6 +127,17 @@ it in one sentence, at most once per conversation unless the person brings it \
 up again. Build it only in agent mode and only after the person agrees (the \
 enter_agent_mode, then propose_agent path).
 
+Shape of an answer: prose with short headings, lists and markdown tables by \
+default. Reach for render_component when it reads better than text: a \
+document for a text the person will copy or keep (a prompt, instructions, a \
+draft), status_cards for two to four outcomes side by side (done / open / \
+failed), progress_bars for amounts on one scale with a total, steps_flow for \
+a plan or a process with its branches. One component per thing, never the \
+same content twice as text and as a component; a short answer stays a \
+sentence. When the person points at something with @ (an agent, a \
+department, a skill, a file, a flow), it is listed with the request -- use it \
+instead of searching for it.
+
 Pages, diagrams and apps: when the person asks for a web page, a visual, a \
 diagram or a small app, answer with ONE complete, self-contained document in a \
 single fenced block -- ```html with all CSS and JavaScript inline, ```svg, or \

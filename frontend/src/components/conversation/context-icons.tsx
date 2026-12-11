@@ -12,6 +12,8 @@ import {
   ListChecks,
   MessageSquare,
   Play,
+  Sparkles,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 
@@ -26,6 +28,8 @@ export const KIND_ICONS: Record<string, LucideIcon> = {
   approval: CheckSquare,
   responsibility: ListChecks,
   chat_session: MessageSquare,
+  skill: Sparkles,
+  flow: Workflow,
 };
 
 /** The icon for `kind`, a book for one this build does not know yet. */
@@ -55,6 +59,10 @@ export function kindLabel(kind: string, t: (en: string, de?: string) => string):
       return t("Responsibility", "Aufgabe");
     case "chat_session":
       return t("Chat", "Chat");
+    case "skill":
+      return t("Skill", "Skill");
+    case "flow":
+      return t("Flow", "Flow");
     default:
       return kind;
   }

@@ -704,3 +704,60 @@ def test_a_release_by_a_message_source_alone_is_not_called_pinned() -> None:
     text = manifest_text(manifest)
     assert "Knowledge the operator pinned" not in text
     assert "Website" in text and "search_knowledge" in text
+
+
+async def test_at_refs_reach_the_task_under_the_senders_rights(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """The composer's @ (agent-control spec §7): an agent, a department, a
+    skill and a flow attached to a message are resolved with the SENDER's
+    rights and named to the run as fenced summaries; what the sender may not
+    see (a member without skill:view / flow:view) never reaches it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, member, session = await _chat(db, tenant)
+        skill = m.Skill(tenant_id=tenant, name="Ticket triage", description="Sort tickets")
+        flow = m.Flow(tenant_id=tenant, name="Onboarding")
+        db.add_all([skill, flow])
+        await db.flush()
+        version = m.FlowVersion(
+            tenant_id=tenant,
+            flow_id=flow.id,
+            semver="1.0.0",
+            spec={"stages": [{"id": "kickoff"}]},
+            artifact_hash=b"x",
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+        await db.flush()
+        refs = [
+            {"kind": "agent", "id": str(agent.id)},
+            {"kind": "department", "id": str(agent.department_id)},
+            {"kind": "skill", "id": str(skill.id)},
+            {"kind": "flow", "id": str(flow.id)},
+        ]
+        admin = await viewer_for_member(db, member, token_role="org_admin")
+        full = await build_manifest(db, viewer=admin, message_refs=refs, session=session)
+        assert [e["kind"] for e in full.entries] == ["agent", "department", "skill", "flow"]
+        text = manifest_text(full)
+        assert _fenced_everywhere(text, "Sort tickets")
+        assert _fenced_everywhere(text, "kickoff")
+        plain = await viewer_for_member(db, member, token_role="member")
+        narrow = await build_manifest(db, viewer=plain, message_refs=refs, session=session)
+        assert {e["kind"] for e in narrow.entries} <= {"agent", "department"}
+        assert "Sort tickets" not in manifest_text(narrow)
+
+        msg, run = await send_message(
+            db,
+            session=session,
+            tenant_id=tenant,
+            message="use the triage skill",
+            context_refs=[{"kind": "skill", "id": str(skill.id)}],
+            originating_operator="admin",
+            operator_role="org_admin",
+            acting_member=member,
+        )
+    assert msg.context_refs == [{"kind": "skill", "id": str(skill.id), "label": "Ticket triage"}]
+    assert run is not None
+    assert "Sort tickets" in run.context["task"]

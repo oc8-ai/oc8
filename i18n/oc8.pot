@@ -1640,6 +1640,9 @@ msgstr ""
 msgid "Chat"
 msgstr ""
 
+msgid "Chat directly"
+msgstr ""
+
 msgid "Chat files the code can read (read-only, in its working folder)"
 msgstr ""
 
@@ -2082,6 +2085,9 @@ msgid "Copy answer"
 msgstr ""
 
 msgid "Copy code"
+msgstr ""
+
+msgid "Copy document"
 msgstr ""
 
 msgid "Copy link"
@@ -3138,6 +3144,9 @@ msgid "Display name (optional)"
 msgstr ""
 
 msgid "Do a first test run and tell me briefly what you did."
+msgstr ""
+
+msgid "Document"
 msgstr ""
 
 msgid "Documents"
@@ -5933,6 +5942,9 @@ msgstr ""
 msgid "Open batch"
 msgstr ""
 
+msgid "Open full view"
+msgstr ""
+
 msgid "Open guardrails →"
 msgstr ""
 
@@ -6054,6 +6066,9 @@ msgid "Outbound mail — password reset, email confirmation — is sent through 
 msgstr ""
 
 msgid "Outcome"
+msgstr ""
+
+msgid "Outcomes"
 msgstr ""
 
 msgid "Output"
@@ -6333,6 +6348,9 @@ msgid "Please name the kind of record, e.g. account.move"
 msgstr ""
 
 msgid "Plugin setup failed."
+msgstr ""
+
+msgid "Point at"
 msgstr ""
 
 msgid "Preference router"
@@ -7692,6 +7710,9 @@ msgid "Since creation"
 msgstr ""
 
 msgid "site user without directory id"
+msgstr ""
+
+msgid "Skill"
 msgstr ""
 
 msgid "Skill assigned"

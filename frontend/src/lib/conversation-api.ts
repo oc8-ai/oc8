@@ -356,6 +356,8 @@ export interface ContextItem {
   hint?: string;
   /** False for a data source that is not connected ("Connect"). */
   connected?: boolean;
+  /** Picked with `@` (shown as a mention chip); sent like any other ref. */
+  mention?: boolean;
 }
 
 /** One `GET /chat/context/search` hit. */

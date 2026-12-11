@@ -32,14 +32,14 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
   const rows = asRows(props.rows);
 
   return (
-    <section className="rounded-lg border border-border bg-background/40 p-3 text-sm">
-      {title && <div className="mb-2 font-medium">{title}</div>}
+    <section className="overflow-hidden rounded-2xl border border-border bg-card text-sm">
+      {title && <div className="px-3.5 pb-1 pt-3 font-semibold">{title}</div>}
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-xs">
+        <table className="w-full border-collapse">
           <thead>
-            <tr className="border-b border-border text-left text-muted-foreground">
+            <tr className="border-b border-border text-left text-xs text-muted-foreground">
               {columns.map((c) => (
-                <th key={c.key} className="whitespace-nowrap px-2 py-1.5 font-medium">
+                <th key={c.key} className="whitespace-nowrap px-3.5 py-2 font-semibold">
                   {c.label}
                 </th>
               ))}
@@ -49,7 +49,7 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
             {rows.map((row, i) => (
               <tr key={i} className="border-b border-border/50 last:border-0">
                 {columns.map((c) => (
-                  <td key={c.key} className="whitespace-nowrap px-2 py-1.5">
+                  <td key={c.key} className="whitespace-nowrap px-3.5 py-2 tabular-nums">
                     {row[c.key] ?? ""}
                   </td>
                 ))}
@@ -58,7 +58,11 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
           </tbody>
         </table>
       </div>
-      {caption && <div className="mt-2 text-[11px] text-muted-foreground">{caption}</div>}
+      {caption && (
+        <div className="border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">
+          {caption}
+        </div>
+      )}
     </section>
   );
 }

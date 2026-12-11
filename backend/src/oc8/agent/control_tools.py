@@ -938,15 +938,19 @@ SEARCH_MEMORY = NeutralTool(
 )
 
 _TEXT = {"type": "string"}
+_OBJECTS = {"type": "array", "items": {"type": "object"}}
 RENDER_COMPONENT = NeutralTool(
     name="render_component",
     description=(
         "Show the person a table, a chart or a record card in the chat. For "
         "a table with several rows, a chart, or one record they will want to "
         "look at (a deal, a ticket, an order) -- use it instead of a markdown "
-        "table. A single figure or a one-line fact is answered in plain text, "
-        "without this tool. `props` per component_key, optional ones in "
-        "brackets -- "
+        "table. Also: document for a text they will copy (a prompt, a draft), "
+        "status_cards for 2-4 outcomes side by side, progress_bars for "
+        "amounts on one scale, steps_flow for a plan or process. A single "
+        "figure or a one-line fact is answered in plain text, without this "
+        "tool; an explanation stays prose. `props` per component_key, "
+        "optional ones in brackets -- "
         + "; ".join(f"{key}: {shape}" for key, shape in PROPS_SHAPE.items())
         + ". Only use data you already obtained through a real tool call "
         "earlier in this conversation -- never invent or reuse stale values, "
@@ -982,8 +986,15 @@ RENDER_COMPONENT = NeutralTool(
                     "link_label": _TEXT,
                     "link_url": _TEXT,
                     "columns": {"type": "array", "items": _TEXT},
-                    "rows": {"type": "array", "items": {"type": "object"}},
+                    "rows": _OBJECTS,
                     "caption": _TEXT,
+                    "body": _TEXT,
+                    "cards": _OBJECTS,
+                    "unit": _TEXT,
+                    "max": {"type": "number"},
+                    "total_label": _TEXT,
+                    "steps": _OBJECTS,
+                    "branches": _OBJECTS,
                     "labels": {"type": "array", "items": _TEXT},
                     "series": {
                         "type": "array",

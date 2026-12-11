@@ -210,6 +210,21 @@
   --sidebar-border: rgba(20, 40, 90, 0.1);
   --sidebar-ring: #7a4dff;
   --dot-grid-color: rgba(11, 16, 32, 0.08); /* doc: --dot-grid-color (light) */
+  /* Rich answers (agent-control spec §7): status cards and flow branches,
+     after the member-approved demo (oc8-chat-farbdemo.html). Text on each
+     background is AA. */
+  --tone-ok-bg: #e2f5ec;
+  --tone-ok-fg: #1c7a4a;
+  --tone-ok-pill: rgba(28, 122, 74, 0.12);
+  --tone-warn-bg: #fcf2db;
+  --tone-warn-fg: #8a6212;
+  --tone-warn-pill: rgba(138, 98, 18, 0.12);
+  --tone-info-bg: #e6eeff;
+  --tone-info-fg: #1d4fc4;
+  --tone-info-pill: rgba(29, 79, 196, 0.12);
+  --tone-error-bg: #fde8e8;
+  --tone-error-fg: #b42318;
+  --tone-error-pill: rgba(180, 35, 24, 0.1);
 }
 
 .dark {
@@ -258,6 +273,18 @@
   --sidebar-border: rgba(160, 180, 255, 0.1);
   --sidebar-ring: #7a4dff;
   --dot-grid-color: rgba(255, 255, 255, 0.06); /* doc: --dot-grid-color (dark) */
+  --tone-ok-bg: #1d3832;
+  --tone-ok-fg: #6fdcb4;
+  --tone-ok-pill: rgba(0, 0, 0, 0.18);
+  --tone-warn-bg: #3a3324;
+  --tone-warn-fg: #f2c768;
+  --tone-warn-pill: rgba(0, 0, 0, 0.16);
+  --tone-info-bg: #22304d;
+  --tone-info-fg: #8fb3ff;
+  --tone-info-pill: rgba(0, 0, 0, 0.18);
+  --tone-error-bg: #3d2326;
+  --tone-error-fg: #ff9b94;
+  --tone-error-pill: rgba(0, 0, 0, 0.18);
 }
 
 @layer base {
@@ -521,10 +548,19 @@
     font-size: 0.85rem;
     line-height: 1.6;
   }
+  /* A quote reads as a callout: a soft tinted box with a brand edge. */
   & blockquote {
-    border-left: 3px solid var(--border);
-    padding-left: 1em;
-    color: var(--muted-foreground);
+    border-left: 3px solid var(--primary);
+    background: var(--tone-info-bg);
+    border-radius: 0 10px 10px 0;
+    padding: 0.6em 1em;
+    color: var(--foreground);
+  }
+  & blockquote > * + * {
+    margin-top: 0.5em;
+  }
+  & td {
+    font-variant-numeric: tabular-nums;
   }
   & hr {
     border-top: 1px solid var(--border);
