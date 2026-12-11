@@ -10,6 +10,8 @@ import {
   STAGE_OUTCOMES,
   nextStageId,
   newStageDraft,
+  repeatBackToOptions,
+  roundSet,
   stageEdges,
   topoSort,
   type StageDraft,
@@ -52,9 +54,20 @@ export interface GraphEdge {
   kind: "after" | "repeat";
 }
 
-/** Why a connection or rename is refused; `refusalMessage` words it. */
-export type ConnectRefusal = "unknown" | "self" | "outcome" | "source_id" | "exists" | "cycle";
+/** Why a connection or rename is refused, or what a disconnect also did;
+ *  `refusalMessage` words it. */
+export type ConnectRefusal =
+  | "unknown"
+  | "self"
+  | "outcome"
+  | "source_id"
+  | "exists"
+  | "cycle"
+  | "repeat_overlap";
 export type RenameRefusal = "id_taken";
+/** A repeat rule went with the edge: its stage no longer waits for its
+ *  `back_to` (the server refuses such a rule). */
+export type DisconnectNotice = "repeat_removed";
 
 export const NODE_WIDTH = 240;
 export const NODE_HEIGHT = 96;
@@ -176,14 +189,44 @@ export function connect<D extends Draft>(
   outcome: string,
   targetKey: string,
 ): { draft: D } | { refusal: ConnectRefusal } {
-  const refusal = connectRefusal(draft.stages, sourceKey, outcome, targetKey);
+  const result = tryConnect(draft.stages, sourceKey, outcome, targetKey);
+  return "refusal" in result ? result : { draft: { ...draft, stages: result.stages } };
+}
+
+/** The stages two or more valid repeat rules would run again: the server
+ *  refuses repeats that share a stage (`_check_repeats`). */
+function sharedRoundMembers(stages: StageDraft[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  stages.forEach((s, i) => {
+    if (!s.repeat || !repeatBackToOptions(stages, i).includes(s.repeat.backTo)) return;
+    for (const member of roundSet(stages, i)) {
+      if (seen.has(member)) shared.add(member);
+      seen.add(member);
+    }
+  });
+  return shared;
+}
+
+function tryConnect(
+  stages: StageDraft[],
+  sourceKey: string,
+  outcome: string,
+  targetKey: string,
+): { stages: StageDraft[] } | { refusal: ConnectRefusal } {
+  const refusal = connectRefusal(stages, sourceKey, outcome, targetKey);
   if (refusal) return { refusal };
-  const source = draft.stages.find((s) => s.key === sourceKey)!;
+  const source = stages.find((s) => s.key === sourceKey)!;
   const entry = `${source.id}.${outcome}`;
-  const stages = draft.stages.map((s) =>
-    s.key === targetKey ? { ...s, after: [...s.after, entry] } : s,
+  const next = normalizeDraft(
+    stages.map((s) => (s.key === targetKey ? { ...s, after: [...s.after, entry] } : s)),
   );
-  return { draft: { ...draft, stages: normalizeDraft(stages) } };
+  // Only an overlap this edge makes: one already there is flowProblems' to show.
+  const before = sharedRoundMembers(stages);
+  if ([...sharedRoundMembers(next)].some((id) => !before.has(id))) {
+    return { refusal: "repeat_overlap" };
+  }
+  return { stages: next };
 }
 
 /** Whether `connect` would take this connection (React Flow's check while
@@ -194,13 +237,28 @@ export function isValidConnection(
 ): boolean {
   const { source, sourceHandle, target } = connection;
   if (!source || !sourceHandle || !target) return false;
-  return connectRefusal(draft.stages, source, sourceHandle, target) === null;
+  return !("refusal" in tryConnect(draft.stages, source, sourceHandle, target));
 }
 
-/** Remove one edge by its id: an `after` entry, or a stage's repeat rule. */
-export function disconnect<D extends Draft>(draft: D, edgeId: string): D {
+/** The keys of the stages whose repeat rule goes back to a stage they wait
+ *  for, as the server requires. */
+function soundRepeats(stages: StageDraft[]): Set<string> {
+  return new Set(
+    stages
+      .filter((s, i) => s.repeat && repeatBackToOptions(stages, i).includes(s.repeat.backTo))
+      .map((s) => s.key),
+  );
+}
+
+/** Remove one edge by its id: an `after` entry, or a stage's repeat rule.
+ *  A repeat rule whose stage no longer waits for its `back_to` goes too,
+ *  with the notice `repeat_removed`. */
+export function disconnect<D extends Draft>(
+  draft: D,
+  edgeId: string,
+): { draft: D; notice?: DisconnectNotice } {
   const edge = graphEdges(draft.stages).find((e) => e.id === edgeId);
-  if (!edge) return draft;
+  if (!edge) return { draft };
   const stages = draft.stages.map((s) => {
     if (edge.kind === "repeat") return s.key === edge.source ? { ...s, repeat: null } : s;
     if (s.key !== edge.target) return s;
@@ -208,7 +266,19 @@ export function disconnect<D extends Draft>(draft: D, edgeId: string): D {
     const entry = `${source.id}.${edge.sourceHandle}`;
     return { ...s, after: s.after.filter((a) => a !== entry) };
   });
-  return { ...draft, stages: normalizeDraft(stages) };
+  const next = normalizeDraft(stages);
+  const sound = soundRepeats(next);
+  // Rules sound before and unsound now; not the one this disconnect removed.
+  const kept = new Set(next.filter((s) => s.repeat).map((s) => s.key));
+  const cut = [...soundRepeats(draft.stages)].filter((key) => kept.has(key) && !sound.has(key));
+  if (cut.length === 0) return { draft: { ...draft, stages: next } };
+  return {
+    draft: {
+      ...draft,
+      stages: next.map((s) => (cut.includes(s.key) ? { ...s, repeat: null } : s)),
+    },
+    notice: "repeat_removed",
+  };
 }
 
 /** Remove a stage, every `after` entry naming it and every repeat rule going
@@ -325,7 +395,10 @@ export function autoLayout(draft: Draft): Layout {
 }
 
 /** Why a connection or rename was refused, in the person's words. */
-export function refusalMessage(code: ConnectRefusal | RenameRefusal, t: Tr): string {
+export function refusalMessage(
+  code: ConnectRefusal | RenameRefusal | DisconnectNotice,
+  t: Tr,
+): string {
   switch (code) {
     case "unknown":
       return t("That stage no longer exists.", "Diese Stufe gibt es nicht mehr.");
@@ -350,6 +423,16 @@ export function refusalMessage(code: ConnectRefusal | RenameRefusal, t: Tr): str
       return t(
         "That would make a loop: the stage already runs before this one. Use a repeat rule to go back.",
         "Das ergäbe eine Schleife: Die Stufe läuft schon vor dieser. Nutze eine Wiederholung, um zurückzugehen.",
+      );
+    case "repeat_overlap":
+      return t(
+        "Then two repeats would run the same stage again; repeats must not share stages.",
+        "Dann würden zwei Wiederholungen dieselbe Stufe erneut ausführen; Wiederholungen dürfen keine Stufen teilen.",
+      );
+    case "repeat_removed":
+      return t(
+        "The repeat rule went too: its stage no longer waits for the stage it went back to.",
+        "Die Wiederholung wurde mit entfernt: Ihre Stufe wartet nicht mehr auf die Stufe, zu der sie zurückging.",
       );
     case "id_taken":
       return t("Another stage already has this id.", "Eine andere Stufe hat diese ID schon.");

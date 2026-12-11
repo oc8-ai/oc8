@@ -102,6 +102,24 @@ describe("connect", () => {
     ).toBe(false);
   });
 
+  it("refuses a connection that makes two repeats share a stage", () => {
+    const b = stage("b", "approval", ["a.completed"]);
+    b.repeat = { backTo: "a", when: "rejected", max: 2 };
+    const d = stage("d", "approval", ["c.completed"]);
+    d.repeat = { backTo: "c", when: "rejected", max: 2 };
+    const draft: Draft = { stages: [stage("a"), b, stage("c"), d] };
+    const [a, , c] = draft.stages;
+    // d would wait for a too: both repeats would run d again.
+    expect(connect(draft, a.key, "completed", d.key)).toEqual({ refusal: "repeat_overlap" });
+    expect(connect(draft, a.key, "completed", c.key)).toEqual({ refusal: "repeat_overlap" });
+    expect(
+      isValidConnection(draft, { source: a.key, sourceHandle: "completed", target: c.key }),
+    ).toBe(false);
+    // Outside both round sets is fine.
+    const e = addStage(draft, "handoff");
+    expect("draft" in connect(e.draft, b.key, "approved", e.key)).toBe(true);
+  });
+
   it("refuses a self-loop", () => {
     const draft: Draft = { stages: [stage("a")] };
     const key = draft.stages[0].key;
@@ -129,7 +147,17 @@ describe("connect", () => {
   });
 
   it("explains every refusal in words", () => {
-    const codes: ConnectRefusal[] = ["unknown", "self", "outcome", "source_id", "exists", "cycle"];
+    const codes = [
+      "unknown",
+      "self",
+      "outcome",
+      "source_id",
+      "exists",
+      "cycle",
+      "repeat_overlap",
+      "repeat_removed",
+      "id_taken",
+    ] as const;
     const de = (_en: string, de: string) => de;
     for (const code of codes) {
       expect(refusalMessage(code, t)).toMatch(/\w{3}/);
@@ -139,6 +167,27 @@ describe("connect", () => {
 });
 
 describe("disconnect", () => {
+  it("removes a repeat rule whose path back it cuts, with a notice", () => {
+    const rule = stage("c", "approval", ["b.completed"]);
+    rule.repeat = { backTo: "a", when: "rejected", max: 2 };
+    const draft: Draft = { stages: [stage("a"), stage("b", "handoff", ["a.completed"]), rule] };
+    const cut = graphEdges(draft.stages).find((e) => e.target === draft.stages[1].key)!;
+    const result = disconnect(draft, cut.id);
+    expect(result.notice).toBe("repeat_removed");
+    expect(byId(result.draft, "c").repeat).toBeNull();
+    expect(byId(result.draft, "b").after).toEqual([]);
+  });
+
+  it("keeps a repeat rule that still has a path back", () => {
+    const rule = stage("c", "approval", ["b.completed", "a.completed"]);
+    rule.repeat = { backTo: "a", when: "rejected", max: 2 };
+    const draft: Draft = { stages: [stage("a"), stage("b", "handoff", ["a.completed"]), rule] };
+    const cut = graphEdges(draft.stages).find((e) => e.target === draft.stages[1].key)!;
+    const result = disconnect(draft, cut.id);
+    expect(result.notice).toBeUndefined();
+    expect(byId(result.draft, "c").repeat?.backTo).toBe("a");
+  });
+
   it("removes one edge and keeps the rest", () => {
     let draft: Draft = {
       stages: [stage("a"), stage("b"), stage("c", "handoff", ["a.completed", "b.completed"])],
@@ -146,14 +195,17 @@ describe("disconnect", () => {
     const edge = graphEdges(draft.stages).find(
       (e) => e.sourceHandle === "completed" && e.source === draft.stages[0].key,
     )!;
-    draft = disconnect(draft, edge.id);
+    const result = disconnect(draft, edge.id);
+    expect(result.notice).toBeUndefined();
+    draft = result.draft;
     expect(byId(draft, "c").after).toEqual(["b.completed"]);
   });
 
   it("removes a repeat rule through its edge", () => {
     const rule = stage("b", "approval", ["a.completed"]);
     rule.repeat = { backTo: "a", when: "rejected", max: 2 };
-    const draft = disconnect({ stages: [stage("a"), rule] }, `repeat:${rule.key}`);
+    const { draft, notice } = disconnect({ stages: [stage("a"), rule] }, `repeat:${rule.key}`);
+    expect(notice).toBeUndefined();
     expect(byId(draft, "b").repeat).toBeNull();
   });
 });
