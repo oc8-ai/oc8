@@ -461,6 +461,7 @@ export function FlowEditor({
               departments={departments}
               takenIds={takenIds}
               publishing={pub.publishing}
+              blocked={problems.length}
               onChange={(over) => editor.updateFlow(over, typingKey("flow"))}
               onSaveAsNew={flowId ? (id) => void pub.saveAsNew(id) : undefined}
             />

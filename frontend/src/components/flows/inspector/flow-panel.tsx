@@ -27,6 +27,7 @@ export function FlowPanel({
   departments,
   takenIds,
   publishing,
+  blocked,
   onChange,
   onSaveAsNew,
 }: {
@@ -39,6 +40,8 @@ export function FlowPanel({
   /** The ids of the tenant's flows, which a new flow cannot take. */
   takenIds: Set<string>;
   publishing: boolean;
+  /** How many problems keep the draft from publishing, under any id. */
+  blocked: number;
   onChange: (over: {
     id?: string;
     name?: string;
@@ -102,7 +105,13 @@ export function FlowPanel({
         />
       </label>
       {onSaveAsNew && (
-        <SaveAsNew current={id} takenIds={takenIds} publishing={publishing} onSave={onSaveAsNew} />
+        <SaveAsNew
+          current={id}
+          takenIds={takenIds}
+          publishing={publishing}
+          blocked={blocked}
+          onSave={onSaveAsNew}
+        />
       )}
     </div>
   );
@@ -113,11 +122,13 @@ function SaveAsNew({
   current,
   takenIds,
   publishing,
+  blocked,
   onSave,
 }: {
   current: string;
   takenIds: Set<string>;
   publishing: boolean;
+  blocked: number;
   onSave: (id: string) => void;
 }) {
   const t = useT();
@@ -145,7 +156,7 @@ function SaveAsNew({
       className="grid gap-1.5 rounded-md border border-border p-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (id && !problem) onSave(id);
+        if (id && !problem && blocked === 0) onSave(id);
       }}
     >
       <label className="grid gap-1.5">
@@ -172,10 +183,16 @@ function SaveAsNew({
       <div className="flex gap-1.5">
         <button
           type="submit"
-          disabled={!id || problem !== null || publishing}
+          disabled={!id || problem !== null || blocked > 0 || publishing}
+          aria-describedby="flow-problems"
           className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
         >
-          {t("Publish as new flow", "Als neuen Flow veröffentlichen")}
+          {blocked > 0
+            ? t(
+                `Publish as new flow (${blocked} to fix)`,
+                `Als neuen Flow veröffentlichen (${blocked} zu beheben)`,
+              )
+            : t("Publish as new flow", "Als neuen Flow veröffentlichen")}
         </button>
         <button
           type="button"

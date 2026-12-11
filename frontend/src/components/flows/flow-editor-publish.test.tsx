@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FlowEditor } from "@/components/flows/flow-editor";
 import { flowDraftKey, writeFlowDraft } from "@/components/flows/flow-local-draft";
 import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-flow-editor";
-import { LOCAL_DRAFT_DELAY_MS } from "@/components/flows/use-flow-publish";
+import { FREE_VERSION_TRIES, LOCAL_DRAFT_DELAY_MS } from "@/components/flows/use-flow-publish";
 import { api, ApiError, endLocalSession } from "@/lib/api";
 import { allowFlowDrafts } from "@/lib/flow-draft-storage";
 import { EVERY_FIELD } from "@/test/flow-every-field-spec";
@@ -61,7 +61,7 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
-let flows: { id: string; name: string }[] = [];
+let flows: { id: string; name: string; semver?: string; versionCount?: number }[] = [];
 
 beforeEach(() => {
   localStorage.clear();
@@ -187,6 +187,72 @@ describe("Publishing from the editor", () => {
     expect(stored()).toMatchObject({ draft: { event: "lead.won" }, baseSemver: "1.0.4" });
     expect(field("Trigger event").value).toBe("lead.won");
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("takes the next free version when an older version holds the one computed", async () => {
+    // The flow is still at 1.0.4 with 5 versions: a reload would not help.
+    flows = [{ id: "f1", name: "offer", semver: "1.0.4", versionCount: 5 }];
+    vi.mocked(api.post)
+      .mockRejectedValueOnce(
+        new ApiError("x", 400, { detail: "flow version 1.0.5 already exists" }),
+      )
+      .mockRejectedValueOnce(
+        new ApiError("x", 400, { detail: "flow version 1.0.6 already exists" }),
+      )
+      .mockResolvedValueOnce({ id: "v8", flowId: "f1", name: "offer", semver: "1.0.7" });
+    edit();
+    await node("order");
+    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    fireEvent.click(publishButton());
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("Published version 1.0.7", expect.anything()),
+    );
+    expect([0, 1, 2].map((i) => posted(i).spec.version)).toEqual(["1.0.5", "1.0.6", "1.0.7"]);
+    expect(screen.queryByText(/changed by someone else/)).toBeNull();
+    expect(localStorage.getItem(KEY)).toBeNull();
+    await waitFor(() => expect(publishButton().textContent).toContain("Publish 1.0.8"));
+  });
+
+  it("gives up after a few taken versions and shows the server's message", async () => {
+    flows = [{ id: "f1", name: "offer", semver: "1.0.4", versionCount: 5 }];
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError("flow version already exists", 400, {
+        detail: "flow version 1.0.5 already exists",
+      }),
+    );
+    edit();
+    await node("order");
+    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    fireEvent.click(publishButton());
+    expect(await screen.findByText("flow version already exists")).toBeTruthy();
+    expect(api.post).toHaveBeenCalledTimes(1 + FREE_VERSION_TRIES);
+    expect(posted(FREE_VERSION_TRIES).spec.version).toBe("1.0.10");
+    expect(screen.queryByText(/changed by someone else/)).toBeNull();
+    expect(stored()).toMatchObject({ draft: { event: "lead.won" } });
+  });
+
+  it("holds publishing while a stage reads one that was deleted", async () => {
+    const stages = EVERY_FIELD.stages as { id: string }[];
+    edit(
+      {
+        semver: "1.4.2",
+        versionCount: 3,
+        publishedIds: stages.map((s) => s.id),
+        savedLayout: null,
+      },
+      editorDraftFromSpec(EVERY_FIELD, null),
+    );
+    fireEvent.click(await node("assess"));
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    await waitFor(() => expect(screen.queryByTestId("graph-stage-assess")).toBeNull());
+    expect(
+      within(screen.getByTestId("flow-problems")).getByText(
+        /\{\{stages\.assess\.result\.risk\}\} reads stage 'assess', which does not exist/,
+      ),
+    ).toBeTruthy();
+    expect(publishButton().disabled).toBe(true);
+    fireEvent.click(publishButton());
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   it("lets the second of two tabs publishing one flow keep its draft", async () => {
@@ -319,6 +385,25 @@ describe("Save as new flow", () => {
     expect(posted().layout).toEqual(saved);
     // The edit went into the new flow: nothing is left to restore here.
     expect(localStorage.getItem(KEY)).toBeNull();
+  });
+});
+
+describe("Save as new flow while there is something to fix", () => {
+  it("holds the new flow's publish too, saying how much", async () => {
+    const initial = opened();
+    initial.stages = initial.stages.map((s) =>
+      s.id === "order" ? { ...s, handoff: { ...s.handoff, toDepartmentId: "" } } : s,
+    );
+    edit({}, initial);
+    await node("order");
+    fireEvent.click(within(inspector()).getByRole("button", { name: "Save as new flow…" }));
+    fireEvent.change(field("New flow id"), { target: { value: "offer-b2b" } });
+    const submit = within(inspector()).getByRole("button", {
+      name: "Publish as new flow (1 to fix)",
+    }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.submit(submit.closest("form")!);
+    expect(api.post).not.toHaveBeenCalled();
   });
 });
 

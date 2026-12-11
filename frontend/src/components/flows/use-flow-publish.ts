@@ -2,6 +2,7 @@
 // version bump, the layout sent along, the publish that lost a race, the
 // local autosave with its restore offer, and the warning on leaving.
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -14,10 +15,10 @@ import {
   writeFlowDraft,
 } from "@/components/flows/flow-local-draft";
 import type { EditorDraft } from "@/components/flows/use-flow-editor";
-import { ApiError } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { flowDraftsHeld } from "@/lib/flow-draft-storage";
 import { describeFlowRefusal, type FlowRefusal } from "@/lib/flows";
-import { usePublishFlow } from "@/lib/hooks";
+import { usePublishFlow, type FlowListDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
 /** How long the draft waits after an edit before it is kept locally. */
@@ -45,6 +46,10 @@ export function isVersionTaken(error: unknown): boolean {
     /^flow version .+ already exists$/.test(detail)
   );
 }
+
+/** How many later patch versions a publish tries when the one it computed
+ *  is taken although the flow has not moved on (an older version has it). */
+export const FREE_VERSION_TRIES = 5;
 
 /** The draft's positions, of its own stages only. */
 export function layoutOfStages(draft: EditorDraft): Layout {
@@ -76,6 +81,7 @@ export function useFlowPublish({
   onPublished?: (flowId: string) => void;
 }) {
   const t = useT();
+  const qc = useQueryClient();
   const publish = usePublishFlow();
   const [base, setBase] = useState(initialBase);
   // The draft as last opened or published: what "unpublished changes" means.
@@ -153,6 +159,27 @@ export function useFlowPublish({
     setOffer(null);
   }, [draftKey]);
 
+  /** Whether the flow is still at the version the editor started from (a
+   *  taken version is then not someone else's publish, and a reload would
+   *  compute it again). False when the flows cannot be read. */
+  const unchanged = useCallback(async (): Promise<boolean> => {
+    try {
+      const flows = await qc.fetchQuery({
+        queryKey: ["flows"],
+        queryFn: () => api.get<FlowListDTO[]>("/flows"),
+        staleTime: 0,
+      });
+      const now = flows.find((f) => f.id === flowId);
+      return (
+        now !== undefined &&
+        now.semver === base.semver &&
+        (now.versionCount ?? 1) === base.versionCount
+      );
+    } catch {
+      return false;
+    }
+  }, [qc, flowId, base.semver, base.versionCount]);
+
   /** Publish the draft: as the flow's next version, or (`asNew`) as a new
    *  flow with that id at 1.0.0. */
   const run = useCallback(
@@ -160,36 +187,38 @@ export function useFlowPublish({
       setRefusal(null);
       setCollision(false);
       const id = asNew ?? draft.id;
-      const semver = asNew ? "1.0.0" : version;
       const layout = layoutOfStages(draft);
+      const attempt = (semver: string) =>
+        publish.mutateAsync({ spec: buildFlowSpec({ ...draft, id }, semver), layout });
+      let created;
       try {
-        const created = await publish.mutateAsync({
-          spec: buildFlowSpec({ ...draft, id }, semver),
-          layout,
-        });
-        toast.success(
-          t(`Published version ${created.semver}`, `Version ${created.semver} veröffentlicht`),
-          { description: created.name },
-        );
-        if (draftKey) clearFlowDraft(draftKey);
-        latest.current = { ...latest.current, dirty: false };
-        setLoaded(draft);
-        if (flowId && !asNew) {
-          setBase((b) => ({
-            semver: created.semver,
-            versionCount: b.versionCount + 1,
-            ids: draft.stages.map((s) => s.id),
-            layout,
-          }));
-        } else {
-          onPublished?.(created.flowId);
-        }
+        created = await attempt(asNew ? "1.0.0" : version);
       } catch (error) {
         if (isVersionTaken(error) && flowId && !asNew) {
-          // Someone published meanwhile: keep this edit (another tab's
-          // publish may have cleared it) and say how to see theirs.
+          // Keep this edit at once (another tab's publish may have cleared it).
           if (draftKey) writeFlowDraft(draftKey, draft, base.semver);
-          setCollision(true);
+          if (!(await unchanged())) {
+            // Someone published meanwhile: say how to see theirs.
+            setCollision(true);
+            return;
+          }
+          // Nobody did: an older version holds the one computed. Take the
+          // next free patch version.
+          let semver = version;
+          let last: unknown = error;
+          for (let i = 0; i < FREE_VERSION_TRIES && created === undefined; i++) {
+            semver = nextVersion(semver, 0);
+            try {
+              created = await attempt(semver);
+            } catch (retryError) {
+              last = retryError;
+              if (!isVersionTaken(retryError)) break;
+            }
+          }
+          if (created === undefined) {
+            setRefusal(describeFlowRefusal(last, t, agentName));
+            return;
+          }
         } else if (isVersionTaken(error)) {
           setRefusal({
             message: t(
@@ -198,12 +227,32 @@ export function useFlowPublish({
             ),
             lines: [],
           });
+          return;
         } else {
           setRefusal(describeFlowRefusal(error, t, agentName));
+          return;
         }
       }
+      const done = created;
+      toast.success(
+        t(`Published version ${done.semver}`, `Version ${done.semver} veröffentlicht`),
+        { description: done.name },
+      );
+      if (draftKey) clearFlowDraft(draftKey);
+      latest.current = { ...latest.current, dirty: false };
+      setLoaded(draft);
+      if (flowId && !asNew) {
+        setBase((b) => ({
+          semver: done.semver,
+          versionCount: b.versionCount + 1,
+          ids: draft.stages.map((s) => s.id),
+          layout,
+        }));
+      } else {
+        onPublished?.(done.flowId);
+      }
     },
-    [draft, version, publish, t, draftKey, flowId, onPublished, base.semver, agentName],
+    [draft, version, publish, t, draftKey, flowId, onPublished, base.semver, agentName, unchanged],
   );
 
   const reload = useCallback(() => {
