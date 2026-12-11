@@ -99,6 +99,7 @@ from oc8.guardrails.model import (
     ActionKind,
     GuardrailRule,
     Op,
+    OwnAction,
     RuleCondition,
     RuleLimit,
     RuleScope,
@@ -713,9 +714,23 @@ def _value(cond: RuleCondition, *, de: bool) -> str:
     return f"{word} {listed}"
 
 
-def _scope_text(scope: RuleScope, catalog: Sequence[ConnectionActions], *, de: bool) -> str:
+def _scope_text(
+    scope: RuleScope,
+    catalog: Sequence[ConnectionActions],
+    *,
+    de: bool,
+    own_actions: Sequence[OwnAction] = (),
+) -> str:
     conn = next((c for c in catalog if c.connection == scope.connection), None)
     conn_label = conn.label if conn is not None else (scope.connection or "")
+    if scope.own_action is not None:
+        # An own action is named by its label, never by the generic tool it
+        # is cut from: the rule holds only that call.
+        own = next((a for a in own_actions if a.id == scope.own_action), None)
+        if own is not None and (own.connection, own.tool) == (scope.connection, scope.tool):
+            return f"{own.label} ({conn_label})"
+        unknown = "Unbekannte eigene Aktion" if de else "Unknown own action"
+        return f"{unknown} ({conn_label})"
     if scope.tool is not None:
         action = (
             next((a for a in conn.actions if a.tool == scope.tool), None)
@@ -735,11 +750,28 @@ def _scope_text(scope: RuleScope, catalog: Sequence[ConnectionActions], *, de: b
     return text
 
 
-def understood_as(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> tuple[str, str]:
+def _field_label(cond: RuleCondition, labels: dict[tuple[str, str | None], str]) -> str:
+    """A condition field's label: the catalog's; for a record field the
+    full field path of its check path (what is compared, from which read)."""
+    cp = cond.field.check_path
+    if cp is not None:
+        return cp.field
+    return labels.get(
+        (cond.field.source, cond.field.path or cond.field.key),
+        cond.field.path or cond.field.key or "?",
+    )
+
+
+def understood_as(
+    rule: GuardrailRule,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction] = (),
+) -> tuple[str, str]:
     """What `rule` does, in German and in English, worded from the rule
     itself -- never from a model's prose -- so the person accepts what
-    runs."""
-    labels = {
+    runs. A rule on an own action is named by the own action's label
+    (`own_actions`: those the rule may be read with)."""
+    labels: dict[tuple[str, str | None], str] = {
         (f.ref.source, f.ref.path or f.ref.key): f.label for f in scope_fields(rule.scope, catalog)
     }
     out: list[str] = []
@@ -747,10 +779,7 @@ def understood_as(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> 
         states = _STATE_DE if de else _STATE_EN
         parts: list[str] = []
         for cond in rule.conditions:
-            label = labels.get(
-                (cond.field.source, cond.field.path or cond.field.key),
-                cond.field.path or cond.field.key or "?",
-            )
+            label = _field_label(cond, labels)
             then = cond.then or rule.state
             said = states[then] if then is not None else ("wie bisher" if de else "as before")
             parts.append(f"{'wenn' if de else 'if'} {label} {_value(cond, de=de)}: {said}")
@@ -767,7 +796,8 @@ def understood_as(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> 
                 parts.append(f"{'sonst' if de else 'otherwise'} {states[rule.state]}")
             else:
                 parts.append(states[rule.state])
-        out.append(f"{_scope_text(rule.scope, catalog, de=de)}: " + "; ".join(parts))
+        scope = _scope_text(rule.scope, catalog, de=de, own_actions=own_actions)
+        out.append(f"{scope}: " + "; ".join(parts))
     return out[0], out[1]
 
 
@@ -845,9 +875,11 @@ def parse_instant(
     catalog: Sequence[ConnectionActions],
     scope_hint: RuleScope | None,
     internal_domains: Sequence[str],
+    own_actions: Sequence[OwnAction] = (),
 ) -> RuleDraft | None:
     """`text` as a rule draft, or None for the interpreter; see the module
-    docstring."""
+    docstring. `own_actions`: those the draft may be read with (an
+    own-action hint's own action among them)."""
     from oc8.guardrails.status import check_rule
 
     raw = text.strip()
@@ -981,9 +1013,9 @@ def parse_instant(
         )
     except ValueError:
         return None
-    if check_rule(rule, catalog).check != "checkable":
+    if check_rule(rule, catalog, own_actions).check != "checkable":
         return None
-    de, en = understood_as(rule, catalog)
+    de, en = understood_as(rule, catalog, own_actions)
     return RuleDraft(
         rule=rule.model_copy(update={"understood_as": de}),
         understood_as_de=de,

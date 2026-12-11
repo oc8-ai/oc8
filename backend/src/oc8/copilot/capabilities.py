@@ -65,6 +65,7 @@ from oc8.capas.service import (
     validate_setup_values,
 )
 from oc8.copilot.guardrail_rules import (
+    MAX_OWN_ACTIONS,
     MAX_RULES,
     RuleInput,
     RulesInput,
@@ -72,7 +73,7 @@ from oc8.copilot.guardrail_rules import (
     distinct_ids,
 )
 from oc8.guardrails.legacy import guardrails_json
-from oc8.guardrails.model import BasicSetting
+from oc8.guardrails.model import BasicSetting, OwnAction
 from oc8.guardrails.save import seed_statuses, starting_rules
 from oc8.guardrails.validate import RuleRefused
 from oc8.modelrouter.speech import not_a_chat_model
@@ -247,7 +248,7 @@ class AgentCreate(_Operation):
     @classmethod
     def _distinct_rules(cls, value: RulesInput | None) -> RulesInput | None:
         if value is not None:
-            distinct_ids(value.rules)
+            distinct_ids(value.rules, value.own_actions)
         return value
 
 
@@ -314,7 +315,10 @@ class AgentGuardrailsSet(_Operation):
     by id (`upsert`) and rules removed by id (`remove`). Each rule is the
     shared rule model (`copilot.guardrail_rules.RuleInput`); free text is
     read by the parser and the interpreter when the change is proposed, and
-    the change is saved exactly as the agent's page saves rules."""
+    the change is saved exactly as the agent's page saves rules.
+    `own_actions` are added (or relabelled) by id, each as
+    `agent.guardrails.own_action` gave it; `remove` may name an own action
+    the Copilot may drop (`guardrail_rules.check_own_actions`)."""
 
     type: Literal["agent.guardrails.set"]
     agentId: uuid.UUID
@@ -323,15 +327,15 @@ class AgentGuardrailsSet(_Operation):
     remove: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(
         default_factory=list, max_length=MAX_RULES
     )
+    own_actions: list[OwnAction] = Field(default_factory=list, max_length=MAX_OWN_ACTIONS)
 
     @model_validator(mode="after")
     def _one_change_per_rule(self) -> AgentGuardrailsSet:
-        distinct_ids(self.upsert)
-        if set(self.remove) & {r.id for r in self.upsert} or len(set(self.remove)) != len(
-            self.remove
-        ):
+        distinct_ids(self.upsert, self.own_actions)
+        changed = {r.id for r in self.upsert} | {a.id for a in self.own_actions}
+        if set(self.remove) & changed or len(set(self.remove)) != len(self.remove):
             raise ValueError("a rule is changed once")
-        if self.basic is None and not self.upsert and not self.remove:
+        if self.basic is None and not self.upsert and not self.remove and not self.own_actions:
             raise ValueError("an empty change")
         return self
 
@@ -481,10 +485,11 @@ def operation_references(data: dict[str, Any]) -> dict[str, str]:
     """Audit/response safe references only; never return textual configuration.
 
     Ids and closed schema choices only: `basic` (AgentGuardrailsSet), and the
-    ids of the rules it upserts (a replace keeps its id) and removes -- names
-    the Copilot chose, so a reviewer and the audit see what a change
-    touched. A rule's text and comparison values are tenant data and never
-    a reference; the proposal card shows them, with each rule's status, what
+    ids of the rules it upserts (a replace keeps its id) and removes, and of
+    the own actions it adds -- names the Copilot chose or derived from a
+    signature, so a reviewer and the audit see what a change touched. A
+    rule's text and comparison values are tenant data and never a reference;
+    the proposal card shows them, with each rule's status, what
     it replaces and what it removes (`guardrail_rules.rule_cards`)."""
     refs: dict[str, str] = {}
     for key in (
@@ -501,7 +506,7 @@ def operation_references(data: dict[str, Any]) -> dict[str, str]:
             refs[key] = str(value)
     # The ids of the rules a change sets (a replace keeps its id) and removes:
     # what a reviewer and the audit need to see what it touched.
-    for key in ("upsert", "remove"):
+    for key in ("upsert", "remove", "own_actions"):
         items = data.get(key)
         if isinstance(items, list) and items:
             ids = [i.get("id") if isinstance(i, dict) else i for i in items]
@@ -1434,6 +1439,7 @@ async def _apply_agent_guardrails_set(
             upsert=operation.upsert,
             remove=operation.remove,
             actor_member_id=actor_member_id,
+            own_actions=operation.own_actions,
         )
     except RuleRefused as exc:
         raise _refused(exc) from exc
@@ -1470,7 +1476,7 @@ async def add_new_agent_rules(
     actor_member_id: uuid.UUID | None,
 ) -> None:
     """`agent.create`'s own rules, merged over the ones it starts from."""
-    if rules.basic is None and not rules.rules:
+    if rules.basic is None and not rules.rules and not rules.own_actions:
         return
     try:
         await apply_rules(
@@ -1480,6 +1486,7 @@ async def add_new_agent_rules(
             upsert=rules.rules,
             remove=[],
             actor_member_id=actor_member_id,
+            own_actions=rules.own_actions,
         )
     except RuleRefused as exc:
         raise _refused(exc) from exc

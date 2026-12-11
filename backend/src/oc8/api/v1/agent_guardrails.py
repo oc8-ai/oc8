@@ -116,7 +116,7 @@ from oc8.guardrails.catalog import (
     internal_domains,
 )
 from oc8.guardrails.evaluate import in_effect, kinds_of, rule_applies, static_state, stricter
-from oc8.guardrails.instant import parse_instant
+from oc8.guardrails.instant import parse_instant, understood_as
 from oc8.guardrails.model import (
     STATE_RANK,
     CheckPath,
@@ -767,15 +767,19 @@ async def guardrail_interpret(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"}
             ) from exc
     rule = draft.rule
+    de, en = draft.understood_as_de, draft.understood_as_en
     if hint is not None and hint.own_action is not None:
         rule = _on_own_action(rule, hint)
+        # Worded again on the own action: its label, never the generic tool.
+        de, en = understood_as(rule, catalog, own)
+        rule = rule.model_copy(update={"understood_as": de})
     found = check_rule(rule, catalog, own)
     info = RuleStatusInfoDTO(check=found.check, detail=dict(found.detail))
     return GuardrailDraftDTO(
         draft=RuleDTO.model_validate(
             {**rule.model_dump(mode="json"), "status": info.model_dump(), "locked": False}
         ),
-        understood_as={"de": draft.understood_as_de, "en": draft.understood_as_en},
+        understood_as={"de": de, "en": en},
         via=draft.via,
         hints=list(draft.hints),
     )
@@ -793,9 +797,10 @@ _MAX_TRACKED: Final = 4096
 _setup_reads: dict[uuid.UUID, deque[float]] = {}
 
 
-def _take_setup_read(agent_id: uuid.UUID) -> None:
-    """Count one setup read for the agent; 429 with `Retry-After` when its
-    budget for the window is used up."""
+def take_setup_read(agent_id: uuid.UUID) -> int | None:
+    """Count one setup read for the agent (the editor's and the Copilot's
+    share one budget); when its budget for the window is used up, count
+    nothing and return how many seconds to wait."""
     now = time.monotonic()
     if len(_setup_reads) > _MAX_TRACKED:
         for key in [
@@ -807,13 +812,21 @@ def _take_setup_read(agent_id: uuid.UUID) -> None:
         reads.popleft()
     if len(reads) >= SETUP_READS_PER_WINDOW:
         oldest = reads[0] if reads else now
-        wait = max(1, math.ceil(SETUP_READ_WINDOW_S - (now - oldest)))
+        return max(1, math.ceil(SETUP_READ_WINDOW_S - (now - oldest)))
+    reads.append(now)
+    return None
+
+
+def _take_setup_read(agent_id: uuid.UUID) -> None:
+    """Count one setup read for the agent; 429 with `Retry-After` when its
+    budget for the window is used up."""
+    wait = take_setup_read(agent_id)
+    if wait is not None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             {"error": "too_many_reads"},
             headers={"Retry-After": str(wait)},
         )
-    reads.append(now)
 
 
 async def _assigned(db: DbSession, agent: m.Agent, connection: str) -> None:

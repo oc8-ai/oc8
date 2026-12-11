@@ -3,7 +3,7 @@
 
 import { errorCode } from "@/lib/hire-error";
 import type { ConnectionRequiredInfo, ToolDeniedInfo, ToolNoticeInfo } from "@/lib/connections";
-import type { BuilderRuleDTO } from "@/lib/agent-builder-api";
+import type { BuilderOwnActionDTO, BuilderRuleDTO } from "@/lib/agent-builder-api";
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -4219,6 +4219,8 @@ export interface CopilotOperationRef {
   rules?: BuilderRuleDTO[];
   /** The rules it removes ("Wird entfernt"), as they read today. */
   removed?: BuilderRuleDTO[];
+  /** The own actions it adds, each with its check. */
+  ownActions?: BuilderOwnActionDTO[];
 }
 
 export interface CopilotProposal {

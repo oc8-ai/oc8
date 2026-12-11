@@ -71,6 +71,9 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "kpi_overview",
         "builder_options",
         "enter_agent_mode",
+        # Reads one agent's record schema with its own login, or reads words
+        # with a model; changes nothing. The dispatch is the gate.
+        "guardrail_setup",
     }
 )
 

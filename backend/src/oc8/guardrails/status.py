@@ -646,6 +646,7 @@ async def interpret_pending(
         if not wanted:
             return {}
         catalog = await agent_catalog(db, agent)
+        own = own_actions_of(working, published[2] if published else None)
         domains = await internal_domains(db, tenant_id=tenant_id)
         # Detached: only what the model choice and metering read.
         who = m.Agent(
@@ -659,7 +660,9 @@ async def interpret_pending(
     for key, rule in wanted.items():
         hint = rule.scope if rule.scope != RuleScope() else None
         text = rule.text or ""
-        draft = parse_instant(text, catalog=catalog, scope_hint=hint, internal_domains=domains)
+        draft = parse_instant(
+            text, catalog=catalog, scope_hint=hint, internal_domains=domains, own_actions=own
+        )
         if draft is None:
             if asked >= MAX_INTERPRETED:
                 continue
@@ -673,6 +676,7 @@ async def interpret_pending(
                         text=text,
                         catalog=catalog,
                         scope_hint=hint,
+                        own_actions=own,
                     )
             except InterpreterUnavailable:
                 out[key] = None

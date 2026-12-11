@@ -1814,6 +1814,15 @@ class BuilderRuleReadingDTO(CamelModel):
     understood_as: dict[str, str] | None = None
 
 
+class BuilderCheckPathDTO(CamelModel):
+    """How a proposed record condition is checked: read with `read_tool`
+    (`read_tool_label` as the system names it), comparing `field`."""
+
+    read_tool: str
+    read_tool_label: str
+    field: str
+
+
 class BuilderRuleDTO(CamelModel):
     """One rule a Copilot proposal sets, as the card shows it: its status
     (`pending` ⏳, `checkable` ✅, `uncheckable` ⚠️) and what it was
@@ -1836,6 +1845,28 @@ class BuilderRuleDTO(CamelModel):
     #: A `never` of the same proposal outranks it (the builder's "changes stay
     #: off" rule on a system the department's frame does not list).
     overridden: bool = False
+    #: The own action it is scoped to (its id), when it is.
+    own_action: str | None = None
+    #: How oc8 checks each record condition: the read tool (and its label)
+    #: and the whole field it compares. Never a value of the record.
+    check_paths: list[BuilderCheckPathDTO] = []
+    #: Why it is not ✅ yet, in plain words ({"de": …, "en": …}).
+    reason_words: dict[str, str] | None = None
+
+
+class BuilderOwnActionDTO(CamelModel):
+    """An own action a Copilot proposal adds, as the card shows it: what it
+    is recognised by and its check. The person's click adds it."""
+
+    id: str
+    label: str
+    connection: str
+    tool: str
+    match: dict[str, Any] = {}
+    check: str = "pending"
+    reason: str | None = None
+    reason_words: dict[str, str] | None = None
+    understood_as: dict[str, str] | None = None
 
 
 class BuilderAgentDTO(CamelModel):
@@ -1888,6 +1919,8 @@ class AgentBuilderDTO(CamelModel):
     rules: list[BuilderRuleDTO] = []
     #: "Wird entfernt": every rule the proposal removes, as it reads today.
     removed_rules: list[BuilderRuleDTO] = []
+    #: The own actions the proposal adds, each with its check.
+    own_actions: list[BuilderOwnActionDTO] = []
     expires_at: str | None = None
     #: The caller may press "Anlegen" now.
     may_create: bool = False

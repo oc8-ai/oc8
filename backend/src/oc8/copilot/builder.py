@@ -72,6 +72,7 @@ from oc8.copilot.capabilities import (
     target_revision,
 )
 from oc8.copilot.guardrail_rules import (
+    OWN_ACTIONS_KEY,
     STATUSES_KEY,
     BatchRefused,
     RuleBatch,
@@ -87,6 +88,7 @@ from oc8.copilot.redaction import carries_secret_value
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
 from oc8.guardrails.catalog import internal_domains
+from oc8.guardrails.model import OwnAction
 from oc8.guardrails.validate import RuleRefused
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.runtime.fencing import one_line
@@ -585,6 +587,15 @@ def _step_rules(operation: Operation) -> list[RuleInput]:
     return []
 
 
+def _step_own_actions(operation: Operation) -> list[OwnAction]:
+    """The own actions a step proposes: `agent.create`'s, or a change's."""
+    if isinstance(operation, AgentCreate) and operation.guardrails is not None:
+        return list(operation.guardrails.own_actions)
+    if isinstance(operation, AgentGuardrailsSet):
+        return list(operation.own_actions)
+    return []
+
+
 def _step_basic(operation: Operation) -> str | None:
     """The basic setting a step proposes, if any."""
     if isinstance(operation, AgentCreate) and operation.guardrails is not None:
@@ -611,11 +622,12 @@ async def read_rules(
     department: m.Department,
     steps: list[BuilderStep],
 ) -> tuple[list[BuilderStep], dict[str, dict[str, Any]]]:
-    """The proposal's rules as the card shows them, each with its status
-    (`guardrail_rules.prepare_batches`): free text read by the parser, else
-    the interpreter, against the actions the new agent will have -- its
-    department's frame with the proposal's own narrowing. A rule id is
-    used once in a proposal."""
+    """The proposal's rules as the card shows them, and the proposal result
+    that records each rule's status (`STATUSES_KEY`) and each own action's
+    check (`OWN_ACTIONS_KEY`) (`guardrail_rules.prepare_batches`): free
+    text read by the parser, else the interpreter, against the actions the
+    new agent will have -- its department's frame with the proposal's own
+    narrowing. A rule id is used once in a proposal."""
     narrowing: dict[str, Any] = {}
     for index, step in enumerate(steps):
         if isinstance(step.operation, AgentNarrowingSet):
@@ -625,7 +637,9 @@ async def read_rules(
             # removal names is its department's, never the Copilot's to drop.
             raise BuilderInvalid("rule_not_copilots", index)
     selbst = [i for i, step in enumerate(steps) if _step_basic(step.operation) == "selbststaendig"]
-    if not selbst and not any(_step_rules(step.operation) for step in steps):
+    if not selbst and not any(
+        _step_rules(step.operation) or _step_own_actions(step.operation) for step in steps
+    ):
         return steps, {}
     catalog = await catalog_for(
         db, tenant_id=tenant_id, frame=dict(department.frame or {}), narrowing=narrowing
@@ -643,7 +657,11 @@ async def read_rules(
         steps[index] = _with_rules(steps[index], rules)
     internal = await internal_domains(db, tenant_id=tenant_id)
     # Every step's rules under ONE interpreter budget for the whole proposal.
-    at = [i for i, step in enumerate(steps) if _step_rules(step.operation)]
+    at = [
+        i
+        for i, step in enumerate(steps)
+        if _step_rules(step.operation) or _step_own_actions(step.operation)
+    ]
     seen: set[str] = set()
     for index in at:
         ids = {rule.id for rule in _step_rules(steps[index].operation)}
@@ -652,7 +670,14 @@ async def read_rules(
         seen |= ids
     try:
         prepared = await prepare_batches(
-            [RuleBatch(_step_rules(steps[i].operation), catalog) for i in at],
+            [
+                RuleBatch(
+                    _step_rules(steps[i].operation),
+                    catalog,
+                    own_actions=_step_own_actions(steps[i].operation),
+                )
+                for i in at
+            ],
             tenant_id=tenant_id,
             internal=internal,
         )
@@ -660,13 +685,20 @@ async def read_rules(
         raise BuilderInvalid(exc.code, at[exc.batch]) from exc
     out = list(steps)
     statuses: dict[str, dict[str, Any]] = {}
-    for index, (read, found) in zip(at, prepared, strict=True):
-        statuses.update(found)
-        out[index] = _with_rules(steps[index], read)
+    own_statuses: dict[str, dict[str, Any]] = {}
+    for index, done in zip(at, prepared, strict=True):
+        statuses.update(done.statuses)
+        own_statuses.update(done.own_actions)
+        out[index] = _with_rules(steps[index], done.rules)
     mark_overridden(
         [rule for step in out for rule in _step_rules(step.operation)], statuses, catalog
     )
-    return out, statuses
+    result: dict[str, dict[str, Any]] = {}
+    if statuses:
+        result[STATUSES_KEY] = statuses
+    if own_statuses:
+        result[OWN_ACTIONS_KEY] = own_statuses
+    return out, result
 
 
 async def _check_skill_systems(
@@ -737,11 +769,11 @@ async def create_builder_proposal(
                 raise BuilderInvalid("department_unknown", 0)
             department = visible
         await check_selections(db, tenant_id=tenant_id, department=department, steps=steps)
-        steps, rule_statuses = await read_rules(
+        steps, rule_result = await read_rules(
             db, tenant_id=tenant_id, department=department, steps=steps
         )
     else:
-        rule_statuses = {}
+        rule_result = {}
     await _check_board_reach(
         db,
         scope=scope,
@@ -831,8 +863,9 @@ async def create_builder_proposal(
         session_id=session_id,
         expires_at=now + PROPOSAL_LIFETIME,
         status="draft",
-        # Each rule's ⏳ / ✅ / ⚠️ and its "Verstanden als …", for the card.
-        result={STATUSES_KEY: rule_statuses} if rule_statuses else {},
+        # Each rule's ⏳ / ✅ / ⚠️ and its "Verstanden als …", and each own
+        # action's check, for the card.
+        result=dict(rule_result),
     )
     try:
         # The open-builder unique index is the last word: a concurrent propose

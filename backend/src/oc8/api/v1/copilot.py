@@ -18,7 +18,14 @@ from oc8.copilot.capabilities import (
     operation_references,
     parse_operations,
 )
-from oc8.copilot.guardrail_rules import REMOVALS_KEY, STATUSES_KEY, removal_cards, rule_cards
+from oc8.copilot.guardrail_rules import (
+    OWN_ACTIONS_KEY,
+    REMOVALS_KEY,
+    STATUSES_KEY,
+    own_action_cards,
+    removal_cards,
+    rule_cards,
+)
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import (
     ProposalNotRejectable,
@@ -27,7 +34,7 @@ from oc8.copilot.proposals import (
     create_proposal,
     reject_proposal,
 )
-from oc8.schemas.dto import BuilderRuleDTO
+from oc8.schemas.dto import BuilderOwnActionDTO, BuilderRuleDTO
 
 router = APIRouter()
 
@@ -43,6 +50,7 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
     ).order_by(CopilotOperation.ordinal))).scalars().all()
     statuses = (proposal.result or {}).get(STATUSES_KEY)
     removals = (proposal.result or {}).get(REMOVALS_KEY)
+    own_checks = (proposal.result or {}).get(OWN_ACTIONS_KEY)
     awaiting: list[dict[str, str]] = []
     for raw in (proposal.result or {}).get("awaitingPublish") or []:
         try:
@@ -63,6 +71,8 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
                 # (and what it replaces), and every rule it removes, as read.
                 "rules": _rules(operation.configuration, statuses),
                 "removed": _removed(operation.configuration, removals),
+                # The own actions it adds, each with its check.
+                "ownActions": _own_actions(operation.configuration, own_checks),
             }
             for operation in operations
         ],
@@ -83,6 +93,22 @@ def _rules(configuration: dict[str, Any], statuses: Any) -> list[dict[str, Any]]
         return []
     cards = rule_cards(rules, statuses if isinstance(statuses, dict) else None)
     return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
+
+
+def _own_actions(configuration: dict[str, Any], checks: Any) -> list[dict[str, Any]]:
+    """A stored operation's own actions as the card shows them (camelCase)."""
+    try:
+        operation = parse_operations([configuration])[0]
+    except InvalidOperation:
+        return []
+    if isinstance(operation, AgentGuardrailsSet):
+        actions = operation.own_actions
+    elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
+        actions = operation.guardrails.own_actions
+    else:
+        return []
+    cards = own_action_cards([a.model_dump(mode="json") for a in actions], checks)
+    return [BuilderOwnActionDTO(**card).model_dump(by_alias=True) for card in cards]
 
 
 def _removed(configuration: dict[str, Any], removals: Any) -> list[dict[str, Any]]:

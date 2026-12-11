@@ -216,11 +216,17 @@ export function AgentBuilderCard({
     ...(!isBoard && card.basic
       ? [{ label: t("Basic setting", "Grundeinstellung"), value: builderBasicText(card.basic, t) }]
       : []),
-    ...(!isBoard && (card.rules?.length || card.removedRules?.length)
+    ...(!isBoard && (card.rules?.length || card.removedRules?.length || card.ownActions?.length)
       ? [
           {
             label: t("Rules", "Regeln"),
-            value: <ProposedRules rules={card.rules ?? []} removed={card.removedRules ?? []} />,
+            value: (
+              <ProposedRules
+                rules={card.rules ?? []}
+                removed={card.removedRules ?? []}
+                ownActions={card.ownActions ?? []}
+              />
+            ),
           },
         ]
       : []),

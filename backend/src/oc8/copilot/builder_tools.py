@@ -21,6 +21,7 @@ from oc8.agent.control_tools import (
     BUILDER_OPTIONS,
     BUILDER_TOOL_NAMES,
     ENTER_AGENT_MODE,
+    GUARDRAIL_SETUP,
     PROPOSE_BOARD,
     ControlOutcome,
     _acting_token_role,
@@ -56,7 +57,13 @@ from oc8.copilot.builder_ops import (
 )
 from oc8.copilot.capabilities import new_department_frame
 from oc8.copilot.door import door_of
-from oc8.copilot.guardrail_rules import RULE_REFUSALS
+from oc8.copilot.guardrail_rules import (
+    OWN_ACTION_OP,
+    RECORD_FIELDS_OP,
+    RULE_REFUSALS,
+    own_action_text,
+    record_fields_text,
+)
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
 from oc8.edition.tools import tenant_has_capability
@@ -420,6 +427,68 @@ async def _schedule_line(db: AsyncSession, tenant_id: uuid.UUID) -> str:
     )
 
 
+def _text_arg(arguments: Mapping[str, Any], key: str, limit: int) -> str | None:
+    value = arguments.get(key)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:limit]
+
+
+async def _guardrail_setup(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor: AgentActor,
+    token_role: str | None,
+    arguments: object,
+) -> str:
+    """`guardrail_setup`: one of `guardrail_rules`' read-only operations on
+    an existing agent the member may change the rules of -- the permission
+    `agent.guardrails.set` needs (`api.deps.agent_write_allowed`, as
+    `proposals._may_write_rules` applies it). Writes nothing to the rules."""
+    from oc8.api.deps import agent_write_allowed
+
+    if not isinstance(arguments, Mapping):
+        return "ERROR: guardrail_setup takes op and agent_id"
+    op = arguments.get("op")
+    agent_id = uuid_or_none(arguments.get("agent_id"))
+    if op not in (RECORD_FIELDS_OP, OWN_ACTION_OP) or agent_id is None:
+        return f"ERROR: op is {RECORD_FIELDS_OP} or {OWN_ACTION_OP}, with the agent's agent_id"
+    target = await db.get(m.Agent, agent_id)
+    dept = await db.get(m.Department, target.department_id) if target is not None else None
+    authority = await authority_for_member(db, actor.member, token_role=token_role)
+    if (
+        target is None
+        or dept is None
+        or target.tenant_id != tenant_id
+        or target.deleted_at is not None
+        or target.is_tenant_assistant
+        or not agent_write_allowed(
+            kind=dept.kind, department_id=dept.id, scope=actor.scope, authority=authority
+        )
+    ):
+        # One answer for both: the refusal confirms nothing.
+        return "ERROR: no agent whose rules this person may change has that id"
+    connection = _text_arg(arguments, "connection", 200)
+    if op == OWN_ACTION_OP:
+        text = _text_arg(arguments, "text", 1000)
+        if text is None:
+            return "ERROR: own_action needs the person's words (text)"
+        return await own_action_text(db, target, text=text, connection=connection)
+    tool = _text_arg(arguments, "tool", 200)
+    if connection is None or tool is None:
+        return "ERROR: record_fields needs connection and tool"
+    return await record_fields_text(
+        db,
+        target,
+        connection=connection,
+        tool=tool,
+        entity=_text_arg(arguments, "entity", 200),
+        field=_text_arg(arguments, "field", 200),
+        actor_member_id=actor.member.id,
+    )
+
+
 async def execute_builder_tool(
     db: AsyncSession,
     *,
@@ -487,6 +556,13 @@ async def execute_builder_tool(
         return ControlOutcome(
             output=await builder_options_text(
                 db, tenant_id=tenant_id, actor=actor, token_role=token_role
+            )
+        )
+
+    if tc.name == GUARDRAIL_SETUP.name:
+        return ControlOutcome(
+            output=await _guardrail_setup(
+                db, tenant_id=tenant_id, actor=actor, token_role=token_role, arguments=tc.arguments
             )
         )
 

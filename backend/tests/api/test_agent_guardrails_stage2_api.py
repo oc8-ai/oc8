@@ -499,6 +499,10 @@ async def test_interpret_accepts_an_own_action_hint(
     assert draft["scope"]["ownAction"] == CONFIRM_ID
     assert draft["state"] == "never"
     assert draft["status"]["check"] == "checkable"
+    # "Verstanden als …" names the own action, never the generic tool.
+    assert r.json()["understoodAs"]["de"].startswith("Angebote bestätigen (")
+    assert r.json()["understoodAs"]["en"].startswith("Angebote bestätigen (")
+    assert draft["understoodAs"].startswith("Angebote bestätigen (")
     assert unknown.status_code == 422
     assert unknown.json()["detail"] == {"error": "invalid_scope"}
 

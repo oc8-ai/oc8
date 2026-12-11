@@ -177,11 +177,14 @@ export function PendingProposals({ de }: { de: boolean }) {
                       {builderBasicText(operation.references.basic, t)}
                     </span>
                   )}
-                  {((operation.rules?.length ?? 0) > 0 || (operation.removed?.length ?? 0) > 0) && (
+                  {((operation.rules?.length ?? 0) > 0 ||
+                    (operation.removed?.length ?? 0) > 0 ||
+                    (operation.ownActions?.length ?? 0) > 0) && (
                     <div className="mt-1">
                       <ProposedRules
                         rules={operation.rules ?? []}
                         removed={operation.removed ?? []}
+                        ownActions={operation.ownActions ?? []}
                       />
                     </div>
                   )}

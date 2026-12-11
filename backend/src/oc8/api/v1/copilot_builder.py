@@ -53,7 +53,14 @@ from oc8.copilot.capabilities import (
     MissionSet,
     TriggerCreate,
 )
-from oc8.copilot.guardrail_rules import REMOVALS_KEY, STATUSES_KEY, removal_cards, rule_cards
+from oc8.copilot.guardrail_rules import (
+    OWN_ACTIONS_KEY,
+    REMOVALS_KEY,
+    STATUSES_KEY,
+    own_action_cards,
+    removal_cards,
+    rule_cards,
+)
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
@@ -64,6 +71,7 @@ from oc8.schemas.dto import (
     BuilderBoardDTO,
     BuilderChoiceDTO,
     BuilderDatasetDTO,
+    BuilderOwnActionDTO,
     BuilderRuleDTO,
     BuilderTriggerDTO,
     BuilderTriggerSettingDTO,
@@ -255,9 +263,17 @@ async def builder_dto(
     basic: str | None = None
     statuses = result.get(STATUSES_KEY)
     statuses = statuses if isinstance(statuses, dict) else {}
+    own_checks = result.get(OWN_ACTIONS_KEY)
+    own_actions: list[BuilderOwnActionDTO] = []
     if create.guardrails is not None:
         basic = create.guardrails.basic
         rules += [BuilderRuleDTO(**card) for card in rule_cards(create.guardrails.rules, statuses)]
+        own_actions += [
+            BuilderOwnActionDTO(**card)
+            for card in own_action_cards(
+                [a.model_dump(mode="json") for a in create.guardrails.own_actions], own_checks
+            )
+        ]
     setting_labels: dict[tuple[str | None, str | None, str], dict[str, Any]] | None = None
     for step in steps:
         op = step.operation
@@ -314,6 +330,12 @@ async def builder_dto(
         elif isinstance(op, AgentGuardrailsSet):
             basic = op.basic or basic
             rules += [BuilderRuleDTO(**card) for card in rule_cards(op.upsert, statuses)]
+            own_actions += [
+                BuilderOwnActionDTO(**card)
+                for card in own_action_cards(
+                    [a.model_dump(mode="json") for a in op.own_actions], own_checks
+                )
+            ]
             removed += [
                 BuilderRuleDTO(**card)
                 for card in removal_cards(result.get(REMOVALS_KEY), op.remove)
@@ -322,6 +344,10 @@ async def builder_dto(
         # A rule's words are the member's own content, like the mission.
         rules = [_wordless(rule) for rule in rules]
         removed = [_wordless(rule) for rule in removed]
+        own_actions = [
+            action.model_copy(update={"label": "", "match": {}, "understood_as": None})
+            for action in own_actions
+        ]
     agent_dto: BuilderAgentDTO | None = None
     if agent is not None:
         agent_dto = BuilderAgentDTO(id=str(agent.id), name=agent.name, status=agent.status)
@@ -349,6 +375,7 @@ async def builder_dto(
         basic=basic,
         rules=rules,
         removed_rules=removed,
+        own_actions=own_actions,
         expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
         may_create=may_create and is_draft and not read_only,
         may_request=is_draft and not read_only,

@@ -31,6 +31,7 @@ from oc8.copilot.capabilities import (
     target_revision,
 )
 from oc8.copilot.guardrail_rules import (
+    OWN_ACTIONS_KEY,
     REMOVALS_KEY,
     STATUSES_KEY,
     RuleBatch,
@@ -42,7 +43,7 @@ from oc8.copilot.guardrail_rules import (
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.guardrails.catalog import internal_domains
-from oc8.guardrails.model import GuardrailRule, parse_guardrails
+from oc8.guardrails.model import GuardrailRule, GuardrailSet, OwnAction, parse_guardrails
 from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
 
@@ -127,9 +128,10 @@ async def _read_rules(
     and the proposal result that records them for the card: each rule's
     status (`guardrail_rules.prepare_batches`: free text read by the parser,
     else the interpreter, against the agent's actions) with the old reading
-    of a rule it replaces, and every rule it removes
-    (`guardrail_rules.describe_changes`). A rule id is used once in a
-    proposal."""
+    of a rule it replaces, every rule it removes
+    (`guardrail_rules.describe_changes`) and each own action it adds with
+    its check (`guardrail_rules.check_own_actions`). A rule id is used once
+    in a proposal."""
     # Every operation's rules under ONE interpreter budget for the proposal.
     batches: list[RuleBatch] = []
     at: list[int] = []
@@ -139,8 +141,14 @@ async def _read_rules(
     stored: list[list[GuardrailRule]] = []
     seen: set[str] = set()
     for index, operation in enumerate(parsed):
+        own_actions: list[OwnAction] = []
+        held_set: GuardrailSet | None = None
+        removing: list[str] = []
         if isinstance(operation, AgentGuardrailsSet) and (
-            operation.upsert or operation.remove or operation.basic == "selbststaendig"
+            operation.upsert
+            or operation.remove
+            or operation.own_actions
+            or operation.basic == "selbststaendig"
         ):
             agent = await db.get(m.Agent, operation.agentId)
             if agent is None or agent.deleted_at is not None or agent.is_tenant_assistant:
@@ -166,6 +174,9 @@ async def _read_rules(
                 raise InvalidOperation(exc.code) from exc
             replaces.update(replaced)
             removals.extend(gone)
+            own_actions = list(operation.own_actions)
+            held_set = held
+            removing = list(operation.remove)
         elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
             dept = await db.get(m.Department, operation.departmentId)
             if dept is None or dept.deleted_at is not None:
@@ -181,13 +192,23 @@ async def _read_rules(
                 )
             except RuleRefused as exc:
                 raise InvalidOperation(exc.code) from exc
+            own_actions = list(operation.guardrails.own_actions)
         else:
             continue
         ids = {rule.id for rule in rules}
         if seen & ids:
             raise InvalidOperation("invalid_rule")
         seen |= ids
-        batches.append(RuleBatch(rules, catalog, model_agent))
+        batches.append(
+            RuleBatch(
+                rules,
+                catalog,
+                model_agent,
+                own_actions=own_actions,
+                held=held_set,
+                remove=removing,
+            )
+        )
         at.append(index)
         stored.append(held_rules)
     try:
@@ -198,9 +219,12 @@ async def _read_rules(
         raise InvalidOperation(exc.code) from exc
     out = list(parsed)
     statuses: dict[str, dict[str, Any]] = {}
-    for index, batch, own, (read, found) in zip(at, batches, stored, prepared, strict=True):
+    own_statuses: dict[str, dict[str, Any]] = {}
+    for index, batch, own, done in zip(at, batches, stored, prepared, strict=True):
+        read, found = done.rules, done.statuses
         mark_overridden([*read, *own], found, batch.catalog)
         statuses.update(found)
+        own_statuses.update(done.own_actions)
         operation = parsed[index]
         if isinstance(operation, AgentGuardrailsSet):
             out[index] = operation.model_copy(update={"upsert": read})
@@ -216,6 +240,8 @@ async def _read_rules(
         result[STATUSES_KEY] = statuses
     if removals:
         result[REMOVALS_KEY] = removals
+    if own_statuses:
+        result[OWN_ACTIONS_KEY] = own_statuses
     return out, result
 
 
