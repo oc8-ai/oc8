@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.hire import create_hire_request, hire_is_gated, initial_status
-from oc8.agents.pause import BudgetPaused, apply_lifecycle
+from oc8.agents.pause import BudgetPaused, set_lifecycle
 from oc8.agents.presentation import show_model
 from oc8.agents.publish_hooks import PublishHookFailed
 from oc8.agents.retire import delete_or_archive_agent
@@ -94,7 +94,6 @@ from oc8.modelrouter.subscription_guard import (
     assert_manual_only_compatible,
 )
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
-from oc8.realtime.emit import publish_agent_status
 from oc8.runtime.registry import (
     RuntimeCapabilityError,
     RuntimeNotExecutableError,
@@ -201,7 +200,8 @@ def _violation_body(violations: list[Any]) -> dict[str, Any]:
     }
 
 
-_LIFECYCLE = {"start": "running", "pause": "paused", "stop": "stopped"}
+#: Resume, pause, and stop (a pause for automatic starts) -- `oc8.agents.pause`.
+_LIFECYCLE = frozenset({"start", "pause", "stop"})
 
 
 async def _load_agent(db: DbSession, agent_id: uuid.UUID) -> m.Agent:
@@ -614,7 +614,16 @@ async def lifecycle(
     if agent.status == "pending_approval":
         raise HTTPException(status.HTTP_409_CONFLICT, "agent awaiting hire approval")
     try:
-        apply_lifecycle(agent, body.action)  # type: ignore[arg-type]  # checked above
+        await set_lifecycle(
+            db,
+            agent,
+            body.action,  # type: ignore[arg-type]  # checked above
+            tenant_id=principal.tenant_id,
+            actor_id=None,
+            category="admin",
+            by=principal.subject,
+            principal=principal,
+        )
     except BudgetPaused as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -623,23 +632,6 @@ async def lifecycle(
                 "message": "The agent is paused for its budget; raising the budget resumes it",
             },
         ) from exc
-    await db.flush()
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="admin",
-        action=f"agent.{body.action}",
-        resource={
-            "agent_id": str(agent.id),
-            "status": agent.status,
-            "pause_reason": agent.pause_reason,
-            "by": principal.subject,
-        },
-        principal=principal,
-    )
-    await publish_agent_status(agent)
     return agent_to_dto(agent)
 
 

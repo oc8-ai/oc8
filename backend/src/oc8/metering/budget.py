@@ -256,12 +256,16 @@ async def trigger_budget_hard_stop(
         if not tw_override and tw_usage >= tw.hard_limit_tokens:
             scope_department_id = None
 
-    # The breaching agent is always frozen (it is the one over budget).
-    breaching_agent.status = "paused"
-    breaching_agent.pause_reason = "budget"
-    breaching_agent.paused_at = now
-    await db.flush()
-    await publish_agent_status(breaching_agent)
+    # The breaching agent is always frozen (it is the one over budget) --
+    # unless a person paused it: their pause wins and stays theirs, so the
+    # budget's resume never lifts it (`oc8.agents.pause`). Their resume does,
+    # and the per-run check freezes it again if it is still over.
+    if breaching_agent.pause_reason != "manual":
+        breaching_agent.status = "paused"
+        breaching_agent.pause_reason = "budget"
+        breaching_agent.paused_at = now
+        await db.flush()
+        await publish_agent_status(breaching_agent)
 
     # Idempotency: is there already a PENDING budget_incident for THIS scope?
     # Key on the incident, NOT on agent pause-state: a tenant-wide freeze must not

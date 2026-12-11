@@ -40,6 +40,7 @@ from oc8.agent.harness.retrieval import ToolCard, rank_tools
 from oc8.agent.harness.stages.b_direct_access import OFFER_DIRECT_ACCESS_TOOL
 from oc8.agent.harness.state import HarnessState, ProcedureMark
 from oc8.agent.result_request import ResultRequest, result_request_of
+from oc8.agents.pause import is_paused
 from oc8.agents.repo import visible_agent, visible_agents
 from oc8.agents.versioning import pinned_model_config_id
 from oc8.approvals import (
@@ -3307,6 +3308,9 @@ async def _delegate(
         ):
             return f"refused: the person may not run {target.name}", None
 
+    if is_paused(target):
+        # Nothing starts a paused agent automatically -- a delegation neither.
+        return f"ERROR: The agent '{target.name}' is paused.", None
     executing_run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     sub_run = await _create_delegation(
         db,

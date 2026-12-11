@@ -28,6 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agents.pause import is_paused
 from oc8.runtime.intake import enqueue_run
 from oc8.tenants.activity import TenantInactive
 
@@ -92,6 +93,19 @@ async def route_to_team_lead(
     await db.flush()
     handoff.target_task_id = task.id
     await db.flush()
+
+    if is_paused(lead):
+        # The lead is paused: nothing starts it automatically. The task waits
+        # in the backlog, on the lead's desk, for a person or the resume.
+        task.state = "backlog"
+        await db.flush()
+        logger.info(
+            "handoff %s routed to task %s, but no run started: team lead %s is paused",
+            handoff.id,
+            task.id,
+            lead.id,
+        )
+        return task.id
 
     # `handoff:<id>` rather than the task: a redelivery of the same acceptance
     # must not start the work twice, and the handoff is what was accepted once.

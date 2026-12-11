@@ -288,7 +288,9 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
         trigger.last_skip_reason = outcome
         # A one-shot stays scheduled and is re-checked next tick; only a
         # recurring schedule moves on (spec: skipped with a recorded reason).
-        if trigger.kind != "once":
+        # A paused agent's one-shot is spent, as a schedule's fire would be:
+        # it does not fire straight after the resume.
+        if trigger.kind != "once" or outcome == AGENT_PAUSED:
             _advance(trigger, now)
         logger.info("follow-up %s skipped: %s", trigger.id, outcome)
         await db.commit()

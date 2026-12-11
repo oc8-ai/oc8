@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.hire import initial_status, require_hire_approval
-from oc8.agents.pause import BudgetPaused, apply_lifecycle
+from oc8.agents.pause import BudgetPaused, set_lifecycle
 from oc8.agents.presentation import show_model
 from oc8.agents.publish_hooks import PublishHookFailed
 from oc8.agents.retire import delete_or_archive_agent
@@ -1036,10 +1036,16 @@ async def apply_operation(
         if agent.status == "pending_approval":
             raise InvalidOperation()
         try:
-            apply_lifecycle(agent, operation.action)
+            await set_lifecycle(
+                db,
+                agent,
+                operation.action,
+                tenant_id=tenant_id,
+                actor_id=actor_member_id,
+                category="copilot",
+            )
         except BudgetPaused as exc:
             raise InvalidOperation() from exc
-        await db.flush()
         return None
     if isinstance(operation, AgentDelete):
         agent = await db.get(m.Agent, operation.agentId)

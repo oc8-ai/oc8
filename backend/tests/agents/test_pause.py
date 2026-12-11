@@ -16,13 +16,19 @@ from sqlalchemy import select, update
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
+from oc8.agent.control_tools import _delegate
 from oc8.agents.pause import AGENT_PAUSED, apply_lifecycle
 from oc8.auth import get_identity_provider
 from oc8.batches.driver import BatchUnavailable, start
 from oc8.collab.flow_agent_stage import _agent_refusal
+from oc8.collab.intake import route_to_team_lead
+from oc8.copilot.capabilities import apply_operation
 from oc8.copilot.followups import fire_followup
 from oc8.events.types import InboundEvent
 from oc8.main import create_app
+from oc8.metering import set_budget, trigger_budget_hard_stop
+from oc8.metering.usage import record_usage
+from oc8.modelrouter import ToolCall
 from oc8.runtime.executor import execute_run
 from oc8.runtime.states import RunState
 from oc8.triggers.handler import handle_inbound_event
@@ -30,6 +36,8 @@ from oc8.triggers.scheduler import run_scheduler_tick
 from oc8.triggers.service import create_trigger
 from tests.api.test_webhooks_endpoint import _webhook_trigger
 from tests.batches.test_driver import _setup as _batch_setup
+from tests.collab.test_handoff_intake import _department as _handoff_department
+from tests.collab.test_handoff_intake import _handoff
 from tests.conftest import AppSessionFactory
 from tests.copilot.test_followups import _world as _followup_world
 from tests.runtime.test_turn_locks import _message, _office_with_queued_runs, _ThinkingRuntime
@@ -145,11 +153,81 @@ async def test_resume_leaves_a_budget_pause_alone(app_session: AppSessionFactory
     agent = await _agent(app_session, tenant, agent_id)
     assert (agent.status, agent.pause_reason) == ("paused", "budget")
 
-    # Pausing on top keeps the budget's reason: only the budget lifts it.
+
+async def test_a_persons_pause_takes_a_budget_pause_over(app_session: AppSessionFactory) -> None:
+    """A person's pause always wins: pausing a budget-paused agent makes the
+    pause theirs, and their resume frees it (its next run re-checks the budget)."""
+    tenant, agent_id = await _org_agent(
+        app_session, pause_reason="budget", paused_at=dt.datetime.now(tz=dt.UTC)
+    )
+    async with app_session(tenant) as db:
+        await db.execute(update(m.Agent).where(m.Agent.id == agent_id).values(status="paused"))
+
     r = await _lifecycle(tenant, agent_id, "pause")
     assert r.status_code == 200, r.text
     agent = await _agent(app_session, tenant, agent_id)
-    assert (agent.status, agent.pause_reason) == ("paused", "budget")
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")
+
+    r = await _lifecycle(tenant, agent_id, "start")
+    assert r.status_code == 200, r.text
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("idle", None)
+
+
+async def test_the_budget_never_overwrites_or_lifts_a_persons_pause(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = await _org_agent(app_session)
+    async with app_session(tenant) as db:
+        dept_id = (await db.get(m.Agent, agent_id)).department_id  # type: ignore[union-attr]
+        await set_budget(
+            db, tenant_id=tenant, department_id=dept_id, soft_limit_tokens=None,
+            hard_limit_tokens=100,
+        )  # fmt: skip
+        await record_usage(
+            db, tenant_id=tenant, department_id=dept_id, agent_id=agent_id,
+            request_id=uuid.uuid4(), provider="p", model="m", tokens_in=200, tokens_out=0,
+        )  # fmt: skip
+    await _pause(app_session, tenant, agent_id)
+
+    # A person's own run of the paused agent breaches the budget.
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await trigger_budget_hard_stop(db, tenant_id=tenant, breaching_agent=agent)
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")
+
+    # Raising the budget resumes budget pauses only.
+    async with app_session(tenant) as db:
+        await set_budget(
+            db, tenant_id=tenant, department_id=agent.department_id, soft_limit_tokens=None,
+            hard_limit_tokens=None,
+        )  # fmt: skip
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")
+
+
+async def test_the_copilots_lifecycle_change_is_audited_like_the_routes(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = await _org_agent(app_session)
+    async with app_session(tenant) as db:
+        await apply_operation(
+            db,
+            tenant_id=tenant,
+            data={"type": "agent.lifecycle.set", "agentId": str(agent_id), "action": "pause"},
+        )
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")
+    async with app_session(tenant) as db:
+        (event,) = (
+            (await db.execute(select(m.AuditEvent).where(m.AuditEvent.action == "agent.pause")))
+            .scalars()
+            .all()
+        )
+    assert event.category == "copilot"
+    assert event.resource["pause_reason"] == "manual"
 
 
 # ----------------------------------------------------------------- schedules
@@ -297,18 +375,64 @@ async def test_a_polled_trigger_of_a_paused_agent_is_not_polled(
 async def test_a_copilot_followup_of_a_paused_agent_is_skipped(
     app_session: AppSessionFactory,
 ) -> None:
+    """A one-shot follow-up is spent, like a schedule's fire: it does not
+    fire straight after the resume."""
     tenant, _member_id, _session_id, _r_id, t_id = await _followup_world(app_session)
     async with app_session(tenant) as db:
         assistant = await get_or_create_assistant(db, tenant_id=tenant)
         apply_lifecycle(assistant, "pause")
         await db.flush()
         trigger = await db.get(m.Trigger, t_id)
-        assert trigger is not None
+        assert trigger is not None and trigger.kind == "once"
         assert await fire_followup(db, trigger, tenant_id=tenant) == AGENT_PAUSED
     assert await _runs(app_session, tenant) == []
     async with app_session(tenant) as db:
         t = await db.get(m.Trigger, t_id)
         assert t is not None and t.last_skip_reason == AGENT_PAUSED
+        assert t.enabled is False
+
+
+# ------------------------------------------------------ delegation, handoffs
+
+
+async def test_a_delegation_to_a_paused_agent_is_refused(app_session: AppSessionFactory) -> None:
+    tenant, worker_id = await _org_agent(app_session)
+    await _pause(app_session, tenant, worker_id)
+    async with app_session(tenant) as db:
+        worker = await db.get(m.Agent, worker_id)
+        assert worker is not None
+        lead = m.Agent(tenant_id=tenant, department_id=worker.department_id, name="Lead")
+        db.add(lead)
+        await db.flush()
+        task = m.Task(tenant_id=tenant, department_id=lead.department_id, title="t")
+        db.add(task)
+        await db.flush()
+        out, sub_id = await _delegate(
+            db, tenant_id=tenant, agent=lead, task=task, mcp_conn=None, run_id=None,
+            tc=ToolCall(
+                id="d", name="delegate_task",
+                arguments={"agent_id": str(worker_id), "task_text": "job"},
+            ),
+        )  # fmt: skip
+    assert (out, sub_id) == ("ERROR: The agent 'Rep' is paused.", None)
+    assert await _runs(app_session, tenant) == []
+
+
+async def test_a_handoff_to_a_paused_lead_waits_in_the_backlog(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept, lead = await _handoff_department(db, tenant, with_lead=True)
+        assert lead is not None
+        apply_lifecycle(lead, "pause")
+        handoff = await _handoff(db, tenant, dept, {"kunde": "Acme"})
+        task_id = await route_to_team_lead(db, handoff, tenant_id=tenant)
+        assert task_id is not None
+    async with app_session(tenant) as db:
+        task = await db.get(m.Task, task_id)
+        assert task is not None and task.state == "backlog"
+    assert await _runs(app_session, tenant) == []
 
 
 # ------------------------------------------------------------- batch, flows

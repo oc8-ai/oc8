@@ -11,7 +11,9 @@ Automatic starts ask `is_paused` and skip: a schedule moves on without firing
 (`last_skip_reason = "agent_paused"`, nothing caught up on resume), a webhook
 or an event is dropped, a Copilot follow-up is skipped, and a batch or flow
 stage is refused. Resuming clears a manual pause only; a budget pause stays
-until the budget allows the agent again (`oc8.metering.budget`).
+until the budget allows the agent again (`oc8.metering.budget`). A person's
+pause always wins over the budget's: it takes a budget pause over, and the
+budget never overwrites it.
 """
 
 from __future__ import annotations
@@ -19,12 +21,15 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Iterable
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+
+if TYPE_CHECKING:
+    from oc8.auth import Principal
 
 #: `Agent.pause_reason` of a pause a person set.
 MANUAL = "manual"
@@ -82,9 +87,11 @@ def clear_paused_skip(trigger: m.Trigger) -> None:
 
 def apply_lifecycle(agent: m.Agent, action: LifecycleAction) -> None:
     """Pause (`pause`/`stop`) or resume (`start`) `agent`. Raises
-    `BudgetPaused` for a resume of an agent the budget paused. A pause of an
-    agent already paused for its budget keeps the budget's reason: the
-    budget's own resume is what may lift it."""
+    `BudgetPaused` for a resume of an agent the budget paused.
+
+    A person's pause always wins: pausing an agent paused for its budget makes
+    the pause theirs (`manual`), which the budget's resume never lifts. Their
+    resume then frees it; still over budget, its next run freezes it again."""
     if action == "start":
         if agent.pause_reason == BUDGET:
             raise BudgetPaused()
@@ -92,9 +99,46 @@ def apply_lifecycle(agent: m.Agent, action: LifecycleAction) -> None:
         agent.pause_reason = None
         agent.paused_at = None
         return
-    if agent.pause_reason == BUDGET:
-        return  # stays "paused" for the budget's resume to find
     agent.status = _PAUSED_STATUS[action]
-    if agent.pause_reason is None:
+    if agent.pause_reason != MANUAL:
         agent.pause_reason = MANUAL
         agent.paused_at = dt.datetime.now(tz=dt.UTC)
+
+
+async def set_lifecycle(
+    db: AsyncSession,
+    agent: m.Agent,
+    action: LifecycleAction,
+    *,
+    tenant_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
+    category: str,
+    by: str | None = None,
+    principal: Principal | None = None,
+) -> None:
+    """`apply_lifecycle`, audited as `agent.<action>` and shown at once -- the
+    one path the lifecycle route and the Copilot's `agent.lifecycle.set` take.
+    Raises `BudgetPaused` as `apply_lifecycle` does. Flushes only."""
+    from oc8.audit import append_event
+    from oc8.realtime.emit import publish_agent_status
+
+    apply_lifecycle(agent, action)
+    await db.flush()
+    resource: dict[str, Any] = {
+        "agent_id": str(agent.id),
+        "status": agent.status,
+        "pause_reason": agent.pause_reason,
+    }
+    if by is not None:
+        resource["by"] = by
+    await append_event(
+        db,
+        tenant_id=tenant_id,
+        actor_type="operator",
+        actor_id=actor_id,
+        category=category,
+        action=f"agent.{action}",
+        resource=resource,
+        principal=principal,
+    )
+    await publish_agent_status(agent)
