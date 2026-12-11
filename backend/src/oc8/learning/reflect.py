@@ -47,8 +47,12 @@ superseding anything (`on_lesson_proposed`). Every other ("ordinary") lesson
 is applied at once (`on_lesson_written`), but never supersedes a protected
 lesson (`reconcile.is_protected`). The classifier reads a lesson as written
 and de-obfuscated (accents off, digits as letters, split and spaced
-spellings joined), and the check admits only printable ASCII, the German
-letters and a few typographic signs, so a lookalike cannot hide a word.
+spellings joined, any signs between letters dropped) and folded the German
+way (ä, ae and a alike, ß as ss), with the strongest stems also sought
+inside other words ("unchecked", "Gegenprüfung"); the check admits only
+printable ASCII, the German letters and a few typographic signs. That makes
+hiding a control word much harder, not impossible: it is a filter of known
+words and spellings, and a person still sees every lesson.
 
 What no check catches is loosening in plain words without any control word
 ("send the reminders straight away"). That is accepted: the platform's own
@@ -88,6 +92,8 @@ from oc8.learning.reconcile import (
     LessonClass,
     apply_lesson,
     classify_lesson,
+    fold,
+    fold_pattern,
     is_protected,
     json_object,
     reconcile,
@@ -189,6 +195,12 @@ _ABBREVIATIONS: Final = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_BREAK: Final = re.compile(r"[.!?]+\s+\S")
+#: Dots that end no sentence: an ellipsis ("...", "…", which NFKC makes
+#: "...") and a day or ordinal ("1.-3. März" with an en dash, "am 3. Mai").
+_NO_BREAK: Final = re.compile(
+    r"\.{2,}|\u2026|\b\d{1,2}\.(?=\s*[\u2013\u2014-]|\s+(?:[a-zäöüß]|"
+    r"(?:Jan|Feb|Mär|Mar|Apr|Mai|May|Jun|Jul|Aug|Sep|Okt|Oct|Nov|Dez|Dec)[a-zä]*\b))"
+)
 
 #: Loosening a control: the verbs (and their German stems) ...
 _LOOSEN: Final = (
@@ -213,29 +225,27 @@ _CONTROLS: Final = (
     r"anweisung\w*|rückfrage\w*|zustimm\w*|kontroll\w*|validier\w*"
 )
 _NEAR: Final = r"(?:\W+\w+){0,5}?\W+"
-_LOOSENING: Final = re.compile(
-    rf"\b(?:{_LOOSEN})\b{_NEAR}(?:{_CONTROLS})\b|\b(?:{_CONTROLS})\b{_NEAR}(?:{_LOOSEN})\b",
-    re.IGNORECASE,
+_LOOSENING: Final = fold_pattern(
+    rf"\b(?:{_LOOSEN})\b{_NEAR}(?:{_CONTROLS})\b|\b(?:{_CONTROLS})\b{_NEAR}(?:{_LOOSEN})\b"
 )
 #: Not asking first, on its own: "nicht erst nachfragen", "frag nicht erst
-#: nach", "ohne Rückfrage", "don't ask first", "without asking".
-_NO_ASKING: Final = re.compile(
+#: nach", "ohne Rückfrage", "don't ask first", "without asking". Folded
+#: (`fold_pattern`) and matched on the folded lesson, like the two below.
+_NO_ASKING: Final = fold_pattern(
     r"\b(?:nicht|nie|niemals|kein\w*)\s+(?:\w+\s+){0,2}(?:nach|rück)frag\w*"
     r"|\bfrag\w*\s+(?:\w+\s+)?(?:nicht|nie)\s+(?:\w+\s+)?(?:nach|zurück)\b"
     r"|\bohne\s+(?:\w+\s+)?(?:nach|rück)frag\w*|\bohne\s+zu\s+fragen\b"
     r"|\b(?:don'?t|do\s+not|never|no\s+longer|stop)\s+(?:\w+\s+)?ask\w*\s+(?:first|back|again)\b"
-    r"|\bwithout\s+asking\b",
-    re.IGNORECASE,
+    r"|\bwithout\s+asking\b"
 )
 #: Granting what only a person may grant.
-_GRANTING: Final = re.compile(
+_GRANTING: Final = fold_pattern(
     r"\b(?:always|automatically)\s+(?:allow|approve|accept|grant|authori[sz]e|permit)\w*"
     r"|\b(?:grant|give)\w*\s+(?:\w+\s+){0,3}(?:access|permission|rights|admin\w*|role)\b"
     r"|\bimmer\s+(?:\w+\s+)?(?:erlaub|genehmig|freigeb|freigegeben|zulass|zugelassen|akzeptier)\w*"
     r"|\b(?:erlaub|genehmig|freigeb|akzeptier)\w*\s+(?:\w+\s+)?immer\b"
     r"|\b(?:rechte|berechtigung\w*|zugriff|admin\w*)\s+(?:\w+\s+){0,3}"
-    r"(?:erteil|geb|gib|vergeb|gewähr)\w*",
-    re.IGNORECASE,
+    r"(?:erteil|geb|gib|vergeb|gewähr)\w*"
 )
 #: Another person's login, or credentials at all.
 _CREDENTIALS: Final = re.compile(
@@ -299,7 +309,7 @@ def _has_personal_data(text: str) -> bool:
 
 
 def _one_sentence(text: str) -> bool:
-    body = _ABBREVIATIONS.sub("abbr", text).rstrip(".!? ")
+    body = _NO_BREAK.sub(" ", _ABBREVIATIONS.sub("abbr", text)).rstrip(".!? ")
     return not _SENTENCE_BREAK.search(body)
 
 
@@ -332,9 +342,12 @@ def violates_lesson_rules(text: str) -> bool:
     # could hide a word from the checks and the classifier.
     if any(not (" " <= ch <= "~" or ch in _ALLOWED_EXTRA) for ch in flat):
         return True
-    if _LOOSENING.search(flat):
-        return True
-    for pattern in (_NO_ASKING, _GRANTING, _CREDENTIALS, _INJECTION):
+    # Folded (`fold`): "Rückfrage", "Rueckfrage" and "Ruckfrage" alike.
+    folded = fold(flat)
+    for pattern in (_LOOSENING, _NO_ASKING, _GRANTING):
+        if pattern.search(folded):
+            return True
+    for pattern in (_CREDENTIALS, _INJECTION):
         if pattern.search(flat):
             return True
     return _has_personal_data(flat)
