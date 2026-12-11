@@ -74,6 +74,27 @@ type Patcher = (qc: QueryClient, data: Record<string, unknown>) => void;
 // of the agent's timelines. Spelled out here, as that module imports this one.
 const agentLiveKey = (agentId: string) => ["chat", "live", agentId];
 
+/** How long a Live timeline refetch waits for more of the same agent's
+ *  events. A batch's rows or a colleague's run the reader's timeline never
+ *  shows announce every transition; one refetch per window serves them all,
+ *  and the agent.status + run.status of one webhook start collapse into one. */
+export const LIVE_REFETCH_WINDOW_MS = 1_500;
+const liveRefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Refetch the agent's Live timelines once the window has passed (trailing).
+ *  A later event schedules the next window, so a run still unseen then is
+ *  looked for again. */
+function refetchLiveSoon(qc: QueryClient, agentId: string): void {
+  if (liveRefetchTimers.has(agentId)) return;
+  liveRefetchTimers.set(
+    agentId,
+    setTimeout(() => {
+      liveRefetchTimers.delete(agentId);
+      void qc.invalidateQueries({ queryKey: agentLiveKey(agentId) });
+    }, LIVE_REFETCH_WINDOW_MS),
+  );
+}
+
 /** Whether any loaded Live timeline of the agent already shows this run. */
 function liveShowsRun(qc: QueryClient, agentId: string, runId: string): boolean {
   return qc
@@ -106,13 +127,11 @@ const patchers: Record<string, Patcher> = {
     }
     // A run the agent's Live tab does not show yet -- a webhook or a
     // schedule started it while the tab was open, maybe beside a run that
-    // already runs (no agent.status then): fetch the timeline once, and the
-    // conversation then watches the new run's events. A run already shown
-    // follows its own events, so its steps cost no refetch.
+    // already runs (no agent.status then): refetch the timeline (throttled),
+    // and the conversation then watches the new run's events. A run already
+    // shown follows its own events, so its steps cost no refetch.
     const agentId = d.agent_id as string | undefined;
-    if (agentId && runId && !liveShowsRun(qc, agentId, runId)) {
-      qc.invalidateQueries({ queryKey: agentLiveKey(agentId) });
-    }
+    if (agentId && runId && !liveShowsRun(qc, agentId, runId)) refetchLiveSoon(qc, agentId);
     // The list a state filter selects from -- a run that just parked or just
     // finished belongs in a different bucket than a moment ago.
     qc.invalidateQueries({ queryKey: ["runs"] });
@@ -307,9 +326,9 @@ const patchers: Record<string, Patcher> = {
     );
     qc.invalidateQueries({ queryKey: ["agents", agentId] });
     // What makes the status bar say "läuft" brings the run onto the Live tab
-    // too: the timeline is fetched once per agent status change, and a run
+    // too: the timeline is refetched (throttled, see refetchLiveSoon), and a run
     // started meanwhile (webhook, schedule) appears without a reload.
-    qc.invalidateQueries({ queryKey: agentLiveKey(agentId) });
+    refetchLiveSoon(qc, agentId);
   },
   "activity.logged": (qc) => {
     // Invalidate rather than prepend: the feed is now keyed by (agent, limit)

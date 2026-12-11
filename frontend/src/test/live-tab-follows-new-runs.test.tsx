@@ -5,7 +5,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveRunDTO, LiveTimelineDTO } from "@/lib/conversation-api";
 import type { RealtimeEvent } from "@/lib/live/types";
@@ -33,7 +33,7 @@ vi.mock("@/lib/api", async (orig) => ({
 }));
 
 const { useLiveTimeline } = await import("@/lib/conversation-api");
-const { applyEvent } = await import("@/lib/live/apply-event");
+const { applyEvent, LIVE_REFETCH_WINDOW_MS } = await import("@/lib/live/apply-event");
 
 function run(id: string, state = "running"): LiveRunDTO {
   return {
@@ -78,7 +78,7 @@ describe("Live tab follows runs that start while it is open", () => {
     await waitFor(() => expect(ids()).toEqual(["old"]));
     server.runs = [run("old", "done"), run("new")];
     applyEvent(qc, event("agent.status", { agent_id: "agent-1", status: "running" }));
-    await waitFor(() => expect(ids()).toEqual(["old", "new"]));
+    await waitFor(() => expect(ids()).toEqual(["old", "new"]), { timeout: 4000 });
   });
 
   it("shows a run that started while the agent already ran, on its first run.status", async () => {
@@ -89,7 +89,7 @@ describe("Live tab follows runs that start while it is open", () => {
       qc,
       event("run.status", { run_id: "new", agent_id: "agent-1", state: "queued", phase: null }),
     );
-    await waitFor(() => expect(ids()).toEqual(["old", "new"]));
+    await waitFor(() => expect(ids()).toEqual(["old", "new"]), { timeout: 4000 });
   });
 
   it("does not refetch on each step of a run it already shows", async () => {
@@ -101,7 +101,7 @@ describe("Live tab follows runs that start while it is open", () => {
       qc,
       event("run.status", { run_id: "cur", agent_id: "agent-1", state: "running", phase: null }),
     );
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, LIVE_REFETCH_WINDOW_MS + 200));
     expect(server.gets.length).toBe(before);
   });
 
@@ -114,7 +114,53 @@ describe("Live tab follows runs that start while it is open", () => {
       qc,
       event("run.status", { run_id: "x", agent_id: "agent-2", state: "queued", phase: null }),
     );
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, LIVE_REFETCH_WINDOW_MS + 200));
     expect(server.gets.length).toBe(before);
+  });
+});
+
+describe("Live timeline refetches are throttled per agent", () => {
+  const hidden = (i: number, agentId = "agent-1") =>
+    event("run.status", { run_id: `hidden-${i}`, agent_id: agentId, state: "running" });
+
+  function liveClient() {
+    const qc = new QueryClient();
+    qc.setQueryData(["chat", "live", "agent-1", false], { pages: [{ items: [] }], pageParams: [] });
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    const liveCalls = () =>
+      spy.mock.calls.filter(([f]) =>
+        JSON.stringify(f?.queryKey ?? []).startsWith('["chat","live"'),
+      );
+    return { qc, liveCalls };
+  }
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("refetches once for a burst of status events of runs this reader never sees", () => {
+    const { qc, liveCalls } = liveClient();
+    for (let i = 0; i < 10; i++) applyEvent(qc, hidden(i));
+    expect(liveCalls()).toHaveLength(0);
+    vi.advanceTimersByTime(LIVE_REFETCH_WINDOW_MS);
+    expect(liveCalls()).toHaveLength(1);
+  });
+
+  it("collapses a webhook start's agent.status and run.status into one refetch", () => {
+    const { qc, liveCalls } = liveClient();
+    applyEvent(qc, event("agent.status", { agent_id: "agent-1", status: "running" }));
+    applyEvent(qc, hidden(1));
+    vi.advanceTimersByTime(LIVE_REFETCH_WINDOW_MS);
+    expect(liveCalls()).toHaveLength(1);
+  });
+
+  it("looks again in the next window for a run still unseen, and per agent", () => {
+    const { qc, liveCalls } = liveClient();
+    applyEvent(qc, hidden(1));
+    applyEvent(qc, hidden(1, "agent-2"));
+    vi.advanceTimersByTime(LIVE_REFETCH_WINDOW_MS);
+    expect(liveCalls()).toHaveLength(2);
+    applyEvent(qc, hidden(1));
+    vi.advanceTimersByTime(LIVE_REFETCH_WINDOW_MS);
+    expect(liveCalls()).toHaveLength(3);
   });
 });

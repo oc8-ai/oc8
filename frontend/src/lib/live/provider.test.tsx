@@ -153,6 +153,25 @@ describe("useWatchRuns", () => {
     unmount();
   });
 
+  it("watches a new run once across leaving the tab and coming back", async () => {
+    const qc = new QueryClient();
+    const tree = (ids: string[] | null) => (
+      <QueryClientProvider client={qc}>
+        <LiveUpdatesProvider>{ids && <Watcher runIds={ids} />}</LiveUpdatesProvider>
+      </QueryClientProvider>
+    );
+    const { rerender, unmount } = render(tree(["r1"]));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const ws = FakeWebSocket.instances[0];
+    act(() => ws.open());
+    rerender(tree(null)); // another tab
+    rerender(tree(["r1", "r2"])); // back on Live: a run started meanwhile
+    rerender(tree(["r1", "r2"]));
+    const frames = ws.sent.map((f) => JSON.parse(f) as { runId: string });
+    expect(frames.filter((f) => f.runId === "r2")).toHaveLength(1);
+    unmount();
+  });
+
   it("refetches a run whose watch the server dropped", async () => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, "invalidateQueries");

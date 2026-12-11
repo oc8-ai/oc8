@@ -49,6 +49,8 @@ export function useWatchRuns(runIds: readonly string[]): void {
   }, [socket, key]);
   useEffect(() => {
     if (!socket) return;
+    // The ref object, not its Set: the cleanup must release what is held at
+    // unmount, which the effect above has swapped in since this one ran.
     const mine = held;
     return () => {
       for (const id of mine.current) socket.unwatch(id);
