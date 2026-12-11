@@ -15,6 +15,7 @@ import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-fl
 import { LOCAL_DRAFT_DELAY_MS } from "@/components/flows/use-flow-publish";
 import { api, ApiError, endLocalSession } from "@/lib/api";
 import { allowFlowDrafts } from "@/lib/flow-draft-storage";
+import { EVERY_FIELD } from "@/test/flow-every-field-spec";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -83,6 +84,7 @@ beforeEach(() => {
       };
     if (path.startsWith("/agents?")) return { items: [], totalCount: 0 };
     if (path === "/flows") return flows;
+    if (path.startsWith("/flows/startable-agents")) return [];
     throw new Error(`unexpected GET ${path}`);
   });
 });
@@ -252,6 +254,35 @@ describe("Publishing from the editor", () => {
     expect(within(inspector()).getByRole("alert").textContent).toBe(
       "A flow with this id already exists.",
     );
+  });
+});
+
+describe("Republishing an untouched flow", () => {
+  it("publishes every kind and field as it came, each stage's inspector opened", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v9",
+      flowId: "f1",
+      name: "quote",
+      semver: "1.4.3",
+    });
+    const stages = EVERY_FIELD.stages as { id: string }[];
+    edit(
+      {
+        semver: "1.4.2",
+        versionCount: 3,
+        publishedIds: stages.map((s) => s.id),
+        savedLayout: null,
+      },
+      editorDraftFromSpec(EVERY_FIELD, null),
+    );
+    for (const { id } of stages) {
+      fireEvent.click(await node(id));
+      await waitFor(() => expect(field("Stage id").value).toBe(id));
+    }
+    await waitFor(() => expect(publishButton().disabled).toBe(false));
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(posted().spec).toStrictEqual({ ...EVERY_FIELD, version: "1.4.3" });
   });
 });
 
