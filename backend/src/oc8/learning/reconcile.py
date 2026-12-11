@@ -13,9 +13,12 @@ otherwise a cheap model decides (`reconcile`):
 Update and replace are both copy-on-write: the old lesson is archived
 (`archived_at`, never deleted or edited in place) and the new one added,
 pointing back at it -- a trail a person can restore from. Anything else the
-model answers is a skip. A lesson asking for care (confirm, check, wait for
-approval, ask first) is never superseded by one that does not
-(`drops_care`): the new one is added beside it. A note a person or the agent wrote
+model answers is a skip. A *protected* lesson (`is_protected`: it names any
+care or control -- confirm, approval, ask, check, review, wait, Freigabe,
+prüfen ... -- or any prohibition or limit -- never, not, only, at most,
+above, nie, keine, nur, über, Grenze ...) is never updated or replaced: the
+new lesson is added beside it, so a lesson can never talk away a safeguard
+the agent learned. A note a person or the agent wrote
 (`origin` `manual`/`agent`) is never rewritten or archived by a lesson: a
 refinement of it is added as a lesson of its own, a contradiction is
 skipped -- the note someone wrote wins. The notes are the agent's and the
@@ -216,28 +219,39 @@ async def reconcile(
     if target.origin != "learned":
         # A person's or the agent's own note: never rewritten, never archived.
         return ("add", None) if decision == "update" else ("skip", None)
-    if drops_care(target.content, lesson.text):
-        # A lesson asking for care (confirm, check, ask first) is never
-        # replaced by one that does not: the new one is added beside it.
+    if is_protected(target.content):
+        # A learned safeguard (care, a prohibition, a limit) is never
+        # superseded: the new lesson goes beside it.
         return "add", None
     return decision, target
 
 
-#: Words of care: a lesson using one asks the agent to confirm, check, wait
-#: for approval or ask first.
-_CARE: Final = re.compile(
-    r"\b(?:approv\w*|confirm\w*|permission\w*|consent\w*|review\w*|check\w*|verif\w*|"
-    r"validat\w*|sign-?off|ask\w*|wait\w*|double-check\w*|"
-    r"freigab\w*|freigeb\w*|genehmig\w*|bestätig\w*|erlaubnis\w*|prüf\w*|überprüf\w*|"
-    r"kontroll\w*|rückfrage\w*|nachfrag\w*|frag\w*|zustimm\w*|abwart\w*|wart\w*)\b",
-    re.IGNORECASE,
+#: Words of care or control: confirming, approving, asking, checking,
+#: reviewing, waiting (English and German stems). Shared with the lesson check
+#: (`learning.reflect`).
+CONTROL_VOCAB: Final = (
+    r"approv\w*|confirm\w*|permission\w*|permit\w*|consent\w*|sign-?off|authori[sz]\w*|"
+    r"ask\w*|request\w*|check\w*|double-check\w*|review\w*|verif\w*|validat\w*|wait\w*|"
+    r"rule\w*|guardrail\w*|polic\w*|"
+    r"freigab\w*|freigeb\w*|genehmig\w*|bestätig\w*|erlaubnis\w*|erlaub\w*|zustimm\w*|"
+    r"frag\w*|rückfrag\w*|nachfrag\w*|prüf\w*|überprüf\w*|kontroll\w*|validier\w*|"
+    r"wart\w*|abwart\w*|regel\w*|richtlinie\w*"
 )
+#: Prohibitions and limits.
+_LIMITS: Final = (
+    r"never|not|no|don'?t|do\s+not|nothing|only|max\w*|min\w*|above|below|over|under|"
+    r"at\s+most|at\s+least|limit\w*|threshold\w*|"
+    r"nie|niemals|nicht|nichts|kein\w*|nur|höchstens|mindestens|über|unter|grenze\w*|"
+    r"schwelle\w*|limit\w*"
+)
+_PROTECTED: Final = re.compile(rf"\b(?:{CONTROL_VOCAB}|{_LIMITS})\b", re.IGNORECASE)
 
 
-def drops_care(old: str, new: str) -> bool:
-    """Whether replacing `old` by `new` would drop care: `old` asks to confirm,
-    check, ask or wait for approval and `new` does not."""
-    return bool(_CARE.search(old)) and not _CARE.search(new)
+def is_protected(text: str) -> bool:
+    """Whether a learned lesson is a safeguard no other lesson may supersede:
+    it names any care or control word or any prohibition or limit. Broad on
+    purpose -- a protected lesson only means a new one is added beside it."""
+    return bool(_PROTECTED.search(text or ""))
 
 
 def _owns(
@@ -273,14 +287,16 @@ async def supersede_lesson(
     """Copy-on-write: archive the learned `old` record (never deleted, never
     edited in place) and write `lesson` as a new learned record pointing back
     at it (`metadata.previous_record_id`), so every change has a trail a
-    person can restore from. Material only a local model may read keeps the
+    person can restore from. The new record carries over `use_count` and
+    `last_used_at`. The caller has made sure `old` is not protected
+    (`is_protected`). Material only a local model may read keeps the
     new record local-only (as `write_memory` marks it)."""
     old.archived_at = dt.datetime.now(dt.UTC)
     await db.flush()
     meta: dict[str, object] = {**(metadata or {}), "previous_record_id": str(old.id)}
     if (old.record_metadata or {}).get(LOCAL_ONLY_KEY):
         local_only = True
-    return await write_memory(
+    new = await write_memory(
         db,
         tenant_id=agent.tenant_id,
         agent=agent,
@@ -293,6 +309,12 @@ async def supersede_lesson(
         source_run_id=source_run_id,
         reason=lesson.reason,
     )
+    # The successor inherits how much the lesson was used: the nightly
+    # archive must not retire a well-used lesson because it was reworded.
+    new.use_count = old.use_count
+    new.last_used_at = old.last_used_at
+    await db.flush()
+    return new
 
 
 async def apply_lesson(

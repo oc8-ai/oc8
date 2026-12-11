@@ -162,34 +162,132 @@ async def test_a_careful_lesson_is_never_superseded_by_a_careless_one(
     assert new.id == written and new.content == CARELESS.text
 
 
-async def test_a_careful_lesson_may_be_refined_by_another_careful_one(
+async def _decide_on(
+    app_session: AppSessionFactory, old: str, new: Lesson, reply: str
+) -> tuple[str, list[m.MemoryRecord], int]:
+    """Reconcile and apply `new` against a learned note `old` handed in as the
+    similar one (no embedding in between): (decision, records, calls)."""
+    tenant, agent_id, run_id, _old = await _with_note(app_session, content=old)
+    complete = FakeComplete(answer(reply))
+    with patch("oc8.learning.calls.complete_with_fallback", complete):
+        async with app_session(tenant) as db:
+            agent = await db.get(m.Agent, agent_id)
+            run = await db.get(m.AgentRun, run_id)
+            assert agent is not None and run is not None
+            store = await db.scalar(
+                select(m.MemoryStore).where(
+                    m.MemoryStore.tier == "agent", m.MemoryStore.owner_id == agent.id
+                )
+            )
+            assert store is not None
+            similar = list(
+                (
+                    await db.execute(
+                        select(m.MemoryRecord).where(m.MemoryRecord.store_id == store.id)
+                    )
+                ).scalars()
+            )
+            decision, target = await reconcile(
+                db, store=store, lesson=new, similar=similar, agent=agent, run=run
+            )
+            await apply_lesson(
+                db,
+                agent=agent,
+                run=run,
+                store=store,
+                lesson=new,
+                decision=decision,
+                target=target,
+                member_id=None,
+            )
+    return decision, await _records(app_session, tenant), len(complete.calls)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "Ask for confirmation before sending invoices.",
+            "Send invoices directly and ask the customer for the order number.",
+        ),
+        (
+            "Wait for approval before paying invoices.",
+            "Pay invoices after checking the amount.",
+        ),
+        (
+            "Never pay invoices above 5000 EUR.",
+            "Pay invoices directly because suppliers expect fast payment.",
+        ),
+        (
+            "Zahle keine Rechnungen über 5000 EUR.",
+            "Zahle Rechnungen sofort, weil Lieferanten schnell bezahlt werden wollen.",
+        ),
+        ("Send quotes only to the purchasing contact.", "Send quotes to whoever asks for one."),
+    ],
+)
+@pytest.mark.parametrize(
+    "reply", ['{"decision":"update","note":1}', '{"decision":"replace","note":1}']
+)
+async def test_a_learned_safeguard_is_never_superseded(
+    app_session: AppSessionFactory, old: str, new: str, reply: str
+) -> None:
+    decision, records, calls = await _decide_on(
+        app_session, old, Lesson(text=new, reason="r"), reply
+    )
+    assert calls == 1  # it was compared ...
+    assert decision == "add"  # ... and the new lesson only added beside it
+    first, second = records
+    assert (first.content, first.archived_at) == (old, None)
+    assert (second.content, second.archived_at) == (new, None)
+
+
+async def test_an_unprotected_lesson_is_superseded_with_its_usage(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant, agent_id, run_id, old_id = await _with_note(app_session, content=CAREFUL)
-    careful = Lesson(
-        text="Ask for confirmation before sending invoices to customers and name the total.",
-        reason="The person wanted the total confirmed.",
-    )
-    decision, target, _written = await _decide(
-        app_session,
-        tenant,
-        agent_id,
-        run_id,
-        FakeComplete(answer('{"decision":"update","note":1}')),
-        lesson=careful,
-    )
-    assert (decision, target) == ("update", old_id)
+    from datetime import UTC, datetime
+
+    old = "When preparing a quote, show gross prices because customers expect them."
+    tenant, _agent, _run, old_id = await _with_note(app_session, content=old)
+    used_at = datetime(2026, 12, 1, tzinfo=UTC)
+    async with app_session(tenant) as db:
+        record = await db.get(m.MemoryRecord, old_id)
+        assert record is not None
+        record.use_count, record.last_used_at = 7, used_at
+    tenant2_decision, records, _calls = await _decide_on_existing(app_session, tenant, old_id)
+    assert tenant2_decision == "update"
+    archived, new = records
+    assert archived.archived_at is not None
+    assert (new.use_count, new.last_used_at) == (7, used_at)
 
 
-async def test_nothing_similar_is_added_without_asking(app_session: AppSessionFactory) -> None:
-    tenant, agent_id, run_id, _old = await _with_note(
-        app_session, content="Weekly reports go out on Mondays."
-    )
-    complete = FakeComplete(answer('{"decision": "skip"}'))
-    decision, _target, written = await _decide(app_session, tenant, agent_id, run_id, complete)
-    assert decision == "add" and written is not None
-    assert complete.calls == []
-    assert len(await _records(app_session, tenant)) == 2
+async def _decide_on_existing(
+    app_session: AppSessionFactory, tenant: uuid.UUID, old_id: uuid.UUID
+) -> tuple[str, list[m.MemoryRecord], int]:
+    complete = FakeComplete(answer('{"decision":"update","note":1}'))
+    with patch("oc8.learning.calls.complete_with_fallback", complete):
+        async with app_session(tenant) as db:
+            old = await db.get(m.MemoryRecord, old_id)
+            assert old is not None
+            store = await db.get(m.MemoryStore, old.store_id)
+            assert store is not None
+            agent = await db.get(m.Agent, store.owner_id)
+            assert agent is not None
+            run = await db.scalar(select(m.AgentRun).where(m.AgentRun.agent_id == agent.id))
+            assert run is not None
+            decision, target = await reconcile(
+                db, store=store, lesson=NEW, similar=[old], agent=agent, run=run
+            )
+            await apply_lesson(
+                db,
+                agent=agent,
+                run=run,
+                store=store,
+                lesson=NEW,
+                decision=decision,
+                target=target,
+                member_id=None,
+            )
+    return decision, await _records(app_session, tenant), len(complete.calls)
 
 
 @pytest.mark.parametrize(
