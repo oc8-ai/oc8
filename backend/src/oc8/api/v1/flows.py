@@ -6,12 +6,14 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import AfterValidator, Field
 from sqlalchemy import and_, func, select
 
 from oc8 import models as m
@@ -55,8 +57,49 @@ from oc8.schemas.base import CamelModel
 router = APIRouter()
 
 
+MAX_LAYOUT_STAGES = 200
+LAYOUT_LIMIT = 100_000.0
+_STAGE_KEY = re.compile(r"^[\w-]+$")
+
+
+class LayoutPoint(CamelModel):
+    x: Annotated[float, Field(ge=-LAYOUT_LIMIT, le=LAYOUT_LIMIT, allow_inf_nan=False)]
+    y: Annotated[float, Field(ge=-LAYOUT_LIMIT, le=LAYOUT_LIMIT, allow_inf_nan=False)]
+
+
+def _checked_layout(value: dict[str, LayoutPoint]) -> dict[str, LayoutPoint]:
+    if len(value) > MAX_LAYOUT_STAGES:
+        raise ValueError(f"a layout holds at most {MAX_LAYOUT_STAGES} stages")
+    for key in value:
+        if not _STAGE_KEY.fullmatch(key):
+            raise ValueError(f"'{key}' is not a stage id")
+    return value
+
+
+Layout = Annotated[dict[str, LayoutPoint], AfterValidator(_checked_layout)]
+
+
+def _layout_for(layout: Layout | None, stage_ids: Iterable[str]) -> dict[str, Any] | None:
+    """The layout as stored: only the stages the flow has."""
+    if layout is None:
+        return None
+    known = set(stage_ids)
+    return {k: {"x": p.x, "y": p.y} for k, p in layout.items() if k in known}
+
+
 class PublishFlowRequest(CamelModel):
     spec: dict[str, Any]
+    #: Where the canvas drew the stages. Kept beside the versions, not in the
+    #: spec: it never changes the artifact hash.
+    layout: Layout | None = None
+
+
+class FlowLayoutRequest(CamelModel):
+    layout: Layout
+
+
+class FlowLayoutDTO(CamelModel):
+    layout: dict[str, Any]
 
 
 class StartFlowRequest(CamelModel):
@@ -200,6 +243,8 @@ class FlowRunDTO(CamelModel):
     #: The repeat rules that sent the run back, by the stage that has the
     #: rule. Why they did shows per stage (`history`), to who may see it.
     rounds: dict[str, FlowRunRoundDTO] = {}
+    #: The flow's saved canvas layout (its current one, not the version's).
+    layout: dict[str, Any] | None = None
 
 
 class FlowListDTO(CamelModel):
@@ -210,6 +255,8 @@ class FlowListDTO(CamelModel):
     version_id: str
     spec: dict[str, Any]
     run_count: int
+    #: Where the canvas draws each stage (`{stage_id: {x, y}}`), if saved.
+    layout: dict[str, Any] | None = None
 
 
 class FlowDTO(CamelModel):
@@ -338,6 +385,8 @@ async def publish(
         flow = m.Flow(tenant_id=principal.tenant_id, name=spec.id)
         db.add(flow)
         await db.flush()
+    if body.layout is not None:
+        flow.layout = _layout_for(body.layout, (st.id for st in spec.stages))
 
     existing = (
         await db.execute(
@@ -637,9 +686,33 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 version_id=str(version.id),
                 spec=version.spec,
                 run_count=int(run_count),
+                layout=flow.layout,
             )
         )
     return out
+
+
+@router.put(
+    "/flows/{flow_id}/layout",
+    response_model=FlowLayoutDTO,
+    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
+)
+async def put_layout(
+    flow_id: uuid.UUID, body: FlowLayoutRequest, db: DbSession, principal: CurrentPrincipal
+) -> FlowLayoutDTO:
+    """Save where the canvas draws the flow's stages. Positions of stages the
+    current version does not have are dropped. Creates no version."""
+    flow = await db.get(m.Flow, flow_id)
+    if flow is None or flow.archived_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
+    version = (
+        await db.get(m.FlowVersion, flow.current_version_id) if flow.current_version_id else None
+    )
+    spec = _spec_of(version)
+    stored = _layout_for(body.layout, (st.id for st in spec.stages) if spec else ()) or {}
+    flow.layout = stored
+    await db.flush()
+    return FlowLayoutDTO(layout=stored)
 
 
 @router.post(
@@ -1105,6 +1178,7 @@ async def _run_dto(
     of each at once."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
     spec = _spec_of(version)
+    flow = await db.get(m.Flow, version.flow_id) if version is not None else None
     return FlowRunDTO(
         id=str(run.id),
         flow_version_id=str(run.flow_version_id),
@@ -1118,4 +1192,5 @@ async def _run_dto(
             _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
         ),
         rounds=_rounds(run, spec),
+        layout=flow.layout if flow is not None else None,
     )
