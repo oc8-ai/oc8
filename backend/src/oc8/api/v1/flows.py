@@ -92,6 +92,11 @@ class PublishFlowRequest(CamelModel):
     #: Where the canvas drew the stages. Kept beside the versions, not in the
     #: spec: it never changes the artifact hash.
     layout: Layout | None = None
+    #: The flow this version belongs to, when the editor republishes one. A
+    #: flow is not always named after its spec id (seeded and plugin flows carry
+    #: a display name), so the name alone cannot find it. Without it the flow is
+    #: the one named after the spec id, or a new one.
+    flow_id: uuid.UUID | None = None
 
 
 class FlowLayoutRequest(CamelModel):
@@ -358,6 +363,22 @@ async def _refuse_unusable_departments(db: DbSession, spec: FlowSpec, tenant_id:
         )
 
 
+async def _flow_to_republish(db: DbSession, flow_id: uuid.UUID, tenant_id: uuid.UUID) -> m.Flow:
+    """The flow a republish names, locked so two publishes onto it queue. 404
+    when it is not the tenant's or was archived, like the layout write."""
+    flow = (
+        await db.execute(
+            select(m.Flow)
+            .where(m.Flow.id == flow_id, m.Flow.tenant_id == tenant_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if flow is None or flow.archived_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
+    return flow
+
+
 def _hash(spec: dict[str, Any]) -> bytes:
     canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).digest()
@@ -379,11 +400,21 @@ async def publish(
     await _refuse_unusable_departments(db, spec, principal.tenant_id)
     await _refuse_unreachable_agents(db, spec, await _caller_member(db, principal), principal)
 
-    flow = (
+    named = (
         await db.execute(
             select(m.Flow).where(m.Flow.tenant_id == principal.tenant_id, m.Flow.name == spec.id)
         )
     ).scalar_one_or_none()
+    if body.flow_id is None:
+        flow = named
+    else:
+        flow = await _flow_to_republish(db, body.flow_id, principal.tenant_id)
+        if named is not None and named.id != flow.id:
+            # Both would claim the spec id; a fork is "save as new flow".
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"another flow is already named '{spec.id}'",
+            )
     if flow is None:
         flow = m.Flow(tenant_id=principal.tenant_id, name=spec.id)
         db.add(flow)

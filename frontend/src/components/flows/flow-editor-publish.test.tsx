@@ -118,6 +118,7 @@ const posted = (call = 0) =>
   vi.mocked(api.post).mock.calls[call][1] as {
     spec: Record<string, unknown> & { stages: Record<string, unknown>[] };
     layout: Record<string, unknown>;
+    flowId?: string;
   };
 const stored = (key = KEY) => JSON.parse(localStorage.getItem(key) ?? "null");
 const waitForSave = () => new Promise((r) => setTimeout(r, LOCAL_DRAFT_DELAY_MS + 100));
@@ -139,6 +140,9 @@ describe("Publishing from the editor", () => {
     expect(vi.mocked(api.post).mock.calls[0][0]).toBe("/flows");
     expect(body.spec).toMatchObject({ id: "offer", version: "1.0.5" });
     expect(body.layout).toEqual(saved);
+    // The version goes onto this flow by its id: a seeded flow's name is not
+    // its spec id, and the name alone would make another flow.
+    expect(body.flowId).toBe("f1");
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
     expect(vi.mocked(toast.success).mock.calls[0][0]).toBe("Published version 1.0.5");
     // The next publish follows the one just made.
@@ -191,7 +195,8 @@ describe("Publishing from the editor", () => {
 
   it("takes the next free version when an older version holds the one computed", async () => {
     // The flow is still at 1.0.4 with 5 versions: a reload would not help.
-    flows = [{ id: "f1", name: "offer", semver: "1.0.4", versionCount: 5 }];
+    // Found by its id: a seeded flow's name is not its spec id.
+    flows = [{ id: "f1", name: "Offer (seeded)", semver: "1.0.4", versionCount: 5 }];
     vi.mocked(api.post)
       .mockRejectedValueOnce(
         new ApiError("x", 400, { detail: "flow version 1.0.5 already exists" }),
@@ -208,6 +213,7 @@ describe("Publishing from the editor", () => {
       expect(toast.success).toHaveBeenCalledWith("Published version 1.0.7", expect.anything()),
     );
     expect([0, 1, 2].map((i) => posted(i).spec.version)).toEqual(["1.0.5", "1.0.6", "1.0.7"]);
+    expect([0, 1, 2].map((i) => posted(i).flowId)).toEqual(["f1", "f1", "f1"]);
     expect(screen.queryByText(/changed by someone else/)).toBeNull();
     expect(localStorage.getItem(KEY)).toBeNull();
     await waitFor(() => expect(publishButton().textContent).toContain("Publish 1.0.8"));
@@ -308,6 +314,7 @@ describe("Publishing from the editor", () => {
     fireEvent.click(publishButton());
     await waitFor(() => expect(onPublished).toHaveBeenCalledWith("f9"));
     expect(posted().spec).toMatchObject({ id: "lead-intake", version: "1.0.0" });
+    expect(posted()).not.toHaveProperty("flowId");
     expect(localStorage.getItem(key)).toBeNull();
   });
 
@@ -383,6 +390,7 @@ describe("Save as new flow", () => {
       trigger: { event: "b2b.won" },
     });
     expect(posted().layout).toEqual(saved);
+    expect(posted()).not.toHaveProperty("flowId");
     // The edit went into the new flow: nothing is left to restore here.
     expect(localStorage.getItem(KEY)).toBeNull();
   });

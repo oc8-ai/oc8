@@ -3194,8 +3194,23 @@ export interface FlowVersionDTO {
 export function usePublishFlow() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ spec, layout }: { spec: Record<string, unknown>; layout?: FlowLayout }) =>
-      api.post<FlowVersionDTO>("/flows", layout ? { spec, layout } : { spec }),
+    mutationFn: ({
+      spec,
+      layout,
+      flowId,
+    }: {
+      spec: Record<string, unknown>;
+      layout?: FlowLayout;
+      /** The flow a new version goes onto. A flow is not always named after
+       *  its spec id (seeded and plugin flows carry a display name), so
+       *  without it the server would make another flow named after the id. */
+      flowId?: string;
+    }) =>
+      api.post<FlowVersionDTO>("/flows", {
+        spec,
+        ...(layout ? { layout } : {}),
+        ...(flowId ? { flowId } : {}),
+      }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["flows"] }),
   });
 }

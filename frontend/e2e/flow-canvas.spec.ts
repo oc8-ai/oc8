@@ -131,6 +131,8 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
 
   expect(posts).toHaveLength(1);
   const { spec, layout } = posts[0] as Published;
+  // A new flow names no flow to go onto; only the edit route does.
+  expect(posts[0]).not.toHaveProperty("flowId");
   expect(spec).toMatchObject({
     id: FLOW_ID,
     version: "1.0.0",

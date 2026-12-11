@@ -188,8 +188,14 @@ export function useFlowPublish({
       setCollision(false);
       const id = asNew ?? draft.id;
       const layout = layoutOfStages(draft);
+      // A new version names its flow; a new flow and "Save as new flow" do not.
+      const onto = flowId && !asNew ? flowId : undefined;
       const attempt = (semver: string) =>
-        publish.mutateAsync({ spec: buildFlowSpec({ ...draft, id }, semver), layout });
+        publish.mutateAsync({
+          spec: buildFlowSpec({ ...draft, id }, semver),
+          layout,
+          flowId: onto,
+        });
       let created;
       try {
         created = await attempt(asNew ? "1.0.0" : version);
