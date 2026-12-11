@@ -8,7 +8,9 @@ import {
   hasCommunitySession,
   ATTACHMENT_ACCEPT,
   isAllowedAttachment,
+  endLocalSession,
   logoutCommunity,
+  logoutDev,
   setCommunityToken,
   setSessionRenewer,
   setTokenStore,
@@ -404,6 +406,28 @@ describe("where the access token is kept", () => {
     setTokenStore(null);
 
     await expect(getToken()).resolves.toBe("old-token");
+  });
+});
+
+describe("what a sign-out leaves on this device", () => {
+  // On a shared browser the next person must not be offered the last one's
+  // unpublished flow edits.
+  const keep = () => {
+    window.localStorage.setItem("oc8-flow-draft-t1-u1-new", "{}");
+    window.localStorage.setItem("oc8-flow-draft-t2-u2-f1", "{}");
+    window.localStorage.setItem("oc8-sidebar-collapsed", "1");
+  };
+  const drafts = () =>
+    Object.keys(window.localStorage).filter((k) => k.startsWith("oc8-flow-draft-"));
+
+  it.each([
+    ["a community sign-out", () => endLocalSession()],
+    ["a dev sign-out", () => logoutDev()],
+  ])("forgets every kept flow draft on %s", (_, signOut) => {
+    keep();
+    signOut();
+    expect(drafts()).toEqual([]);
+    expect(window.localStorage.getItem("oc8-sidebar-collapsed")).toBe("1");
   });
 });
 

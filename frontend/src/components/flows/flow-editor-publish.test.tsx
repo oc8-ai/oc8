@@ -24,7 +24,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
   };
 });
 
-const KEY = flowDraftKey("t1", "f1");
+const KEY = flowDraftKey("t1", "u1", "f1")!;
 
 /** intake (handoff, with a payload map) -> order (handoff behind a gate). */
 const spec = {
@@ -228,7 +228,7 @@ describe("Publishing from the editor", () => {
     });
     const onPublished = vi.fn();
     const initial = { ...opened(), id: "", name: "" };
-    const key = flowDraftKey("t1", null);
+    const key = flowDraftKey("t1", "u1", null)!;
     render(<FlowEditor initial={initial} draftKey={key} onPublished={onPublished} />, { wrapper });
     await node("order");
     fireEvent.change(field("Flow id"), { target: { value: "Lead intake" } });

@@ -8,6 +8,7 @@
 import { stopSpeech } from "@/components/conversation/voice/speech-player";
 
 import { purgeAppCaches } from "./app-worker";
+import { forgetFlowDrafts } from "./flow-draft-storage";
 import { resetPython } from "./python-reset";
 
 const API_URL =
@@ -87,6 +88,7 @@ export function endLocalSession(): void {
   resetPython();
   stopSpeech();
   purgeAppCaches();
+  forgetFlowDrafts();
 }
 
 /** Clears the local session and, if the identity provider has an external SSO
@@ -151,11 +153,12 @@ export function logoutDev(): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(TOKEN_KEY);
   // A chat's Python sandbox (with any file it was given), an answer being
-  // read aloud (or kept for the next tap) and the app's cached files go with
-  // the session.
+  // read aloud (or kept for the next tap), the app's cached files and the
+  // flow editor's unpublished drafts go with the session.
   resetPython();
   stopSpeech();
   purgeAppCaches();
+  forgetFlowDrafts();
 }
 
 export async function loginDev(opts: {

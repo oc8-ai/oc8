@@ -73,9 +73,10 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
-function serve(permissions: string[]) {
+function serve(permissions: string[], me: Record<string, unknown> = {}) {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path === "/governance") return { callerPermissions: permissions };
+    if (path === "/me") return me;
     if (path === "/flows") return [flow];
     if (path === "/flow-runs") return [];
     if (path.startsWith("/departments?"))
@@ -198,5 +199,34 @@ describe("flow editor routes", () => {
         ignoreBlocker: true,
       }),
     );
+  });
+
+  it("keeps an edit for the person signed in, and offers nobody else's", async () => {
+    // Another person's draft of the same flow, on this shared browser.
+    localStorage.setItem(
+      "oc8-flow-draft-t1-u2-f1",
+      JSON.stringify({ draft: { ...flow.spec, stages: [] }, layout: {}, baseSemver: "1.0.0" }),
+    );
+    serve(["flow:view", "flow:manage"], { tenantId: "t1", subject: "u1" });
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" />, { wrapper });
+    const event = (await screen.findByLabelText("Trigger event")) as HTMLInputElement;
+    expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
+    fireEvent.change(event, { target: { value: "lead.won" } });
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("oc8-flow-draft-t1-u1-f1") ?? "null")).toMatchObject({
+        draft: { event: "lead.won" },
+      }),
+    );
+  });
+
+  it("keeps nothing while it is not known who is signed in", async () => {
+    serve(["flow:view", "flow:manage"], {});
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" />, { wrapper });
+    const event = (await screen.findByLabelText("Trigger event")) as HTMLInputElement;
+    fireEvent.change(event, { target: { value: "lead.won" } });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(Object.keys(localStorage).filter((k) => k.startsWith("oc8-flow-draft-"))).toEqual([]);
   });
 });

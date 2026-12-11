@@ -5,6 +5,7 @@
 import { newStageDraft } from "@/components/flows/flow-draft";
 import type { Layout } from "@/components/flows/flow-graph";
 import type { EditorDraft } from "@/components/flows/use-flow-editor";
+import { FLOW_DRAFT_PREFIX } from "@/lib/flow-draft-storage";
 
 /** What is kept: the draft, where its stages sit, and the version it was
  *  made on (null for a new flow), so a restore can say the flow moved on. */
@@ -14,10 +15,17 @@ export interface StoredFlowDraft {
   baseSemver: string | null;
 }
 
-/** Per tenant (a person may belong to more than one) and per flow, or
- *  `new` for a flow not yet published. */
-export function flowDraftKey(tenantId: string | null | undefined, flowId: string | null): string {
-  return `oc8-flow-draft-${tenantId || "local"}-${flowId ?? "new"}`;
+/** Per tenant and person (on a shared browser the next one must not get the
+ *  last one's edits; a sign-out also clears them all) and per flow, or `new`
+ *  for a flow not yet published. Null while either is unknown: then nothing
+ *  is kept. */
+export function flowDraftKey(
+  tenantId: string | null | undefined,
+  userId: string | null | undefined,
+  flowId: string | null,
+): string | null {
+  if (!tenantId || !userId) return null;
+  return `${FLOW_DRAFT_PREFIX}${tenantId}-${userId}-${flowId ?? "new"}`;
 }
 
 /** The draft kept under `key`, as the editor opens it: every stage with a
