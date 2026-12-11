@@ -9170,6 +9170,9 @@ msgstr ""
 msgid "Use as test case"
 msgstr ""
 
+msgid "Use field"
+msgstr ""
+
 msgid "Use local transcription (Whisper)"
 msgstr ""
 

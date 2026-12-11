@@ -365,7 +365,7 @@ describe("RuleEditForm, picking a field of an example record", () => {
     retestPost.mockReset();
   });
 
-  it("keeps the picker open with the chosen value, replaces it, and closes with Fertig", async () => {
+  it("keeps the picker open with the chosen value, replaces it, and closes with Feld übernehmen", async () => {
     const base = {
       readTool: "partner_read",
       fromCall: { record_id: "record_id" },
@@ -424,7 +424,9 @@ describe("RuleEditForm, picking a field of an example record", () => {
     // One condition row, now on the second key.
     expect(screen.getAllByTestId("condition-row")).toHaveLength(1);
     expect(screen.getByRole("combobox", { name: "Feld" })).toHaveTextContent("record.ref");
-    fireEvent.click(within(picker).getByRole("button", { name: "Fertig" }));
+    // Not "Fertig": that is the whole rule's button.
+    expect(within(picker).queryByRole("button", { name: "Fertig" })).toBeNull();
+    fireEvent.click(within(picker).getByRole("button", { name: "Feld übernehmen" }));
     expect(screen.queryByRole("region", { name: "Feld aus dem Datensatz" })).toBeNull();
   });
 });

@@ -263,7 +263,7 @@ export function RuleEditForm({
     } else if (picking) {
       update(picking, { field: k, op, value: "", value2: "" });
     }
-    // The picker stays open: it shows the chosen field's value until "Fertig".
+    // The picker stays open: it shows the chosen field's value until "Feld übernehmen".
   };
 
   return (
@@ -441,7 +441,7 @@ export function RuleEditForm({
                 onClick={() => setPicking(null)}
                 className="rounded-md border border-border px-2 py-0.5 text-[11px] hover:bg-accent"
               >
-                {t("Done", "Fertig")}
+                {t("Use field", "Feld übernehmen")}
               </button>
             </div>
             <RecordFieldPicker
