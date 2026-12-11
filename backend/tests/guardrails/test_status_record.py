@@ -313,11 +313,16 @@ def _own_action() -> OwnAction:
     )
 
 
-def test_an_own_action_rule_stays_uncheckable_until_its_check_lands() -> None:
+def test_an_own_action_record_rule_waits_for_its_test() -> None:
+    """The own action checks out, so the record condition is what is left:
+    its real-example test."""
     oa = _own_action()
     r = _rule(scope={"connection": "odoo", "tool": "update_record", "own_action": oa.id})
     found = check_rule(r, CAT, own_actions=[oa])
-    assert (found.check, found.detail["reason"]) == ("uncheckable", "stage_not_available")
+    assert (found.check, found.detail["reason"]) == ("pending", "test_pending")
+    passed = st._check(r, CAT, [oa], tested=True)
+    assert passed.check == "checkable"
+    assert passed.detail["how"].startswith("Erkannt am Aufruf 'update_record'")
 
 
 def test_an_own_action_limit_is_uncheckable() -> None:

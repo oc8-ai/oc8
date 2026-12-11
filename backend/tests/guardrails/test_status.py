@@ -234,12 +234,12 @@ def test_check_rule_unknown_tool(rule: dict[str, Any]) -> None:
     )
 
 
-def test_check_rule_an_own_action_rule_is_uncheckable_until_its_check_lands() -> None:
-    """Record rules are checked now (`test_status_record`); an own-action
-    rule stays `stage_not_available` until its own check lands."""
+def test_check_rule_an_own_action_rule_without_its_own_action_is_uncheckable() -> None:
+    """An own-action rule is checked through its own action
+    (`test_own_actions`); one whose own action no version holds cannot be."""
     rule = {"scope": {"connection": "email", "tool": "mail_send", "own_action": "x"}}
     found = check_rule(_rule(**rule, state="never"), _catalog("mail"))
-    assert (found.check, found.detail["reason"]) == ("uncheckable", "stage_not_available")
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "unknown_own_action")
 
 
 def test_check_rule_text_only_is_pending() -> None:

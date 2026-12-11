@@ -7,9 +7,16 @@ grant never reads it (`tightening`, ruling I2).
 `check_rule` is the check, deterministic and without a model. A rule is
 `uncheckable` (`detail.reason`) when:
 
-- `stage_not_available`: it is scoped to an own action (`scope.own_action`),
-  whose check has not landed yet; `limit_scope_unsupported` when such a
-  rule has a limit (`evaluate.limits_for` never counts it);
+- it is scoped to an own action (`scope.own_action`) and that own action
+  does not check out (`own_actions.check`: `unknown_tool`,
+  `match_not_in_schema`; `pending` while its tool's listing is unknown);
+  `unknown_own_action` when no version given holds it (or it names another
+  connection or tool than the rule); `limit_scope_unsupported` when such a
+  rule has a limit (`evaluate.limits_for` never counts it). A rule on an
+  own action that checks out is checked further like one on its tool, and
+  its "So prüft oc8 das" starts with how the own action is recognised;
+- `stage_not_available`: only on a row stored before own actions could be
+  checked; final until the rule is edited;
 - `record_scope_unsupported`: it compares a record field (`source
   "record"`) on anything but one tool or one own action;
 - `read_tool_not_offered`: a record condition's `check_path.read_tool` is
@@ -138,6 +145,7 @@ from oc8.guardrails.model import (
     parse_guardrails,
     rule_hash,
 )
+from oc8.guardrails.own_actions import check as own_action_check
 from oc8.guardrails.record_source import probe_check_path, seam_problem
 
 if TYPE_CHECKING:
@@ -293,12 +301,20 @@ def _check(
     their real-example test, so they count as checked."""
     digest = rule_hash(rule)
     scope = rule.scope
+    how_de: list[str] = []
+    how_en: list[str] = []
     if _own_action_scoped(rule):
         if rule.limit is not None:
             # `evaluate.limits_for` never counts an own-action rule's limit.
             return _uncheckable(digest, "limit_scope_unsupported")
-        # Until the own-action check lands (`own_actions` is for it).
-        return _uncheckable(digest, "stage_not_available")
+        action = next((a for a in own_actions if a.id == scope.own_action), None)
+        if action is None or (action.connection, action.tool) != (scope.connection, scope.tool):
+            return _uncheckable(digest, "unknown_own_action", own_action=scope.own_action)
+        verdict, detail = own_action_check(action, catalog)
+        if verdict != "checkable":
+            return RuleStatus(digest, verdict, detail)
+        how_de.append(detail["how"])
+        how_en.append(detail["how_en"])
     records = bool(_record_conditions(rule))
     if records and not _one_tool(scope):
         return _uncheckable(digest, "record_scope_unsupported")
@@ -322,8 +338,6 @@ def _check(
             return _uncheckable(digest, "unknown_tool", tool=missing[0])
     if rule.limit is not None and (scope.connection is None or scope.kind is not None):
         return _uncheckable(digest, "limit_scope_unsupported")
-    how_de: list[str] = []
-    how_en: list[str] = []
     undecided = False
     if rule.conditions:
         fields = {field_key(f.ref): f for f in scope_fields(scope, catalog)}

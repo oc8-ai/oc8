@@ -16,15 +16,45 @@ Matching is deliberately narrower than reading a condition field
 
 What does not match is decided by the generic tool's rules, so a near miss
 (`"action_confirm "`, a missing key) can only fall back to them, never
-loosen anything.
+loosen anything. That is also why an own action is no robust ban: a rule
+`never` on it stops exactly that call shape, and a slightly different
+call of the same tool (another argument spelling, the value in a list) is
+not that own action and gets the generic tool's state.
+
+`check` is the static check of an own action against the agent's catalog
+(`catalog.ConnectionActions`, the tool's listed `ActionEntry.input_schema`).
+Its verdict, with `detail.reason` when it is not `checkable`:
+
+- `pending` `catalog_unknown`: no catalog, or the connection's actions are
+  not known; `pending` `schema_unknown`: the tool has no listing in this
+  process (a later refresh decides);
+- `uncheckable` `unknown_tool`: the connection or the tool is not in the
+  catalog;
+- `uncheckable` `match_not_in_schema` (`path`, `problem`): a match path the
+  call could never carry, so the own action could never fire --
+  `not_declared` (the path's root, or a part under an object whose
+  properties are listed, is not declared; a listed schema without
+  `properties` declares nothing), `through_list` (the path runs through or
+  ends on an array, which never matches), `not_an_object` (it runs into a
+  declared scalar), `not_in_enum` (the value is not one of the property's
+  `enum`, compared type-strict) or `wrong_type` (the value's JSON type is
+  not the property's).
+
+Otherwise `checkable`, with `detail.how` / `detail.how_en` ("Erkannt am
+Aufruf ..."). Where the schema says nothing (an object without listed
+properties, a property without a type) the path is taken as declared.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from oc8.guardrails.model import OwnAction
+from oc8.guardrails.model import JsonScalar, OwnAction, RuleCheck
+
+if TYPE_CHECKING:
+    from oc8.guardrails.catalog import ConnectionActions
 
 #: Nothing at the path, or a path through a list: never equal to a scalar.
 _NO_VALUE = object()
@@ -63,3 +93,117 @@ def matching(
     return frozenset(
         a.id for a in actions if matches(a, connection=connection, tool=tool, arguments=arguments)
     )
+
+
+# -- the static check -----------------------------------------------------------------
+
+
+def _types(spec: Mapping[str, Any]) -> frozenset[str]:
+    """The JSON types `spec` declares (its `type`, or those of an
+    `anyOf`/`oneOf`); empty when it does not say."""
+    raw = spec.get("type")
+    if isinstance(raw, str):
+        return frozenset({raw})
+    if isinstance(raw, list):
+        return frozenset(t for t in raw if isinstance(t, str))
+    found: set[str] = set()
+    for key in ("anyOf", "oneOf"):
+        options = spec.get(key)
+        if not isinstance(options, list):
+            continue
+        for option in options:
+            if not isinstance(option, Mapping):
+                return frozenset()  # an option that says nothing: anything goes
+            sub = _types(option)
+            if not sub:
+                return frozenset()
+            found |= sub
+    return frozenset(found)
+
+
+def _json_type_fits(value: JsonScalar, types: frozenset[str]) -> bool:
+    if isinstance(value, bool):
+        return "boolean" in types
+    if isinstance(value, int):
+        return bool({"integer", "number"} & types)
+    if isinstance(value, float):
+        # Matching is type-strict: a call's integer is never this float.
+        return "number" in types
+    return "string" in types
+
+
+def _properties(spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """An object spec's listed properties; None when it lists none."""
+    props = spec.get("properties")
+    return props if isinstance(props, Mapping) else None
+
+
+def _path_problem(schema: Mapping[str, Any], path: str, value: JsonScalar) -> str | None:
+    """Why no call `schema` describes can carry `value` at `path` (see the
+    module docstring), or None."""
+    parts = path.split(".")
+    # A listed schema without readable `properties` declares no arguments.
+    level: Mapping[str, Any] | None = _properties(schema) or {}
+    spec: Mapping[str, Any] = {}
+    for depth, part in enumerate(parts):
+        if depth:
+            types = _types(spec)
+            if "array" in types and "object" not in types:
+                return "through_list"
+            if types and "object" not in types:
+                return "not_an_object"
+            level = _properties(spec)
+        if level is None:
+            return None  # an object without listed properties: any key
+        found = level.get(part)
+        if found is None:
+            return "not_declared"
+        spec = found if isinstance(found, Mapping) else {}
+    enum = spec.get("enum")
+    if isinstance(enum, list):
+        if not any(type(v) is type(value) and v == value for v in enum):
+            return "not_in_enum"
+        return None
+    types = _types(spec)
+    if "array" in types and not ({"string", "number", "integer", "boolean"} & types):
+        return "through_list"
+    if types and not _json_type_fits(value, types):
+        return "wrong_type"
+    return None
+
+
+def _signature_text(action: OwnAction, joiner: str) -> str:
+    pairs = ", ".join(
+        f"{path} = {json.dumps(action.match[path], ensure_ascii=False)}"
+        for path in sorted(action.match)
+    )
+    return f"'{action.tool}' {joiner} {pairs}"
+
+
+def check(
+    action: OwnAction, catalog: Sequence[ConnectionActions]
+) -> tuple[RuleCheck, dict[str, Any]]:
+    """The own action's static check against `catalog`: (verdict, detail);
+    see the module docstring."""
+    conn = next((c for c in catalog if c.connection == action.connection), None)
+    if not catalog or (conn is not None and not conn.actions):
+        return "pending", {"reason": "catalog_unknown"}
+    if conn is None:
+        return "uncheckable", {"reason": "unknown_tool", "connection": action.connection}
+    entry = next((a for a in conn.actions if a.tool == action.tool), None)
+    if entry is None:
+        return "uncheckable", {"reason": "unknown_tool", "tool": action.tool}
+    if not conn.schema_known or entry.input_schema is None:
+        return "pending", {"reason": "schema_unknown"}
+    for path in sorted(action.match):
+        problem = _path_problem(entry.input_schema, path, action.match[path])
+        if problem is not None:
+            return "uncheckable", {
+                "reason": "match_not_in_schema",
+                "path": path,
+                "problem": problem,
+            }
+    return "checkable", {
+        "how": f"Erkannt am Aufruf {_signature_text(action, 'mit')}",
+        "how_en": f"Recognised by the call {_signature_text(action, 'with')}",
+    }
