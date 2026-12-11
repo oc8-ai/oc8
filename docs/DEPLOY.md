@@ -1061,8 +1061,9 @@ connections themselves.
 - **Upgrading to 0.66.0:** guardrails can judge a record and a person's
   own actions. A rule's condition can read a field of the record the call is
   about (for example an invoice's total) and a rule can be scoped to an
-  "own action", one exact call the person defines. Both are tested once at
-  setup on a real example. **No migration**; the Helm chart's values are
+  "own action", one exact call the person defines. A record rule is tested
+  once at setup on a real example; an own action is checked against the
+  tool's schema, not tested on a real call. **No migration**; the Helm chart's values are
   unchanged (chart 0.20.0, `appVersion` 0.66.0). See
   [Governance and approvals](user/governance-and-approvals.md#what-may-this-agent-do-was-darf-er)
   and [Guardrails & Permissions](developer/guardrails-and-permissions.md).
@@ -1084,18 +1085,31 @@ connections themselves.
   - **Known limits.** An own-action "Nie" is not a robust ban (a slightly
     different call is not that action; use "Nie" on the tool or connection).
     A check path whose record type comes from each call can't be tested yet
-    and stays out of effect. Learning from approvals is still not
-    implemented.
-  - **Rollback to 0.62.0** needs no data repair and loses no data, and it
-    fails closed. 0.62.0 reads a set with the stored key `own_actions` as
+    and stays out of effect. A tightening record condition does not fire
+    when the call's `call_guard` value differs, for example a differently
+    spelled entity on a generic connection whose far system accepts both
+    spellings (Odoo model names are exact). Learning from approvals is still
+    not implemented.
+  - **Rollback to 0.65.0 or earlier** (no earlier release knows
+    `own_actions`) needs no data repair and loses no data, and it fails
+    closed. Those releases read a set with the stored key `own_actions` as
     broken: its envelope fails, so the whole set is dropped, every call
-    needs approval, and a `never` rule needs approval instead of refusing. A
-    record rule counts as doubt. To let 0.62.0 keep the other rules, strip
-    the key first (optional):
-    `UPDATE agents SET guardrails = guardrails - 'own_actions' WHERE guardrails ? 'own_actions';`
-    The same applies to the key in `agent_version.payload -> 'guardrails'`
-    and `agent_test_suite_run.payload -> 'guardrails'`; confirmations then
-    break, which is the stricter outcome.
+    needs approval, and a `never` rule needs approval instead of refusing.
+    A record rule counts as doubt. To let them keep the other rules, strip
+    the key first (optional), from the agents, their versions and their
+    test suite runs:
+
+    ```sql
+    UPDATE agent SET guardrails = guardrails - 'own_actions' WHERE guardrails ? 'own_actions';
+    UPDATE agent_version SET payload = payload #- '{guardrails,own_actions}' WHERE payload->'guardrails' ? 'own_actions';
+    UPDATE agent_test_suite_run SET payload = payload #- '{guardrails,own_actions}' WHERE payload->'guardrails' ? 'own_actions';
+    ```
+
+    After the strip, a rule on an own action stays behind and floors its
+    whole generic tool: a "Nie" rule refuses every call of that tool, any
+    other rule holds every call of it for approval. Stripping the payloads
+    also changes the content their stored `payload_hash` was computed from,
+    so test-suite gate matches break; that is the stricter outcome.
 - **Upgrading to 0.65.0:** flows can repeat part of themselves. **No
   migration.** Agent stages that run again in a repeat round get a new run key,
   `flow:{run}:{stage}:r{n}[:{attempt}]`, from round 2 on; round 1 keeps the old
