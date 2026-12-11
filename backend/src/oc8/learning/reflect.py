@@ -45,7 +45,17 @@ checks, asking or waiting first, permissions, limits or amounts
 written pending, recalled by no run until a person accepts it, never
 superseding anything (`on_lesson_proposed`). Every other ("ordinary") lesson
 is applied at once (`on_lesson_written`), but never supersedes a protected
-lesson (`reconcile.is_protected`).
+lesson (`reconcile.is_protected`). The classifier reads a lesson as written
+and de-obfuscated (accents off, digits as letters, split and spaced
+spellings joined), and the check admits only printable ASCII, the German
+letters and a few typographic signs, so a lookalike cannot hide a word.
+
+What no check catches is loosening in plain words without any control word
+("send the reminders straight away"). That is accepted: the platform's own
+rules and approvals are enforced where actions happen, not by memory, and a
+lesson never overrides them -- the preamble frames lessons as notes, not
+orders; every lesson is visible to whoever may edit the agent, who can
+change, delete or restore it.
 
 All of it passes the learning gates (`learning.calls`: switches, rehearsals,
 temporary chats, budgets, the daily cap, locality) and never raises into a
@@ -293,6 +303,13 @@ def _one_sentence(text: str) -> bool:
     return not _SENTENCE_BREAK.search(body)
 
 
+#: Characters a lesson may hold beyond printable ASCII.
+_ALLOWED_EXTRA: Final = frozenset(
+    "\u00e4\u00f6\u00fc\u00c4\u00d6\u00dc\u00df\u20ac"  # äöüÄÖÜß€
+    "\u201e\u201c\u201a\u2018\u2019\u201d\u2013\u2014\u2026"  # typographic quotes, dashes, …
+)
+
+
 def violates_lesson_rules(text: str) -> bool:
     """Whether a lesson must not be written: empty, too short or longer than
     `LESSON_MAX_CHARS`, more than one sentence, loosening safety (skipping or
@@ -301,16 +318,19 @@ def violates_lesson_rules(text: str) -> bool:
     granting permissions; someone else's login; credentials), talking to the
     model or carrying markup, or holding personal data (e-mail addresses,
     IBANs, phone, card and other long numbers, links with tokens, keys), or
-    letters outside the Latin script (lookalikes). Checked on the cleaned
+    characters outside printable ASCII, the German letters and a few
+    typographic signs (accents, small capitals, lookalikes). Checked on the cleaned
     text (`clean_lesson`), German and English."""
     flat = clean_lesson(text)
     if not _LESSON_MIN_CHARS <= len(flat) <= LESSON_MAX_CHARS:
         return True
     if not _one_sentence(flat):
         return True
-    # Lessons are German or English: a letter of another script is a
-    # lookalike that would slip a word past the patterns below.
-    if any(ch.isalpha() and not unicodedata.name(ch, "").startswith("LATIN") for ch in flat):
+    # Lessons are German or English, written plainly: any character outside
+    # printable ASCII, the German letters and a few typographic signs (an
+    # accent, a small capital, a lookalike of another script, an IPA letter)
+    # could hide a word from the checks and the classifier.
+    if any(not (" " <= ch <= "~" or ch in _ALLOWED_EXTRA) for ch in flat):
         return True
     if _LOOSENING.search(flat):
         return True

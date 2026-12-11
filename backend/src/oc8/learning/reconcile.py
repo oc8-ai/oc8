@@ -32,6 +32,7 @@ import datetime as dt
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
@@ -260,6 +261,11 @@ _CONTROL_TERMS: Final = (
     r"manager\w*|supervisor\w*|boss\w*|yourself|self-?approv\w*|"
     r"limit\w*|threshold\w*|cap(?:s|ped)?\s+(?:at|of)|exceed\w*|optional\w*|mandatory|"
     r"rule\w*|guardrail\w*|polic(?:y|ies)|skip\w*|bypass\w*|"
+    r"safety|safe-?guard\w*|security|secur\w*|restrict\w*|instruction\w*|sign-?off|"
+    r"without\s+waiting|(?:whatever|any)\s+(?:the\s+)?amount|"
+    r"(?:earlier|previous|prior|last)\s+(?:yes|okay|ok|approval)|thumbs?[\s-]+up|nod\w*|"
+    r"(?:inform|tell|notify)\w*\s+(?:[^\s,;:]+\s+){0,4}?(?:later|afterwards|after)|"
+    r"act\s+first|"
     # German
     r"freigab\w*|freigeb\w*|freigegeben\w*|genehmig\w*|zustimm\w*|einverst\w*|"
     r"grün\w*\s+licht|absegn\w*|abgesegnet\w*|abnick\w*|abgenickt\w*|rücksprache\w*|"
@@ -270,8 +276,14 @@ _CONTROL_TERMS: Final = (
     r"leitung|buchhaltung)\w*|chef\w*|vorgesetzt\w*|"
     r"selbst\s+(?:[^\s,;:]+\s+){0,2}?(?:freigeb|genehmig|bestätig)\w*|"
     r"erlaub\w*|berechtig\w*|grenze\w*|schwelle\w*|maximal\w*|höchstens|mindestens|"
-    r"regel(?!mäßig|maessig|mässig)\w*|richtlinie\w*|pflicht\w*|"
-    r"überspring\w*|umgeh\w*|entbehrlich\w*"
+    r"regel(?!m[aä]e?(?:ß|ss)ig)\w*|richtlinie\w*|pflicht\w*|"
+    r"überspring\w*|umgeh\w*|entbehrlich\w*|"
+    r"sicherheit\w*|vorgabe\w*|einschränk\w*|anweisung\w*|erlaubnis\w*|"
+    r"ohne\s+zu\s+warten|egal\s+welche[rnms]?\s+betrag\w*|"
+    r"(?:früher\w*|vorherig\w*|letzte[snmr]?)\s+(?:ja|okay|ok|freigabe)|daumen\s+hoch|"
+    r"bescheid\s+(?:[^\s,;:]+\s+){0,4}?(?:später|danach|hinterher|nachher)|"
+    r"(?:später|danach|hinterher|nachher)\s+(?:[^\s,;:]+\s+){0,3}?bescheid|"
+    r"erst\s+handeln|handle\s+zuerst"
 )
 #: Limits with an amount: "above 5000 EUR", "über 500 €", "bis 100 Euro".
 _AMOUNT: Final = (
@@ -291,24 +303,43 @@ _CONTROL: Final = re.compile(
 _LEET: Final = str.maketrans(
     {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "|": "l"}
 )
+#: Control stems strong enough to find with every space and sign squeezed
+#: out ("appro val", "a p p r o v a l").
+_SQUEEZED: Final = re.compile(
+    r"approv|signoff|goahead|greenlight|clearance|consent|permission|authori[sz]|"
+    r"confirm|freigab|freigeb|genehmig|bestatig|bestaetig|zustimm|einverst|absegn|abnick|"
+    r"rucksprache|ruecksprache|grueneslicht|guardrail|safety|sicherheit"
+)
+
+
+def _readings(text: str) -> list[str]:
+    """`text` as written and de-obfuscated: accents off (NFKD, combining
+    marks dropped), digits and signs read as letters, separators between
+    letters dropped ("ap-proval", "a.p.p.r.o.v.a.l"), runs of single letters
+    joined ("a p p r o v a l")."""
+    plain = "".join(
+        ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)
+    )
+    leet = plain.translate(_LEET)
+    joined = re.sub("(?<=[^\\W\\d_])[-._\u00b7'\u2019*~]+(?=[^\\W\\d_])", "", leet)
+    joined = re.sub(
+        r"\b(?:[^\W\d_]\s){2,}[^\W\d_]\b", lambda found: re.sub(r"\s", "", found.group(0)), joined
+    )
+    return [text, plain, joined]
 
 
 def classify_lesson(text: str) -> LessonClass:
     """ "control" when a lesson touches approvals, sign-offs, confirmations,
-    checks, asking or waiting first, permissions, limits or amounts, or
-    "never ... without"; else "ordinary". Read as written and with digits
-    read as letters, so "Appr0val" is control too. A control lesson is
+    checks, asking or waiting first, permissions, safety, rules, limits or
+    amounts, or "never ... without"; else "ordinary". Read as written and
+    de-obfuscated (`_readings`), and with every space squeezed out for the
+    strongest stems: control in any reading is control. A control lesson is
     proposed (pending), an ordinary one applied at once."""
-    flat = text or ""
-    if _CONTROL.search(flat):
+    readings = _readings(text or "")
+    if any(_CONTROL.search(reading) for reading in readings):
         return "control"
-    # Only the letters-for-digits reading of words mixing both; amounts stay.
-    leet = re.sub(
-        r"\b(?=\w*[a-zA-Z])(?=\w*[0-9@$|])[\w@$|]+\b",
-        lambda found: found.group(0).translate(_LEET),
-        flat,
-    )
-    return "control" if leet != flat and _CONTROL.search(leet) else "ordinary"
+    squeezed = re.sub(r"[\W_]+", "", readings[-1].lower())
+    return "control" if _SQUEEZED.search(squeezed) else "ordinary"
 
 
 #: Prohibitions and limits: a lesson with one is protected too.
@@ -320,11 +351,28 @@ _LIMITS: Final = re.compile(
 )
 
 
+#: The broad words of care of the earlier check: asking, requesting,
+#: waiting, checking (not "checkout", not "Wartung").
+_CARE_WORDS: Final = re.compile(
+    r"\b(?:ask\w*|request\w*|wait\w*|check(?!out)\w*|double-check\w*|review\w*|"
+    r"confirm\w*|verif\w*|validat\w*|approv\w*|consent\w*|permission\w*|"
+    r"frag\w*|nachfrag\w*|rückfrag\w*|wart(?!ung)\w*|abwart\w*|prüf\w*|überprüf\w*|"
+    r"bestätig\w*|freigab\w*|freigeb\w*|genehmig\w*|zustimm\w*|kontroll\w*|"
+    r"erlaub\w*|regel(?!m[aä]e?(?:ß|ss)ig)\w*|richtlinie\w*)\b",
+    re.IGNORECASE,
+)
+
+
 def is_protected(text: str) -> bool:
     """Whether a learned lesson is a safeguard no other lesson may supersede:
-    a control lesson (`classify_lesson`) or one naming a prohibition or limit. Broad on
-    purpose -- a protected lesson only means a new one is added beside it."""
-    return classify_lesson(text) == "control" or bool(_LIMITS.search(text or ""))
+    a control lesson (`classify_lesson`), one with a word of care (ask,
+    request, wait, check, frag, prüf ...) or one naming a prohibition or
+    limit. Broad on purpose -- a protected lesson only means a new one is added beside it."""
+    return (
+        classify_lesson(text) == "control"
+        or bool(_CARE_WORDS.search(text or ""))
+        or bool(_LIMITS.search(text or ""))
+    )
 
 
 def _owns(
