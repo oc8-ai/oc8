@@ -32,6 +32,7 @@ const AMOUNT: FieldOption = {
   label: "Gesamtbetrag",
   type: "number",
   ops: ["gt", "lt", "between"],
+  money: true,
 };
 /** What the server would answer; the sample never carries a value. */
 const SAMPLE = [
@@ -107,7 +108,8 @@ describe("RecordFieldPicker", () => {
     serve({ "record-fields": () => [AMOUNT] });
     const onPick = renderPicker();
     fireEvent.click(await screen.findByRole("button", { name: "Gesamtbetrag" }));
-    expect(onPick).toHaveBeenCalledWith(AMOUNT.ref, "Gesamtbetrag", "number");
+    // The schema says it is money: the form shows its values in euros.
+    expect(onPick).toHaveBeenCalledWith(AMOUNT.ref, "Gesamtbetrag", "number", true);
     expect(onPick.mock.calls[0][0].checkPath.field).toBe("record.amount_total");
     expect(calls("record-value")).toEqual([]);
   });

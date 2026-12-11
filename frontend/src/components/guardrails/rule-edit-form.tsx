@@ -40,8 +40,8 @@ const RECORD_PICK = "\u0000record-pick";
 
 /** A record field as the form offers it: its full dotted path as its label
  *  (F12), the comparisons of its type. */
-function recordOption(ref: FieldRef, label: string, type: FieldType): FieldOption {
-  return { ref, label, type, ops: [...UI_OPS_BY_TYPE[type]] };
+function recordOption(ref: FieldRef, label: string, type: FieldType, money = false): FieldOption {
+  return { ref, label, type, ops: [...UI_OPS_BY_TYPE[type]], money };
 }
 
 /** One condition row while it is edited: the value as typed. */
@@ -247,8 +247,8 @@ export function RuleEditForm({
   const notYet = status && status.check !== "checkable" ? reasonWords(status.detail, t) : null;
   const failed = status?.check === "uncheckable" && status.detail.reason === "test_failed";
 
-  const picked = (ref: FieldRef, label: string, type: FieldType) => {
-    const option = recordOption(ref, label, type);
+  const picked = (ref: FieldRef, label: string, type: FieldType, money = false) => {
+    const option = recordOption(ref, label, type, money);
     const k = fieldKey(ref);
     setRecords((prev) => [...prev.filter((f) => fieldKey(f.ref) !== k), option]);
     const op = offeredOps(option, "auto", state)[0];

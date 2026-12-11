@@ -100,7 +100,7 @@ export function RecordFieldPicker({
   capa: boolean;
   /** A read action's label by its tool, for the confirm line. */
   readToolLabel?: (readTool: string) => string | undefined;
-  onPick: (ref: FieldRef, label: string, type: FieldType) => void;
+  onPick: (ref: FieldRef, label: string, type: FieldType, money?: boolean) => void;
 }) {
   const t = useT();
   const fields = useRecordFields(agentId);
@@ -154,7 +154,7 @@ function SchemaFields({
   options: FieldOption[];
   capa: boolean;
   readToolLabel?: (readTool: string) => string | undefined;
-  onPick: (ref: FieldRef, label: string, type: FieldType) => void;
+  onPick: (ref: FieldRef, label: string, type: FieldType, money?: boolean) => void;
 }) {
   const t = useT();
   const [confirmed, setConfirmed] = useState(capa);
@@ -191,7 +191,7 @@ function SchemaFields({
             <button
               type="button"
               disabled={!confirmed}
-              onClick={() => onPick(option.ref, option.label, option.type)}
+              onClick={() => onPick(option.ref, option.label, option.type, option.money === true)}
               className="rounded-md px-1.5 py-0.5 text-left text-xs text-primary hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
             >
               {option.label}
@@ -218,7 +218,7 @@ function SampleFields({
   agentId: string;
   connection: string;
   tool: string;
-  onPick: (ref: FieldRef, label: string, type: FieldType) => void;
+  onPick: (ref: FieldRef, label: string, type: FieldType, money?: boolean) => void;
 }) {
   const t = useT();
   const { lang } = useLang();
