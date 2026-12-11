@@ -111,16 +111,19 @@ export function CreateFlowDialog({
       toast.error(problems[0]);
       return;
     }
-    publish.mutate(buildFlowSpec({ id, event, fromDepartmentId: sourceDepartmentId, stages }), {
-      onSuccess: (created) => {
-        toast.success(t("Flow published", "Flow veröffentlicht"), { description: created.name });
-        onCreated(created.flowId);
-        setName("");
-        setStages([newStageDraft("handoff")]);
-        onOpenChange(false);
+    publish.mutate(
+      buildFlowSpec({ id, event, fromDepartmentId: sourceDepartmentId, stages }, "1.0.0"),
+      {
+        onSuccess: (created) => {
+          toast.success(t("Flow published", "Flow veröffentlicht"), { description: created.name });
+          onCreated(created.flowId);
+          setName("");
+          setStages([newStageDraft("handoff")]);
+          onOpenChange(false);
+        },
+        onError: (error) => setRefusal(describeFlowRefusal(error, t, agentName)),
       },
-      onError: (error) => setRefusal(describeFlowRefusal(error, t, agentName)),
-    });
+    );
   };
 
   return (

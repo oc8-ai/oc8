@@ -6,9 +6,11 @@
 import {
   emptyResultField,
   resultFieldsValid,
+  toResultFieldDrafts,
   toResultFields,
   type ResultFieldDraft,
 } from "@/lib/result-fields";
+import type { ResultColumn } from "@/lib/agent-batches";
 import type { FlowStageKind } from "@/lib/hooks";
 
 type Tr = (en: string, de: string) => string;
@@ -60,6 +62,8 @@ export interface RepeatDraft {
   backTo: string;
   when: string;
   max: number;
+  /** A loaded rule's fields the draft does not model. */
+  extra?: Extra;
 }
 
 /** An agent or for-each stage's retries (0..3) and its time limit in minutes
@@ -68,6 +72,10 @@ export interface RetryDraft {
   retries: number;
   timeoutMinutes: string;
 }
+
+/** A spec's fields the draft does not model, kept as loaded so publishing
+ *  the draft again writes them back unchanged. */
+export type Extra = Record<string, unknown>;
 
 export interface StageDraft {
   /** The card's React key: stays put while the id is retyped or a card goes. */
@@ -81,13 +89,21 @@ export interface StageDraft {
   /** Optional, e.g. `$.stages.rate.result.amount > 1000`; empty for none. */
   condition: string;
   // Every kind's body is kept, so switching the kind back loses nothing.
-  handoff: { type: string; toDepartmentId: string; gate: string };
+  /** `payloadMap`: target field -> source path (`payload_map`). */
+  handoff: {
+    type: string;
+    toDepartmentId: string;
+    gate: string;
+    payloadMap: Record<string, string>;
+    extra: Extra;
+  };
   /** `name` is the chosen agent's, for the picker; only `agentId` is published. */
   agent: {
     agentId: string;
     name: string;
     instruction: string;
     fields: ResultFieldDraft[];
+    extra: Extra;
   } & RetryDraft;
   /** `items` is an earlier list result (`stages.<id>.result.<field>`), or the
    *  start data key typed in when `itemsFromStart`. */
@@ -100,23 +116,36 @@ export interface StageDraft {
     fields: ResultFieldDraft[];
     /** Tokens per item as typed; empty for the default. */
     maxTokensPerItem: string;
+    extra: Extra;
   } & RetryDraft;
-  approval: { departmentId: string; title: string; detail: string; expiresAfterHours: number };
+  approval: {
+    departmentId: string;
+    title: string;
+    detail: string;
+    expiresAfterHours: number;
+    extra: Extra;
+  };
   /** Optional: go back to an earlier stage on an outcome; null for none. */
   repeat: RepeatDraft | null;
+  /** The stage's own fields the draft does not model (a loaded spec's). */
+  extra: Extra;
 }
 
 let keys = 0;
 
 export function newStageDraft(id: string): StageDraft {
+  return blankStage(`stage-card-${++keys}`, id);
+}
+
+function blankStage(key: string, id: string): StageDraft {
   return {
-    key: `stage-card-${++keys}`,
+    key,
     id,
     kind: "handoff",
     after: [],
     joinAll: false,
     condition: "",
-    handoff: { type: "work_item", toDepartmentId: "", gate: "auto" },
+    handoff: { type: "work_item", toDepartmentId: "", gate: "auto", payloadMap: {}, extra: {} },
     agent: {
       agentId: "",
       name: "",
@@ -124,6 +153,7 @@ export function newStageDraft(id: string): StageDraft {
       fields: [emptyResultField()],
       retries: 0,
       timeoutMinutes: "",
+      extra: {},
     },
     forEach: {
       agentId: "",
@@ -135,9 +165,17 @@ export function newStageDraft(id: string): StageDraft {
       retries: 0,
       timeoutMinutes: "",
       maxTokensPerItem: "",
+      extra: {},
     },
-    approval: { departmentId: "", title: "", detail: "", expiresAfterHours: DEFAULT_EXPIRY_HOURS },
+    approval: {
+      departmentId: "",
+      title: "",
+      detail: "",
+      expiresAfterHours: DEFAULT_EXPIRY_HOURS,
+      extra: {},
+    },
     repeat: null,
+    extra: {},
   };
 }
 
@@ -680,7 +718,8 @@ function retrySpec(r: RetryDraft): Record<string, number> {
 }
 
 function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = { id: stage.id, kind: stage.kind };
+  // What the draft does not model goes first: the fields it does model win.
+  const out: Record<string, unknown> = { ...stage.extra, id: stage.id, kind: stage.kind };
   if (after.length > 0) {
     if (stage.joinAll) out.after_all = after;
     else out.after = after.length === 1 ? after[0] : after;
@@ -688,12 +727,18 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   if (stage.condition.trim()) out.condition = stage.condition.trim();
   if (stage.kind === "handoff") {
     out.handoff = {
+      ...stage.handoff.extra,
       type: stage.handoff.type.trim(),
       to_department_id: stage.handoff.toDepartmentId,
       gate: stage.handoff.gate,
+      // Left out when empty: the server's default (none) applies.
+      ...(Object.keys(stage.handoff.payloadMap).length > 0
+        ? { payload_map: { ...stage.handoff.payloadMap } }
+        : {}),
     };
   } else if (stage.kind === "agent") {
     out.agent = {
+      ...stage.agent.extra,
       agent_id: stage.agent.agentId,
       instruction: stage.agent.instruction,
       result_fields: toResultFields(stage.agent.fields),
@@ -701,6 +746,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
     };
   } else if (stage.kind === "for_each") {
     out.for_each = {
+      ...stage.forEach.extra,
       agent_id: stage.forEach.agentId,
       items: stage.forEach.items.trim(),
       instruction: stage.forEach.instruction,
@@ -713,6 +759,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
     };
   } else {
     out.approval = {
+      ...stage.approval.extra,
       department_id: stage.approval.departmentId,
       title: stage.approval.title.trim(),
       detail: stage.approval.detail,
@@ -722,6 +769,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   // Only a stage with a rule carries one, so other specs publish as before.
   if (stage.repeat) {
     out.repeat = {
+      ...stage.repeat.extra,
       back_to: stage.repeat.backTo,
       when: stage.repeat.when,
       max: stage.repeat.max,
@@ -730,18 +778,180 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   return out;
 }
 
-export function buildFlowSpec(form: {
-  id: string;
-  event: string;
-  fromDepartmentId: string;
-  stages: StageDraft[];
-}): Record<string, unknown> {
+/** The spec v2 the form publishes as `version`. `extra` and `triggerExtra`
+ *  are a loaded spec's fields the form does not model, written back as they
+ *  came. */
+export function buildFlowSpec(
+  form: {
+    id: string;
+    event: string;
+    fromDepartmentId: string;
+    stages: StageDraft[];
+    extra?: Extra;
+    triggerExtra?: Extra;
+  },
+  version: string,
+): Record<string, unknown> {
   return {
+    ...form.extra,
     id: form.id,
-    version: "1.0.0",
-    trigger: { event: form.event.trim(), from_department_id: form.fromDepartmentId },
+    version,
+    trigger: {
+      ...form.triggerExtra,
+      event: form.event.trim(),
+      from_department_id: form.fromDepartmentId,
+    },
     stages: form.stages.map((s, i) => toSpecStage(s, publishedAfter(form.stages, i))),
   };
+}
+
+type Raw = Record<string, unknown>;
+
+const isRaw = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
+const asRaw = (v: unknown): Raw => (isRaw(v) ? v : {});
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
+const strings = (v: unknown): string[] =>
+  typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+
+/** `raw` without the fields the draft models. */
+function rest(raw: Raw, modelled: string[]): Extra {
+  return Object.fromEntries(Object.entries(raw).filter(([k]) => !modelled.includes(k)));
+}
+
+/** Retries and time limit as the form holds them: 0 and empty for none. */
+function retryDraft(raw: Raw): RetryDraft {
+  return {
+    retries: typeof raw.retries === "number" ? raw.retries : 0,
+    timeoutMinutes: typeof raw.timeout_minutes === "number" ? String(raw.timeout_minutes) : "",
+  };
+}
+
+const resultFieldDrafts = (v: unknown): ResultFieldDraft[] =>
+  toResultFieldDrafts(Array.isArray(v) ? (v as ResultColumn[]) : []);
+
+function stageFromSpec(raw: Raw, index: number): StageDraft {
+  const id = text(raw.id);
+  // Stable for the same spec and apart from `newStageDraft`'s keys.
+  const stage = blankStage(`loaded-${index}-${id}`, id);
+  stage.kind = (text(raw.kind) || "handoff") as FlowStageKind;
+  stage.joinAll = raw.after_all != null;
+  stage.after = strings(stage.joinAll ? raw.after_all : raw.after);
+  stage.condition = text(raw.condition);
+  stage.extra = rest(raw, [
+    "id",
+    "kind",
+    "after",
+    "after_all",
+    "condition",
+    "repeat",
+    "handoff",
+    "agent",
+    "for_each",
+    "approval",
+  ]);
+  // Only the stage's own kind carries a body (`Stage._check_shape`).
+  const body = asRaw(raw[stage.kind]);
+  if (stage.kind === "handoff") {
+    stage.handoff = {
+      type: text(body.type),
+      toDepartmentId: text(body.to_department_id),
+      gate: text(body.gate) || "auto",
+      payloadMap: Object.fromEntries(
+        Object.entries(asRaw(body.payload_map)).map(([k, v]) => [k, text(v)]),
+      ),
+      extra: rest(body, ["type", "to_department_id", "gate", "payload_map"]),
+    };
+  } else if (stage.kind === "agent") {
+    stage.agent = {
+      agentId: text(body.agent_id),
+      name: "",
+      instruction: text(body.instruction),
+      fields: resultFieldDrafts(body.result_fields),
+      ...retryDraft(body),
+      extra: rest(body, ["agent_id", "instruction", "result_fields", "retries", "timeout_minutes"]),
+    };
+  } else if (stage.kind === "for_each") {
+    const items = text(body.items);
+    stage.forEach = {
+      agentId: text(body.agent_id),
+      name: "",
+      items,
+      // A start data key, as `_check_items` tells it from a list result.
+      itemsFromStart: START_KEY.test(items) && items !== "stages",
+      instruction: text(body.instruction),
+      fields: resultFieldDrafts(body.result_fields),
+      ...retryDraft(body),
+      maxTokensPerItem:
+        typeof body.max_tokens_per_item === "number" ? String(body.max_tokens_per_item) : "",
+      extra: rest(body, [
+        "agent_id",
+        "items",
+        "instruction",
+        "result_fields",
+        "retries",
+        "timeout_minutes",
+        "max_tokens_per_item",
+      ]),
+    };
+  } else {
+    stage.approval = {
+      departmentId: text(body.department_id),
+      title: text(body.title),
+      detail: text(body.detail),
+      expiresAfterHours:
+        typeof body.expires_after_hours === "number"
+          ? body.expires_after_hours
+          : DEFAULT_EXPIRY_HOURS,
+      extra: rest(body, ["department_id", "title", "detail", "expires_after_hours"]),
+    };
+  }
+  if (isRaw(raw.repeat)) {
+    const r = raw.repeat;
+    stage.repeat = {
+      backTo: text(r.back_to),
+      when: text(r.when),
+      max: typeof r.max === "number" ? r.max : DEFAULT_REPEAT_MAX,
+      extra: rest(r, ["back_to", "when", "max"]),
+    };
+  }
+  return stage;
+}
+
+/** A published spec as the form edits it, the inverse of `buildFlowSpec`:
+ *  stages in spec order, and every field the form does not model kept in
+ *  `extra` (spec, trigger, stage and body) so publishing it again drops
+ *  nothing. */
+export function specToDraft(spec: Raw): {
+  id: string;
+  trigger: { fromDepartmentId: string; event: string };
+  stages: StageDraft[];
+  extra: Extra;
+  triggerExtra: Extra;
+} {
+  const trigger = asRaw(spec.trigger);
+  const stages = Array.isArray(spec.stages) ? spec.stages : [];
+  return {
+    id: text(spec.id),
+    trigger: {
+      fromDepartmentId: text(trigger.from_department_id),
+      event: text(trigger.event),
+    },
+    stages: stages.map((s, i) => stageFromSpec(asRaw(s), i)),
+    extra: rest(spec, ["id", "version", "trigger", "stages"]),
+    triggerExtra: rest(trigger, ["event", "from_department_id"]),
+  };
+}
+
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+
+/** The version to publish after `current`: its patch bumped for `x.y.z`;
+ *  for any other (a plugin's "1.0" or "v2") `1.0.<versions + 1>`, one past
+ *  the flow's `versionCount` versions; 1.0.0 for a new flow. */
+export function nextVersion(current: string | null, versionCount: number): string {
+  if (current === null) return "1.0.0";
+  const m = SEMVER.exec(current);
+  if (m) return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+  return `1.0.${versionCount + 1}`;
 }
 
 export function kindLabel(kind: FlowStageKind, t: Tr): string {

@@ -8,14 +8,17 @@ import {
   listSources,
   newRepeatDraft,
   newStageDraft,
+  nextVersion,
   publishedAfter,
   repeatBackToOptions,
   repeatWhenOptions,
   roundSet,
   resultPlaceholders,
+  specToDraft,
   type StageDraft,
 } from "@/components/flows/flow-draft";
 import { emptyResultField, type ResultFieldDraft } from "@/lib/result-fields";
+import { CUSTOMER_ONBOARDING_SPEC, QUOTE_TO_CASH_SPEC } from "@/test/demo-flow-specs";
 
 const t = (en: string) => en;
 
@@ -68,7 +71,7 @@ const form = (stages: StageDraft[]) => ({
 describe("for-each authoring", () => {
   it("publishes a for-each stage with its items, retries and time limit", () => {
     const stages = [assessStage(), forEachStage({ retries: 2, timeoutMinutes: "30" })];
-    const spec = buildFlowSpec({ id: "quote", ...form(stages) });
+    const spec = buildFlowSpec({ id: "quote", ...form(stages) }, "1.0.0");
     expect((spec.stages as unknown[])[1]).toEqual({
       id: "price",
       kind: "for_each",
@@ -87,7 +90,7 @@ describe("for-each authoring", () => {
   it("publishes a start data key as the items and leaves default retries out", () => {
     const s = forEachStage({ items: " lines ", itemsFromStart: true, instruction: "{{item}}" });
     s.after = [];
-    const spec = buildFlowSpec({ id: "quote", ...form([s]) });
+    const spec = buildFlowSpec({ id: "quote", ...form([s]) }, "1.0.0");
     const body = (spec.stages as { for_each: Record<string, unknown> }[])[0].for_each;
     expect(body.items).toBe("lines");
     expect(body).not.toHaveProperty("retries");
@@ -98,7 +101,7 @@ describe("for-each authoring", () => {
     const a = assessStage();
     a.agent.retries = 1;
     a.agent.timeoutMinutes = "15";
-    const spec = buildFlowSpec({ id: "quote", ...form([a]) });
+    const spec = buildFlowSpec({ id: "quote", ...form([a]) }, "1.0.0");
     expect((spec.stages as { agent: Record<string, unknown> }[])[0].agent).toMatchObject({
       retries: 1,
       timeout_minutes: 15,
@@ -211,10 +214,10 @@ describe("for-each validation", () => {
 
   it("publishes tokens per item only when set, and refuses them out of range", () => {
     const set = forEachStage({ maxTokensPerItem: "250000" });
-    const spec = buildFlowSpec({ id: "quote", ...form([assessStage(), set]) });
+    const spec = buildFlowSpec({ id: "quote", ...form([assessStage(), set]) }, "1.0.0");
     const body = (spec.stages as { for_each: Record<string, unknown> }[])[1].for_each;
     expect(body.max_tokens_per_item).toBe(250_000);
-    const unset = buildFlowSpec({ id: "quote", ...form([assessStage(), forEachStage()]) });
+    const unset = buildFlowSpec({ id: "quote", ...form([assessStage(), forEachStage()]) }, "1.0.0");
     expect(
       (unset.stages as { for_each: Record<string, unknown> }[])[1].for_each,
     ).not.toHaveProperty("max_tokens_per_item");
@@ -326,7 +329,7 @@ describe("repeat authoring", () => {
 
   it("publishes a rule only where one is set, so other specs stay the same", () => {
     const stages = offerStages();
-    const spec = buildFlowSpec({ id: "offer", ...form(stages) });
+    const spec = buildFlowSpec({ id: "offer", ...form(stages) }, "1.0.0");
     const out = spec.stages as Record<string, unknown>[];
     expect(out[1].repeat).toEqual({ back_to: "draft", when: "rejected", max: 2 });
     for (const i of [0, 2, 3]) expect(out[i]).not.toHaveProperty("repeat");
@@ -382,7 +385,7 @@ describe("repeats follow the published edges", () => {
     expect(stages[1].after).toEqual(["draft.completed"]);
     expect(publishedAfter(stages, 1)).toEqual([]);
     expect(repeatBackToOptions(stages, 1)).toEqual([]);
-    const spec = buildFlowSpec({ id: "offer", ...form(stages) });
+    const spec = buildFlowSpec({ id: "offer", ...form(stages) }, "1.0.0");
     expect((spec.stages as Record<string, unknown>[])[1]).not.toHaveProperty("after");
     expect(flowProblems(form(stages), t)).toEqual([
       "Stage 2: go back only to a stage this one waits for (Starts after), directly or through others.",
@@ -406,5 +409,243 @@ describe("repeats follow the published edges", () => {
     expect(flowProblems(form(stages), t)).toEqual([
       "Stages 'finance' and 'recheck': their repeats overlap (both would run 'audit' again); repeats must not share stages.",
     ]);
+  });
+});
+
+type Spec = Record<string, unknown>;
+
+/** Load a published spec into the editor and publish it again unchanged. */
+function republish(spec: Spec): Spec {
+  const draft = specToDraft(spec);
+  return buildFlowSpec(
+    {
+      id: draft.id,
+      event: draft.trigger.event,
+      fromDepartmentId: draft.trigger.fromDepartmentId,
+      stages: draft.stages,
+      extra: draft.extra,
+      triggerExtra: draft.triggerExtra,
+    },
+    spec.version as string,
+  );
+}
+
+/** The server's defaults written out (flow_spec.py): `kind` handoff and a
+ *  handoff's `gate` auto. Only what the seeded specs leave out. */
+function withDefaults(spec: Spec): Spec {
+  return {
+    ...spec,
+    stages: (spec.stages as Spec[]).map((s) => ({
+      kind: "handoff",
+      ...s,
+      ...(s.handoff ? { handoff: { gate: "auto", ...(s.handoff as Spec) } } : {}),
+    })),
+  };
+}
+
+const DEPT_SALES = "11111111-1111-4111-8111-111111111111";
+const DEPT_OPS = "22222222-2222-4222-8222-222222222222";
+const AGENT_A = "33333333-3333-4333-8333-333333333333";
+const AGENT_B = "44444444-4444-4444-8444-444444444444";
+
+/** Every kind and every field the editor models, in the form it publishes. */
+const EVERY_FIELD: Spec = {
+  id: "quote",
+  version: "1.4.2",
+  trigger: { event: "work.requested", from_department_id: DEPT_SALES },
+  stages: [
+    {
+      id: "intake",
+      kind: "handoff",
+      handoff: {
+        type: "project.kickoff",
+        to_department_id: DEPT_OPS,
+        gate: "approval",
+        payload_map: { customer: "$.customer", budget_eur: "$.budget_eur" },
+      },
+    },
+    {
+      id: "assess",
+      kind: "agent",
+      after: "intake.completed",
+      condition: "$.budget_eur > 1000",
+      agent: {
+        agent_id: AGENT_A,
+        instruction: "List the lines of {{customer}}",
+        result_fields: [
+          {
+            name: "positions",
+            description: "The lines",
+            type: "list",
+            item_fields: [
+              { name: "article", description: "", type: "string" },
+              { name: "qty", description: "How many", type: "number" },
+            ],
+          },
+          { name: "risk", description: "", type: "choice", options: ["low", "high"] },
+          { name: "urgent", description: "", type: "boolean" },
+        ],
+        retries: 2,
+        timeout_minutes: 30,
+      },
+    },
+    {
+      id: "price",
+      kind: "for_each",
+      after: ["assess.completed", "assess.failed"],
+      for_each: {
+        agent_id: AGENT_B,
+        items: "stages.assess.result.positions",
+        instruction: "Price {{item.article}} x {{item.qty}}",
+        result_fields: [{ name: "price", description: "", type: "number" }],
+        retries: 1,
+        timeout_minutes: 10,
+        max_tokens_per_item: 50000,
+      },
+    },
+    {
+      id: "lines",
+      kind: "for_each",
+      after_all: ["intake.completed"],
+      for_each: {
+        agent_id: AGENT_B,
+        items: "lines",
+        instruction: "Check {{item}}",
+        result_fields: [{ name: "ok", description: "", type: "boolean" }],
+      },
+    },
+    {
+      id: "approve",
+      kind: "approval",
+      after_all: ["price.completed", "lines.completed"],
+      condition: "$.stages.price.result.failed == 0",
+      approval: {
+        department_id: DEPT_OPS,
+        title: "Approve the quote",
+        detail: "Total {{stages.assess.result.risk}}",
+        expires_after_hours: 24,
+      },
+      repeat: { back_to: "assess", when: "rejected", max: 2 },
+    },
+  ],
+};
+
+describe("specToDraft", () => {
+  it("round-trips every kind and field", () => {
+    expect(republish(EVERY_FIELD)).toStrictEqual(EVERY_FIELD);
+  });
+
+  it("reads every field into the draft", () => {
+    const draft = specToDraft(EVERY_FIELD);
+    expect(draft.id).toBe("quote");
+    expect(draft.trigger).toEqual({ fromDepartmentId: DEPT_SALES, event: "work.requested" });
+    const [intake, assess, price, lines, approve] = draft.stages;
+    expect(draft.stages.map((s) => s.id)).toEqual([
+      "intake",
+      "assess",
+      "price",
+      "lines",
+      "approve",
+    ]);
+    expect(intake.handoff).toMatchObject({
+      type: "project.kickoff",
+      toDepartmentId: DEPT_OPS,
+      gate: "approval",
+      payloadMap: { customer: "$.customer", budget_eur: "$.budget_eur" },
+    });
+    expect(assess).toMatchObject({
+      kind: "agent",
+      after: ["intake.completed"],
+      joinAll: false,
+      condition: "$.budget_eur > 1000",
+    });
+    expect(assess.agent).toMatchObject({ agentId: AGENT_A, retries: 2, timeoutMinutes: "30" });
+    expect(assess.agent.fields[0]).toMatchObject({ type: "list", name: "positions" });
+    expect(assess.agent.fields[0].itemFields.map((f) => f.name)).toEqual(["article", "qty"]);
+    expect(assess.agent.fields[1]).toMatchObject({ type: "choice", optionsText: "low, high" });
+    expect(price.after).toEqual(["assess.completed", "assess.failed"]);
+    expect(price.forEach).toMatchObject({
+      items: "stages.assess.result.positions",
+      itemsFromStart: false,
+      retries: 1,
+      timeoutMinutes: "10",
+      maxTokensPerItem: "50000",
+    });
+    expect(lines).toMatchObject({ joinAll: true, after: ["intake.completed"] });
+    expect(lines.forEach).toMatchObject({
+      items: "lines",
+      itemsFromStart: true,
+      retries: 0,
+      timeoutMinutes: "",
+      maxTokensPerItem: "",
+    });
+    expect(approve.joinAll).toBe(true);
+    expect(approve.approval).toMatchObject({
+      departmentId: DEPT_OPS,
+      title: "Approve the quote",
+      detail: "Total {{stages.assess.result.risk}}",
+      expiresAfterHours: 24,
+    });
+    expect(approve.repeat).toMatchObject({ backTo: "assess", when: "rejected", max: 2 });
+    expect(flowProblems({ name: "quote", ...draft.trigger, stages: draft.stages }, t)).toEqual([]);
+  });
+
+  it("round-trips the seeded demo flows", () => {
+    for (const spec of [QUOTE_TO_CASH_SPEC, CUSTOMER_ONBOARDING_SPEC]) {
+      expect(republish(spec)).toStrictEqual(withDefaults(spec));
+    }
+  });
+
+  it("keeps fields the draft does not model", () => {
+    const spec: Spec = {
+      ...EVERY_FIELD,
+      description: "Kept at the top",
+      trigger: { ...(EVERY_FIELD.trigger as Spec), filter: { region: "EU" } },
+      stages: (EVERY_FIELD.stages as Spec[]).map((s) => {
+        const key = s.kind as string;
+        const repeat = s.repeat ? { repeat: { ...(s.repeat as Spec), cooldown: 5 } } : {};
+        return {
+          ...s,
+          note: `on ${s.id}`,
+          [key]: { ...(s[key] as Spec), future: [1, 2] },
+          ...repeat,
+        };
+      }),
+    };
+    expect(republish(spec)).toStrictEqual(spec);
+  });
+
+  it("gives every stage a key that is unique and stable", () => {
+    const keys = specToDraft(EVERY_FIELD).stages.map((s) => s.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(specToDraft(EVERY_FIELD).stages.map((s) => s.key)).toEqual(keys);
+    expect(keys).not.toContain(newStageDraft("x").key);
+  });
+
+  it("publishes the version it is given", () => {
+    expect(republish({ ...EVERY_FIELD, version: "2.0.7" }).version).toBe("2.0.7");
+  });
+
+  it("leaves an empty payload map out", () => {
+    const s = newStageDraft("hand");
+    s.handoff = { ...s.handoff, toDepartmentId: DEPT_OPS };
+    const spec = buildFlowSpec({ id: "f", ...form([s]) }, "1.0.0");
+    expect((spec.stages as Spec[])[0].handoff).not.toHaveProperty("payload_map");
+  });
+});
+
+describe("nextVersion", () => {
+  it("bumps the patch of x.y.z", () => {
+    expect(nextVersion("1.0.0", 1)).toBe("1.0.1");
+    expect(nextVersion("1.2.9", 4)).toBe("1.2.10");
+  });
+
+  it("falls back to 1.0.<versions + 1> for any other version", () => {
+    expect(nextVersion("1.0", 1)).toBe("1.0.2");
+    expect(nextVersion("v2", 3)).toBe("1.0.4");
+  });
+
+  it("starts a new flow at 1.0.0", () => {
+    expect(nextVersion(null, 0)).toBe("1.0.0");
   });
 });
