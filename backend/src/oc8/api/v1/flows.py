@@ -678,6 +678,21 @@ async def startable_agent_rows(
 )
 async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowListDTO]:
     flows = (await db.execute(select(m.Flow).where(m.Flow.archived_at.is_(None)))).scalars().all()
+    # Every listed flow's version count in one query, not one per flow.
+    version_counts: dict[uuid.UUID, int] = (
+        {
+            flow_id: int(count)
+            for flow_id, count in (
+                await db.execute(
+                    select(m.FlowVersion.flow_id, func.count())
+                    .where(m.FlowVersion.flow_id.in_([f.id for f in flows]))
+                    .group_by(m.FlowVersion.flow_id)
+                )
+            ).all()
+        }
+        if flows
+        else {}
+    )
     out: list[FlowListDTO] = []
     for flow in flows:
         version = (
@@ -694,13 +709,6 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 .where(m.FlowRun.flow_version_id == version.id)
             )
         ).scalar_one()
-        version_count = (
-            await db.execute(
-                select(func.count())
-                .select_from(m.FlowVersion)
-                .where(m.FlowVersion.flow_id == flow.id)
-            )
-        ).scalar_one()
         out.append(
             FlowListDTO(
                 id=str(flow.id),
@@ -709,7 +717,7 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 version_id=str(version.id),
                 spec=version.spec,
                 run_count=int(run_count),
-                version_count=int(version_count),
+                version_count=version_counts.get(flow.id, 0),
                 layout=flow.layout,
             )
         )
