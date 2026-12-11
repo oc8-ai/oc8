@@ -22,7 +22,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import { AlertTriangle, Bot, ListChecks, Send, ShieldCheck, type LucideIcon } from "lucide-react";
-import { memo, useMemo, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties, type KeyboardEvent } from "react";
 
 import {
   graphView,
@@ -258,6 +258,7 @@ function nodeHandles(n: ViewNode): NodeHandle[] {
 }
 
 const NO_NAMES: GraphNames = { department: (id) => id, agent: (id) => id };
+const SELECT_KEYS = new Set(["Enter", " "]);
 
 function FlowGraphCanvas({
   onSelectStage,
@@ -300,11 +301,13 @@ function FlowGraphCanvas({
         height: NODE_HEIGHT,
         measured: { width: NODE_WIDTH, height: NODE_HEIGHT },
         handles: nodeHandles(n),
+        ariaLabel: n.data.ariaLabel,
+        focusable: !!onSelectStage,
         draggable: false,
         connectable: false,
         selectable: false,
       })),
-    [view.nodes],
+    [view.nodes, onSelectStage],
   );
   const rfEdges = useMemo(
     (): OutcomeEdge[] =>
@@ -321,8 +324,31 @@ function FlowGraphCanvas({
       })),
     [view.edges],
   );
+  const stageOf = useMemo(
+    () => new Map(view.nodes.map((n) => [n.id, n.data.stageId])),
+    [view.nodes],
+  );
+
+  // React Flow selects a focused node on Enter or Space only when it is
+  // selectable; these are not, so the keys open the stage here, as a click.
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!onSelectStage || !SELECT_KEYS.has(event.key)) return;
+    const el = event.target as HTMLElement;
+    if (!el.classList.contains("react-flow__node")) return;
+    const stageId = stageOf.get(el.dataset.id ?? "");
+    if (stageId === undefined) return;
+    event.preventDefault();
+    onSelectStage(stageId);
+  }
+
   return (
-    <div className="h-full w-full" style={THEME} aria-label={label} role="figure">
+    <div
+      className="h-full w-full"
+      style={THEME}
+      role="group"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+    >
       <ReactFlow<StageNode, OutcomeEdge>
         nodes={rfNodes}
         edges={rfEdges}

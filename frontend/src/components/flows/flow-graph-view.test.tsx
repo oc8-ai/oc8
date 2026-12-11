@@ -214,6 +214,35 @@ describe("FlowGraphView", () => {
     expect(screen.getAllByTestId("graph-edge-label")).toHaveLength(1);
   });
 
+  it("names each stage for assistive tech and opens one from the keyboard", async () => {
+    const onSelectStage = vi.fn();
+    const r = run([
+      runStage({ id: "draft", kind: "agent", status: "completed" }),
+      runStage({ id: "deliver", after: "draft.completed", status: "running" }),
+    ]);
+    render(
+      <FlowGraphView
+        draft={specToDraft(spec)}
+        layout={null}
+        run={r}
+        names={names}
+        onSelectStage={onSelectStage}
+      />,
+    );
+    const deliver = (await node("deliver")).closest(".react-flow__node") as HTMLElement;
+    expect(deliver.getAttribute("aria-label")).toBe("deliver, Handoff, Running");
+    expect(deliver.tabIndex).toBe(0);
+    expect(screen.getByRole("group", { name: "The run's stages as a diagram" })).toBeTruthy();
+    deliver.focus();
+    fireEvent.keyDown(deliver, { key: "Enter" });
+    expect(onSelectStage).toHaveBeenLastCalledWith("deliver");
+    const draft = (await node("draft")).closest(".react-flow__node") as HTMLElement;
+    fireEvent.keyDown(draft, { key: " " });
+    expect(onSelectStage).toHaveBeenLastCalledWith("draft");
+    fireEvent.keyDown(draft, { key: "a" });
+    expect(onSelectStage).toHaveBeenCalledTimes(2);
+  });
+
   it("draws an old run from its own stages, not the current spec", async () => {
     // The run ran an older version: other stages, other edges.
     const r = run(

@@ -40,6 +40,8 @@ export type StageNodeData = {
     round: string | null;
   } | null;
   selected: boolean;
+  /** What a screen reader says of the node: id, kind and, on a run, status. */
+  ariaLabel: string;
 };
 
 export interface ViewNode {
@@ -166,6 +168,13 @@ export function graphView({
             }
           : null,
         selected: !!selectedStageId && stage.id === selectedStageId,
+        ariaLabel: [
+          stage.id,
+          kindLabel(stage.kind, t),
+          fired ? stageStatusText(fired.status, t, runEnded) : null,
+        ]
+          .filter(Boolean)
+          .join(", "),
       },
     };
   });
