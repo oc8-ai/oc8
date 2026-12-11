@@ -721,7 +721,19 @@ msgstr "Agenter"
 msgid "Agents in this department get its tools; agents in other departments don't."
 msgstr ""
 
+msgid "Agents learn from outcomes"
+msgstr ""
+
+msgid "Agents no longer learn from outcomes"
+msgstr ""
+
 msgid "Agents of these departments use this login, unless an agent has chosen another."
+msgstr ""
+
+msgid "Agents that learned something"
+msgstr ""
+
+msgid "Agents that want to learn something"
 msgstr ""
 
 msgid "Alerts"
@@ -1560,6 +1572,11 @@ msgstr "Efter udbyder"
 
 msgid "By spend"
 msgstr "Efter forbrug"
+
+#, fuzzy
+#| msgid "Cost per agent"
+msgid "By the agent"
+msgstr "Omkostninger pr. agent"
 
 msgid "cached"
 msgstr "fra cache"
@@ -2733,6 +2750,11 @@ msgid "Could not update your name."
 msgstr "Kunne ikke opdatere dit navn."
 
 #, fuzzy
+#| msgid "Could not run the test"
+msgid "Couldn't accept the lesson"
+msgstr "Kunne ikke køre testen"
+
+#, fuzzy
 #| msgid "Couldn't rename the agent"
 msgid "Couldn't archive the test case"
 msgstr "Kunne ikke omdøbe agenten"
@@ -2768,6 +2790,11 @@ msgstr "Kunne ikke slette agenten"
 
 msgid "Couldn't delete the file"
 msgstr "Kunne ikke slette filen"
+
+#, fuzzy
+#| msgid "Could not run the test"
+msgid "Couldn't discard the lesson"
+msgstr "Kunne ikke køre testen"
 
 #, fuzzy
 #| msgid "Couldn't create a link code"
@@ -2828,6 +2855,11 @@ msgstr "Kunne ikke omdøbe afdelingen"
 msgid "Couldn't reset runtime"
 msgstr "Kunne ikke nulstille runtime"
 
+#, fuzzy
+#| msgid "Couldn't delete memory"
+msgid "Couldn't restore memory"
+msgstr "Kunne ikke slette minde"
+
 msgid "Couldn't revoke"
 msgstr "Kunne ikke fjerne"
 
@@ -2845,6 +2877,16 @@ msgstr "Kunne ikke gemme instruktioner"
 #, fuzzy
 #| msgid "Could not save the preset."
 msgid "Couldn't save sharing"
+msgstr "Kunne ikke gemme preset."
+
+#, fuzzy
+#| msgid "Could not save changes."
+msgid "Couldn't save the change."
+msgstr "Kunne ikke gemme ændringer."
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Couldn't save the setting"
 msgstr "Kunne ikke gemme preset."
 
 #, fuzzy
@@ -3715,9 +3757,19 @@ msgid "Edit test case"
 msgstr "Deres adgang"
 
 #, fuzzy
+#| msgid "Delete this memory"
+msgid "Edit this memory"
+msgstr "Slet dette minde"
+
+#, fuzzy
 #| msgid "Edit model"
 msgid "Edit: {name}"
 msgstr "Redigér model"
+
+#, fuzzy
+#| msgid "Inherited"
+msgid "edited"
+msgstr "Nedarvet"
 
 #, fuzzy
 #| msgid "Edit"
@@ -4324,6 +4376,11 @@ msgstr ""
 
 msgid "from their sign-in"
 msgstr "fra deres login"
+
+#, fuzzy
+#| msgid "Stop this run"
+msgid "from this run"
+msgstr "Stop denne kørsel"
 
 msgid "From your apps"
 msgstr ""
@@ -4934,6 +4991,17 @@ msgstr "Sidst testet"
 msgid "Lead → Team"
 msgstr "Leder → Team"
 
+msgid "Learn from outcomes"
+msgstr ""
+
+msgid "Learned"
+msgstr ""
+
+#, fuzzy
+#| msgid "warning"
+msgid "Learning"
+msgstr "advarsel"
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr ""
 
@@ -4963,6 +5031,15 @@ msgid "Leave unassigned"
 msgstr "Lad være utildelt"
 
 msgid "Legend"
+msgstr ""
+
+msgid "Lesson accepted"
+msgstr ""
+
+msgid "Lesson discarded"
+msgstr ""
+
+msgid "Lessons about approvals, checks or limits only take effect once you accept them."
 msgstr ""
 
 msgid "Let members have a personal department"
@@ -5224,6 +5301,11 @@ msgstr "Indtast manuelt"
 
 #, fuzzy
 #| msgid "Enter manually"
+msgid "Manual"
+msgstr "Indtast manuelt"
+
+#, fuzzy
+#| msgid "Enter manually"
 msgid "manual sync"
 msgstr "Indtast manuelt"
 
@@ -5298,6 +5380,11 @@ msgid "Memory"
 msgstr "Hukommelse"
 
 msgid "Memory deleted"
+msgstr "Minde slettet"
+
+#, fuzzy
+#| msgid "Memory deleted"
+msgid "Memory restored"
 msgstr "Minde slettet"
 
 msgid "Message"
@@ -6053,6 +6140,9 @@ msgstr "Ingen kørsel i gang. Start en med \"Kør nu\", eller vent på tidsplane
 msgid "No run is behind this one."
 msgstr ""
 
+msgid "No run recalls these any more. Restore one to use it again."
+msgstr ""
+
 msgid "No runtimes are available right now."
 msgstr "Ingen runtimes tilgængelige lige nu."
 
@@ -6299,7 +6389,7 @@ msgstr "Effort (valgfrit)"
 msgid "Notes"
 msgstr ""
 
-msgid "Notes your Copilot keeps about you. Only you can see them."
+msgid "Notes your Copilot keeps about you, and what it learned from your feedback. Only you can see them."
 msgstr ""
 
 #, fuzzy
@@ -6436,6 +6526,9 @@ msgid "Off: documents shared with the whole organisation are shown only to peopl
 msgstr ""
 
 msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
+msgid "Off: no agent and no Copilot learns, whatever an agent's own switch says. What was already learned stays."
 msgstr ""
 
 msgid "Office"
@@ -7149,6 +7242,11 @@ msgstr "Prompt-caching"
 
 msgid "Proposal"
 msgstr ""
+
+#, fuzzy
+#| msgid "Password changed"
+msgid "Proposals"
+msgstr "Adgangskode ændret"
 
 #, fuzzy
 #| msgid "Try again"
@@ -9273,6 +9371,14 @@ msgstr "Agenten venter på dit input."
 msgid "The agent isn't reachable right now. Your message wasn't sent – try again in a moment."
 msgstr ""
 
+msgid "The agent learns from outcomes"
+msgstr ""
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "The agent no longer learns from outcomes"
+msgstr "Denne runtime er ikke længere tilgængelig."
+
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
 
@@ -9820,8 +9926,8 @@ msgstr "Denne agent har endnu ikke produceret nogen filer."
 msgid "This agent has not run yet. Its runs will appear here."
 msgstr "Denne agent har endnu ikke produceret nogen filer."
 
-msgid "This agent hasn't written any memories yet."
-msgstr "Denne agent har endnu ikke skrevet nogen minder."
+msgid "This agent hasn't noted or learned anything yet. What it learns from your feedback shows up here."
+msgstr ""
 
 #, fuzzy
 #| msgid "This agent hasn't written any memories yet."
@@ -11182,6 +11288,12 @@ msgstr "Hvad driver denne agent?"
 msgid "What this role is for"
 msgstr "Hvad denne rolle er til"
 
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees their Copilot's under Notes."
+msgstr ""
+
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -11255,6 +11367,9 @@ msgid "Whose access is this?"
 msgstr ""
 
 msgid "Why this change, for whoever reads the history"
+msgstr ""
+
+msgid "Why:"
 msgstr ""
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
@@ -11539,6 +11654,9 @@ msgstr "Din virksomhed"
 
 msgid "Your company as a living floor — each department a room."
 msgstr "Deres virksomhed som en levende etage — hver afdeling et rum."
+
+msgid "Your Copilot hasn't noted anything about you yet."
+msgstr ""
 
 msgid "Your dashboard could not be loaded."
 msgstr "Dit dashboard kunne ikke indlæses."
