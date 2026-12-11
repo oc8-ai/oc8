@@ -770,6 +770,24 @@ async def test_an_entity_from_the_call_has_no_default_example(
     assert reads.calls == []
 
 
+async def test_an_entity_from_the_call_in_a_later_condition_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    """Every condition is checked for an entity from the call before any
+    read: a first condition with a fixed entity is not read either."""
+    reads = _reads(monkeypatch, search_records={"records": [{"id": 412}]}, get_record=SECRET_RECORD)
+    from_call = _cp(
+        from_call={"record_id": "record_id", "model": "model"},
+        fixed={"fields": ["amount_total"]},
+        call_guard={},
+    )
+    rule = _rule(_cond(), _cond(from_call))
+    for example in (None, 412):
+        test = await probe_check_path(DB, _agent(), rule, example_id=example)
+        assert test is not None and (test.ok, test.reason) == (False, "entity_from_call")
+    assert reads.calls == []
+
+
 @pytest.mark.parametrize(
     ("record", "reason"),
     [

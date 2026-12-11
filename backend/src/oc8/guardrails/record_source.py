@@ -699,14 +699,18 @@ async def probe_check_path(
         entry = await _connection_entry(db, agent, connection)
         if entry is None:
             return RecordTest(ok=False, reason="refused", evidence=[])
-        for index, cond in records:
+        for _index, cond in records:
             cp = cond.field.check_path
             assert cp is not None  # a record field has one (model)
             if seam_problem(entry, cp) is not None:
                 return RecordTest(ok=False, reason="refused", evidence=[])
             if _example_request(cp, 1) is None:
-                # The entity comes from each call: no record to test on.
+                # The entity comes from each call: no record to test on --
+                # known before any condition is read.
                 return RecordTest(ok=False, reason="entity_from_call", evidence=[])
+        for index, cond in records:
+            cp = cond.field.check_path
+            assert cp is not None
             spec = entry.record_lookup
             example = example_id
             if example is None:
