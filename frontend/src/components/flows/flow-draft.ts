@@ -434,19 +434,25 @@ export function repeatRuleProblems(stages: StageDraft[], index: number, t: Tr): 
 /** Why the stages' repeat rules cannot be published: each rule's own
  *  problems, and no two rules may share a stage (`_check_repeats`). */
 export function repeatProblems(stages: StageDraft[], t: Tr): string[] {
-  const problems: string[] = [];
+  return repeatProblemList(stages, t).map((p) => p.message);
+}
+
+/** `repeatProblems`, each with the key of the stage whose rule it is. */
+function repeatProblemList(stages: StageDraft[], t: Tr): FlowProblem[] {
+  const problems: FlowProblem[] = [];
   const owner = new Map<string, string>();
   stages.forEach((s, i) => {
     if (!s.repeat) return;
     const n = i + 1;
-    problems.push(
-      ...repeatRuleProblems(stages, i, (en, de) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`)),
+    const push = (message: string) => problems.push({ stageKey: s.key, message });
+    repeatRuleProblems(stages, i, (en, de) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`)).forEach(
+      push,
     );
     if (!repeatBackToOptions(stages, i).includes(s.repeat.backTo)) return;
     for (const member of [...roundSet(stages, i)].sort()) {
       const other = owner.get(member);
       if (other !== undefined) {
-        problems.push(
+        push(
           t(
             `Stages '${other}' and '${s.id}': their repeats overlap (both would run '${member}' again); repeats must not share stages.`,
             `Stufen '${other}' und '${s.id}': Ihre Wiederholungen überschneiden sich (beide würden '${member}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
@@ -608,11 +614,23 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
   return problems;
 }
 
+/** One thing keeping the form from publishing; `stageKey` is the stage it
+ *  belongs to, null for the flow's own fields. */
+export interface FlowProblem {
+  stageKey: string | null;
+  message: string;
+}
+
+type ProblemForm = { name: string; fromDepartmentId: string; event: string; stages: StageDraft[] };
+
 /** What keeps the form from publishing, in the person's words. */
-export function flowProblems(
-  form: { name: string; fromDepartmentId: string; event: string; stages: StageDraft[] },
-  t: Tr,
-): string[] {
+export function flowProblems(form: ProblemForm, t: Tr): string[] {
+  return flowProblemList(form, t).map((p) => p.message);
+}
+
+/** `flowProblems`, each with the stage it belongs to (the canvas marks it). */
+export function flowProblemList(form: ProblemForm, t: Tr): FlowProblem[] {
+  const list: FlowProblem[] = [];
   const problems: string[] = [];
   if (!form.name.trim() || !form.fromDepartmentId || !form.event.trim()) {
     problems.push(
@@ -622,8 +640,10 @@ export function flowProblems(
       ),
     );
   }
+  list.push(...problems.map((message) => ({ stageKey: null, message })));
   const seen = new Set<string>();
   form.stages.forEach((s, i) => {
+    problems.length = 0;
     const n = i + 1;
     const at = (en: string, de: string) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`);
     const texts =
@@ -749,9 +769,10 @@ export function flowProblems(
         );
       }
     }
+    list.push(...problems.map((message) => ({ stageKey: s.key, message })));
   });
-  problems.push(...repeatProblems(form.stages, t));
-  return problems;
+  list.push(...repeatProblemList(form.stages, t));
+  return list;
 }
 
 // The spec fields the draft models, per level: everything else is `extra`.

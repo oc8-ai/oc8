@@ -15,7 +15,10 @@ import {
   createHistory,
   disconnect,
   draftToGraph,
+  freeSpot,
   graphEdges,
+  isValidLink,
+  link,
   normalizeDraft,
   isValidConnection,
   pushHistory,
@@ -366,6 +369,100 @@ describe("addStage and setJoin", () => {
     const next = setJoin(draft, draft.stages[2].key, true);
     expect(byId(next, "c").joinAll).toBe(true);
     expect(byId(draft, "c").joinAll).toBe(false);
+  });
+});
+
+describe("link", () => {
+  const chain = (): Draft => ({
+    stages: [
+      stage("a", "agent"),
+      stage("b", "approval", ["a.completed"]),
+      stage("c", "handoff", ["b.approved"]),
+    ],
+  });
+
+  it("connects forward like connect", () => {
+    const draft = chain();
+    const [a, , c] = draft.stages;
+    const result = link(draft, a.key, "failed", c.key);
+    if ("refusal" in result) throw new Error(result.refusal);
+    expect(result.repeat).toBe(false);
+    expect(byId(result.draft, "c").after).toEqual(["b.approved", "a.failed"]);
+  });
+
+  it("makes a drop on a stage that runs before the source a repeat rule", () => {
+    const draft = chain();
+    const [a, b] = draft.stages;
+    const result = link(draft, b.key, "rejected", a.key);
+    if ("refusal" in result) throw new Error(result.refusal);
+    expect(result.repeat).toBe(true);
+    expect(byId(result.draft, "b").repeat).toEqual({ backTo: "a", when: "rejected", max: 3 });
+    // No edge was added: a still waits for nothing.
+    expect(byId(result.draft, "a").after).toEqual([]);
+    expect(isValidLink(draft, { source: b.key, sourceHandle: "rejected", target: a.key })).toBe(
+      true,
+    );
+  });
+
+  it("replaces a stage's rule, keeping its max, and goes back through others", () => {
+    const draft = chain();
+    draft.stages[2].kind = "approval";
+    draft.stages[2].repeat = { backTo: "b", when: "rejected", max: 5 };
+    const [a, , c] = draft.stages;
+    const result = link(draft, c.key, "approved", a.key);
+    if ("refusal" in result) throw new Error(result.refusal);
+    expect(byId(result.draft, "c").repeat).toEqual({ backTo: "a", when: "approved", max: 5 });
+  });
+
+  it("refuses going back on skipped, and a rule already there", () => {
+    const draft = chain();
+    const [a, b] = draft.stages;
+    expect(link(draft, b.key, "skipped", a.key)).toEqual({ refusal: "repeat_skipped" });
+    expect(isValidLink(draft, { source: b.key, sourceHandle: "skipped", target: a.key })).toBe(
+      false,
+    );
+    draft.stages[1].repeat = { backTo: "a", when: "rejected", max: 3 };
+    expect(link(draft, b.key, "rejected", a.key)).toEqual({ refusal: "exists" });
+    expect(refusalMessage("repeat_skipped", t)).toMatch(/skipped/);
+  });
+
+  it("refuses a repeat that would share a stage with another", () => {
+    const draft = chain();
+    draft.stages[1].repeat = { backTo: "a", when: "rejected", max: 3 };
+    draft.stages[2].kind = "approval";
+    const [, , c] = draft.stages;
+    expect(link(draft, c.key, "rejected", draft.stages[1].key)).toEqual({
+      refusal: "repeat_overlap",
+    });
+  });
+
+  it("still refuses what connect refuses", () => {
+    const draft = chain();
+    const [a] = draft.stages;
+    expect(link(draft, a.key, "completed", a.key)).toEqual({ refusal: "self" });
+    expect(link(draft, a.key, "approved", draft.stages[2].key)).toEqual({ refusal: "outcome" });
+  });
+});
+
+describe("freeSpot", () => {
+  it("starts top left on an empty canvas", () => {
+    expect(freeSpot([])).toEqual({ x: 24, y: 24 });
+  });
+
+  it("finds a spot no node covers", () => {
+    const taken = [
+      { x: 24, y: 24 },
+      { x: 30 + NODE_WIDTH + 48, y: 30 },
+    ];
+    const spot = freeSpot(taken);
+    for (const p of taken) {
+      const apart =
+        spot.x >= p.x + NODE_WIDTH ||
+        p.x >= spot.x + NODE_WIDTH ||
+        spot.y >= p.y + NODE_HEIGHT ||
+        p.y >= spot.y + NODE_HEIGHT;
+      expect(apart).toBe(true);
+    }
   });
 });
 

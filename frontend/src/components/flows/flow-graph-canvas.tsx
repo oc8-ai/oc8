@@ -1,6 +1,9 @@
 // The React Flow side of `FlowGraphView`, loaded lazily on the client only:
 // React Flow and its stylesheet stay out of the server render and out of
 // every page that draws no flow. Read-only: nothing here moves or connects.
+// The node and edge views are shared with the editor's canvas
+// (flow-editor-canvas.tsx), which turns on their editing controls through
+// `EditorControls`.
 
 import "@xyflow/react/dist/style.css";
 
@@ -21,10 +24,18 @@ import {
   type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
-import { AlertTriangle, Bot, ListChecks, Send, ShieldCheck, type LucideIcon } from "lucide-react";
-import { memo, useMemo, type CSSProperties, type KeyboardEvent } from "react";
+import { AlertTriangle } from "lucide-react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useMemo,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 
 import {
+  KIND_ICON,
   graphView,
   type EdgeData,
   type GraphInput,
@@ -33,22 +44,25 @@ import {
   type ViewNode,
 } from "@/components/flows/flow-graph-model";
 import { NODE_HEIGHT, NODE_WIDTH } from "@/components/flows/flow-graph";
-import type { FlowStageKind } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
-type StageNode = Node<StageNodeData>;
-type OutcomeEdge = Edge<EdgeData, "outcome">;
+export type StageNode = Node<StageNodeData>;
+export type OutcomeEdge = Edge<EdgeData, "outcome">;
 
-const KIND_ICON: Record<FlowStageKind, LucideIcon> = {
-  handoff: Send,
-  agent: Bot,
-  approval: ShieldCheck,
-  for_each: ListChecks,
-};
+/** What the editor's canvas lets a node and an edge do; absent (null) in the
+ *  read-only viewer. */
+export interface EditorControls {
+  /** Let the stage (key) wait for all of its outcomes, or any. */
+  onSetJoin: (key: string, all: boolean) => void;
+  /** Select an edge (its label is a button, for the keyboard). */
+  onSelectEdge: (id: string) => void;
+}
+
+export const EditorControlsContext = createContext<EditorControls | null>(null);
 
 /** React Flow's look in the app's tokens: its own palette never shows. */
-const THEME = {
+export const THEME = {
   "--xy-background-color": "transparent",
   "--xy-background-pattern-dots-color": "var(--border)",
   "--xy-edge-stroke": "var(--muted-foreground)",
@@ -69,7 +83,7 @@ const THEME = {
   "--xy-attribution-background-color": "transparent",
 } as CSSProperties;
 
-const edgeColor = (kind: EdgeData["kind"]) =>
+export const edgeColor = (kind: EdgeData["kind"]) =>
   kind === "repeat_invalid"
     ? "var(--status-error)"
     : kind === "repeat"
@@ -79,7 +93,50 @@ const edgeColor = (kind: EdgeData["kind"]) =>
 /** Where an outcome's handle sits along the node's bottom edge. */
 const handleLeft = (i: number, n: number) => `${((i + 1) / (n + 1)) * 100}%`;
 
-function StageNodeView({ data }: NodeProps<StageNode>) {
+function JoinControl({ nodeKey, all }: { nodeKey: string; all: boolean }) {
+  const t = useT();
+  const editor = useContext(EditorControlsContext);
+  const options = [
+    [false, t("any", "eines"), t("Start after any of them", "Nach einem davon starten")],
+    [true, t("all", "alle"), t("Start after all of them", "Nach allen davon starten")],
+  ] as const;
+  if (!editor) {
+    return (
+      <span data-testid="graph-stage-join" className="ml-auto shrink-0 text-muted-foreground">
+        {all ? t("after all", "nach allen") : t("after any", "nach einem")}
+      </span>
+    );
+  }
+  return (
+    <span
+      role="group"
+      aria-label={t("Wait for", "Warten auf")}
+      className="nodrag ml-auto flex shrink-0 overflow-hidden rounded border border-border"
+    >
+      {options.map(([value, label, title]) => (
+        <button
+          key={label}
+          type="button"
+          title={title}
+          aria-label={title}
+          aria-pressed={all === value}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (all !== value) editor.onSetJoin(nodeKey, value);
+          }}
+          className={cn(
+            "px-1 leading-4",
+            all === value ? "bg-primary/15 text-primary" : "text-muted-foreground",
+          )}
+        >
+          {label}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+function StageNodeView({ id, data, isConnectable }: NodeProps<StageNode>) {
   const Icon = KIND_ICON[data.kind];
   const status = data.run?.color;
   return (
@@ -101,7 +158,13 @@ function StageNodeView({ data }: NodeProps<StageNode>) {
             : undefined
       }
     >
-      <Handle type="target" position={Position.Top} id="in" isConnectable={false} />
+      <Handle
+        type="target"
+        position={Position.Top}
+        id="in"
+        isConnectable={isConnectable}
+        isConnectableStart={false}
+      />
       <div className="flex min-w-0 items-center gap-1.5">
         <Icon className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
         <span className="truncate font-mono font-medium">{data.stageId}</span>
@@ -119,6 +182,7 @@ function StageNodeView({ data }: NodeProps<StageNode>) {
       <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
         <span className="shrink-0">{data.kindLabel}</span>
         {data.target && <span className="truncate text-foreground">{data.target}</span>}
+        {data.join && <JoinControl nodeKey={id} all={data.join.all} />}
       </div>
       {data.run && (
         <div className="flex min-w-0 items-center gap-1.5">
@@ -155,7 +219,8 @@ function StageNodeView({ data }: NodeProps<StageNode>) {
           type="source"
           position={Position.Bottom}
           id={o.id}
-          isConnectable={false}
+          isConnectable={isConnectable}
+          isConnectableEnd={false}
           style={{
             left: handleLeft(i, data.outcomes.length),
             ...(o.problem ? { background: "var(--status-error)" } : {}),
@@ -176,7 +241,10 @@ function OutcomeEdgeView({
   targetPosition,
   markerEnd,
   data,
+  selected,
 }: EdgeProps<OutcomeEdge>) {
+  const t = useT();
+  const editor = useContext(EditorControlsContext);
   const [path, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
@@ -186,7 +254,14 @@ function OutcomeEdgeView({
     targetPosition,
   });
   const kind = data?.kind ?? "after";
-  const color = edgeColor(kind);
+  const color = selected ? "var(--primary)" : edgeColor(kind);
+  const labelStyle = {
+    transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+    color: kind === "after" && !selected ? "var(--muted-foreground)" : color,
+    borderColor: kind === "after" && !selected ? "var(--border)" : color,
+  };
+  const labelClass =
+    "nodrag nopan pointer-events-auto absolute rounded-md border bg-panel px-1.5 py-0.5 font-mono text-xs";
   return (
     <>
       <BaseEdge
@@ -195,43 +270,61 @@ function OutcomeEdgeView({
         markerEnd={markerEnd}
         style={{
           stroke: color,
-          strokeWidth: 1.5,
+          strokeWidth: selected ? 2.5 : 1.5,
           ...(kind === "after" ? {} : { strokeDasharray: "6 4" }),
         }}
       />
       <EdgeLabelRenderer>
-        <div
-          data-testid="graph-edge-label"
-          data-kind={kind}
-          title={data?.title ?? undefined}
-          className="nodrag nopan pointer-events-auto absolute rounded-md border bg-panel px-1.5 py-0.5 font-mono text-xs"
-          style={{
-            transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-            color: kind === "after" ? "var(--muted-foreground)" : color,
-            borderColor: kind === "after" ? "var(--border)" : color,
-          }}
-        >
-          {data?.label}
-        </div>
+        {editor ? (
+          <button
+            type="button"
+            data-testid="graph-edge-label"
+            data-kind={kind}
+            title={data?.title ?? undefined}
+            aria-label={t(
+              `Select the edge ${data?.label ?? ""}`,
+              `Kante ${data?.label ?? ""} auswählen`,
+            )}
+            aria-pressed={!!selected}
+            onClick={(e) => {
+              e.stopPropagation();
+              editor.onSelectEdge(id);
+            }}
+            className={labelClass}
+            style={labelStyle}
+          >
+            {data?.label}
+          </button>
+        ) : (
+          <div
+            data-testid="graph-edge-label"
+            data-kind={kind}
+            title={data?.title ?? undefined}
+            className={labelClass}
+            style={labelStyle}
+          >
+            {data?.label}
+          </div>
+        )}
       </EdgeLabelRenderer>
     </>
   );
 }
 
 // Outside the component: React Flow warns when these change between renders.
-const nodeTypes = {
+export const nodeTypes = {
   handoff: StageNodeView,
   agent: StageNodeView,
   approval: StageNodeView,
   for_each: StageNodeView,
 };
-const edgeTypes = { outcome: OutcomeEdgeView };
+export const edgeTypes = { outcome: OutcomeEdgeView };
 
 /** A handle's box: React Flow reads where edges meet a node from these
  *  until (and whether or not) it has measured the node itself. */
 const HANDLE_SIZE = 8;
 
-function nodeHandles(n: ViewNode): NodeHandle[] {
+export function nodeHandles(n: ViewNode): NodeHandle[] {
   const half = HANDLE_SIZE / 2;
   const box = { width: HANDLE_SIZE, height: HANDLE_SIZE };
   const count = n.data.outcomes.length;
@@ -257,8 +350,8 @@ function nodeHandles(n: ViewNode): NodeHandle[] {
   ];
 }
 
-const NO_NAMES: GraphNames = { department: (id) => id, agent: (id) => id };
-const SELECT_KEYS = new Set(["Enter", " "]);
+export const NO_NAMES: GraphNames = { department: (id) => id, agent: (id) => id };
+export const SELECT_KEYS = new Set(["Enter", " "]);
 
 function FlowGraphCanvas({
   onSelectStage,

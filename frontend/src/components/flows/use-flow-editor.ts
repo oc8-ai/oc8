@@ -1,0 +1,214 @@
+// The canvas editor's state: the draft with its positions under one undo
+// history, the selection, and the handlers the canvas, palette and toolbar
+// call. Every edit goes through the pure helpers in flow-graph.ts; what they
+// refuse or remove besides is said in a toast.
+
+import { useCallback, useMemo, useState } from "react";
+import { toast } from "sonner";
+
+import {
+  flowProblemList,
+  specToDraft,
+  type Extra,
+  type FlowProblem,
+  type StageDraft,
+} from "@/components/flows/flow-draft";
+import {
+  addStage,
+  autoLayout,
+  disconnect,
+  draftToGraph,
+  freeSpot,
+  isValidLink,
+  link,
+  refusalMessage,
+  removeStage,
+  setJoin,
+  type Layout,
+  type Point,
+} from "@/components/flows/flow-graph";
+import type { CanvasSelection } from "@/components/flows/flow-editor-canvas";
+import { useDraftHistory } from "@/components/flows/use-draft-history";
+import type { FlowStageKind } from "@/lib/hooks";
+import { useT } from "@/lib/i18n";
+
+/** What the editor edits: the flow as `flowProblems` and `buildFlowSpec`
+ *  read it, plus where each stage sits (by stage id). The positions are part
+ *  of the draft so that undo puts a moved stage back too. */
+export interface EditorDraft {
+  id: string;
+  name: string;
+  fromDepartmentId: string;
+  event: string;
+  stages: StageDraft[];
+  extra: Extra;
+  triggerExtra: Extra;
+  layout: Layout;
+}
+
+export const DEFAULT_EVENT = "work.requested";
+
+export function emptyEditorDraft(): EditorDraft {
+  return {
+    id: "",
+    name: "",
+    fromDepartmentId: "",
+    event: DEFAULT_EVENT,
+    stages: [],
+    extra: {},
+    triggerExtra: {},
+    layout: {},
+  };
+}
+
+/** Every stage's position: the saved one where there is one, else where
+ *  auto-layout puts it, so adding a stage moves none of the others. */
+export function placeAll(draft: { stages: StageDraft[] }, layout: Layout | null): Layout {
+  const placed: Layout = {};
+  for (const n of draftToGraph(draft, layout).nodes) placed[n.stageId] ??= n.position;
+  return placed;
+}
+
+/** A published flow's current spec as the editor opens it. */
+export function editorDraftFromSpec(
+  spec: Record<string, unknown>,
+  layout: Layout | null,
+): EditorDraft {
+  const d = specToDraft(spec);
+  return {
+    id: d.id,
+    // A flow's name is its id (`flow.name`).
+    name: d.id,
+    fromDepartmentId: d.trigger.fromDepartmentId,
+    event: d.trigger.event,
+    stages: d.stages,
+    extra: d.extra,
+    triggerExtra: d.triggerExtra,
+    layout: placeAll(d, layout),
+  };
+}
+
+const samePoint = (a: Point | undefined, b: Point) => !!a && a.x === b.x && a.y === b.y;
+
+export function useFlowEditor(initial: EditorDraft) {
+  const t = useT();
+  const history = useDraftHistory(initial);
+  const { draft, change } = history;
+  const [picked, setPicked] = useState<CanvasSelection>(null);
+
+  // A selection undo took away selects nothing.
+  const selection: CanvasSelection =
+    picked && "stage" in picked && !draft.stages.some((s) => s.key === picked.stage)
+      ? null
+      : picked;
+  const selectedStage =
+    selection && "stage" in selection
+      ? (draft.stages.find((s) => s.key === selection.stage) ?? null)
+      : null;
+
+  const problems: FlowProblem[] = useMemo(() => flowProblemList(draft, t), [draft, t]);
+  /** Problems by stage id, for the badges. */
+  const stageProblems = useMemo(() => {
+    const idOf = new Map(draft.stages.map((s) => [s.key, s.id]));
+    const byId: Record<string, string[]> = {};
+    for (const p of problems) {
+      const id = p.stageKey === null ? undefined : idOf.get(p.stageKey);
+      if (id !== undefined) (byId[id] ??= []).push(p.message);
+    }
+    return byId;
+  }, [problems, draft.stages]);
+
+  /** Add a stage of `kind` at `at`, or at the first free spot; select it. */
+  const addStageAt = useCallback(
+    (kind: FlowStageKind, at?: Point) => {
+      const added = addStage(draft, kind);
+      const stage = added.draft.stages.find((s) => s.key === added.key)!;
+      const position = at ?? freeSpot(Object.values(draft.layout));
+      change({ ...added.draft, layout: { ...draft.layout, [stage.id]: position } });
+      setPicked({ stage: added.key });
+    },
+    [draft, change],
+  );
+
+  const connect = useCallback(
+    (c: { source: string; sourceHandle: string | null; target: string }) => {
+      const result = link(draft, c.source, c.sourceHandle ?? "", c.target);
+      if ("refusal" in result) {
+        toast.error(refusalMessage(result.refusal, t));
+        return;
+      }
+      change(result.draft);
+      if (result.repeat) {
+        const source = result.draft.stages.find((s) => s.key === c.source)!;
+        toast.success(
+          t(
+            `Repeat added: on ${source.repeat!.when}, ${source.id} goes back to ${source.repeat!.backTo}.`,
+            `Wiederholung hinzugefügt: Bei ${source.repeat!.when} geht ${source.id} zurück zu ${source.repeat!.backTo}.`,
+          ),
+        );
+      }
+    },
+    [draft, change, t],
+  );
+
+  const isValidConnection = useCallback(
+    (c: { source: string | null; sourceHandle?: string | null; target: string | null }) =>
+      isValidLink(draft, c),
+    [draft],
+  );
+
+  /** Remove the selected stage or edge. */
+  const removeSelection = useCallback(() => {
+    if (!selection) return;
+    const result =
+      "stage" in selection
+        ? removeStage(draft, selection.stage)
+        : disconnect(draft, selection.edge);
+    if (result.draft === draft) return;
+    const ids = new Set(result.draft.stages.map((s) => s.id));
+    const layout = Object.fromEntries(
+      Object.entries(result.draft.layout).filter(([id]) => ids.has(id)),
+    );
+    change({ ...result.draft, layout });
+    setPicked(null);
+    if (result.notice) toast.warning(refusalMessage(result.notice, t));
+  }, [selection, draft, change, t]);
+
+  const setStageJoin = useCallback(
+    (key: string, all: boolean) => change((d) => setJoin(d, key, all)),
+    [change],
+  );
+
+  const moveStage = useCallback(
+    (key: string, position: Point) =>
+      change((d) => {
+        const stage = d.stages.find((s) => s.key === key);
+        if (!stage || samePoint(d.layout[stage.id], position)) return d;
+        return { ...d, layout: { ...d.layout, [stage.id]: { x: position.x, y: position.y } } };
+      }),
+    [change],
+  );
+
+  const autoArrange = useCallback(() => change((d) => ({ ...d, layout: autoLayout(d) })), [change]);
+
+  return {
+    draft,
+    change,
+    selection,
+    selectedStage,
+    select: setPicked,
+    problems,
+    stageProblems,
+    addStage: addStageAt,
+    connect,
+    isValidConnection,
+    removeSelection,
+    setJoin: setStageJoin,
+    moveStage,
+    autoArrange,
+    undo: history.undo,
+    redo: history.redo,
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
+  };
+}

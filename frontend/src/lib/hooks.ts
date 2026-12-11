@@ -2962,6 +2962,22 @@ export function useFlowRuns() {
   });
 }
 
+/** Save where the canvas draws a flow's stages (`PUT /flows/{id}/layout`).
+ *  Creates no version; the server keeps only the current version's stages.
+ *  The flows list takes the saved layout as is: a refetch would only bring
+ *  the same back. */
+export function useSaveFlowLayout() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ flowId, layout }: { flowId: string; layout: FlowLayout }) =>
+      api.put<{ layout: FlowLayout }>(`/flows/${encodeURIComponent(flowId)}/layout`, { layout }),
+    onSuccess: (saved, { flowId }) =>
+      qc.setQueryData<FlowListDTO[]>(["flows"], (flows) =>
+        flows?.map((f) => (f.id === flowId ? { ...f, layout: saved.layout } : f)),
+      ),
+  });
+}
+
 /** Archive a flow: hidden from the list and no new runs; its runs stay. */
 export function useArchiveFlow() {
   const qc = useQueryClient();

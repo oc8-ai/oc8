@@ -2,6 +2,8 @@
 // target, outcomes, problems, a run's status and round) and the labelled
 // edges. React Flow-free, so the server render and tests need none of it.
 
+import { Bot, ListChecks, Send, ShieldCheck, type LucideIcon } from "lucide-react";
+
 import { STAGE_OUTCOMES, kindLabel, type StageDraft } from "@/components/flows/flow-draft";
 import {
   draftToGraph,
@@ -13,6 +15,16 @@ import { stageStatusColor, stageStatusText } from "@/lib/flows";
 import type { FlowRunDTO, FlowStageKind, FlowStageStatus } from "@/lib/hooks";
 
 type Tr = (en: string, de: string) => string;
+
+export const KIND_ICON: Record<FlowStageKind, LucideIcon> = {
+  handoff: Send,
+  agent: Bot,
+  approval: ShieldCheck,
+  for_each: ListChecks,
+};
+
+/** The kinds in the order the editor's palette offers them. */
+export const STAGE_KINDS: FlowStageKind[] = ["agent", "approval", "handoff", "for_each"];
 
 /** Display names for the ids a stage targets. */
 export interface GraphNames {
@@ -31,6 +43,9 @@ export type StageNodeData = {
   /** One handle per outcome; `problem` for a repeat's outcome the kind lacks. */
   outcomes: { id: string; problem: boolean }[];
   problems: string[];
+  /** For a stage waiting for two or more outcomes: whether it waits for all
+   *  of them (`after_all`) or the first; null otherwise. */
+  join: { all: boolean } | null;
   /** The run's overlay: the stage's status and, once a repeat ran it again
    *  or can, its round. */
   run: {
@@ -129,6 +144,10 @@ export function graphView({
   const runStage = new Map((run?.stages ?? []).map((s) => [s.id, s]));
   const runEnded = run ? run.status !== "running" : false;
   const byKey = new Map(stages.map((s) => [s.key, s]));
+  const incoming = new Map<string, number>();
+  for (const e of graph.edges) {
+    if (e.kind === "after") incoming.set(e.target, (incoming.get(e.target) ?? 0) + 1);
+  }
 
   const nodes = graph.nodes.map((n): ViewNode => {
     const stage = n.data.stage;
@@ -159,6 +178,7 @@ export function graphView({
           ...lacking.map((id) => ({ id, problem: true })),
         ],
         problems: problems?.[stage.id] ?? [],
+        join: (incoming.get(n.id) ?? 0) >= 2 ? { all: stage.joinAll } : null,
         run: fired
           ? {
               status: fired.status,
@@ -189,3 +209,7 @@ export function graphView({
   );
   return { nodes, edges };
 }
+
+/** The drag data type a palette entry carries onto the editor's canvas: the
+ *  stage kind to add. */
+export const STAGE_KIND_MIME = "application/x-oc8-stage-kind";

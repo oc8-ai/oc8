@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFlowSpec,
+  flowProblemList,
   flowProblems,
   itemPlaceholders,
   inRoundSet,
@@ -662,6 +663,30 @@ describe("specToDraft", () => {
     s.handoff = { ...s.handoff, toDepartmentId: DEPT_OPS };
     const spec = buildFlowSpec({ id: "f", ...form([s]) }, "1.0.0");
     expect((spec.stages as Spec[])[0].handoff).not.toHaveProperty("payload_map");
+  });
+});
+
+describe("flowProblemList", () => {
+  it("names the stage each problem belongs to, in flowProblems' order", () => {
+    const ok = assessStage();
+    const noAgent = newStageDraft("route");
+    noAgent.kind = "agent";
+    noAgent.after = ["assess.completed"];
+    const badRepeat = newStageDraft("check");
+    badRepeat.kind = "approval";
+    badRepeat.approval = { ...badRepeat.approval, departmentId: "d-1", title: "Check" };
+    badRepeat.repeat = { backTo: "nowhere", when: "rejected", max: 2 };
+    const f = { ...form([ok, noAgent, badRepeat]), name: "" };
+    const list = flowProblemList(f, t);
+    expect(list.map((p) => p.message)).toEqual(flowProblems(f, t));
+    expect(list[0].stageKey).toBeNull();
+    const keyed = (key: string) => list.filter((p) => p.stageKey === key).map((p) => p.message);
+    expect(keyed(ok.key)).toEqual([]);
+    expect(keyed(noAgent.key).slice(0, 2)).toEqual([
+      "Stage 2: pick an agent.",
+      "Stage 2: write the instruction.",
+    ]);
+    expect(keyed(badRepeat.key)[0]).toMatch(/^Stage 3: go back only/);
   });
 });
 

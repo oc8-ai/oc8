@@ -6,6 +6,7 @@
 import dagre from "@dagrejs/dagre";
 
 import {
+  DEFAULT_REPEAT_MAX,
   STAGE_ID,
   STAGE_OUTCOMES,
   nextStageId,
@@ -65,7 +66,8 @@ export type ConnectRefusal =
   | "source_id"
   | "exists"
   | "cycle"
-  | "repeat_overlap";
+  | "repeat_overlap"
+  | "repeat_skipped";
 export type RenameRefusal = "id_taken";
 /** A repeat rule went with the edge or stage: its stage no longer waits for
  *  its `back_to`, or that stage is gone (the server refuses such a rule). */
@@ -245,6 +247,84 @@ export function isValidConnection(
   const { source, sourceHandle, target } = connection;
   if (!source || !sourceHandle || !target) return false;
   return !("refusal" in tryConnect(draft.stages, source, sourceHandle, target));
+}
+
+/** What dropping the source's outcome on the target does: an `after` edge
+ *  (`connect`), or, when the target already runs before the source, the
+ *  source's repeat rule going back to it on that outcome (a stage has one
+ *  rule: an existing one is replaced, keeping its max). */
+export function link<D extends Draft>(
+  draft: D,
+  sourceKey: string,
+  outcome: string,
+  targetKey: string,
+): { draft: D; repeat: boolean } | { refusal: ConnectRefusal } {
+  const stages = draft.stages;
+  const s = stages.findIndex((x) => x.key === sourceKey);
+  const target = stages.find((x) => x.key === targetKey);
+  const goesBack =
+    s >= 0 &&
+    target !== undefined &&
+    target.key !== sourceKey &&
+    STAGE_OUTCOMES[stages[s].kind].includes(outcome) &&
+    stages.filter((x) => x.id === target.id).length === 1 &&
+    repeatBackToOptions(stages, s).includes(target.id);
+  if (!goesBack) {
+    const result = connect(draft, sourceKey, outcome, targetKey);
+    return "refusal" in result ? result : { draft: result.draft, repeat: false };
+  }
+  const source = stages[s];
+  if (!repeatWhenOptions(source.kind).includes(outcome)) return { refusal: "repeat_skipped" };
+  const old = source.repeat;
+  if (old && old.backTo === target.id && old.when === outcome) return { refusal: "exists" };
+  const repeat = {
+    ...old,
+    backTo: target.id,
+    when: outcome,
+    max: old?.max ?? DEFAULT_REPEAT_MAX,
+  };
+  const next = stages.map((x) => (x.key === sourceKey ? { ...x, repeat } : x));
+  const before = sharedRoundMembers(stages);
+  if ([...sharedRoundMembers(next)].some((id) => !before.has(id))) {
+    return { refusal: "repeat_overlap" };
+  }
+  return { draft: { ...draft, stages: next }, repeat: true };
+}
+
+/** Whether `link` would take this connection (the editor's check while
+ *  dragging: an edge forward, or a repeat back). */
+export function isValidLink(
+  draft: Draft,
+  connection: { source: string | null; sourceHandle?: string | null; target: string | null },
+): boolean {
+  const { source, sourceHandle, target } = connection;
+  if (!source || !sourceHandle || !target) return false;
+  return !("refusal" in link(draft, source, sourceHandle, target));
+}
+
+const SPOT_GAP_X = 48;
+const SPOT_GAP_Y = 72;
+const SPOT_MARGIN = 24;
+const SPOT_COLUMNS = 4;
+
+/** The first place, row by row from the top left, where a new node covers
+ *  none of the nodes at `taken` (their top-left corners). */
+export function freeSpot(taken: Point[]): Point {
+  const clear = (x: number, y: number) =>
+    taken.every(
+      (p) =>
+        x >= p.x + NODE_WIDTH + SPOT_MARGIN ||
+        p.x >= x + NODE_WIDTH + SPOT_MARGIN ||
+        y >= p.y + NODE_HEIGHT + SPOT_MARGIN ||
+        p.y >= y + NODE_HEIGHT + SPOT_MARGIN,
+    );
+  for (let row = 0; ; row++) {
+    for (let col = 0; col < SPOT_COLUMNS; col++) {
+      const x = SPOT_MARGIN + col * (NODE_WIDTH + SPOT_GAP_X);
+      const y = SPOT_MARGIN + row * (NODE_HEIGHT + SPOT_GAP_Y);
+      if (clear(x, y)) return { x, y };
+    }
+  }
 }
 
 /** The keys of the stages whose repeat rule goes back to a stage they wait
@@ -490,6 +570,11 @@ export function refusalMessage(
       return t(
         "Then two repeats would run the same stage again; repeats must not share stages.",
         "Dann würden zwei Wiederholungen dieselbe Stufe erneut ausführen; Wiederholungen dürfen keine Stufen teilen.",
+      );
+    case "repeat_skipped":
+      return t(
+        "A repeat goes back on an outcome the stage ends with, never on skipped.",
+        "Eine Wiederholung geht bei einem Ergebnis der Stufe zurück, nie bei skipped.",
       );
     case "repeat_removed":
       return t(

@@ -710,7 +710,7 @@ describe("FlowsPage", () => {
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
     });
-    const { FlowsPage } = await import("./flows");
+    const { FlowsPage } = await import("./flows.index");
     render(<FlowsPage initialRunId="run-1" />, { wrapper });
     const row = await screen.findByTestId("run-stage-research");
     expect(within(row).getByRole("link", { name: "Open run" }).getAttribute("href")).toBe(
@@ -749,7 +749,7 @@ describe("FlowsPage", () => {
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
     });
-    const { FlowsPage } = await import("./flows");
+    const { FlowsPage } = await import("./flows.index");
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Offer"));
     // The canvas draws the spec: its stages, and the repeat as a dashed edge.
@@ -816,7 +816,7 @@ describe("FlowsPage", () => {
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
     });
-    const { FlowsPage } = await import("./flows");
+    const { FlowsPage } = await import("./flows.index");
     render(<FlowsPage initialRunId="run-1" />, { wrapper });
     const runCanvas = await screen.findByTestId("run-canvas");
     const review = await within(runCanvas).findByTestId("graph-stage-review");
@@ -877,7 +877,7 @@ describe("Starting a run", () => {
   }
 
   async function openStart() {
-    const { FlowsPage } = await import("./flows");
+    const { FlowsPage } = await import("./flows.index");
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Lead check"));
     fireEvent.click(await screen.findByRole("button", { name: "Start run" }));
@@ -940,7 +940,7 @@ describe("Starting a run", () => {
 
   it("offers no start without run:start", async () => {
     routeGet(["flow:view"]);
-    const { FlowsPage } = await import("./flows");
+    const { FlowsPage } = await import("./flows.index");
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Lead check"));
     expect(screen.queryByRole("button", { name: "Start run" })).toBeNull();
@@ -1272,7 +1272,7 @@ describe("Starting a run: lists", () => {
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
     });
-    const { FlowsPage } = await import("./flows");
+    const { FlowsPage } = await import("./flows.index");
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Quote"));
     fireEvent.click(await screen.findByRole("button", { name: "Start run" }));
@@ -1307,7 +1307,7 @@ describe("Starting a run: lists", () => {
       context: {},
       stages: [],
     });
-    const { FlowsPage } = await import("./flows");
+    const { FlowsPage } = await import("./flows.index");
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Quote"));
     fireEvent.click(await screen.findByRole("button", { name: "Start run" }));

@@ -126,6 +126,23 @@ describe("FlowGraphView", () => {
     expect(draft.style.transform).not.toMatch(/translate\(500px, ?40px\)/);
   });
 
+  it("says whether a stage waiting for two outcomes waits for all or any", async () => {
+    const draft = specToDraft({
+      ...spec,
+      stages: [
+        ...spec.stages,
+        { id: "audit", kind: "handoff", after_all: ["draft.failed", "finance.rejected"] },
+      ],
+    });
+    render(<FlowGraphView draft={draft} layout={null} names={names} />);
+    expect(within(await node("audit")).getByTestId("graph-stage-join").textContent).toBe(
+      "after all",
+    );
+    expect(within(await node("deliver")).queryByTestId("graph-stage-join")).toBeNull();
+    // Read-only: nothing to switch.
+    expect(within(await node("audit")).queryByRole("button")).toBeNull();
+  });
+
   it("marks a stage with its problems", async () => {
     render(
       <FlowGraphView
