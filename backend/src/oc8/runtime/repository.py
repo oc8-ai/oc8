@@ -320,6 +320,12 @@ class RunRepository:
             from oc8.learning.outcomes import record_run_end
 
             await record_run_end(self._s, run)
+        if dst is RunState.DONE:
+            # An unattended run (a trigger's) that ended done is judged, for a
+            # sample of them, in the background once this commits.
+            from oc8.learning.judge import judge_after_commit
+
+            judge_after_commit(self._s, run)
         from oc8.realtime.bus import get_event_bus
 
         await get_event_bus().publish_event(

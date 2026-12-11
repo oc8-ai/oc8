@@ -632,6 +632,15 @@ def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str)
     return None
 
 
+def _corrected_run(history: list[m.ChatMessage], body: str) -> uuid.UUID | None:
+    """The run of the answer `body` follows, when `body` reads like a
+    correction of it (`learning.corrections`); else None."""
+    from oc8.learning.corrections import looks_like_correction, previous_answer_run
+
+    run_id = previous_answer_run(history)
+    return run_id if run_id is not None and looks_like_correction(body) else None
+
+
 async def _is_assistant(db: AsyncSession, session: m.ChatSession) -> bool:
     agent = await db.get(m.Agent, session.agent_id)
     return agent is not None and agent.is_tenant_assistant
@@ -1153,6 +1162,14 @@ async def send_message(
     # Read before `enqueue_run` commits: what the chat should be named after,
     # if it has no name yet -- its first message with any words in it.
     title_seed = _title_seed(session, history, body) if role == "user" else None
+    # And the run whose answer this message may correct: a person's own
+    # message (not an edit, not an oc8 notice) right after an answer, that
+    # reads like a correction. Checked in the background once committed.
+    corrected_run_id = (
+        _corrected_run(history, body)
+        if role == "user" and notice is None and edit_of is None and not session.temporary
+        else None
+    )
     # Resolved before `enqueue_run` commits, while the RLS binding still holds.
     audience = await session_audience_or_nobody(
         db, session=session, acting_subject=originating_operator, acting_role=operator_role
@@ -1191,6 +1208,17 @@ async def send_message(
         # In the background, on its own session: the answer never waits for
         # the title. The refused-secret path above returned before this.
         schedule_auto_title(tenant_id=tenant_id, session_id=session.id, message=title_seed)
+    if corrected_run_id is not None:
+        # In the background, on its own session: the answer never waits for
+        # the check, and nothing of it ever reaches the person.
+        from oc8.learning.corrections import schedule_correction_check
+
+        schedule_correction_check(
+            tenant_id=tenant_id,
+            run_id=corrected_run_id,
+            user_text=redact_text(body),
+            actor_member_id=author_member_id,
+        )
     if role == "followup":
         # Linked so a quiet outcome can take its own prompt back out of the
         # transcript (record_assistant_reply). A user turn's run_id stays NULL.

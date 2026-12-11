@@ -330,6 +330,7 @@ EXEMPT: dict[str, str] = {
     "tenant_dek.key_version": "pre-existing Secret Store envelope encryption (design spec §2); out of this design's scope",
     "token_usage_record.model": "counter/catalog/config field with no free-text content, design spec §6c",
     "token_usage_record.provider": "counter/catalog/config field with no free-text content, design spec §6c",
+    "token_usage_record.purpose": "counter/catalog/config field with no free-text content, design spec §6c",
     "totp_credential.secret_ref": "not the TOTP secret itself -- a reference string into the existing tenant-DEK-encrypted secret vault (oc8.secrets.service), which already carries the sensitive material; structural/identifier column, standalone 2FA design",
     "totp_credential.backup_codes": "already a one-way hash (Argon2id, one entry per backup code) or part of a uniqueness constraint, not raw content, design spec §6c",
     "tool_invocation.tool": "already a one-way hash or part of a uniqueness constraint, not raw content, design spec §6c",
