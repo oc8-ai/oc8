@@ -101,8 +101,9 @@ async def similar_records(
     notes only when the agent's model may read them. Without an embedding
     the newest ones.
 
-    `include_pending`: proposals waiting for a person count too (a control
-    lesson is compared with them, so the same proposal is not made twice).
+    `include_pending`: proposals waiting for a person, and ones a person
+    rejected, count too (a control lesson is compared with them, so the same
+    proposal is not made twice -- nor made again after a person said no).
 
     `model_locality="local"`: `text` comes from restricted material (or a
     local agent) and is embedded on a local model only; with no local
@@ -135,7 +136,11 @@ async def similar_records(
 
 
 def _statuses(include_pending: bool) -> tuple[str, ...]:
-    return ("approved", "pending") if include_pending else ("approved",)
+    return ("approved", "pending", "rejected") if include_pending else ("approved",)
+
+
+def _same_text(a: str, b: str) -> bool:
+    return " ".join(fold(a).split()) == " ".join(fold(b).split())
 
 
 def reconcile_prompt(lesson: Lesson, similar: list[m.MemoryRecord]) -> list[NeutralMessage]:
@@ -210,7 +215,8 @@ async def reconcile(
 
     Nothing similar: add, without a call. Otherwise one learning call (it
     counts toward the daily cap). `proposal`: `lesson` is a control lesson,
-    which is only ever skipped (known already) or added; no answer -- no model, cap used up, a
+    which is only ever skipped (known already, pending, or rejected by a
+    person -- a match to a rejected one is a skip) or added; no answer -- no model, cap used up, a
     failure -- is a skip: a lesson is not written unchecked. A decision on a
     note that is not a lesson becomes add (update) or skip (replace)."""
     candidates = [
@@ -220,6 +226,9 @@ async def reconcile(
     ]
     if not candidates:
         return "add", None
+    if proposal and any(_same_text(r.content, lesson.text) for r in candidates):
+        # Word for word a note, a proposal or a rejected proposal: known.
+        return "skip", None
     result = await ask_learning_model(
         db, agent=agent, run=run, messages=reconcile_prompt(lesson, candidates)
     )
@@ -228,8 +237,11 @@ async def reconcile(
     decision, index = parse_decision(result.text, len(candidates))
     if proposal:
         # A proposal (a control lesson) never supersedes anything: it is
-        # added for a person to accept, unless it is already known.
-        return ("skip", None) if decision == "skip" else ("add", None)
+        # added for a person to accept, unless it is already known -- or
+        # matches one a person rejected, which is never proposed again.
+        if decision == "skip" or (index is not None and candidates[index].status == "rejected"):
+            return "skip", None
+        return "add", None
     if index is None:
         return decision, None
     target = candidates[index]

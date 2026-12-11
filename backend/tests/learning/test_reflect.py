@@ -965,8 +965,62 @@ async def test_the_same_proposal_is_not_made_twice(app_session: AppSessionFactor
     await _reflect(app_session, tenant, run_id, FakeComplete(_reply(proposal)))
     complete = FakeComplete(_reply(proposal), answer('{"decision": "skip", "note": 1}'))
     assert await _reflect(app_session, tenant, second_id, complete) is None
-    assert len(complete.calls) == 2  # compared with the pending proposal, a skip
+    # Word for word the pending proposal: a skip without a comparison call.
+    assert len(complete.calls) == 1
     assert len(await _lessons(app_session, tenant)) == 1
+
+
+@pytest.mark.parametrize(
+    ("again", "verdict"),
+    [
+        # Word for word: known without asking the model.
+        ("Before sending a quote, ask for approval of the discount.", None),
+        # Reworded: the model matches it to the rejected one.
+        (
+            "Ask for approval of the discount before a quote is sent.",
+            '{"decision": "update", "note": 1}',
+        ),
+    ],
+)
+async def test_a_rejected_proposal_is_not_proposed_again(
+    app_session: AppSessionFactory, again: str, verdict: str | None
+) -> None:
+    from oc8.learning.proposals import reject_proposal
+
+    proposal = "Before sending a quote, ask for approval of the discount."
+    tenant, agent_id, run_id = await agent_with_run(app_session)
+    async with app_session(tenant) as db:
+        second = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent_id,
+            state="done",
+            source="chat",
+            context={"task": "Angebot", "output": "Brutto"},
+        )
+        db.add(second)
+        await db.flush()
+        second_id = second.id
+    for rid in (run_id, second_id):
+        await _signal(app_session, tenant, rid)
+    await _reflect(app_session, tenant, run_id, FakeComplete(_reply(proposal)))
+    [first] = await _lessons(app_session, tenant)
+    assert first.status == "pending"
+    async with app_session(tenant) as db:
+        record = await db.get(m.MemoryRecord, first.id)
+        assert record is not None
+        await reject_proposal(db, record)
+
+    announced: list[uuid.UUID] = []
+
+    async def _announce(db: Any, *, agent: m.Agent, record: m.MemoryRecord, **_: Any) -> None:
+        announced.append(record.id)
+
+    replies = [_reply(again)] + ([answer(verdict)] if verdict else [])
+    with patch("oc8.learning.notify.announce_proposed", _announce):
+        assert await _reflect(app_session, tenant, second_id, FakeComplete(*replies)) is None
+    [only] = await _lessons(app_session, tenant)
+    assert (only.id, only.status) == (first.id, "rejected")
+    assert announced == []
 
 
 async def test_a_lesson_quoting_the_task_is_rejected(app_session: AppSessionFactory) -> None:
