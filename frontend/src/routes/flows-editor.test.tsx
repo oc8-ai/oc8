@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FLOW_DRAFT_SCHEMA, flowDraftKey } from "@/components/flows/flow-local-draft";
+import { editorDraftFromSpec } from "@/components/flows/use-flow-editor";
 import { api } from "@/lib/api";
 
 const { navigate, blocker } = vi.hoisted(() => ({ navigate: vi.fn(), blocker: vi.fn() }));
@@ -204,8 +206,13 @@ describe("flow editor routes", () => {
   it("keeps an edit for the person signed in, and offers nobody else's", async () => {
     // Another person's draft of the same flow, on this shared browser.
     localStorage.setItem(
-      "oc8-flow-draft-t1-u2-f1",
-      JSON.stringify({ draft: { ...flow.spec, stages: [] }, layout: {}, baseSemver: "1.0.0" }),
+      flowDraftKey("t1", "u2", "f1")!,
+      JSON.stringify({
+        schema: FLOW_DRAFT_SCHEMA,
+        draft: { ...editorDraftFromSpec(flow.spec, null), event: "other.person" },
+        layout: {},
+        baseSemver: "1.0.0",
+      }),
     );
     serve(["flow:view", "flow:manage"], { tenantId: "t1", subject: "u1" });
     const { EditFlowPage } = await import("./flows.$flowId.edit");
@@ -214,7 +221,9 @@ describe("flow editor routes", () => {
     expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
     fireEvent.change(event, { target: { value: "lead.won" } });
     await waitFor(() =>
-      expect(JSON.parse(localStorage.getItem("oc8-flow-draft-t1-u1-f1") ?? "null")).toMatchObject({
+      expect(
+        JSON.parse(localStorage.getItem(flowDraftKey("t1", "u1", "f1")!) ?? "null"),
+      ).toMatchObject({
         draft: { event: "lead.won" },
       }),
     );
