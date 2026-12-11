@@ -705,10 +705,22 @@ msgstr "Agenten"
 msgid "Agents in this department get its tools; agents in other departments don't."
 msgstr "Agents in dieser Abteilung bekommen seine Tools, Agents in anderen Abteilungen nicht."
 
+msgid "Agents learn from outcomes"
+msgstr ""
+
+msgid "Agents no longer learn from outcomes"
+msgstr ""
+
 #, fuzzy
 #| msgid "Agents in this department get its tools; agents in other departments don't."
 msgid "Agents of these departments use this login, unless an agent has chosen another."
 msgstr "Agents in dieser Abteilung bekommen seine Tools, Agents in anderen Abteilungen nicht."
+
+msgid "Agents that learned something"
+msgstr ""
+
+msgid "Agents that want to learn something"
+msgstr ""
 
 msgid "Alerts"
 msgstr "Benachrichtigungen"
@@ -1516,6 +1528,11 @@ msgstr "Nach Anbieter"
 
 msgid "By spend"
 msgstr "Nach Ausgaben"
+
+#, fuzzy
+#| msgid "another agent"
+msgid "By the agent"
+msgstr "einem anderen Agenten"
 
 msgid "cached"
 msgstr "aus Cache"
@@ -2573,6 +2590,11 @@ msgid "Could not update your name."
 msgstr "Name konnte nicht aktualisiert werden."
 
 #, fuzzy
+#| msgid "Could not start the test"
+msgid "Couldn't accept the lesson"
+msgstr "Konnte den Test nicht starten"
+
+#, fuzzy
 #| msgid "Couldn't rename the agent"
 msgid "Couldn't archive the test case"
 msgstr "Agent konnte nicht umbenannt werden"
@@ -2608,6 +2630,11 @@ msgstr "Agent konnte nicht gelöscht werden"
 
 msgid "Couldn't delete the file"
 msgstr "Datei konnte nicht gelöscht werden"
+
+#, fuzzy
+#| msgid "Could not start the test"
+msgid "Couldn't discard the lesson"
+msgstr "Konnte den Test nicht starten"
 
 #, fuzzy
 #| msgid "Couldn't create a link code"
@@ -2664,6 +2691,11 @@ msgstr "Abteilung konnte nicht umbenannt werden"
 msgid "Couldn't reset runtime"
 msgstr "Runtime konnte nicht zurückgesetzt werden"
 
+#, fuzzy
+#| msgid "Couldn't delete memory"
+msgid "Couldn't restore memory"
+msgstr "Erinnerung konnte nicht gelöscht werden"
+
 msgid "Couldn't revoke"
 msgstr "Konnte nicht entfernt werden"
 
@@ -2679,6 +2711,16 @@ msgstr "Anweisungen konnten nicht gespeichert werden"
 #, fuzzy
 #| msgid "Could not save the preset."
 msgid "Couldn't save sharing"
+msgstr "Preset konnte nicht gespeichert werden."
+
+#, fuzzy
+#| msgid "Could not save changes."
+msgid "Couldn't save the change."
+msgstr "Änderungen konnten nicht gespeichert werden."
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Couldn't save the setting"
 msgstr "Preset konnte nicht gespeichert werden."
 
 #, fuzzy
@@ -3497,9 +3539,19 @@ msgid "Edit test case"
 msgstr "Deine Nachricht"
 
 #, fuzzy
+#| msgid "Delete this memory"
+msgid "Edit this memory"
+msgstr "Diese Erinnerung löschen"
+
+#, fuzzy
 #| msgid "Edit model"
 msgid "Edit: {name}"
 msgstr "Modell bearbeiten"
+
+#, fuzzy
+#| msgid "Inherited"
+msgid "edited"
+msgstr "Geerbt"
 
 #, fuzzy
 #| msgid "Edit"
@@ -4102,6 +4154,11 @@ msgid "from their sign-in"
 msgstr "aus ihrer Anmeldung"
 
 #, fuzzy
+#| msgid "Stop this run"
+msgid "from this run"
+msgstr "Diesen Lauf abbrechen"
+
+#, fuzzy
 #| msgid "Don't see your app?"
 msgid "From your apps"
 msgstr "Deine App ist nicht dabei?"
@@ -4694,6 +4751,17 @@ msgstr "Neueste"
 msgid "Lead → Team"
 msgstr "Leitung → Team"
 
+msgid "Learn from outcomes"
+msgstr ""
+
+msgid "Learned"
+msgstr ""
+
+#, fuzzy
+#| msgid "warning"
+msgid "Learning"
+msgstr "Warnung"
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr ""
 
@@ -4719,6 +4787,15 @@ msgid "Leave unassigned"
 msgstr "Nicht zugewiesen lassen"
 
 msgid "Legend"
+msgstr ""
+
+msgid "Lesson accepted"
+msgstr ""
+
+msgid "Lesson discarded"
+msgstr ""
+
+msgid "Lessons about approvals, checks or limits only take effect once you accept them."
 msgstr ""
 
 msgid "Let members have a personal department"
@@ -4970,6 +5047,11 @@ msgstr "manuell"
 
 #, fuzzy
 #| msgid "manual"
+msgid "Manual"
+msgstr "manuell"
+
+#, fuzzy
+#| msgid "manual"
 msgid "manual sync"
 msgstr "manuell"
 
@@ -5042,6 +5124,11 @@ msgid "Memory"
 msgstr "Gedächtnis"
 
 msgid "Memory deleted"
+msgstr "Erinnerung gelöscht"
+
+#, fuzzy
+#| msgid "Memory deleted"
+msgid "Memory restored"
 msgstr "Erinnerung gelöscht"
 
 msgid "Message"
@@ -5759,6 +5846,9 @@ msgstr "Kein Lauf aktiv. Starte einen mit „Jetzt ausführen“ — oder warte 
 msgid "No run is behind this one."
 msgstr "Dahinter steht kein Lauf."
 
+msgid "No run recalls these any more. Restore one to use it again."
+msgstr ""
+
 msgid "No runtimes are available right now."
 msgstr "Derzeit sind keine Runtimes verfügbar."
 
@@ -5995,7 +6085,9 @@ msgstr "Notiz (optional)"
 msgid "Notes"
 msgstr "Notizen"
 
-msgid "Notes your Copilot keeps about you. Only you can see them."
+#, fuzzy
+#| msgid "Notes your Copilot keeps about you. Only you can see them."
+msgid "Notes your Copilot keeps about you, and what it learned from your feedback. Only you can see them."
 msgstr "Notizen, die dein Copilot über dich führt. Nur du siehst sie."
 
 #, fuzzy
@@ -6132,6 +6224,9 @@ msgid "Off: documents shared with the whole organisation are shown only to peopl
 msgstr ""
 
 msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
+msgid "Off: no agent and no Copilot learns, whatever an agent's own switch says. What was already learned stays."
 msgstr ""
 
 msgid "Office"
@@ -6824,6 +6919,11 @@ msgid "Prompt caching"
 msgstr "Prompt-Caching"
 
 msgid "Proposal"
+msgstr "Vorschlag"
+
+#, fuzzy
+#| msgid "Proposal"
+msgid "Proposals"
 msgstr "Vorschlag"
 
 msgid "Propose again"
@@ -8847,6 +8947,14 @@ msgstr "Der Agent wartet auf deine Eingabe."
 msgid "The agent isn't reachable right now. Your message wasn't sent – try again in a moment."
 msgstr "Der Agent ist gerade nicht erreichbar. Deine Nachricht wurde nicht gesendet – versuch es gleich noch einmal."
 
+msgid "The agent learns from outcomes"
+msgstr ""
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "The agent no longer learns from outcomes"
+msgstr "Diese Runtime ist nicht mehr verfügbar."
+
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
 
@@ -9372,8 +9480,8 @@ msgstr "Dieser Agent hat noch keine Dateien erzeugt."
 msgid "This agent has not run yet. Its runs will appear here."
 msgstr "Dieser Agent ist noch nicht gelaufen. Seine Läufe erscheinen hier."
 
-msgid "This agent hasn't written any memories yet."
-msgstr "Dieser Agent hat noch keine Erinnerungen gespeichert."
+msgid "This agent hasn't noted or learned anything yet. What it learns from your feedback shows up here."
+msgstr ""
 
 #, fuzzy
 #| msgid "This agent was already created."
@@ -10684,6 +10792,12 @@ msgstr "Was treibt diesen Agenten an?"
 msgid "What this role is for"
 msgstr "Wofür diese Rolle da ist"
 
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees their Copilot's under Notes."
+msgstr ""
+
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -10756,6 +10870,9 @@ msgstr "Wessen Zugang ist das?"
 
 msgid "Why this change, for whoever reads the history"
 msgstr "Warum diese Änderung – für wen später den Verlauf liest"
+
+msgid "Why:"
+msgstr ""
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
 msgstr ""
@@ -11027,6 +11144,9 @@ msgstr "Dein Unternehmen"
 
 msgid "Your company as a living floor — each department a room."
 msgstr "Dein Unternehmen als lebendiges Stockwerk — jede Abteilung ein Raum."
+
+msgid "Your Copilot hasn't noted anything about you yet."
+msgstr ""
 
 msgid "Your dashboard could not be loaded."
 msgstr "Dein Dashboard konnte nicht geladen werden."

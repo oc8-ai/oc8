@@ -768,9 +768,21 @@ msgstr "Agentes"
 msgid "Agents in this department get its tools; agents in other departments don't."
 msgstr "Los agentes de este departamento reciben sus herramientas; los de otros departamentos, no."
 
+msgid "Agents learn from outcomes"
+msgstr ""
+
+msgid "Agents no longer learn from outcomes"
+msgstr ""
+
 #, fuzzy
 msgid "Agents of these departments use this login, unless an agent has chosen another."
 msgstr "Los agentes de este departamento reciben sus herramientas; los de otros departamentos, no."
+
+msgid "Agents that learned something"
+msgstr ""
+
+msgid "Agents that want to learn something"
+msgstr ""
 
 #, fuzzy
 msgid "Alerts"
@@ -1672,6 +1684,10 @@ msgstr "Por proveedor"
 #, fuzzy
 msgid "By spend"
 msgstr "Por gasto"
+
+#, fuzzy
+msgid "By the agent"
+msgstr "otro agente"
 
 #, fuzzy
 msgid "cached"
@@ -2895,6 +2911,10 @@ msgid "Could not update your name."
 msgstr "No se pudo actualizar tu nombre."
 
 #, fuzzy
+msgid "Couldn't accept the lesson"
+msgstr "No se pudo iniciar la prueba"
+
+#, fuzzy
 msgid "Couldn't archive the test case"
 msgstr "No se pudo cambiar el nombre del agente"
 
@@ -2936,6 +2956,10 @@ msgstr "No se pudo eliminar el agente"
 #, fuzzy
 msgid "Couldn't delete the file"
 msgstr "No se pudo eliminar el archivo"
+
+#, fuzzy
+msgid "Couldn't discard the lesson"
+msgstr "No se pudo iniciar la prueba"
 
 #, fuzzy
 msgid "Couldn't grant access"
@@ -2998,6 +3022,10 @@ msgid "Couldn't reset runtime"
 msgstr "No se pudo restablecer el entorno de ejecución"
 
 #, fuzzy
+msgid "Couldn't restore memory"
+msgstr "No se pudo eliminar la memoria"
+
+#, fuzzy
 msgid "Couldn't revoke"
 msgstr "No se pudo revocar"
 
@@ -3015,6 +3043,14 @@ msgstr "No se pudieron guardar las instrucciones"
 
 #, fuzzy
 msgid "Couldn't save sharing"
+msgstr "No se pudo guardar el preajuste."
+
+#, fuzzy
+msgid "Couldn't save the change."
+msgstr "No se pudieron guardar los cambios."
+
+#, fuzzy
+msgid "Couldn't save the setting"
 msgstr "No se pudo guardar el preajuste."
 
 #, fuzzy
@@ -3949,8 +3985,16 @@ msgid "Edit test case"
 msgstr "Tu mensaje"
 
 #, fuzzy
+msgid "Edit this memory"
+msgstr "Eliminar esta memoria"
+
+#, fuzzy
 msgid "Edit: {name}"
 msgstr "Editar modelo"
+
+#, fuzzy
+msgid "edited"
+msgstr "Heredado"
 
 #, fuzzy
 msgid "Editing"
@@ -4612,6 +4656,10 @@ msgstr ""
 #, fuzzy
 msgid "from their sign-in"
 msgstr "de su inicio de sesión"
+
+#, fuzzy
+msgid "from this run"
+msgstr "Detener esta ejecución"
 
 #, fuzzy
 msgid "From your apps"
@@ -5287,6 +5335,16 @@ msgstr "Última"
 msgid "Lead → Team"
 msgstr "Responsable → Equipo"
 
+msgid "Learn from outcomes"
+msgstr ""
+
+msgid "Learned"
+msgstr ""
+
+#, fuzzy
+msgid "Learning"
+msgstr "advertencia"
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr ""
 
@@ -5319,6 +5377,15 @@ msgid "Leave unassigned"
 msgstr "Dejar sin asignar"
 
 msgid "Legend"
+msgstr ""
+
+msgid "Lesson accepted"
+msgstr ""
+
+msgid "Lesson discarded"
+msgstr ""
+
+msgid "Lessons about approvals, checks or limits only take effect once you accept them."
 msgstr ""
 
 msgid "Let members have a personal department"
@@ -5624,6 +5691,10 @@ msgid "manual"
 msgstr "manual"
 
 #, fuzzy
+msgid "Manual"
+msgstr "manual"
+
+#, fuzzy
 msgid "manual sync"
 msgstr "manual"
 
@@ -5703,6 +5774,10 @@ msgstr "Memoria"
 
 #, fuzzy
 msgid "Memory deleted"
+msgstr "Memoria eliminada"
+
+#, fuzzy
+msgid "Memory restored"
 msgstr "Memoria eliminada"
 
 #, fuzzy
@@ -6500,6 +6575,9 @@ msgstr "No hay ninguna ejecución en curso. Inicia una con “Ejecutar ahora” 
 msgid "No run is behind this one."
 msgstr "Ninguna ejecución está detrás de esta."
 
+msgid "No run recalls these any more. Restore one to use it again."
+msgstr ""
+
 #, fuzzy
 msgid "No runtimes are available right now."
 msgstr "No hay entornos de ejecución disponibles en este momento."
@@ -6753,7 +6831,7 @@ msgid "Notes"
 msgstr "Notas"
 
 #, fuzzy
-msgid "Notes your Copilot keeps about you. Only you can see them."
+msgid "Notes your Copilot keeps about you, and what it learned from your feedback. Only you can see them."
 msgstr "Notas que tu Copilot guarda sobre ti. Solo tú puedes verlas."
 
 #, fuzzy
@@ -6897,6 +6975,9 @@ msgid "Off: documents shared with the whole organisation are shown only to peopl
 msgstr ""
 
 msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
+msgid "Off: no agent and no Copilot learns, whatever an agent's own switch says. What was already learned stays."
 msgstr ""
 
 #, fuzzy
@@ -7640,6 +7721,10 @@ msgstr "Caché de prompts"
 
 #, fuzzy
 msgid "Proposal"
+msgstr "Propuesta"
+
+#, fuzzy
+msgid "Proposals"
 msgstr "Propuesta"
 
 #, fuzzy
@@ -9896,6 +9981,13 @@ msgstr "El agente espera tu respuesta."
 msgid "The agent isn't reachable right now. Your message wasn't sent – try again in a moment."
 msgstr "El agente no está disponible ahora mismo. Tu mensaje no se envió: inténtalo de nuevo en un momento."
 
+msgid "The agent learns from outcomes"
+msgstr ""
+
+#, fuzzy
+msgid "The agent no longer learns from outcomes"
+msgstr "Este entorno de ejecución ya no está disponible."
+
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
 
@@ -10485,9 +10577,8 @@ msgstr "Este agente aún no ha generado ningún archivo."
 msgid "This agent has not run yet. Its runs will appear here."
 msgstr "Este agente aún no se ha ejecutado. Sus ejecuciones aparecerán aquí."
 
-#, fuzzy
-msgid "This agent hasn't written any memories yet."
-msgstr "Este agente aún no ha escrito ninguna memoria."
+msgid "This agent hasn't noted or learned anything yet. What it learns from your feedback shows up here."
+msgstr ""
 
 #, fuzzy
 msgid "This agent is archived."
@@ -11897,6 +11988,12 @@ msgstr "¿Qué impulsa a este agente?"
 msgid "What this role is for"
 msgstr "Para qué sirve este rol"
 
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees their Copilot's under Notes."
+msgstr ""
+
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -11974,6 +12071,9 @@ msgstr "¿De quién es este acceso?"
 #, fuzzy
 msgid "Why this change, for whoever reads the history"
 msgstr "Por qué este cambio, para quien lea el historial"
+
+msgid "Why:"
+msgstr ""
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
 msgstr ""
@@ -12272,6 +12372,9 @@ msgstr "Tu empresa"
 #, fuzzy
 msgid "Your company as a living floor — each department a room."
 msgstr "Tu empresa como una planta viva: cada departamento, una sala."
+
+msgid "Your Copilot hasn't noted anything about you yet."
+msgstr ""
 
 #, fuzzy
 msgid "Your dashboard could not be loaded."
