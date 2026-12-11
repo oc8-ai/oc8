@@ -1058,6 +1058,14 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.66.0:** flows get a canvas editor. **Migration 0169** adds
+  `flow.layout` (the stored box positions) and runs through the `migrate`
+  service on the next `up`; it is additive. A new endpoint,
+  `PUT /api/v1/flows/{id}/layout`, saves a layout without creating a flow
+  version; the flow list now also returns `layout` and `versionCount`. **No new
+  environment variables.** The frontend dependencies `@xyflow/react` and
+  `@dagrejs/dagre` (both MIT) are bundled into the built frontend. The Helm
+  `appVersion` changes to 0.66.0 (chart files otherwise unchanged).
 - **Upgrading to 0.65.0:** flows can repeat part of themselves. **No
   migration.** Agent stages that run again in a repeat round get a new run key,
   `flow:{run}:{stage}:r{n}[:{attempt}]`, from round 2 on; round 1 keeps the old
