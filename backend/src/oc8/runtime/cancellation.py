@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -116,6 +117,43 @@ async def record_operator_cancel(
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class StopRequest:
+    """A stop asked of a run that has not ended yet (`Wird gestoppt …`): when,
+    and whether it was forced. The run_cancellation row is the source of
+    truth, so a reload or another viewer sees the stop on its way too."""
+
+    requested_at: dt.datetime
+    force: bool
+
+
+def stop_fields(request: StopRequest | None) -> dict[str, Any]:
+    """`stop_requested_at` / `force_requested` of a run DTO."""
+    if request is None:
+        return {"stop_requested_at": None, "force_requested": False}
+    return {
+        "stop_requested_at": request.requested_at.isoformat(),
+        "force_requested": request.force,
+    }
+
+
+async def stop_requests(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, StopRequest]:
+    """The stop asked of each of `run_ids` that has one, in one query."""
+    ids = list(set(run_ids))
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(
+            m.RunCancellation.run_id, m.RunCancellation.requested_at, m.RunCancellation.force
+        ).where(m.RunCancellation.run_id.in_(ids))
+    )
+    return {
+        run_id: StopRequest(requested_at=at, force=bool(force)) for run_id, at, force in rows.all()
+    }
 
 
 #: The holds a run parks on and is resumed from. A `decision` card carries a

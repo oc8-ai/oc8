@@ -12,33 +12,51 @@ import { cn } from "@/lib/utils";
 
 export const FORCE_STOP_AFTER_MS = 15_000;
 
-/** What a stop or cancel answers: the run's current state, and whether it is
+/** What a stop or cancel answers: the run's current state, whether it is
  *  still on its way to ending (false once it has ended, e.g. a forced stop of
- *  a run nothing owns any more). */
+ *  a run nothing owns any more), and when the stop was first asked. */
 export interface StopAnswer {
   state?: string;
   stopping?: boolean;
+  stopRequestedAt?: string | null;
 }
 
-/** The stop asked for `runId`, the run still going (null once it ended).
- *  Keyed to the run: another run, or none, reads as not stopping. */
-export function useStopping(runId: string | null) {
-  const [stoppingId, setStoppingId] = useState<string | null>(null);
-  const [forceableId, setForceableId] = useState<string | null>(null);
+const parsed = (at: string | null | undefined) => {
+  const ms = at ? Date.parse(at) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** The stop on its way for `runId`, the run still going (null once it
+ *  ended). `requestedAt` is the server's record of the stop (the run's
+ *  `stopRequestedAt`), so a reload or another viewer sees it too and the
+ *  wait for "Stopp erzwingen" counts from the first request -- already
+ *  forceable when that is FORCE_STOP_AFTER_MS ago. Without it, a stop asked
+ *  here counts from its answer. Keyed to the run and the request: another
+ *  run, or a new request, starts its own wait. */
+export function useStopping(runId: string | null, requestedAt?: string | null) {
+  const [local, setLocal] = useState<{ id: string; since: number } | null>(null);
+  const since =
+    runId === null ? null : (parsed(requestedAt) ?? (local?.id === runId ? local.since : null));
+  const key = runId !== null && since !== null ? `${runId}@${since}` : null;
+  const [forceableKey, setForceableKey] = useState<string | null>(null);
   useEffect(() => {
-    if (!stoppingId) return;
-    const timer = setTimeout(() => setForceableId(stoppingId), FORCE_STOP_AFTER_MS);
+    if (key === null || since === null) return;
+    const wait = since + FORCE_STOP_AFTER_MS - Date.now();
+    if (wait <= 0) {
+      setForceableKey(key);
+      return;
+    }
+    const timer = setTimeout(() => setForceableKey(key), wait);
     return () => clearTimeout(timer);
-  }, [stoppingId]);
-  const stopping = runId !== null && stoppingId === runId;
+  }, [key, since]);
   return {
-    stopping,
+    stopping: key !== null,
     /** Still running FORCE_STOP_AFTER_MS after the stop was asked. */
-    forceable: stopping && forceableId === runId,
+    forceable: key !== null && forceableKey === key,
     /** Record the stop's answer for `id`: stopping unless it already ended. */
     stopped(id: string, answer?: StopAnswer | void) {
       if (answer && answer.stopping === false) return;
-      setStoppingId(id);
+      setLocal({ id, since: parsed(answer?.stopRequestedAt) ?? Date.now() });
     },
   };
 }

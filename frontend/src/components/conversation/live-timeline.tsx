@@ -206,7 +206,7 @@ export function LiveTimeline({
   const { data: steering } = useRunSteering(running?.id ?? null);
   const sendInput = useSendRunInput(running?.id ?? null);
   const stopRun = useStopRun();
-  const stopping = useStopping(running?.id ?? null);
+  const stopping = useStopping(running?.id ?? null, running?.stopRequestedAt);
   const { target, route } = steeringTarget(running ? steering : undefined, t);
   const refused = error instanceof ApiError && error.status === 403;
 
@@ -289,13 +289,14 @@ export function LiveTimeline({
     );
 
   // Its own labelled Stop: the composer's icon Stop may be showing too,
-  // for one of the reader's chat runs. Once asked it says "Wird gestoppt …",
-  // and offers to force the stop if the run is still going after a while.
+  // for one of the reader's chat runs. Once asked it says "Wird gestoppt …"
+  // (to every reader: the server keeps the request), and offers whoever may
+  // stop it to force the stop if the run is still going after a while.
   const stop =
-    running && steering?.mayWrite ? (
+    running && (steering?.mayWrite || stopping.stopping) ? (
       stopping.stopping ? (
         <StoppingNotice
-          forceable={stopping.forceable}
+          forceable={stopping.forceable && !!steering?.mayWrite}
           forcing={stopRun.isPending}
           onForce={() => {
             setInputError(null);

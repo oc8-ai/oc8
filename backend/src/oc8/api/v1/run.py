@@ -29,7 +29,7 @@ from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
 from oc8.departments.repo import is_private_to
-from oc8.runtime.cancellation import record_operator_cancel
+from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
 from oc8.runtime.intake import enqueue_run, publish_run
 from oc8.runtime.states import TERMINAL, RunState
@@ -470,7 +470,12 @@ async def list_workspace_files(
 async def get_run(run_id: uuid.UUID, request: Request, db: DbSession, actor: _RunViewer) -> RunDTO:
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
     run_row = await _reachable_run(db, reach, actor, run_id)
-    return run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
+    dto = run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
+    if RunState(run_row.state) in TERMINAL:
+        return dto
+    # A stop on its way survives a reload and shows to every viewer.
+    stops = await stop_requests(db, [run_row.id])
+    return dto.model_copy(update=stop_fields(stops.get(run_row.id)))
 
 
 @router.post("/runs/{run_id}/answer", response_model=RunDTO)
@@ -634,7 +639,11 @@ async def cancel_run(
     # transaction still holds.
     await db.refresh(run_row)
     dto = _stopped_dto(run_row) if private else run_to_dto(run_row)
-    stopped = StoppedRunDTO(**dto.model_dump(), stopping=RunState(run_row.state) not in TERMINAL)
+    stopping = RunState(run_row.state) not in TERMINAL
+    if stopping:
+        stops = await stop_requests(db, [run_row.id])
+        dto = dto.model_copy(update=stop_fields(stops.get(run_row.id)))
+    stopped = StoppedRunDTO(**dto.model_dump(), stopping=stopping)
     await db.commit()
     return stopped
 

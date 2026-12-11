@@ -22,6 +22,9 @@ vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), err
 import { LanguageProvider } from "@/lib/i18n";
 import { LiveLog } from "@/routes/agents.$id";
 
+// The server's record of a stop already asked of r1 (a reload, another viewer).
+let stopRequestedAt: string | null = null;
+
 function route(url: string) {
   if (url === "/runs/r1") {
     return Promise.resolve({
@@ -31,6 +34,8 @@ function route(url: string) {
       steps: 1,
       toolCalls: [],
       updatedAt: new Date().toISOString(),
+      stopRequestedAt,
+      forceRequested: false,
     });
   }
   return Promise.resolve([]);
@@ -48,6 +53,7 @@ function renderLiveLog() {
 }
 
 beforeEach(() => {
+  stopRequestedAt = null;
   window.localStorage.setItem("oc8-lang", "de");
   getMock.mockReset();
   getMock.mockImplementation(route);
@@ -88,5 +94,21 @@ describe("Live Log stop", () => {
       fireEvent.click(stop);
     });
     expect(screen.queryByText("Wird gestoppt …")).toBeNull();
+  });
+
+  it("keeps Wird gestoppt … after a reload, counting the wait from the request", async () => {
+    stopRequestedAt = new Date(Date.now() - 5_000).toISOString();
+    renderLiveLog();
+    expect(await screen.findByText("Wird gestoppt …")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stoppen" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stopp erzwingen" })).toBeNull();
+  });
+
+  it("offers Stopp erzwingen at once for a stop asked over 15 s ago", async () => {
+    stopRequestedAt = new Date(Date.now() - 20_000).toISOString();
+    renderLiveLog();
+    fireEvent.click(await screen.findByRole("button", { name: "Stopp erzwingen" }));
+    await act(async () => {});
+    expect(postMock).toHaveBeenLastCalledWith("/runs/r1/cancel", { force: true });
   });
 });

@@ -387,7 +387,9 @@ async def test_a_force_after_a_plain_stop_upgrades_the_same_row(
             )
             assert forced.status_code == 202
             # A live owner (fresh heartbeat): it is the owner that ends it.
-            assert forced.json() == {"state": RunState.RUNNING.value, "stopping": True}
+            answer = forced.json()
+            assert (answer["state"], answer["stopping"]) == (RunState.RUNNING.value, True)
+            assert answer["forceRequested"] is True and answer["stopRequestedAt"] is not None
     rows = await _cancel_rows(app_session, tenant, run_id)
     assert len(rows) == 1 and rows[0].force is True
 

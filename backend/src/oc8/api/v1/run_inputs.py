@@ -25,6 +25,7 @@ from oc8.api.deps import DbSession, require_departmental
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.runtime.cancellation import stop_fields, stop_requests
 from oc8.runtime.run_inputs import (
     CANCELLED_STEP,
     ConsumedInput,
@@ -208,7 +209,7 @@ async def stop_run(
     db: DbSession,
     actor: _Actor,
     body: StopRunRequest | None = None,
-) -> dict[str, str | bool]:
+) -> dict[str, str | bool | None]:
     """Cooperative, like the admin cancel: the run stops at its next step
     boundary, so the answer is the run's CURRENT state, not `interrupted`,
     and `stopping` says it is still on its way there (`Wird gestoppt …`).
@@ -231,5 +232,14 @@ async def stop_run(
     # re-queued, an ownerless forced one ended.
     await db.refresh(run)
     state = run.state
+    stopping = not _is_terminal_state(state)
+    # When the stop was first asked: the force offer counts from then.
+    stop = (await stop_requests(db, [run.id])).get(run.id) if stopping else None
     await db.commit()
-    return {"state": state, "stopping": not _is_terminal_state(state)}
+    fields = stop_fields(stop)
+    return {
+        "state": state,
+        "stopping": stopping,
+        "stopRequestedAt": fields["stop_requested_at"],
+        "forceRequested": fields["force_requested"],
+    }

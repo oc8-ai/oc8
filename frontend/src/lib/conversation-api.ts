@@ -28,6 +28,10 @@ export interface ActiveRunDTO {
   runId: string;
   replyToId: string | null;
   state: string;
+  /** A stop asked of it while it still runs ("Wird gestoppt …"): when, from
+   *  the server's record, so a reload or another viewer sees it too. */
+  stopRequestedAt?: string | null;
+  forceRequested?: boolean;
 }
 
 export interface ChatSessionDetailDTO extends ChatSessionDTO {
@@ -571,6 +575,10 @@ export interface LiveRunDTO {
   redacted: boolean;
   /** The cards it rendered; always empty for a `redacted` run. */
   renderedComponents: RunComponentDTO[];
+  /** A stop asked of it while it still runs ("Wird gestoppt …"): when, from
+   *  the server's record, so a reload or another viewer sees it too. */
+  stopRequestedAt?: string | null;
+  forceRequested?: boolean;
 }
 
 export interface LiveItemDTO {
@@ -785,6 +793,9 @@ export function useCancelRunInput(runId: string | null) {
 export interface StopRunAnswer {
   state: string;
   stopping: boolean;
+  /** When the stop was first asked; the force offer counts from then. */
+  stopRequestedAt?: string | null;
+  forceRequested?: boolean;
 }
 
 /** A run id, or the run id with `force` ("Stopp erzwingen"). */

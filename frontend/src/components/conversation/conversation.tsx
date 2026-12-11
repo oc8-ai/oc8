@@ -29,6 +29,7 @@ import {
   useSetChatMode,
   useSetPins,
   useStopRun,
+  type StopRunAnswer,
   useTurnRun,
   runSteeringKey,
   withRunInput,
@@ -522,8 +523,16 @@ function ConversationBody(props: ConversationProps) {
     : null;
   const { data: replySteering } = useRunSteering(replyRunId);
   // After Stop: "Wird gestoppt …" until the answer has ended, then a forced
-  // stop once it takes too long.
-  const stopping = useStopping(busy ? replyRunId : null);
+  // stop once it takes too long. The newest running answer -- the reader's
+  // own, or for a read-only reader any -- and the server's record of a stop
+  // asked of it, so a reload keeps the notice.
+  const stopTarget = busy
+    ? (replyRunId ?? [...conv.liveRunIds].reverse().find((id) => id !== pending?.runId) ?? null)
+    : null;
+  const stopping = useStopping(
+    stopTarget,
+    conv.session?.activeRuns?.find((r) => r.runId === stopTarget)?.stopRequestedAt,
+  );
   const sendReplyInput = useSendRunInput(replyRunId);
   // Ruling R10: while a question is open the composer answers it, even when
   // another answer of the chat runs -- no steering, no queueing then.
@@ -1070,10 +1079,12 @@ function ConversationBody(props: ConversationProps) {
 
   async function stopAll(force: boolean) {
     let onItsWay = false;
+    let targetAnswer: StopRunAnswer | undefined;
     for (const runId of conv.liveRunIds) {
       try {
         const answer = await stopRun.mutateAsync(force ? { runId, force } : runId);
         if (!answer || answer.stopping !== false) onItsWay = true;
+        if (runId === stopTarget && answer) targetAnswer = answer;
       } catch (error) {
         // 409: it had already finished, which is what Stop wanted.
         if (error instanceof ApiError && error.status === 409) continue;
@@ -1085,7 +1096,9 @@ function ConversationBody(props: ConversationProps) {
         });
       }
     }
-    if (onItsWay && replyRunId) stopping.stopped(replyRunId);
+    if (onItsWay && stopTarget) {
+      stopping.stopped(stopTarget, targetAnswer ? { ...targetAnswer, stopping: true } : undefined);
+    }
   }
 
   function onRegenerate(replyToId: string) {
@@ -1496,7 +1509,7 @@ function ConversationBody(props: ConversationProps) {
           target={
             (stopping.stopping ? (
               <StoppingNotice
-                forceable={stopping.forceable}
+                forceable={stopping.forceable && !readOnly}
                 forcing={stopRun.isPending}
                 onForce={() => void stopAll(true)}
               />

@@ -2130,6 +2130,8 @@ function SupervisorPanel({ agent }: { agent: AgentDetailData }) {
               {t("Who watches the thinking of", "Wer überwacht das Denken von")}{" "}
               <span style={{ color: agent.avatarColor }}>{agent.name}</span>?
             </h3>
+            {/* Not part of a version: the supervisor is its own setting. */}
+            <ApplyBadge when="now" className="mt-1" />
             <p className="mt-1 max-w-xl text-xs text-muted-foreground">
               {t(
                 "The team lead observes reasoning traces and daily behavior to prevent role drift — separate from human-in-the-loop approvals, which stay off-agent.",
@@ -3038,7 +3040,7 @@ export function LiveLog({
   // answer's `stopping` is kept, keyed to THIS run: the button gives way to
   // "Wird gestoppt …" at once instead of inviting a second click, and to a
   // forced stop once the run is still going a while later.
-  const stopping = useStopping(live ? runId : null);
+  const stopping = useStopping(live ? runId : null, run.data?.stopRequestedAt);
 
   // Ticks the dot's color in step with StalenessNotice's own text below --
   // both read the same threshold, but each keeps its own clock so this

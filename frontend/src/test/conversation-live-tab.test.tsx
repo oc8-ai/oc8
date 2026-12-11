@@ -319,6 +319,23 @@ describe("stopping and pausing, in German", () => {
     expect(screen.getByRole("button", { name: "Lauf stoppen" })).toBeInTheDocument();
   });
 
+  it("keeps Wird gestoppt … after a reload and offers Stopp erzwingen once 15 s are past", () => {
+    state.runs = [run({ stopRequestedAt: new Date(Date.now() - 20_000).toISOString() })];
+    wrapDe(tab());
+    expect(screen.getByText("Wird gestoppt …")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Lauf stoppen" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stopp erzwingen" }));
+    expect(stopRun).toHaveBeenLastCalledWith({ runId: "r1", force: true }, expect.anything());
+  });
+
+  it("shows a stop on its way to a reader who may not stop it, without the force", () => {
+    state.mayWrite = false;
+    state.runs = [run({ stopRequestedAt: new Date(Date.now() - 20_000).toISOString() })];
+    wrapDe(tab());
+    expect(screen.getByText("Wird gestoppt …")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stopp erzwingen" })).toBeNull();
+  });
+
   it("says over the composer that a paused agent starts nothing automatically", () => {
     state.runs = [];
     wrapDe(<LiveTimeline agentId="a" departmentId="d" promptStarters={[]} paused />);

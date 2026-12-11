@@ -483,6 +483,10 @@ export interface RunDTO {
   id: string;
   agentId: string;
   state: string; // queued | running | waiting_for_input | waiting_for_approval | done | failed
+  /** A stop asked of it while it still runs ("Wird gestoppt …"): when, from
+   *  the server's record, so a reload or another viewer sees it too. */
+  stopRequestedAt?: string | null;
+  forceRequested?: boolean;
   question?: string;
   phase?: string | null;
   output?: string | null;

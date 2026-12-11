@@ -29,8 +29,10 @@ from oc8.chat.live import (
     trigger_names,
 )
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
+from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
 from oc8.runtime.person import whose_runs
 from oc8.runtime.run_inputs import may_manage_agent
+from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import step_timing_dto
 from oc8.schemas.dto import LiveItemDTO, LiveRunDTO, LiveTimelineDTO, LiveTriggerDTO
 
@@ -73,7 +75,13 @@ def _only(entry: object, keys: tuple[str, ...]) -> dict[str, Any]:
     return {k: entry[k] for k in keys if entry.get(k) is not None}
 
 
-def _run_dto(run: m.AgentRun, trigger: dict[str, str | None], *, colleague: bool) -> LiveRunDTO:
+def _run_dto(
+    run: m.AgentRun,
+    trigger: dict[str, str | None],
+    *,
+    colleague: bool,
+    stop: StopRequest | None = None,
+) -> LiveRunDTO:
     """`colleague`: somebody else's run, under "All runs". An ALLOWLIST, not a
     blocklist -- a key some runtime adds to the context tomorrow stays out."""
     ctx = run.context or {}
@@ -101,6 +109,7 @@ def _run_dto(run: m.AgentRun, trigger: dict[str, str | None], *, colleague: bool
         started_by=trigger.get("started_by"),
         redacted=colleague,
         rendered_components=components,
+        **stop_fields(stop),
     )
 
 
@@ -151,6 +160,11 @@ async def get_live(
         db, [i.run for i in items if i.run is not None], tenant_id=agent.tenant_id
     )
     whose = await whose_runs(db, [i.run.id for i in items if i.run is not None])
+    # A stop on its way (`Wird gestoppt …`), for the runs still going.
+    stops = await stop_requests(
+        db,
+        [i.run.id for i in items if i.run is not None and RunState(i.run.state) not in TERMINAL],
+    )
     out: list[LiveItemDTO] = []
     for item in items:
         out.append(
@@ -167,6 +181,7 @@ async def get_live(
                         item.run,
                         triggers[item.run.id],
                         colleague=whose[item.run.id].is_colleagues(actor.member.subject),
+                        stop=stops.get(item.run.id),
                     )
                     if item.run is not None
                     else None

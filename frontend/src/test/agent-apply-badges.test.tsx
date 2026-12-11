@@ -150,6 +150,7 @@ describe("when a setting takes effect", () => {
     expect(await badgeOf("Zugewiesenes LLM")).toBe(PUBLISH);
     expect(await badgeOf("Laufzeitumgebung")).toBe(PUBLISH);
     expect(await badgeOf("Zeitplan / Auslöser")).toBe(NOW);
+    expect(await badgeOf(/Wer überwacht das Denken/)).toBe(NOW);
     expect(await screen.findByText(RECORDED)).toBeInTheDocument();
   });
 
