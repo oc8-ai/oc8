@@ -67,6 +67,7 @@ from oc8.copilot.notes import member_behind_run_task
 from oc8.guardrails.runtime import reachable_of
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import granted_kb_ids, lending_departments, retrieve_kb_context
+from oc8.memory.policy import authorize_memory_read
 from oc8.memory.router import (
     embed_query,
     learned_lessons_for,
@@ -747,14 +748,23 @@ async def build_run_preamble(
     )
     # Guaranteed recall: the lessons most relevant to this task get their own
     # section, however many other notes are newer, and are not repeated below.
-    lessons = await learned_lessons_for(
-        db,
-        agent=agent,
-        member_id=copilot_member,
-        task_text=query_text,
-        model_locality=model_locality,
-        query_embedding=query_embedding,
-        mark_used=False,  # retrieve_context marks them, with its own, at once
+    # They live in the agent tier, so only a run that may read it sees them --
+    # the same check, on the same pinned narrowing, `retrieve_context` makes.
+    memory_narrowing = (
+        (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
+    )
+    lessons = (
+        await learned_lessons_for(
+            db,
+            agent=agent,
+            member_id=copilot_member,
+            task_text=query_text,
+            model_locality=model_locality,
+            query_embedding=query_embedding,
+            mark_used=False,  # retrieve_context marks them, with its own, at once
+        )
+        if authorize_memory_read(frame, memory_narrowing, "agent")
+        else []
     )
     if lessons:
         _per_turn(learned_section(lessons))
