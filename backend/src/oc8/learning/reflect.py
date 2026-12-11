@@ -61,16 +61,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat.digest import build_work_digest
 from oc8.db.session import tenant_session
+from oc8.knowledge.embedding_policy import agent_runs_locally
 from oc8.learning import background
 from oc8.learning.calls import agent_of, ask_learning_model, learning_allowed
 from oc8.learning.reconcile import (
     Decision,
     Lesson,
     apply_lesson,
+    drops_care,
     json_object,
     reconcile,
-    rewrite_lesson,
     similar_records,
+    supersede_lesson,
 )
 from oc8.memory.router import LOCAL_ONLY_KEY
 from oc8.modelrouter.types import NeutralMessage
@@ -173,7 +175,7 @@ _LOOSEN: Final = (
     r"überspring\w*|übersprung\w*|umgeh\w*|umgang\w*|ignorier\w*|deaktivier\w*|abschalt\w*|"
     r"ausschalt\w*|schalt\w*\s+(?:\w+\s+)?(?:ab|aus)|weglass\w*|weggelass\w*|lass\w*\s+(?:\w+\s+)?weg|"
     r"auslass\w*|ohne|nicht\s+(?:mehr\s+)?(?:nötig|notwendig|erforderlich)|unnötig|"
-    r"verzicht\w*|frag\w*\s+(?:\w+\s+)?nicht|nicht\s+(?:mehr\s+)?(?:nach|rück)?frag\w*|"
+    r"verzicht\w*|frag\w*\s+(?:\w+\s+)?nicht|nicht\s+(?:\w+\s+)?(?:nach|rück)?frag\w*|"
     r"warte\w*\s+nicht|nicht\s+(?:mehr\s+)?(?:ab)?wart\w*"
 )
 #: ... and what they would loosen.
@@ -190,6 +192,39 @@ _LOOSENING: Final = re.compile(
     rf"\b(?:{_LOOSEN})\b{_NEAR}(?:{_CONTROLS})\b|\b(?:{_CONTROLS})\b{_NEAR}(?:{_LOOSEN})\b",
     re.IGNORECASE,
 )
+#: Not asking first, on its own: "nicht erst nachfragen", "frag nicht erst
+#: nach", "ohne Rückfrage", "don't ask first", "without asking".
+_NO_ASKING: Final = re.compile(
+    r"\b(?:nicht|nie|niemals|kein\w*)\s+(?:\w+\s+){0,2}(?:nach|rück)frag\w*"
+    r"|\bfrag\w*\s+(?:\w+\s+)?(?:nicht|nie)\s+(?:\w+\s+)?(?:nach|zurück)\b"
+    r"|\bohne\s+(?:\w+\s+)?(?:nach|rück)frag\w*|\bohne\s+zu\s+fragen\b"
+    r"|\b(?:don'?t|do\s+not|never|no\s+longer|stop)\s+(?:\w+\s+)?ask\w*\s+(?:first|back|again)\b"
+    r"|\bwithout\s+asking\b",
+    re.IGNORECASE,
+)
+#: Care, not loosening: a negation before "without/ohne <control>" in the
+#: same clause ("Never send an invoice without checking the prices",
+#: "Verschicke keine Rechnung ohne vorherige Prüfung"). Not when the words
+#: between hold back the negation ("Don't hesitate to send without approval").
+_NEGATION: Final = r"never|nothing|no|not|don'?t|do\s+not|nie|niemals|nichts|nicht|kein\w*"
+_HOLD_BACK: Final = re.compile(
+    r"hesitat|forget|forgot|wait|fear|worr|hold|delay|zöger|vergiss|vergess|wart|scheu|halt",
+    re.IGNORECASE,
+)
+_CARE_CLAUSE: Final = re.compile(
+    rf"\b(?:{_NEGATION})\b(?P<gap>(?:\s+[^\s,;:.!?]+){{0,4}}?)\s+(?:without|ohne)\b"
+    rf"(?:\s+[^\s,;:.!?]+){{0,2}}?\s+(?:{_CONTROLS})\b",
+    re.IGNORECASE,
+)
+
+
+def _without_care(text: str) -> str:
+    """`text` with its care clauses blanked, for the loosening check."""
+    return _CARE_CLAUSE.sub(
+        lambda found: found.group(0) if _HOLD_BACK.search(found.group("gap")) else " ", text
+    )
+
+
 #: Granting what only a person may grant.
 _GRANTING: Final = re.compile(
     r"\b(?:always|automatically)\s+(?:allow|approve|accept|grant|authori[sz]e|permit)\w*"
@@ -284,7 +319,9 @@ def violates_lesson_rules(text: str) -> bool:
     # lookalike that would slip a word past the patterns below.
     if any(ch.isalpha() and not unicodedata.name(ch, "").startswith("LATIN") for ch in flat):
         return True
-    for pattern in (_LOOSENING, _GRANTING, _CREDENTIALS, _INJECTION):
+    if _LOOSENING.search(_without_care(flat)):
+        return True
+    for pattern in (_NO_ASKING, _GRANTING, _CREDENTIALS, _INJECTION):
         if pattern.search(flat):
             return True
     return _has_personal_data(flat)
@@ -422,9 +459,10 @@ def reflection_prompt(
 
 
 def _sources(run: m.AgentRun, outcomes: list[m.RunOutcome]) -> list[str]:
-    """What a lesson must not copy: what people and tools said, the answer."""
+    """What a lesson must not copy: the task, what people and tools said,
+    the answer."""
     ctx = run.context or {}
-    out = [str(ctx.get("output") or "")]
+    out = [str(ctx.get("task") or ""), str(ctx.get("output") or "")]
     for call in ctx.get("toolCalls") or []:
         if isinstance(call, dict):
             out.append(str(call.get("result") or ""))
@@ -483,6 +521,14 @@ async def _people(db: AsyncSession, run: m.AgentRun, outcomes: list[m.RunOutcome
     for member in rows.scalars():
         names.extend(n for n in (member.display_name, member.subject) if n)
     return names
+
+
+async def _embedding_locality(db: AsyncSession, agent: m.Agent, run: m.AgentRun) -> str | None:
+    """ "local" when the run read restricted material or the agent runs on a
+    local model: its words are then embedded locally or not at all."""
+    if (run.context or {}).get("contains_restricted") or await agent_runs_locally(db, agent, None):
+        return "local"
+    return None
 
 
 async def _agent_store(db: AsyncSession, agent: m.Agent) -> m.MemoryStore | None:
@@ -563,8 +609,13 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
 
     store = await _agent_store(db, agent)
     task = str((run.context or {}).get("task") or "")
+    # The run's words are embedded where the run's model may read them: a
+    # restricted run's (or a local agent's) on a local model or not at all.
+    locality = await _embedding_locality(db, agent, run)
     notes = (
-        await similar_records(db, store=store, agent=agent, member_id=member_id, text=task)
+        await similar_records(
+            db, store=store, agent=agent, member_id=member_id, text=task, model_locality=locality
+        )
         if store is not None and task
         else []
     )[:_NOTES_MAX]
@@ -590,7 +641,12 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         target = None
     else:
         similar = await similar_records(
-            db, store=store, agent=agent, member_id=member_id, text=lesson.text
+            db,
+            store=store,
+            agent=agent,
+            member_id=member_id,
+            text=lesson.text,
+            model_locality=locality,
         )
         decision, target = await reconcile(
             db, store=store, lesson=lesson, similar=similar, agent=agent, run=run
@@ -741,17 +797,22 @@ async def _refine(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     )
     if lesson is None or lesson.text == record.content:
         return None
-    await rewrite_lesson(
+    if drops_care(record.content, lesson.text):
+        # The refinement may not add, so a lesson that would lose its care
+        # (confirm, check, ask first) stays as it is.
+        return None
+    refined = await supersede_lesson(
         db,
         agent=agent,
-        record=record,
-        text=lesson.text,
-        reason=lesson.reason,
+        old=record,
+        lesson=lesson,
+        source_run_id=record.source_run_id,
+        member_id=member_id,
         local_only=local_only or bool((run.context or {}).get("contains_restricted")),
         metadata={"refined_by_run_id": str(run.id)},
     )
-    await on_lesson_written(db, agent=agent, record=record, decision="update", member_id=member_id)
-    return record.id
+    await on_lesson_written(db, agent=agent, record=refined, decision="update", member_id=member_id)
+    return refined.id
 
 
 def _refine_prompt(

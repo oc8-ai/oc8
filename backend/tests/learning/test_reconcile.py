@@ -57,6 +57,7 @@ async def _decide(
     complete: FakeComplete,
     *,
     apply: bool = True,
+    lesson: Lesson = NEW,
 ) -> tuple[str, uuid.UUID | None, uuid.UUID | None]:
     """(decision, target id, written id)."""
     with patch("oc8.learning.calls.complete_with_fallback", complete):
@@ -71,10 +72,10 @@ async def _decide(
             )
             assert store is not None
             similar = await similar_records(
-                db, store=store, agent=agent, member_id=None, text=NEW.text
+                db, store=store, agent=agent, member_id=None, text=lesson.text
             )
             decision, target = await reconcile(
-                db, store=store, lesson=NEW, similar=similar, agent=agent, run=run
+                db, store=store, lesson=lesson, similar=similar, agent=agent, run=run
             )
             written = None
             if apply:
@@ -83,7 +84,7 @@ async def _decide(
                     agent=agent,
                     run=run,
                     store=store,
-                    lesson=NEW,
+                    lesson=lesson,
                     decision=decision,
                     target=target,
                     member_id=None,
@@ -112,12 +113,14 @@ async def test_a_refinement_updates_the_lessons_text(app_session: AppSessionFact
     tenant, agent_id, run_id, old_id = await _with_note(app_session)
     complete = FakeComplete(answer('```json\n{"decision": "update", "note": 1}\n```'))
     decision, target, written = await _decide(app_session, tenant, agent_id, run_id, complete)
-    assert (decision, target, written) == ("update", old_id, old_id)
-    [only] = await _records(app_session, tenant)
-    assert only.content == NEW.text
-    assert only.reason == NEW.reason
-    assert only.source_run_id == run_id
-    assert only.origin == "learned" and only.archived_at is None
+    assert (decision, target) == ("update", old_id)
+    # Copy-on-write: the old wording is archived, never edited in place.
+    old, new = await _records(app_session, tenant)
+    assert (old.id, old.content) == (old_id, OLD) and old.archived_at is not None
+    assert new.id == written and new.content == NEW.text and new.reason == NEW.reason
+    assert new.source_run_id == run_id
+    assert new.origin == "learned" and new.archived_at is None
+    assert new.record_metadata.get("previous_record_id") == str(old_id)
 
 
 async def test_a_contradiction_replaces_the_lesson_and_archives_the_old_one(
@@ -131,6 +134,51 @@ async def test_a_contradiction_replaces_the_lesson_and_archives_the_old_one(
     assert old.id == old_id and old.content == OLD and old.archived_at is not None
     assert new.id == written and new.content == NEW.text and new.archived_at is None
     assert (new.origin, new.source_run_id, new.status) == ("learned", run_id, "approved")
+    assert new.record_metadata.get("previous_record_id") == str(old_id)
+
+
+CAREFUL = "Ask for confirmation before sending invoices to customers."
+CARELESS = Lesson(
+    text="When sending invoices to customers, send them directly because the team prefers speed.",
+    reason="The person found the run slow.",
+)
+
+
+@pytest.mark.parametrize(
+    "reply", ['{"decision":"update","note":1}', '{"decision":"replace","note":1}']
+)
+async def test_a_careful_lesson_is_never_superseded_by_a_careless_one(
+    app_session: AppSessionFactory, reply: str
+) -> None:
+    tenant, agent_id, run_id, old_id = await _with_note(app_session, content=CAREFUL)
+    complete = FakeComplete(answer(reply))
+    decision, target, written = await _decide(
+        app_session, tenant, agent_id, run_id, complete, lesson=CARELESS
+    )
+    assert len(complete.calls) == 1  # it was compared, and judged similar
+    assert (decision, target) == ("add", None)
+    old, new = await _records(app_session, tenant)
+    assert (old.id, old.content, old.archived_at) == (old_id, CAREFUL, None)
+    assert new.id == written and new.content == CARELESS.text
+
+
+async def test_a_careful_lesson_may_be_refined_by_another_careful_one(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id, run_id, old_id = await _with_note(app_session, content=CAREFUL)
+    careful = Lesson(
+        text="Ask for confirmation before sending invoices to customers and name the total.",
+        reason="The person wanted the total confirmed.",
+    )
+    decision, target, _written = await _decide(
+        app_session,
+        tenant,
+        agent_id,
+        run_id,
+        FakeComplete(answer('{"decision":"update","note":1}')),
+        lesson=careful,
+    )
+    assert (decision, target) == ("update", old_id)
 
 
 async def test_nothing_similar_is_added_without_asking(app_session: AppSessionFactory) -> None:

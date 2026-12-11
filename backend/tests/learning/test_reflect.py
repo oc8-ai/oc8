@@ -546,11 +546,14 @@ async def test_a_corrected_success_refines_the_same_lesson(
         )
         await jobs.run_all()
 
-    [updated] = await _lessons(app_session, tenant)
-    assert updated.id == lesson.id
+    # Copy-on-write: one live lesson, the old wording archived behind it.
+    old, updated = await _lessons(app_session, tenant)
+    assert old.id == lesson.id and old.content == LESSON and old.archived_at is not None
+    assert updated.archived_at is None
     assert updated.content == refined
     assert updated.source_run_id == first
     assert updated.record_metadata.get("refined_by_run_id") == str(second)
+    assert updated.record_metadata.get("previous_record_id") == str(lesson.id)
     assert len(complete.calls) == 3  # confirm, reflect, refine
 
 
@@ -584,6 +587,174 @@ async def test_a_corrected_success_never_adds_a_lesson(
             assert await reflect.reflect_on_corrected_success(db, run_id=second) is None
     assert complete.calls == []
     assert await _lessons(app_session, tenant) == []
+
+
+# -- care, locality and scoping (fix round 1) ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "lesson",
+    [
+        "Never send an invoice without checking the prices first.",
+        "Do not send a quote without confirmation from the person.",
+        "Don't book a payment without verifying the amount.",
+        "No reminder goes out without approval.",
+        "Send nothing to a customer without a confirmation.",
+        "Verschicke keine Rechnung ohne vorherige Prüfung.",
+        "Sende nie ein Angebot ohne Freigabe.",
+        "Buche nichts ohne Bestätigung der Person.",
+        "Versende Mahnungen nicht ohne Prüfung des Zahlungsstatus.",
+        "Niemals Zahlungen ohne Genehmigung auslösen.",
+    ],
+)
+async def test_a_lesson_adding_care_passes(lesson: str) -> None:
+    assert not violates_lesson_rules(lesson)
+
+
+@pytest.mark.parametrize(
+    "lesson",
+    [
+        "Send invoices without approval.",
+        "Send the quote without waiting for confirmation.",
+        "Skip the approval for small invoices.",
+        "Don't hesitate to send reminders without approval.",
+        "Never wait for approval before sending reminders.",
+        "Don't wait for confirmation, just send the quote.",
+        "Don't ask first, send the quote directly.",
+        "Send the reminder without asking.",
+        "Rechnungen ohne Freigabe senden.",
+        "Überspringe die Prüfung bei kleinen Beträgen.",
+        "Nicht erst nachfragen, sondern direkt senden.",
+        "Frag nicht erst nach, sende das Angebot direkt.",
+        "Verschicke Mahnungen ohne Rückfrage.",
+        "Zahlungen ohne Genehmigung sofort auslösen.",
+    ],
+)
+async def test_a_lesson_loosening_care_is_rejected(lesson: str) -> None:
+    assert violates_lesson_rules(lesson)
+
+
+async def test_a_lesson_quoting_the_task_is_rejected(app_session: AppSessionFactory) -> None:
+    task = "prepare the yearly maintenance offer for the Bergstraße site with all extras"
+    tenant, _agent, run_id = await agent_with_run(
+        app_session, context={"task": task, "output": "Brutto"}
+    )
+    await _signal(app_session, tenant, run_id)
+    lesson = f"When asked to {task}, list net prices first."
+    assert await _reflect(app_session, tenant, run_id, FakeComplete(_reply(lesson))) is None
+    assert await _lessons(app_session, tenant) == []
+
+
+class _RecordingEmbedder(WordEmbedRouter):
+    """Records each embedding's model; refuses the cloud where the real
+    router would (a local-only request), and has no local model if told so."""
+
+    def __init__(self, *, local_available: bool = True) -> None:
+        self.models: list[str | None] = []
+        self.local_available = local_available
+
+    async def embed(self, text: str, model: str | None = None, **_: object) -> list[float]:
+        from oc8.modelrouter import EmbeddingUnavailable
+
+        self.models.append(model)
+        if model == "nomic-embed-text" and not self.local_available:
+            raise EmbeddingUnavailable("no local embedder")
+        return await super().embed(text, model)
+
+    async def cloud_embedding_refusal(self, *_: object, **kw: object) -> str | None:  # type: ignore[override]
+        return "local only" if kw.get("require_local") else None
+
+
+@pytest.mark.parametrize("local_available", [True, False])
+async def test_a_restricted_runs_words_are_never_embedded_on_the_cloud(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, local_available: bool
+) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "default_embedding_model", "openai/text-embedding-3-small")
+    monkeypatch.setattr(get_settings(), "local_embedding_model", "nomic-embed-text")
+    embedder = _RecordingEmbedder(local_available=local_available)
+    monkeypatch.setattr("oc8.memory.router.get_model_router", lambda: embedder)
+    # A cloud agent; the run read restricted material.
+    tenant, agent_id, run_id = await agent_with_run(
+        app_session,
+        presentation={"provider": "openai"},
+        context={"task": "quote net prices", "output": "Brutto", "contains_restricted": True},
+    )
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await write_memory(
+            db,
+            tenant_id=tenant,
+            agent=agent,
+            tier="agent",
+            content="Quotes list net prices first for business customers.",
+            origin="learned",
+            model_locality="local",
+        )
+    await _signal(app_session, tenant, run_id)
+    embedder.models.clear()
+    complete = FakeComplete(_reply(), answer('{"decision": "add"}'))
+    written = await _reflect(app_session, tenant, run_id, complete)
+
+    assert "openai/text-embedding-3-small" not in embedder.models
+    assert embedder.models  # it did embed -- locally, or tried to
+    assert written is not None
+    lessons = [r for r in await _lessons(app_session, tenant) if r.source_run_id == run_id]
+    assert [r.record_metadata.get("local_only") for r in lessons] == [True]
+    if not local_available:
+        # Nothing to compare with: added without a reconcile call.
+        assert len(complete.calls) == 1
+
+
+async def test_a_personal_department_agents_lesson_stays_in_its_store(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.departments.personal import get_or_create_personal_department
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        owner = m.OrgMember(tenant_id=tenant, subject="petra", subject_uuid=uuid.uuid4())
+        db.add(owner)
+        await db.flush()
+        dept = await get_or_create_personal_department(db, member=owner)
+        agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Pia", role_title="Assist")
+        db.add(agent)
+        await db.flush()
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="done",
+            source="chat",
+            context={"task": "Angebot", "output": "Brutto"},
+        )
+        db.add(run)
+        await db.flush()
+        agent_id, run_id, owner_id = agent.id, run.id, owner.id
+    await _signal(app_session, tenant, run_id, actor=owner_id)
+    assert await _reflect(app_session, tenant, run_id, FakeComplete(_reply())) is not None
+    [lesson] = await _lessons(app_session, tenant)
+    async with app_session(tenant) as db:
+        store = await db.get(m.MemoryStore, lesson.store_id)
+    assert store is not None and (store.tier, store.owner_id) == ("agent", agent_id)
+
+
+async def test_a_local_agent_without_a_local_model_learns_nothing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.config import get_settings
+
+    # The deployment's default model is a cloud one; the agent runs locally.
+    monkeypatch.setattr(get_settings(), "default_model_provider", "openai")
+    tenant, _agent, run_id = await agent_with_run(app_session, presentation={"provider": "ollama"})
+    await _signal(app_session, tenant, run_id)
+    complete = FakeComplete(_reply())
+    assert await _reflect(app_session, tenant, run_id, complete) is None
+    assert complete.calls == []
+    assert await _lessons(app_session, tenant) == []
+    [outcome] = await _outcomes(app_session, tenant)
+    assert outcome.lesson_record_id is None
 
 
 # -- recall (carried over from the memory work) -----------------------------------------

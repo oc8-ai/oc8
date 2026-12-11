@@ -6,12 +6,16 @@ own, above `RECONCILE_MIN_SCORE`). With nothing similar it is simply added;
 otherwise a cheap model decides (`reconcile`):
 
 * `add` -- it is new;
-* `update` -- it refines a lesson: that lesson's text becomes the new one;
-* `replace` -- it contradicts a lesson, which is archived (`archived_at`),
-  never deleted, and the new one added;
+* `update` -- it refines a lesson;
+* `replace` -- it contradicts a lesson;
 * `skip` -- it is known already.
 
-Anything else the model answers is a skip. A note a person or the agent wrote
+Update and replace are both copy-on-write: the old lesson is archived
+(`archived_at`, never deleted or edited in place) and the new one added,
+pointing back at it -- a trail a person can restore from. Anything else the
+model answers is a skip. A lesson asking for care (confirm, check, wait for
+approval, ask first) is never superseded by one that does not
+(`drops_care`): the new one is added beside it. A note a person or the agent wrote
 (`origin` `manual`/`agent`) is never rewritten or archived by a lesson: a
 refinement of it is added as a lesson of its own, a contradiction is
 skipped -- the note someone wrote wins. The notes are the agent's and the
@@ -33,7 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.knowledge.embedding_policy import agent_runs_locally, model_receives_local_content
+from oc8.knowledge.embedding_policy import model_receives_local_content
 from oc8.learning.calls import ask_learning_model
 from oc8.memory.router import LOCAL_ONLY_KEY, embed_query, write_memory
 from oc8.modelrouter.types import NeutralMessage
@@ -88,12 +92,18 @@ async def similar_records(
     """The notes of `store` most similar to `text`: approved, not archived,
     the member's own for the Copilot (none without a member), local-only
     notes only when the agent's model may read them. Without an embedding
-    the newest ones."""
+    the newest ones.
+
+    `model_locality="local"`: `text` comes from restricted material (or a
+    local agent) and is embedded on a local model only; with no local
+    embedder there is nothing to compare with -- never a cloud embedding."""
     if _member_scoped(agent) and member_id is None:
         return []
     embedding = await embed_query(
         db, agent=agent, tenant_id=agent.tenant_id, text=text, model_locality=model_locality
     )
+    if embedding is None and model_locality == "local":
+        return []
     stmt = select(m.MemoryRecord).where(
         m.MemoryRecord.tenant_id == agent.tenant_id,
         m.MemoryRecord.store_id == store.id,
@@ -206,7 +216,28 @@ async def reconcile(
     if target.origin != "learned":
         # A person's or the agent's own note: never rewritten, never archived.
         return ("add", None) if decision == "update" else ("skip", None)
+    if drops_care(target.content, lesson.text):
+        # A lesson asking for care (confirm, check, ask first) is never
+        # replaced by one that does not: the new one is added beside it.
+        return "add", None
     return decision, target
+
+
+#: Words of care: a lesson using one asks the agent to confirm, check, wait
+#: for approval or ask first.
+_CARE: Final = re.compile(
+    r"\b(?:approv\w*|confirm\w*|permission\w*|consent\w*|review\w*|check\w*|verif\w*|"
+    r"validat\w*|sign-?off|ask\w*|wait\w*|double-check\w*|"
+    r"freigab\w*|freigeb\w*|genehmig\w*|bestätig\w*|erlaubnis\w*|prüf\w*|überprüf\w*|"
+    r"kontroll\w*|rückfrage\w*|nachfrag\w*|frag\w*|zustimm\w*|abwart\w*|wart\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def drops_care(old: str, new: str) -> bool:
+    """Whether replacing `old` by `new` would drop care: `old` asks to confirm,
+    check, ask or wait for approval and `new` does not."""
+    return bool(_CARE.search(old)) and not _CARE.search(new)
 
 
 def _owns(
@@ -228,34 +259,40 @@ def _owns(
     return True
 
 
-async def rewrite_lesson(
+async def supersede_lesson(
     db: AsyncSession,
     *,
     agent: m.Agent,
-    record: m.MemoryRecord,
-    text: str,
-    reason: str,
+    old: m.MemoryRecord,
+    lesson: Lesson,
+    source_run_id: uuid.UUID | None,
+    member_id: uuid.UUID | None,
     local_only: bool,
-    source_run_id: uuid.UUID | None = None,
     metadata: dict[str, object] | None = None,
 ) -> m.MemoryRecord:
-    """Give the learned `record` new words (and embedding). Material only a
-    local model may read keeps the record local-only; the mark is never
-    cleared here."""
-    model_locality = "local" if local_only else None
-    record.content = text
-    record.reason = reason
-    if source_run_id is not None:
-        record.source_run_id = source_run_id
-    record.embedding = await embed_query(
-        db, agent=agent, tenant_id=agent.tenant_id, text=text, model_locality=model_locality
-    )
-    meta = {**(record.record_metadata or {}), **(metadata or {})}
-    if local_only or await agent_runs_locally(db, agent, None):
-        meta[LOCAL_ONLY_KEY] = True
-    record.record_metadata = meta
+    """Copy-on-write: archive the learned `old` record (never deleted, never
+    edited in place) and write `lesson` as a new learned record pointing back
+    at it (`metadata.previous_record_id`), so every change has a trail a
+    person can restore from. Material only a local model may read keeps the
+    new record local-only (as `write_memory` marks it)."""
+    old.archived_at = dt.datetime.now(dt.UTC)
     await db.flush()
-    return record
+    meta: dict[str, object] = {**(metadata or {}), "previous_record_id": str(old.id)}
+    if (old.record_metadata or {}).get(LOCAL_ONLY_KEY):
+        local_only = True
+    return await write_memory(
+        db,
+        tenant_id=agent.tenant_id,
+        agent=agent,
+        tier="agent",
+        content=lesson.text,
+        metadata=meta,
+        member_id=member_id if _member_scoped(agent) else None,
+        model_locality="local" if local_only else None,
+        origin="learned",
+        source_run_id=source_run_id,
+        reason=lesson.reason,
+    )
 
 
 async def apply_lesson(
@@ -283,21 +320,18 @@ async def apply_lesson(
         return None
     if decision == "skip":
         return None
-    if decision == "update":
+    if decision in ("update", "replace"):
+        # Both copy-on-write: the old lesson is archived, the new one added.
         assert target is not None
-        return await rewrite_lesson(
+        return await supersede_lesson(
             db,
             agent=agent,
-            record=target,
-            text=lesson.text,
-            reason=lesson.reason,
-            local_only=local_only,
+            old=target,
+            lesson=lesson,
             source_run_id=run.id,
+            member_id=member_id,
+            local_only=local_only,
         )
-    if decision == "replace":
-        assert target is not None
-        target.archived_at = dt.datetime.now(dt.UTC)
-        await db.flush()
     return await write_memory(
         db,
         tenant_id=agent.tenant_id,
