@@ -7,6 +7,11 @@ export interface Agent {
   llm: string;
   provider: "Claude" | "GPT" | "Mistral" | "Ollama";
   status: AgentStatus;
+  /** Nothing starts it automatically. Not `status === "paused"`: a new
+   *  agent's "stopped" shows as paused without being one. */
+  paused?: boolean;
+  /** "manual" (a person paused it) or "budget" (only the budget lifts it). */
+  pauseReason?: string | null;
   tools: string[];
   lastAction: string;
   lastRun: string;

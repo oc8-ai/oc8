@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agents.pause import is_paused
 from oc8.agents.versioning import version_meta, version_payload
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
@@ -122,6 +123,8 @@ def agent_to_dto(a: m.Agent) -> AgentDTO:
         provider=p.get("provider", ""),
         status=AGENT_STATUS_TO_UI.get(a.status, "running"),
         awaiting_hire_approval=a.status == "pending_approval",
+        paused=is_paused(a),
+        pause_reason=a.pause_reason,
         tools=p.get("tools", []),
         last_action=p.get("last_action", ""),
         last_run=p.get("last_run", ""),

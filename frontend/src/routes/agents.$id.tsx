@@ -126,7 +126,10 @@ import {
   type Supervisor,
 } from "@/lib/mock-data";
 import { type Skill } from "@/lib/skills";
+import { AgentPauseButton } from "@/components/agent-pause-button";
 import { AgentPublishBar } from "@/components/agent-publish-bar";
+import { ApplyBadge, type ApplyWhen } from "@/components/apply-badge";
+import { StoppingNotice, useStopping } from "@/components/run-stop";
 import { AgentVersionsTab } from "@/components/agent-versions-tab";
 import { AgentBatchTab } from "@/components/agent-batch-tab";
 import { AgentTestsTab } from "@/components/agent-tests-tab";
@@ -443,6 +446,7 @@ function AgentDetail() {
                   disabled={!mayManage}
                   label={t("Rename agent", "Agent umbenennen")}
                   headingClassName="truncate font-serif text-3xl"
+                  editHint={<ApplyBadge when="now" />}
                   onSave={(name) =>
                     renameAgent.mutateAsync(
                       { agentId: agent.id, name },
@@ -490,6 +494,7 @@ function AgentDetail() {
             ) : (
               <HeaderStatusPill agentId={agent.id} status={status} runId={runId} />
             )}
+            <AgentPauseButton agent={agent} mayManage={mayManage} />
             <DeleteAgentButton agent={agent} mayManage={mayManage} />
             <AgentStartActions
               agent={agent}
@@ -601,6 +606,7 @@ function AgentDetail() {
           agentId={agent.id}
           departmentId={agent.departmentId ?? null}
           promptStarters={agent.promptStarters ?? []}
+          paused={!!agent.paused}
         />
       )}
 
@@ -615,6 +621,7 @@ function AgentDetail() {
             <ConfigSectionHeader
               hint={t("agent identity", "Agenten-Identität")}
               title={t("Role", "Rolle")}
+              applies="publish"
             />
             <input
               defaultValue={agent.role}
@@ -756,6 +763,7 @@ export function AgentTriggerPanel({
       <ConfigSectionHeader
         hint={t("when this agent runs", "wann dieser Agent läuft")}
         title={t("Schedule / trigger", "Zeitplan / Auslöser")}
+        applies="now"
       />
       {agent.contentHidden ? (
         <PrivateContentNotice inline />
@@ -1006,7 +1014,8 @@ function AgentKnowledgeSection({
 
   return (
     <div className="space-y-3">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ApplyBadge when="recorded" />
         <button
           type="button"
           onClick={() => {
@@ -1299,6 +1308,7 @@ export function AgentSkillsTab({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h3 className="font-serif text-lg">{t("Assigned skills", "Zugewiesene Skills")}</h3>
+            <ApplyBadge when="recorded" className="mt-1" />
             <p className="mt-1 text-sm text-muted-foreground">
               {t(
                 `${agentName} is composed of a role plus the skills below. Each skill brings its own tools, knowledge and guardrails.`,
@@ -1635,6 +1645,7 @@ export function AssignedModelPanel({
       <ConfigSectionHeader
         hint={t("reasoning engine", "Denkmaschine")}
         title={t("Assigned LLM", "Zugewiesenes LLM")}
+        applies="publish"
       />
       {/* Third of the three surfaces the design's Global Constraints name for
           this badge (provider tile, models table row, agent detail). It sits
@@ -1906,6 +1917,7 @@ export function AgentConnectionsPanel({
         <ConfigSectionHeader
           hint={t("which systems it uses", "welche Systeme er nutzt")}
           title={heading}
+          applies="publish"
         />
         <p className="mt-1 text-sm text-muted-foreground">
           {t(
@@ -2295,11 +2307,21 @@ function InterventionRow({
   );
 }
 
-function ConfigSectionHeader({ hint, title }: { hint: string; title: string }) {
+function ConfigSectionHeader({
+  hint,
+  title,
+  applies,
+}: {
+  hint: string;
+  title: string;
+  /** When a change here takes effect (agent control design §4). */
+  applies?: ApplyWhen;
+}) {
   return (
     <div>
       <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{hint}</div>
       <h3 className="mt-0.5 font-serif text-lg">{title}</h3>
+      {applies && <ApplyBadge when={applies} className="mt-1" />}
     </div>
   );
 }
@@ -3012,12 +3034,11 @@ export function LiveLog({
   const cancelRun = useCancelRun(runId ?? "");
   // Cancel is cooperative (§7.2): a successful call doesn't flip `run.state`
   // itself, it only records intent -- the run stops at its next step
-  // boundary and `state` eventually reads "interrupted" on its own. Track
-  // "already asked" locally, keyed to THIS run, so the button disables
-  // right away instead of inviting a second click while waiting; a run
-  // change (new runId) clears it naturally since the comparison fails.
-  const [cancelledRunId, setCancelledRunId] = useState<string | null>(null);
-  const alreadyRequestedCancel = !!runId && cancelledRunId === runId;
+  // boundary and `state` eventually reads "interrupted" on its own. So the
+  // answer's `stopping` is kept, keyed to THIS run: the button gives way to
+  // "Wird gestoppt …" at once instead of inviting a second click, and to a
+  // forced stop once the run is still going a while later.
+  const stopping = useStopping(live ? runId : null);
 
   // Ticks the dot's color in step with StalenessNotice's own text below --
   // both read the same threshold, but each keeps its own clock so this
@@ -3061,13 +3082,30 @@ export function LiveLog({
             {stale && run.data && <StalenessNotice updatedAt={run.data.updatedAt} />}
           </div>
           <div className="flex items-center gap-2">
-            {live && (
+            {live && stopping.stopping && (
+              <StoppingNotice
+                forceable={stopping.forceable}
+                forcing={cancelRun.isPending}
+                onForce={() =>
+                  cancelRun.mutate(
+                    { force: true },
+                    {
+                      onError: () =>
+                        toast.error(
+                          t("Couldn't force the stop", "Stopp konnte nicht erzwungen werden"),
+                        ),
+                    },
+                  )
+                }
+              />
+            )}
+            {live && !stopping.stopping && (
               <button
                 type="button"
                 onClick={() =>
                   cancelRun.mutate(undefined, {
-                    onSuccess: () => {
-                      setCancelledRunId(runId);
+                    onSuccess: (answer) => {
+                      if (runId) stopping.stopped(runId, answer);
                       toast.success(t("Cancel requested", "Abbruch angefordert"), {
                         description: t(
                           "The run will stop at its next step boundary.",
@@ -3079,14 +3117,12 @@ export function LiveLog({
                       toast.error(t("Couldn't cancel run", "Lauf konnte nicht abgebrochen werden")),
                   })
                 }
-                disabled={cancelRun.isPending || alreadyRequestedCancel}
+                disabled={cancelRun.isPending}
                 title={t("Stop this run", "Diesen Lauf abbrechen")}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[color:var(--status-error)]/40 px-2.5 py-1.5 text-xs font-medium text-[color:var(--status-error)] transition hover:bg-[color:var(--status-error)]/10 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <StopCircle className="h-3.5 w-3.5" />
-                {alreadyRequestedCancel
-                  ? t("Cancelling…", "Wird abgebrochen…")
-                  : t("Stop", "Stoppen")}
+                {t("Stop", "Stoppen")}
               </button>
             )}
             <RunPinnedVersion

@@ -24,6 +24,12 @@ class AgentDTO(CamelModel):
     #: Hired while the tenant requires hire approval, and not yet decided:
     #: nothing may be published on top of what the approver sees.
     awaiting_hire_approval: bool = False
+    #: Nothing starts the agent automatically (`oc8.agents.pause.is_paused`).
+    #: Not the same as `status == "paused"`: a new agent's "stopped" reads as
+    #: paused there without being one.
+    paused: bool = False
+    #: Why: "manual" (a person paused it) or "budget" (only the budget lifts it).
+    pause_reason: str | None = None
     tools: list[str]
     last_action: str
     last_run: str

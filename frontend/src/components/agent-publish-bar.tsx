@@ -222,6 +222,41 @@ export function describePublishError(err: unknown, t: (en: string, de: string) =
   return err instanceof Error ? err.message : String(err);
 }
 
+type Tr = (en: string, de: string) => string;
+
+/** The working-copy fields a publish carries, in the order the page shows
+ *  them, each with the name a person knows it by. A payload field matches
+ *  itself and everything under it (`narrowing.odoo` is "Tools"). */
+const FIELD_LABELS: ReadonlyArray<[keys: readonly string[], label: (t: Tr) => string]> = [
+  [["mission"], (t) => t("Instructions", "Anweisungen")],
+  [["role_title"], (t) => t("Role", "Rolle")],
+  [["role_id"], (t) => t("Permissions", "Rechte")],
+  [["is_team_lead"], (t) => t("Team lead", "Teamleitung")],
+  [["model_config_id"], (t) => t("Model", "Modell")],
+  [
+    ["definition.model_params", "definition.max_steps", "definition.max_run_tokens"],
+    (t) => t("Model settings", "Modelleinstellungen"),
+  ],
+  [["definition.web_search"], (t) => t("Web search", "Websuche")],
+  [["narrowing", "narrowing_overridden_keys"], (t) => t("Tools", "Tools")],
+  [["runtime_ref"], (t) => t("Runtime", "Laufzeitumgebung")],
+  [["guardrails"], (t) => t("Rules", "Regeln")],
+];
+
+const matches = (field: string, key: string) => field === key || field.startsWith(`${key}.`);
+
+/** `draft_status.changed_fields` as names: each once, in the page's order; a
+ *  field without a label by its own key (`definition.x` as `x`). */
+export function changedFieldNames(fields: readonly string[], t: Tr): string[] {
+  const known = FIELD_LABELS.filter(([keys]) =>
+    fields.some((f) => keys.some((k) => matches(f, k))),
+  ).map(([, label]) => label(t));
+  const unknown = fields
+    .filter((f) => !FIELD_LABELS.some(([keys]) => keys.some((k) => matches(f, k))))
+    .map((f) => f.replace(/^definition\./, ""));
+  return [...new Set([...known, ...unknown])];
+}
+
 function describeStartError(err: unknown, t: (en: string, de: string) => string): string {
   const code = parseErrorDetail(err)?.error;
   if (code === "suite_running") return t("Tests are already running.", "Tests laufen bereits.");
@@ -268,6 +303,7 @@ export function AgentPublishBar({
   if (contentHidden || !status?.dirty) return null;
 
   const count = status.changedFields.length;
+  const names = changedFieldNames(status.changedFields, t);
   // Hidden entirely when the runtime cannot rehearse or there is nothing to run.
   const showTests = tests?.available === true && tests.cases.length > 0;
   const draft = tests?.draftSuite ?? null;
@@ -322,6 +358,11 @@ export function AgentPublishBar({
             {currentVersionNo !== null && (
               <span className="ml-2 text-muted-foreground">
                 {t(`running: v${currentVersionNo}`, `läuft: v${currentVersionNo}`)}
+              </span>
+            )}
+            {names.length > 0 && (
+              <span className="block text-xs text-muted-foreground">
+                {t(`Changed: ${names.join(", ")}`, `Geändert: ${names.join(", ")}`)}
               </span>
             )}
           </span>

@@ -59,6 +59,7 @@ import { useWebChoice, useWebSearchAvailable } from "@/lib/web-search";
 import { useAgentAccessHint } from "@/lib/knowledge-connector-hooks";
 import { templateCandidates } from "@/lib/hooks-agent-templates";
 import { SourceAccessHintNotice } from "@/components/knowledge/source-access";
+import { StoppingNotice, useStopping } from "@/components/run-stop";
 import { cn } from "@/lib/utils";
 
 import { SidePanelProvider } from "@/edition/slots";
@@ -520,6 +521,9 @@ function ConversationBody(props: ConversationProps) {
     ? ([...conv.liveRunIds].reverse().find((id) => id !== pending?.runId) ?? null)
     : null;
   const { data: replySteering } = useRunSteering(replyRunId);
+  // After Stop: "Wird gestoppt …" until the answer has ended, then a forced
+  // stop once it takes too long.
+  const stopping = useStopping(busy ? replyRunId : null);
   const sendReplyInput = useSendRunInput(replyRunId);
   // Ruling R10: while a question is open the composer answers it, even when
   // another answer of the chat runs -- no steering, no queueing then.
@@ -1061,9 +1065,15 @@ function ConversationBody(props: ConversationProps) {
       props.onStopOverride();
       return;
     }
+    await stopAll(false);
+  }
+
+  async function stopAll(force: boolean) {
+    let onItsWay = false;
     for (const runId of conv.liveRunIds) {
       try {
-        await stopRun.mutateAsync(runId);
+        const answer = await stopRun.mutateAsync(force ? { runId, force } : runId);
+        if (!answer || answer.stopping !== false) onItsWay = true;
       } catch (error) {
         // 409: it had already finished, which is what Stop wanted.
         if (error instanceof ApiError && error.status === 409) continue;
@@ -1075,6 +1085,7 @@ function ConversationBody(props: ConversationProps) {
         });
       }
     }
+    if (onItsWay && replyRunId) stopping.stopped(replyRunId);
   }
 
   function onRegenerate(replyToId: string) {
@@ -1483,6 +1494,13 @@ function ConversationBody(props: ConversationProps) {
           agentItems={props.agentItems}
           onAddressAgent={props.onAddressAgent}
           target={
+            (stopping.stopping ? (
+              <StoppingNotice
+                forceable={stopping.forceable}
+                forcing={stopRun.isPending}
+                onForce={() => void stopAll(true)}
+              />
+            ) : undefined) ??
             props.composerTarget ??
             (steerReply && !queueReply ? (
               <span className="inline-flex items-center gap-1">

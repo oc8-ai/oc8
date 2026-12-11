@@ -6,7 +6,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Only the archived-row-not-clickable test below needs actual `<a>` markup to
 // assert against -- `<Link>` from @tanstack/react-router throws without a
@@ -33,7 +33,13 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 const useAgentsMock = vi.fn();
 const personalMock: { data: unknown } = { data: undefined };
 
-vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
+const lifecycleMutate = vi.fn();
+const manage = { value: true };
+
+vi.mock("@/lib/governance-hooks", () => ({
+  useMay: () => () => true,
+  useMayManageAgent: () => () => manage.value,
+}));
 
 vi.mock("@/lib/hooks", () => ({
   useMyPersonalDepartment: () => personalMock,
@@ -45,6 +51,7 @@ vi.mock("@/lib/hooks", () => ({
   useAgents: (params: unknown) => useAgentsMock(params),
   useDepartments: () => ({ data: { items: [], totalCount: 0 } }),
   useRestoreAgent: () => ({ mutate: vi.fn(), isPending: false }),
+  useAgentLifecycle: () => ({ mutate: lifecycleMutate, isPending: false }),
   // Pulled in transitively by <NewAgentDialog>, rendered (but closed) on
   // every page load.
   useModels: () => ({ data: [] }),
@@ -61,6 +68,7 @@ vi.mock("@/lib/hooks", () => ({
   useAuth: () => ({ data: undefined }),
 }));
 
+import { LanguageProvider } from "@/lib/i18n";
 import { AgentsPage } from "@/routes/agents.index";
 
 function renderPage() {
@@ -203,5 +211,78 @@ describe("Agents list grouping", () => {
     const text = container.textContent ?? "";
     expect(text.indexOf("Personal")).toBeGreaterThan(-1);
     expect(text.indexOf("Personal")).toBeLessThan(text.indexOf("No department"));
+  });
+});
+
+describe("pausing from the list", () => {
+  const row = (over: Record<string, unknown>) => ({
+    id: "agent-1",
+    name: "Vera",
+    role: "SDR",
+    avatarColor: "#0af",
+    status: "waiting_for_task",
+    llm: "gpt-4",
+    tools: [],
+    lastRun: "2m ago",
+    tasksToday: 3,
+    ...over,
+  });
+
+  beforeEach(() => {
+    useAgentsMock.mockReset();
+    lifecycleMutate.mockReset();
+    manage.value = true;
+    window.localStorage.setItem("oc8-lang", "de");
+  });
+  afterEach(() => window.localStorage.removeItem("oc8-lang"));
+
+  function renderDe() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <LanguageProvider>
+        <QueryClientProvider client={qc}>
+          <AgentsPage />
+        </QueryClientProvider>
+      </LanguageProvider>,
+    );
+  }
+
+  it("pauses a running agent from its row", () => {
+    useAgentsMock.mockReturnValue({ data: { items: [row({})], totalCount: 1 } });
+    renderDe();
+    // Desktop row and mobile card each carry it.
+    fireEvent.click(screen.getAllByRole("button", { name: "Pausieren" })[0]);
+    expect(lifecycleMutate).toHaveBeenCalledWith(
+      { agentId: "agent-1", action: "pause" },
+      expect.anything(),
+    );
+  });
+
+  it("resumes a paused agent from its row", () => {
+    useAgentsMock.mockReturnValue({
+      data: { items: [row({ status: "paused", paused: true })], totalCount: 1 },
+    });
+    renderDe();
+    fireEvent.click(screen.getAllByRole("button", { name: "Fortsetzen" })[0]);
+    expect(lifecycleMutate).toHaveBeenCalledWith(
+      { agentId: "agent-1", action: "start" },
+      expect.anything(),
+    );
+  });
+
+  it("offers neither without the right to change the agent, nor on an archived one", () => {
+    manage.value = false;
+    useAgentsMock.mockReturnValue({ data: { items: [row({})], totalCount: 1 } });
+    const { unmount } = renderDe();
+    expect(screen.queryByRole("button", { name: "Pausieren" })).toBeNull();
+    unmount();
+
+    manage.value = true;
+    useAgentsMock.mockReturnValue({
+      data: { items: [row({ deletedAt: "2026-08-01T00:00:00Z" })], totalCount: 1 },
+    });
+    renderDe();
+    fireEvent.click(screen.getByText(/Archivierte anzeigen/i));
+    expect(screen.queryByRole("button", { name: "Pausieren" })).toBeNull();
   });
 });

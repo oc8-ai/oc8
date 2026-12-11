@@ -413,6 +413,9 @@ msgstr ""
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr ""
 
+msgid "Abort the call in flight and end the run now"
+msgstr ""
+
 msgid "Accept"
 msgstr ""
 
@@ -678,6 +681,9 @@ msgid "Agent hired, but the webhook could not be created"
 msgstr ""
 
 msgid "agent identity"
+msgstr ""
+
+msgid "Agent is paused — automatic starts are off"
 msgstr ""
 
 msgid "Agent not found, or you don't have access."
@@ -1527,9 +1533,6 @@ msgid "cancelled"
 msgstr ""
 
 msgid "Cancelled"
-msgstr ""
-
-msgid "Cancelling…"
 msgstr ""
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
@@ -2480,6 +2483,9 @@ msgstr ""
 msgid "Couldn't discard the lesson"
 msgstr ""
 
+msgid "Couldn't force the stop"
+msgstr ""
+
 msgid "Couldn't grant access"
 msgstr ""
 
@@ -2496,6 +2502,9 @@ msgid "Couldn't load the run history."
 msgstr ""
 
 msgid "Couldn't mark the notification as read"
+msgstr ""
+
+msgid "Couldn't pause the agent"
 msgstr ""
 
 msgid "Couldn't publish"
@@ -2529,6 +2538,9 @@ msgid "Couldn't reset runtime"
 msgstr ""
 
 msgid "Couldn't restore memory"
+msgstr ""
+
+msgid "Couldn't resume the agent"
 msgstr ""
 
 msgid "Couldn't revoke"
@@ -3782,6 +3794,9 @@ msgstr ""
 msgid "For the whole team"
 msgstr ""
 
+msgid "Force stop"
+msgstr ""
+
 msgid "Forgot password?"
 msgstr ""
 
@@ -4475,6 +4490,9 @@ msgstr ""
 msgid "Let members have a personal department"
 msgstr ""
 
+msgid "Let schedules and triggers start it again"
+msgstr ""
+
 msgid "Let the copilot draft this from a rough description"
 msgstr ""
 
@@ -4833,6 +4851,9 @@ msgid "Model price added"
 msgstr ""
 
 msgid "Model pricing"
+msgstr ""
+
+msgid "Model settings"
 msgstr ""
 
 msgid "Model tag"
@@ -5669,6 +5690,9 @@ msgstr ""
 msgid "Nothing on either side."
 msgstr ""
 
+msgid "Nothing starts it automatically now. You can still chat with it."
+msgstr ""
+
 msgid "Nothing ticked: the stage starts with the run."
 msgstr ""
 
@@ -6207,6 +6231,9 @@ msgid "Permanently remove this department and every agent in it."
 msgstr ""
 
 msgid "Permission"
+msgstr ""
+
+msgid "Permissions"
 msgstr ""
 
 msgid "permissions unreadable"
@@ -7907,6 +7934,9 @@ msgstr ""
 msgid "Stop and send"
 msgstr ""
 
+msgid "Stop automatic starts"
+msgstr ""
+
 msgid "Stop counting"
 msgstr ""
 
@@ -7929,6 +7959,9 @@ msgid "Stopped."
 msgstr ""
 
 msgid "Stopped. Nothing more was done in this turn."
+msgstr ""
+
+msgid "Stopping …"
 msgstr ""
 
 msgid "Stopping work does not undo actions already taken."
@@ -8034,6 +8067,15 @@ msgid "Tabs"
 msgstr ""
 
 msgid "Take care of what just arrived."
+msgstr ""
+
+msgid "Takes effect now"
+msgstr ""
+
+msgid "Takes effect now · recorded with the next version"
+msgstr ""
+
+msgid "Takes effect when published"
 msgstr ""
 
 msgid "Takes effect when you publish this version."
@@ -8244,6 +8286,12 @@ msgid "The agent changed since this access was confirmed. Runs that need it fail
 msgstr ""
 
 msgid "The agent does not have this connection"
+msgstr ""
+
+msgid "The agent is paused because of its budget — raise the budget to resume it."
+msgstr ""
+
+msgid "The agent is paused. Resume it to run a batch."
 msgstr ""
 
 msgid "The agent is waiting for your input."

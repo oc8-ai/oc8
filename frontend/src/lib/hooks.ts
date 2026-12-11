@@ -2618,10 +2618,17 @@ export function useAnswerRun(runId: string) {
 // returned DTO's `state` may therefore still read "running" right after a
 // successful call; invalidating re-fetches it and the live WS patch (or the
 // next poll) carries the eventual "interrupted" transition through.
+// `force` ("Stopp erzwingen", the same permission) aborts the call in flight
+// instead of waiting for the step boundary; `stopping` in the answer says the
+// run is still on its way to ending.
 export function useCancelRun(runId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.post<RunDTO>(`/runs/${runId}/cancel`, {}),
+    mutationFn: (vars?: { force?: boolean }) =>
+      api.post<RunDTO & { stopping?: boolean }>(
+        `/runs/${runId}/cancel`,
+        vars?.force ? { force: true } : {},
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["run", runId] }),
   });
 }

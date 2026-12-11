@@ -17,6 +17,11 @@ export interface AgentDetail {
   llm: string;
   provider: string;
   status: string; // running | warning | error | paused | waiting_for_task (see mapAgentStatus in live/apply-event.ts)
+  /** Nothing starts it automatically (`Pausieren`). Not `status === "paused"`:
+   *  a new agent's "stopped" shows as paused without being one. */
+  paused?: boolean;
+  /** "manual" (a person paused it) or "budget" (only the budget lifts it). */
+  pauseReason?: string | null;
   tools: string[];
   lastAction: string;
   lastRun: string;

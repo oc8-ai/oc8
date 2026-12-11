@@ -1,7 +1,7 @@
 // frontend/src/test/conversation-live-tab.test.tsx
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveRunDTO } from "@/lib/conversation-api";
 
@@ -34,6 +34,7 @@ vi.mock("@/components/conversation/conversation", () => ({
             {e.footer}
           </div>
         ))}
+        {p.composerAbove as React.ReactNode}
         {p.composerTarget as React.ReactNode}
         {/* The composer's own Stop, as when one of my chat runs answers. */}
         <button type="button" aria-label="Stop" />
@@ -80,6 +81,7 @@ vi.mock("@/lib/conversation-api", async (orig) => ({
 import { cronWords } from "@/components/conversation/cron-words";
 import { LiveTimeline, TriggerLine } from "@/components/conversation/live-timeline";
 import { ApiError } from "@/lib/api";
+import { LanguageProvider } from "@/lib/i18n";
 
 function run(over: Partial<LiveRunDTO> = {}): LiveRunDTO {
   return {
@@ -265,6 +267,70 @@ describe("Live tab", () => {
     wrap(tab());
     expect(screen.queryByRole("link", { name: /Continue/ })).toBeNull();
     state.mayCopilot = true;
+  });
+});
+
+describe("stopping and pausing, in German", () => {
+  const wrapDe = (ui: React.ReactElement) =>
+    render(
+      <LanguageProvider>
+        <QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>
+      </LanguageProvider>,
+    );
+  // The stop's answer: still on its way to ending.
+  const answer = (vars: unknown, opts: { onSuccess?: (d: unknown, v: unknown) => void }) =>
+    opts.onSuccess?.({ state: "running", stopping: true }, vars);
+
+  beforeEach(() => {
+    window.localStorage.setItem("oc8-lang", "de");
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    window.localStorage.removeItem("oc8-lang");
+  });
+
+  it("says Wird gestoppt … after Stop, and offers Stopp erzwingen after 15 s", () => {
+    stopRun.mockImplementation(answer);
+    wrapDe(tab());
+    fireEvent.click(screen.getByRole("button", { name: "Lauf stoppen" }));
+    expect(screen.getByText("Wird gestoppt …")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Lauf stoppen" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stopp erzwingen" })).toBeNull();
+
+    act(() => vi.advanceTimersByTime(14_000));
+    expect(screen.queryByRole("button", { name: "Stopp erzwingen" })).toBeNull();
+    act(() => vi.advanceTimersByTime(1_000));
+    fireEvent.click(screen.getByRole("button", { name: "Stopp erzwingen" }));
+    expect(stopRun).toHaveBeenLastCalledWith({ runId: "r1", force: true }, expect.anything());
+  });
+
+  it("offers Stop again once the stopped run has ended", () => {
+    stopRun.mockImplementation(answer);
+    const { rerender } = wrapDe(tab());
+    fireEvent.click(screen.getByRole("button", { name: "Lauf stoppen" }));
+    state.runs = [run({ state: "interrupted" }), run({ id: "r2" })];
+    rerender(
+      <LanguageProvider>
+        <QueryClientProvider client={new QueryClient()}>{tab()}</QueryClientProvider>
+      </LanguageProvider>,
+    );
+    expect(screen.queryByText("Wird gestoppt …")).toBeNull();
+    expect(screen.getByRole("button", { name: "Lauf stoppen" })).toBeInTheDocument();
+  });
+
+  it("says over the composer that a paused agent starts nothing automatically", () => {
+    state.runs = [];
+    wrapDe(<LiveTimeline agentId="a" departmentId="d" promptStarters={[]} paused />);
+    expect(
+      screen.getByText("Agent ist pausiert — automatische Starts sind aus"),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing about a pause while the agent is not paused", () => {
+    state.runs = [];
+    wrapDe(tab());
+    expect(screen.queryByText(/Agent ist pausiert/)).toBeNull();
   });
 });
 

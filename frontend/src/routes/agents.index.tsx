@@ -3,11 +3,12 @@ import { Crown, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { AgentPauseButton } from "@/components/agent-pause-button";
 import { Panel, StatusPill } from "@/components/app-shell";
 import { ListToolbar, groupItems, type ListQueryState } from "@/components/list-toolbar";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 import { useT } from "@/lib/i18n";
-import { useMay } from "@/lib/governance-hooks";
+import { useMay, useMayManageAgent } from "@/lib/governance-hooks";
 import { useAgents, useDepartments, useMyPersonalDepartment, useRestoreAgent } from "@/lib/hooks";
 import type { Agent, AgentStatus } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
@@ -55,6 +56,8 @@ export function AgentsPage() {
   // resolve it separately -- otherwise its agents would land under "No
   // department". It is labelled by kind ("Personal"), like the departments page.
   const may = useMay();
+  // Pausieren / Fortsetzen per row: only for whoever may change that agent.
+  const mayManageAgent = useMayManageAgent();
   const { data: mine } = useMyPersonalDepartment(may("department:own"));
   const personalId = mine?.enabled ? (mine.department?.id ?? null) : null;
   const departmentLabel = (id: string | null | undefined) => {
@@ -233,6 +236,9 @@ export function AgentsPage() {
                           <td className="px-5 py-4 text-xs text-muted-foreground">{a.lastRun}</td>
                           <td className="px-5 py-4 font-mono text-sm">{a.tasksToday}</td>
                           <td className="px-5 py-4 text-right">
+                            {!archived && mayManageAgent(a.departmentId) && (
+                              <AgentPauseButton agent={a} mayManage compact />
+                            )}
                             {archived && (
                               <button
                                 type="button"
@@ -300,14 +306,19 @@ export function AgentsPage() {
                       </button>
                     </div>
                   ) : (
-                    <Link
+                    <div
                       key={a.id}
-                      to="/agents/$id"
-                      params={{ id: a.id }}
-                      className="rounded-lg border border-border bg-background/40 p-3"
+                      className="space-y-2 rounded-lg border border-border bg-background/40 p-3"
                     >
-                      {cardBody}
-                    </Link>
+                      <Link to="/agents/$id" params={{ id: a.id }} className="block">
+                        {cardBody}
+                      </Link>
+                      {mayManageAgent(a.departmentId) && (
+                        <div className="flex justify-end">
+                          <AgentPauseButton agent={a} mayManage compact />
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>

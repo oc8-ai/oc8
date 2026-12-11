@@ -105,12 +105,15 @@ async def test_pause_records_a_manual_pause_and_resume_lifts_it(
     tenant, agent_id = await _org_agent(app_session)
     r = await _lifecycle(tenant, agent_id, "pause")
     assert r.status_code == 200, r.text
+    # The agent page's Pausieren/Fortsetzen reads these, not the display status.
+    assert (r.json()["paused"], r.json()["pauseReason"]) == (True, "manual")
     agent = await _agent(app_session, tenant, agent_id)
     assert (agent.status, agent.pause_reason) == ("paused", "manual")
     assert agent.paused_at is not None
 
     r = await _lifecycle(tenant, agent_id, "start")
     assert r.status_code == 200, r.text
+    assert (r.json()["paused"], r.json()["pauseReason"]) == (False, None)
     agent = await _agent(app_session, tenant, agent_id)
     assert (agent.status, agent.pause_reason, agent.paused_at) == ("idle", None, None)
 
@@ -152,6 +155,14 @@ async def test_resume_leaves_a_budget_pause_alone(app_session: AppSessionFactory
     assert r.json()["detail"]["error"] == "budget_paused"
     agent = await _agent(app_session, tenant, agent_id)
     assert (agent.status, agent.pause_reason) == ("paused", "budget")
+
+    # The agent page tells a budget pause apart from a person's.
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            detail = await c.get(f"/api/v1/agents/{agent_id}", headers=_headers(tenant))
+    assert detail.status_code == 200, detail.text
+    assert (detail.json()["paused"], detail.json()["pauseReason"]) == (True, "budget")
 
 
 async def test_a_persons_pause_takes_a_budget_pause_over(app_session: AppSessionFactory) -> None:

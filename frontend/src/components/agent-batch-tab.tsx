@@ -61,10 +61,15 @@ export function AgentBatchTab({
               "Publish the agent before running a batch",
               "Veröffentliche den Agenten, bevor du einen Batch startest",
             )
-          : t(
-              "Batch runs are not available for this runtime",
-              "Batch-Läufe sind für diese Laufzeit nicht verfügbar",
-            )}
+          : data.unavailableReason === "paused"
+            ? t(
+                "The agent is paused. Resume it to run a batch.",
+                "Der Agent ist pausiert. Setze ihn fort, um einen Batch zu starten.",
+              )
+            : t(
+                "Batch runs are not available for this runtime",
+                "Batch-Läufe sind für diese Laufzeit nicht verfügbar",
+              )}
       </Panel>
     );
   }

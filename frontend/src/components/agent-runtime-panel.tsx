@@ -2,6 +2,7 @@ import { AlertTriangle, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { ApplyBadge } from "@/components/apply-badge";
 import { RuntimePicker, runtimeDisplayCopy } from "@/components/runtime-picker";
 import { useRuntimes } from "@/lib/hooks";
 import { useUpdateAgentRuntime } from "@/lib/hooks-agent-detail";
@@ -151,6 +152,7 @@ export function AgentRuntimePanel({
             {t("execution environment", "Ausführungsumgebung")}
           </div>
           <h3 className="mt-0.5 font-serif text-lg">{t("Runtime", "Laufzeitumgebung")}</h3>
+          <ApplyBadge when="publish" className="mt-1" />
         </div>
         <button
           type="button"
