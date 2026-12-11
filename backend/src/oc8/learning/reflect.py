@@ -14,7 +14,8 @@ its note, a rejection) is read together, and a process reflects on a run only
 once at a time. Across processes the run is claimed with one atomic UPDATE of
 its context (`_REFLECTED_KEY`): a later signal on the same run finds it
 claimed and adds nothing. A run still going (a tool call rejected mid-run) is
-not reflected on yet: its end schedules the reflection (`reflect_at_run_end`).
+not reflected on yet: its end schedules the reflection
+(`outcomes.learn_from_run_end`).
 
 **A correction that worked.** When the answer after a confirmed chat
 correction is accepted -- the person's next message is no correction, or they
@@ -77,7 +78,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Final
 
-from sqlalchemy import event, select, text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -943,52 +944,35 @@ def schedule_success_check(*, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
     _schedule("refinement", reflect_on_corrected_success, tenant_id=tenant_id, run_id=run_id)
 
 
-def _after_commit(db: AsyncSession, start: Callable[[], None]) -> None:
-    def _listener(_session: object) -> None:
-        try:
-            start()
-        except Exception:
-            logger.warning("learning: could not schedule after commit", exc_info=True)
-
-    event.listen(db.sync_session, "after_commit", _listener, once=True)
-
-
 def after_signal(db: AsyncSession, *, run: m.AgentRun, kind: str, verdict: str) -> None:
-    """Once a signal on `run` is committed: a bad one schedules a reflection,
-    a thumbs up a corrected-success check. Never raises."""
+    """Once `db`'s transaction (the one recording a signal on `run`) commits:
+    a bad signal schedules a reflection, a thumbs up a corrected-success
+    check. Only on the root commit (`realtime.emit.call_after_commit`), never
+    after a rollback. Never raises."""
+    from oc8.realtime.emit import call_after_commit
+
     tenant_id, run_id = run.tenant_id, run.id
     try:
         if verdict == "bad":
-            _after_commit(db, lambda: schedule_reflection(tenant_id=tenant_id, run_id=run_id))
+            call_after_commit(db, lambda: schedule_reflection(tenant_id=tenant_id, run_id=run_id))
         elif kind == "feedback_up":
-            _after_commit(db, lambda: schedule_success_check(tenant_id=tenant_id, run_id=run_id))
+            call_after_commit(
+                db, lambda: schedule_success_check(tenant_id=tenant_id, run_id=run_id)
+            )
     except Exception:
         logger.warning("learning: could not follow up a signal on run %s", run_id, exc_info=True)
 
 
-async def reflect_at_run_end(db: AsyncSession, run: m.AgentRun) -> None:
-    """A run that just ended with bad signals from while it ran (a tool call
-    rejected mid-run) is reflected on once the end is committed. Never raises
-    and leaves the caller's transaction untouched.
-
-    The signals are read on a session of their own, never in a SAVEPOINT of
-    the caller's: releasing a savepoint dispatches the session's
-    `after_commit`, which would fire the hooks the run's transition registered
-    (a flow stage or batch row recorded, the run's state deleted) before the
-    end is committed. Those signals were committed while the run went on; one
-    the transition itself records schedules its own reflection."""
-    try:
-        async with tenant_session(run.tenant_id) as own:
-            found = await own.scalar(
-                select(m.RunOutcome.id)
-                .where(
-                    m.RunOutcome.tenant_id == run.tenant_id,
-                    m.RunOutcome.run_id == run.id,
-                    m.RunOutcome.verdict == "bad",
-                )
-                .limit(1)
-            )
-        if found is not None:
-            after_signal(db, run=run, kind="run_end", verdict="bad")
-    except Exception:
-        logger.warning("learning: could not check run %s for signals", run.id, exc_info=True)
+async def has_bad_signal(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether `run` has a bad outcome (a tool call rejected while it ran,
+    say)."""
+    found = await db.scalar(
+        select(m.RunOutcome.id)
+        .where(
+            m.RunOutcome.tenant_id == run.tenant_id,
+            m.RunOutcome.run_id == run.id,
+            m.RunOutcome.verdict == "bad",
+        )
+        .limit(1)
+    )
+    return found is not None

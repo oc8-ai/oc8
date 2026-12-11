@@ -9,9 +9,10 @@ platform's (a provider outage, a stopped budget, a cancel) teaches nothing.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -25,13 +26,33 @@ from tests.api.test_personal_agent_content import _headers, _http, _world
 from tests.approvals.test_tool_allow_rules import _anna, _card, _parked
 from tests.conftest import AppSessionFactory
 from tests.copilot.direct_access_helpers import direct_office
+from tests.learning.helpers import Jobs
 
 pytestmark = pytest.mark.asyncio
+
+#: The background jobs the current test's signals started (see `_jobs`).
+_started: list[Jobs] = []
+
+
+@pytest.fixture(autouse=True)
+def _jobs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Jobs]:
+    """Signals are written after their caller's commit, in a background job:
+    collected here and run by `_outcomes`. The reflection a bad one schedules
+    is not this file's concern (`test_reflect`)."""
+    jobs = Jobs()
+    monkeypatch.setattr("oc8.learning.background._spawn", jobs)
+    monkeypatch.setattr("oc8.learning.reflect.schedule_reflection", lambda **_: None)
+    monkeypatch.setattr("oc8.learning.reflect.schedule_success_check", lambda **_: None)
+    _started.append(jobs)
+    yield jobs
+    _started.remove(jobs)
 
 
 async def _outcomes(
     app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID | None = None
 ) -> list[m.RunOutcome]:
+    for jobs in _started:
+        await jobs.run_all()
     async with app_session(tenant) as db:
         stmt = select(m.RunOutcome).order_by(m.RunOutcome.created_at)
         if run_id is not None:
@@ -51,7 +72,9 @@ async def _rate(
     assert r.status_code == 204, r.text
 
 
-async def _answer_run(app_session: AppSessionFactory, tenant: uuid.UUID, answer: uuid.UUID):
+async def _answer_run(
+    app_session: AppSessionFactory, tenant: uuid.UUID, answer: uuid.UUID
+) -> uuid.UUID:
     async with app_session(tenant) as db:
         msg = await db.get(m.ChatMessage, answer)
         assert msg is not None and msg.run_id is not None
@@ -177,9 +200,10 @@ async def test_an_approval_is_a_good_outcome(
 async def test_a_failing_outcome_write_does_not_fail_the_decision(
     app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read of the outcome's own fails with a real database error: only the
-    outcome's savepoint is lost, the decision and everything after it (the
-    run's resume included) commit."""
+    """A read of the outcome's own fails with a real database error: it runs
+    after the decision committed, on a session of its own, so only the
+    outcome is lost -- the decision and everything after it (the run's
+    resume included) commit."""
     import oc8.learning.outcomes as outcomes
 
     tenant = uuid.uuid4()
@@ -324,6 +348,81 @@ async def test_a_failed_temporary_chat_run_records_no_outcome(
         context={"task": "x", "temporary_chat": True, "error": "McpToolError('bad')"},
     )
     assert await _outcomes(app_session, tenant, run_id) == []
+
+
+async def test_a_no_progress_end_fires_no_caller_hook_before_its_commit(
+    app_session: AppSessionFactory, _jobs: Jobs
+) -> None:
+    """A run ending done on the no-progress line records a failure -- and must
+    not do it in a SAVEPOINT of the transition's: releasing one dispatches the
+    session's `after_commit`, which would run what the caller registered (the
+    run's state deleted, a flow stage recorded) before the end is committed."""
+    tenant = uuid.uuid4()
+    fired: list[str] = []
+    async with app_session(tenant) as db:
+        repo = RunRepository(db)
+        run = await repo.create(
+            tenant_id=tenant,
+            agent_id=uuid.uuid4(),
+            context={"task": "x", "output": NO_PROGRESS_OUTPUT},
+            source="manual",
+        )
+        await repo.transition(run, RunState.RUNNING)
+        event.listen(db.sync_session, "after_commit", lambda _s: fired.append("hook"), once=True)
+        await repo.transition(run, RunState.DONE)
+        assert fired == []
+        assert _jobs.jobs == []
+        await db.commit()
+        assert fired == ["hook"]
+        assert len(_jobs.jobs) == 1
+        run_id = run.id
+    [row] = await _outcomes(app_session, tenant, run_id)
+    assert (row.kind, row.detail) == ("run_failed", NO_PROGRESS_OUTPUT)
+
+
+async def test_a_rolled_back_end_learns_nothing(
+    app_session: AppSessionFactory, _jobs: Jobs
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        repo = RunRepository(db)
+        run = await repo.create(
+            tenant_id=tenant,
+            agent_id=uuid.uuid4(),
+            context={"task": "x", "error": "McpToolError('bad')"},
+            source="manual",
+        )
+        await repo.transition(run, RunState.RUNNING)
+        await repo.transition(run, RunState.FAILED)
+        await db.rollback()
+        # A savepoint released and a later root commit start nothing either:
+        # the rollback dropped the queued work for good.
+        async with db.begin_nested():
+            pass
+        await db.commit()
+        run_id = run.id
+    assert _jobs.jobs == []
+    assert await _outcomes(app_session, tenant, run_id) == []
+
+
+async def test_a_rolled_back_rating_learns_nothing(
+    app_session: AppSessionFactory, _jobs: Jobs
+) -> None:
+    from oc8.learning.outcomes import record_feedback
+
+    w = await _world(app_session)
+    chat = await _answered_chat(app_session, w.tenant, w.standard_agent, [])
+    async with app_session(w.tenant) as db:
+        msg = await db.get(m.ChatMessage, chat[1])
+        assert msg is not None
+        record_feedback(db, message=msg, rating="down", note="x", actor_member_id=uuid.uuid4())
+        # A savepoint's release is not the commit: nothing starts.
+        async with db.begin_nested():
+            pass
+        assert _jobs.jobs == []
+        await db.rollback()
+    assert _jobs.jobs == []
+    assert await _outcomes(app_session, w.tenant) == []
 
 
 async def test_is_learning_failure_reads_the_engine_s_reasons() -> None:

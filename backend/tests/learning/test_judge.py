@@ -215,12 +215,62 @@ async def test_a_judge_is_scheduled_when_an_unattended_run_ends(
 async def test_a_chat_run_ending_schedules_no_judge(app_session: AppSessionFactory) -> None:
     tenant, _agent, run_id = await agent_with_run(app_session, source="chat", state="running")
     jobs = Jobs()
-    with patch("oc8.learning.background._spawn", jobs):
+    complete = FakeComplete(answer("bad"))
+    with (
+        patch("oc8.learning.background._spawn", jobs),
+        patch("oc8.learning.calls.complete_with_fallback", complete),
+        patch.object(judge, "_rng", _Always()),
+    ):
         async with app_session(tenant) as db:
             run = await db.get(m.AgentRun, run_id)
             assert run is not None
             await RunRepository(db).transition(run, RunState.DONE)
-    assert jobs.jobs == []
+        await jobs.run_all()
+    assert complete.calls == []
+    assert await _outcomes(app_session, tenant) == []
+
+
+async def test_the_sample_is_drawn_as_the_run_ends_before_any_session(
+    app_session: AppSessionFactory,
+) -> None:
+    """The draw happens in the transition, before the background job opens a
+    session: an undrawn run costs no session for its judge, and a drawn one
+    is judged whatever a later draw says."""
+    tenant, _agent, drawn = await agent_with_run(app_session, source="cron", state="running")
+    jobs = Jobs()
+    judged: list[uuid.UUID] = []
+
+    async def _spy(*, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+        judged.append(run_id)
+
+    with (
+        patch("oc8.learning.background._spawn", jobs),
+        patch.object(judge, "judge_ended_run", _spy),
+    ):
+        with patch.object(judge, "_rng", _Always()):
+            async with app_session(tenant) as db:
+                run = await db.get(m.AgentRun, drawn)
+                assert run is not None
+                await RunRepository(db).transition(run, RunState.DONE)
+        with patch.object(judge, "_rng", _Never()):
+            await jobs.run_all()
+        assert judged == [drawn]
+
+        async with app_session(tenant) as db:
+            undrawn = m.AgentRun(
+                tenant_id=tenant, agent_id=run.agent_id, state="running", source="cron", context={}
+            )
+            db.add(undrawn)
+            await db.flush()
+            undrawn_id = undrawn.id
+        with patch.object(judge, "_rng", _Never()):
+            async with app_session(tenant) as db:
+                run = await db.get(m.AgentRun, undrawn_id)
+                assert run is not None
+                await RunRepository(db).transition(run, RunState.DONE)
+        with patch.object(judge, "_rng", _Always()):
+            await jobs.run_all()
+        assert judged == [drawn]
 
 
 async def test_a_failing_judge_never_raises(app_session: AppSessionFactory) -> None:

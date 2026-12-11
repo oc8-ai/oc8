@@ -314,22 +314,15 @@ class RunRepository:
             # starter once when it finishes.
             await on_run_failed(self._s, run)
         if dst in (RunState.FAILED, RunState.DONE):
-            # A failure the agent caused is an outcome it learns from, once per
-            # run whichever site ended it. Rehearsals and temporary chats are
-            # skipped inside; never fails the transition.
-            from oc8.learning.outcomes import record_run_end
-            from oc8.learning.reflect import reflect_at_run_end
+            # What the agent learns from its end -- a failure it caused, the
+            # signals from while it ran, a judge's verdict on a sample of
+            # unattended runs -- once per run whichever site ended it, in the
+            # background once this commits. Nothing in this transaction: no
+            # read under the row lock, no SAVEPOINT (its release would fire
+            # the hooks above before the commit). Never fails the transition.
+            from oc8.learning.outcomes import learn_from_run_end
 
-            await record_run_end(self._s, run)
-            # Signals from while it ran (a tool call rejected mid-run) are
-            # reflected on now that it ended, once this commits.
-            await reflect_at_run_end(self._s, run)
-        if dst is RunState.DONE:
-            # An unattended run (a trigger's) that ended done is judged, for a
-            # sample of them, in the background once this commits.
-            from oc8.learning.judge import judge_after_commit
-
-            judge_after_commit(self._s, run)
+            learn_from_run_end(self._s, run)
         from oc8.realtime.bus import get_event_bus
 
         await get_event_bus().publish_event(

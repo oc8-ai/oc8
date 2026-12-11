@@ -11,9 +11,12 @@ handles it:
 A bad signal schedules a reflection on its run once committed, a thumbs up a
 check for a corrected success (`learning.reflect`).
 
-Nothing here may break its caller: `record_run_signal` writes in a SAVEPOINT
-and only logs a failure. Rehearsals (test runs) and temporary chats never
-leave a signal -- nothing is learnt from them.
+Nothing here may break its caller: a caller's signal is written after its
+commit, in the background on a session of its own (`record_run_signal`,
+`learn_from_run_end`), never in the caller's transaction -- not even in a
+SAVEPOINT, whose release would fire the caller's `after_commit` hooks early.
+A rolled-back caller records nothing. Rehearsals (test runs) and temporary
+chats never leave a signal -- nothing is learnt from them.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.temporary import in_temporary_chat
+from oc8.db.session import tenant_session
+from oc8.learning import background
 from oc8.runtime.ended import NO_PROGRESS_OUTPUT
 
 logger = logging.getLogger(__name__)
@@ -133,54 +138,82 @@ async def record_outcome(
     return row
 
 
-async def record_run_signal(
+async def write_signal(
     db: AsyncSession,
-    resolve: Callable[[], Awaitable[m.AgentRun | None]],
+    run: m.AgentRun,
     *,
     kind: OutcomeKind,
     verdict: Verdict,
     detail: str | None,
     actor_member_id: uuid.UUID | None,
+) -> bool:
+    """Record a signal on `run` in `db` -- a learning job's session of its
+    own, never a caller's -- unless it teaches nothing (a rehearsal, a
+    temporary chat); once `db` commits, a bad one schedules a reflection, a
+    thumbs up a corrected-success check. Returns whether it was recorded.
+    Raises on a database error: the job logs it."""
+    if run.source in _NO_LEARNING_SOURCES:
+        return False
+    if await in_temporary_chat(db, run.context):
+        return False
+    await record_outcome(
+        db,
+        tenant_id=run.tenant_id,
+        run_id=run.id,
+        agent_id=run.agent_id,
+        kind=kind,
+        verdict=verdict,
+        detail=detail,
+        actor_member_id=actor_member_id,
+    )
+    # Imported here: reflecting reaches the memory router and the chat
+    # digest, which this module's callers must not pull in.
+    from oc8.learning.reflect import after_signal
+
+    after_signal(db, run=run, kind=kind, verdict=verdict)
+    return True
+
+
+Resolve = Callable[[AsyncSession], Awaitable[m.AgentRun | None]]
+
+
+def record_run_signal(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    resolve: Resolve,
+    kind: OutcomeKind,
+    verdict: Verdict,
+    detail: str | None,
+    actor_member_id: uuid.UUID | None,
 ) -> None:
-    """Record a signal on the run `resolve` finds, unless there is none or it
-    teaches nothing (a rehearsal, a temporary chat). Never raises.
+    """Once the caller's transaction commits, record a signal on the run
+    `resolve` finds -- in the background, on a session of its own. Never
+    raises, and never touches the caller's transaction: no read, no write, no
+    SAVEPOINT (releasing one fires the caller's `after_commit` hooks before
+    its commit). A rolled-back caller records nothing."""
 
-    The caller's pending rows are flushed first and outside the guard (as in
-    `notifications.events._guarded`): a business write that fails there must
-    raise from the caller, not be logged here. Everything of the outcome's
-    own -- finding the run included -- runs in the SAVEPOINT, so a failing
-    read or write rolls back just that and leaves the caller's transaction
-    usable."""
-    await db.flush()
-    run_id: uuid.UUID | None = None
-    try:
-        async with db.begin_nested():
-            run = await resolve()
-            if run is None or run.source in _NO_LEARNING_SOURCES:
-                return
-            run_id = run.id
-            if await in_temporary_chat(db, run.context):
-                return
-            await record_outcome(
-                db,
-                tenant_id=run.tenant_id,
-                run_id=run.id,
-                agent_id=run.agent_id,
-                kind=kind,
-                verdict=verdict,
-                detail=detail,
-                actor_member_id=actor_member_id,
-            )
-            # Imported here: reflecting reaches the memory router and the
-            # chat digest, which this module's callers must not pull in.
-            from oc8.learning.reflect import after_signal
+    async def _job() -> None:
+        try:
+            async with tenant_session(tenant_id) as own:
+                run = await resolve(own)
+                if run is None or run.tenant_id != tenant_id:
+                    return
+                await write_signal(
+                    own,
+                    run,
+                    kind=kind,
+                    verdict=verdict,
+                    detail=detail,
+                    actor_member_id=actor_member_id,
+                )
+        except Exception:
+            logger.warning("learning: could not record %s", kind, exc_info=True)
 
-            after_signal(db, run=run, kind=kind, verdict=verdict)
-    except Exception:
-        logger.warning("learning: could not record %s on run %s", kind, run_id, exc_info=True)
+    background.after_commit(db, _job, what=f"recording {kind}")
 
 
-async def record_feedback(
+def record_feedback(
     db: AsyncSession,
     *,
     message: m.ChatMessage,
@@ -188,21 +221,21 @@ async def record_feedback(
     note: str | None,
     actor_member_id: uuid.UUID,
 ) -> None:
-    """A thumbs rating of a chat answer, on the run that wrote it. An answer
-    without a run (written before runs were linked, or no run at all) is
-    skipped. Never raises."""
+    """A thumbs rating of a chat answer, on the run that wrote it, once the
+    rating commits. An answer without a run (written before runs were linked,
+    or no run at all) is skipped. Never raises."""
     run_id = message.run_id
     if run_id is None:
         return
 
-    async def _run() -> m.AgentRun | None:
-        run = await db.get(m.AgentRun, run_id)
-        return run if run is not None and run.tenant_id == message.tenant_id else None
+    async def _run(own: AsyncSession) -> m.AgentRun | None:
+        return await own.get(m.AgentRun, run_id)
 
     down = rating == "down"
-    await record_run_signal(
+    record_run_signal(
         db,
-        _run,
+        tenant_id=message.tenant_id,
+        resolve=_run,
         kind="feedback_down" if down else "feedback_up",
         verdict="bad" if down else "good",
         detail=note,
@@ -210,7 +243,7 @@ async def record_feedback(
     )
 
 
-async def record_approval_decision(
+def record_approval_decision(
     db: AsyncSession,
     *,
     approval: m.ApprovalRequest,
@@ -218,21 +251,25 @@ async def record_approval_decision(
     reason: str | None,
     actor_member_id: uuid.UUID,
 ) -> None:
-    """A person's decision on a held tool call, on the run that held it:
-    a rejection (with its reason) is bad, an approval good. Never raises."""
+    """A person's decision on a held tool call, on the run that held it, once
+    the decision commits: a rejection (with its reason) is bad, an approval
+    good. Never raises."""
     if approval.action_type not in _LEARNING_APPROVALS:
         return
-    # Imported here, as `approvals.service` does: the runtime package is heavy,
-    # and the run repository it pulls in reaches back here at a run's end.
-    from oc8.runtime.approval_resume import run_of_approval
+    approval_id = approval.id
 
-    async def _run() -> m.AgentRun | None:
-        return await run_of_approval(db, approval)
+    async def _run(own: AsyncSession) -> m.AgentRun | None:
+        # Imported here, as `approvals.service` does: the runtime package is
+        # heavy, and the run repository it pulls in reaches back here.
+        from oc8.runtime.approval_resume import run_of_decided_approval
+
+        return await run_of_decided_approval(own, approval_id)
 
     rejected = decision == "reject"
-    await record_run_signal(
+    record_run_signal(
         db,
-        _run,
+        tenant_id=approval.tenant_id,
+        resolve=_run,
         kind="approval_rejected" if rejected else "approval_approved",
         verdict="bad" if rejected else "good",
         detail=reason if rejected else None,
@@ -240,25 +277,71 @@ async def record_approval_decision(
     )
 
 
-async def record_run_end(db: AsyncSession, run: m.AgentRun) -> None:
-    """A run that just ended: a failure the agent caused is a bad outcome
-    carrying its error (or the fixed no-progress line -- never the model's
-    answer); any other end records nothing. Batch rows and flow stages are
-    left out, as `runtime.repository` leaves them out of the failure notice:
-    their failure belongs to the batch or the flow. Never raises."""
-    if run.source in _NO_RUN_END_SOURCES or not is_learning_failure(run):
-        return
+def _failure_detail(run: m.AgentRun) -> str:
     ctx = run.context or {}
     error = ctx.get("error")
-    detail = (
-        NO_PROGRESS_OUTPUT
-        if ctx.get("output") == NO_PROGRESS_OUTPUT or not isinstance(error, str)
-        else error
-    )
+    if ctx.get("output") == NO_PROGRESS_OUTPUT or not isinstance(error, str):
+        return NO_PROGRESS_OUTPUT
+    return error
 
-    async def _run() -> m.AgentRun | None:
-        return run
 
-    await record_run_signal(
-        db, _run, kind="run_failed", verdict="bad", detail=detail, actor_member_id=None
-    )
+def learn_from_run_end(db: AsyncSession, run: m.AgentRun) -> None:
+    """A run that just ended failed or done, in `runtime.repository`'s
+    transition: once that commits, in ONE background job on a session of its
+    own, a failure the agent caused is recorded as a bad outcome carrying its
+    error (or the fixed no-progress line -- never the model's answer), the
+    bad signals from while it ran (a tool call rejected mid-run) are reflected
+    on, and an unattended run that ended done is judged when drawn for the
+    sample (drawn here, before any session opens).
+
+    Nothing touches the transition's session -- it holds the run's row lock,
+    and a SAVEPOINT's release would fire the transition's own `after_commit`
+    hooks (the run's state deleted, a flow stage recorded) before the end is
+    committed. A rolled-back end learns nothing. Batch rows and flow stages
+    record no failure (as `runtime.repository` leaves them out of the failure
+    notice: theirs is the batch's or the flow's); rehearsals nothing at all.
+    Never raises."""
+    try:
+        if run.source in _NO_LEARNING_SOURCES:
+            return
+        detail = (
+            _failure_detail(run)
+            if run.source not in _NO_RUN_END_SOURCES and is_learning_failure(run)
+            else None
+        )
+        from oc8.learning import judge
+
+        judged = run.state == "done" and run.source in judge.JUDGED_SOURCES and judge.sampled()
+        tenant_id, run_id = run.tenant_id, run.id
+
+        async def _job() -> None:
+            await _after_run_end(tenant_id, run_id, failure=detail, judged=judged)
+
+        background.after_commit(db, _job, what=f"learning from the end of run {run_id}")
+    except Exception:
+        logger.warning("learning: could not follow up the end of run %s", run.id, exc_info=True)
+
+
+async def _after_run_end(
+    tenant_id: uuid.UUID, run_id: uuid.UUID, *, failure: str | None, judged: bool
+) -> None:
+    from oc8.learning.reflect import after_signal, has_bad_signal
+
+    try:
+        async with tenant_session(tenant_id) as own:
+            run = await own.get(m.AgentRun, run_id)
+            if run is None or run.tenant_id != tenant_id:
+                return
+            written = failure is not None and await write_signal(
+                own, run, kind="run_failed", verdict="bad", detail=failure, actor_member_id=None
+            )
+            # A recorded failure schedules its reflection, which reads every
+            # bad signal on the run; otherwise the ones from while it ran do.
+            if not written and await has_bad_signal(own, run):
+                after_signal(own, run=run, kind="run_end", verdict="bad")
+    except Exception:
+        logger.warning("learning: could not learn from the end of run %s", run_id, exc_info=True)
+    if judged:
+        from oc8.learning.judge import judge_ended_run
+
+        await judge_ended_run(tenant_id=tenant_id, run_id=run_id)

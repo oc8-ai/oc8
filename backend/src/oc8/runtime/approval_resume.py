@@ -138,6 +138,16 @@ async def run_of_approval(db: AsyncSession, approval: ApprovalRequest) -> AgentR
     ).scalar_one_or_none()
 
 
+async def run_of_decided_approval(db: AsyncSession, approval_id: uuid.UUID) -> AgentRun | None:
+    """The run that raised the ALREADY-decided approval `approval_id`, or None
+    -- for the agent's learning (`learning.outcomes`), after the decision
+    committed. No person reads the card here."""
+    approval = await db.get(ApprovalRequest, approval_id)
+    if approval is None or approval.status == "pending":
+        return None
+    return await run_of_approval(db, approval)
+
+
 async def resolve_tool_approval(
     db: AsyncSession,
     *,

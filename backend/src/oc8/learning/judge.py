@@ -6,8 +6,9 @@ ends done with no outcome on it yet, a sample of them (`JUDGE_SAMPLE_RATE`)
 is judged by a cheap model on its task against its result, and the verdict --
 good, bad or neutral, with a one-line reason -- is a `judge` outcome.
 
-The judge runs in the background once the run's end is committed
-(`schedule_judge`, from `runtime.repository`), passes the learning gates
+The sample is drawn as the run ends, before any session opens; a drawn run
+is judged in the background once its end is committed
+(`outcomes.learn_from_run_end`, from `runtime.repository`), passes the learning gates
 (`learning.calls`: switches, budgets, daily cap, locality) and never raises.
 The run's task, output and error are untrusted -- an event's payload, a tool's
 text, a model's answer -- and reach the judge only fenced, as data.
@@ -24,9 +25,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.learning import background
 from oc8.learning.calls import agent_of, ask_learning_model, learning_allowed
-from oc8.learning.outcomes import Verdict, record_run_signal
+from oc8.learning.outcomes import Verdict, write_signal
 from oc8.modelrouter.types import NeutralMessage
 from oc8.runtime.fencing import fence, one_line
 
@@ -113,11 +113,17 @@ def _judgeable(run: m.AgentRun) -> bool:
 async def maybe_judge(
     db: AsyncSession, *, run: m.AgentRun, rng: random.Random | None = None
 ) -> None:
-    """Judge `run` if it is an unattended run that ended done, is drawn for
-    the sample, has no outcome yet and passes the learning gates; record the
-    verdict as a `judge` outcome. Never raises."""
+    """Judge `run` if it is an unattended run that ended done and is drawn for
+    the sample (see `judge_run`). Never raises."""
     if not _judgeable(run) or not sampled(rng):
         return
+    await judge_run(db, run=run)
+
+
+async def judge_run(db: AsyncSession, *, run: m.AgentRun) -> None:
+    """Judge `run`, already drawn for the sample, in `db` -- a session of the
+    judge's own -- unless it has an outcome already or fails the learning
+    gates; record the verdict as a `judge` outcome. Never raises."""
     try:
         if await _has_outcome(db, run):
             return
@@ -128,53 +134,26 @@ async def maybe_judge(
             return
         result = await ask_learning_model(db, agent=agent, run=run, messages=judge_prompt(run))
         parsed = parse_verdict(result.text if result is not None else None)
+        if parsed is None:
+            return
+        verdict, reason = parsed
+        await write_signal(
+            db, run, kind="judge", verdict=verdict, detail=reason, actor_member_id=None
+        )
     except Exception:
         logger.warning("learning: judging run %s failed", run.id, exc_info=True)
-        return
-    if parsed is None:
-        return
-    verdict, reason = parsed
-
-    async def _run() -> m.AgentRun | None:
-        return run
-
-    await record_run_signal(
-        db, _run, kind="judge", verdict=verdict, detail=reason, actor_member_id=None
-    )
 
 
-def schedule_judge(*, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
-    """Judge the run in the background, on a session of its own. Never raises."""
+async def judge_ended_run(*, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+    """Judge a run whose end as done is committed and that was drawn for the
+    sample before this was scheduled (`outcomes.learn_from_run_end`), on a
+    session of its own. Never raises."""
+    from oc8.db.session import tenant_session
 
-    async def _job() -> None:
-        from oc8.db.session import tenant_session
-
-        try:
-            async with tenant_session(tenant_id) as db:
-                run = await db.get(m.AgentRun, run_id)
-                if run is not None and run.tenant_id == tenant_id:
-                    await maybe_judge(db, run=run)
-        except Exception:
-            logger.warning("learning: judge job for run %s failed", run_id, exc_info=True)
-
-    background.spawn(_job)
-
-
-def judge_after_commit(db: AsyncSession, run: m.AgentRun) -> None:
-    """Once `run`'s end as done is committed, schedule its judge when it is an
-    unattended run; nothing for any other. The caller calls it only for a run
-    ending done. Never raises."""
-    if run.source not in JUDGED_SOURCES:
-        return
-    from sqlalchemy import event
-
-    tenant_id, run_id = run.tenant_id, run.id
-
-    def _after_commit(_session: object) -> None:
-        try:
-            schedule_judge(tenant_id=tenant_id, run_id=run_id)
-        except RuntimeError:
-            # No running event loop (a synchronous commit): nothing to run on.
-            logger.warning("learning: could not schedule judging run %s", run_id)
-
-    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+    try:
+        async with tenant_session(tenant_id) as db:
+            run = await db.get(m.AgentRun, run_id)
+            if run is not None and run.tenant_id == tenant_id and _judgeable(run):
+                await judge_run(db, run=run)
+    except Exception:
+        logger.warning("learning: judge job for run %s failed", run_id, exc_info=True)

@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.learning import background
 from oc8.learning.calls import agent_of, ask_learning_model, learning_allowed
-from oc8.learning.outcomes import record_run_signal
+from oc8.learning.outcomes import write_signal
 from oc8.modelrouter.types import NeutralMessage
 from oc8.runtime.fencing import fence
 
@@ -160,19 +160,14 @@ async def check_correction(
         return False
     if not await confirm_correction(db, run=run, user_text=user_text):
         return False
-
-    async def _run() -> m.AgentRun | None:
-        return run
-
-    await record_run_signal(
+    return await write_signal(
         db,
-        _run,
+        run,
         kind="chat_correction",
         verdict="bad",
         detail=user_text,
         actor_member_id=actor_member_id,
     )
-    return True
 
 
 def schedule_correction_check(

@@ -21,7 +21,7 @@ from sqlalchemy import event, select
 
 from oc8 import models as m
 from oc8.learning import calls, reflect
-from oc8.learning.outcomes import record_outcome, record_run_signal
+from oc8.learning.outcomes import record_outcome, write_signal
 from oc8.learning.reflect import (
     classify_lesson,
     clean_lesson,
@@ -64,13 +64,12 @@ async def _signal(
     actor: uuid.UUID | None = None,
 ) -> None:
     async with app_session(tenant) as db:
-
-        async def _run() -> m.AgentRun | None:
-            return await db.get(m.AgentRun, run_id)
-
-        await record_run_signal(
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        # What a signal's background job does (`outcomes.write_signal`).
+        await write_signal(
             db,
-            _run,
+            run,
             kind=kind,  # type: ignore[arg-type]
             verdict=verdict,  # type: ignore[arg-type]
             detail=detail,
@@ -361,6 +360,9 @@ async def test_a_signal_during_the_run_is_reflected_on_at_its_end(
             run = await db.get(m.AgentRun, run_id)
             assert run is not None
             await RunRepository(db).transition(run, RunState.DONE)
+        # The end's learning job finds the signal and schedules the reflection.
+        assert len(jobs.jobs) == 1
+        await jobs.run_all()
         assert len(jobs.jobs) == 1
         await jobs.run_all()
     assert len(complete.calls) == 1
@@ -384,12 +386,14 @@ async def test_a_run_end_fires_no_after_commit_hook_before_its_commit(
             event.listen(
                 db.sync_session, "after_commit", lambda _s: fired.append("hook"), once=True
             )
+            assert len(jobs.jobs) == 1  # the signal's own reflection
             await RunRepository(db).transition(run, RunState.DONE)
             assert fired == []
+            assert len(jobs.jobs) == 1
             await db.commit()
             assert fired == ["hook"]
-    # The signal from while it ran is still reflected on at the end.
-    assert len(jobs.jobs) == 1
+    # The end's learning job starts only once the end is committed.
+    assert len(jobs.jobs) == 2
 
 
 async def test_a_run_failure_is_reflected_on(app_session: AppSessionFactory) -> None:
@@ -405,6 +409,9 @@ async def test_a_run_failure_is_reflected_on(app_session: AppSessionFactory) -> 
             assert run is not None
             run.context = {**run.context, "error": "McpToolError('price list missing')"}
             await RunRepository(db).transition(run, RunState.FAILED)
+        # The end's job records the failure, which schedules the reflection.
+        assert len(jobs.jobs) == 1
+        await jobs.run_all()
         assert len(jobs.jobs) == 1
         await jobs.run_all()
     assert len(complete.calls) == 1

@@ -1033,7 +1033,7 @@ async def message_feedback(
     )
     # And an outcome on the run that wrote the answer, for the agent to learn
     # from. Never fails the rating.
-    await record_feedback(
+    record_feedback(
         db, message=msg, rating=body.rating, note=body.note, actor_member_id=actor.member.id
     )
     await db.commit()
