@@ -139,10 +139,12 @@ oc8 records that in the audit trail.
   and types, and see only the value of the one you chose. The rule is
   ⏳ until that test with a real record has passed, and counts strictly
   until then. At run time oc8 reads the record just before the call; if it
-  cannot, the rule counts strictly.
+  cannot, the rule counts strictly. When a record condition holds a call
+  for approval, the approval card shows the approvers the value oc8 looked
+  up.
 - **Eigene Aktion** ("own action"). You define a specific action, such as
-  "Angebote bestätigen", by the call it makes. oc8 tests it once and
-  matches only that exact call. It is more specific than the whole tool, so
+  "Angebote bestätigen", by the call it makes. oc8 checks it once against
+  the action's fields (not on a real call) and matches only that exact call. It is more specific than the whole tool, so
   it wins over a rule on the tool. "So prüft oc8 das" explains how each is
   checked.
 
@@ -248,6 +250,11 @@ budgets.
   argument's name only. oc8 asks you to confirm it.
 - **"Entität aus dem Aufruf"** (the record type comes from each call) can't
   be tested yet, so such a rule stays out of effect.
+- **A record condition can miss a differently spelled record type.** A
+  condition that makes a rule stricter does not apply when the call names
+  the record type differently from the rule, for example on a generic
+  connection whose other system accepts two spellings of the same type.
+  Odoo model names are exact, so Odoo is not affected.
 - **A "Nie" on an own action is not a robust ban.** A slightly different
   call is not that own action. For a real ban, use "Nie" on the tool or the
   connection.
