@@ -633,7 +633,7 @@ function AgentDetail() {
             runtimeRef={agent.runtimeRef}
             mayManage={mayManage}
           />
-          <AgentTriggerPanel agent={agent} />
+          <AgentTriggerPanel agent={agent} mayManage={mayManage} />
           <div className="md:col-span-2">
             <AgentKnowledgeSection
               agentId={agent.id}
@@ -743,7 +743,13 @@ export function PrivateContentNotice({ inline = false }: { inline?: boolean }) {
 /** The Config tab's schedule / trigger panel. A personal agent's triggers
  *  (their task text) belong to its owner: anybody else gets the notice, never
  *  an editor that would save into a 404. */
-export function AgentTriggerPanel({ agent }: { agent: AgentDetailData }) {
+export function AgentTriggerPanel({
+  agent,
+  mayManage = true,
+}: {
+  agent: AgentDetailData;
+  mayManage?: boolean;
+}) {
   const t = useT();
   return (
     <Panel className="p-5">
@@ -754,7 +760,12 @@ export function AgentTriggerPanel({ agent }: { agent: AgentDetailData }) {
       {agent.contentHidden ? (
         <PrivateContentNotice inline />
       ) : (
-        <TriggerEditor initial={agent.schedule} agentName={agent.name} agentId={agent.id} />
+        <TriggerEditor
+          initial={agent.schedule}
+          agentName={agent.name}
+          agentId={agent.id}
+          mayManage={mayManage}
+        />
       )}
     </Panel>
   );
@@ -2309,10 +2320,12 @@ export function TriggerEditor({
   initial,
   agentName,
   agentId,
+  mayManage = true,
 }: {
   initial: string;
   agentName: string;
   agentId: string;
+  mayManage?: boolean;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -2463,9 +2476,19 @@ export function TriggerEditor({
           triggers={triggersOf(openEvent)}
         />
       ) : tab === "webhook" ? (
-        <WebhookTriggerPanel agentId={agentId} agentName={agentName} trigger={webhookTrigger} />
+        <WebhookTriggerPanel
+          agentId={agentId}
+          agentName={agentName}
+          trigger={webhookTrigger}
+          mayManage={mayManage}
+        />
       ) : (
-        <ScheduleEditor initial={initial} agentName={agentName} agentId={agentId} />
+        <ScheduleEditor
+          initial={initial}
+          agentName={agentName}
+          agentId={agentId}
+          mayManage={mayManage}
+        />
       )}
     </div>
   );
@@ -2480,10 +2503,12 @@ function WebhookTriggerPanel({
   agentId,
   agentName,
   trigger,
+  mayManage = true,
 }: {
   agentId: string;
   agentName: string;
   trigger: TriggerDTO | undefined;
+  mayManage?: boolean;
 }) {
   const t = useT();
   const { data: triggers } = useAgentTriggers(agentId);
@@ -2491,14 +2516,63 @@ function WebhookTriggerPanel({
   const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
   const [copied, setCopied] = useState(false);
-  const [askSchedule, setAskSchedule] = useState(false);
+  const [ask, setAsk] = useState<"create" | "enable" | null>(null);
   const cron = triggers?.find((tr) => tr.kind === "cron");
 
   // A schedule that is on keeps firing unseen next to a new webhook: ask first.
   function requestCreate() {
-    if (cron?.enabled) setAskSchedule(true);
+    if (!mayManage) return;
+    if (cron?.enabled) setAsk("create");
     else create();
   }
+
+  function enableWebhook() {
+    if (!trigger) return;
+    updateTrigger.mutate({ agentId, triggerId: trigger.id, enabled: true });
+  }
+
+  // Switching the webhook on next to a schedule that is on asks the same question.
+  function switchWebhook(enabled: boolean) {
+    if (!mayManage) return;
+    if (enabled && cron?.enabled) setAsk("enable");
+    else if (trigger) updateTrigger.mutate({ agentId, triggerId: trigger.id, enabled });
+  }
+
+  function answer(disableSchedule: boolean) {
+    const what = ask;
+    setAsk(null);
+    if (!mayManage || !what) return;
+    if (what === "create") {
+      create(disableSchedule ? cron?.id : undefined);
+    } else if (disableSchedule && cron) {
+      updateTrigger.mutate(
+        { agentId, triggerId: cron.id, enabled: false },
+        {
+          onSuccess: enableWebhook,
+          onError: () =>
+            toast.error(
+              t("Couldn't switch the schedule off", "Zeitplan konnte nicht abgeschaltet werden"),
+            ),
+        },
+      );
+    } else {
+      enableWebhook();
+    }
+  }
+
+  const askDialog = (
+    <TriggerAlsoRunsDialog
+      open={ask !== null}
+      message={t(
+        "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?",
+        "Dieser Agent läuft auch nach Zeitplan ({schedule}). Zeitplan behalten oder abschalten?",
+      ).replace("{schedule}", cronWords(cron?.cronExpression ?? "", t))}
+      disableLabel={t("Switch schedule off", "Zeitplan abschalten")}
+      onDisable={() => answer(true)}
+      onKeep={() => answer(false)}
+      onDismiss={() => setAsk(null)}
+    />
+  );
 
   function create(disableCron?: string) {
     if (disableCron) {
@@ -2532,7 +2606,7 @@ function WebhookTriggerPanel({
   }
 
   function remove() {
-    if (!trigger) return;
+    if (!trigger || !mayManage) return;
     deleteTrigger.mutate(
       { agentId, triggerId: trigger.id },
       {
@@ -2562,7 +2636,7 @@ function WebhookTriggerPanel({
         <button
           type="button"
           onClick={requestCreate}
-          disabled={createTrigger.isPending}
+          disabled={createTrigger.isPending || !mayManage}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Webhook className="h-3.5 w-3.5" />
@@ -2570,23 +2644,7 @@ function WebhookTriggerPanel({
             ? t("Creating…", "Wird erstellt…")
             : t("Create webhook URL", "Webhook-URL erstellen")}
         </button>
-        <TriggerAlsoRunsDialog
-          open={askSchedule}
-          message={t(
-            "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?",
-            "Dieser Agent läuft auch nach Zeitplan ({schedule}). Zeitplan behalten oder abschalten?",
-          ).replace("{schedule}", cronWords(cron?.cronExpression ?? "", t))}
-          disableLabel={t("Switch schedule off", "Zeitplan abschalten")}
-          onDisable={() => {
-            setAskSchedule(false);
-            create(cron?.id);
-          }}
-          onKeep={() => {
-            setAskSchedule(false);
-            create();
-          }}
-          onDismiss={() => setAskSchedule(false)}
-        />
+        {askDialog}
       </div>
     );
   }
@@ -2614,11 +2672,9 @@ function WebhookTriggerPanel({
         <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
           <Switch
             checked={trigger.enabled}
-            disabled={updateTrigger.isPending}
+            disabled={updateTrigger.isPending || !mayManage}
             aria-label={t("Webhook active", "Webhook aktiv")}
-            onCheckedChange={(enabled) =>
-              updateTrigger.mutate({ agentId, triggerId: trigger.id, enabled })
-            }
+            onCheckedChange={switchWebhook}
           />
           {trigger.enabled
             ? t("Webhook is on", "Webhook ist an")
@@ -2627,13 +2683,14 @@ function WebhookTriggerPanel({
         <button
           type="button"
           onClick={remove}
-          disabled={deleteTrigger.isPending}
+          disabled={deleteTrigger.isPending || !mayManage}
           className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
         >
           <Trash2 className="h-3 w-3" />
           {t("Remove webhook", "Webhook entfernen")}
         </button>
       </div>
+      {askDialog}
       <TriggerOwner agentId={agentId} trigger={trigger} />
     </div>
   );

@@ -58,17 +58,19 @@ export function ScheduleEditor({
   initial,
   agentName,
   agentId,
+  mayManage = true,
 }: {
   initial: string;
   agentName: string;
   agentId: string;
+  mayManage?: boolean;
 }) {
   const t = useT();
   const { data: triggers } = useAgentTriggers(agentId);
   const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
   const webhookTrigger = triggers?.find((tr) => tr.kind === "webhook");
   // A new schedule next to a webhook that is on asks whether the webhook stays.
-  const [askWebhook, setAskWebhook] = useState(false);
+  const [ask, setAsk] = useState<"create" | "enable" | null>(null);
   const createTrigger = useCreateAgentTrigger();
   const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
@@ -115,6 +117,7 @@ export function ScheduleEditor({
   }
 
   function save() {
+    if (!mayManage) return;
     // The server's own reason (a 422 for an unreadable cron, a 502 when a
     // deploy replaced the backend mid-request) is what tells a person whether
     // to retry or to fix the expression, so it goes into the toast.
@@ -155,7 +158,7 @@ export function ScheduleEditor({
         { onSuccess: onSaved, onError: onFailed },
       );
     } else if (webhookTrigger?.enabled) {
-      setAskWebhook(true);
+      setAsk("create");
     } else {
       createCron(onSaved, onFailed);
     }
@@ -168,8 +171,30 @@ export function ScheduleEditor({
     );
   }
 
-  function finishNewSchedule(disableWebhook: boolean) {
-    setAskWebhook(false);
+  function answer(disableWebhook: boolean) {
+    const what = ask;
+    setAsk(null);
+    if (!mayManage || !what) return;
+    if (what === "enable") {
+      if (!cronTrigger) return;
+      const enableCron = () =>
+        updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled: true });
+      if (disableWebhook && webhookTrigger) {
+        updateTrigger.mutate(
+          { agentId, triggerId: webhookTrigger.id, enabled: false },
+          {
+            onSuccess: enableCron,
+            onError: () =>
+              toast.error(
+                t("Couldn't switch the webhook off", "Webhook konnte nicht abgeschaltet werden"),
+              ),
+          },
+        );
+      } else {
+        enableCron();
+      }
+      return;
+    }
     const onFailed = (error: unknown) =>
       toast.error(t("Couldn't update schedule", "Zeitplan konnte nicht aktualisiert werden"), {
         description: error instanceof Error ? error.message : String(error),
@@ -189,7 +214,7 @@ export function ScheduleEditor({
   }
 
   function removeSchedule() {
-    if (!cronTrigger) return;
+    if (!cronTrigger || !mayManage) return;
     deleteTrigger.mutate(
       { agentId, triggerId: cronTrigger.id },
       {
@@ -206,7 +231,7 @@ export function ScheduleEditor({
   const blankTask = showTextInput && task.trim() === "";
 
   return (
-    <div className="mt-4 space-y-3">
+    <fieldset disabled={!mayManage} className="mt-4 min-w-0 space-y-3 border-0 p-0">
       <div className="flex flex-wrap gap-1.5">
         {TRIGGER_PRESETS.map((p) => {
           const active = p.id === mode;
@@ -313,7 +338,9 @@ export function ScheduleEditor({
               disabled={updateTrigger.isPending}
               aria-label={t("Schedule active", "Zeitplan aktiv")}
               onCheckedChange={(enabled) =>
-                updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled })
+                enabled && webhookTrigger?.enabled
+                  ? setAsk("enable")
+                  : updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled })
               }
             />
             {cronTrigger.enabled
@@ -333,16 +360,16 @@ export function ScheduleEditor({
       )}
       {cronTrigger && <TriggerOwner agentId={agentId} trigger={cronTrigger} />}
       <TriggerAlsoRunsDialog
-        open={askWebhook}
+        open={ask !== null}
         message={t(
           "This agent also starts by webhook. Keep the webhook or switch it off?",
           "Dieser Agent startet auch per Webhook. Webhook behalten oder abschalten?",
         )}
         disableLabel={t("Switch webhook off", "Webhook abschalten")}
-        onDisable={() => finishNewSchedule(true)}
-        onKeep={() => finishNewSchedule(false)}
-        onDismiss={() => setAskWebhook(false)}
+        onDisable={() => answer(true)}
+        onKeep={() => answer(false)}
+        onDismiss={() => setAsk(null)}
       />
-    </div>
+    </fieldset>
   );
 }

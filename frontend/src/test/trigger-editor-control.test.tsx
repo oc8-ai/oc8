@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
+  failUpdate: false,
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -23,9 +24,11 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 // Each mutation runs its onSuccess straight away, as a settled request would.
 const settle =
-  (fn: ReturnType<typeof vi.fn>) => (vars: unknown, opts?: { onSuccess?: () => void }) => {
+  (fn: ReturnType<typeof vi.fn>, canFail = false) =>
+  (vars: unknown, opts?: { onSuccess?: () => void; onError?: (e: unknown) => void }) => {
     fn(vars);
-    opts?.onSuccess?.();
+    if (canFail && m.failUpdate) opts?.onError?.(new Error("boom"));
+    else opts?.onSuccess?.();
   };
 
 vi.mock("@/lib/hooks", async (importOriginal) => {
@@ -35,7 +38,7 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
     useTriggerEvents: () => ({ data: [] }),
     useAgentTriggers: () => ({ data: m.triggers }),
     useCreateAgentTrigger: () => ({ mutate: settle(m.create), isPending: false }),
-    useUpdateAgentTrigger: () => ({ mutate: settle(m.update), isPending: false }),
+    useUpdateAgentTrigger: () => ({ mutate: settle(m.update, true), isPending: false }),
     useDeleteAgentTrigger: () => ({ mutate: settle(m.remove), isPending: false }),
   };
 });
@@ -80,12 +83,12 @@ const hook = (over: Partial<TriggerDTO> = {}): TriggerDTO => ({
   ...over,
 });
 
-function editor() {
+function editor(mayManage = true) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <LanguageProvider>
       <QueryClientProvider client={qc}>
-        <TriggerEditor initial="" agentName="Ada" agentId="a1" />
+        <TriggerEditor initial="" agentName="Ada" agentId="a1" mayManage={mayManage} />
       </QueryClientProvider>
     </LanguageProvider>,
   );
@@ -97,6 +100,7 @@ beforeEach(() => {
   m.create.mockReset();
   m.update.mockReset();
   m.remove.mockReset();
+  m.failUpdate = false;
 });
 afterEach(() => window.localStorage.removeItem("oc8-lang"));
 
@@ -238,5 +242,121 @@ describe("what starts the agent", () => {
     expect(
       within(screen.getByRole("button", { name: "Webhook" })).queryByTestId("tab-dot"),
     ).toBeNull();
+  });
+});
+
+const calls = () => m.update.mock.calls.map((c) => [c[0].triggerId, c[0].enabled]);
+
+describe("rights", () => {
+  it("disables switch and remove without write rights", () => {
+    m.triggers = [cron(), hook()];
+    editor(false);
+    expect(screen.getByRole("switch", { name: "Zeitplan aktiv" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Zeitplan entfernen" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
+    expect(screen.getByRole("switch", { name: "Webhook aktiv" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Webhook entfernen" })).toBeDisabled();
+  });
+
+  it("disables creating a webhook without write rights", () => {
+    editor(false);
+    fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
+    expect(screen.getByRole("button", { name: "Webhook-URL erstellen" })).toBeDisabled();
+  });
+
+  it("disables saving a new schedule without write rights", () => {
+    editor(false);
+    fireEvent.click(screen.getByRole("button", { name: "Nach Zeitplan" }));
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeDisabled();
+  });
+});
+
+describe("switching a trigger on beside the other", () => {
+  it("asks before switching the schedule on, and switches the webhook off first", () => {
+    m.triggers = [cron({ enabled: false }), hook()];
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Zeitplan" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
+    expect(m.update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
+    expect(calls()).toEqual([
+      ["w1", false],
+      ["c1", true],
+    ]);
+  });
+
+  it("keeps both when switching the schedule on", () => {
+    m.triggers = [cron({ enabled: false }), hook()];
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Zeitplan" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
+    fireEvent.click(screen.getByRole("button", { name: "Beide behalten" }));
+    expect(calls()).toEqual([["c1", true]]);
+  });
+
+  it("asks before switching the webhook on, and switches the schedule off first", () => {
+    m.triggers = [cron(), hook({ enabled: false })];
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Webhook aktiv" }));
+    expect(m.update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Zeitplan abschalten" }));
+    expect(calls()).toEqual([
+      ["c1", false],
+      ["w1", true],
+    ]);
+  });
+
+  it("keeps both when switching the webhook on", () => {
+    m.triggers = [cron(), hook({ enabled: false })];
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Webhook aktiv" }));
+    fireEvent.click(screen.getByRole("button", { name: "Beide behalten" }));
+    expect(calls()).toEqual([["w1", true]]);
+  });
+
+  it("switches on without asking when the other is off", () => {
+    m.triggers = [cron({ enabled: false }), hook({ enabled: false })];
+    editor();
+    fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(calls()).toEqual([["c1", true]]);
+  });
+});
+
+describe("failure and dismissal", () => {
+  it("creates no webhook when switching the schedule off fails", () => {
+    m.triggers = [cron()];
+    m.failUpdate = true;
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
+    fireEvent.click(screen.getByRole("button", { name: "Webhook-URL erstellen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zeitplan abschalten" }));
+    expect(m.update).toHaveBeenCalled();
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("creates no schedule when switching the webhook off fails", () => {
+    m.triggers = [hook()];
+    m.failUpdate = true;
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Zeitplan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nach Zeitplan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
+    expect(m.update).toHaveBeenCalled();
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the dialog is dismissed", () => {
+    m.triggers = [cron()];
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
+    fireEvent.click(screen.getByRole("button", { name: "Webhook-URL erstellen" }));
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(m.update).not.toHaveBeenCalled();
+    expect(m.create).not.toHaveBeenCalled();
   });
 });

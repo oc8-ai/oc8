@@ -2576,6 +2576,9 @@ msgstr ""
 msgid "Couldn't switch the schedule off"
 msgstr ""
 
+msgid "Couldn't switch the webhook off"
+msgstr ""
+
 msgid "Couldn't turn the skill off"
 msgstr ""
 
