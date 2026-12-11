@@ -247,8 +247,40 @@ export function setJoin<D extends Draft>(draft: D, targetKey: string, all: boole
   };
 }
 
-/** Give a stage a new id, and every `after` entry and repeat rule naming it
- *  the same. Refused when another stage has that id: their references could
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** `stage` with every reference to stage `old` by text made one to `id`: a
+ *  `{{stages.<old>.…}}` placeholder in its texts, `$.stages.<old>.…` in its
+ *  condition and a for-each's `stages.<old>.result.<field>` items. */
+function renameRefs(stage: StageDraft, old: string, id: string): StageDraft {
+  const placeholder = new RegExp(`\\{\\{(\\s*)stages\\.${escapeRegExp(old)}\\.`, "g");
+  // A function, so a `$` in the new id is taken as typed.
+  const inText = (text: string) =>
+    text.replace(placeholder, (_, space: string) => `{{${space}stages.${id}.`);
+  const items = `stages.${old}.result.`;
+  const fe = stage.forEach;
+  return {
+    ...stage,
+    condition: stage.condition.split(`$.stages.${old}.`).join(`$.stages.${id}.`),
+    agent: { ...stage.agent, instruction: inText(stage.agent.instruction) },
+    forEach: {
+      ...fe,
+      instruction: inText(fe.instruction),
+      items:
+        !fe.itemsFromStart && fe.items.startsWith(items)
+          ? `stages.${id}.result.${fe.items.slice(items.length)}`
+          : fe.items,
+    },
+    approval: {
+      ...stage.approval,
+      title: inText(stage.approval.title),
+      detail: inText(stage.approval.detail),
+    },
+  };
+}
+
+/** Give a stage a new id, and every `after` entry, repeat rule, placeholder,
+ *  condition and for-each items naming it the same. Refused when another stage has that id: their references could
  *  no longer be told apart. */
 export function renameStage<D extends Draft>(
   draft: D,
@@ -265,7 +297,7 @@ export function renameStage<D extends Draft>(
     const own = s.key === key ? { ...s, id } : s;
     if (shared) return own;
     return {
-      ...own,
+      ...renameRefs(own, old, id),
       after: own.after.map((a) => (refOf(a) === old ? `${id}.${outcomeOf(a)}` : a)),
       repeat: own.repeat?.backTo === old ? { ...own.repeat, backTo: id } : own.repeat,
     };

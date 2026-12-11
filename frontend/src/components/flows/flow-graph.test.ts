@@ -198,6 +198,58 @@ describe("renameStage", () => {
     });
   });
 
+  it("rewrites placeholders, conditions and for-each items naming it, nothing else", () => {
+    const a = stage("a", "agent");
+    const agent = stage("b", "agent", ["a.completed"]);
+    agent.agent = {
+      ...agent.agent,
+      instruction:
+        "Use {{stages.a.result.sum}}, {{ stages.a.result.n }} and {{stages.ab.result.x}}; stages.a.result stays",
+    };
+    agent.condition = "$.stages.a.result.sum > 1 and $.stages.ab.result.x == 2";
+    const fe = stage("c", "for_each", ["a.completed"]);
+    fe.forEach = {
+      ...fe.forEach,
+      items: "stages.a.result.lines",
+      instruction: "Price {{item.sku}} for {{stages.a.result.customer}}",
+    };
+    const fromStart = stage("d", "for_each");
+    fromStart.forEach = { ...fromStart.forEach, items: "a", itemsFromStart: true };
+    const ap = stage("e", "approval", ["a.completed"]);
+    ap.approval = {
+      ...ap.approval,
+      title: "Approve {{stages.a.result.sum}}",
+      detail: "See {{stages.a.result.n}} ({{start.a}})",
+    };
+    const hand = stage("f", "handoff", ["a.completed"]);
+    hand.handoff = { ...hand.handoff, payloadMap: { total: "$.stages.a.result.sum" } };
+    const draft: Draft = { stages: [a, agent, fe, fromStart, ap, hand] };
+    const next = ok(renameStage(draft, a.key, "assess"));
+    expect(byId(next, "b").agent.instruction).toBe(
+      "Use {{stages.assess.result.sum}}, {{ stages.assess.result.n }} and {{stages.ab.result.x}}; stages.a.result stays",
+    );
+    expect(byId(next, "b").condition).toBe(
+      "$.stages.assess.result.sum > 1 and $.stages.ab.result.x == 2",
+    );
+    expect(byId(next, "c").forEach.items).toBe("stages.assess.result.lines");
+    expect(byId(next, "c").forEach.instruction).toBe(
+      "Price {{item.sku}} for {{stages.assess.result.customer}}",
+    );
+    expect(byId(next, "d").forEach.items).toBe("a");
+    expect(byId(next, "e").approval.title).toBe("Approve {{stages.assess.result.sum}}");
+    expect(byId(next, "e").approval.detail).toBe("See {{stages.assess.result.n}} ({{start.a}})");
+    expect(byId(next, "f").handoff.payloadMap).toEqual({ total: "$.stages.a.result.sum" });
+  });
+
+  it("is left to flowProblems when a stage is removed", () => {
+    const agent = stage("b", "agent", ["a.completed"]);
+    agent.condition = "$.stages.a.result.sum > 1";
+    const draft: Draft = { stages: [stage("a", "agent"), agent] };
+    expect(byId(removeStage(draft, draft.stages[0].key), "b").condition).toBe(
+      "$.stages.a.result.sum > 1",
+    );
+  });
+
   it("refuses an id another stage already has", () => {
     const draft: Draft = { stages: [stage("a"), stage("b", "handoff", ["a.completed"])] };
     expect(renameStage(draft, draft.stages[1].key, "a")).toEqual({ refusal: "id_taken" });
