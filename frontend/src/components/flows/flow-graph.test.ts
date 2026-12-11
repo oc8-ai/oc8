@@ -222,13 +222,34 @@ describe("removeStage", () => {
         stage("d", "handoff", ["a.completed", "b.rejected"]),
       ],
     };
-    const next = removeStage(draft, draft.stages[1].key);
+    const { draft: next, notice } = removeStage(draft, draft.stages[1].key);
+    expect(notice).toBe("repeat_removed");
     expect(ids(next)).toEqual(["a", "c", "d"]);
     expect(byId(next, "c").after).toEqual([]);
     expect(byId(next, "c").repeat).toBeNull();
     expect(byId(next, "d").after).toEqual(["a.completed"]);
     // The input is untouched (undo keeps the old snapshot).
     expect(byId(draft, "d").after).toEqual(["a.completed", "b.rejected"]);
+  });
+
+  it("drops a repeat rule whose path back it cuts, with a notice", () => {
+    const rule = stage("c", "approval", ["b.completed"]);
+    rule.repeat = { backTo: "a", when: "rejected", max: 2 };
+    const draft: Draft = { stages: [stage("a"), stage("b", "handoff", ["a.completed"]), rule] };
+    const { draft: next, notice } = removeStage(draft, draft.stages[1].key);
+    expect(notice).toBe("repeat_removed");
+    expect(byId(next, "c").repeat).toBeNull();
+  });
+
+  it("keeps a repeat rule with another path back, without a notice", () => {
+    const rule = stage("c", "approval", ["b.completed", "a.completed"]);
+    rule.repeat = { backTo: "a", when: "rejected", max: 2 };
+    const draft: Draft = {
+      stages: [stage("a"), stage("b", "handoff", ["a.completed"]), rule, stage("x")],
+    };
+    expect(removeStage(draft, draft.stages[1].key).notice).toBeUndefined();
+    expect(byId(removeStage(draft, draft.stages[1].key).draft, "c").repeat?.backTo).toBe("a");
+    expect(removeStage(draft, draft.stages[3].key).notice).toBeUndefined();
   });
 });
 
@@ -297,7 +318,7 @@ describe("renameStage", () => {
     const agent = stage("b", "agent", ["a.completed"]);
     agent.condition = "$.stages.a.result.sum > 1";
     const draft: Draft = { stages: [stage("a", "agent"), agent] };
-    expect(byId(removeStage(draft, draft.stages[0].key), "b").condition).toBe(
+    expect(byId(removeStage(draft, draft.stages[0].key).draft, "b").condition).toBe(
       "$.stages.a.result.sum > 1",
     );
   });

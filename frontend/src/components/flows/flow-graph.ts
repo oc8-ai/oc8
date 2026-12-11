@@ -67,8 +67,8 @@ export type ConnectRefusal =
   | "cycle"
   | "repeat_overlap";
 export type RenameRefusal = "id_taken";
-/** A repeat rule went with the edge: its stage no longer waits for its
- *  `back_to` (the server refuses such a rule). */
+/** A repeat rule went with the edge or stage: its stage no longer waits for
+ *  its `back_to`, or that stage is gone (the server refuses such a rule). */
 export type DisconnectNotice = "repeat_removed";
 
 export const NODE_WIDTH = 240;
@@ -273,35 +273,50 @@ export function disconnect<D extends Draft>(
     const entry = `${source.id}.${edge.sourceHandle}`;
     return { ...s, after: s.after.filter((a) => a !== entry) };
   });
-  const next = normalizeDraft(stages);
+  return dropCutRepeats(draft, normalizeDraft(stages), false);
+}
+
+/** `draft` with `next` as its stages, less every repeat rule that was sound
+ *  in `draft` and no longer is in `next` (its stage stopped waiting for its
+ *  `back_to`), with the notice `repeat_removed` when one went or `dropped`
+ *  says the edit already removed one. A rule the edit removed itself (a
+ *  disconnected repeat edge, a removed stage's own) is not counted. */
+function dropCutRepeats<D extends Draft>(
+  draft: D,
+  next: StageDraft[],
+  dropped: boolean,
+): { draft: D; notice?: DisconnectNotice } {
   const sound = soundRepeats(next);
-  // Rules sound before and unsound now; not the one this disconnect removed.
   const kept = new Set(next.filter((s) => s.repeat).map((s) => s.key));
   const cut = [...soundRepeats(draft.stages)].filter((key) => kept.has(key) && !sound.has(key));
-  if (cut.length === 0) return { draft: { ...draft, stages: next } };
-  return {
-    draft: {
-      ...draft,
-      stages: next.map((s) => (cut.includes(s.key) ? { ...s, repeat: null } : s)),
-    },
-    notice: "repeat_removed",
-  };
+  const stages =
+    cut.length === 0 ? next : next.map((s) => (cut.includes(s.key) ? { ...s, repeat: null } : s));
+  const result = { draft: { ...draft, stages } };
+  return cut.length > 0 || dropped ? { ...result, notice: "repeat_removed" } : result;
 }
 
 /** Remove a stage, every `after` entry naming it and every repeat rule going
- *  back to it. */
-export function removeStage<D extends Draft>(draft: D, key: string): D {
+ *  back to it or through it (a rule whose stage no longer waits for its
+ *  `back_to`); `repeat_removed` says a rule went. */
+export function removeStage<D extends Draft>(
+  draft: D,
+  key: string,
+): { draft: D; notice?: DisconnectNotice } {
   const gone = draft.stages.find((s) => s.key === key);
-  if (!gone) return draft;
+  if (!gone) return { draft };
   const left = draft.stages.filter((s) => s.key !== key);
   // Another stage with the same id still answers to its references.
-  if (left.some((s) => s.id === gone.id)) return { ...draft, stages: normalizeDraft(left) };
+  if (left.some((s) => s.id === gone.id)) {
+    return dropCutRepeats(draft, normalizeDraft(left), false);
+  }
+  let dropped = false;
   const stages = left.map((s) => {
     const after = s.after.filter((a) => refOf(a) !== gone.id);
     const repeat = s.repeat?.backTo === gone.id ? null : s.repeat;
+    if (repeat !== s.repeat) dropped = true;
     return after.length === s.after.length && repeat === s.repeat ? s : { ...s, after, repeat };
   });
-  return { ...draft, stages: normalizeDraft(stages) };
+  return dropCutRepeats(draft, normalizeDraft(stages), dropped);
 }
 
 /** A new unconnected stage of `kind` at the end, with an id no stage has. */
