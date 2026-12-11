@@ -16,6 +16,7 @@ from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental, require_permission
+from oc8.api.v1.agent_memory import domain_errors
 from oc8.api.v1.run import run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
@@ -24,6 +25,7 @@ from oc8.copilot import member_skills as ms
 from oc8.copilot import notes as nt
 from oc8.copilot import profile as pr
 from oc8.copilot import responsibilities as rs
+from oc8.learning import proposals as lp
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
     CopilotMySkillsDTO,
@@ -38,6 +40,7 @@ from oc8.schemas.dto import (
 from oc8.schemas.requests import (
     CopilotSkillChoiceRequest,
     CreateCopilotOwnSkillRequest,
+    MemoryRecordUpdateRequest,
     UpdateCopilotOwnSkillRequest,
     UpdateCopilotProfileRequest,
     UpdateResponsibilityRequest,
@@ -276,24 +279,51 @@ def _note_dto(note: m.MemoryRecord) -> CopilotNoteDTO:
         created_at=note.created_at,
         status=note.status,
         origin=note.origin,
+        archived=note.archived_at is not None,
     )
 
 
-async def _decide_note(
-    db: DbSession, actor: HumanActor, note_id: uuid.UUID, *, accept: bool
-) -> CopilotNoteDTO:
+async def _my_note(
+    db: DbSession, actor: HumanActor, note_id: uuid.UUID
+) -> tuple[m.Agent, m.MemoryRecord]:
+    """The Copilot and the caller's own note `note_id`; another member's note
+    is 404, like a missing one."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
-    note = await nt.decide_proposal(
+    note = await nt.member_note(
         db,
         tenant_id=tenant,
         member_id=actor.member.id,
         assistant_id=assistant.id,
         note_id=note_id,
-        accept=accept,
     )
     if note is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+    return assistant, note
+
+
+@router.patch("/copilot/notes/{note_id}", response_model=CopilotNoteDTO)
+async def update_note(
+    note_id: uuid.UUID, body: MemoryRecordUpdateRequest, db: DbSession, actor: Actor
+) -> CopilotNoteDTO:
+    """Reword one of the caller's own notes (`learning.proposals.edit_record`)."""
+    assistant, note = await _my_note(db, actor, note_id)
+    with domain_errors():
+        await lp.edit_record(
+            db, agent=assistant, record=note, content=body.content, member_id=actor.member.id
+        )
+    dto = _note_dto(note)
+    await db.commit()
+    return dto
+
+
+@router.post("/copilot/notes/{note_id}/restore", response_model=CopilotNoteDTO)
+async def restore_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
+    """Bring back one of the caller's archived notes; any other live version
+    of it is archived (`learning.proposals.restore_record`)."""
+    _assistant, note = await _my_note(db, actor, note_id)
+    with domain_errors():
+        await lp.restore_record(db, note)
     dto = _note_dto(note)
     await db.commit()
     return dto
@@ -302,13 +332,23 @@ async def _decide_note(
 @router.post("/copilot/notes/{note_id}/accept", response_model=CopilotNoteDTO)
 async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
     """Accept a lesson the Copilot proposed to the caller: it takes effect."""
-    return await _decide_note(db, actor, note_id, accept=True)
+    _assistant, note = await _my_note(db, actor, note_id)
+    with domain_errors():
+        await lp.accept_proposal(db, note, member_id=actor.member.id)
+    dto = _note_dto(note)
+    await db.commit()
+    return dto
 
 
 @router.post("/copilot/notes/{note_id}/reject", response_model=CopilotNoteDTO)
 async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
     """Reject a lesson the Copilot proposed to the caller: kept, never used."""
-    return await _decide_note(db, actor, note_id, accept=False)
+    _assistant, note = await _my_note(db, actor, note_id)
+    with domain_errors():
+        await lp.reject_proposal(db, note)
+    dto = _note_dto(note)
+    await db.commit()
+    return dto
 
 
 @router.delete("/copilot/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT)

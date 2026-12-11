@@ -113,8 +113,8 @@ async def run_worker_housekeeping() -> None:
     16. queue the knowledge source syncs and access sweeps that are due
         (`knowledge.schedule`); the ingestion worker runs them;
     17. archive learned lessons no run recalled for 90 days
-        (`learning.archive`); a day-long cut-off, so all but the first tick
-        of a day find nothing.
+        (`learning.archive`) -- once a day per deployment (a Redis gate);
+        every other tick is a no-op.
 
     Only the run queue gets these -- an ingestion job has no containers, no
     agent to free and no evidence on disk. A sandbox runtime syncs its own

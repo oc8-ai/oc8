@@ -2789,6 +2789,8 @@ class CopilotNoteDTO(CamelModel):
     status: str = "approved"
     #: "agent" (noted), "learned" (drawn from an outcome) or "manual".
     origin: str = "agent"
+    #: Retired: recalled by no run, restorable (`POST .../restore`).
+    archived: bool = False
 
 
 class RunInputDTO(CamelModel):

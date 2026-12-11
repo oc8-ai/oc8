@@ -16,9 +16,11 @@ from sqlalchemy import select, update
 
 from oc8 import models as m
 from oc8.learning.archive import (
+    ARCHIVE_INTERVAL_S,
     LEARNED_ARCHIVE_DAYS,
     archive_all_unused_lessons,
     archive_unused_lessons,
+    claim_daily_run,
 )
 from oc8.learning.calls import learning_allowed, learning_switched_on
 from oc8.runtime import housekeeping
@@ -131,8 +133,73 @@ async def test_the_housekeeping_tick_archives_in_every_tenant(
         return [tenant]
 
     monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", _tenants)
+    monkeypatch.setattr("oc8.runtime.job_record.redis_client", lambda: _FakeRedis())
+    _FakeRedis.store.clear()
     assert await archive_all_unused_lessons() == 1
     assert (await _archived(app_session, tenant))[record_id] is True
+
+
+class _FakeRedis:
+    """SET NX EX over a shared dict; records each `ex`."""
+
+    store: dict[str, str] = {}
+    expiries: list[int | None] = []
+
+    async def set(self, key: str, value: str, *, nx: bool = False, ex: int | None = None) -> bool:
+        self.expiries.append(ex)
+        if nx and key in self.store:
+            return False
+        self.store[key] = value
+        return True
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_the_archive_runs_once_a_day_per_deployment(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first tick claims the day; every later tick (another worker's
+    too) is a no-op until the gate expires 24 h later."""
+    tenant, agent_id, _run = await agent_with_run(app_session)
+    first = await _record(app_session, tenant, agent_id)
+
+    async def _tenants() -> list[uuid.UUID]:
+        return [tenant]
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", _tenants)
+    monkeypatch.setattr("oc8.runtime.job_record.redis_client", lambda: _FakeRedis())
+    _FakeRedis.store.clear()
+    _FakeRedis.expiries.clear()
+    assert await archive_all_unused_lessons() == 1
+    second = await _record(app_session, tenant, agent_id)
+    assert await archive_all_unused_lessons() == 0  # gated: same day
+    assert await _archived(app_session, tenant) == {first: True, second: False}
+    assert _FakeRedis.expiries == [ARCHIVE_INTERVAL_S, ARCHIVE_INTERVAL_S]
+    assert ARCHIVE_INTERVAL_S == 24 * 3600
+    _FakeRedis.store.clear()  # the gate expired
+    assert await archive_all_unused_lessons() == 1
+
+
+async def test_without_redis_the_archive_does_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _broken() -> _FakeRedis:
+        raise ConnectionError("no redis")
+
+    monkeypatch.setattr("oc8.runtime.job_record.redis_client", _broken)
+    assert await claim_daily_run() is False
+    assert await archive_all_unused_lessons() == 0
+
+
+async def test_a_lesson_a_person_edited_is_never_archived(app_session: AppSessionFactory) -> None:
+    tenant, agent_id, _run = await agent_with_run(app_session)
+    edited = await _record(app_session, tenant, agent_id)
+    async with app_session(tenant) as db:
+        record = await db.get(m.MemoryRecord, edited)
+        assert record is not None
+        record.record_metadata = {"edited_by_member_id": str(uuid.uuid4())}
+    async with app_session(tenant) as db:
+        assert await archive_unused_lessons(db, tenant_id=tenant, now=_NOW) == 0
+    assert await _archived(app_session, tenant) == {edited: False}
 
 
 async def test_the_archive_runs_on_the_workers_housekeeping_timer() -> None:

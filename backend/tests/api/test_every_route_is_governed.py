@@ -303,10 +303,12 @@ _CHAT_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/copilot/builder/{}"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/apply"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/request"): "agent:view",
-    # A member decides the lessons their own Copilot proposed (owner-only
-    # in the route: another member's note is 404).
+    # A member decides, restores and edits their own Copilot notes (owner-
+    # only in the route: another member's note is 404).
     ("POST", "/api/v1/copilot/notes/{}/accept"): "agent:view",
     ("POST", "/api/v1/copilot/notes/{}/reject"): "agent:view",
+    ("POST", "/api/v1/copilot/notes/{}/restore"): "agent:view",
+    ("PATCH", "/api/v1/copilot/notes/{}"): "agent:view",
     ("POST", "/api/v1/chat/sessions/{}/messages/{}/regenerate"): "agent:view",
     ("POST", "/api/v1/chat/sessions/{}/messages/{}/feedback"): "agent:view",
     # Voice: the same chat door, then owner-only (`oc8.api.v1.chat_audio`).

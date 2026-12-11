@@ -360,15 +360,100 @@ async def test_restoring_an_archived_lesson_archives_its_live_successor(
     assert event.resource["archived_successor_ids"] == [str(live)]
 
 
-async def test_restoring_a_live_record_changes_nothing(app_session: AppSessionFactory) -> None:
+async def test_only_an_archived_record_is_restored(app_session: AppSessionFactory) -> None:
     w = await _api_world(app_session)
     rid = await _note(app_session, w.tenant, w.standard_agent)
     async with _http() as http:
         r = await http.post(
             f"/api/v1/agents/{w.standard_agent}/memory/{rid}/restore", headers=_admin(w.tenant)
         )
+    assert r.status_code == 409, r.text
+
+
+async def test_restoring_back_and_forth_keeps_one_live_version(
+    app_session: AppSessionFactory,
+) -> None:
+    """A -> B: restore A (B archived), then restore B -- only B is live."""
+    w = await _api_world(app_session)
+    a = await _note(app_session, w.tenant, w.standard_agent, content="v1", archived=True)
+    b = await _note(
+        app_session, w.tenant, w.standard_agent, content="v2",
+        metadata={"previous_record_id": str(a)},
+    )  # fmt: skip
+    base = f"/api/v1/agents/{w.standard_agent}/memory"
+    async with _http() as http:
+        first = await http.post(f"{base}/{a}/restore", headers=_admin(w.tenant))
+        assert first.status_code == 200, first.text
+        second = await http.post(f"{base}/{b}/restore", headers=_admin(w.tenant))
+        assert second.status_code == 200, second.text
+        listed = await http.get(base, headers=_admin(w.tenant))
+    live = {row["id"] for row in listed.json()["records"] if not row["archived"]}
+    assert live == {str(b)}
+
+
+async def test_restoring_the_middle_of_a_chain_archives_both_ends(
+    app_session: AppSessionFactory,
+) -> None:
+    w = await _api_world(app_session)
+    a = await _note(app_session, w.tenant, w.standard_agent, content="v1")
+    b = await _note(
+        app_session, w.tenant, w.standard_agent, content="v2", archived=True,
+        metadata={"previous_record_id": str(a)},
+    )  # fmt: skip
+    c = await _note(
+        app_session, w.tenant, w.standard_agent, content="v3",
+        metadata={"previous_record_id": str(b)},
+    )  # fmt: skip
+    async with _http() as http:
+        r = await http.post(
+            f"/api/v1/agents/{w.standard_agent}/memory/{b}/restore", headers=_admin(w.tenant)
+        )
     assert r.status_code == 200, r.text
-    assert r.json()["archived"] is False
+    assert (await _record(app_session, w.tenant, a)).archived_at is not None
+    assert (await _record(app_session, w.tenant, b)).archived_at is None
+    assert (await _record(app_session, w.tenant, c)).archived_at is not None
+
+
+async def test_a_lesson_is_edited_within_the_recall_limit(
+    app_session: AppSessionFactory, embedder: _Embedder
+) -> None:
+    from oc8.learning.reflect import LESSON_MAX_CHARS
+
+    w = await _api_world(app_session)
+    lesson = await _note(app_session, w.tenant, w.standard_agent)
+    noted = await _note(app_session, w.tenant, w.standard_agent, origin="agent")
+    long = "word " * (LESSON_MAX_CHARS // 5 + 1)
+    base = f"/api/v1/agents/{w.standard_agent}/memory"
+    async with _http() as http:
+        refused = await http.patch(
+            f"{base}/{lesson}", json={"content": long}, headers=_admin(w.tenant)
+        )
+        assert refused.status_code == 422, refused.text
+        ok = await http.patch(f"{base}/{noted}", json={"content": long}, headers=_admin(w.tenant))
+        assert ok.status_code == 200, ok.text
+    assert (await _record(app_session, w.tenant, lesson)).content != long.strip()
+
+
+async def test_a_rejected_record_is_not_edited(app_session: AppSessionFactory) -> None:
+    w = await _api_world(app_session)
+    rid = await _note(app_session, w.tenant, w.standard_agent, status="rejected")
+    async with _http() as http:
+        r = await http.patch(
+            f"/api/v1/agents/{w.standard_agent}/memory/{rid}",
+            json={"content": "x"},
+            headers=_admin(w.tenant),
+        )
+    assert r.status_code == 409, r.text
+
+
+async def test_an_archived_proposal_is_not_accepted(app_session: AppSessionFactory) -> None:
+    w = await _api_world(app_session)
+    rid = await _note(app_session, w.tenant, w.standard_agent, status="pending", archived=True)
+    async with _http() as http:
+        r = await http.post(
+            f"/api/v1/agents/{w.standard_agent}/memory/{rid}/accept", headers=_admin(w.tenant)
+        )
+    assert r.status_code == 409, r.text
 
 
 # ---- proposals ----
@@ -534,3 +619,51 @@ async def test_copilot_member_notes_stay_with_their_member(app_session: AppSessi
         assert str(proposal) not in {n["id"] for n in again.json()}
     assert (await _record(app_session, tenant, proposal)).status == "rejected"
     assert (await _record(app_session, tenant, accepted)).status == "approved"
+
+
+async def test_a_member_restores_and_edits_only_their_own_copilot_notes(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.memory.router.get_model_router", lambda: _Embedder())
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        await c.get("/api/v1/copilot/profile", headers=_copilot_headers(tenant, "op"))
+        await c.get("/api/v1/copilot/profile", headers=_copilot_headers(tenant, "op2"))
+        member_b = await _member_id(app_session, tenant, "op2")
+        async with app_session(tenant) as db:
+            assistant_id = (await get_or_create_assistant(db, tenant_id=tenant)).id
+        meta = {"member_id": str(member_b)}
+        old = await _note(app_session, tenant, assistant_id, archived=True, metadata=meta)
+        new = await _note(
+            app_session, tenant, assistant_id, content="newer",
+            metadata={**meta, "previous_record_id": str(old)},
+        )  # fmt: skip
+
+        listed = await c.get("/api/v1/copilot/notes", headers=_copilot_headers(tenant, "op2"))
+        flags = {n["id"]: n["archived"] for n in listed.json()}
+        assert flags == {str(old): True, str(new): False}
+
+        for method, path in (("POST", f"{old}/restore"), ("PATCH", f"{new}")):
+            foreign = await c.request(
+                method,
+                f"/api/v1/copilot/notes/{path}",
+                json={"content": "x"} if method == "PATCH" else None,
+                headers=_copilot_headers(tenant, "op"),
+            )
+            assert foreign.status_code == 404, foreign.text
+
+        restored = await c.post(
+            f"/api/v1/copilot/notes/{old}/restore", headers=_copilot_headers(tenant, "op2")
+        )
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["archived"] is False
+        edited = await c.patch(
+            f"/api/v1/copilot/notes/{old}",
+            json={"content": "Send invoices on Mondays."},
+            headers=_copilot_headers(tenant, "op2"),
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["content"] == "Send invoices on Mondays."
+    assert (await _record(app_session, tenant, new)).archived_at is not None
+    assert (await _record(app_session, tenant, old)).record_metadata.get("edited_by_member_id")

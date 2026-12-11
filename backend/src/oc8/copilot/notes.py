@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import uuid
 
 from sqlalchemy import delete, select
@@ -81,29 +80,28 @@ async def list_notes(
     return list(rows.scalars())
 
 
-async def decide_proposal(
+async def member_note(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     member_id: uuid.UUID,
     assistant_id: uuid.UUID,
     note_id: uuid.UUID,
-    accept: bool,
 ) -> m.MemoryRecord | None:
-    """The member accepts (approved) or rejects (kept, not listed) a lesson
-    their Copilot proposed. None when `note_id` is no proposal of theirs."""
-    for note in await list_notes(
-        db, tenant_id=tenant_id, member_id=member_id, assistant_id=assistant_id
-    ):
-        if note.id == note_id and note.origin == "learned" and note.status == "pending":
-            note.status = "approved" if accept else "rejected"
-            if accept:
-                note.approved_by = member_id
-                # Accepting counts as a use (`learning.archive`).
-                note.last_used_at = dt.datetime.now(dt.UTC)
-            await db.flush()
-            return note
-    return None
+    """The member's own Copilot note `note_id` (rejected ones too), or None --
+    another member's note is a miss. What the member may do with it (edit,
+    restore, accept or reject a proposed lesson) is `learning.proposals`."""
+    store_id = await _copilot_store_id(db, tenant_id=tenant_id, assistant_id=assistant_id)
+    if store_id is None:
+        return None
+    note: m.MemoryRecord | None = await db.scalar(
+        select(m.MemoryRecord).where(
+            m.MemoryRecord.id == note_id,
+            m.MemoryRecord.store_id == store_id,
+            m.MemoryRecord.record_metadata["member_id"].astext == str(member_id),
+        )
+    )
+    return note
 
 
 async def delete_note(

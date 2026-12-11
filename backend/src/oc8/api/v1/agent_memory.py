@@ -5,20 +5,11 @@ learned (`/agents/{id}/memory`).
   lesson was learned (`reason`) and from which run, whether it is archived,
   and proposals (`status="pending"`: control lessons waiting for a person).
   Rejected proposals are kept for the audit and not listed.
-* `PATCH .../{rid}` -- a person rewords a note. It is re-embedded (a
-  local-only note only ever on a local model; without one it keeps no
-  embedding, never a stale or a cloud one). An agent's own note becomes
-  `manual`; a learned lesson stays `learned` but is marked as edited
-  (`metadata.edited_by_member_id`, `edited_at`), and no later lesson
-  supersedes it (`learning.reconcile.person_edited`).
-* `POST .../{rid}/restore` brings an archived note back. Lessons change
-  copy-on-write (`metadata.previous_record_id` links new -> old), so the
-  archived record may have a live successor: restoring archives that
-  successor (kept, restorable in turn) -- one live version per chain, never
-  two, and nothing is refused. Restoring counts as a use, so the nightly
-  archive (`learning.archive`) does not retire it again straight away.
-* `POST .../{rid}/accept` / `reject` decide a proposed lesson (learned,
-  pending): approved, or rejected and kept for the audit.
+* `PATCH .../{rid}` -- a person rewords a note; `POST .../{rid}/restore`
+  brings an archived one back (archiving every other live version of its
+  copy-on-write chain); `POST .../{rid}/accept` / `reject` decide a proposed
+  lesson. What each does, and when it is refused (409; 422 for a lesson
+  worded too long), is `learning.proposals`.
 * `DELETE .../{rid}` removes a note.
 
 Every route sits behind `require_agent_write` and then
@@ -33,7 +24,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Annotated, Any, Final
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
@@ -44,19 +37,34 @@ from oc8.api.deps import DbSession, authorize_agent_write, require_agent_write
 from oc8.audit import append_event
 from oc8.authz.scope import HumanActor
 from oc8.departments.personal import withholds_content_from_trail
-from oc8.learning.reconcile import EDITED_BY_KEY, person_edited
-from oc8.memory.router import LOCAL_ONLY_KEY, embed_query
+from oc8.learning.proposals import (
+    EDITED_AT_KEY,
+    LessonTooLong,
+    ProposalConflict,
+    accept_proposal,
+    edit_record,
+    reject_proposal,
+    restore_record,
+)
+from oc8.learning.reconcile import person_edited
 from oc8.schemas.dto import MemoryListDTO, MemoryRecordDTO
 from oc8.schemas.requests import MemoryRecordUpdateRequest
 
 router = APIRouter()
 
-#: When a person last edited a record (beside `EDITED_BY_KEY`).
-EDITED_AT_KEY: Final = "edited_at"
-#: A copy-on-write chain is never longer than this; a cycle stops here too.
-_MAX_CHAIN: Final = 100
-
 Writer = Annotated[HumanActor, Depends(require_agent_write())]
+
+
+@contextmanager
+def domain_errors() -> Iterator[None]:
+    """`learning.proposals`' refusals as HTTP: a record in no state for it is
+    409, a lesson worded too long 422."""
+    try:
+        yield
+    except ProposalConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except LessonTooLong as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 
 def _iso(value: dt.datetime | None) -> str | None:
@@ -205,56 +213,13 @@ async def update_agent_memory(
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
     record = await _record(db, agent, record_id)
-    local_only = bool((record.record_metadata or {}).get(LOCAL_ONLY_KEY))
-    # A local-only note is embedded on a local model or not at all; without
-    # an embedder there is no embedding -- never the old text's.
-    record.embedding = await embed_query(
-        db,
-        agent=agent,
-        tenant_id=agent.tenant_id,
-        text=body.content,
-        model_locality="local" if local_only else None,
-    )
-    record.content = body.content
-    if record.origin == "agent":
-        record.origin = "manual"
-    record.record_metadata = {
-        **(record.record_metadata or {}),
-        EDITED_BY_KEY: str(actor.member.id),
-        EDITED_AT_KEY: dt.datetime.now(dt.UTC).isoformat(),
-    }
-    await db.flush()
+    with domain_errors():
+        await edit_record(
+            db, agent=agent, record=record, content=body.content, member_id=actor.member.id
+        )
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.updated")
     await db.commit()
     return memory_record_dto(record)
-
-
-async def _live_successors(db: AsyncSession, record: m.MemoryRecord) -> list[m.MemoryRecord]:
-    """The live records a copy-on-write chain led to from `record`: follow
-    `metadata.previous_record_id` forward, through archived links."""
-    live: list[m.MemoryRecord] = []
-    seen = {record.id}
-    frontier = [record.id]
-    while frontier and len(seen) < _MAX_CHAIN:
-        rows = (
-            await db.execute(
-                select(m.MemoryRecord).where(
-                    m.MemoryRecord.store_id == record.store_id,
-                    m.MemoryRecord.record_metadata["previous_record_id"].astext.in_(
-                        [str(i) for i in frontier]
-                    ),
-                )
-            )
-        ).scalars()
-        frontier = []
-        for row in rows:
-            if row.id in seen:
-                continue
-            seen.add(row.id)
-            frontier.append(row.id)
-            if row.archived_at is None:
-                live.append(row)
-    return live
 
 
 @router.post("/agents/{agent_id}/memory/{record_id}/restore", response_model=MemoryRecordDTO)
@@ -263,34 +228,18 @@ async def restore_agent_memory(
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
     record = await _record(db, agent, record_id)
-    if record.archived_at is None:
-        return memory_record_dto(record)
-    now = dt.datetime.now(dt.UTC)
-    successors = await _live_successors(db, record)
-    for successor in successors:
-        successor.archived_at = now
-    # Being restored is a use: the nightly archive does not retire it again
-    # at once. It keeps the chain's usage, which its successor carried.
-    record.archived_at = None
-    record.last_used_at = now
-    record.use_count = max([record.use_count or 0, *(s.use_count or 0 for s in successors)])
-    await db.flush()
+    with domain_errors():
+        archived = await restore_record(db, record)
     await _audit(
         db,
         actor=actor,
         agent=agent,
         record=record,
         action="agent.memory.restored",
-        archived_successor_ids=[str(s.id) for s in successors],
+        archived_successor_ids=[str(r.id) for r in archived],
     )
     await db.commit()
     return memory_record_dto(record)
-
-
-def _proposal(record: m.MemoryRecord) -> m.MemoryRecord:
-    if record.origin != "learned" or record.status != "pending":
-        raise HTTPException(status.HTTP_409_CONFLICT, "only a proposed lesson can be decided")
-    return record
 
 
 @router.post("/agents/{agent_id}/memory/{record_id}/accept", response_model=MemoryRecordDTO)
@@ -298,9 +247,9 @@ async def accept_agent_memory(
     agent_id: uuid.UUID, record_id: uuid.UUID, db: DbSession, request: Request, actor: Writer
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
-    record = _proposal(await _record(db, agent, record_id))
-    accept_proposal(record, member_id=actor.member.id)
-    await db.flush()
+    record = await _record(db, agent, record_id)
+    with domain_errors():
+        await accept_proposal(db, record, member_id=actor.member.id)
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.accepted")
     await db.commit()
     return memory_record_dto(record)
@@ -311,20 +260,12 @@ async def reject_agent_memory(
     agent_id: uuid.UUID, record_id: uuid.UUID, db: DbSession, request: Request, actor: Writer
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
-    record = _proposal(await _record(db, agent, record_id))
-    record.status = "rejected"
-    await db.flush()
+    record = await _record(db, agent, record_id)
+    with domain_errors():
+        await reject_proposal(db, record)
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.rejected")
     await db.commit()
     return memory_record_dto(record)
-
-
-def accept_proposal(record: m.MemoryRecord, *, member_id: uuid.UUID) -> None:
-    """A person accepts a proposed lesson: approved, by them. Accepting counts
-    as a use, so a proposal that waited long is not archived at once."""
-    record.status = "approved"
-    record.approved_by = member_id
-    record.last_used_at = dt.datetime.now(dt.UTC)
 
 
 @router.delete(
