@@ -30,12 +30,18 @@ from oc8.notifications.service import Localized, NotificationKind, notify
 #: Seconds in which one agent tells one member about one kind only once.
 LEARNED_NOTIFY_WINDOW = 600
 
-_BODY_CHARS = 200
+#: Where the Copilot's lessons live: the person's own notes, in the work
+#: panel's Notes tab (`routes/copilot.tsx`, search `work`). The agent's
+#: memory tab hides member notes and is closed to people who may not edit it.
+COPILOT_NOTES_LINK = "/copilot?work=notes"
 
 
-def _short(text: str) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= _BODY_CHARS else text[: _BODY_CHARS - 1] + "…"
+def lesson_link(agent: m.Agent) -> str:
+    """Where a lesson of `agent` is seen: the Copilot's in the person's own
+    notes, any other agent's in its memory tab."""
+    if agent.is_tenant_assistant:
+        return COPILOT_NOTES_LINK
+    return f"/agents/{agent.id}?tab=memory"
 
 
 async def lesson_recipients(
@@ -114,10 +120,17 @@ async def _tell(
         members = await lesson_recipients(db, agent=agent, member_id=member_id, exclude=told)
         # The lesson itself never travels: not in the row (the bell outlives
         # the right to edit), not in push. It lives in the access-checked
-        # memory tab the link opens.
+        # memory tab (the Copilot's: the person's notes) the link opens.
         body: Localized = (
-            f"Open {agent.name}'s memory to see it.",
-            f"Öffne das Gedächtnis von {agent.name}, um sie anzusehen.",
+            (
+                "Open your notes in the Copilot's work panel to see it.",
+                "Öffne deine Notizen im Arbeitsbereich des Copilots, um sie anzusehen.",
+            )
+            if agent.is_tenant_assistant
+            else (
+                f"Open {agent.name}'s memory to see it.",
+                f"Öffne das Gedächtnis von {agent.name}, um sie anzusehen.",
+            )
         )
         await notify(
             db,
@@ -127,7 +140,7 @@ async def _tell(
             subject_id=agent.id,
             title=title,
             body=body,
-            link=f"/agents/{agent.id}?tab=memory",
+            link=lesson_link(agent),
             classification="confidential",
             neutral_text=title[1],
             messenger=False,
@@ -156,8 +169,8 @@ async def announce_proposed(
         db,
         kind="agent_lesson_proposed",
         title=(
-            f"{agent.name} proposes a new lesson",
-            f"{agent.name} schlägt eine neue Lehre vor",
+            f"{agent.name} wants to learn something",
+            f"{agent.name} möchte etwas dazulernen",
         ),
         agent=agent,
         record=record,

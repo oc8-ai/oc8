@@ -641,6 +641,9 @@ msgstr ""
 msgid "Agents that learned something"
 msgstr ""
 
+msgid "Agents that want to learn something"
+msgstr ""
+
 msgid "Alerts"
 msgstr ""
 
@@ -6045,9 +6048,6 @@ msgid "Propose again"
 msgstr ""
 
 msgid "Proposed a change"
-msgstr ""
-
-msgid "Proposed lessons"
 msgstr ""
 
 msgid "Proposed rules"

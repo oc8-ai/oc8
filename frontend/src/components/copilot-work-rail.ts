@@ -37,7 +37,21 @@ function writeChoice(memberId: string, choice: WorkRailChoice): void {
  * Once the member opens or closes it by hand, that choice wins, for good
  * (per member, in localStorage): new work never reopens a rail they closed.
  */
-export function useWorkRail(count: number): { open: boolean; toggle: () => void } {
+/** The work panel's tabs, as `/copilot?work=<tab>` names them. */
+export const WORK_PANEL_TABS = ["activity", "scheduled", "waiting", "notes", "skills"] as const;
+export type WorkPanelTab = (typeof WORK_PANEL_TABS)[number];
+
+export function isWorkPanelTab(value: unknown): value is WorkPanelTab {
+  return typeof value === "string" && (WORK_PANEL_TABS as readonly string[]).includes(value);
+}
+
+export function useWorkRail(count: number): {
+  open: boolean;
+  toggle: () => void;
+  /** Open it for this visit (a link asked for a tab), without changing the
+   *  member's remembered choice. */
+  show: () => void;
+} {
   const { data: me, isError } = useAuth();
   const memberId = me !== undefined ? (me.memberId ?? "anon") : isError ? "anon" : undefined;
   const stored = useMemo(() => (memberId ? readChoice(memberId) : null), [memberId]);
@@ -55,5 +69,6 @@ export function useWorkRail(count: number): { open: boolean; toggle: () => void 
     setPicked({ memberId, choice: next });
     if (memberId) writeChoice(memberId, next);
   }, [open, memberId]);
-  return { open, toggle };
+  const show = useCallback(() => setPicked({ memberId, choice: "open" }), [memberId]);
+  return { open, toggle, show };
 }

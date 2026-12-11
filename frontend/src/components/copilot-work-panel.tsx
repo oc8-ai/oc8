@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { CopilotSkillsTab } from "@/components/copilot-skills-tab";
+import type { WorkPanelTab } from "@/components/copilot-work-rail";
 import { MemoryPanel } from "@/components/memory-panel";
 import { NeedsMeWidgetBody } from "@/components/dashboard/widgets/needs-me-widget";
 import { RunStepTimeline } from "@/components/run-step-timeline";
@@ -363,10 +364,10 @@ function NotesTab() {
   );
 }
 
-export function CopilotWorkPanel() {
+export function CopilotWorkPanel({ initialTab = "activity" }: { initialTab?: WorkPanelTab } = {}) {
   const t = useT();
   const { data: profile } = useCopilotProfile();
-  const [tab, setTab] = useState("activity");
+  const [tab, setTab] = useState<string>(initialTab);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">

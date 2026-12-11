@@ -131,6 +131,7 @@ vi.mock("@/components/dashboard/widgets/needs-me-widget", () => ({
 
 import { CopilotPersonaHeader } from "@/components/copilot-persona";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
+import { isWorkPanelTab } from "@/components/copilot-work-rail";
 
 function wrap(ui: React.ReactNode) {
   return render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
@@ -221,6 +222,15 @@ describe("CopilotWorkPanel", () => {
     expect(screen.getByTestId("needs-me")).toHaveTextContent("agent-1");
     // Only the dashboard tile carries the "Waiting on me" title.
     expect(screen.queryByText("Waiting on me")).toBeNull();
+  });
+
+  it("opens on the tab a link asks for (a lesson's notification: Notes)", () => {
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    expect(screen.getByRole("tab", { name: /notes/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText(/Only you can see them/)).toBeInTheDocument();
+    expect(isWorkPanelTab("notes")).toBe(true);
+    expect(isWorkPanelTab("memory")).toBe(false);
+    expect(isWorkPanelTab(["notes"])).toBe(false);
   });
 
   it("notes tab deletes a note", () => {

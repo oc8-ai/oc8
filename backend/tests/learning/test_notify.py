@@ -165,6 +165,10 @@ async def test_the_copilot_tells_only_its_person(
         )
     [row] = await _rows(app_session, tenant)
     assert row.member_id == person
+    # Its lessons are the person's own notes: the link opens those, never the
+    # agent's memory tab (member notes hidden there, closed to non-editors).
+    assert row.link == "/copilot?work=notes"
+    assert "memory" not in row.link and str(copilot.id) not in row.link
 
 
 async def test_a_proposal_is_its_own_kind(
@@ -177,7 +181,10 @@ async def test_a_proposal_is_its_own_kind(
         await learn_notify.announce_proposed(db, agent=agent, record=_record(agent), member_id=None)
     [row] = await _rows(app_session, tenant)
     assert (row.member_id, row.kind) == (editor, "agent_lesson_proposed")
-    assert row.title["de"] == "Nora schlägt eine neue Lehre vor"
+    assert row.title == {
+        "en": "Nora wants to learn something",
+        "de": "Nora möchte etwas dazulernen",
+    }
     assert LESSON not in str(row.body)
     assert [c["kind"] for c in delivered] == ["agent_lesson_proposed"]
 
