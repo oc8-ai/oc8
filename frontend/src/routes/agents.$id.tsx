@@ -41,6 +41,7 @@ import {
   useActivity,
   useAgentKpis,
   useAgentMemory,
+  useAgentMemoryAction,
   useAgents,
   useAgentSkills,
   useAgentSupervisor,
@@ -55,6 +56,7 @@ import {
   useCreateGrant,
   useDeleteAgent,
   useDeleteAgentMemory,
+  useUpdateAgentMemory,
   useDeleteAgentTrigger,
   isTerminalRunState,
   useKnowledgeBases,
@@ -134,6 +136,7 @@ import { InlineRename } from "@/components/inline-rename";
 import { AgentInstructionsPanel } from "@/components/agent-instructions-panel";
 import { KnowledgeAssignment } from "@/components/knowledge-assignment";
 import { MemoryPanel } from "@/components/memory-panel";
+import { AgentLearningSwitch } from "@/components/agent-learning-switch";
 import { RunComponents } from "@/components/run-record-card";
 import { RunFailureReason, RunModelSteps } from "@/components/run-reasoning";
 import { EffortField } from "@/components/effort-field";
@@ -677,7 +680,7 @@ function AgentDetail() {
       )}
 
       {tab === "memory" && !agent.contentHidden && (
-        <AgentMemoryTab agentId={agent.id} mayManage={mayManage} />
+        <AgentMemoryTab agent={agent} mayManage={mayManage} />
       )}
 
       {tab === "history" && !agent.contentHidden && (
@@ -1087,34 +1090,87 @@ function AgentKnowledgeSection({
   );
 }
 
-function AgentMemoryTab({ agentId, mayManage }: { agentId: string; mayManage: boolean }) {
+function AgentMemoryTab({
+  agent,
+  mayManage,
+}: {
+  agent: Pick<AgentDetailData, "id" | "learnFromOutcomes">;
+  mayManage: boolean;
+}) {
   const t = useT();
+  const agentId = agent.id;
   const memory = useAgentMemory(agentId);
   const deleteMemory = useDeleteAgentMemory(agentId);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const updateMemory = useUpdateAgentMemory(agentId);
+  const restore = useAgentMemoryAction(agentId, "restore");
+  const accept = useAgentMemoryAction(agentId, "accept");
+  const reject = useAgentMemoryAction(agentId, "reject");
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   function handleDelete(recordId: string) {
-    setDeletingId(recordId);
+    setBusyId(recordId);
     deleteMemory.mutate(recordId, {
       onSuccess: () => toast.success(t("Memory deleted", "Erinnerung gelöscht")),
       onError: () =>
         toast.error(t("Couldn't delete memory", "Erinnerung konnte nicht gelöscht werden")),
-      onSettled: () => setDeletingId(null),
+      onSettled: () => setBusyId(null),
+    });
+  }
+
+  /** Restore, accept or reject one note, with a toast either way. */
+  function decide(action: typeof restore, recordId: string, done: string, failed: string) {
+    setBusyId(recordId);
+    action.mutate(recordId, {
+      onSuccess: () => toast.success(done),
+      onError: (error) =>
+        toast.error(failed, {
+          description: error instanceof Error ? error.message : String(error),
+        }),
+      onSettled: () => setBusyId(null),
     });
   }
 
   return (
-    <MemoryPanel
-      records={memory.data?.records}
-      isLoading={memory.isLoading}
-      mayManage={mayManage}
-      onDelete={handleDelete}
-      deletingId={deletingId}
-      emptyLabel={t(
-        "This agent hasn't written any memories yet.",
-        "Dieser Agent hat noch keine Erinnerungen gespeichert.",
-      )}
-    />
+    <div className="space-y-4">
+      <AgentLearningSwitch agent={agent} mayManage={mayManage} />
+      <MemoryPanel
+        records={memory.data?.records}
+        isLoading={memory.isLoading}
+        mayManage={mayManage}
+        onDelete={handleDelete}
+        onEdit={(recordId, content) => updateMemory.mutateAsync({ recordId, content })}
+        onRestore={(id) =>
+          decide(
+            restore,
+            id,
+            t("Memory restored", "Erinnerung wiederhergestellt"),
+            t("Couldn't restore memory", "Erinnerung konnte nicht wiederhergestellt werden"),
+          )
+        }
+        onAccept={(id) =>
+          decide(
+            accept,
+            id,
+            t("Lesson accepted", "Lehre übernommen"),
+            t("Couldn't accept the lesson", "Lehre konnte nicht übernommen werden"),
+          )
+        }
+        onReject={(id) =>
+          decide(
+            reject,
+            id,
+            t("Lesson discarded", "Lehre verworfen"),
+            t("Couldn't discard the lesson", "Lehre konnte nicht verworfen werden"),
+          )
+        }
+        busyId={busyId}
+        runAgentId={agentId}
+        emptyLabel={t(
+          "This agent hasn't noted or learned anything yet. What it learns from your feedback shows up here.",
+          "Dieser Agent hat sich noch nichts gemerkt. Was er aus deinem Feedback lernt, siehst du hier.",
+        )}
+      />
+    </div>
   );
 }
 

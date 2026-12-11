@@ -629,7 +629,16 @@ msgstr ""
 msgid "Agents in this department get its tools; agents in other departments don't."
 msgstr ""
 
+msgid "Agents learn from outcomes"
+msgstr ""
+
+msgid "Agents no longer learn from outcomes"
+msgstr ""
+
 msgid "Agents of these departments use this login, unless an agent has chosen another."
+msgstr ""
+
+msgid "Agents that learned something"
 msgstr ""
 
 msgid "Alerts"
@@ -1335,6 +1344,9 @@ msgid "By provider"
 msgstr ""
 
 msgid "By spend"
+msgstr ""
+
+msgid "By the agent"
 msgstr ""
 
 msgid "cached"
@@ -2270,6 +2282,9 @@ msgstr ""
 msgid "Could not update your name."
 msgstr ""
 
+msgid "Couldn't accept the lesson"
+msgstr ""
+
 msgid "Couldn't archive the test case"
 msgstr ""
 
@@ -2301,6 +2316,9 @@ msgid "Couldn't delete the agent"
 msgstr ""
 
 msgid "Couldn't delete the file"
+msgstr ""
+
+msgid "Couldn't discard the lesson"
 msgstr ""
 
 msgid "Couldn't grant access"
@@ -2348,6 +2366,9 @@ msgstr ""
 msgid "Couldn't reset runtime"
 msgstr ""
 
+msgid "Couldn't restore memory"
+msgstr ""
+
 msgid "Couldn't revoke"
 msgstr ""
 
@@ -2361,6 +2382,12 @@ msgid "Couldn't save instructions"
 msgstr ""
 
 msgid "Couldn't save sharing"
+msgstr ""
+
+msgid "Couldn't save the change."
+msgstr ""
+
+msgid "Couldn't save the setting"
 msgstr ""
 
 msgid "Couldn't save the test case"
@@ -3080,7 +3107,13 @@ msgstr ""
 msgid "Edit test case"
 msgstr ""
 
+msgid "Edit this memory"
+msgstr ""
+
 msgid "Edit: {name}"
+msgstr ""
+
+msgid "edited"
 msgstr ""
 
 msgid "Editing"
@@ -3591,6 +3624,9 @@ msgid "From the template “{template}”: name, role and instructions are fille
 msgstr ""
 
 msgid "from their sign-in"
+msgstr ""
+
+msgid "from this run"
 msgstr ""
 
 msgid "From your apps"
@@ -4130,6 +4166,15 @@ msgstr ""
 msgid "Lead → Team"
 msgstr ""
 
+msgid "Learn from outcomes"
+msgstr ""
+
+msgid "Learned"
+msgstr ""
+
+msgid "Learning"
+msgstr ""
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr ""
 
@@ -4155,6 +4200,15 @@ msgid "Leave unassigned"
 msgstr ""
 
 msgid "Legend"
+msgstr ""
+
+msgid "Lesson accepted"
+msgstr ""
+
+msgid "Lesson discarded"
+msgstr ""
+
+msgid "Lessons about approvals, checks or limits only take effect once you accept them."
 msgstr ""
 
 msgid "Let members have a personal department"
@@ -4388,6 +4442,9 @@ msgstr ""
 msgid "manual"
 msgstr ""
 
+msgid "Manual"
+msgstr ""
+
 msgid "manual sync"
 msgstr ""
 
@@ -4452,6 +4509,9 @@ msgid "Memory"
 msgstr ""
 
 msgid "Memory deleted"
+msgstr ""
+
+msgid "Memory restored"
 msgstr ""
 
 msgid "Message"
@@ -5063,6 +5123,9 @@ msgstr ""
 msgid "No run is behind this one."
 msgstr ""
 
+msgid "No run recalls these any more. Restore one to use it again."
+msgstr ""
+
 msgid "No runtimes are available right now."
 msgstr ""
 
@@ -5261,7 +5324,7 @@ msgstr ""
 msgid "Notes"
 msgstr ""
 
-msgid "Notes your Copilot keeps about you. Only you can see them."
+msgid "Notes your Copilot keeps about you, and what it learned from your feedback. Only you can see them."
 msgstr ""
 
 msgid "Nothing found"
@@ -5376,6 +5439,9 @@ msgid "Off: documents shared with the whole organisation are shown only to peopl
 msgstr ""
 
 msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
+msgid "Off: no agent and no Copilot learns, whatever an agent's own switch says. What was already learned stays."
 msgstr ""
 
 msgid "Office"
@@ -5972,10 +6038,16 @@ msgstr ""
 msgid "Proposal"
 msgstr ""
 
+msgid "Proposals"
+msgstr ""
+
 msgid "Propose again"
 msgstr ""
 
 msgid "Proposed a change"
+msgstr ""
+
+msgid "Proposed lessons"
 msgstr ""
 
 msgid "Proposed rules"
@@ -7733,6 +7805,12 @@ msgstr ""
 msgid "The agent isn't reachable right now. Your message wasn't sent – try again in a moment."
 msgstr ""
 
+msgid "The agent learns from outcomes"
+msgstr ""
+
+msgid "The agent no longer learns from outcomes"
+msgstr ""
+
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
 
@@ -8198,7 +8276,7 @@ msgstr ""
 msgid "This agent has not run yet. Its runs will appear here."
 msgstr ""
 
-msgid "This agent hasn't written any memories yet."
+msgid "This agent hasn't noted or learned anything yet. What it learns from your feedback shows up here."
 msgstr ""
 
 msgid "This agent is archived."
@@ -9320,6 +9398,12 @@ msgstr ""
 msgid "What this role is for"
 msgstr ""
 
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees their Copilot's under Notes."
+msgstr ""
+
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -9381,6 +9465,9 @@ msgid "Whose access is this?"
 msgstr ""
 
 msgid "Why this change, for whoever reads the history"
+msgstr ""
+
+msgid "Why:"
 msgstr ""
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
@@ -9618,6 +9705,9 @@ msgid "Your company"
 msgstr ""
 
 msgid "Your company as a living floor — each department a room."
+msgstr ""
+
+msgid "Your Copilot hasn't noted anything about you yet."
 msgstr ""
 
 msgid "Your dashboard could not be loaded."

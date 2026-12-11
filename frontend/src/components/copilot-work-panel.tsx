@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { CopilotSkillsTab } from "@/components/copilot-skills-tab";
+import { MemoryPanel } from "@/components/memory-panel";
 import { NeedsMeWidgetBody } from "@/components/dashboard/widgets/needs-me-widget";
 import { RunStepTimeline } from "@/components/run-step-timeline";
 import {
@@ -25,7 +26,9 @@ import {
   useCopilotDelegations,
   useCopilotNotes,
   useCopilotProfile,
+  useCopilotNoteAction,
   useDeleteCopilotNote,
+  useUpdateCopilotNote,
   useEndFollowup,
   useFollowups,
   useResponsibilities,
@@ -315,27 +318,47 @@ function ScheduledTab() {
 
 function NotesTab() {
   const t = useT();
-  const { data: notes = [] } = useCopilotNotes();
+  const { data: notes, isLoading } = useCopilotNotes();
   const del = useDeleteCopilotNote();
+  const update = useUpdateCopilotNote();
+  const restore = useCopilotNoteAction("restore");
+  const accept = useCopilotNoteAction("accept");
+  const reject = useCopilotNoteAction("reject");
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  /** One note's action; its buttons wait until it is done. */
+  function run(
+    action: { mutate: (id: string, options: { onSettled: () => void }) => void },
+    id: string,
+  ) {
+    setBusyId(id);
+    action.mutate(id, { onSettled: () => setBusyId(null) });
+  }
+
   return (
     <div className="space-y-2 p-3">
       <p className="text-xs text-muted-foreground">
         {t(
-          "Notes your Copilot keeps about you. Only you can see them.",
-          "Notizen, die dein Copilot über dich führt. Nur du siehst sie.",
+          "Notes your Copilot keeps about you, and what it learned from your feedback. Only you can see them.",
+          "Notizen, die dein Copilot über dich führt, und was er aus deinem Feedback gelernt hat. Nur du siehst sie.",
         )}
       </p>
-      {notes.map((n) => (
-        <div
-          key={n.id}
-          className="flex items-start gap-2 rounded-md border border-border p-2 text-sm"
-        >
-          <span className="min-w-0 flex-1 whitespace-pre-wrap">{n.content}</span>
-          <Button size="sm" variant="ghost" onClick={() => del.mutate(n.id)}>
-            {t("Delete", "Löschen")}
-          </Button>
-        </div>
-      ))}
+      <MemoryPanel
+        bare
+        records={notes}
+        isLoading={isLoading}
+        mayManage
+        onDelete={(id) => run(del, id)}
+        onEdit={(id, content) => update.mutateAsync({ id, content })}
+        onRestore={(id) => run(restore, id)}
+        onAccept={(id) => run(accept, id)}
+        onReject={(id) => run(reject, id)}
+        busyId={busyId}
+        emptyLabel={t(
+          "Your Copilot hasn't noted anything about you yet.",
+          "Dein Copilot hat sich noch nichts über dich gemerkt.",
+        )}
+      />
     </div>
   );
 }

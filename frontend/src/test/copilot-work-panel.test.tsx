@@ -1,11 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   setState: vi.fn(),
   endFollowup: vi.fn(),
   deleteNote: vi.fn(),
+  updateNote: vi.fn(),
+  restoreNote: vi.fn(),
+  acceptNote: vi.fn(),
+  rejectNote: vi.fn(),
   pause: vi.fn(),
   resume: vi.fn(),
   cancelRun: vi.fn(),
@@ -67,9 +71,41 @@ vi.mock("@/lib/hooks-copilot", () => ({
     data: [{ id: "run-1", agentId: "x", state: "running", steps: 1, toolCalls: [] }],
   }),
   useCopilotNotes: () => ({
-    data: [{ id: "n1", content: "Prefers short answers", createdAt: "2026-10-01T00:00:00Z" }],
+    data: [
+      { id: "n1", content: "Prefers short answers", createdAt: "2026-10-01T00:00:00Z" },
+      {
+        id: "n2",
+        content: "Confirm the meeting room before booking.",
+        createdAt: "2026-10-02T00:00:00Z",
+        origin: "learned",
+        status: "approved",
+        archived: false,
+      },
+      {
+        id: "n3",
+        content: "Ask before sending mail on my behalf.",
+        createdAt: "2026-10-03T00:00:00Z",
+        origin: "learned",
+        status: "pending",
+        archived: false,
+      },
+      {
+        id: "n4",
+        content: "Uses the old calendar.",
+        createdAt: "2026-09-01T00:00:00Z",
+        origin: "agent",
+        status: "approved",
+        archived: true,
+      },
+    ],
+    isLoading: false,
   }),
   useDeleteCopilotNote: () => ({ mutate: m.deleteNote, isPending: false }),
+  useUpdateCopilotNote: () => ({ mutateAsync: m.updateNote, isPending: false }),
+  useCopilotNoteAction: (action: "restore" | "accept" | "reject") => ({
+    mutate: { restore: m.restoreNote, accept: m.acceptNote, reject: m.rejectNote }[action],
+    isPending: false,
+  }),
 }));
 
 vi.mock("@/lib/hooks", () => ({
@@ -191,8 +227,44 @@ describe("CopilotWorkPanel", () => {
     wrap(<CopilotWorkPanel />);
     openTab(/notes/i);
     expect(screen.getByText(/Only you can see them/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(m.deleteNote).toHaveBeenCalledWith("n1");
+    const first = screen.getByText("Prefers short answers").closest("li") as HTMLElement;
+    fireEvent.click(within(first).getByRole("button", { name: "Delete" }));
+    expect(m.deleteNote).toHaveBeenCalledWith("n1", expect.anything());
+  });
+
+  it("notes tab marks learned notes and lets the member decide a proposal", () => {
+    // The note's buttons wait while its action runs; this one is done at once.
+    m.acceptNote.mockImplementation((_id: string, o: { onSettled: () => void }) => o.onSettled());
+    wrap(<CopilotWorkPanel />);
+    openTab(/notes/i);
+    const learned = screen
+      .getByText("Confirm the meeting room before booking.")
+      .closest("li") as HTMLElement;
+    expect(within(learned).getByText("Learned")).toBeInTheDocument();
+    const proposals = screen.getByRole("region", { name: "Proposals" });
+    expect(
+      within(proposals).getByText("Ask before sending mail on my behalf."),
+    ).toBeInTheDocument();
+    fireEvent.click(within(proposals).getByRole("button", { name: "Accept" }));
+    expect(m.acceptNote).toHaveBeenCalledWith("n3", expect.anything());
+    fireEvent.click(within(proposals).getByRole("button", { name: "Discard" }));
+    expect(m.rejectNote).toHaveBeenCalledWith("n3", expect.anything());
+  });
+
+  it("notes tab rewords a note and restores an archived one", () => {
+    m.updateNote.mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel />);
+    openTab(/notes/i);
+    expect(screen.queryByText("Uses the old calendar.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(m.restoreNote).toHaveBeenCalledWith("n4", expect.anything());
+
+    const first = screen.getByText("Prefers short answers").closest("li") as HTMLElement;
+    fireEvent.click(within(first).getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Prefers bullet points" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(m.updateNote).toHaveBeenCalledWith({ id: "n1", content: "Prefers bullet points" });
   });
 
   it("waiting tab never renders the unscoped queue before the profile is known", () => {
