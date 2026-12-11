@@ -29,6 +29,7 @@ from oc8.guardrails.evaluate import (
 from oc8.guardrails.facts import CallFacts, call_facts, field_key
 from oc8.guardrails.model import (
     STATE_RANK,
+    ActionKind,
     BasicSetting,
     CheckPath,
     FieldRef,
@@ -997,9 +998,9 @@ def test_specificity_of_an_own_action_is_above_a_tool_row() -> None:
 
 def test_rule_applies_to_an_own_action() -> None:
     r = rule("o", OWN, "auto")
-    kinds = frozenset({"change", "write"})
+    kinds: frozenset[ActionKind] = frozenset({"change", "write"})
     known = frozenset({CONFIRM.id})
-    base = {"connection": "odoo", "tool": "call_method", "kinds": kinds}
+    base: dict[str, Any] = {"connection": "odoo", "tool": "call_method", "kinds": kinds}
     assert rule_applies(r, **base, own_actions=known, known_own=known)
     assert not rule_applies(r, **base, own_actions=frozenset(), known_own=known)
     # An own action the set does not know applies by connection and tool.
