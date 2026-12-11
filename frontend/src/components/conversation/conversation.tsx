@@ -1334,9 +1334,11 @@ function ConversationBody(props: ConversationProps) {
         data-testid="conversation-scroller"
         className={cn("min-h-0 flex-1 overflow-y-auto", full ? "px-4 py-6 md:px-6" : "px-3 py-4")}
       >
+        {/* The readable column: 50rem is ~720 px at the desktop's 90 % root
+            (spec §6), the composer below keeps the same width. */}
         <div
           ref={contentRef}
-          className={cn("mx-auto w-full max-w-[47.5rem]", full ? "space-y-6" : "space-y-4")}
+          className={cn("mx-auto w-full max-w-[50rem]", full ? "space-y-6" : "space-y-4")}
         >
           {hasOlder && onLoadOlder && !conv.isLoading && (
             <div className="flex justify-center">
@@ -1425,7 +1427,7 @@ function ConversationBody(props: ConversationProps) {
       <div
         ref={composerArea}
         className={cn(
-          "relative mx-auto w-full max-w-[47.5rem]",
+          "relative mx-auto w-full max-w-[50rem]",
           // Clear of the home indicator and, on iOS, the keyboard. With a phone's
           // keyboard open the shell zeroes --composer-pad (lib/mobile-shell.ts).
           full

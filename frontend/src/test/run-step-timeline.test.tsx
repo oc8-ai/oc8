@@ -94,8 +94,49 @@ describe("RunStepTimeline", () => {
       />,
       { wrapper },
     );
+    // Technical, so behind the closed "Details" row.
+    await screen.findByText("Looked up deals");
+    expect(screen.queryByTestId("run-preparation")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     const line = await screen.findByTestId("run-preparation");
     expect(line).toHaveTextContent("Preparation 2.3s (knowledge search 1.9s)");
+  });
+
+  it("keeps token numbers behind Details and says each step in plain words", async () => {
+    vi.mocked(api.get).mockResolvedValue(catalogue);
+    render(
+      <RunStepTimeline
+        run={run({
+          stepTimings: [
+            { step: 1, stepWallMs: 1200, tokensIn: 7214, tokensOut: 2098, maxTokens: 16384 },
+            { step: 2, stepWallMs: 800, tokensIn: 14313, tokensOut: 152, maxTokens: 16384 },
+          ],
+        })}
+        defaultOpen
+        variant="cards"
+      />,
+      { wrapper },
+    );
+    // The step: what happened, then where and how long on its own line.
+    const label = await screen.findByText("Looked up deals");
+    expect(label.parentElement).toHaveTextContent("Looked up dealsodoo · 1.2s");
+    expect(screen.queryByText(/7,214|7\.214/)).toBeNull();
+    expect(screen.queryByText(/budget/i)).toBeNull();
+    expect(screen.queryByText(/^Step 1$/)).toBeNull();
+
+    const details = screen.getByRole("button", { name: "Details" });
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("run-model-steps")).toHaveTextContent(/7,214 in/);
+    expect(screen.getByTestId("run-model-steps")).toHaveTextContent(/budget 16,384/);
+  });
+
+  it("shows no Details row for a run that recorded nothing technical", async () => {
+    vi.mocked(api.get).mockResolvedValue(catalogue);
+    render(<RunStepTimeline run={run()} defaultOpen />, { wrapper });
+    await screen.findByText("Looked up deals");
+    expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
   });
 
   it("stays quiet about a preparation too short to matter or never recorded", async () => {

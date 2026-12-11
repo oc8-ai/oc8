@@ -113,7 +113,9 @@ vi.mock("@/lib/hooks", () => ({
 }));
 
 vi.mock("@/components/run-step-timeline", () => ({
-  RunStepTimeline: () => <div data-testid="timeline" />,
+  RunStepTimeline: ({ variant }: { variant?: string }) => (
+    <div data-testid="timeline" data-variant={variant ?? "list"} />
+  ),
 }));
 
 vi.mock("@/components/dashboard/widgets/needs-me-widget", () => ({
@@ -214,6 +216,14 @@ describe("CopilotWorkPanel", () => {
     expect(m.pause).toHaveBeenCalledTimes(1);
     expect(m.cancelRun).toHaveBeenCalledTimes(1);
     expect(m.setState).not.toHaveBeenCalled();
+  });
+
+  it("shows a delegated run as plain-word step cards, numbers behind Details", () => {
+    wrap(<CopilotWorkPanel />);
+    // The cards variant: one card per step, token counts in its Details row
+    // (run-step-timeline.test.tsx covers what the variant renders).
+    expect(screen.getByTestId("timeline")).toHaveAttribute("data-variant", "cards");
+    expect(screen.queryByText(/Eingabe|budget/i)).toBeNull();
   });
 
   it("waiting tab scopes the queue to the Copilot agent", () => {

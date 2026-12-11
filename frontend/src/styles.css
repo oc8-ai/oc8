@@ -144,6 +144,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-status-running: var(--status-running);
+  --color-status-success: var(--status-success);
   --color-status-warning: var(--status-warning);
   --color-status-error: var(--status-error);
   --color-status-paused: var(--status-paused);
@@ -165,29 +166,33 @@
      doesn't define (destructive, chart-3+, sidebar-*) keeps its prior
      value, adjusted only where it visibly clashed with the new palette. */
   --radius: 0.875rem; /* 14px, doc: --radius */
-  /* oc8 light theme */
-  --background: #f6f8fa; /* doc: --background */
-  --foreground: #0b1020; /* doc: --foreground */
+  /* oc8 light theme. Background, surface-2, border and the two text
+     colours carry the slight blue tint the member approved on 2026-12-11
+     (agent-control spec §6, "Neu mit Blaustich"), not the brand sheet's
+     original #f6f8fa / #eef1f6 / #0b1020 / #6b7280. */
+  --background: #f5f7fb;
+  --foreground: #1c2230;
   --panel: #ffffff; /* doc: --surface / --card */
   --card: #ffffff;
-  --card-foreground: #0b1020;
+  --card-foreground: #1c2230;
   --popover: #ffffff;
-  --popover-foreground: #0b1020;
+  --popover-foreground: #1c2230;
   --primary: #286bff; /* doc: --primary, same both themes */
   --primary-foreground: #ffffff; /* doc: --btn-primary-fg (light) */
-  --secondary: #eef1f6; /* doc: --secondary / --muted / --accent share one value */
-  --secondary-foreground: #0b1020;
-  --muted: #eef1f6;
-  --muted-foreground: #6b7280; /* doc: --slate / --muted-foreground */
-  --accent: #eef1f6;
-  --accent-foreground: #0b1020;
+  --secondary: #edf1f8; /* surface-2; --secondary / --muted / --accent share one value */
+  --secondary-foreground: #1c2230;
+  --muted: #edf1f8;
+  --muted-foreground: #5b6475;
+  --accent: #edf1f8;
+  --accent-foreground: #1c2230;
   --destructive: oklch(0.58 0.22 25);
   --destructive-foreground: oklch(0.98 0.01 240);
-  --border: rgba(11, 16, 32, 0.1); /* doc: --border / --input */
-  --input: rgba(11, 16, 32, 0.1);
+  --border: rgba(20, 40, 90, 0.1);
+  --input: rgba(20, 40, 90, 0.1);
   --ring: #7a4dff; /* doc: --ring, same both themes */
   --status-running: #20d4bf; /* doc: Mint -- "success and positive deltas only" */
   --status-warning: #ff9a3c; /* doc: Orange */
+  --status-success: #1c7a4a; /* a done step's tick: readable (AA) on white and surface-2 */
   --status-error: oklch(0.58 0.22 25);
   --status-paused: oklch(0.65 0.02 250);
   --status-waiting-for-task: #35d46a; /* doc: not in the brand sheet's 6-color palette -- a grass-green sibling of Mint (hue 140 vs Mint's 173), kept distinct so "waiting" and "running" dots don't read as the same status */
@@ -196,42 +201,47 @@
   --chart-3: #ff9a3c;
   --chart-4: oklch(0.58 0.22 25);
   --chart-5: #7a4dff;
-  --sidebar: #f6f8fa;
-  --sidebar-foreground: #0b1020;
+  --sidebar: #f5f7fb;
+  --sidebar-foreground: #1c2230;
   --sidebar-primary: #286bff;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #eef1f6;
-  --sidebar-accent-foreground: #0b1020;
-  --sidebar-border: rgba(11, 16, 32, 0.1);
+  --sidebar-accent: #edf1f8;
+  --sidebar-accent-foreground: #1c2230;
+  --sidebar-border: rgba(20, 40, 90, 0.1);
   --sidebar-ring: #7a4dff;
   --dot-grid-color: rgba(11, 16, 32, 0.08); /* doc: --dot-grid-color (light) */
 }
 
 .dark {
-  /* oc8 Brand Style Sheet v1.0, section 03 (Theme tokens), dark column. */
-  --background: #060b14; /* doc: Deep Navy */
-  --foreground: #f6f8fa; /* doc: Off White */
-  --panel: #0e1220; /* doc: Surface */
-  --card: #0e1220;
-  --card-foreground: #f6f8fa;
-  --popover: #0e1220;
-  --popover-foreground: #f6f8fa;
+  /* Dark: a grey with a slight blue tint (member-approved 2026-12-11,
+     agent-control spec §6, "Neu mit Blaustich") in place of the brand
+     sheet's Deep Navy #060b14 / Surface #0e1220 / #141827 -- lighter, calmer
+     to read for long; brand blue stays the accent. Foreground is a softer
+     off-white than the sheet's #f6f8fa. */
+  --background: #1b1f27;
+  --foreground: #ebedf2;
+  --panel: #252a34; /* surface */
+  --card: #252a34;
+  --card-foreground: #ebedf2;
+  --popover: #252a34;
+  --popover-foreground: #ebedf2;
   --primary: #286bff; /* doc: Electric Blue, same both themes */
   --primary-foreground: #0b0d18; /* doc: --btn-primary-fg (dark) */
-  --secondary: #141827; /* doc: --secondary / --muted / --accent share one value */
-  --secondary-foreground: #f6f8fa;
-  --muted: #141827;
-  --muted-foreground: #8a94a6; /* doc: Slate */
-  --accent: #141827;
-  --accent-foreground: #f6f8fa;
+  --secondary: #2e3440; /* surface-2; --secondary / --muted / --accent share one value */
+  --secondary-foreground: #ebedf2;
+  --muted: #2e3440;
+  --muted-foreground: #a2a9b8;
+  --accent: #2e3440;
+  --accent-foreground: #ebedf2;
   --destructive: oklch(0.65 0.22 25);
   --destructive-foreground: oklch(0.98 0 0);
-  --border: rgba(255, 255, 255, 0.08); /* doc: --border / --input */
-  --input: rgba(255, 255, 255, 0.08);
+  --border: rgba(160, 180, 255, 0.1);
+  --input: rgba(160, 180, 255, 0.1);
   --ring: #7a4dff; /* doc: Purple */
   --status-running: #20d4bf; /* doc: Mint -- "success and positive deltas only" */
   --status-warning: #ff9a3c; /* doc: Orange */
-  --status-error: oklch(0.65 0.22 25);
+  --status-success: #6fdcb4; /* a done step's tick, see the light value */
+  --status-error: oklch(0.72 0.17 25); /* lifted a little: AA on the surface #252a34 */
   --status-paused: oklch(0.6 0 0);
   --status-waiting-for-task: #35d46a; /* doc: see light-theme comment above */
   --chart-1: #286bff;
@@ -239,13 +249,13 @@
   --chart-3: #ff9a3c;
   --chart-4: oklch(0.65 0.22 25);
   --chart-5: #7a4dff;
-  --sidebar: #060b14;
-  --sidebar-foreground: #f6f8fa;
+  --sidebar: #1b1f27;
+  --sidebar-foreground: #ebedf2;
   --sidebar-primary: #286bff;
   --sidebar-primary-foreground: #0b0d18;
-  --sidebar-accent: #141827;
-  --sidebar-accent-foreground: #f6f8fa;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-accent: #2e3440;
+  --sidebar-accent-foreground: #ebedf2;
+  --sidebar-border: rgba(160, 180, 255, 0.1);
   --sidebar-ring: #7a4dff;
   --dot-grid-color: rgba(255, 255, 255, 0.06); /* doc: --dot-grid-color (dark) */
 }
@@ -425,6 +435,138 @@
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--muted-foreground);
+}
+
+/* The chat's reading scale (agent-control spec §6): 16 px body text on a
+   desktop, scaling down with the window to 14.5 px on a phone. In px on
+   purpose -- not rem -- so the desktop's 90 % app density (the `html` rule)
+   does not shrink the one place people read at length. Headings and spacing
+   are in em, so they scale with it. */
+@utility text-chat {
+  font-size: clamp(14.5px, 0.35vw + 13px, 16px);
+  line-height: 1.7;
+}
+
+/* A chat answer's markdown (ChatMarkdown with `reading`): the reading scale,
+   ~14 px between blocks, Inter headings (not the app's Space Grotesk), and
+   calm tables, code, lists and quotes -- the member-approved demo of
+   2026-12-11. */
+@utility chat-prose {
+  font-size: clamp(14.5px, 0.35vw + 13px, 16px);
+  line-height: 1.7;
+  color: var(--foreground);
+  --chat-link: #1d4fc4;
+  .dark & {
+    /* Brand blue on the dark surface is under AA for text; links lighten. */
+    --chat-link: #8fb3ff;
+  }
+  & > * + * {
+    margin-top: 0.875em;
+  }
+  & :is(h1, h2, h3, h4) {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.35;
+  }
+  & h1 {
+    font-size: 1.5em;
+  }
+  & h2 {
+    font-size: 1.35em;
+  }
+  & h3 {
+    font-size: 1.1em;
+  }
+  & h4 {
+    font-size: 1em;
+  }
+  & > :is(h1, h2, h3, h4):not(:first-child) {
+    margin-top: 1.3em;
+  }
+  & > :is(h1, h2, h3, h4) + * {
+    margin-top: 0.35em;
+  }
+  & strong {
+    font-weight: 600;
+  }
+  & :is(ul, ol) {
+    padding-left: 1.3em;
+  }
+  & ul {
+    list-style: disc;
+  }
+  & ol {
+    list-style: decimal;
+  }
+  & li + li {
+    margin-top: 0.25em;
+  }
+  & li > :is(ul, ol) {
+    margin-top: 0.25em;
+  }
+  & li::marker {
+    color: var(--muted-foreground);
+  }
+  & :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    background: var(--muted);
+    padding: 0.1em 0.35em;
+    border-radius: 5px;
+  }
+  & pre,
+  & pre code,
+  & .shiki {
+    font-size: 0.85rem;
+    line-height: 1.6;
+  }
+  & blockquote {
+    border-left: 3px solid var(--border);
+    padding-left: 1em;
+    color: var(--muted-foreground);
+  }
+  & hr {
+    border-top: 1px solid var(--border);
+  }
+  & a.text-primary,
+  & span.text-primary {
+    color: var(--chat-link);
+  }
+  /* A table (ChatMarkdown wraps each in .chat-table): a rounded card that
+     scrolls sideways inside itself instead of breaking every word. */
+  & .chat-table {
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    overflow-wrap: normal;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  & .chat-table table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.95em;
+    line-height: 1.5;
+  }
+  & th {
+    text-align: left;
+    font-weight: 600;
+    font-size: 0.85em;
+    color: var(--muted-foreground);
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  & td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  & tbody tr:last-child td {
+    border-bottom: 0;
+  }
 }
 
 /* Spring motion. `--ease-spring` overshoots a few percent (about 450 ms);
@@ -718,7 +860,7 @@
    animate (never the settled text), and never layout. Reduced motion: a still
    dot and words that simply appear. */
 @utility stream-tail {
-  & > :last-child:not(ul, ol, pre, table, hr)::after,
+  & > :last-child:not(ul, ol, pre, table, hr, .chat-table)::after,
   & > :is(ul, ol):last-child > li:last-child::after {
     content: "";
     display: inline-block;

@@ -677,7 +677,7 @@ export function Composer(props: ComposerProps) {
       <div
         ref={card}
         className={cn(
-          "relative rounded-lg border border-border bg-card p-2 focus-within:ring-2 focus-within:ring-ring",
+          "relative rounded-3xl border border-border bg-card px-3 py-2 shadow-lg shadow-black/10 focus-within:ring-2 focus-within:ring-ring",
           dragging && "ring-2 ring-ring",
         )}
         onPointerDownCapture={(e) => {
@@ -796,7 +796,7 @@ export function Composer(props: ComposerProps) {
               onKeyDown={onKeyDown}
               onPaste={onPaste}
               className={cn(
-                "edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-base outline-none md:text-sm placeholder:text-muted-foreground",
+                "edition-accent-focus text-chat max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground",
                 // Room for the dictation and send buttons beside the line.
                 // The same line height in both states, so the text stays put.
                 isMobile && "py-2",
