@@ -133,12 +133,15 @@ class _Model:
     local_only: bool
 
 
-async def _learning_model(db: AsyncSession, *, agent: m.Agent, run: m.AgentRun) -> _Model | None:
+async def _learning_model(
+    db: AsyncSession, *, agent: m.Agent, run: m.AgentRun, local_only: bool = False
+) -> _Model | None:
     """The model to ask, or None when there is none the call may go to: an
-    agent kept local, or a run that read restricted material, without a
-    local model."""
+    agent kept local, a run that read restricted material, or a caller
+    handing over local-only material (`local_only`), without a local model."""
     local_only = (
-        bool((run.context or {}).get("contains_restricted"))
+        local_only
+        or bool((run.context or {}).get("contains_restricted"))
         or await live_model_locality(db, agent) == "local"
         or await agent_dispatches_locally(db, tenant_id=agent.tenant_id, agent=agent)
     )
@@ -163,15 +166,23 @@ def _params(provider: str) -> ModelParams:
 
 
 async def ask_learning_model(
-    db: AsyncSession, *, agent: m.Agent, run: m.AgentRun, messages: list[NeutralMessage]
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    run: m.AgentRun,
+    messages: list[NeutralMessage],
+    local_only: bool = False,
 ) -> CompletionResult | None:
     """One learning call about `run`, or None when it is not made or fails.
 
     The caller has checked `learning_allowed`. Here: a model the call may go
     to, then one unit of the daily cap, then the call, metered. A failure is
     logged by type only (a provider's message may quote the prompt). The cap
-    is charged before the call and kept whatever the call does."""
-    choice = await _learning_model(db, agent=agent, run=run)
+    is charged before the call and kept whatever the call does.
+
+    `local_only`: the messages carry material only a local model may read
+    (a note written on a local model) -- the call goes local or not at all."""
+    choice = await _learning_model(db, agent=agent, run=run, local_only=local_only)
     if choice is None:
         logger.info("learning: no local model for agent %s; nothing asked", agent.id)
         return None

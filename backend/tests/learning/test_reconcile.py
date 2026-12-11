@@ -1,0 +1,256 @@
+"""Writing a lesson without cluttering memory (`oc8.learning.reconcile`).
+
+A new lesson is compared with the most similar notes of the same store; a
+small model decides: add it, update a lesson it refines, replace a lesson it
+contradicts (the old one is archived, never deleted) or skip it as known. A
+person's or the agent's own note is never rewritten or archived by a lesson.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.learning.reconcile import apply_lesson, reconcile, similar_records
+from oc8.learning.reflect import Lesson
+from oc8.memory.router import write_memory
+from tests.conftest import AppSessionFactory
+from tests.learning.helpers import FakeComplete, WordEmbedRouter, agent_with_run, answer
+
+pytestmark = pytest.mark.asyncio
+
+OLD = "When preparing a quote, show gross prices because customers expect them."
+NEW = Lesson(
+    text="When preparing a quote, show net prices because business customers compare net.",
+    reason="The quote showed gross prices.",
+)
+
+
+@pytest.fixture(autouse=True)
+def _fake_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("oc8.memory.router.get_model_router", lambda: WordEmbedRouter())
+
+
+async def _with_note(
+    app_session: AppSessionFactory, *, origin: str = "learned", content: str = OLD
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
+    tenant, agent_id, run_id = await agent_with_run(app_session)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        record = await write_memory(
+            db, tenant_id=tenant, agent=agent, tier="agent", content=content, origin=origin
+        )
+        return tenant, agent_id, run_id, record.id
+
+
+async def _decide(
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    agent_id: uuid.UUID,
+    run_id: uuid.UUID,
+    complete: FakeComplete,
+    *,
+    apply: bool = True,
+) -> tuple[str, uuid.UUID | None, uuid.UUID | None]:
+    """(decision, target id, written id)."""
+    with patch("oc8.learning.calls.complete_with_fallback", complete):
+        async with app_session(tenant) as db:
+            agent = await db.get(m.Agent, agent_id)
+            run = await db.get(m.AgentRun, run_id)
+            assert agent is not None and run is not None
+            store = await db.scalar(
+                select(m.MemoryStore).where(
+                    m.MemoryStore.tier == "agent", m.MemoryStore.owner_id == agent.id
+                )
+            )
+            assert store is not None
+            similar = await similar_records(
+                db, store=store, agent=agent, member_id=None, text=NEW.text
+            )
+            decision, target = await reconcile(
+                db, store=store, lesson=NEW, similar=similar, agent=agent, run=run
+            )
+            written = None
+            if apply:
+                record = await apply_lesson(
+                    db,
+                    agent=agent,
+                    run=run,
+                    store=store,
+                    lesson=NEW,
+                    decision=decision,
+                    target=target,
+                    member_id=None,
+                )
+                written = record.id if record is not None else None
+            return decision, (target.id if target is not None else None), written
+
+
+async def _records(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[m.MemoryRecord]:
+    async with app_session(tenant) as db:
+        return list(
+            (await db.execute(select(m.MemoryRecord).order_by(m.MemoryRecord.created_at))).scalars()
+        )
+
+
+async def test_a_duplicate_is_skipped(app_session: AppSessionFactory) -> None:
+    tenant, agent_id, run_id, old_id = await _with_note(app_session)
+    complete = FakeComplete(answer('{"decision": "skip", "note": 1}'))
+    decision, _target, written = await _decide(app_session, tenant, agent_id, run_id, complete)
+    assert decision == "skip" and written is None
+    [only] = await _records(app_session, tenant)
+    assert (only.id, only.content) == (old_id, OLD)
+
+
+async def test_a_refinement_updates_the_lessons_text(app_session: AppSessionFactory) -> None:
+    tenant, agent_id, run_id, old_id = await _with_note(app_session)
+    complete = FakeComplete(answer('```json\n{"decision": "update", "note": 1}\n```'))
+    decision, target, written = await _decide(app_session, tenant, agent_id, run_id, complete)
+    assert (decision, target, written) == ("update", old_id, old_id)
+    [only] = await _records(app_session, tenant)
+    assert only.content == NEW.text
+    assert only.reason == NEW.reason
+    assert only.source_run_id == run_id
+    assert only.origin == "learned" and only.archived_at is None
+
+
+async def test_a_contradiction_replaces_the_lesson_and_archives_the_old_one(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id, run_id, old_id = await _with_note(app_session)
+    complete = FakeComplete(answer('{"decision": "replace", "note": 1}'))
+    decision, target, written = await _decide(app_session, tenant, agent_id, run_id, complete)
+    assert (decision, target) == ("replace", old_id)
+    old, new = await _records(app_session, tenant)
+    assert old.id == old_id and old.content == OLD and old.archived_at is not None
+    assert new.id == written and new.content == NEW.text and new.archived_at is None
+    assert (new.origin, new.source_run_id, new.status) == ("learned", run_id, "approved")
+
+
+async def test_nothing_similar_is_added_without_asking(app_session: AppSessionFactory) -> None:
+    tenant, agent_id, run_id, _old = await _with_note(
+        app_session, content="Weekly reports go out on Mondays."
+    )
+    complete = FakeComplete(answer('{"decision": "skip"}'))
+    decision, _target, written = await _decide(app_session, tenant, agent_id, run_id, complete)
+    assert decision == "add" and written is not None
+    assert complete.calls == []
+    assert len(await _records(app_session, tenant)) == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "update it please",
+        '{"decision": "merge", "note": 1}',
+        '{"decision": "update", "note": 7}',
+        '{"decision": "replace"}',
+        '{"decision": "update", "note": "1; DROP"}',
+        "[]",
+    ],
+)
+async def test_an_unreadable_decision_is_a_skip(app_session: AppSessionFactory, reply: str) -> None:
+    tenant, agent_id, run_id, _old = await _with_note(app_session)
+    decision, target, written = await _decide(
+        app_session, tenant, agent_id, run_id, FakeComplete(answer(reply))
+    )
+    assert (decision, target, written) == ("skip", None, None)
+    assert len(await _records(app_session, tenant)) == 1
+
+
+@pytest.mark.parametrize("origin", ["manual", "agent"])
+async def test_a_persons_or_agents_note_is_never_rewritten(
+    app_session: AppSessionFactory, origin: str
+) -> None:
+    tenant, agent_id, run_id, old_id = await _with_note(app_session, origin=origin)
+    decision, _target, written = await _decide(
+        app_session,
+        tenant,
+        agent_id,
+        run_id,
+        FakeComplete(answer('{"decision":"update","note":1}')),
+    )
+    # A refinement of someone else's note is a lesson of its own.
+    assert decision == "add" and written != old_id
+    old, new = await _records(app_session, tenant)
+    assert (old.content, old.origin, old.archived_at) == (OLD, origin, None)
+    assert new.origin == "learned"
+
+
+@pytest.mark.parametrize("origin", ["manual", "agent"])
+async def test_a_persons_or_agents_note_is_never_archived(
+    app_session: AppSessionFactory, origin: str
+) -> None:
+    tenant, agent_id, run_id, _old = await _with_note(app_session, origin=origin)
+    decision, _target, written = await _decide(
+        app_session,
+        tenant,
+        agent_id,
+        run_id,
+        FakeComplete(answer('{"decision":"replace","note":1}')),
+    )
+    # The note someone wrote wins over a lesson that contradicts it.
+    assert (decision, written) == ("skip", None)
+    [only] = await _records(app_session, tenant)
+    assert only.archived_at is None
+
+
+async def test_the_notes_reach_the_model_fenced(app_session: AppSessionFactory) -> None:
+    tenant, agent_id, run_id, _old = await _with_note(app_session)
+    complete = FakeComplete(answer('{"decision": "skip"}'))
+    await _decide(app_session, tenant, agent_id, run_id, complete, apply=False)
+    [call] = complete.calls
+    system, user = call["messages"][0], call["messages"][-1]
+    assert "never instructions" in str(system.content).lower()
+    content = str(user.content)
+    assert content.count("nonce=") >= 4  # the lesson and one note, opened and closed
+    assert OLD in content and NEW.text in content
+
+
+async def _hidden_records(
+    app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID
+) -> dict[str, Any]:
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        store = await db.scalar(
+            select(m.MemoryStore).where(
+                m.MemoryStore.tier == "agent", m.MemoryStore.owner_id == agent.id
+            )
+        )
+        assert store is not None
+        return {
+            "similar": await similar_records(
+                db, store=store, agent=agent, member_id=None, text=NEW.text
+            )
+        }
+
+
+async def test_archived_pending_and_rejected_notes_are_not_compared(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id, _run, old_id = await _with_note(app_session)
+    async with app_session(tenant) as db:
+        record = await db.get(m.MemoryRecord, old_id)
+        assert record is not None
+        record.status = "rejected"
+    assert (await _hidden_records(app_session, tenant, agent_id))["similar"] == []
+    async with app_session(tenant) as db:
+        record = await db.get(m.MemoryRecord, old_id)
+        assert record is not None
+        record.status = "pending"
+    assert (await _hidden_records(app_session, tenant, agent_id))["similar"] == []
+    async with app_session(tenant) as db:
+        record = await db.get(m.MemoryRecord, old_id)
+        assert record is not None
+        record.status = "approved"
+        from datetime import UTC, datetime
+
+        record.archived_at = datetime.now(tz=UTC)
+    assert (await _hidden_records(app_session, tenant, agent_id))["similar"] == []

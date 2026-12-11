@@ -8,6 +8,9 @@ handles it:
 * a run ending in a failure the agent caused (`runtime.repository`, the one
   funnel every run passes through on its way to an end).
 
+A bad signal schedules a reflection on its run once committed, a thumbs up a
+check for a corrected success (`learning.reflect`).
+
 Nothing here may break its caller: `record_run_signal` writes in a SAVEPOINT
 and only logs a failure. Rehearsals (test runs) and temporary chats never
 leave a signal -- nothing is learnt from them.
@@ -168,6 +171,11 @@ async def record_run_signal(
                 detail=detail,
                 actor_member_id=actor_member_id,
             )
+            # Imported here: reflecting reaches the memory router and the
+            # chat digest, which this module's callers must not pull in.
+            from oc8.learning.reflect import after_signal
+
+            after_signal(db, run=run, kind=kind, verdict=verdict)
     except Exception:
         logger.warning("learning: could not record %s on run %s", kind, run_id, exc_info=True)
 

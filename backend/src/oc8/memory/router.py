@@ -395,7 +395,8 @@ async def retrieve_context(
         if not selected:
             continue
         recalled.extend(selected)
-        body = "\n".join(f"- {r.content}" for r in selected)
+        # One line per note, so a stored note cannot open a section of its own.
+        body = "\n".join(f"- {' '.join(r.content.split())}" for r in selected)
         sections.append(f"[Memory — {_TIER_LABELS[tier]}]\n{body}")
 
     await _mark_used(tenant_id, [*exclude_ids, *(r.id for r in recalled)])

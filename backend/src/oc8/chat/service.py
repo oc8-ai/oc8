@@ -641,6 +641,13 @@ def _corrected_run(history: list[m.ChatMessage], body: str) -> uuid.UUID | None:
     return run_id if run_id is not None and looks_like_correction(body) else None
 
 
+def _accepted_run(history: list[m.ChatMessage]) -> uuid.UUID | None:
+    """The run of the answer a message that is no correction follows."""
+    from oc8.learning.corrections import previous_answer_run
+
+    return previous_answer_run(history)
+
+
 async def _is_assistant(db: AsyncSession, session: m.ChatSession) -> bool:
     agent = await db.get(m.Agent, session.agent_id)
     return agent is not None and agent.is_tenant_assistant
@@ -1165,11 +1172,12 @@ async def send_message(
     # And the run whose answer this message may correct: a person's own
     # message (not an edit, not an oc8 notice) right after an answer, that
     # reads like a correction. Checked in the background once committed.
-    corrected_run_id = (
-        _corrected_run(history, body)
-        if role == "user" and notice is None and edit_of is None and not session.temporary
-        else None
-    )
+    own_turn = role == "user" and notice is None and edit_of is None and not session.temporary
+    corrected_run_id = _corrected_run(history, body) if own_turn else None
+    # And the run whose answer this message accepts: one that reads like no
+    # correction. If that answer followed a correction, the lesson drawn from
+    # the correction is refined with what worked (`learning.reflect`).
+    accepted_run_id = _accepted_run(history) if own_turn and corrected_run_id is None else None
     # Resolved before `enqueue_run` commits, while the RLS binding still holds.
     audience = await session_audience_or_nobody(
         db, session=session, acting_subject=originating_operator, acting_role=operator_role
@@ -1219,6 +1227,10 @@ async def send_message(
             user_text=redact_text(body),
             actor_member_id=author_member_id,
         )
+    if accepted_run_id is not None:
+        from oc8.learning.reflect import schedule_success_check
+
+        schedule_success_check(tenant_id=tenant_id, run_id=accepted_run_id)
     if role == "followup":
         # Linked so a quiet outcome can take its own prompt back out of the
         # transcript (record_assistant_reply). A user turn's run_id stays NULL.

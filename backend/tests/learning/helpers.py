@@ -87,3 +87,24 @@ async def agent_with_run(
         db.add(run)
         await db.flush()
         return tenant, agent.id, run.id
+
+
+class WordEmbedRouter:
+    """Bag-of-words stand-in for the embedder (`oc8.memory.router`): one
+    bucket per word, so texts sharing words are similar and texts sharing
+    none are orthogonal."""
+
+    async def embed(self, text: str, model: str | None = None, **_: object) -> list[float]:
+        import zlib
+
+        from oc8.models.knowledge import EMBED_DIM
+
+        vec = [0.0] * EMBED_DIM
+        for word in text.lower().split():
+            vec[zlib.crc32(word.strip(".,?!").encode()) % EMBED_DIM] += 1.0
+        if not any(vec):
+            vec[0] = 1.0
+        return vec
+
+    async def cloud_embedding_refusal(self, *_: object, **__: object) -> None:
+        return None

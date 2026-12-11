@@ -318,8 +318,12 @@ class RunRepository:
             # run whichever site ended it. Rehearsals and temporary chats are
             # skipped inside; never fails the transition.
             from oc8.learning.outcomes import record_run_end
+            from oc8.learning.reflect import reflect_at_run_end
 
             await record_run_end(self._s, run)
+            # Signals from while it ran (a tool call rejected mid-run) are
+            # reflected on now that it ended, once this commits.
+            await reflect_at_run_end(self._s, run)
         if dst is RunState.DONE:
             # An unattended run (a trigger's) that ended done is judged, for a
             # sample of them, in the background once this commits.
