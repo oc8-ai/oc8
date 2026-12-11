@@ -527,6 +527,26 @@ describe("draftToGraph", () => {
   });
 });
 
+describe("draftToGraph problems", () => {
+  it("marks a repeat rule whose outcome the stage's kind lacks", () => {
+    const rule = stage("b", "agent", ["a.completed"]);
+    // Written as an approval, then switched to an agent: no 'rejected'.
+    rule.repeat = { backTo: "a", when: "rejected", max: 2 };
+    const { edges } = draftToGraph({ stages: [stage("a"), rule] }, null);
+    const repeat = edges.find((e) => e.id === `repeat:${rule.key}`)!;
+    expect(repeat.kind).toBe("repeat_invalid");
+    expect(disconnect({ stages: [stage("a"), rule] }, repeat.id).draft.stages[1].repeat).toBeNull();
+  });
+
+  it("places stages sharing an id apart", () => {
+    const draft: Draft = { stages: [stage("a"), stage("a"), stage("b")] };
+    for (const layout of [null, { a: { x: 0, y: 0 } }]) {
+      const [p, q] = draftToGraph(draft, layout).nodes.map((n) => n.position);
+      expect(p).not.toEqual(q);
+    }
+  });
+});
+
 describe("autoLayout", () => {
   it("places every stage top to bottom without overlaps", () => {
     const draft: Draft = {

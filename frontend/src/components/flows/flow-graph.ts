@@ -11,6 +11,7 @@ import {
   nextStageId,
   newStageDraft,
   repeatBackToOptions,
+  repeatWhenOptions,
   roundSet,
   stageEdges,
   topoSort,
@@ -50,8 +51,9 @@ export interface GraphEdge {
   sourceHandle: string;
   target: string;
   /** `after`: the target waits for the source. `repeat`: the source's rule
-   *  sends the run back to the target. */
-  kind: "after" | "repeat";
+   *  sends the run back to the target. `repeat_invalid`: such a rule on an
+   *  outcome the source's kind lacks (its kind changed): a problem edge. */
+  kind: "after" | "repeat" | "repeat_invalid";
 }
 
 /** Why a connection or rename is refused, or what a disconnect also did;
@@ -114,7 +116,9 @@ export function graphEdges(stages: StageDraft[]): GraphEdge[] {
         source: s.key,
         sourceHandle: s.repeat.when,
         target: back.key,
-        kind: "repeat" as const,
+        kind: repeatWhenOptions(s.kind).includes(s.repeat.when)
+          ? ("repeat" as const)
+          : ("repeat_invalid" as const),
       },
     ];
   });
@@ -127,12 +131,15 @@ export function draftToGraph(
   draft: Draft,
   layout: Layout | null,
 ): { nodes: GraphNode[]; edges: GraphEdge[] } {
-  let auto: Layout | null = null;
+  let auto: Record<string, Point> | null = null;
+  const placed = new Set<string>();
   const nodes = draft.stages.map((stage, index) => {
-    let position = layout?.[stage.id];
+    // A saved position is the first stage's with that id; a twin gets its own.
+    let position = placed.has(stage.id) ? undefined : layout?.[stage.id];
+    placed.add(stage.id);
     if (!position) {
-      auto ??= autoLayout(draft);
-      position = auto[stage.id];
+      auto ??= autoPositions(draft);
+      position = auto[stage.key];
     }
     return {
       id: stage.key,
@@ -260,7 +267,7 @@ export function disconnect<D extends Draft>(
   const edge = graphEdges(draft.stages).find((e) => e.id === edgeId);
   if (!edge) return { draft };
   const stages = draft.stages.map((s) => {
-    if (edge.kind === "repeat") return s.key === edge.source ? { ...s, repeat: null } : s;
+    if (edge.kind !== "after") return s.key === edge.source ? { ...s, repeat: null } : s;
     if (s.key !== edge.target) return s;
     const source = draft.stages.find((o) => o.key === edge.source)!;
     const entry = `${source.id}.${edge.sourceHandle}`;
@@ -375,8 +382,18 @@ export function renameStage<D extends Draft>(
   return { draft: { ...draft, stages: normalizeDraft(stages) } };
 }
 
-/** Top-to-bottom positions (top-left corners) for every stage, by id. */
+/** Top-to-bottom positions (top-left corners) for every stage, by id; a
+ *  stage sharing an id with an earlier one is left out (`draftToGraph`
+ *  still places it apart, by key). */
 export function autoLayout(draft: Draft): Layout {
+  const byKey = autoPositions(draft);
+  const layout: Layout = {};
+  for (const s of draft.stages) layout[s.id] ??= byKey[s.key];
+  return layout;
+}
+
+/** Top-to-bottom positions (top-left corners) for every stage, by key. */
+function autoPositions(draft: Draft): Record<string, Point> {
   const g = new dagre.graphlib.Graph();
   g.setGraph({ rankdir: "TB", nodesep: 48, ranksep: 72, marginx: 24, marginy: 24 });
   g.setDefaultEdgeLabel(() => ({}));
@@ -386,12 +403,12 @@ export function autoLayout(draft: Draft): Layout {
     if (e.kind === "after") g.setEdge(e.source, e.target);
   }
   dagre.layout(g);
-  const layout: Layout = {};
+  const positions: Record<string, Point> = {};
   for (const s of draft.stages) {
     const n = g.node(s.key);
-    layout[s.id] ??= { x: n.x - NODE_WIDTH / 2, y: n.y - NODE_HEIGHT / 2 };
+    positions[s.key] = { x: n.x - NODE_WIDTH / 2, y: n.y - NODE_HEIGHT / 2 };
   }
-  return layout;
+  return positions;
 }
 
 /** Why a connection or rename was refused, in the person's words. */

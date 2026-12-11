@@ -973,9 +973,9 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
 }
 
 /** A published spec as the form edits it, the inverse of `buildFlowSpec`:
- *  stages in spec order (moved only where a stage waits for a later one), and every field the form does not model kept in
- *  `extra` (spec, trigger, stage and body) so publishing it again drops
- *  nothing. */
+ *  stages in spec order (moved only where a stage waits for a later one),
+ *  and every field the form does not model kept in `extra` (spec, trigger,
+ *  stage and body) so publishing it again drops nothing. */
 export function specToDraft(spec: Raw): {
   id: string;
   trigger: { fromDepartmentId: string; event: string };
