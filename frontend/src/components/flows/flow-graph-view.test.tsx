@@ -196,6 +196,24 @@ describe("FlowGraphView", () => {
     expect(onSelectStage).toHaveBeenCalledWith("deliver");
   });
 
+  it("keeps its edges while a polled run changes status", async () => {
+    const stages = (status: FlowStageDTO["status"]) => [
+      runStage({ id: "draft", kind: "agent", status: "completed" }),
+      runStage({ id: "deliver", after: "draft.completed", status }),
+    ];
+    const draft = specToDraft(spec);
+    const { rerender } = render(
+      <FlowGraphView draft={draft} layout={null} run={run(stages("pending"))} names={names} />,
+    );
+    expect(await screen.findAllByTestId("graph-edge-label")).toHaveLength(1);
+    rerender(
+      <FlowGraphView draft={draft} layout={null} run={run(stages("running"))} names={names} />,
+    );
+    // Right away: no new measuring pass may be needed to draw them again.
+    expect(screen.getByTestId("graph-stage-deliver").dataset.status).toBe("running");
+    expect(screen.getAllByTestId("graph-edge-label")).toHaveLength(1);
+  });
+
   it("draws an old run from its own stages, not the current spec", async () => {
     // The run ran an older version: other stages, other edges.
     const r = run(

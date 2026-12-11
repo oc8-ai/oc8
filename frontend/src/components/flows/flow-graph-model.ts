@@ -96,6 +96,20 @@ function edgeData(edge: GraphEdge, source: StageDraft, t: Tr): EdgeData {
   };
 }
 
+/** What the canvas is drawn from. */
+export interface GraphInput {
+  /** The flow's current stages; drawn unless there is a run. */
+  draft: { stages: StageDraft[] };
+  /** The flow's saved positions (`flow.layout`). */
+  layout: Layout | null;
+  /** Draws this run's own stages, coloured by status, instead. */
+  run?: FlowRunDTO | null;
+  names?: GraphNames;
+  /** Problems by stage id, shown as a badge on the stage. */
+  problems?: Record<string, string[]>;
+  selectedStageId?: string | null;
+}
+
 /** The nodes and edges to draw: a run's own stages when there is a run (the
  *  version it ran may differ from the flow's current one), else the draft's;
  *  saved positions where a stage id has one, auto-layout for the rest. */
@@ -107,15 +121,7 @@ export function graphView({
   problems,
   selectedStageId,
   t,
-}: {
-  draft: { stages: StageDraft[] };
-  layout: Layout | null;
-  run?: FlowRunDTO | null;
-  names: GraphNames;
-  problems?: Record<string, string[]>;
-  selectedStageId?: string | null;
-  t: Tr;
-}): { nodes: ViewNode[]; edges: ViewEdge[] } {
+}: GraphInput & { names: GraphNames; t: Tr }): { nodes: ViewNode[]; edges: ViewEdge[] } {
   const stages = run ? runToDraft(run.stages) : draft.stages;
   const graph = draftToGraph({ stages }, (run ? run.layout : null) ?? layout);
   const runStage = new Map((run?.stages ?? []).map((s) => [s.id, s]));

@@ -18,19 +18,23 @@ import {
   type Edge,
   type EdgeProps,
   type Node,
+  type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
 import { AlertTriangle, Bot, ListChecks, Send, ShieldCheck, type LucideIcon } from "lucide-react";
-import type { CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 
-import type {
-  EdgeData,
-  StageNodeData,
-  ViewEdge,
-  ViewNode,
+import {
+  graphView,
+  type EdgeData,
+  type GraphInput,
+  type GraphNames,
+  type StageNodeData,
+  type ViewNode,
 } from "@/components/flows/flow-graph-model";
 import { NODE_HEIGHT, NODE_WIDTH } from "@/components/flows/flow-graph";
 import type { FlowStageKind } from "@/lib/hooks";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 type StageNode = Node<StageNodeData>;
@@ -223,39 +227,100 @@ const nodeTypes = {
 };
 const edgeTypes = { outcome: OutcomeEdgeView };
 
-export default function FlowGraphCanvas({
-  nodes,
-  edges,
+/** A handle's box: React Flow reads where edges meet a node from these
+ *  until (and whether or not) it has measured the node itself. */
+const HANDLE_SIZE = 8;
+
+function nodeHandles(n: ViewNode): NodeHandle[] {
+  const half = HANDLE_SIZE / 2;
+  const box = { width: HANDLE_SIZE, height: HANDLE_SIZE };
+  const count = n.data.outcomes.length;
+  return [
+    {
+      id: "in",
+      type: "target",
+      position: Position.Top,
+      x: NODE_WIDTH / 2 - half,
+      y: -half,
+      ...box,
+    },
+    ...n.data.outcomes.map(
+      (o, i): NodeHandle => ({
+        id: o.id,
+        type: "source",
+        position: Position.Bottom,
+        x: (NODE_WIDTH * (i + 1)) / (count + 1) - half,
+        y: NODE_HEIGHT - half,
+        ...box,
+      }),
+    ),
+  ];
+}
+
+const NO_NAMES: GraphNames = { department: (id) => id, agent: (id) => id };
+
+function FlowGraphCanvas({
   onSelectStage,
   label,
-}: {
-  nodes: ViewNode[];
-  edges: ViewEdge[];
+  draft,
+  layout,
+  run,
+  names,
+  problems,
+  selectedStageId,
+}: GraphInput & {
   onSelectStage?: (stageId: string) => void;
   label: string;
 }) {
-  const rfNodes: StageNode[] = nodes.map((n) => ({
-    id: n.id,
-    type: n.kind,
-    position: n.position,
-    data: n.data,
-    width: NODE_WIDTH,
-    height: NODE_HEIGHT,
-    draggable: false,
-    connectable: false,
-    selectable: false,
-  }));
-  const rfEdges: OutcomeEdge[] = edges.map((e) => ({
-    id: e.id,
-    type: "outcome",
-    source: e.source,
-    sourceHandle: e.sourceHandle,
-    target: e.target,
-    targetHandle: "in",
-    data: e.data,
-    selectable: false,
-    markerEnd: { type: MarkerType.ArrowClosed, color: edgeColor(e.data.kind) },
-  }));
+  const t = useT();
+  const view = useMemo(
+    () =>
+      graphView({
+        draft,
+        layout,
+        run,
+        names: names ?? NO_NAMES,
+        problems,
+        selectedStageId,
+        t,
+      }),
+    [draft, layout, run, names, problems, selectedStageId, t],
+  );
+  // Every node carries its size and handles: React Flow drops a node's
+  // measured handles whenever it gets a new node object (each poll of a
+  // run), and its edges with them until it measures again.
+  const rfNodes = useMemo(
+    (): StageNode[] =>
+      view.nodes.map((n) => ({
+        id: n.id,
+        type: n.kind,
+        position: n.position,
+        data: n.data,
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        measured: { width: NODE_WIDTH, height: NODE_HEIGHT },
+        handles: nodeHandles(n),
+        draggable: false,
+        connectable: false,
+        selectable: false,
+      })),
+    [view.nodes],
+  );
+  const rfEdges = useMemo(
+    (): OutcomeEdge[] =>
+      view.edges.map((e) => ({
+        id: e.id,
+        type: "outcome",
+        source: e.source,
+        sourceHandle: e.sourceHandle,
+        target: e.target,
+        targetHandle: "in",
+        data: e.data,
+        selectable: false,
+        markerEnd: { type: MarkerType.ArrowClosed, color: edgeColor(e.data.kind) },
+      })),
+    [view.edges],
+  );
   return (
     <div className="h-full w-full" style={THEME} aria-label={label} role="figure">
       <ReactFlow<StageNode, OutcomeEdge>
@@ -281,3 +346,5 @@ export default function FlowGraphCanvas({
     </div>
   );
 }
+
+export default memo(FlowGraphCanvas);
