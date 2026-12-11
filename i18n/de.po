@@ -31,6 +31,15 @@ msgstr ""
 msgid "· 1 rule"
 msgstr ""
 
+msgid "“{path}” goes through a list, which oc8 cannot recognise safely"
+msgstr ""
+
+msgid "“{path}” leads into a field that has no sub-fields"
+msgstr ""
+
+msgid "“{path}” lies under another field of the action; a call never has both"
+msgstr ""
+
 msgid "(empty)"
 msgstr "(leer)"
 
@@ -296,6 +305,9 @@ msgstr ""
 msgid "A failed item starts again up to 3 times; the time limit counts per item, only while its run is working."
 msgstr ""
 
+msgid "A field of the record only works for exactly one action"
+msgstr ""
+
 msgid "A field's currency can't change; add a new field instead."
 msgstr ""
 
@@ -321,6 +333,9 @@ msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] o
 msgstr ""
 
 msgid "A list result field of an earlier agent stage; let this stage wait for it."
+msgstr ""
+
+msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
 msgstr ""
 
 #, fuzzy
@@ -970,6 +985,11 @@ msgstr "Antworten auf die Fragen"
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
 msgstr ""
 
+#, fuzzy
+#| msgid "My connections"
+msgid "Any connection"
+msgstr "Meine Verbindungen"
+
 msgid "Any of them"
 msgstr ""
 
@@ -1460,6 +1480,19 @@ msgstr "Sucht im Web …"
 msgid "being read …"
 msgstr "Archiv wird gelesen…"
 
+#, fuzzy
+#| msgid "Reading archive…"
+msgid "Being read …"
+msgstr "Archiv wird gelesen…"
+
+#, fuzzy
+#| msgid "Reading archive…"
+msgid "Being tested …"
+msgstr "Archiv wird gelesen…"
+
+msgid "Being tested … on a real record; until then it needs approval"
+msgstr ""
+
 msgid "between"
 msgstr ""
 
@@ -1783,6 +1816,9 @@ msgstr "Prüft, was zu entscheiden ist"
 
 msgid "Checking your approvals …"
 msgstr "Prüft deine Freigaben …"
+
+msgid "choice"
+msgstr ""
 
 msgid "Choice"
 msgstr ""
@@ -2797,6 +2833,11 @@ msgstr "Admin-Konto erstellen"
 msgid "Create agent"
 msgstr "Agent erstellen"
 
+#, fuzzy
+#| msgid "Create a new agent"
+msgid "Create an own action"
+msgstr "Neuen Agenten anlegen"
+
 msgid "Create company"
 msgstr "Firma anlegen"
 
@@ -2968,6 +3009,11 @@ msgstr "Datenquellen"
 
 msgid "Data sources (optional)"
 msgstr "Datenquellen (optional)"
+
+#, fuzzy
+#| msgid "Update"
+msgid "date"
+msgstr "Aktualisieren"
 
 msgid "Date"
 msgstr ""
@@ -3250,6 +3296,9 @@ msgstr "Abteilung archiviert"
 msgid "Describe it in your own words"
 msgstr "Antworte in eigenen Worten"
 
+msgid "Describe one specific action, e.g. “confirm quotations”. It gets its own row and state."
+msgstr ""
+
 msgid "Describe roughly what this agent should do"
 msgstr "Beschreib grob, was der Agent tun soll"
 
@@ -3440,6 +3489,11 @@ msgstr "z. B. Claude Desktop"
 msgid "e.g. Close deals"
 msgstr "z. B. Verträge abschließen"
 
+#, fuzzy
+#| msgid "Configuration"
+msgid "e.g. Confirm quotations"
+msgstr "Konfiguration"
+
 msgid "e.g. Customer service, research, marketing …"
 msgstr "z. B. Kundenservice, Recherche, Marketing …"
 
@@ -3587,6 +3641,9 @@ msgstr "Leer"
 
 msgid "Empty means no limit. A number here, or a context window recorded on the model, is what makes size a verdict at all."
 msgstr "Leer heißt: keine Grenze. Erst eine Zahl hier — oder ein am Modell hinterlegtes Kontextfenster — macht die Größe zu einem Urteil."
+
+msgid "empty or not clear"
+msgstr ""
 
 msgid "en"
 msgstr "de"
@@ -3796,6 +3853,14 @@ msgstr "Alles"
 msgid "Everything: selected"
 msgstr "Alles: ausgewählt"
 
+msgid "Example number"
+msgstr ""
+
+#, fuzzy
+#| msgid "Display name (optional)"
+msgid "Example number (optional)"
+msgstr "Anzeigename (optional)"
+
 #, fuzzy
 #| msgid "Accept"
 msgid "except"
@@ -3916,9 +3981,29 @@ msgid "Field"
 msgstr "Feld"
 
 #, fuzzy
+#| msgid "Open the record"
+msgid "Field of the record"
+msgstr "Datensatz öffnen"
+
+#, fuzzy
+#| msgid "Open the record"
+msgid "Field of the record …"
+msgstr "Datensatz öffnen"
+
+#, fuzzy
 #| msgid "Provider and model tag are required"
 msgid "Fields marked * are required."
 msgstr "Anbieter und Modell-Tag sind erforderlich"
+
+#, fuzzy
+#| msgid "from the department"
+msgid "Fields of the example"
+msgstr "aus der Abteilung"
+
+#, fuzzy
+#| msgid "Open the record"
+msgid "Fields of the record"
+msgstr "Datensatz öffnen"
 
 msgid "File"
 msgstr "Datei"
@@ -4382,6 +4467,9 @@ msgstr "Wie viele Tool-Schritte dieser Agent pro Lauf ausführen darf, bevor er 
 msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the server default (4096, or OC8_DEFAULT_MAX_TOKENS). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
 msgstr "Wie viel ein Agent auf diesem Modell pro Zug schreiben darf, bevor oc8 abschneidet. Leer lassen für den Server-Standard (4096 oder OC8_DEFAULT_MAX_TOKENS). Bei reasoning-lastigen Modellen und großen Aufgaben höher setzen — auch unsichtbare Reasoning-Tokens zählen gegen dieses Budget."
 
+msgid "How oc8 checks it: reads “{field}” with {tool} before the call"
+msgstr ""
+
 msgid "How oc8 checks this"
 msgstr ""
 
@@ -4408,6 +4496,9 @@ msgstr "Menschlicher Reviewer"
 
 msgid "I check it and tell you when it matters"
 msgstr "Ich prüfe es und melde mich, wenn es wichtig wird"
+
+msgid "I confirm: {tool} reads the same kind of record this action acts on (oc8 pairs them by argument name only)."
+msgstr ""
 
 msgid "I've saved it"
 msgstr "Ich habe ihn gespeichert"
@@ -4675,6 +4766,14 @@ msgid "Key name"
 msgstr "Name des Schlüssels"
 
 msgid "Kind"
+msgstr ""
+
+#, fuzzy
+#| msgid "Open record"
+msgid "Kind of record"
+msgstr "Datensatz öffnen"
+
+msgid "Kind of record, e.g. account.move"
 msgstr ""
 
 msgid "Knowledge"
@@ -4996,6 +5095,11 @@ msgstr "Notizen durchgesehen"
 
 msgid "Looking for a tool"
 msgstr "Sucht nach einem Werkzeug"
+
+#, fuzzy
+#| msgid "Looking through its notes …"
+msgid "Looking for the record's fields …"
+msgstr "Sieht seine Notizen durch …"
 
 msgid "Looking through its notes"
 msgstr "Sieht seine Notizen durch"
@@ -5678,6 +5782,9 @@ msgstr "Keine Unterschiede."
 msgid "No documents yet."
 msgstr "Noch keine Dokumente."
 
+msgid "no example record was found"
+msgstr ""
+
 #, fuzzy
 #| msgid "No data for this filter."
 msgid "No feedback for this filter."
@@ -5743,6 +5850,9 @@ msgstr "Für diese Instanz ist kein Mailserver konfiguriert, daher konnte der Re
 #| msgid "Nothing matches that."
 msgid "No matches"
 msgstr "Dazu passt nichts."
+
+msgid "No matching record came back for this number"
+msgstr ""
 
 msgid "No MCP connections yet."
 msgstr "Noch keine MCP-Verbindungen."
@@ -5993,6 +6103,11 @@ msgstr ""
 msgid "Not available"
 msgstr "Nicht verfügbar."
 
+#, fuzzy
+#| msgid "Step detail is not available for this run."
+msgid "Not available for this connection"
+msgstr "Für diesen Lauf liegen keine Einzelschritte vor."
+
 msgid "Not available: "
 msgstr "Nicht vergebbar: "
 
@@ -6174,6 +6289,9 @@ msgstr "Neuere"
 msgid "Now follows the default"
 msgstr "Es sind keine Wiedervorlagen geplant."
 
+msgid "number"
+msgstr ""
+
 msgid "Number"
 msgstr ""
 
@@ -6192,15 +6310,31 @@ msgid "oc8 cannot check this"
 msgstr "Du darfst das nicht entscheiden."
 
 #, fuzzy
+#| msgid "You may not decide this."
+msgid "oc8 cannot check this field for this action"
+msgstr "Du darfst das nicht entscheiden."
+
+#, fuzzy
 #| msgid "No usage recorded yet."
 msgid "oc8 checks this"
 msgstr "Noch kein Verbrauch erfasst."
+
+msgid "oc8 did not understand this"
+msgstr ""
+
+msgid "oc8 did not understand this. Please describe it differently, e.g. with the system and what it changes."
+msgstr ""
 
 msgid "oc8 object"
 msgstr "oc8-Objekt"
 
 msgid "oc8 reads it as a rule in the background."
 msgstr ""
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "oc8 recognises this call"
+msgstr "Noch kein Verbrauch erfasst."
 
 msgid "of which from cache"
 msgstr ""
@@ -6285,6 +6419,9 @@ msgstr ""
 
 msgid "One sentence"
 msgstr "Ein Satz"
+
+msgid "One specific action with its own state, e.g. confirming quotations."
+msgstr ""
 
 msgid "Only .csv and .xlsx files are supported."
 msgstr ""
@@ -6566,6 +6703,19 @@ msgid "Overview"
 msgstr "Übersicht"
 
 #, fuzzy
+#| msgid "Last action"
+msgid "Own action"
+msgstr "Letzte Aktion"
+
+msgid "Own action: {label}"
+msgstr ""
+
+#, fuzzy
+#| msgid "Actions"
+msgid "Own actions"
+msgstr "Aktionen"
+
+#, fuzzy
 #| msgid "Close budget"
 msgid "Own budget"
 msgstr "Budget schließen"
@@ -6827,6 +6977,9 @@ msgstr ""
 
 msgid "Please include it when you contact support."
 msgstr "Gib sie bei Support-Anfragen an."
+
+msgid "Please name the kind of record, e.g. account.move"
+msgstr ""
 
 msgid "Plugin setup failed."
 msgstr "Tool-Einrichtung fehlgeschlagen."
@@ -7107,9 +7260,19 @@ msgid "Read aloud is not available for restricted answers with this speech model
 msgstr ""
 
 #, fuzzy
+#| msgid "Read a file"
+msgid "Read example"
+msgstr "Datei gelesen"
+
+#, fuzzy
 #| msgid "Add connection"
 msgid "Read from {connection}"
 msgstr "Verbindung anlegen"
+
+#, fuzzy
+#| msgid "Read"
+msgid "Read it"
+msgstr "Lesen"
 
 msgid "Read its instructions"
 msgstr "Anweisungen gelesen"
@@ -7155,6 +7318,21 @@ msgstr ""
 
 msgid "Reading its instructions"
 msgstr "Liest seine Anweisungen"
+
+#, fuzzy
+#| msgid "Loading the role…"
+msgid "Reading the example …"
+msgstr "Rolle wird geladen…"
+
+#, fuzzy
+#| msgid "Loading the role…"
+msgid "Reading the value …"
+msgstr "Rolle wird geladen…"
+
+#, fuzzy
+#| msgid "The integrations could not be loaded. Please try again later."
+msgid "Reading this is not possible right now; please try again later"
+msgstr "Die Integrationen konnten nicht geladen werden. Bitte versuch es später erneut."
 
 msgid "Reading…"
 msgstr "Lese…"
@@ -8055,6 +8233,9 @@ msgstr "Legt mit dir Schritt für Schritt einen neuen Agenten an. Ändert nichts
 msgid "Set up now →"
 msgstr "Jetzt einrichten →"
 
+msgid "Set up on the agent's page after hiring"
+msgstr ""
+
 #, fuzzy
 #| msgid "Two-factor authentication"
 msgid "Set up two-factor authentication"
@@ -8560,6 +8741,12 @@ msgstr "Schritte"
 msgid "Still being checked"
 msgstr "Skill zugewiesen"
 
+msgid "Still being checked: oc8 does not know this action's fields right now"
+msgstr ""
+
+msgid "Still being checked: oc8 does not know this connection's actions right now"
+msgstr ""
+
 #, fuzzy
 #| msgid "Skill assigned"
 msgid "Still in use"
@@ -8865,6 +9052,11 @@ msgstr "Weiterlaufen lassen"
 msgid "Tests running…"
 msgstr "Teste…"
 
+#, fuzzy
+#| msgid "context"
+msgid "text"
+msgstr "Kontext"
+
 msgid "Text"
 msgstr ""
 
@@ -8906,6 +9098,9 @@ msgstr "Dieses Modell ist für diesen Chat nicht freigegeben. Wähl ein anderes.
 msgid "That name is already taken."
 msgstr "Diesen Namen gibt es schon."
 
+msgid "That read action is not offered on this connection, or it does more than read"
+msgstr ""
+
 msgid "That reasoning level isn't available. Pick another one."
 msgstr "Diese Denkstufe ist nicht verfügbar. Wähl eine andere."
 
@@ -8925,6 +9120,9 @@ msgstr "Dieser Lauf konnte nicht geladen werden."
 msgid "The account's owner or an administrator can confirm it."
 msgstr "Bestätigen können der Besitzer des Kontos oder eine Administratorin bzw. ein Administrator."
 
+msgid "The action has no field “{path}”"
+msgstr ""
+
 #, fuzzy
 #| msgid "Save sampling settings"
 msgid "The admin's settings"
@@ -8941,6 +9139,11 @@ msgstr "einem anderen Agenten"
 msgid "The agent changed since this access was confirmed. Runs that need it fail until it is confirmed again."
 msgstr "Der Agent hat sich geändert, seit dieser Zugang bestätigt wurde. Läufe, die ihn brauchen, schlagen fehl, bis er erneut bestätigt ist."
 
+#, fuzzy
+#| msgid "Revoke this connection?"
+msgid "The agent does not have this connection"
+msgstr "Verbindung widerrufen?"
+
 msgid "The agent is waiting for your input."
 msgstr "Der Agent wartet auf deine Eingabe."
 
@@ -8951,9 +9154,20 @@ msgid "The agent learns from outcomes"
 msgstr ""
 
 #, fuzzy
+#| msgid "The agent was not created. Try again."
+msgid "The agent may not make this read on its own"
+msgstr "Der Agent wurde nicht angelegt. Versuch es noch einmal."
+
+#, fuzzy
 #| msgid "This runtime is no longer available."
 msgid "The agent no longer learns from outcomes"
 msgstr "Diese Runtime ist nicht mehr verfügbar."
+
+msgid "the agent reads with each person's own login, so there is no single login to test with"
+msgstr ""
+
+msgid "The agent reads with each person's own login, so there is no single login to test with"
+msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
@@ -8987,6 +9201,14 @@ msgstr "Der Ordner konnte nicht geladen werden. Versuch es noch einmal."
 msgid "The answer limit caps how long one answer of the model may be -- it is not a budget for the run. Every step sends the whole conversation again (instructions, skills, the tool list and every earlier result), so a run uses far more tokens than this. To cap a run, set a token limit per run below."
 msgstr ""
 
+msgid "the answer was a different record"
+msgstr ""
+
+#, fuzzy
+#| msgid "The answer was not stopped. Try again."
+msgid "the answer was not clear"
+msgstr "Die Antwort wurde nicht gestoppt. Versuch es noch einmal."
+
 msgid "The answer was not stopped. Try again."
 msgstr "Die Antwort wurde nicht gestoppt. Versuch es noch einmal."
 
@@ -9018,6 +9240,11 @@ msgstr "Die Basis-URL enthält eine Anmeldung. Anmeldedaten gehören in die Anme
 
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
 msgstr ""
+
+#, fuzzy
+#| msgid "The call worked."
+msgid "The call"
+msgstr "Der Aufruf hat funktioniert."
 
 msgid "The call could not be made."
 msgstr "Der Aufruf war nicht möglich."
@@ -9069,7 +9296,17 @@ msgstr "Der Code ist abgelaufen, bevor er bestätigt wurde. Starte erneut für e
 msgid "The configuration version this run is pinned to"
 msgstr "Die Konfigurationsversion, auf die dieser Lauf festgelegt ist"
 
+#, fuzzy
+#| msgid "This question needs an answer."
+msgid "The connection did not answer"
+msgstr "Diese Frage braucht eine Antwort."
+
 msgid "The connection did not work. Please check your entries and try again."
+msgstr "Die Verbindung hat nicht geklappt. Bitte prüf deine Eingaben und versuch es erneut."
+
+#, fuzzy
+#| msgid "The connection did not work. Please check your entries and try again."
+msgid "The connection does not read records with this action"
 msgstr "Die Verbindung hat nicht geklappt. Bitte prüf deine Eingaben und versuch es erneut."
 
 msgid "The connection in the department you moved away from could not be removed yet. It is tried again on the next test or save."
@@ -9077,6 +9314,11 @@ msgstr "Die Verbindung in der Abteilung, aus der du gewechselt bist, konnte noch
 
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
 msgstr "Die Verbindung in der Abteilung, aus der du gewechselt bist, konnte nicht entfernt werden. Lösche sie in der Liste der Verbindungen."
+
+#, fuzzy
+#| msgid "No MCP connections yet."
+msgid "the connection refused the read"
+msgstr "Noch keine MCP-Verbindungen."
 
 #, fuzzy
 #| msgid "An answer is still being written. Try again once it's done."
@@ -9129,6 +9371,30 @@ msgstr "Die Endpunkte sind gespeichert."
 
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
+
+#, fuzzy
+#| msgid "This trigger has no owner."
+msgid "The example has no fields oc8 can show."
+msgstr "Dieser Auslöser hat keinen Besitzer."
+
+msgid "The example number does not fit: a number or a text of 1 to 64 characters"
+msgstr ""
+
+msgid "The field and the record number do not come from the same record"
+msgstr ""
+
+#, fuzzy
+#| msgid "The call could not be made."
+msgid "The field cannot be read like this"
+msgstr "Der Aufruf war nicht möglich."
+
+msgid "the field is a different kind than the rule's"
+msgstr ""
+
+#, fuzzy
+#| msgid "Entries are missing from this log."
+msgid "the field is missing from the record"
+msgstr "In diesem Protokoll fehlen Einträge."
 
 #, fuzzy
 #| msgid "The call could not be made."
@@ -9218,6 +9484,9 @@ msgstr "Die Rolle org_admin ist für diesen Mandanten nicht angelegt."
 msgid "The other version was not opened. Try again."
 msgstr "Der Lauf wurde nicht gestoppt. Versuch es noch einmal."
 
+msgid "The own action can never be recognised like this"
+msgstr ""
+
 #, fuzzy
 #| msgid "The model is no longer available in the chat."
 msgid "The owner is no longer active, so the change stays held."
@@ -9282,6 +9551,19 @@ msgstr "Der Zeitplan oder das Ereignis ist ungültig."
 
 msgid "The role list could not be loaded."
 msgstr "Die Rollenliste konnte nicht geladen werden."
+
+msgid "The rule could read a different record than the one the call is about"
+msgstr ""
+
+#, fuzzy
+#| msgid "A skill needs a system this agent would not have."
+msgid "The rule names a connection or action this agent does not have"
+msgstr "Ein Skill braucht ein System, das dieser Agent nicht hätte."
+
+#, fuzzy
+#| msgid "A skill needs a system this agent would not have."
+msgid "The rule names an own action that does not exist"
+msgstr "Ein Skill braucht ein System, das dieser Agent nicht hätte."
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
@@ -9361,8 +9643,14 @@ msgstr "Der Teamleiter beobachtet Denkspuren und tägliches Verhalten, um Rollen
 msgid "The test call failed."
 msgstr "Der Testaufruf ist fehlgeschlagen."
 
+msgid "the test did not cover every condition"
+msgstr ""
+
 msgid "The test failed. Please try again."
 msgstr "Der Test ist fehlgeschlagen. Bitte versuch es erneut."
+
+msgid "The test on a real record did not work"
+msgstr ""
 
 msgid "The text contains a credential. Remove it and set it up under Credentials."
 msgstr "Der Text enthält ein Zugangsdatum. Entfern es und richte es unter Zugangsdaten ein."
@@ -9397,6 +9685,12 @@ msgstr "Benutzername oder API-Schlüssel stimmen nicht."
 
 msgid "The usual choice"
 msgstr "Der Normalfall"
+
+msgid "The value for “{path}” is not one of the allowed values"
+msgstr ""
+
+msgid "The value for “{path}” is the wrong kind, for example text instead of a number"
+msgstr ""
 
 #, fuzzy
 #| msgid "No login"
@@ -9596,6 +9890,9 @@ msgstr "Dieses Unternehmen hat noch keine eigenen Rollen definiert. Solange jede
 msgid "This comparison is not allowed here: on an address it would let too much through."
 msgstr ""
 
+msgid "This connection does not say how it reads the record"
+msgstr ""
+
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."
 msgstr "Diese Verbindung ist in keiner Abteilung, deshalb bekommt noch kein Agent ihre Tools. Wähle die Abteilung, deren Agents sie nutzen sollen."
 
@@ -9702,6 +9999,9 @@ msgstr ""
 msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
+msgid "This is not how the connection reads the record"
+msgstr ""
+
 #, fuzzy
 #| msgid "Provider is required"
 msgid "This is required."
@@ -9786,6 +10086,9 @@ msgstr ""
 msgid "This replaces your current arrangement. You can switch back at any time."
 msgstr "Das ersetzt deine aktuelle Anordnung. Du kannst jederzeit wieder wechseln."
 
+msgid "This rule reads no field of a record"
+msgstr ""
+
 msgid "this run"
 msgstr "diesen Lauf"
 
@@ -9829,6 +10132,9 @@ msgstr "Diese Quelle ist für dich nicht mehr verfügbar. Geh zurück und wähl 
 
 msgid "This step used its whole answer budget."
 msgstr "Dieser Schritt hat sein ganzes Antwortbudget verbraucht."
+
+msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
+msgstr ""
 
 #, fuzzy
 #| msgid "The chat was not deleted. Try again."
@@ -9985,6 +10291,9 @@ msgstr "zu groß"
 
 msgid "Too many messages are waiting for this run. Wait until it has read them."
 msgstr "Für diesen Lauf warten zu viele Nachrichten. Warte, bis er sie gelesen hat."
+
+msgid "Too many reads just now; please try again in a minute"
+msgstr ""
 
 msgid "Tool"
 msgstr "Tool"
@@ -10212,6 +10521,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Connection error"
+msgid "unknown"
+msgstr "Verbindungsfehler"
+
+#, fuzzy
+#| msgid "Connection error"
 msgid "Unknown columns"
 msgstr "Verbindungsfehler"
 
@@ -10341,6 +10655,11 @@ msgstr ""
 
 msgid "Use as test case"
 msgstr ""
+
+#, fuzzy
+#| msgid "Add model"
+msgid "Use field"
+msgstr "Modell hinzufügen"
 
 msgid "Use local transcription (Whisper)"
 msgstr ""
@@ -10492,6 +10811,9 @@ msgstr "Wert"
 #| msgid "value"
 msgid "Value"
 msgstr "Wert"
+
+msgid "Value in the example: {value}"
+msgstr ""
 
 #, fuzzy
 #| msgid "Your queue could not be loaded"
@@ -10840,7 +11162,15 @@ msgstr ""
 msgid "Which accounts should it use?"
 msgstr ""
 
+#, fuzzy
+#| msgid "Last action"
+msgid "Which action?"
+msgstr "Letzte Aktion"
+
 msgid "Which model should think?"
+msgstr ""
+
+msgid "which record is read is only known from each call, so there is no example"
 msgstr ""
 
 msgid "which systems it uses"
@@ -10999,6 +11329,9 @@ msgstr "Personen suchen"
 #| msgid "Never without approval"
 msgid "Yes, without approval"
 msgstr "Nie ohne Freigabe"
+
+msgid "yes/no"
+msgstr ""
 
 msgid "you"
 msgstr "du"
