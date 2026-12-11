@@ -5,12 +5,9 @@ import {
   AlertTriangle,
   Archive,
   ArrowRight,
-  Bolt,
-  Bot,
   Building2,
   CheckCircle2,
   ChevronRight,
-  Clock,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -531,10 +528,9 @@ function RunDetail({
   const cancellable = !!onCancel && (run.status === "running" || run.status === "suspended");
   const [view, setView] = useState<"canvas" | "list">("canvas");
   const [picked, setPicked] = useState<string | null>(null);
+  const focus = focusStage(run);
   const openStage =
-    run.stages.find((s) => s.id === picked) ??
-    run.stages.find((s) => s.id === focusStage(run)) ??
-    null;
+    run.stages.find((s) => s.id === picked) ?? run.stages.find((s) => s.id === focus) ?? null;
   return (
     <Panel className="mt-3 p-4">
       <div className="mb-3 flex items-center justify-between gap-2">
@@ -636,7 +632,12 @@ function RunDetail({
               data-testid={`run-stage-${openStage.id}`}
               className="rounded-md border border-border bg-panel/50 px-2.5 py-2 text-xs"
             >
-              <StageRunDetail stage={openStage} run={run} agentName={agentName} />
+              <StageRunDetail
+                key={openStage.id}
+                stage={openStage}
+                run={run}
+                agentName={agentName}
+              />
             </div>
           )}
         </div>
