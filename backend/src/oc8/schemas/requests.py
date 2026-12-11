@@ -1312,11 +1312,38 @@ class _StrictCamel(CamelModel):
     )
 
 
+class CheckPathIn(_StrictCamel):
+    """A submitted check path, camelCase on the wire (`readTool`,
+    `fromCall`, `idArg`, `fixed`, `callGuard`, `responseId`, `field`), stored
+    snake_case. The keys inside `fromCall`, `fixed` and `callGuard` are
+    argument names and pass through unchanged. Loosely typed like a rule:
+    the strict parse refuses it."""
+
+    read_tool: Any = None
+    from_call: Any = None
+    id_arg: Any = None
+    fixed: Any = None
+    call_guard: Any = None
+    response_id: Any = None
+    field: Any = None
+
+
 class GuardrailFieldRefIn(_StrictCamel):
     source: Any = None
     path: Any = None
     key: Any = None
-    check_path: Any = None
+    check_path: CheckPathIn | None = None
+
+
+class OwnActionIn(_StrictCamel):
+    """A submitted own action; the paths in `match` pass through unchanged.
+    Loosely typed: the strict parse refuses it."""
+
+    id: Any = None
+    label: Any = None
+    connection: Any = None
+    tool: Any = None
+    match: Any = None
 
 
 class GuardrailScopeIn(_StrictCamel):
@@ -1362,6 +1389,7 @@ class GuardrailSetRequest(_StrictCamel):
     schema_version: Any = None
     basic: Any = None
     rules: list[GuardrailRuleIn] = []
+    own_actions: list[OwnActionIn] = []
 
     def to_storage(self) -> dict[str, Any]:
         """The set in the stored (snake_case) form, without what was left out."""
@@ -1379,7 +1407,11 @@ class GuardrailCatalogRequest(CamelModel):
 
 
 class GuardrailCheckRequest(GuardrailCatalogRequest):
+    """Rules to check; `own_actions` the ones they may name (with an agent,
+    its working copy's and published version's count too)."""
+
     rules: list[GuardrailRuleIn] = []
+    own_actions: list[OwnActionIn] = Field(default_factory=list, max_length=100)
 
 
 class GuardrailInterpretRequest(GuardrailCatalogRequest):
@@ -1389,3 +1421,46 @@ class GuardrailInterpretRequest(GuardrailCatalogRequest):
 
     text: str = Field(min_length=1, max_length=1000)
     scope_hint: GuardrailScopeIn | None = None
+
+
+#: An example record's id as a setup read names it: a 64-bit integer or a
+#: text of 1 to 64 characters (`record_source`, `status.retest`).
+ExampleId = (
+    Annotated[int, Field(strict=True, gt=-(2**63), lt=2**63)]
+    | Annotated[str, StringConstraints(min_length=1, max_length=64)]
+)
+
+
+class GuardrailRecordFieldsRequest(CamelModel):
+    """`POST /agents/{id}/guardrails/record-fields`: the record fields a rule
+    on `tool` of `connection` can compare, for `entity` when the system
+    names one."""
+
+    connection: str = Field(min_length=1, max_length=200)
+    tool: str = Field(min_length=1, max_length=200)
+    entity: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class GuardrailRecordReadRequest(CamelModel):
+    """`POST /agents/{id}/guardrails/record-sample` and `record-value`: read
+    record `example_id` as `check_path` reads it. `check_path.field` may be
+    empty for the sample; the value needs it."""
+
+    connection: str = Field(min_length=1, max_length=200)
+    check_path: CheckPathIn
+    example_id: ExampleId
+
+
+class GuardrailOwnActionRequest(CamelModel):
+    """`POST /agents/{id}/guardrails/own-action`: a person's words for one
+    specific action, on `connection` when given."""
+
+    text: str = Field(min_length=1, max_length=1000)
+    connection: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class GuardrailRetestRequest(CamelModel):
+    """`POST /agents/{id}/guardrails/rules/{rule_id}/retest`: the example
+    the person chose, if any (kept on the status row, never in the rule)."""
+
+    example_id: ExampleId | None = None

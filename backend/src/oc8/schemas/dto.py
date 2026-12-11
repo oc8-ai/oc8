@@ -3043,11 +3043,37 @@ class AgentBatchRowDTO(CamelModel):
 # -- guardrail rules ("Was darf er?") ----------------------------------------------
 
 
+class CheckPathDTO(CamelModel):
+    """How a record field is read before a call (`guardrails.model.
+    CheckPath`). The keys of `from_call`, `fixed` and `call_guard` are
+    argument names and go over the wire unchanged."""
+
+    read_tool: str
+    from_call: dict[str, str]
+    id_arg: str
+    fixed: dict[str, Any] = {}
+    call_guard: dict[str, Any] = {}
+    response_id: str
+    field: str
+
+
 class GuardrailFieldRefDTO(CamelModel):
     source: str
     path: str | None = None
     key: str | None = None
-    check_path: dict[str, Any] | None = None
+    check_path: CheckPathDTO | None = None
+
+
+class OwnActionDTO(CamelModel):
+    """An own action (`guardrails.model.OwnAction`): the calls of `tool` on
+    `connection` carrying every `match` value (dotted argument path ->
+    scalar; the paths go over the wire unchanged)."""
+
+    id: str
+    label: str
+    connection: str
+    tool: str
+    match: dict[str, Any]
 
 
 class GuardrailScopeDTO(CamelModel):
@@ -3082,6 +3108,10 @@ class RuleStatusInfoDTO(CamelModel):
     interpretation: dict[str, Any] | None = None
     in_effect: bool = False
     needs_reconfirm: bool = False
+    #: The real-example test's evidence (the status row's `check_path`:
+    #: `{"conditions": [{index, read_tool, example_id, value, tested_at}]}`),
+    #: shown to the person only; None until a test passed.
+    check_path: dict[str, Any] | None = None
 
 
 class RuleDTO(CamelModel):
@@ -3113,7 +3143,9 @@ class FieldOptionDTO(CamelModel):
 
 class ActionDTO(CamelModel):
     """One action of a connection and the state it has now. `state_source`:
-    `basic`, `row`, `rule`, `admin` or `strict`."""
+    `basic`, `row`, `rule`, `admin` or `strict`. An own action's row carries
+    its id (`own_action_id`) and label, with its tool's kind, tier and
+    right."""
 
     tool: str
     label: str
@@ -3125,6 +3157,7 @@ class ActionDTO(CamelModel):
     rule_count: int = 0
     locked: bool = False
     fields: list[FieldOptionDTO] = []
+    own_action_id: str | None = None
 
 
 class SuggestionDTO(CamelModel):
@@ -3161,6 +3194,7 @@ class AdminRowDTO(CamelModel):
 class AgentGuardrailsDTO(CamelModel):
     basic: str
     rules: list[RuleDTO] = []
+    own_actions: list[OwnActionDTO] = []
     actions: list[ConnectionActionsDTO] = []
     admin_rows: list[AdminRowDTO] = []
     may_edit: bool = False
@@ -3185,6 +3219,36 @@ class GuardrailDraftDTO(CamelModel):
 
 
 class RuleStatusDTO(CamelModel):
+    """A rule's check (`POST /guardrails/check`): stateless, so no row and
+    no test evidence."""
+
     id: str
     check: str
     detail: dict[str, Any] = {}
+
+
+class SampleFieldDTO(CamelModel):
+    """A field name of the example record (a dotted path) and its type
+    (None when the value does not say). Never a value (owner decision D1)."""
+
+    path: str
+    type: str | None = None
+
+
+class RecordValueDTO(CamelModel):
+    """The chosen field of the example record and nothing else; `value`
+    None when it is doubt."""
+
+    path: str
+    type: str
+    value: str | int | float | bool | None = None
+
+
+class OwnActionDraftDTO(CamelModel):
+    """An own action read from free text (`POST .../guardrails/own-action`),
+    never saved: `understood_as` "Verstanden als …" (`de`, `en`), `check`
+    its static check against the agent's catalog."""
+
+    action: OwnActionDTO
+    understood_as: dict[str, str]
+    check: RuleStatusInfoDTO

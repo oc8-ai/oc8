@@ -378,9 +378,9 @@ async def test_sample_fields_flatten_the_response(
     out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
     assert SampleField("record.amount_total", "number") in out
     assert SampleField("record.id", "number") in out
-    assert reads.calls == [
-        ("get_record", {"model": "account.move", "fields": ["amount_total"], "record_id": 412})
-    ]
+    # Without the seam's field list: the system answers with its defaults,
+    # not only the field the check path compares.
+    assert reads.calls == [("get_record", {"model": "account.move", "record_id": 412})]
 
 
 async def test_sample_fields_types_and_lists(

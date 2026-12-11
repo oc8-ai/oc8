@@ -13,14 +13,57 @@ audited as `agent.guardrails.updated`.
 A save never waits for a check: statuses are settled in the background
 (`guardrails.status.schedule_refresh`, after the save commits), and the
 browser polls `GET`, which schedules the refresh again when a pending
-status went stale (`status.needs_refresh`).
+status went stale (`status.needs_refresh`). A rule's status carries its
+real-example test's evidence (`RuleStatusInfoDTO.check_path`: per record
+condition the read tool, the example's id, the compared value and when),
+for the person only.
+
+The wire format is camelCase (a check path's `readTool`, `fromCall`, ...;
+an own action's `id`, `label`, `connection`, `tool`, `match`), stored
+snake_case; argument names inside a check path's `fromCall`, `fixed` and
+`callGuard` and an own action's `match` paths pass through unchanged. Own
+actions are listed under their connection as rows of their own
+(`ownActionId`), and a rule on an own action counts on that row only.
+Every check (`/guardrails/check`, the interpreter's draft) is given the own
+actions the rules may name: the agent's working copy's and published
+version's, plus those of the request.
+
+Setting up a record rule, on an agent the caller may edit
+(`authorize_agent_write` first, as `PUT`):
+
+- `POST .../guardrails/record-fields` -- the record fields a rule on a tool
+  can compare, each with the check path that reads it
+  (`record_source.record_field_options`);
+- `POST .../guardrails/record-sample` -- the field names and types of an
+  example record as a check path reads it (`record_source.sample_fields`),
+  read without the seam's field list so the system answers with its
+  default fields; **never a value** (owner decision D1);
+- `POST .../guardrails/record-value` -- the value of the chosen field of
+  the example record, and nothing else (`record_source.record_value`);
+- `POST .../guardrails/rules/{rule_id}/retest` -- test a record rule again,
+  optionally on the person's example (`status.retest`; 204);
+- `POST .../guardrails/own-action` -- a person's words read as an own
+  action (`guardrail_interpret.interpret_own_action`): a draft, never saved.
+
+Nothing these read is stored, logged or audited here. They answer 404 for
+an agent the caller cannot edit; 422 `read_not_allowed` for a read the
+agent may not make on its own (`SetupReadRefused`), 502 `read_failed` when
+the system did not answer, 422 `record_unusable` (`reason`) when it did not
+answer with that record, 422 `not_understood` / 503
+`interpreter_unavailable` for words the interpreter cannot read. The reads
+(and `retest`, which schedules one) share a per-agent budget,
+`SETUP_READS_PER_WINDOW` per `SETUP_READ_WINDOW_S` (429 with
+`Retry-After`), kept per process.
 """
 
 from __future__ import annotations
 
+import math
+import time
 import uuid
+from collections import deque
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
@@ -40,7 +83,12 @@ from oc8.authz import pdp
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import HumanActor
-from oc8.copilot.guardrail_interpret import GuardrailNotUnderstood, interpret_rule_text
+from oc8.copilot.guardrail_interpret import (
+    GuardrailNotUnderstood,
+    InterpreterUnavailable,
+    interpret_own_action,
+    interpret_rule_text,
+)
 from oc8.departments.repo import personal_content_hidden
 from oc8.guardrails.catalog import (
     ActionEntry,
@@ -56,8 +104,10 @@ from oc8.guardrails.evaluate import in_effect, kinds_of, rule_applies, static_st
 from oc8.guardrails.instant import parse_instant
 from oc8.guardrails.model import (
     STATE_RANK,
+    CheckPath,
     GuardrailRule,
     GuardrailSet,
+    OwnAction,
     RuleScope,
     RuleStatus,
     State,
@@ -65,11 +115,22 @@ from oc8.guardrails.model import (
     rule_hash,
     rule_misfits,
 )
+from oc8.guardrails.own_actions import check as own_action_check
+from oc8.guardrails.record_source import (
+    RecordUnusable,
+    record_field_options,
+    record_value,
+    sample_fields,
+)
 from oc8.guardrails.runtime import assigned_policies
 from oc8.guardrails.save import save_guardrails
+from oc8.guardrails.setup_read import SetupReadFailed, SetupReadRefused
 from oc8.guardrails.status import (
+    _own_actions_of,
+    agent_catalog,
     check_rule,
     needs_refresh,
+    retest,
     schedule_refresh,
     stored_statuses,
 )
@@ -83,16 +144,25 @@ from oc8.schemas.dto import (
     FieldOptionDTO,
     GuardrailCatalogDTO,
     GuardrailDraftDTO,
+    OwnActionDraftDTO,
+    OwnActionDTO,
+    RecordValueDTO,
     RuleDTO,
     RuleStatusDTO,
     RuleStatusInfoDTO,
+    SampleFieldDTO,
     SuggestionDTO,
 )
 from oc8.schemas.requests import (
     GuardrailCatalogRequest,
     GuardrailCheckRequest,
     GuardrailInterpretRequest,
+    GuardrailOwnActionRequest,
+    GuardrailRecordFieldsRequest,
+    GuardrailRecordReadRequest,
+    GuardrailRetestRequest,
     GuardrailSetRequest,
+    OwnActionIn,
 )
 
 router = APIRouter()
@@ -154,9 +224,20 @@ def _action_dto(
     admin_frame: Mapping[str, Any] | None,
     connection: str,
     entry: ActionEntry,
+    own_action: OwnAction | None = None,
 ) -> ActionDTO:
+    """The row of `entry`'s tool, or of `own_action` (a call of that tool):
+    its state, and the rules that speak for it -- an own action's rules
+    count on its own row only, never on its generic tool's."""
+    own_id = own_action.id if own_action is not None else None
     verdict = static_state(
-        gs, statuses, connection=connection, tool=entry.tool, tier=entry.tier, right=entry.right
+        gs,
+        statuses,
+        connection=connection,
+        tool=entry.tool,
+        tier=entry.tier,
+        right=entry.right,
+        own_action=own_id,
     )
     state: State = verdict.state
     source = _STATE_SOURCE.get(verdict.source, "rule")
@@ -164,12 +245,23 @@ def _action_dto(
     if admin is not None and STATE_RANK[admin] >= STATE_RANK[state]:
         state, source = stricter(state, admin), "admin"
     kinds = kinds_of(entry.tier, entry.right)
+    known_own = frozenset(a.id for a in gs.own_actions)
+    calls_own = frozenset() if own_id is None else frozenset({own_id})
     count = sum(
-        1 for r in gs.rules if rule_applies(r, connection=connection, tool=entry.tool, kinds=kinds)
+        1
+        for r in gs.rules
+        if rule_applies(
+            r,
+            connection=connection,
+            tool=entry.tool,
+            kinds=kinds,
+            own_actions=calls_own,
+            known_own=known_own,
+        )
     )
     return ActionDTO(
         tool=entry.tool,
-        label=entry.label,
+        label=own_action.label if own_action is not None else entry.label,
         kind=entry.kind,
         tier=entry.tier,
         right=entry.right,
@@ -178,7 +270,24 @@ def _action_dto(
         rule_count=count,
         locked=admin == "never",
         fields=[_field_dto(f) for f in entry.fields],
+        own_action_id=own_id,
     )
+
+
+def _own_action_rows(
+    catalog: ConnectionActions,
+    gs: GuardrailSet,
+    statuses: Mapping[str, RuleStatus],
+    admin_frame: Mapping[str, Any] | None,
+) -> list[ActionDTO]:
+    """A row per own action of `gs` on this connection whose tool the
+    catalog lists, with that tool's kind, tier and right."""
+    tools = {a.tool: a for a in catalog.actions}
+    return [
+        _action_dto(gs, statuses, admin_frame, catalog.connection, tools[action.tool], action)
+        for action in gs.own_actions
+        if action.connection == catalog.connection and action.tool in tools
+    ]
 
 
 def _connection_dto(
@@ -191,7 +300,11 @@ def _connection_dto(
         connection=catalog.connection,
         label=catalog.label,
         actions=[
-            _action_dto(gs, statuses, admin_frame, catalog.connection, a) for a in catalog.actions
+            *(
+                _action_dto(gs, statuses, admin_frame, catalog.connection, a)
+                for a in catalog.actions
+            ),
+            *_own_action_rows(catalog, gs, statuses, admin_frame),
         ],
         connection_fields=[_field_dto(f) for f in catalog.connection_fields],
         schema_known=catalog.schema_known,
@@ -233,6 +346,7 @@ def _rule_dto(
         interpretation=row.interpretation if row is not None else None,
         in_effect=in_effect(rule, status_) and (rule.id, digest) in published,
         needs_reconfirm=needs_reconfirm(rule),
+        check_path=dict(row.check_path) if row is not None and row.check_path else None,
     )
     return RuleDTO.model_validate(
         {**rule.model_dump(mode="json"), "status": info.model_dump(), "locked": locked}
@@ -247,17 +361,52 @@ def _admin_frame(dept: m.Department | None) -> Mapping[str, Any] | None:
     return frame if pdp.frame_is_closed(frame) else None
 
 
-async def _published(db: DbSession, agent: m.Agent) -> set[tuple[str, str]]:
-    """(rule id, hash) of every rule of the published version."""
+async def _published_set(db: DbSession, agent: m.Agent) -> GuardrailSet | None:
+    """The published version's rule set; None without one."""
     if agent.current_version_id is None:
-        return set()
+        return None
     version = await db.get(m.AgentVersion, agent.current_version_id)
     if version is None:
-        return set()
+        return None
     stored = version_payload(version).get("guardrails")
     if not stored:
-        return set()
-    return {(r.id, rule_hash(r)) for r in parse_guardrails(stored, strict=False).rules}
+        return None
+    return parse_guardrails(stored, strict=False)
+
+
+async def _published(db: DbSession, agent: m.Agent) -> set[tuple[str, str]]:
+    """(rule id, hash) of every rule of the published version."""
+    gs = await _published_set(db, agent)
+    return {(r.id, rule_hash(r)) for r in gs.rules} if gs is not None else set()
+
+
+async def _agent_own_actions(db: DbSession, agent: m.Agent) -> list[OwnAction]:
+    """The own actions of the agent's working copy and published version,
+    each id once (an id pins one signature)."""
+    working = parse_guardrails(agent.guardrails or None, strict=False)
+    return _own_actions_of(working, await _published_set(db, agent))
+
+
+def _submitted_own_actions(items: Sequence[OwnActionIn]) -> list[OwnAction]:
+    """The request's own actions that are valid; an invalid one is left out
+    (a rule naming it is `unknown_own_action`)."""
+    out: list[OwnAction] = []
+    for item in items:
+        try:
+            out.append(
+                OwnAction.model_validate(item.model_dump(by_alias=False, exclude_unset=True))
+            )
+        except ValidationError:
+            continue
+    return out
+
+
+def _union(*groups: Sequence[OwnAction]) -> list[OwnAction]:
+    out: dict[str, OwnAction] = {}
+    for group in groups:
+        for action in group:
+            out.setdefault(action.id, action)
+    return list(out.values())
 
 
 async def guardrails_dto(db: DbSession, agent: m.Agent, *, may_edit: bool) -> AgentGuardrailsDTO:
@@ -281,6 +430,9 @@ async def guardrails_dto(db: DbSession, agent: m.Agent, *, may_edit: bool) -> Ag
     catalog = await action_catalog(db, tenant_id=agent.tenant_id, connections=connections)
     return AgentGuardrailsDTO(
         basic=gs.basic,
+        own_actions=[
+            OwnActionDTO.model_validate(a.model_dump(mode="json")) for a in gs.own_actions
+        ],
         rules=[
             _rule_dto(r, current.get(r.id), published=published, locked=r.id in locked)
             for r in gs.rules
@@ -420,7 +572,12 @@ async def guardrail_catalog(
     )
 
 
-def _checked(index: int, raw: Any, catalog: Sequence[ConnectionActions]) -> RuleStatusDTO:
+def _checked(
+    index: int,
+    raw: Any,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction],
+) -> RuleStatusDTO:
     rule_id = raw.get("id") if isinstance(raw, Mapping) else None
     try:
         rule = GuardrailRule.model_validate(raw)
@@ -437,7 +594,7 @@ def _checked(index: int, raw: Any, catalog: Sequence[ConnectionActions]) -> Rule
             check="uncheckable",
             detail={"error": "invalid_rule", "reason": "; ".join(problems)},
         )
-    found = check_rule(rule, catalog)
+    found = check_rule(rule, catalog, own_actions)
     return RuleStatusDTO(id=rule.id, check=found.check, detail=dict(found.detail))
 
 
@@ -450,25 +607,54 @@ async def guardrail_check(
 ) -> list[RuleStatusDTO]:
     """Each rule's check status against the named connections; stateless,
     for the hire wizard. An invalid rule is `uncheckable`. Scoped like the
-    catalog (`_writable_connections`)."""
+    catalog (`_writable_connections`). Own actions: the request's, plus the
+    agent's working copy's and published version's when it names one."""
     connections = await _writable_connections(db, request, actor, body)
     catalog = await action_catalog(db, tenant_id=actor.principal.tenant_id, connections=connections)
+    own = await _request_own_actions(db, body.agent_id, body.own_actions)
     raws = [r.model_dump(by_alias=False, exclude_unset=True) for r in body.rules]
-    return [_checked(i, raw, catalog) for i, raw in enumerate(raws)]
+    return [_checked(i, raw, catalog, own) for i, raw in enumerate(raws)]
+
+
+async def _request_own_actions(
+    db: DbSession, agent_id: uuid.UUID | None, submitted: Sequence[OwnActionIn] = ()
+) -> list[OwnAction]:
+    """The own actions a check may resolve: the agent's (working copy and
+    published version; `_writable_connections` checked the agent) and the
+    request's."""
+    agent = await db.get(m.Agent, agent_id) if agent_id is not None else None
+    stored = await _agent_own_actions(db, agent) if agent is not None else []
+    return _union(stored, _submitted_own_actions(submitted))
 
 
 def _scope_hint(raw: Any) -> RuleScope | None:
     if raw is None:
         return None
     try:
-        hint = RuleScope.model_validate(raw.model_dump(by_alias=False, exclude_unset=True))
+        return RuleScope.model_validate(raw.model_dump(by_alias=False, exclude_unset=True))
     except ValidationError as exc:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_scope"}
         ) from exc
-    if hint.own_action is not None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "stage_not_available"})
-    return hint
+
+
+def _on_own_action(rule: GuardrailRule, hint: RuleScope) -> GuardrailRule:
+    """A draft read for the own action's tool (`hint` without its own
+    action), put on the own action: an own action is a subset of the tool's
+    calls, so this only narrows. `not_understood` when the draft is not
+    exactly on that tool, or has a limit (own-action limits are not
+    counted)."""
+    tool_scope = hint.model_copy(update={"own_action": None})
+    if rule.scope != tool_scope or rule.limit is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"})
+    try:
+        return GuardrailRule.model_validate(
+            {**rule.model_dump(), "scope": hint.model_dump(exclude_defaults=True)}
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"}
+        ) from exc
 
 
 @router.post("/guardrails/interpret", response_model=GuardrailDraftDTO)
@@ -487,11 +673,24 @@ async def guardrail_interpret(
     hint = _scope_hint(body.scope_hint)
     if hint is not None and hint.connection is not None and hint.connection not in connections:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_scope"})
+    own = await _request_own_actions(db, body.agent_id)
+    if hint is not None and hint.own_action is not None:
+        # The hint's own action is one of the agent's, on the hint's tool.
+        action = next((a for a in own if a.id == hint.own_action), None)
+        if action is None or (action.connection, action.tool) != (hint.connection, hint.tool):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_scope"})
+    # The parsers read the text for the own action's tool; the draft is put
+    # on the own action afterwards (`_on_own_action`).
+    read_hint = (
+        hint.model_copy(update={"own_action": None})
+        if hint is not None and hint.own_action is not None
+        else hint
+    )
     catalog = await action_catalog(db, tenant_id=tenant_id, connections=connections)
     draft = parse_instant(
         body.text,
         catalog=catalog,
-        scope_hint=hint,
+        scope_hint=read_hint,
         internal_domains=await internal_domains(db, tenant_id=tenant_id),
     )
     if draft is None:
@@ -504,19 +703,258 @@ async def guardrail_interpret(
                 model_agent=agent,
                 text=body.text,
                 catalog=catalog,
-                scope_hint=hint,
+                scope_hint=read_hint,
             )
         except GuardrailNotUnderstood as exc:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"}
             ) from exc
-    found = check_rule(draft.rule, catalog)
+    rule = draft.rule
+    if hint is not None and hint.own_action is not None:
+        rule = _on_own_action(rule, hint)
+    found = check_rule(rule, catalog, own)
     info = RuleStatusInfoDTO(check=found.check, detail=dict(found.detail))
     return GuardrailDraftDTO(
         draft=RuleDTO.model_validate(
-            {**draft.rule.model_dump(mode="json"), "status": info.model_dump(), "locked": False}
+            {**rule.model_dump(mode="json"), "status": info.model_dump(), "locked": False}
         ),
         understood_as={"de": draft.understood_as_de, "en": draft.understood_as_en},
         via=draft.via,
         hints=list(draft.hints),
+    )
+
+
+# -- setting up a record rule or an own action ------------------------------------
+
+#: How many setup reads (record fields, sample, value, retest) one agent
+#: may start per `SETUP_READ_WINDOW_S`, per process: each reaches the far
+#: system with the agent's own login.
+SETUP_READS_PER_WINDOW: Final = 20
+SETUP_READ_WINDOW_S: Final = 60.0
+#: Above this many tracked agents, those without a recent read are dropped.
+_MAX_TRACKED: Final = 4096
+_setup_reads: dict[uuid.UUID, deque[float]] = {}
+
+
+def _take_setup_read(agent_id: uuid.UUID) -> None:
+    """Count one setup read for the agent; 429 with `Retry-After` when its
+    budget for the window is used up."""
+    now = time.monotonic()
+    if len(_setup_reads) > _MAX_TRACKED:
+        for key in [
+            k for k, q in _setup_reads.items() if not q or now - q[-1] >= SETUP_READ_WINDOW_S
+        ]:
+            del _setup_reads[key]
+    reads = _setup_reads.setdefault(agent_id, deque())
+    while reads and now - reads[0] >= SETUP_READ_WINDOW_S:
+        reads.popleft()
+    if len(reads) >= SETUP_READS_PER_WINDOW:
+        wait = max(1, math.ceil(SETUP_READ_WINDOW_S - (now - reads[0])))
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            {"error": "too_many_reads"},
+            headers={"Retry-After": str(wait)},
+        )
+    reads.append(now)
+
+
+async def _editable_agent(
+    db: DbSession, request: Request, actor: HumanActor, agent_id: uuid.UUID
+) -> m.Agent:
+    """The agent, after `authorize_agent_write` for its department; 404 for
+    one the caller cannot edit (as `PUT`)."""
+    agent = await db.get(m.Agent, agent_id)
+    if (
+        agent is None
+        or agent.deleted_at is not None
+        or agent.is_tenant_assistant
+        or agent.tenant_id != actor.principal.tenant_id
+    ):
+        raise _not_found()
+    await authorize_agent_write(request, db, actor, agent.department_id, not_found=_not_found())
+    return agent
+
+
+async def _assigned(db: DbSession, agent: m.Agent, connection: str) -> None:
+    """422 `unknown_connection` unless `connection` is assigned to the agent."""
+    dept = await db.get(m.Department, agent.department_id)
+    frame = dict(dept.frame or {}) if dept is not None else {}
+    narrowing = agent.narrowing if isinstance(agent.narrowing, dict) else {}
+    assigned = {k for k, p in assigned_policies(frame, narrowing).items() if p.enabled}
+    if connection not in assigned:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "unknown_connection"})
+
+
+def _check_path(raw: Mapping[str, Any]) -> CheckPath:
+    try:
+        return CheckPath.model_validate(raw)
+    except ValidationError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"}
+        ) from exc
+
+
+def _read_refused(exc: Exception) -> HTTPException:
+    """The answer for a setup read that did not give the record; never the
+    far system's words."""
+    if isinstance(exc, SetupReadRefused):
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "read_not_allowed"})
+    if isinstance(exc, RecordUnusable):
+        return HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            {"error": "record_unusable", "reason": exc.reason},
+        )
+    return HTTPException(status.HTTP_502_BAD_GATEWAY, {"error": "read_failed"})
+
+
+@router.post("/agents/{agent_id}/guardrails/record-fields", response_model=list[FieldOptionDTO])
+async def guardrail_record_fields(
+    agent_id: uuid.UUID,
+    body: GuardrailRecordFieldsRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> list[FieldOptionDTO]:
+    """The record fields a rule on `tool` can compare, each with the check
+    path that reads it (`record_source.record_field_options`); `[]` when the
+    system lists none (the picker then reads a sample)."""
+    agent = await _editable_agent(db, request, actor, agent_id)
+    await _assigned(db, agent, body.connection)
+    _take_setup_read(agent.id)
+    options = await record_field_options(
+        db, agent, connection=body.connection, tool=body.tool, entity=body.entity
+    )
+    return [_field_dto(o) for o in options]
+
+
+@router.post("/agents/{agent_id}/guardrails/record-sample", response_model=list[SampleFieldDTO])
+async def guardrail_record_sample(
+    agent_id: uuid.UUID,
+    body: GuardrailRecordReadRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> list[SampleFieldDTO]:
+    """The field names and types of record `exampleId` as `checkPath` reads
+    it (`record_source.sample_fields`, read without the seam's field list):
+    never a value (D1). `checkPath.field` may be empty. Nothing is stored."""
+    agent = await _editable_agent(db, request, actor, agent_id)
+    await _assigned(db, agent, body.connection)
+    raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
+    if not raw.get("field"):
+        # The sample lists every field; the check path only says how to read.
+        raw["field"] = raw.get("response_id")
+    cp = _check_path(raw)
+    _take_setup_read(agent.id)
+    try:
+        found = await sample_fields(
+            db, agent, connection=body.connection, check_path=cp, example_id=body.example_id
+        )
+    except (SetupReadRefused, SetupReadFailed, RecordUnusable) as exc:
+        raise _read_refused(exc) from None
+    except ValueError as exc:  # no field or no usable example id; nothing read
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"}
+        ) from exc
+    return [SampleFieldDTO(path=f.path, type=f.type) for f in found]
+
+
+@router.post("/agents/{agent_id}/guardrails/record-value", response_model=RecordValueDTO)
+async def guardrail_record_value(
+    agent_id: uuid.UUID,
+    body: GuardrailRecordReadRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> RecordValueDTO:
+    """The value of `checkPath.field` of record `exampleId` and nothing else
+    of it (`record_source.record_value`); 422 `invalid_check_path` without
+    a field. Nothing is stored."""
+    agent = await _editable_agent(db, request, actor, agent_id)
+    await _assigned(db, agent, body.connection)
+    raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
+    field = raw.get("field")
+    if not isinstance(field, str) or not field.strip():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"})
+    cp = _check_path(raw)
+    _take_setup_read(agent.id)
+    try:
+        found = await record_value(
+            db, agent, connection=body.connection, check_path=cp, example_id=body.example_id
+        )
+    except (SetupReadRefused, SetupReadFailed, RecordUnusable) as exc:
+        raise _read_refused(exc) from None
+    except ValueError as exc:  # no field or no usable example id; nothing read
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"}
+        ) from exc
+    return RecordValueDTO(path=found.path, type=found.type, value=found.value)
+
+
+@router.post(
+    "/agents/{agent_id}/guardrails/rules/{rule_id}/retest",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def guardrail_retest(
+    agent_id: uuid.UUID,
+    rule_id: str,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+    body: GuardrailRetestRequest | None = None,
+) -> None:
+    """Test the working copy's record rule `rule_id` again
+    (`status.retest`), on the person's `exampleId` when given: it is
+    `pending` until the test passes. 404 for a rule the working copy lacks,
+    422 `no_record_condition` for one that reads no record."""
+    agent = await _editable_agent(db, request, actor, agent_id)
+    _take_setup_read(agent.id)
+    try:
+        await retest(db, agent, rule_id, example_id=body.example_id if body is not None else None)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "rule not found") from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "no_record_condition"}
+        ) from exc
+
+
+@router.post("/agents/{agent_id}/guardrails/own-action", response_model=OwnActionDraftDTO)
+async def guardrail_own_action(
+    agent_id: uuid.UUID,
+    body: GuardrailOwnActionRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> OwnActionDraftDTO:
+    """A person's words read as an own action on one of the agent's
+    connections (`connection` when given; `interpret_own_action`, a model
+    that only proposes): a draft with its static check, never saved -- the
+    person adds it with a `PUT`."""
+    agent = await _editable_agent(db, request, actor, agent_id)
+    if body.connection is not None:
+        await _assigned(db, agent, body.connection)
+    catalog = await agent_catalog(db, agent)
+    try:
+        draft = await interpret_own_action(
+            db,
+            tenant_id=agent.tenant_id,
+            model_agent=agent,
+            text=body.text,
+            catalog=catalog,
+            connection=body.connection,
+        )
+    except InterpreterUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, {"error": "interpreter_unavailable"}
+        ) from exc
+    except GuardrailNotUnderstood as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"}
+        ) from exc
+    check, detail = own_action_check(draft.action, catalog)
+    return OwnActionDraftDTO(
+        action=OwnActionDTO.model_validate(draft.action.model_dump(mode="json")),
+        understood_as={"de": draft.understood_as_de, "en": draft.understood_as_en},
+        check=RuleStatusInfoDTO(check=check, detail=dict(detail)),
     )

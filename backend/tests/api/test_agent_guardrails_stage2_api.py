@@ -1,0 +1,749 @@
+"""Stage 2 of an agent's rules on the wire: check paths (camelCase, stored
+snake_case), own actions (rows of their own, counted on their own row only,
+resolved in every check), the test evidence on a rule's status, and the
+setup endpoints -- record fields, the record sample (field names and types,
+never a value), the chosen field's value, the own action read from words
+(a draft, never saved) and the retest."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+
+from oc8 import models as m
+from oc8.agents.versioning import publish_version
+from oc8.authz.scope import subject_uuid_for
+from oc8.guardrails.model import own_action_id
+from oc8.guardrails.setup_read import SetupReadRefused
+from tests.api.test_agent_guardrails_api import _h, _http
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+ODOO = {"enabled": True, "read": True, "modify": True}
+
+_OBJECT: dict[str, Any] = {"type": "object", "properties": {}}
+_RECORD_ARGS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "model": {"type": "string"},
+        "record_id": {"type": "integer"},
+        "fields": {"type": "array", "items": {"type": "string"}},
+    },
+}
+_UPDATE_ARGS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "model": {"type": "string"},
+        "record_id": {"type": "integer"},
+        "values": {"type": "object"},
+    },
+}
+_READ = {"readOnlyHint": True}
+#: The warm tool listing of the Odoo bridge, as a live session lists it.
+LISTING: list[dict[str, Any]] = [
+    {"name": "get_record", "parameters": _RECORD_ARGS, "annotations": _READ},
+    {"name": "search_records", "parameters": _OBJECT, "annotations": _READ},
+    {"name": "aggregate_records", "parameters": _OBJECT, "annotations": _READ},
+    {"name": "list_models", "parameters": _OBJECT, "annotations": _READ},
+    {"name": "list_resource_templates", "parameters": _OBJECT, "annotations": _READ},
+    {"name": "create_record", "parameters": _UPDATE_ARGS, "annotations": {}},
+    {"name": "update_record", "parameters": _UPDATE_ARGS, "annotations": {}},
+    {"name": "delete_record", "parameters": _UPDATE_ARGS, "annotations": {}},
+    {"name": "post_message", "parameters": _OBJECT, "annotations": {}},
+]
+
+CONFIRM_MATCH: dict[str, Any] = {"model": "sale.order", "values.state": "sale"}
+CONFIRM_ID = own_action_id("odoo", "update_record", CONFIRM_MATCH)
+CONFIRM: dict[str, Any] = {
+    "id": CONFIRM_ID,
+    "label": "Angebote bestätigen",
+    "connection": "odoo",
+    "tool": "update_record",
+    "match": CONFIRM_MATCH,
+}
+
+#: A check path as the browser sends it.
+CAMEL_CHECK_PATH: dict[str, Any] = {
+    "readTool": "get_record",
+    "fromCall": {"record_id": "record_id"},
+    "idArg": "record_id",
+    "fixed": {"model": "account.move", "fields": ["amount_total"]},
+    "callGuard": {"model": "account.move"},
+    "responseId": "record.id",
+    "field": "record.amount_total",
+}
+#: The same, as it is stored.
+SNAKE_CHECK_PATH: dict[str, Any] = {
+    "read_tool": "get_record",
+    "from_call": {"record_id": "record_id"},
+    "id_arg": "record_id",
+    "fixed": {"model": "account.move", "fields": ["amount_total"]},
+    "call_guard": {"model": "account.move"},
+    "response_id": "record.id",
+    "field": "record.amount_total",
+}
+
+SECRET_RECORD = {
+    "record": {
+        "id": 412,
+        "amount_total": 3240.0,
+        "partner_id": [9, "SECRET-PARTNER"],
+        "ref": "INTERN-77",
+    }
+}
+
+
+def _record_rule(rule_id: str = "rec", check_path: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "id": rule_id,
+        "scope": {"connection": "odoo", "tool": "update_record"},
+        "state": None,
+        "accepted": True,
+        "conditions": [
+            {
+                "field": {"source": "record", "checkPath": check_path or CAMEL_CHECK_PATH},
+                "type": "number",
+                "op": "gt",
+                "value": 1000,
+                "then": "approval",
+            }
+        ],
+    }
+
+
+def _own_rule(rule_id: str = "own", state: str = "approval") -> dict[str, Any]:
+    scope = {"connection": "odoo", "tool": "update_record", "ownAction": CONFIRM_ID}
+    return {"id": rule_id, "scope": scope, "state": state, "accepted": True}
+
+
+def _snake(rule: dict[str, Any]) -> dict[str, Any]:
+    """A rule as the browser sends it, as it is stored."""
+    out: dict[str, Any] = json.loads(json.dumps(rule))
+    if "ownAction" in out["scope"]:
+        out["scope"]["own_action"] = out["scope"].pop("ownAction")
+    for cond in out.get("conditions", []):
+        if "checkPath" in cond["field"]:
+            cond["field"]["check_path"] = SNAKE_CHECK_PATH
+            del cond["field"]["checkPath"]
+    return out
+
+
+def _stored(*rules: dict[str, Any], own_actions: bool = True) -> dict[str, Any]:
+    """A set as `agent.guardrails` stores it (snake_case)."""
+    out: dict[str, Any] = {
+        "schema_version": 1,
+        "basic": "ausgewogen",
+        "rules": [_snake(r) for r in rules],
+    }
+    if own_actions:
+        out["own_actions"] = [CONFIRM]
+    return out
+
+
+@pytest.fixture
+def _odoo(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The shipped capas, and a live Odoo session listing `LISTING`."""
+    from oc8.agent import mcp_pool
+    from oc8.config import get_settings
+
+    monkeypatch.setenv("OC8_CAPAS_PATH", str(Path(__file__).resolve().parents[3] / "capas"))
+    monkeypatch.setattr(mcp_pool, "warm_tools", lambda *_a, **_k: list(LISTING))
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_budget() -> Iterator[None]:
+    from oc8.api.v1 import agent_guardrails
+
+    agent_guardrails._setup_reads.clear()
+    yield
+    agent_guardrails._setup_reads.clear()
+
+
+@pytest.fixture
+def _spawned(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    jobs: list[Any] = []
+    monkeypatch.setattr("oc8.guardrails.status._spawn", jobs.append)
+    return jobs
+
+
+class _Reads:
+    """A fake `setup_read`: one answer for every read; records each call."""
+
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def __call__(
+        self, db: Any, agent: Any, *, connection: str, tool: str, arguments: dict[str, Any]
+    ) -> str:
+        self.calls.append((tool, dict(arguments)))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return json.dumps(self.answer)
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, answer: Any = SECRET_RECORD) -> _Reads:
+    fake = _Reads(answer)
+    monkeypatch.setattr("oc8.guardrails.record_source.setup_read", fake)
+    return fake
+
+
+async def _seed(
+    app_session: AppSessionFactory, *, guardrails: dict[str, Any] | None = None
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A tenant with a department and an agent that both have Odoo, and the
+    Odoo connection the capa created."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept = m.Department(tenant_id=tenant, name="Vertrieb", frame={"tools": {"odoo": ODOO}})
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Vera",
+            narrowing={"tools": {"odoo": ODOO}},
+            definition={"oc8_agent": 1},
+            guardrails=guardrails or _stored(own_actions=False),
+        )
+        db.add(agent)
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="odoo",
+                server_url="",
+                transport="stdio",
+                config={"_plugin_name": "odoo_mcp", "_connection_key": "primary"},
+            )
+        )
+        await db.flush()
+        await publish_version(db, agent, origin="system")
+        return tenant, dept.id, agent.id
+
+
+def _base(agent_id: uuid.UUID) -> str:
+    return f"/api/v1/agents/{agent_id}/guardrails"
+
+
+def _read_body(**check_path: Any) -> dict[str, Any]:
+    return {
+        "connection": "odoo",
+        "checkPath": {**CAMEL_CHECK_PATH, **check_path},
+        "exampleId": 412,
+    }
+
+
+async def _row_count(app_session: AppSessionFactory, tenant: uuid.UUID, model: Any) -> int:
+    async with app_session(tenant) as db:
+        return int((await db.execute(select(func.count()).select_from(model))).scalar_one())
+
+
+# -- PUT / GET -----------------------------------------------------------------------
+
+
+async def test_put_accepts_record_rule_and_own_action(
+    app_session: AppSessionFactory,
+    _odoo: None,
+    _spawned: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _no_answer(*_a: Any, **_k: Any) -> None:
+        return None  # the far system did not answer: try again later
+
+    monkeypatch.setattr("oc8.guardrails.status._tester", _no_answer)
+    tenant, _dept, agent_id = await _seed(app_session)
+    body = {
+        "schemaVersion": 1,
+        "basic": "ausgewogen",
+        "rules": [_record_rule(), _own_rule()],
+        "ownActions": [CONFIRM],
+    }
+    async with _http() as c:
+        r = await c.put(_base(agent_id), json=body, headers=_h(tenant))
+        assert r.status_code == 200, r.text
+        assert r.json()["ownActions"] == [CONFIRM]
+        for _ in range(20):
+            if _spawned:
+                break
+            await asyncio.sleep(0.01)
+        [job] = _spawned
+        await job()
+        got = await c.get(_base(agent_id), headers=_h(tenant))
+    assert got.status_code == 200, got.text
+    assert got.json()["ownActions"] == [CONFIRM]
+    statuses = {x["id"]: x["status"] for x in got.json()["rules"]}
+    assert statuses["rec"]["check"] == "pending"
+    assert statuses["rec"]["detail"]["reason"] == "test_pending"
+    assert statuses["rec"]["checkPath"] is None
+    assert statuses["own"]["check"] == "checkable"
+
+
+async def test_put_refuses_dangling_own_action(app_session: AppSessionFactory, _odoo: None) -> None:
+    tenant, _dept, agent_id = await _seed(app_session)
+    body = {"schemaVersion": 1, "basic": "ausgewogen", "rules": [_own_rule()]}
+    async with _http() as c:
+        r = await c.put(_base(agent_id), json=body, headers=_h(tenant))
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["error"] == "unknown_own_action"
+    assert r.json()["detail"]["index"] == 0
+
+
+async def test_put_roundtrips_camel_check_path(app_session: AppSessionFactory, _odoo: None) -> None:
+    tenant, _dept, agent_id = await _seed(app_session)
+    body = {"schemaVersion": 1, "basic": "ausgewogen", "rules": [_record_rule()]}
+    async with _http() as c:
+        r = await c.put(_base(agent_id), json=body, headers=_h(tenant))
+        assert r.status_code == 200, r.text
+        got = await c.get(_base(agent_id), headers=_h(tenant))
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        stored = agent.guardrails["rules"][0]["conditions"][0]["field"]["check_path"]
+    # Stored snake_case; argument names inside stay as they are.
+    assert stored == SNAKE_CHECK_PATH
+    sent = got.json()["rules"][0]["conditions"][0]["field"]["checkPath"]
+    assert sent == CAMEL_CHECK_PATH
+    assert r.json()["rules"][0]["conditions"][0]["field"]["checkPath"] == CAMEL_CHECK_PATH
+
+
+async def test_get_lists_own_action_rows(app_session: AppSessionFactory, _odoo: None) -> None:
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(_own_rule()))
+    async with _http() as c:
+        r = await c.get(_base(agent_id), headers=_h(tenant))
+    assert r.status_code == 200, r.text
+    [odoo] = [x for x in r.json()["actions"] if x["connection"] == "odoo"]
+    [own] = [a for a in odoo["actions"] if a.get("ownActionId")]
+    assert own["ownActionId"] == CONFIRM_ID
+    assert own["label"] == "Angebote bestätigen"
+    assert own["tool"] == "update_record"
+    assert own["ruleCount"] == 1
+    # The own action's rule counts on its own row, never on the generic tool.
+    [generic] = [
+        a for a in odoo["actions"] if a["tool"] == "update_record" and not a["ownActionId"]
+    ]
+    assert generic["ruleCount"] == 0
+    assert generic["tier"] == own["tier"] and generic["right"] == own["right"]
+
+
+async def test_get_carries_the_test_evidence_on_the_rule_status(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """F5: the evidence is the row's, on `RuleDTO.status.checkPath`."""
+    from oc8.guardrails.model import GuardrailRule, rule_hash
+
+    rule = _snake(_record_rule())
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    evidence = {
+        "conditions": [
+            {
+                "index": 0,
+                "read_tool": "get_record",
+                "example_id": 412,
+                "value": 3240.0,
+                "tested_at": "2026-12-11T10:00:00+00:00",
+            }
+        ]
+    }
+    async with app_session(tenant) as db:
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                rule_id="rec",
+                rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
+                check="checkable",
+                detail={"how": "x", "how_en": "x"},
+                check_path=evidence,
+            )
+        )
+    async with _http() as c:
+        r = await c.get(_base(agent_id), headers=_h(tenant))
+    assert r.status_code == 200, r.text
+    assert r.json()["rules"][0]["status"]["checkPath"] == evidence
+
+
+# -- the checks resolve own actions ---------------------------------------------------
+
+
+async def test_check_resolves_the_agents_and_the_requests_own_actions(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    tenant, dept_id, agent_id = await _seed(app_session, guardrails=_stored(_own_rule()))
+    url = "/api/v1/guardrails/check"
+    rules = [_own_rule()]
+    async with _http() as c:
+        stored = await c.post(
+            url,
+            json={"connections": ["odoo"], "agentId": str(agent_id), "rules": rules},
+            headers=_h(tenant),
+        )
+        sent = await c.post(
+            url,
+            json={
+                "connections": ["odoo"],
+                "departmentId": str(dept_id),
+                "rules": rules,
+                "ownActions": [CONFIRM],
+            },
+            headers=_h(tenant),
+        )
+        neither = await c.post(
+            url,
+            json={"connections": ["odoo"], "departmentId": str(dept_id), "rules": rules},
+            headers=_h(tenant),
+        )
+    assert stored.status_code == 200, stored.text
+    assert stored.json()[0]["check"] == "checkable"
+    assert sent.json()[0]["check"] == "checkable"
+    assert neither.json()[0]["check"] == "uncheckable"
+    assert neither.json()[0]["detail"]["reason"] == "unknown_own_action"
+
+
+async def test_interpret_accepts_an_own_action_hint(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored())
+    hint = {"connection": "odoo", "tool": "update_record", "ownAction": CONFIRM_ID}
+    url = "/api/v1/guardrails/interpret"
+    base = {"connections": ["odoo"], "agentId": str(agent_id)}
+    async with _http() as c:
+        r = await c.post(url, json={**base, "text": "nie", "scopeHint": hint}, headers=_h(tenant))
+        unknown = await c.post(
+            url,
+            json={**base, "text": "nie", "scopeHint": {**hint, "ownAction": "oa_nope"}},
+            headers=_h(tenant),
+        )
+    assert r.status_code == 200, r.text
+    draft = r.json()["draft"]
+    assert draft["scope"]["ownAction"] == CONFIRM_ID
+    assert draft["state"] == "never"
+    assert draft["status"]["check"] == "checkable"
+    assert unknown.status_code == 422
+    assert unknown.json()["detail"] == {"error": "invalid_scope"}
+
+
+# -- the setup endpoints --------------------------------------------------------------
+
+
+async def test_record_fields_needs_edit_right(app_session: AppSessionFactory, _odoo: None) -> None:
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with app_session(tenant) as db:
+        db.add(m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic")))
+    async with _http() as c:
+        r = await c.post(
+            f"{_base(agent_id)}/record-fields",
+            json={"connection": "odoo", "tool": "update_record"},
+            headers=_h(tenant, "vic", "member"),
+        )
+    assert r.status_code == 403, r.text
+
+
+async def test_record_fields_lists_none_without_a_schema_resource(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """The Odoo seam has no schema resource: the picker reads a sample."""
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        r = await c.post(
+            f"{_base(agent_id)}/record-fields",
+            json={"connection": "odoo", "tool": "update_record", "entity": "account.move"},
+            headers=_h(tenant),
+        )
+    assert r.status_code == 200, r.text
+    assert r.json() == []
+
+
+async def test_record_sample_returns_keys_and_stores_nothing(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    statuses = await _row_count(app_session, tenant, m.AgentGuardrailRuleStatus)
+    events = await _row_count(app_session, tenant, m.AuditEvent)
+    async with _http() as c:
+        r = await c.post(
+            f"{_base(agent_id)}/record-sample", json=_read_body(field=""), headers=_h(tenant)
+        )
+    assert r.status_code == 200, r.text
+    assert {"path": "record.amount_total", "type": "number"} in r.json()
+    assert {"path": "record.ref", "type": "text"} in r.json()
+    # Read without the seam's field list: the system's default fields.
+    assert reads.calls == [("get_record", {"model": "account.move", "record_id": 412})]
+    assert await _row_count(app_session, tenant, m.AgentGuardrailRuleStatus) == statuses
+    assert await _row_count(app_session, tenant, m.AuditEvent) == events
+
+
+async def test_record_sample_response_carries_no_values(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        r = await c.post(f"{_base(agent_id)}/record-sample", json=_read_body(), headers=_h(tenant))
+    assert r.status_code == 200, r.text
+    body = r.text
+    assert all(s not in body for s in ("3240", "SECRET-PARTNER", "INTERN-77", "412"))
+    assert all(set(item) == {"path", "type"} for item in r.json())
+
+
+async def test_record_value_response_carries_only_the_chosen_value(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        r = await c.post(
+            f"{_base(agent_id)}/record-value",
+            json=_read_body(field="record.amount_total"),
+            headers=_h(tenant),
+        )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"path": "record.amount_total", "type": "number", "value": 3240.0}
+    assert "SECRET-PARTNER" not in r.text and "INTERN-77" not in r.text
+    # The chosen field only is asked for.
+    assert reads.calls[0][1]["fields"] == ["amount_total"]
+
+
+async def test_record_value_needs_a_field(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        for field in ("", "  ", None):
+            r = await c.post(
+                f"{_base(agent_id)}/record-value",
+                json=_read_body(field=field),
+                headers=_h(tenant),
+            )
+            assert r.status_code == 422, r.text
+            assert r.json()["detail"] == {"error": "invalid_check_path"}
+    assert reads.calls == []
+
+
+async def test_record_sample_refuses_write_tool(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with _http() as c:
+        write = await c.post(
+            f"{_base(agent_id)}/record-sample",
+            json=_read_body(readTool="update_record"),
+            headers=_h(tenant),
+        )
+        elsewhere = await c.post(
+            f"{_base(agent_id)}/record-sample",
+            json={**_read_body(), "connection": "email"},
+            headers=_h(tenant),
+        )
+    assert write.status_code == 422, write.text
+    assert write.json()["detail"] == {"error": "read_not_allowed"}
+    assert elsewhere.status_code == 422, elsewhere.text
+    assert elsewhere.json()["detail"] == {"error": "unknown_connection"}
+    assert reads.calls == []
+
+
+async def test_record_reads_answer_refused_and_failed_reads(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.guardrails.setup_read import SetupReadFailed
+
+    tenant, _dept, agent_id = await _seed(app_session)
+    url = f"{_base(agent_id)}/record-value"
+    async with _http() as c:
+        _reads(monkeypatch, SetupReadRefused("get_record"))
+        refused = await c.post(url, json=_read_body(), headers=_h(tenant))
+        _reads(monkeypatch, SetupReadFailed("timeout"))
+        failed = await c.post(url, json=_read_body(), headers=_h(tenant))
+        _reads(monkeypatch, {"record": {"id": 999, "amount_total": 1.0}})
+        other = await c.post(
+            f"{_base(agent_id)}/record-sample", json=_read_body(), headers=_h(tenant)
+        )
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == {"error": "read_not_allowed"}
+    assert failed.status_code == 502
+    assert failed.json()["detail"] == {"error": "read_failed"}
+    assert other.status_code == 422
+    assert other.json()["detail"] == {"error": "record_unusable", "reason": "id_mismatch"}
+
+
+async def test_setup_reads_are_rate_limited_per_agent(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.api.v1 import agent_guardrails
+
+    monkeypatch.setattr(agent_guardrails, "SETUP_READS_PER_WINDOW", 2)
+    reads = _reads(monkeypatch)
+    tenant, _dept, agent_id = await _seed(app_session)
+    _other_tenant, _d, other_agent = await _seed(app_session)
+    url = f"{_base(agent_id)}/record-sample"
+    async with _http() as c:
+        first = [await c.post(url, json=_read_body(), headers=_h(tenant)) for _ in range(2)]
+        third = await c.post(url, json=_read_body(), headers=_h(tenant))
+        value = await c.post(
+            f"{_base(agent_id)}/record-value", json=_read_body(), headers=_h(tenant)
+        )
+        elsewhere = await c.post(
+            f"{_base(other_agent)}/record-sample", json=_read_body(), headers=_h(_other_tenant)
+        )
+    assert [r.status_code for r in first] == [200, 200]
+    assert third.status_code == 429
+    assert third.json()["detail"] == {"error": "too_many_reads"}
+    assert int(third.headers["Retry-After"]) >= 1
+    assert value.status_code == 429  # one budget for every setup read
+    assert elsewhere.status_code == 200  # per agent
+    assert len(reads.calls) == 3
+
+
+async def test_own_action_endpoint_returns_a_draft_not_saved(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    from unittest.mock import patch
+
+    from oc8.modelrouter.types import CompletionResult, ToolCall, Usage
+
+    answer = {
+        "connection": "odoo",
+        "tool": "update_record",
+        "match": CONFIRM_MATCH,
+        "label": "Angebote bestätigen",
+    }
+
+    async def _complete(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        return CompletionResult(
+            text="",
+            tool_calls=[ToolCall(id="c", name="set_own_action", arguments=answer)],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="tool_use",
+            provider="anthropic",
+            model="claude-haiku",
+        )
+
+    tenant, _dept, agent_id = await _seed(app_session)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        before = dict(agent.guardrails)
+    with patch("oc8.copilot.guardrail_interpret.complete_with_fallback", _complete):
+        async with _http() as c:
+            r = await c.post(
+                f"{_base(agent_id)}/own-action",
+                json={"text": "Angebote bestätigen", "connection": "odoo"},
+                headers=_h(tenant),
+            )
+            elsewhere = await c.post(
+                f"{_base(agent_id)}/own-action",
+                json={"text": "Angebote bestätigen", "connection": "email"},
+                headers=_h(tenant),
+            )
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["action"] == CONFIRM
+    assert got["understoodAs"]["de"].startswith("Angebote bestätigen: update_record mit ")
+    assert got["check"]["check"] == "checkable"
+    assert elsewhere.status_code == 422
+    assert elsewhere.json()["detail"] == {"error": "unknown_connection"}
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None and agent.guardrails == before
+
+
+async def test_own_action_endpoint_not_understood(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    from unittest.mock import patch
+
+    from oc8.modelrouter.types import CompletionResult, Usage
+
+    async def _complete(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        return CompletionResult(
+            text="",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="end_turn",
+            provider="anthropic",
+            model="claude-haiku",
+        )
+
+    tenant, _dept, agent_id = await _seed(app_session)
+    with patch("oc8.copilot.guardrail_interpret.complete_with_fallback", _complete):
+        async with _http() as c:
+            r = await c.post(
+                f"{_base(agent_id)}/own-action", json={"text": "Sei nett"}, headers=_h(tenant)
+            )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"error": "not_understood"}
+
+
+async def test_retest_resets_status(
+    app_session: AppSessionFactory, _odoo: None, _spawned: list[Any]
+) -> None:
+    from oc8.guardrails.model import GuardrailRule, rule_hash
+
+    rule = _snake(_record_rule())
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    async with app_session(tenant) as db:
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                rule_id="rec",
+                rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
+                check="uncheckable",
+                detail={"reason": "test_failed", "failure": "no_example"},
+            )
+        )
+    url = f"{_base(agent_id)}/rules/rec/retest"
+    async with _http() as c:
+        r = await c.post(url, json={"exampleId": "INV-7"}, headers=_h(tenant))
+        assert r.status_code == 204, r.text
+        got = await c.get(_base(agent_id), headers=_h(tenant))
+        missing = await c.post(f"{_base(agent_id)}/rules/nope/retest", headers=_h(tenant))
+        bad = await c.post(url, json={"exampleId": "x" * 65}, headers=_h(tenant))
+        flag = await c.post(url, json={"exampleId": True}, headers=_h(tenant))
+    status_ = got.json()["rules"][0]["status"]
+    assert status_["check"] == "pending"
+    assert status_["detail"] == {"reason": "test_pending", "example_id": "INV-7"}
+    assert status_["checkPath"] is None
+    assert _spawned  # a refresh tests it
+    assert missing.status_code == 404
+    assert bad.status_code == 422
+    assert flag.status_code == 422
+
+
+async def test_retest_refuses_a_rule_without_record_condition(
+    app_session: AppSessionFactory, _odoo: None, _spawned: list[Any]
+) -> None:
+    plain = {"id": "p", "scope": {"connection": "odoo"}, "state": "approval", "accepted": True}
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(plain, own_actions=False))
+    async with _http() as c:
+        r = await c.post(f"{_base(agent_id)}/rules/p/retest", headers=_h(tenant))
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"error": "no_record_condition"}
+
+
+async def test_setup_endpoints_hide_an_agent_of_another_tenant(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch)
+    _tenant, _dept, agent_id = await _seed(app_session)
+    other, _d, _a = await _seed(app_session)
+    async with _http() as c:
+        sample = await c.post(
+            f"{_base(agent_id)}/record-sample", json=_read_body(), headers=_h(other)
+        )
+        retest = await c.post(f"{_base(agent_id)}/rules/rec/retest", headers=_h(other))
+    assert sample.status_code == 404
+    assert retest.status_code == 404

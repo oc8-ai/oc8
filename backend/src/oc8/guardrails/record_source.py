@@ -332,12 +332,26 @@ async def _declared_read(
 
 
 async def _read_example(
-    db: AsyncSession, agent: m.Agent, *, connection: str, cp: CheckPath, example_id: Any
+    db: AsyncSession,
+    agent: m.Agent,
+    *,
+    connection: str,
+    cp: CheckPath,
+    example_id: Any,
+    unpinned: bool = False,
 ) -> tuple[str, ConnectionActions]:
-    """The read's text output and the connection's entry."""
+    """The read's text output and the connection's entry. `unpinned`: read
+    without the seam's field list (`fields_arg`), so the system answers with
+    its default fields rather than the one the check path compares."""
     if not _usable_id(example_id):
         raise ValueError("example_id must be an integer or a text of 1 to 64 characters")
     entry = await _declared_read(db, agent, connection, cp)
+    spec = entry.record_lookup
+    if unpinned and spec is not None and spec.fields_arg in cp.fixed:
+        # Dropping a fixed read argument keeps the declared read declared.
+        cp = cp.model_copy(
+            update={"fixed": {k: v for k, v in cp.fixed.items() if k != spec.fields_arg}}
+        )
     req = _example_request(cp, example_id)
     if req is None:
         raise RecordUnusable("entity_from_call")
@@ -416,9 +430,11 @@ async def sample_fields(
     logged. Raises
     `ValueError` (an unusable example id), `SetupReadRefused` (a read the
     agent or the capa does not allow), `SetupReadFailed` or `RecordUnusable`
-    (not that record)."""
+    (not that record). Read without the seam's field list, so the system
+    answers with its default fields, not only the one the check path
+    compares."""
     output, entry = await _read_example(
-        db, agent, connection=connection, cp=check_path, example_id=example_id
+        db, agent, connection=connection, cp=check_path, example_id=example_id, unpinned=True
     )
     data = _json(output)
     del output
