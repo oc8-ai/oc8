@@ -1058,6 +1058,17 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.66.0:** agents learn from the outcomes of their runs.
+  **Migrations 0169–0172:** 0169 adds the tenant-isolated `run_outcome` table
+  (one row per outcome signal on a run); 0170 adds the nullable
+  `token_usage_record.purpose` (`'learning'` marks the model calls oc8 makes
+  to learn from a run, booked on the run's budget); 0171 adds `origin`,
+  `source_run_id`, `reason`, `last_used_at`, `use_count` and `archived_at` to
+  `memory_record`; 0172 adds `agent.learn_from_outcomes` (default on) and a
+  partial index for live learned lessons. All are catalogue-only (no table
+  rewrite). The worker's housekeeping archives learned lessons no run recalled
+  for 90 days, once a day per deployment (a Redis gate). The Helm chart
+  becomes 0.20.0, `appVersion` 0.66.0.
 - **Upgrading to 0.65.0:** flows can repeat part of themselves. **No
   migration.** Agent stages that run again in a repeat round get a new run key,
   `flow:{run}:{stage}:r{n}[:{attempt}]`, from round 2 on; round 1 keeps the old
