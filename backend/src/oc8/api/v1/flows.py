@@ -441,8 +441,10 @@ async def publish(
         flow = named
     else:
         flow = await _flow_to_republish(db, body.flow_id, principal.tenant_id)
-        if named is not None and named.id != flow.id:
-            # Both would claim the spec id; a fork is "save as new flow".
+        if named is not None and named.id != flow.id and named.archived_at is None:
+            # Both would claim the spec id; a fork is "save as new flow". An
+            # archived one does not count: archiving a duplicate is how a
+            # tenant lets the original take its versions again.
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"another flow is already named '{spec.id}'",

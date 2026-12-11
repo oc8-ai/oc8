@@ -180,6 +180,32 @@ async def test_a_flow_id_whose_spec_id_names_another_flow_is_refused(
     assert await _flow_count(app_session) == before
 
 
+async def test_an_archived_flow_named_after_the_spec_id_does_not_block(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    # The live duplicate: a flow named after the seeded flow's spec id,
+    # archived so the seeded flow can be republished by its id.
+    flow_id, spec = await _seeded(app_session)
+    dup = await client.post(
+        "/api/v1/flows", json={"spec": {**spec, "version": "1.0.1"}}, headers=_headers()
+    )
+    assert dup.status_code == 201, dup.text
+    archived = await client.post(
+        f"/api/v1/flows/{dup.json()['flowId']}/archive", headers=_headers()
+    )
+    assert archived.status_code == 200, archived.text
+    r = await client.post(
+        "/api/v1/flows",
+        json={"spec": {**spec, "version": "1.0.1"}, "flowId": str(flow_id)},
+        headers=_headers(),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["flowId"] == str(flow_id)
+    async with app_session(TENANT) as db:
+        dup_flow = await db.get(m.Flow, uuid.UUID(dup.json()["flowId"]))
+        assert dup_flow is not None and dup_flow.archived_at is not None
+
+
 async def test_without_a_flow_id_the_spec_id_names_the_flow(
     app_session: AppSessionFactory, client: AsyncClient
 ) -> None:
