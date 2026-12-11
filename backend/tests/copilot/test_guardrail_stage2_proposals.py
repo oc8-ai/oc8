@@ -808,3 +808,79 @@ async def test_an_unexpected_error_in_a_copilot_setup_read_is_audited(
             )
     [event] = await _audits(app_session, tenant, SETUP_READ_AUDIT)
     assert event.resource["outcome"] == "internal_error"
+
+
+# -- fix round 2: own-action text while the tool listing is unknown ---------------------------
+
+
+@pytest.fixture
+def _cold_listing(_odoo: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Odoo's actions are known (its manifest), its live tool listing is not."""
+    from oc8.agent import mcp_pool
+
+    monkeypatch.setattr(mcp_pool, "warm_tools", lambda *_a, **_k: None)
+
+
+def _own_text_set(text: str) -> dict[str, Any]:
+    rule = {
+        "id": "t1",
+        "scope": {"connection": "odoo", "tool": "update_record", "own_action": CONFIRM_ID},
+        "state": None,
+        "text": text,
+    }
+    return {"schema_version": 1, "basic": "ausgewogen", "rules": [rule], "own_actions": [CONFIRM]}
+
+
+async def test_own_action_text_waits_for_the_listing_in_the_background(
+    app_session: AppSessionFactory, _cold_listing: None
+) -> None:
+    """Read, but its own action cannot be checked yet: no answer for now
+    (the next refresh reads it again), never `not_understood` for good."""
+    from oc8.guardrails.status import interpret_pending
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id = (await _odoo_agent(db, tenant, guardrails=_own_text_set("nie"))).id
+    answer = {
+        "scope": {"connection": "odoo", "tool": "update_record"},
+        "state": "never",
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+    # Whichever reads it -- the parser, else the model -- it waits.
+    with _model_rule(answer):
+        found = await interpret_pending(tenant, agent_id)
+    assert list(found.values()) == [None]
+
+
+async def test_onto_own_action_never_widens_while_the_listing_is_unknown(
+    app_session: AppSessionFactory, _cold_listing: None
+) -> None:
+    from oc8.guardrails.instant import RuleDraft, onto_own_action
+    from oc8.guardrails.model import RuleLimit, RuleScope
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _odoo_agent(db, tenant)
+        catalog = await agent_catalog(db, agent)
+    hint = RuleScope(connection="odoo", tool="update_record", own_action=CONFIRM_ID)
+    own = [OwnAction.model_validate(CONFIRM)]
+
+    def _draft(**rule: Any) -> RuleDraft:
+        made = GuardrailRule.model_validate({"id": "d", "state": "never", **rule})
+        return RuleDraft(
+            rule=made, understood_as_de="x", understood_as_en="x", via="instant", hints=()
+        )
+
+    on_tool = _draft(scope={"connection": "odoo", "tool": "update_record"})
+    moved = onto_own_action(on_tool, hint, catalog, own)
+    assert moved is not None and moved.rule.scope == hint
+    status = check_rule(moved.rule, catalog, own)
+    assert (status.check, status.detail.get("reason")) == ("pending", "schema_unknown")
+    wider = _draft(scope={"connection": "odoo"})
+    assert onto_own_action(wider, hint, catalog, own) is None
+    limited = _draft(
+        scope={"connection": "odoo", "tool": "update_record"},
+        limit=RuleLimit(max=5, per="day").model_dump(),
+    )
+    assert onto_own_action(limited, hint, catalog, own) is None

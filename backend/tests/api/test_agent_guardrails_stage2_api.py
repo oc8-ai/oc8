@@ -507,6 +507,26 @@ async def test_interpret_accepts_an_own_action_hint(
     assert unknown.json()["detail"] == {"error": "invalid_scope"}
 
 
+async def test_interpret_on_an_own_action_waits_for_the_listing(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool listing is not known in this process: the draft on the own
+    action comes back pending (`schema_unknown`), never `not_understood`."""
+    from oc8.agent import mcp_pool
+
+    monkeypatch.setattr(mcp_pool, "warm_tools", lambda *_a, **_k: None)
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored())
+    hint = {"connection": "odoo", "tool": "update_record", "ownAction": CONFIRM_ID}
+    body = {"connections": ["odoo"], "agentId": str(agent_id), "text": "nie", "scopeHint": hint}
+    async with _http() as c:
+        r = await c.post("/api/v1/guardrails/interpret", json=body, headers=_h(tenant))
+    assert r.status_code == 200, r.text
+    draft = r.json()["draft"]
+    assert draft["scope"]["ownAction"] == CONFIRM_ID
+    assert draft["status"]["check"] == "pending"
+    assert draft["status"]["detail"]["reason"] == "schema_unknown"
+
+
 # -- the setup endpoints --------------------------------------------------------------
 
 

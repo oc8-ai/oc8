@@ -85,7 +85,9 @@ with conditions, a limit or only text -- and `schedule_refresh` starts
    `interpretation` and the rule stays `pending` until the person accepts
    it. Text the interpreter cannot turn into a valid rule becomes
    `uncheckable` (`not_understood`, "konnte nicht übersetzt werden"); a
-   timeout or a failed call leaves it `pending`, which counts strictly;
+   timeout or a failed call leaves it `pending`, which counts strictly, and
+   so does text read onto an own action whose tool listing this process
+   does not hold yet (`instant.waits_for_listing`): it is read again;
 2. every rule not yet `checkable` is checked against the agent's
    connections (a `checkable` row keeps its verdict: the hash pins it); a
    row that stays `pending` is touched, so `GET` waits `STALE_AFTER`
@@ -632,7 +634,7 @@ async def interpret_pending(
     )
     from oc8.db.session import tenant_session
     from oc8.guardrails.catalog import internal_domains
-    from oc8.guardrails.instant import parse_instant
+    from oc8.guardrails.instant import parse_instant, waits_for_listing
 
     async with tenant_session(tenant_id) as db:
         agent = await db.get(m.Agent, agent_id)
@@ -684,6 +686,12 @@ async def interpret_pending(
             except GuardrailNotUnderstood:
                 out[key] = "not_understood"
                 continue
+        if waits_for_listing(check_rule(draft.rule, catalog, own)):
+            # Read onto an own action whose tool listing this process does
+            # not hold: no answer yet, so a later refresh reads it again --
+            # never "not understood" for good.
+            out[key] = None
+            continue
         # Accepting the proposal replaces the text-only rule in place.
         out[key] = replace(draft, rule=draft.rule.model_copy(update={"id": rule.id}))
     return out

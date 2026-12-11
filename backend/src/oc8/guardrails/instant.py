@@ -72,11 +72,13 @@ the draft put on the own action (`onto_own_action`, fail-closed). A limit
 needs a connection: the hint's (its tool, or the tools of its kind, become
 the limit's tools) or the named one.
 
-Every draft passes `status.check_rule` as `checkable`; anything else is
-None. One shape per text: two, an exception ("außer", "except"), a sum
-over time ("pro Monat", "insgesamt") or a second amount or address left
-over is None. So is any digit outside ASCII (Arabic-Indic, say), and a count above
-`MAX_LIMIT`, and any dotless or dotted I (U+0131, U+0130).
+Every draft passes `status.check_rule` as `checkable` -- a draft on an
+own action may also be `pending` only until its tool listing is known
+(`onto_own_action`); anything else is None. One shape per text: two, an
+exception ("außer", "except"), a sum over time ("pro Monat",
+"insgesamt") or a second amount or address left over is None. So is any
+digit outside ASCII (Arabic-Indic, say), and a count above `MAX_LIMIT`,
+and any dotless or dotted I (U+0131, U+0130).
 """
 
 from __future__ import annotations
@@ -105,6 +107,7 @@ from oc8.guardrails.model import (
     RuleCondition,
     RuleLimit,
     RuleScope,
+    RuleStatus,
     State,
 )
 
@@ -871,6 +874,21 @@ def _conditions(
     ]
 
 
+#: Why a rule is `pending` while its tool listing or its connection's
+#: actions are not known in this process: a later refresh decides.
+LISTING_UNKNOWN: Final = frozenset({"schema_unknown", "catalog_unknown"})
+
+
+def waits_for_listing(status: RuleStatus) -> bool:
+    """Whether `status` is `pending` only until the listing is known."""
+    return status.check == "pending" and status.detail.get("reason") in LISTING_UNKNOWN
+
+
+def checks_out_or_waits(status: RuleStatus) -> bool:
+    """`checkable`, or `pending` only until the listing is known."""
+    return status.check == "checkable" or waits_for_listing(status)
+
+
 def reading_scope(hint: RuleScope | None) -> RuleScope | None:
     """The scope text on `hint` is read for: an own action's text for the own
     action's tool (the parsers and the interpreter's model know tools, not
@@ -893,9 +911,12 @@ def onto_own_action(
     its tool's calls, so this only narrows. Fail-closed: None (not
     understood) unless the draft's scope is exactly the hint's tool scope
     and it has no limit (an own action's limit is never counted), and the
-    rule on the own action checks out (`checkable`). "Verstanden als …"
-    is worded again with the own action's label. A draft for a hint without
-    an own action is returned as it is."""
+    rule on the own action checks out -- `checkable`, or `pending` only
+    because the tool's listing is not known here yet (`LISTING_UNKNOWN`):
+    such a draft is returned and its caller shows it pending (the editor)
+    or asks again later (the background reading), never "not understood".
+    "Verstanden als …" is worded again with the own action's label. A draft
+    for a hint without an own action is returned as it is."""
     from oc8.guardrails.status import check_rule
 
     if hint is None or hint.own_action is None:
@@ -909,7 +930,7 @@ def onto_own_action(
         )
     except ValueError:
         return None
-    if check_rule(moved, catalog, own_actions).check != "checkable":
+    if not checks_out_or_waits(check_rule(moved, catalog, own_actions)):
         return None
     de, en = understood_as(moved, catalog, own_actions)
     return RuleDraft(
