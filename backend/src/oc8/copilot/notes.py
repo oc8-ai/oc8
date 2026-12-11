@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 
 from sqlalchemy import delete, select
@@ -53,12 +54,20 @@ async def _copilot_store_id(
 
 
 async def list_notes(
-    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, assistant_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    assistant_id: uuid.UUID,
+    include_rejected: bool = False,
 ) -> list[m.MemoryRecord]:
+    """The member's own Copilot notes, newest first -- proposals (`pending`,
+    lessons waiting for the member) among them; rejected proposals, kept for
+    the audit, only with `include_rejected`."""
     store_id = await _copilot_store_id(db, tenant_id=tenant_id, assistant_id=assistant_id)
     if store_id is None:
         return []
-    rows = await db.execute(
+    stmt = (
         select(m.MemoryRecord)
         .where(
             m.MemoryRecord.store_id == store_id,
@@ -66,7 +75,35 @@ async def list_notes(
         )
         .order_by(m.MemoryRecord.created_at.desc())
     )
+    if not include_rejected:
+        stmt = stmt.where(m.MemoryRecord.status != "rejected")
+    rows = await db.execute(stmt)
     return list(rows.scalars())
+
+
+async def decide_proposal(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    assistant_id: uuid.UUID,
+    note_id: uuid.UUID,
+    accept: bool,
+) -> m.MemoryRecord | None:
+    """The member accepts (approved) or rejects (kept, not listed) a lesson
+    their Copilot proposed. None when `note_id` is no proposal of theirs."""
+    for note in await list_notes(
+        db, tenant_id=tenant_id, member_id=member_id, assistant_id=assistant_id
+    ):
+        if note.id == note_id and note.origin == "learned" and note.status == "pending":
+            note.status = "approved" if accept else "rejected"
+            if accept:
+                note.approved_by = member_id
+                # Accepting counts as a use (`learning.archive`).
+                note.last_used_at = dt.datetime.now(dt.UTC)
+            await db.flush()
+            return note
+    return None
 
 
 async def delete_note(
@@ -78,7 +115,11 @@ async def delete_note(
     note_id: uuid.UUID,
 ) -> bool:
     for note in await list_notes(
-        db, tenant_id=tenant_id, member_id=member_id, assistant_id=assistant_id
+        db,
+        tenant_id=tenant_id,
+        member_id=member_id,
+        assistant_id=assistant_id,
+        include_rejected=True,
     ):
         if note.id == note_id:
             await db.delete(note)

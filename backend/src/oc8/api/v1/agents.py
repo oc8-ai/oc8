@@ -677,6 +677,7 @@ async def _agent_detail_dto(
         max_run_tokens=(agent.definition or {}).get("max_run_tokens"),
         web_search=web_search_switch(agent.definition),
         shared_as_template=agent.shared_as_template,
+        learn_from_outcomes=agent.learn_from_outcomes,
         current_version_id=(
             str(agent.current_version_id) if agent.current_version_id is not None else None
         ),

@@ -477,3 +477,58 @@ async def test_archived_pending_and_rejected_notes_are_not_compared(
 
         record.archived_at = datetime.now(tz=UTC)
     assert (await _hidden_records(app_session, tenant, agent_id))["similar"] == []
+
+
+@pytest.mark.parametrize(
+    "reply", ['{"decision":"update","note":1}', '{"decision":"replace","note":1}']
+)
+async def test_a_lesson_a_person_edited_is_never_superseded(
+    app_session: AppSessionFactory, reply: str
+) -> None:
+    """A person who edits a learned lesson made it theirs: a later lesson is
+    added beside it, never archives it -- through reconcile, through
+    `apply_lesson` told to supersede it, or through `supersede_lesson`."""
+    from oc8.learning.reconcile import supersede_lesson
+
+    tenant, agent_id, run_id, old_id = await _with_note(app_session)
+    async with app_session(tenant) as db:
+        record = await db.get(m.MemoryRecord, old_id)
+        assert record is not None
+        record.record_metadata = {
+            **record.record_metadata,
+            "edited_by_member_id": str(uuid.uuid4()),
+            "edited_at": "2026-12-11T09:00:00+00:00",
+        }
+    complete = FakeComplete(answer(reply))
+    decision, _target, written = await _decide(app_session, tenant, agent_id, run_id, complete)
+    assert decision == "add" and written is not None
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        run = await db.get(m.AgentRun, run_id)
+        old = await db.get(m.MemoryRecord, old_id)
+        assert agent is not None and run is not None and old is not None
+        store = await db.get(m.MemoryStore, old.store_id)
+        record = await apply_lesson(
+            db,
+            agent=agent,
+            run=run,
+            store=store,
+            lesson=NEW,
+            decision="replace",
+            target=old,
+            member_id=None,
+        )
+        assert record is not None and record.id != old_id
+        with pytest.raises(ValueError):
+            await supersede_lesson(
+                db,
+                agent=agent,
+                old=old,
+                lesson=NEW,
+                source_run_id=run_id,
+                member_id=None,
+                local_only=False,
+            )
+    rows = await _records(app_session, tenant)
+    edited = next(r for r in rows if r.id == old_id)
+    assert (edited.content, edited.archived_at) == (OLD, None)

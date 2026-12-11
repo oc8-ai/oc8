@@ -1037,6 +1037,9 @@ class AgentDetailDTO(AgentDTO):
     #: `agent.shared_as_template`: offered to the organisation as a template.
     #: Not versioned. See `PUT /agents/{id}/template-sharing`.
     shared_as_template: bool = False
+    #: `agent.learn_from_outcomes`: the agent's "Aus Ergebnissen lernen"
+    #: switch. Not versioned. See `PUT /agents/{id}/learning`.
+    learn_from_outcomes: bool = True
     #: The version that actually runs. The thin shape `lib/skills.ts` already
     #: uses for skills -- an id plus the number, and no client-side version
     #: state machine. Whether the working copy has DRIFTED from it is a separate
@@ -1235,17 +1238,29 @@ class AgentDraftStatusDTO(CamelModel):
 
 
 class MemoryRecordDTO(CamelModel):
-    """One `memory_record` row, for the agent/department Memory tabs (§10).
-    `status` is always "approved" for the agent/department tiers this DTO
-    serves -- only company-tier writes can be "pending"/"rejected", and that
-    tier has no browsing UI yet -- carried anyway so the shape doesn't need
-    a breaking change when it does."""
+    """One `memory_record` row, for the agent Memory tab (§10;
+    `GET /agents/{id}/memory`). `status` "pending" marks a proposed lesson
+    (a control lesson waiting for a person to accept or reject it);
+    rejected records are not listed. `origin` says who put it there
+    ("agent", "learned", "manual"); a learned one carries why (`reason`) and
+    the run it came from (`source_run_id`). `archived`: retired -- shown
+    under "Archiviert", recalled by no run, restorable. `edited`: a person
+    changed its wording."""
 
     id: str
     content: str
     status: str
     created_at: str
     written_by: str
+    origin: str = "agent"
+    reason: str | None = None
+    source_run_id: str | None = None
+    archived: bool = False
+    archived_at: str | None = None
+    last_used_at: str | None = None
+    use_count: int = 0
+    edited: bool = False
+    edited_at: str | None = None
 
 
 class MemoryListDTO(CamelModel):
@@ -2769,6 +2784,11 @@ class CopilotNoteDTO(CamelModel):
     id: str
     content: str
     created_at: datetime
+    #: "pending": a lesson the Copilot proposes for the member to accept or
+    #: reject; "approved" otherwise (rejected ones are not listed).
+    status: str = "approved"
+    #: "agent" (noted), "learned" (drawn from an outcome) or "manual".
+    origin: str = "agent"
 
 
 class RunInputDTO(CamelModel):

@@ -31,6 +31,7 @@ from oc8.connections.consolidate import consolidate_all_tenants
 from oc8.evidence.sweep import sweep_evidence
 from oc8.knowledge.reconcile import sweep_knowledge_deletions
 from oc8.knowledge.schedule import run_source_schedules
+from oc8.learning.archive import archive_all_unused_lessons
 from oc8.notifications.service import prune_read_notifications
 from oc8.records.registry import prune_expired_links
 from oc8.runtime.reconcile import (
@@ -110,7 +111,10 @@ async def run_worker_housekeeping() -> None:
         expired with nobody recording it -- expiry first, so a card expired
         this tick whose recording was lost is caught on the same tick;
     16. queue the knowledge source syncs and access sweeps that are due
-        (`knowledge.schedule`); the ingestion worker runs them.
+        (`knowledge.schedule`); the ingestion worker runs them;
+    17. archive learned lessons no run recalled for 90 days
+        (`learning.archive`); a day-long cut-off, so all but the first tick
+        of a day find nothing.
 
     Only the run queue gets these -- an ingestion job has no containers, no
     agent to free and no evidence on disk. A sandbox runtime syncs its own
@@ -135,6 +139,7 @@ async def run_worker_housekeeping() -> None:
     await _run("expire_flow_approvals", expire_all_due_flow_approvals)
     await _run("sweep_flow_approval_stages", sweep_all_flow_approval_stages)
     await _run("run_source_schedules", run_source_schedules)
+    await _run("archive_unused_lessons", archive_all_unused_lessons)
 
 
 __all__ = ["run_worker_housekeeping", "run_worker_startup"]

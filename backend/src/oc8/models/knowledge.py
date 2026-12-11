@@ -352,4 +352,12 @@ class MemoryRecord(Base, PkMixin, TenantMixin, TimestampMixin):
             "status IN ('approved','pending','rejected')", name="ck_memory_record_status"
         ),
         CheckConstraint("origin IN ('agent','learned','manual')", name="ck_memory_record_origin"),
+        # The nightly archive's scan (`oc8.learning.archive`): live lessons
+        # by how long ago they were last recalled (migration 0172).
+        Index(
+            "ix_memory_record_learned_unused",
+            "store_id",
+            "last_used_at",
+            postgresql_where=text("origin = 'learned' AND archived_at IS NULL"),
+        ),
     )

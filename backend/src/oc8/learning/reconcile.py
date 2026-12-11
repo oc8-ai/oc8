@@ -21,7 +21,9 @@ new lesson is added beside it, so a lesson can never talk away a safeguard
 the agent learned. A note a person or the agent wrote
 (`origin` `manual`/`agent`) is never rewritten or archived by a lesson: a
 refinement of it is added as a lesson of its own, a contradiction is
-skipped -- the note someone wrote wins. The notes are the agent's and the
+skipped -- the note someone wrote wins. A lesson a person edited
+(`person_edited`) is theirs too: never superseded, a new lesson goes beside
+it. The notes are the agent's and the
 lesson is a model's words from untrusted run material: both reach the model
 only fenced, as data.
 """
@@ -234,9 +236,9 @@ async def reconcile(
     if target.origin != "learned":
         # A person's or the agent's own note: never rewritten, never archived.
         return ("add", None) if decision == "update" else ("skip", None)
-    if is_protected(target.content):
-        # A learned safeguard (care, a prohibition, a limit) is never
-        # superseded: the new lesson goes beside it.
+    if is_protected(target.content) or person_edited(target):
+        # A learned safeguard (care, a prohibition, a limit), or a lesson a
+        # person has edited, is never superseded: the new lesson goes beside it.
         return "add", None
     return decision, target
 
@@ -406,6 +408,17 @@ def is_protected(text: str) -> bool:
     return any(_CARE_WORDS.search(r) or _LIMITS.search(r) for r in readings)
 
 
+#: Set on a learned record a person edited (`PATCH /agents/{id}/memory/{rid}`),
+#: with `edited_at`: the person made the wording theirs.
+EDITED_BY_KEY: Final = "edited_by_member_id"
+
+
+def person_edited(record: m.MemoryRecord) -> bool:
+    """Whether a person has edited `record`: it is then theirs, and no lesson
+    supersedes it (a later one is added beside it)."""
+    return bool((record.record_metadata or {}).get(EDITED_BY_KEY))
+
+
 def _owns(
     record: m.MemoryRecord,
     *,
@@ -441,11 +454,19 @@ async def supersede_lesson(
     at it (`metadata.previous_record_id`), so every change has a trail a
     person can restore from. The new record carries over `use_count` and
     `last_used_at`. The caller has made sure `old` is not protected
-    (`is_protected`). Material only a local model may read keeps the
-    new record local-only (as `write_memory` marks it)."""
-    if is_protected(old.content) or old.origin != "learned" or old.status != "approved":
+    (`is_protected`) and no person edited it (`person_edited`). Material
+    only a local model may read keeps the new record local-only (as
+    `write_memory` marks it)."""
+    if (
+        is_protected(old.content)
+        or person_edited(old)
+        or old.origin != "learned"
+        or old.status != "approved"
+    ):
         # Defence in depth: the callers never get here with such a record.
-        raise ValueError("a protected, unapproved or non-learned record is never superseded")
+        raise ValueError(
+            "a protected, person-edited, unapproved or non-learned record is never superseded"
+        )
     old.archived_at = dt.datetime.now(dt.UTC)
     await db.flush()
     meta: dict[str, object] = {**(metadata or {}), "previous_record_id": str(old.id)}
@@ -501,10 +522,11 @@ async def apply_lesson(
     if decision == "skip":
         return None
     if decision in ("update", "replace") and (
-        pending or target is None or is_protected(target.content)
+        pending or target is None or is_protected(target.content) or person_edited(target)
     ):
-        # Defence in depth: a proposal never supersedes, a safeguard is never
-        # superseded -- the lesson is added beside it.
+        # Defence in depth: a proposal never supersedes, a safeguard or a
+        # lesson a person edited is never superseded -- the lesson is added
+        # beside it.
         decision = "add"
     if decision in ("update", "replace"):
         # Both copy-on-write: the old lesson is archived, the new one added.

@@ -303,6 +303,10 @@ _CHAT_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/copilot/builder/{}"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/apply"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/request"): "agent:view",
+    # A member decides the lessons their own Copilot proposed (owner-only
+    # in the route: another member's note is 404).
+    ("POST", "/api/v1/copilot/notes/{}/accept"): "agent:view",
+    ("POST", "/api/v1/copilot/notes/{}/reject"): "agent:view",
     ("POST", "/api/v1/chat/sessions/{}/messages/{}/regenerate"): "agent:view",
     ("POST", "/api/v1/chat/sessions/{}/messages/{}/feedback"): "agent:view",
     # Voice: the same chat door, then owner-only (`oc8.api.v1.chat_audio`).
@@ -388,6 +392,14 @@ _AGENT_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/v1/agents/{}/runtime"),
         ("PATCH", "/api/v1/agents/{}/model-config"),
         ("POST", "/api/v1/agents/{}/skills"),
+        # An agent's memory and its learning switch: whoever may edit the agent.
+        ("PUT", "/api/v1/agents/{}/learning"),
+        ("GET", "/api/v1/agents/{}/memory"),
+        ("PATCH", "/api/v1/agents/{}/memory/{}"),
+        ("DELETE", "/api/v1/agents/{}/memory/{}"),
+        ("POST", "/api/v1/agents/{}/memory/{}/restore"),
+        ("POST", "/api/v1/agents/{}/memory/{}/accept"),
+        ("POST", "/api/v1/agents/{}/memory/{}/reject"),
     }
 )
 

@@ -266,7 +266,49 @@ async def list_notes(db: DbSession, actor: Actor) -> list[CopilotNoteDTO]:
     rows = await nt.list_notes(
         db, tenant_id=tenant, member_id=actor.member.id, assistant_id=assistant.id
     )
-    return [CopilotNoteDTO(id=str(n.id), content=n.content, created_at=n.created_at) for n in rows]
+    return [_note_dto(n) for n in rows]
+
+
+def _note_dto(note: m.MemoryRecord) -> CopilotNoteDTO:
+    return CopilotNoteDTO(
+        id=str(note.id),
+        content=note.content,
+        created_at=note.created_at,
+        status=note.status,
+        origin=note.origin,
+    )
+
+
+async def _decide_note(
+    db: DbSession, actor: HumanActor, note_id: uuid.UUID, *, accept: bool
+) -> CopilotNoteDTO:
+    tenant = actor.principal.tenant_id
+    assistant = await get_or_create_assistant(db, tenant_id=tenant)
+    note = await nt.decide_proposal(
+        db,
+        tenant_id=tenant,
+        member_id=actor.member.id,
+        assistant_id=assistant.id,
+        note_id=note_id,
+        accept=accept,
+    )
+    if note is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+    dto = _note_dto(note)
+    await db.commit()
+    return dto
+
+
+@router.post("/copilot/notes/{note_id}/accept", response_model=CopilotNoteDTO)
+async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
+    """Accept a lesson the Copilot proposed to the caller: it takes effect."""
+    return await _decide_note(db, actor, note_id, accept=True)
+
+
+@router.post("/copilot/notes/{note_id}/reject", response_model=CopilotNoteDTO)
+async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
+    """Reject a lesson the Copilot proposed to the caller: kept, never used."""
+    return await _decide_note(db, actor, note_id, accept=False)
 
 
 @router.delete("/copilot/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
