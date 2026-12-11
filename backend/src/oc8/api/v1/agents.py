@@ -154,7 +154,9 @@ async def get_agent_tool_usage(
 ) -> list[ToolUsageDTO]:
     """How much of each usage limit ("at most 50 mails a day") this agent has
     used in the current window, for the guardrail editor. A limit nothing has
-    counted against yet has no row: the browser shows it as 0 used."""
+    counted against yet has no row: the browser shows it as 0 used. Internal
+    counters ("@"-prefixed keys, like the learning cap's "@learning") are no
+    limit of the editor's and are left out."""
     authority = await authority_for_principal(request, db, actor.principal)
     tenant_wide = tenant_wide_read(authority, perm(AGENT, VIEW))
     agent = await visible_agent(
@@ -177,6 +179,7 @@ async def get_agent_tool_usage(
             resets_at=u.resets_at,
         )
         for u in usage
+        if not u.tool_key.startswith("@")
     ]
 
 
