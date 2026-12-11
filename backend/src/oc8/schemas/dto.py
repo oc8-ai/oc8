@@ -2924,6 +2924,8 @@ class NotificationSettingDTO(CamelModel):
         "flow.finished",
         "approval.created",
         "clarification.created",
+        "agent_learned",
+        "agent_lesson_proposed",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

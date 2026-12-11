@@ -15,9 +15,7 @@ class RunState(StrEnum):
     INTERRUPTED = "interrupted"
 
 
-TERMINAL: frozenset[RunState] = frozenset(
-    {RunState.DONE, RunState.FAILED, RunState.INTERRUPTED}
-)
+TERMINAL: frozenset[RunState] = frozenset({RunState.DONE, RunState.FAILED, RunState.INTERRUPTED})
 
 _ALLOWED: dict[RunState, frozenset[RunState]] = {
     RunState.QUEUED: frozenset({RunState.RUNNING, RunState.FAILED, RunState.INTERRUPTED}),

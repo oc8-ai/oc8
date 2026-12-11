@@ -22,6 +22,8 @@ const settings = [
   { kind: "agent.message", pushEnabled: true, messengerEnabled: true },
   { kind: "batch.finished", pushEnabled: true, messengerEnabled: true },
   { kind: "flow.finished", pushEnabled: true, messengerEnabled: true },
+  { kind: "agent_learned", pushEnabled: true, messengerEnabled: true },
+  { kind: "agent_lesson_proposed", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {

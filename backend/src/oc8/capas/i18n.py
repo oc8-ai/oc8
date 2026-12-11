@@ -23,7 +23,5 @@ def translations_for(i18n: Mapping[str, Mapping[str, str]], source_text: str) ->
     needs to say about it.
     """
     return {
-        locale: catalog[source_text]
-        for locale, catalog in i18n.items()
-        if source_text in catalog
+        locale: catalog[source_text] for locale, catalog in i18n.items() if source_text in catalog
     }

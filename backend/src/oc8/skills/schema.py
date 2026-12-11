@@ -240,9 +240,7 @@ def parse_definition(data: Mapping[str, Any]) -> SkillDefinition:
 
     reference_root_raw = data.get("reference_root")
     reference_root = (
-        reference_root_raw
-        if isinstance(reference_root_raw, str) and reference_root_raw
-        else None
+        reference_root_raw if isinstance(reference_root_raw, str) and reference_root_raw else None
     )
 
     steps: tuple[Step, ...] = ()

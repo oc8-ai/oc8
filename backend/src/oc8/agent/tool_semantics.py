@@ -188,9 +188,7 @@ def describes_a_record(
     return bool(_record_ref(arguments, focus_spec))
 
 
-def _entity_of(
-    tool_name: str, arguments: dict[str, Any], focus_spec: dict[str, Any]
-) -> str:
+def _entity_of(tool_name: str, arguments: dict[str, Any], focus_spec: dict[str, Any]) -> str:
     """Which kind of thing a call is about.
 
     Two shapes, because software differs and the core may assume neither:

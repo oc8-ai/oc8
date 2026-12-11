@@ -69,9 +69,7 @@ def _decrypt_frame(
     return aesgcm.decrypt(nonce, ciphertext, aad)
 
 
-def decrypt_stream(
-    frames: Iterable[bytes], *, key: bytes, aad_prefix: bytes
-) -> Iterator[bytes]:
+def decrypt_stream(frames: Iterable[bytes], *, key: bytes, aad_prefix: bytes) -> Iterator[bytes]:
     """Inverse of `encrypt_stream`. Raises `EnvelopeError` if a frame is
     truncated or the stream is empty, and raises `cryptography.exceptions
     .InvalidTag` if a frame is tampered with, reordered, or dropped from the

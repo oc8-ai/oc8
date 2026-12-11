@@ -593,9 +593,11 @@ async def on_lesson_written(
     decision: Decision,
     member_id: uuid.UUID | None,
 ) -> None:
-    """The one place a lesson just written or rewritten is announced. Nothing
-    yet: the `agent_learned` notification hooks in here."""
-    return None
+    """The one place a lesson just written or rewritten is announced: the
+    agent's editors get an `agent_learned` notification (grouped, guarded)."""
+    from oc8.learning.notify import announce_learned
+
+    await announce_learned(db, agent=agent, record=record, member_id=member_id)
 
 
 async def on_lesson_proposed(
@@ -606,8 +608,10 @@ async def on_lesson_proposed(
     member_id: uuid.UUID | None,
 ) -> None:
     """The one place a control lesson just proposed (pending, waiting for a
-    person) is announced. Nothing yet: the notification hooks in here."""
-    return None
+    person) is announced: an `agent_lesson_proposed` notification, with push."""
+    from oc8.learning.notify import announce_proposed
+
+    await announce_proposed(db, agent=agent, record=record, member_id=member_id)
 
 
 # -- reflecting on a bad run ----------------------------------------------------------

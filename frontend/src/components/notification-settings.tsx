@@ -24,6 +24,8 @@ export function NotificationSettings() {
     "agent.message": t("Messages from your agents", "Nachrichten deiner Agents"),
     "batch.finished": t("Finished batches", "Beendete Batches"),
     "flow.finished": t("Finished flows", "Beendete Flows"),
+    agent_learned: t("Agents that learned something", "Agents, die etwas gelernt haben"),
+    agent_lesson_proposed: t("Proposed lessons", "Vorgeschlagene Lehren"),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>
