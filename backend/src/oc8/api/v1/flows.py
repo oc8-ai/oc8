@@ -584,7 +584,20 @@ async def list_runs(
     decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
     openable = await _openable_cards(db, reader, set().union(*(_pending_cards(r) for r in rows)))
     batches = await _batch_view(request, db, reader, rows)
-    return [await _run_dto(db, r, reader, decisions, batches, openable) for r in rows]
+    layouts = await _layouts_of(db, rows)
+    return [await _run_dto(db, r, reader, decisions, batches, openable, layouts) for r in rows]
+
+
+async def _layouts_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, Any]:
+    """The layout of every flow the runs belong to, in two queries."""
+    version_ids = {r.flow_version_id for r in runs}
+    if not version_ids:
+        return {}
+    flow_ids = (
+        await db.execute(select(m.FlowVersion.flow_id).where(m.FlowVersion.id.in_(version_ids)))
+    ).scalars()
+    rows = await db.execute(select(m.Flow.id, m.Flow.layout).where(m.Flow.id.in_(set(flow_ids))))
+    return {fid: layout for fid, layout in rows}
 
 
 class StartableAgentDTO(CamelModel):
@@ -702,7 +715,16 @@ async def put_layout(
 ) -> FlowLayoutDTO:
     """Save where the canvas draws the flow's stages. Positions of stages the
     current version does not have are dropped. Creates no version."""
-    flow = await db.get(m.Flow, flow_id)
+    # Lock the flow so a concurrent publish cannot add a stage between the
+    # read of its version and this write.
+    flow = (
+        await db.execute(
+            select(m.Flow)
+            .where(m.Flow.id == flow_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
     if flow is None or flow.archived_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
     version = (
@@ -1171,6 +1193,7 @@ async def _run_dto(
     decisions: dict[uuid.UUID, _Decision],
     batches: _BatchView,
     openable: frozenset[uuid.UUID] = frozenset(),
+    layouts: dict[uuid.UUID, Any] | None = None,
 ) -> FlowRunDTO:
     """A run as `reader` (`_approval_reader`) sees it, given its cards'
     decisions (`_decisions`), its batches (`_batch_view`) and the pending
@@ -1178,7 +1201,11 @@ async def _run_dto(
     of each at once."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
     spec = _spec_of(version)
-    flow = await db.get(m.Flow, version.flow_id) if version is not None else None
+    if layouts is not None:
+        layout = layouts.get(version.flow_id) if version is not None else None
+    else:
+        flow = await db.get(m.Flow, version.flow_id) if version is not None else None
+        layout = flow.layout if flow is not None else None
     return FlowRunDTO(
         id=str(run.id),
         flow_version_id=str(run.flow_version_id),
@@ -1192,5 +1219,5 @@ async def _run_dto(
             _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
         ),
         rounds=_rounds(run, spec),
-        layout=flow.layout if flow is not None else None,
+        layout=layout,
     )

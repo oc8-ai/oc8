@@ -235,3 +235,47 @@ async def test_an_archived_flow_has_no_layout_to_change(
         headers=_headers(),
     )
     assert r.status_code == 404
+
+
+@pytest.mark.parametrize("body", [{"layout": None}, {}])
+async def test_a_put_without_a_layout_is_refused(
+    app_session: AppSessionFactory, client: AsyncClient, body: dict[str, object]
+) -> None:
+    flow_id, _, _ = await _publish(app_session, client)
+    r = await client.put(f"/api/v1/flows/{flow_id}/layout", json=body, headers=_headers())
+    assert r.status_code == 422
+
+
+async def test_publishing_with_a_bad_layout_creates_no_version(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    first, second = f"ht.{_suffix()}", f"ht.{_suffix()}"
+    async with app_session(TENANT) as db:
+        for name in (first, second):
+            await create_handoff_type(
+                db, tenant_id=TENANT, name=name, payload_schema={"type": "object"}
+            )
+    spec = _spec(f"flow-{_suffix()}", first, second)
+    r = await client.post(
+        "/api/v1/flows",
+        json={"spec": spec, "layout": {"kickoff": {"x": 1e9, "y": 0}}},
+        headers=_headers(),
+    )
+    assert r.status_code == 422
+    async with app_session(TENANT) as db:
+        assert (
+            await db.execute(select(m.Flow).where(m.Flow.name == spec["id"]))
+        ).scalar_one_or_none() is None
+
+
+async def test_the_run_list_carries_layouts(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    flow_id, version_id, _ = await _publish(app_session, client)
+    layout = {"build": {"x": 3, "y": 4}}
+    await client.put(f"/api/v1/flows/{flow_id}/layout", json={"layout": layout}, headers=_headers())
+    run = await client.post(
+        f"/api/v1/flow-versions/{version_id}/start", json={}, headers=_headers()
+    )
+    runs = (await client.get("/api/v1/flow-runs", headers=_headers())).json()
+    assert next(r for r in runs if r["id"] == run.json()["id"])["layout"] == layout
