@@ -266,6 +266,12 @@ If someone else published first, the editor says so and asks you to reload;
 nothing is overwritten. Moving boxes never creates a version: the layout is
 saved on its own.
 
+The editor does not publish while it lists something to fix. That includes a
+placeholder or condition that reads a stage or result field that is not there
+(for example after you deleted or renamed it), and a payload field without a
+source. An older flow may have such a field, and you need to fix it before you
+can publish the flow again.
+
 **Drafts.** Unpublished changes are kept in your browser, per user. When you
 come back the editor offers to restore them; leaving with unpublished changes
 asks first. Drafts are cleared when you sign out. They are not shared and not
