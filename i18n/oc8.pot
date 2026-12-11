@@ -2462,6 +2462,9 @@ msgstr ""
 msgid "Create"
 msgstr ""
 
+msgid "Create a flow to coordinate a handoff between departments."
+msgstr ""
+
 msgid "Create a local company"
 msgstr ""
 
@@ -5037,6 +5040,9 @@ msgid "No files attached yet."
 msgstr ""
 
 msgid "No fixed login"
+msgstr ""
+
+msgid "No flows yet"
 msgstr ""
 
 msgid "No follow-ups are scheduled."

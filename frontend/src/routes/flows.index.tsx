@@ -233,7 +233,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
       {/* Flow list */}
       <section>
         <div className="mb-3 flex items-center justify-between">
-          <h3 className="font-serif text-lg">Flows</h3>
+          <h3 className="font-serif text-lg">{t("Flows", "Abläufe")}</h3>
           {mayManageFlows && (
             <Link
               to="/flows/new"
@@ -266,7 +266,9 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
                 </div>
                 <div className="mt-2 flex items-center gap-2 text-[11px]">
                   <StatusBadge s={f.status} />
-                  <span className="text-muted-foreground">· {f.runs} runs</span>
+                  <span className="text-muted-foreground">
+                    · {t(`${f.runs} runs`, `${f.runs} Läufe`)}
+                  </span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {f.departments.map((d) => (
@@ -291,9 +293,12 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
           {flowList.length === 0 && (
             <Panel className="col-span-full border-dashed px-5 py-10 text-center">
               <Sparkles className="mx-auto h-5 w-5 text-primary" />
-              <p className="mt-3 font-medium">No flows yet</p>
+              <p className="mt-3 font-medium">{t("No flows yet", "Noch keine Abläufe")}</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                Create a flow to coordinate a handoff between departments.
+                {t(
+                  "Create a flow to coordinate a handoff between departments.",
+                  "Lege einen Ablauf an, um eine Übergabe zwischen Abteilungen zu koordinieren.",
+                )}
               </p>
               {mayManageFlows && (
                 <Link
@@ -394,7 +399,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
       {/* Runs */}
       {flow && runs.length > 0 && (
         <section>
-          <h3 className="mb-2 font-serif text-lg">Runs</h3>
+          <h3 className="mb-2 font-serif text-lg">{t("Runs", "Läufe")}</h3>
           <Panel className="divide-y divide-border">
             {runs.map((r) => (
               <button
