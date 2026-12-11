@@ -2925,7 +2925,12 @@ export interface FlowRunDTO {
   /** The repeats that sent the run back, by the stage with the rule: its
    *  round and the most rounds (as a stage's `maxRounds`). */
   rounds?: Record<string, { round: number; maxRounds: number }>;
+  /** The flow's saved stage positions (`flow.layout`), by stage id. */
+  layout?: FlowLayout | null;
 }
+
+/** Saved stage positions by stage id (`flow.layout`); null until saved. */
+export type FlowLayout = Record<string, { x: number; y: number }>;
 
 export interface FlowListDTO {
   id: string;
@@ -2935,6 +2940,8 @@ export interface FlowListDTO {
   versionId: string;
   spec: Record<string, unknown>;
   runCount: number;
+  /** Saved stage positions by stage id; null until saved. */
+  layout?: FlowLayout | null;
 }
 
 export function useFlows() {

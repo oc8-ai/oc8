@@ -20,8 +20,11 @@ import {
 import { Panel } from "@/components/app-shell";
 import { useConfirm } from "@/hooks/use-confirm";
 import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
-import { DEFAULT_REPEAT_MAX, kindLabel } from "@/components/flows/flow-draft";
+import { DEFAULT_REPEAT_MAX, specToDraft, type StageDraft } from "@/components/flows/flow-draft";
+import type { GraphNames } from "@/components/flows/flow-graph-model";
+import { FlowGraphView } from "@/components/flows/flow-graph-view";
 import { FlowRunStages, RunRounds, RunStatusBadge } from "@/components/flows/flow-run-stages";
+import { StageRunDetail } from "@/components/flows/stage-run-detail";
 import { StartFlowDialog } from "@/components/flows/start-flow-dialog";
 import {
   flowToYaml,
@@ -36,6 +39,7 @@ import {
   useDepartments,
   useFlows,
   useFlowRuns,
+  type FlowLayout,
   type FlowListDTO,
   type FlowRunDTO,
 } from "@/lib/hooks";
@@ -168,7 +172,18 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
 
   const flow = flowList.find((f) => f.id === selected) ?? null;
   const flowDto = flowDtos.find((d) => d.id === selected);
-  const problems = flow ? validateFlowContracts(flow) : [];
+  const problems = useMemo(() => (flow ? validateFlowContracts(flow) : []), [flow]);
+  // The canvas draws the published spec as the editor reads it.
+  const flowDraft = useMemo(() => (flowDto ? specToDraft(flowDto.spec) : null), [flowDto]);
+  const stageProblems = useMemo(() => {
+    const byStage: Record<string, string[]> = {};
+    for (const p of problems) (byStage[p.stageId] ??= []).push(p.message);
+    return byStage;
+  }, [problems]);
+  const graphNames = useMemo(
+    () => ({ department: deptName, agent: agentName }),
+    [deptName, agentName],
+  );
   const runs = flow ? runDtos.filter((r) => r.flowId === flow.id) : [];
   const run = openRun ? (runs.find((r) => r.id === openRun) ?? null) : null;
 
@@ -348,10 +363,19 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
           </header>
 
           {view === "canvas" ? (
-            <FlowCanvas flow={flow} problems={problems} />
+            flowDraft && (
+              <FlowGraphView
+                draft={flowDraft}
+                layout={flowDto?.layout ?? null}
+                names={graphNames}
+                problems={stageProblems}
+              />
+            )
           ) : (
             <pre className="overflow-x-auto bg-background/40 px-4 py-3 text-xs leading-relaxed">
-              <code className="font-mono text-foreground/90">{flowToYaml(flow)}</code>
+              <code className="font-mono text-foreground/90">
+                {flowDto ? flowToYaml(flowDto.spec) : ""}
+              </code>
             </pre>
           )}
         </Panel>
@@ -385,7 +409,11 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
 
           {run && (
             <RunDetail
+              key={run.id}
               run={run}
+              draft={flowDraft}
+              layout={flowDto?.layout ?? null}
+              names={graphNames}
               agentName={agentName}
               cancelling={cancelRun.isPending}
               onCancel={mayManageFlows ? () => onCancelRun(run) : undefined}
@@ -448,148 +476,6 @@ function DeptChip({ id }: { id: string }) {
   );
 }
 
-function FlowCanvas({
-  flow,
-  problems,
-}: {
-  flow: FlowDef;
-  problems: { stageId: string; message: string }[];
-}) {
-  const problemMap = useMemo(
-    () => Object.fromEntries(problems.map((p) => [p.stageId, p.message])),
-    [problems],
-  );
-  const t = useT();
-  const rooms = flow.departments;
-
-  return (
-    <div className="p-6">
-      <div className="mb-6 grid grid-cols-3 gap-4">
-        {rooms.map((id) => {
-          const accent = deptAccent(id);
-          return (
-            <div
-              key={id}
-              className="rounded-xl border border-border bg-background/40 p-3"
-              style={{
-                borderColor: `color-mix(in oklab, ${accent} 30%, var(--border))`,
-              }}
-            >
-              <div className="flex items-center gap-2">
-                <div
-                  className="grid h-8 w-8 place-items-center rounded-md"
-                  style={{
-                    background: `color-mix(in oklab, ${accent} 22%, transparent)`,
-                    color: accent,
-                  }}
-                >
-                  <Building2 className="h-4 w-4" />
-                </div>
-                <div>
-                  <div className="font-serif text-sm">{id}</div>
-                  <div className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                    Room
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="space-y-3">
-        {flow.stages.map((st) => {
-          const invalid = problemMap[st.id];
-          const srcAccent = deptAccent(st.sourceDept);
-          const tgtAccent = deptAccent(st.targetDept);
-          return (
-            <div
-              key={st.id}
-              className={cn(
-                "flex flex-wrap items-center gap-3 rounded-xl border bg-panel/60 p-3",
-                invalid ? "border-[color:var(--status-error)]/50" : "border-border",
-              )}
-              title={invalid ?? ""}
-            >
-              <span
-                className="rounded-md border border-border bg-background/40 px-2 py-1 text-xs"
-                style={{ color: srcAccent }}
-              >
-                {st.sourceDept}
-              </span>
-              <ArrowRight
-                className={cn(
-                  "h-4 w-4",
-                  invalid ? "text-[color:var(--status-error)]" : "text-muted-foreground",
-                )}
-              />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <div className="flex items-center gap-2">
-                  {st.kind && st.kind !== "handoff" ? (
-                    <span className="font-mono text-xs">
-                      {st.id} · {kindLabel(st.kind, t)}
-                    </span>
-                  ) : (
-                    <span className="font-mono text-xs">{st.handoffType}</span>
-                  )}
-                  {st.kind === "agent" || st.kind === "for_each" ? (
-                    <Bot className="h-3.5 w-3.5 text-primary" />
-                  ) : st.gate === "approval" ? (
-                    <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--status-warning)]" />
-                  ) : (
-                    <Bolt className="h-3.5 w-3.5 text-primary" />
-                  )}
-                </div>
-                <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted-foreground">
-                  <Clock className="h-2.5 w-2.5" /> {st.timeout}
-                </div>
-                {st.repeat && (
-                  <div className="mt-0.5 font-mono text-[10px] text-[color:var(--status-warning)]">
-                    {t(
-                      `↺ back to ${st.repeat.backTo} on ${st.repeat.when} (max ${st.repeat.max})`,
-                      `↺ zurück zu ${st.repeat.backTo} bei ${st.repeat.when} (max. ${st.repeat.max})`,
-                    )}
-                  </div>
-                )}
-                {invalid && (
-                  <div className="mt-1 text-[10px] text-[color:var(--status-error)]">{invalid}</div>
-                )}
-              </div>
-              <span
-                className="rounded-md border border-border bg-background/40 px-2 py-1 text-xs"
-                style={{ color: tgtAccent }}
-              >
-                {st.targetDept}
-              </span>
-            </div>
-          );
-        })}
-
-        {flow.compensations.map((c) => {
-          return (
-            <div
-              key={c.from}
-              className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed p-3 text-xs"
-              style={{
-                borderColor: "color-mix(in oklab, #FF8A3D 55%, transparent)",
-                background: "color-mix(in oklab, #FF8A3D 6%, transparent)",
-                color: "#FF8A3D",
-              }}
-            >
-              <AlertTriangle className="h-3.5 w-3.5" />
-              <span>Compensation</span>
-              <ArrowRight className="h-4 w-4" />
-              <span className="font-mono">{c.type}</span>
-              <ArrowRight className="h-4 w-4" />
-              <span>{c.toDept}</span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 function RunPipelineMini({ run }: { run: FlowRunDTO }) {
   return (
     <div className="flex items-center gap-1">
@@ -611,13 +497,31 @@ function RunPipelineMini({ run }: { run: FlowRunDTO }) {
   );
 }
 
+const NO_STAGES: { stages: StageDraft[] } = { stages: [] };
+
+/** The stage a run's canvas opens with: the first one at work or waiting,
+ *  else the last one that got anywhere, else the first. */
+function focusStage(run: FlowRunDTO): string | null {
+  const stages = run.stages;
+  const active = stages.find((s) => s.status === "running" || s.status === "waiting");
+  const reached = [...stages].reverse().find((s) => s.status !== "pending");
+  return (active ?? reached ?? stages[0])?.id ?? null;
+}
+
 function RunDetail({
   run,
+  draft,
+  layout,
+  names,
   agentName,
   cancelling,
   onCancel,
 }: {
   run: FlowRunDTO;
+  /** The flow's current stages; the canvas draws the run's own. */
+  draft: { stages: StageDraft[] } | null;
+  layout: FlowLayout | null;
+  names: GraphNames;
   agentName: (id: string) => string;
   cancelling: boolean;
   /** Absent when the caller may not cancel (flow:manage). */
@@ -625,6 +529,12 @@ function RunDetail({
 }) {
   const t = useT();
   const cancellable = !!onCancel && (run.status === "running" || run.status === "suspended");
+  const [view, setView] = useState<"canvas" | "list">("canvas");
+  const [picked, setPicked] = useState<string | null>(null);
+  const openStage =
+    run.stages.find((s) => s.id === picked) ??
+    run.stages.find((s) => s.id === focusStage(run)) ??
+    null;
   return (
     <Panel className="mt-3 p-4">
       <div className="mb-3 flex items-center justify-between gap-2">
@@ -680,15 +590,64 @@ function RunDetail({
         })}
       </div>
 
-      <div className="mb-2 text-[10px] uppercase tracking-widest text-muted-foreground">
-        {t("Stages", "Stufen")}
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="text-[10px] uppercase tracking-widest text-muted-foreground">
+          {t("Stages", "Stufen")}
+        </div>
+        <div className="flex overflow-hidden rounded-md border border-border">
+          {(
+            [
+              ["canvas", t("Canvas", "Canvas")],
+              ["list", t("List", "Liste")],
+            ] as const
+          ).map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={view === v}
+              onClick={() => setView(v)}
+              className={cn(
+                "px-3 py-1 text-xs",
+                view === v ? "bg-primary/15 text-primary" : "text-muted-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
-      <FlowRunStages
-        runId={run.id}
-        stages={run.stages}
-        runStatus={run.status}
-        agentName={agentName}
-      />
+      {view === "canvas" ? (
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <div
+            data-testid="run-canvas"
+            className="overflow-hidden rounded-md border border-border bg-background/40"
+          >
+            <FlowGraphView
+              draft={draft ?? NO_STAGES}
+              layout={layout}
+              run={run}
+              names={names}
+              selectedStageId={openStage?.id ?? null}
+              onSelectStage={setPicked}
+            />
+          </div>
+          {openStage && (
+            <div
+              data-testid={`run-stage-${openStage.id}`}
+              className="rounded-md border border-border bg-panel/50 px-2.5 py-2 text-xs"
+            >
+              <StageRunDetail stage={openStage} run={run} agentName={agentName} />
+            </div>
+          )}
+        </div>
+      ) : (
+        <FlowRunStages
+          runId={run.id}
+          stages={run.stages}
+          runStatus={run.status}
+          agentName={agentName}
+        />
+      )}
     </Panel>
   );
 }

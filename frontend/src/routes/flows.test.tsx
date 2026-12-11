@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
 import { FlowRunStages, RunRounds, RunStatusBadge } from "@/components/flows/flow-run-stages";
 import { api, ApiError, downloadFlowStageTable } from "@/lib/api";
+import { flowToYaml } from "@/lib/collaboration";
 import {
   flowRunsRefetchInterval,
   type FlowRunDTO,
@@ -751,10 +752,87 @@ describe("FlowsPage", () => {
     const { FlowsPage } = await import("./flows");
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Offer"));
-    expect(await screen.findByText("↺ back to draft on rejected (max 2)")).toBeTruthy();
+    // The canvas draws the spec: its stages, and the repeat as a dashed edge.
+    const finance = await screen.findByTestId("graph-stage-finance");
+    expect(within(finance).getByText("Finance")).toBeTruthy();
+    const labels = await screen.findAllByTestId("graph-edge-label");
+    expect(labels.map((l) => l.textContent)).toContain("rejected · ↻ max 2");
+    // The YAML is the spec itself: nothing the canvas reads is left out.
     fireEvent.click(screen.getByRole("button", { name: /yaml/i }));
     const yaml = (await screen.findByText(/repeat:/)).textContent ?? "";
-    expect(yaml).toContain("    repeat: { back_to: draft, when: rejected, max: 2 }");
+    expect(yaml).toContain("    after: draft.completed\n");
+    expect(yaml).toContain("    repeat:\n      back_to: draft\n      when: rejected\n      max: 2");
+  });
+
+  it("draws a run's stages by status and opens the one clicked", async () => {
+    const run = {
+      id: "run-1",
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "running",
+      currentStages: ["review"],
+      context: {},
+      startedBy: "m1",
+      layout: null,
+      stages: [
+        stage({
+          id: "research",
+          kind: "agent",
+          agentId: "a-ready",
+          status: "completed",
+          runId: "r1",
+          result: { summary: "All good" },
+        }),
+        stage({
+          id: "review",
+          kind: "approval",
+          after: "research.completed",
+          status: "waiting",
+        }),
+      ],
+    };
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Lead check",
+            semver: "1.0.1",
+            versionId: "v2",
+            // The current version has another stage the run never had.
+            spec: {
+              trigger: { from_department_id: "d-sales" },
+              stages: [
+                { id: "research", kind: "agent", agent: { agent_id: "a-ready" } },
+                { id: "notify", kind: "handoff", after: "research.completed" },
+              ],
+            },
+            runCount: 1,
+            layout: null,
+          },
+        ];
+      if (path === "/flow-runs") return [run];
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows");
+    render(<FlowsPage initialRunId="run-1" />, { wrapper });
+    const runCanvas = await screen.findByTestId("run-canvas");
+    const review = await within(runCanvas).findByTestId("graph-stage-review");
+    expect(review.dataset.status).toBe("waiting");
+    expect(within(runCanvas).queryByTestId("graph-stage-notify")).toBeNull();
+    // The stage the run waits on is open; a click opens another.
+    expect(screen.getByTestId("run-stage-review")).toBeTruthy();
+    fireEvent.click(within(runCanvas).getByTestId("graph-stage-research"));
+    const detail = await screen.findByTestId("run-stage-research");
+    expect(within(detail).getByText("All good")).toBeTruthy();
+    expect(screen.queryByTestId("run-stage-review")).toBeNull();
+    // The list shows every stage at once.
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(screen.getByTestId("run-stage-research")).toBeTruthy();
+    expect(screen.getByTestId("run-stage-review")).toBeTruthy();
+    expect(screen.queryByTestId("run-canvas")).toBeNull();
   });
 });
 
@@ -1557,5 +1635,49 @@ describe("RunRounds", () => {
       <RunRounds rounds={{ finance: { round: 2, maxRounds: 3 } }} runStatus="rejected" />,
     );
     expect(container.textContent).toBe("");
+  });
+});
+
+describe("flowToYaml", () => {
+  it("writes the spec as YAML, quoting what would read back as something else", () => {
+    const yaml = flowToYaml({
+      id: "offer",
+      version: "1.0",
+      trigger: { from_department_id: "d-sales", event: "lead.won" },
+      stages: [
+        {
+          id: "check",
+          after_all: ["a.completed", "b.completed"],
+          condition: "$.stages.a.result.amount > 1000",
+          handoff: { payload_map: {}, gate: "yes" },
+          lines: [],
+          note: "two\nlines",
+          max: 3,
+          optional: null,
+        },
+      ],
+    });
+    expect(yaml).toBe(
+      [
+        "id: offer",
+        'version: "1.0"',
+        "trigger:",
+        "  from_department_id: d-sales",
+        "  event: lead.won",
+        "stages:",
+        "  - id: check",
+        "    after_all:",
+        "      - a.completed",
+        "      - b.completed",
+        '    condition: "$.stages.a.result.amount > 1000"',
+        "    handoff:",
+        "      payload_map: {}",
+        '      gate: "yes"',
+        "    lines: []",
+        '    note: "two\\nlines"',
+        "    max: 3",
+        "    optional: null",
+      ].join("\n"),
+    );
   });
 });

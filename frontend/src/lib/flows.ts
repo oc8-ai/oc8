@@ -238,6 +238,23 @@ export function pausedText(reason: string, t: Tr): string {
   }
 }
 
+/** How a stage's status reads; a stage still pending once its run is over
+ *  was never reached. */
+export function stageStatusText(status: FlowStageStatus, t: Tr, runEnded: boolean): string {
+  if (runEnded && status === "pending") return t("Not reached", "Nicht erreicht");
+  const labels: Record<FlowStageStatus, string> = {
+    pending: t("Pending", "Ausstehend"),
+    running: t("Running", "Läuft"),
+    waiting: t("Waiting", "Wartet"),
+    completed: t("Completed", "Abgeschlossen"),
+    failed: t("Failed", "Fehlgeschlagen"),
+    approved: t("Approved", "Freigegeben"),
+    rejected: t("Rejected", "Abgelehnt"),
+    skipped: t("Skipped", "Übersprungen"),
+  };
+  return labels[status] ?? status;
+}
+
 /** The colour a stage status reads in, shared by the chips and the pipeline. */
 export function stageStatusColor(status: FlowStageStatus): string {
   switch (status) {

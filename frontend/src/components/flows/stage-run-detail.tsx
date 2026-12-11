@@ -12,28 +12,12 @@ import { Download } from "lucide-react";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { DEFAULT_TOKENS_PER_ITEM, kindLabel } from "@/components/flows/flow-draft";
 import { downloadFlowStageTable } from "@/lib/api";
-import { pausedText, stageStatusColor } from "@/lib/flows";
+import { pausedText, stageStatusColor, stageStatusText } from "@/lib/flows";
 import type { FlowStageDTO, FlowStageRoundDTO, FlowStageStatus, FlowTableRow } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { saveDownload } from "@/lib/save-download";
 
 type Tr = (en: string, de: string) => string;
-
-export function stageStatusText(status: FlowStageStatus, t: Tr, runEnded: boolean): string {
-  // A stage still pending once its run is over was never reached.
-  if (runEnded && status === "pending") return t("Not reached", "Nicht erreicht");
-  const labels: Record<FlowStageStatus, string> = {
-    pending: t("Pending", "Ausstehend"),
-    running: t("Running", "Läuft"),
-    waiting: t("Waiting", "Wartet"),
-    completed: t("Completed", "Abgeschlossen"),
-    failed: t("Failed", "Fehlgeschlagen"),
-    approved: t("Approved", "Freigegeben"),
-    rejected: t("Rejected", "Abgelehnt"),
-    skipped: t("Skipped", "Übersprungen"),
-  };
-  return labels[status] ?? status;
-}
 
 export function Chip({ color, children }: { color: string; children: ReactNode }) {
   return (

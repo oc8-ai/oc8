@@ -17,7 +17,7 @@ import {
   topoSort,
   type StageDraft,
 } from "@/components/flows/flow-draft";
-import type { FlowStageKind } from "@/lib/hooks";
+import type { FlowStageDTO, FlowStageKind } from "@/lib/hooks";
 
 export { topoSort };
 
@@ -395,6 +395,36 @@ export function renameStage<D extends Draft>(
     };
   });
   return { draft: { ...draft, stages: normalizeDraft(stages) } };
+}
+
+/** A run's own stages as a draft to draw (`draftToGraph`): each stage's id,
+ *  kind, what it waits for (all of `afterAll`, else any of `after`), its
+ *  repeat rule and its agent, sorted like a loaded spec. A run keeps the
+ *  stages of the version it ran, which need not be the flow's current ones. */
+export function runToDraft(stages: FlowStageDTO[]): StageDraft[] {
+  return topoSort(
+    stages.map((s) => {
+      const draft = newStageDraft(s.id);
+      // Ids are unique in a run: a key by id keeps the nodes put while the
+      // run is polled.
+      draft.key = `run-stage:${s.id}`;
+      draft.kind = s.kind;
+      const all = s.afterAll ?? [];
+      draft.joinAll = all.length > 0;
+      draft.after = draft.joinAll
+        ? [...all]
+        : typeof s.after === "string"
+          ? [s.after]
+          : [...(s.after ?? [])];
+      draft.repeat = s.repeat
+        ? { backTo: s.repeat.backTo, when: s.repeat.when, max: s.repeat.max }
+        : null;
+      if (s.gate) draft.handoff.gate = s.gate;
+      if (s.agentId && s.kind === "for_each") draft.forEach.agentId = s.agentId;
+      else if (s.agentId) draft.agent.agentId = s.agentId;
+      return draft;
+    }),
+  );
 }
 
 /** Top-to-bottom positions (top-left corners) for every stage, by id; a

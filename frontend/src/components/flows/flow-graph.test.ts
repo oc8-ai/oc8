@@ -23,12 +23,13 @@ import {
   refusalMessage,
   removeStage,
   renameStage,
+  runToDraft,
   setJoin,
   topoSort,
   undoHistory,
   type ConnectRefusal,
 } from "@/components/flows/flow-graph";
-import type { FlowStageKind } from "@/lib/hooks";
+import type { FlowStageDTO, FlowStageKind } from "@/lib/hooks";
 
 type Spec = Record<string, unknown>;
 type Draft = { stages: StageDraft[] };
@@ -618,5 +619,73 @@ describe("history", () => {
     expect(h.past).toHaveLength(100);
     expect(h.past[0]).toBe(50);
     expect(pushHistory(h, h.present)).toBe(h);
+  });
+});
+
+describe("runToDraft", () => {
+  const runStage = (over: Partial<FlowStageDTO>): FlowStageDTO => ({
+    id: "s",
+    kind: "handoff",
+    status: "pending",
+    agentId: null,
+    gate: null,
+    result: null,
+    runId: null,
+    approvalId: null,
+    handoffId: null,
+    error: null,
+    after: null,
+    afterAll: null,
+    condition: null,
+    firedAt: null,
+    decision: null,
+    decidedBy: null,
+    decidedAt: null,
+    decisionNote: null,
+    ...over,
+  });
+
+  it("draws a run's own stages: kinds, waits, joins and repeats", () => {
+    const stages = runToDraft([
+      // Listed before the stage it waits for: sorted like a spec.
+      runStage({
+        id: "check",
+        kind: "approval",
+        afterAll: ["draft.completed", "price.completed"],
+        repeat: { backTo: "draft", when: "rejected", max: 2 },
+      }),
+      runStage({ id: "draft", kind: "agent", agentId: "a1" }),
+      runStage({ id: "price", kind: "for_each", agentId: "a2", after: "draft.completed" }),
+    ]);
+    expect(stages.map((s) => s.id)).toEqual(["draft", "price", "check"]);
+    const [draft, price, check] = stages;
+    expect(draft.agent.agentId).toBe("a1");
+    expect(price.forEach.agentId).toBe("a2");
+    expect(price.after).toEqual(["draft.completed"]);
+    expect(check.joinAll).toBe(true);
+    expect(check.after).toEqual(["draft.completed", "price.completed"]);
+    expect(check.repeat).toEqual({ backTo: "draft", when: "rejected", max: 2 });
+    const edges = graphEdges(stages).map((e) => [e.kind, e.sourceHandle]);
+    expect(edges).toEqual([
+      ["after", "completed"],
+      ["after", "completed"],
+      ["after", "completed"],
+      ["repeat", "rejected"],
+    ]);
+  });
+
+  it("keys a stage by its id, so a polled run keeps its nodes", () => {
+    const stages = [runStage({ id: "a" }), runStage({ id: "b", after: "a.completed" })];
+    expect(runToDraft(stages).map((s) => s.key)).toEqual(runToDraft(stages).map((s) => s.key));
+  });
+
+  it("reads an `after` list as waiting for any", () => {
+    const [, , last] = runToDraft([
+      runStage({ id: "a" }),
+      runStage({ id: "b" }),
+      runStage({ id: "c", after: ["a.completed", "b.rejected"] }),
+    ]);
+    expect(last.joinAll).toBe(false);
+    expect(last.after).toEqual(["a.completed", "b.rejected"]);
   });
 });
