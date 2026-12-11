@@ -40,9 +40,10 @@ card with its check and "Verstanden als …". A rule on an own action
 (`scope.own_action`) is checked, worded and saved with the own actions of
 the proposal and of the agent's working copy; its "Verstanden als …" names
 the own action's label. Text on an own action is read for its tool and put
-on the own action afterwards (a narrowing; a limit or another scope is not
-understood). A record condition (`source "record"` with its `check_path`,
-from `agent.guardrails.record_fields`) is checked like any other rule; the
+on the own action (`instant.onto_own_action`, the one mechanism for that:
+a limit or another scope is not understood). A record condition (`source
+"record"` with its `check_path`, from `agent.guardrails.record_fields`) is
+checked like any other rule; the
 card shows the read tool's label and the whole field it compares, and the
 rule stays ⏳ `test_pending` ("Wird getestet …") until a test on a real
 record passes after the click -- the person accepts, the test decides
@@ -51,9 +52,9 @@ change or remove one a rule it did not write refers to
 (`rule_not_copilots`). Nothing model-facing carries a test's evidence:
 `copilot_rule_lines` gives a rule's status and reason only.
 
-Every reason the card or the Copilot can show is worded in German and
-English (`REASON_WORDS`, `reason_words`); every refusal is explained to the
-Copilot in English (`RULE_REFUSALS`).
+Every reason the card can show is worded in German and English
+(`copilot.guardrail_words`); every refusal is explained to the Copilot in
+English (`RULE_REFUSALS`).
 
 The two read-only operations (`record_fields_text`, `own_action_text`)
 write nothing: the field options of a tool with their check paths (field
@@ -92,6 +93,10 @@ from oc8.copilot.guardrail_interpret import (
     interpret_rule_text,
     own_action_words,
 )
+from oc8.copilot.guardrail_words import MATCH_PROBLEM_WORDS as MATCH_PROBLEM_WORDS
+from oc8.copilot.guardrail_words import REASON_WORDS as REASON_WORDS
+from oc8.copilot.guardrail_words import TEST_FAILURE_WORDS as TEST_FAILURE_WORDS
+from oc8.copilot.guardrail_words import reason_words
 from oc8.guardrails.catalog import ConnectionActions, action_catalog
 from oc8.guardrails.instant import RuleDraft, parse_instant, understood_as
 from oc8.guardrails.model import (
@@ -203,135 +208,6 @@ _SPECIFIC_REFUSALS: Final = frozenset(
         "limit_scope_unsupported",
     }
 )
-
-#: Why a rule or an own action is not ✅ yet, in plain words for the card
-#: (German, English); `reason_words` adds the detail. `{path}` is the match
-#: path an own-action problem names.
-REASON_WORDS: Final[dict[str, tuple[str, str]]] = {
-    "unknown_own_action": (
-        "Die Regel nennt eine eigene Aktion, die es nicht gibt",
-        "The rule names an own action that does not exist",
-    ),
-    "match_not_in_schema": (
-        "Die eigene Aktion kann so nie erkannt werden",
-        "The own action can never be recognised like this",
-    ),
-    "read_tool_not_declared": (
-        "Mit dieser Aktion liest die Verbindung keine Datensätze",
-        "The connection does not read records with this action",
-    ),
-    "check_path_not_declared": (
-        "So liest die Verbindung den Datensatz nicht",
-        "This is not how the connection reads the record",
-    ),
-    "record_path_mismatch": (
-        "Feld und Datensatz-Nummer stammen nicht aus demselben Datensatz",
-        "The field and the record number do not come from the same record",
-    ),
-    "check_path_unguarded": (
-        "Die Regel könnte einen anderen Datensatz lesen als den, um den es im Aufruf geht",
-        "The rule could read a different record than the one the call is about",
-    ),
-    "read_tool_not_offered": (
-        "Die Leseaktion gibt es bei dieser Verbindung nicht, oder sie tut mehr als lesen",
-        "That read action is not offered on this connection, or it does more than read",
-    ),
-    "record_scope_unsupported": (
-        "Ein Feld aus dem Datensatz geht nur bei genau einer Aktion",
-        "A field of the record only works for exactly one action",
-    ),
-    "test_pending": (
-        "Wird getestet … an einem echten Datensatz; bis dahin braucht es eine Freigabe",
-        "Being tested … on a real record; until then it needs approval",
-    ),
-    "test_failed": (
-        "Der Test an einem echten Datensatz hat nicht geklappt",
-        "The test on a real record did not work",
-    ),
-    "limit_scope_unsupported": (
-        "Eine Höchstzahl geht nur für eine Verbindung oder eine ihrer Aktionen, nicht "
-        "für eine Art von Aktionen oder eine eigene Aktion",
-        "A maximum count only works for a connection or one of its actions, not for a "
-        "kind of action or an own action",
-    ),
-}
-#: Why an own action can never be recognised (`match_not_in_schema`'s
-#: `problem`).
-MATCH_PROBLEM_WORDS: Final[dict[str, tuple[str, str]]] = {
-    "not_declared": (
-        "Die Aktion kennt kein Feld „{path}“",
-        "The action has no field “{path}”",
-    ),
-    "through_list": (
-        "„{path}“ führt durch eine Liste, das erkennt oc8 nicht sicher",
-        "“{path}” goes through a list, which oc8 cannot recognise safely",
-    ),
-    "not_an_object": (
-        "„{path}“ führt in ein Feld, das keine Unterfelder hat",
-        "“{path}” leads into a field that has no sub-fields",
-    ),
-    "not_in_enum": (
-        "Der Wert für „{path}“ ist keiner der erlaubten Werte",
-        "The value for “{path}” is not one of the allowed values",
-    ),
-    "wrong_type": (
-        "Der Wert für „{path}“ hat die falsche Art, etwa Text statt Zahl",
-        "The value for “{path}” is the wrong kind, for example text instead of a number",
-    ),
-    "overlapping_paths": (
-        "„{path}“ liegt unter einem anderen Feld der Aktion; beides zugleich kommt nie vor",
-        "“{path}” lies under another field of the action; a call never has both",
-    ),
-}
-#: Why a test on a real record did not work (`test_failed`'s `failure`).
-TEST_FAILURE_WORDS: Final[dict[str, tuple[str, str]]] = {
-    "entity_from_call": (
-        "welcher Datensatz gelesen wird, steht erst im Aufruf, also gibt es kein Beispiel",
-        "which record is read is only known from each call, so there is no example",
-    ),
-    "incomplete": (
-        "der Test hat nicht jede Bedingung geprüft",
-        "the test did not cover every condition",
-    ),
-    "no_example": ("es wurde kein Beispiel-Datensatz gefunden", "no example record was found"),
-    "refused": ("die Verbindung hat das Lesen abgelehnt", "the connection refused the read"),
-    "timeout": (
-        "die Verbindung hat nicht rechtzeitig geantwortet",
-        "the connection did not answer in time",
-    ),
-    "missing": ("das Feld fehlt im Datensatz", "the field is missing from the record"),
-    "type": (
-        "das Feld hat eine andere Art als die Regel",
-        "the field is a different kind than the rule's",
-    ),
-    "ambiguous": ("die Antwort war nicht eindeutig", "the answer was not clear"),
-    "id_mismatch": ("die Antwort war ein anderer Datensatz", "the answer was a different record"),
-}
-
-
-def reason_words(detail: Mapping[str, Any]) -> dict[str, str] | None:
-    """`detail.reason` in plain German and English words for the card, with
-    what went wrong in detail (an own action's `problem` at its `path`, a
-    test's `failure`); None for a reason without words here (the card words
-    those itself)."""
-    reason = detail.get("reason")
-    if not isinstance(reason, str) or reason not in REASON_WORDS:
-        return None
-    de, en = REASON_WORDS[reason]
-    problem = detail.get("problem")
-    if reason == "match_not_in_schema" and isinstance(problem, str):
-        found = MATCH_PROBLEM_WORDS.get(problem)
-        if found is not None:
-            path = one_line(str(detail.get("path") or ""), 120)
-            de = f"{de}: {found[0].format(path=path)}"
-            en = f"{en}: {found[1].format(path=path)}"
-    failure = detail.get("failure")
-    if reason == "test_failed" and isinstance(failure, str):
-        said = TEST_FAILURE_WORDS.get(failure)
-        if said is not None:
-            de, en = f"{de}: {said[0]}", f"{en}: {said[1]}"
-    return {"de": de, "en": en}
-
 
 #: The only origin whose rules the Copilot may change or remove.
 _COPILOTS: Final = "copilot"
@@ -574,51 +450,6 @@ def _hint(item: RuleInput) -> RuleScope | None:
     return item.scope if item.scope != RuleScope() else None
 
 
-def _read_hint(item: RuleInput) -> RuleScope | None:
-    """The scope text is read for: an own action's text for its tool (the
-    parsers know tools, not own actions); `_onto_own_action` puts the
-    reading back on the own action."""
-    hint = _hint(item)
-    if hint is not None and hint.own_action is not None:
-        return hint.model_copy(update={"own_action": None})
-    return hint
-
-
-def _onto_own_action(
-    item: RuleInput,
-    draft: RuleDraft,
-    catalog: Sequence[ConnectionActions],
-    own_actions: Sequence[OwnAction],
-) -> RuleDraft | None:
-    """A draft read for the own action's tool, put on the own action: an own
-    action is a subset of its tool's calls, so this only narrows. None (not
-    understood) when the draft is not exactly on that tool, has a limit
-    (own-action limits are not counted) or does not check out there. A
-    draft for any other hint is returned as it is."""
-    hint = _hint(item)
-    if hint is None or hint.own_action is None:
-        return draft
-    rule = draft.rule
-    if rule.scope != hint.model_copy(update={"own_action": None}) or rule.limit is not None:
-        return None
-    try:
-        moved = GuardrailRule.model_validate(
-            {**rule.model_dump(mode="json"), "scope": hint.model_dump(mode="json")}
-        )
-    except ValueError:
-        return None
-    if check_rule(moved, catalog, own_actions).check != "checkable":
-        return None
-    de, en = understood_as(moved, catalog, own_actions)
-    return RuleDraft(
-        rule=moved.model_copy(update={"understood_as": de}),
-        understood_as_de=de,
-        understood_as_en=en,
-        via=draft.via,
-        hints=draft.hints,
-    )
-
-
 @dataclass(frozen=True)
 class RuleBatch:
     """One operation's rules and what they are read against: the catalog of
@@ -719,7 +550,7 @@ async def _interpret_all(
                 model_agent=batch.model_agent,
                 text=item.text or "",
                 catalog=batch.catalog,
-                scope_hint=_read_hint(item),
+                scope_hint=_hint(item),
                 own_actions=batch.own(),
             )
 
@@ -773,7 +604,7 @@ def _parse_batch(batch: RuleBatch, internal: Sequence[str]) -> dict[int, RuleDra
             draft = parse_instant(
                 item.text or "",
                 catalog=batch.catalog,
-                scope_hint=_read_hint(item),
+                scope_hint=_hint(item),
                 internal_domains=internal,
                 own_actions=own,
             )
@@ -809,8 +640,6 @@ def _finish_batch(
     for index, item in enumerate(batch.rules):
         if index in drafts:
             answer = drafts[index]
-            if isinstance(answer, RuleDraft):
-                answer = _onto_own_action(item, answer, batch.catalog, own) or NOT_UNDERSTOOD
             if isinstance(answer, RuleDraft) and too_wide(answer.rule):
                 answer = NOT_UNDERSTOOD
             if not isinstance(answer, RuleDraft):
@@ -1265,30 +1094,6 @@ def _json_line(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-async def _audit_setup_read(
-    db: AsyncSession,
-    agent: m.Agent,
-    resource: dict[str, Any],
-    *,
-    actor_member_id: uuid.UUID | None,
-) -> None:
-    """The setup read's audit event, as the rule editor writes it
-    (`api.v1.agent_guardrails.SETUP_READ_AUDIT`), marked as the Copilot's.
-    Holds no value of the record."""
-    from oc8.api.v1.agent_guardrails import SETUP_READ_AUDIT
-    from oc8.audit import append_event
-
-    await append_event(
-        db,
-        tenant_id=agent.tenant_id,
-        actor_type="operator",
-        actor_id=actor_member_id,
-        category="authz",
-        action=SETUP_READ_AUDIT,
-        resource={**resource, "via": "copilot"},
-    )
-
-
 async def record_fields_text(
     db: AsyncSession,
     agent: m.Agent,
@@ -1298,6 +1103,7 @@ async def record_fields_text(
     entity: str | None,
     field: str | None,
     actor_member_id: uuid.UUID | None = None,
+    operator: str | None = None,
 ) -> str:
     """`agent.guardrails.record_fields`, for the Copilot: the record fields a
     rule on `tool` can compare, each with the check path that reads it --
@@ -1305,64 +1111,71 @@ async def record_fields_text(
     or any value of one. With `field`, only the check path that field would
     be read with (`record_source.proposed_check_path`; nothing is read).
     Without, the schema is read once with the agent's own login, counted
-    against the agent's setup-read budget and audited like the rule
-    editor's. Writes nothing to the rules. Fenced as data: labels come from
+    against the agent's setup-read budget. Every call is audited as the
+    rule editor's are (`guardrails.setup_audit`, on a session of its own,
+    with the person behind the turn, `operator`), its refusals and errors
+    included. Writes nothing to the rules. Fenced as data: labels come from
     the far system."""
-    from oc8.api.v1.agent_guardrails import take_setup_read
-    from oc8.guardrails.record_source import field_options_read, proposed_check_path
+    from oc8.guardrails import record_source
+    from oc8.guardrails.setup_audit import (
+        SETUP_READ_AUDIT,
+        SetupActor,
+        audited,
+        read_resource,
+        take_setup_read,
+    )
     from oc8.guardrails.status import agent_catalog
 
-    catalog = await agent_catalog(db, agent)
-    conn = next((c for c in catalog if c.connection == connection), None)
-    if conn is None:
-        return f"ERROR: {RULE_REFUSALS['unknown_connection']}"
-    acting = next((a for a in conn.actions if a.tool == tool), None)
-    if acting is None:
-        return f"ERROR: {RULE_REFUSALS['unknown_tool']}"
-    if field is not None:
-        spec = conn.record_lookup
-        cp = (
-            proposed_check_path(
-                spec,
-                conn.focus_spec or {},
-                acting_schema=acting.input_schema,
-                entity=entity,
-                field=field,
+    actor = SetupActor(
+        actor_type="operator", actor_id=actor_member_id, originating_operator=operator
+    )
+    resource = read_resource(
+        agent, "record_fields", connection, tool=tool, entity=entity, via="copilot"
+    )
+    async with audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
+        catalog = await agent_catalog(db, agent)
+        conn = next((c for c in catalog if c.connection == connection), None)
+        if conn is None:
+            audit["outcome"] = "unknown_connection"
+            return f"ERROR: {RULE_REFUSALS['unknown_connection']}"
+        acting = next((a for a in conn.actions if a.tool == tool), None)
+        if acting is None:
+            audit["outcome"] = "unknown_tool"
+            return f"ERROR: {RULE_REFUSALS['unknown_tool']}"
+        if field is not None:
+            audit.update(outcome="check_path_only", field=field)
+            spec = conn.record_lookup
+            cp = (
+                record_source.proposed_check_path(
+                    spec,
+                    conn.focus_spec or {},
+                    acting_schema=acting.input_schema,
+                    entity=entity,
+                    field=field,
+                )
+                if spec is not None
+                else None
             )
-            if spec is not None
-            else None
-        )
-        if cp is None:
+            if cp is None:
+                return (
+                    "This system declares no way to read that field of the record a "
+                    f"'{one_line(tool, 80)}' call acts on; a record condition is not "
+                    "possible here."
+                )
+            body = _json_line({"source": "record", "check_path": cp.model_dump(mode="json")})
             return (
-                "This system declares no way to read that field of the record a "
-                f"'{one_line(tool, 80)}' call acts on; a record condition is not possible here."
+                "A record condition's field, exactly as below (pick its type -- number, "
+                "text, choice, date or boolean -- from what the person says; the rule is "
+                "tested on a real record after the person confirms it):\n"
+                + fence(body, tag="record_fields")
             )
-        body = _json_line({"source": "record", "check_path": cp.model_dump(mode="json")})
-        return (
-            "A record condition's field, exactly as below (pick its type -- number, "
-            "text, choice, date or boolean -- from what the person says; the rule is "
-            "tested on a real record after the person confirms it):\n"
-            + fence(body, tag="record_fields")
+        if take_setup_read(agent.id) is not None:
+            audit["outcome"] = "too_many_reads"
+            return "ERROR: too many reads of this system for now; try again in a minute"
+        found = await record_source.field_options_read(
+            db, agent, connection=connection, tool=tool, entity=entity
         )
-    resource: dict[str, Any] = {
-        "agent_id": str(agent.id),
-        "endpoint": "record_fields",
-        "connection": connection,
-        "tool": tool,
-        "read_tool": None,
-        "entity": entity,
-        "field": None,
-        "example_id": None,
-        "outcome": None,
-    }
-    if take_setup_read(agent.id) is not None:
-        await _audit_setup_read(
-            db, agent, {**resource, "outcome": "too_many_reads"}, actor_member_id=actor_member_id
-        )
-        return "ERROR: too many reads of this system for now; try again in a minute"
-    found = await field_options_read(db, agent, connection=connection, tool=tool, entity=entity)
-    resource.update(read_tool=found.resource, outcome=found.outcome)
-    await _audit_setup_read(db, agent, resource, actor_member_id=actor_member_id)
+        audit.update(read_tool=found.resource, outcome=found.outcome)
     if not found.options:
         return (
             "This system lists no fields for that action. Ask the person which field "

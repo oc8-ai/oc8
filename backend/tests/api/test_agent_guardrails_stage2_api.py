@@ -163,11 +163,11 @@ def _odoo(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _fresh_budget() -> Iterator[None]:
-    from oc8.api.v1 import agent_guardrails
+    from oc8.guardrails import setup_audit
 
-    agent_guardrails._setup_reads.clear()
+    setup_audit._setup_reads.clear()
     yield
-    agent_guardrails._setup_reads.clear()
+    setup_audit._setup_reads.clear()
 
 
 @pytest.fixture
@@ -657,9 +657,9 @@ async def test_record_reads_answer_refused_and_failed_reads(
 async def test_setup_reads_are_rate_limited_per_agent(
     app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from oc8.api.v1 import agent_guardrails
+    from oc8.guardrails import setup_audit
 
-    monkeypatch.setattr(agent_guardrails, "SETUP_READS_PER_WINDOW", 2)
+    monkeypatch.setattr(setup_audit, "SETUP_READS_PER_WINDOW", 2)
     reads = _reads(monkeypatch)
     tenant, _dept, agent_id = await _seed(app_session)
     _other_tenant, _d, other_agent = await _seed(app_session)
@@ -945,9 +945,9 @@ async def test_retest_takes_from_the_read_budget(
     _spawned: list[Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from oc8.api.v1 import agent_guardrails
+    from oc8.guardrails import setup_audit
 
-    monkeypatch.setattr(agent_guardrails, "SETUP_READS_PER_WINDOW", 1)
+    monkeypatch.setattr(setup_audit, "SETUP_READS_PER_WINDOW", 1)
     _reads(monkeypatch)
     rule = _snake(_record_rule())
     tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
@@ -1088,7 +1088,7 @@ async def test_early_refusals_are_audited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A refusal before the read is audited too, one row each, no value."""
-    from oc8.api.v1 import agent_guardrails
+    from oc8.guardrails import setup_audit
 
     reads = _reads(monkeypatch)
     rule = _snake(_record_rule())
@@ -1106,7 +1106,7 @@ async def test_early_refusals_are_audited(
         no_field = await c.post(
             f"{base}/record-value", json=_read_body(field=""), headers=_h(tenant)
         )
-        monkeypatch.setattr(agent_guardrails, "SETUP_READS_PER_WINDOW", 0)
+        monkeypatch.setattr(setup_audit, "SETUP_READS_PER_WINDOW", 0)
         limited = [
             await c.post(
                 f"{base}/record-fields",

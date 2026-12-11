@@ -69,6 +69,7 @@ from oc8.departments.repo import visible_departments
 from oc8.edition.tools import tenant_has_capability
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.modelrouter import ToolCall
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.run_context import merge_context
 
@@ -445,7 +446,8 @@ async def _guardrail_setup(
     """`guardrail_setup`: one of `guardrail_rules`' read-only operations on
     an existing agent the member may change the rules of -- the permission
     `agent.guardrails.set` needs (`api.deps.agent_write_allowed`, as
-    `proposals._may_write_rules` applies it). Writes nothing to the rules."""
+    `proposals._may_write_rules` applies it), never of a personal department
+    (as `refuse_personal_agent`). Writes nothing to the rules."""
     from oc8.api.deps import agent_write_allowed
 
     if not isinstance(arguments, Mapping):
@@ -463,6 +465,9 @@ async def _guardrail_setup(
         or target.tenant_id != tenant_id
         or target.deleted_at is not None
         or target.is_tenant_assistant
+        # As `agent.guardrails.set` (`capabilities.refuse_personal_agent`): no
+        # Copilot operation reaches a personal department's agent.
+        or dept.kind == DEPARTMENT_KIND_PERSONAL
         or not agent_write_allowed(
             kind=dept.kind, department_id=dept.id, scope=actor.scope, authority=authority
         )
@@ -486,6 +491,7 @@ async def _guardrail_setup(
         entity=_text_arg(arguments, "entity", 200),
         field=_text_arg(arguments, "field", 200),
         actor_member_id=actor.member.id,
+        operator=actor.member.subject,
     )
 
 

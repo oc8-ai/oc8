@@ -67,8 +67,10 @@ deny-list names each. Address rules use only the forms the evaluator reads
 safely: `ends_with "@domain"` or `eq` with a whole address, lowercase ASCII.
 
 Scope: `scope_hint`, else the one connection the text names by label or
-name, else every action. A limit needs a connection: the hint's (its tool,
-or the tools of its kind, become the limit's tools) or the named one.
+name, else every action. A hint on an own action is read for its tool and
+the draft put on the own action (`onto_own_action`, fail-closed). A limit
+needs a connection: the hint's (its tool, or the tools of its kind, become
+the limit's tools) or the named one.
 
 Every draft passes `status.check_rule` as `checkable`; anything else is
 None. One shape per text: two, an exception ("außer", "except"), a sum
@@ -869,6 +871,56 @@ def _conditions(
     ]
 
 
+def reading_scope(hint: RuleScope | None) -> RuleScope | None:
+    """The scope text on `hint` is read for: an own action's text for the own
+    action's tool (the parsers and the interpreter's model know tools, not
+    own actions); `onto_own_action` puts the reading back on it."""
+    if hint is not None and hint.own_action is not None:
+        return hint.model_copy(update={"own_action": None})
+    return hint
+
+
+def onto_own_action(
+    draft: RuleDraft,
+    hint: RuleScope | None,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction],
+) -> RuleDraft | None:
+    """A draft read for an own action's tool (`reading_scope`), put on the
+    own action `hint` names -- the one way a reading reaches an own action
+    (the instant parser, the interpreter, and so the rule editor, the
+    Copilot and the background reading alike). An own action is a subset of
+    its tool's calls, so this only narrows. Fail-closed: None (not
+    understood) unless the draft's scope is exactly the hint's tool scope
+    and it has no limit (an own action's limit is never counted), and the
+    rule on the own action checks out (`checkable`). "Verstanden als …"
+    is worded again with the own action's label. A draft for a hint without
+    an own action is returned as it is."""
+    from oc8.guardrails.status import check_rule
+
+    if hint is None or hint.own_action is None:
+        return draft
+    rule = draft.rule
+    if rule.scope != reading_scope(hint) or rule.limit is not None:
+        return None
+    try:
+        moved = GuardrailRule.model_validate(
+            {**rule.model_dump(mode="json"), "scope": hint.model_dump(mode="json")}
+        )
+    except ValueError:
+        return None
+    if check_rule(moved, catalog, own_actions).check != "checkable":
+        return None
+    de, en = understood_as(moved, catalog, own_actions)
+    return RuleDraft(
+        rule=moved.model_copy(update={"understood_as": de}),
+        understood_as_de=de,
+        understood_as_en=en,
+        via=draft.via,
+        hints=draft.hints,
+    )
+
+
 def parse_instant(
     text: str,
     *,
@@ -879,8 +931,19 @@ def parse_instant(
 ) -> RuleDraft | None:
     """`text` as a rule draft, or None for the interpreter; see the module
     docstring. `own_actions`: those the draft may be read with (an
-    own-action hint's own action among them)."""
+    own-action hint's own action among them). Text on an own action is
+    read for its tool and put on the own action (`onto_own_action`)."""
     from oc8.guardrails.status import check_rule
+
+    if scope_hint is not None and scope_hint.own_action is not None:
+        draft = parse_instant(
+            text,
+            catalog=catalog,
+            scope_hint=reading_scope(scope_hint),
+            internal_domains=internal_domains,
+            own_actions=own_actions,
+        )
+        return onto_own_action(draft, scope_hint, catalog, own_actions) if draft else None
 
     raw = text.strip()
     if not raw or len(raw) > _MAX_TEXT or has_at_lookalike(raw):

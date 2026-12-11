@@ -22,7 +22,6 @@ from oc8.auth import Principal
 from oc8.copilot.capabilities import InvalidOperation
 from oc8.copilot.guardrail_rules import (
     OWN_ACTIONS_KEY,
-    REASON_WORDS,
     RULE_REFUSALS,
     STATUSES_KEY,
     BatchRefused,
@@ -31,10 +30,10 @@ from oc8.copilot.guardrail_rules import (
     copilot_rule_lines,
     own_action_cards,
     prepare_batches,
-    reason_words,
     record_fields_text,
     rule_cards,
 )
+from oc8.copilot.guardrail_words import REASON_WORDS, reason_words
 from oc8.copilot.proposals import apply_proposal, create_proposal
 from oc8.guardrails.evaluate import in_effect
 from oc8.guardrails.model import GuardrailRule, OwnAction, parse_guardrails, rule_hash
@@ -67,11 +66,11 @@ def _odoo(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _fresh_budget() -> Iterator[None]:
-    from oc8.api.v1 import agent_guardrails
+    from oc8.guardrails import setup_audit
 
-    agent_guardrails._setup_reads.clear()
+    setup_audit._setup_reads.clear()
     yield
-    agent_guardrails._setup_reads.clear()
+    setup_audit._setup_reads.clear()
 
 
 def _admin(tenant: uuid.UUID) -> Principal:
@@ -465,10 +464,19 @@ def test_every_new_reason_has_german_and_english_words() -> None:
     ):
         said = reason_words({"reason": "match_not_in_schema", "problem": problem, "path": "x.y"})
         assert said is not None and "x.y" in said["de"] and "x.y" in said["en"], problem
-    for failure in ("entity_from_call", "incomplete", "no_example", "refused", "timeout"):
+    from oc8.copilot.guardrail_words import TEST_FAILURE_WORDS
+    from oc8.guardrails.status import TEST_FAILURES
+
+    # Every failure a test can end with is worded, and nothing that is not one.
+    assert set(TEST_FAILURE_WORDS) == set(TEST_FAILURES)
+    for failure in sorted(TEST_FAILURES):
         said = reason_words({"reason": "test_failed", "failure": failure})
         generic = reason_words({"reason": "test_failed"})
         assert said is not None and said != generic, failure
+    # The pending reasons the card shows.
+    for reason in ("schema_unknown", "catalog_unknown"):
+        said = reason_words({"reason": reason})
+        assert said is not None and said["de"] and said["en"] and said["de"] != said["en"]
 
 
 def test_every_new_refusal_is_explained_to_the_copilot() -> None:
@@ -632,3 +640,158 @@ def test_the_interpreter_never_widens_an_own_action_hint() -> None:
     hint = RuleScope(connection="odoo", tool="update_record", own_action=CONFIRM_ID)
     assert not _within(RuleScope(connection="odoo", tool="update_record"), hint, [])
     assert _within(hint, hint, [])
+
+
+# -- fix round 1 --------------------------------------------------------------------------
+
+
+def _model_rule(answer: dict[str, Any]) -> Any:
+    from unittest.mock import patch
+
+    from oc8.modelrouter.types import CompletionResult, ToolCall, Usage
+
+    async def _complete(db: Any, router: Any, **kwargs: Any) -> CompletionResult:
+        return CompletionResult(
+            text="",
+            tool_calls=[ToolCall(id="c", name="set_rule", arguments=answer)],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="tool_use",
+            provider="anthropic",
+            model="claude-haiku",
+        )
+
+    return patch("oc8.copilot.guardrail_interpret.complete_with_fallback", _complete)
+
+
+@pytest.mark.parametrize(
+    ("tool", "limit", "own"),
+    [("update_record", None, True), ("create_record", None, False)],
+)
+async def test_the_background_reading_puts_own_action_text_on_the_own_action(
+    app_session: AppSessionFactory, _odoo: None, tool: str, limit: Any, own: bool
+) -> None:
+    """Text on an own action the parser cannot read goes to the model, which
+    knows tools, not own actions: its reading for the own action's tool is
+    put back on the own action. Any other reading is not understood."""
+    from oc8.guardrails.instant import RuleDraft
+    from oc8.guardrails.status import interpret_pending
+
+    text_rule = {
+        "id": "t1",
+        "scope": {"connection": "odoo", "tool": "update_record", "own_action": CONFIRM_ID},
+        "state": None,
+        "text": "Nur nach Rücksprache mit Vera",
+    }
+    stored = {
+        "schema_version": 1,
+        "basic": "ausgewogen",
+        "rules": [text_rule],
+        "own_actions": [CONFIRM],
+    }
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id = (await _odoo_agent(db, tenant, guardrails=stored)).id
+    answer = {
+        "scope": {"connection": "odoo", "tool": tool},
+        "state": "approval",
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+    with _model_rule(answer):
+        found = await interpret_pending(tenant, agent_id)
+    [draft] = found.values()
+    if not own:
+        assert draft == "not_understood"
+        return
+    assert isinstance(draft, RuleDraft) and draft.via == "model"
+    assert draft.rule.id == "t1"
+    assert draft.rule.scope.own_action == CONFIRM_ID
+    assert draft.understood_as_de.startswith("Angebote bestätigen (")
+
+
+async def test_guardrail_setup_refuses_a_personal_agent(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """As `agent.guardrails.set` does (`refuse_personal_agent`): even its
+    owner gets no Copilot setup for a personal agent."""
+    from oc8.departments.personal import get_or_create_personal_department
+    from tests.copilot.builder_helpers import builder_office
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        member = await db.get(m.OrgMember, office.admin.member_id)
+        assert member is not None
+        dept = await get_or_create_personal_department(db, member=member)
+        mine = m.Agent(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Mia",
+            narrowing={"tools": {"odoo": ODOO}},
+            definition={},
+            guardrails={"schema_version": 1, "basic": "ausgewogen", "rules": []},
+        )
+        db.add(mine)
+        await db.flush()
+        out = await _setup_call(
+            db,
+            office,
+            office.admin,
+            op="agent.guardrails.own_action",
+            agent_id=str(mine.id),
+            text="Angebote bestätigen",
+        )
+    assert out.startswith("ERROR")
+
+
+async def test_a_copilot_setup_read_is_audited_even_when_refused_and_rolled_back(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    from oc8.guardrails.setup_audit import SETUP_READ_AUDIT
+    from tests.api.test_agent_guardrails_stage2_api import _audits
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _odoo_agent(db, tenant)
+        agent_id = agent.id
+    async with app_session(tenant) as db:
+        held = await db.get(m.Agent, agent_id)
+        assert held is not None
+        agent = held
+        common: dict[str, Any] = {"entity": None, "field": None, "operator": "ada"}
+        elsewhere = await record_fields_text(
+            db, agent, connection="email", tool="mail_send", **common
+        )
+        no_tool = await record_fields_text(db, agent, connection="odoo", tool="nope", **common)
+        await db.rollback()  # the turn failed later: the audit stays
+    events = await _audits(app_session, tenant, SETUP_READ_AUDIT)
+    assert elsewhere.startswith("ERROR") and no_tool.startswith("ERROR")
+    assert [(e.resource["outcome"], e.resource["via"]) for e in events] == [
+        ("unknown_connection", "copilot"),
+        ("unknown_tool", "copilot"),
+    ]
+    assert {(e.responsible_type, e.responsible_id) for e in events} == {("operator", "ada")}
+
+
+async def test_an_unexpected_error_in_a_copilot_setup_read_is_audited(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.guardrails.setup_audit import SETUP_READ_AUDIT
+    from tests.api.test_agent_guardrails_stage2_api import _audits
+
+    async def _broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("oc8.guardrails.record_source.field_options_read", _broken)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id = (await _odoo_agent(db, tenant)).id
+    with pytest.raises(RuntimeError):
+        async with app_session(tenant) as db:
+            agent = await db.get(m.Agent, agent_id)
+            assert agent is not None
+            await record_fields_text(
+                db, agent, connection="odoo", tool="update_record", entity=None, field=None
+            )
+    [event] = await _audits(app_session, tenant, SETUP_READ_AUDIT)
+    assert event.resource["outcome"] == "internal_error"

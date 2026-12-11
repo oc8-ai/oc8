@@ -64,17 +64,15 @@ answer with that record (`record-value` as `record-sample`), 422
 a text of 1 to 64 characters, 422 `not_understood` / 503
 `interpreter_unavailable` for words the interpreter cannot read. The reads
 (and `retest`, which schedules one) share a per-agent budget,
-`SETUP_READS_PER_WINDOW` per `SETUP_READ_WINDOW_S` (429 with
-`Retry-After`), kept per process.
+`SETUP_READS_PER_WINDOW` per `SETUP_READ_WINDOW_S` with the Copilot's
+(429 with `Retry-After`), kept per process; the budget and the audit are
+`guardrails.setup_audit`'s.
 """
 
 from __future__ import annotations
 
 import logging
-import math
-import time
 import uuid
-from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Final
@@ -93,7 +91,6 @@ from oc8.api.deps import (
     require_departmental,
 )
 from oc8.api.v1.agents_write import refuse_rule
-from oc8.audit import append_event
 from oc8.authz import pdp
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, DEPARTMENT, MANAGE, VIEW, perm
@@ -116,7 +113,7 @@ from oc8.guardrails.catalog import (
     internal_domains,
 )
 from oc8.guardrails.evaluate import in_effect, kinds_of, rule_applies, static_state, stricter
-from oc8.guardrails.instant import parse_instant, understood_as
+from oc8.guardrails.instant import parse_instant
 from oc8.guardrails.model import (
     STATE_RANK,
     CheckPath,
@@ -140,6 +137,14 @@ from oc8.guardrails.record_source import (
 )
 from oc8.guardrails.runtime import assigned_policies
 from oc8.guardrails.save import save_guardrails
+from oc8.guardrails.setup_audit import (
+    RETESTED_AUDIT,
+    SETUP_READ_AUDIT,
+    SetupActor,
+    audited,
+    read_resource,
+    take_setup_read,
+)
 from oc8.guardrails.setup_read import SetupReadFailed, SetupReadRefused
 from oc8.guardrails.status import (
     InvalidExampleId,
@@ -695,25 +700,6 @@ def _scope_hint(raw: Any) -> RuleScope | None:
         ) from exc
 
 
-def _on_own_action(rule: GuardrailRule, hint: RuleScope) -> GuardrailRule:
-    """A draft read for the own action's tool (`hint` without its own
-    action), put on the own action: an own action is a subset of the tool's
-    calls, so this only narrows. `not_understood` when the draft is not
-    exactly on that tool, or has a limit (own-action limits are not
-    counted)."""
-    tool_scope = hint.model_copy(update={"own_action": None})
-    if rule.scope != tool_scope or rule.limit is not None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"})
-    try:
-        return GuardrailRule.model_validate(
-            {**rule.model_dump(), "scope": hint.model_dump(exclude_defaults=True)}
-        )
-    except ValidationError as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "not_understood"}
-        ) from exc
-
-
 @router.post("/guardrails/interpret", response_model=GuardrailDraftDTO)
 async def guardrail_interpret(
     body: GuardrailInterpretRequest,
@@ -736,19 +722,16 @@ async def guardrail_interpret(
         action = next((a for a in own if a.id == hint.own_action), None)
         if action is None or (action.connection, action.tool) != (hint.connection, hint.tool):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_scope"})
-    # The parsers read the text for the own action's tool; the draft is put
-    # on the own action afterwards (`_on_own_action`).
-    read_hint = (
-        hint.model_copy(update={"own_action": None})
-        if hint is not None and hint.own_action is not None
-        else hint
-    )
+    # On an own action, the parsers read the text for its tool and put the
+    # draft on the own action (`instant.onto_own_action`), or do not
+    # understand it.
     catalog = await action_catalog(db, tenant_id=tenant_id, connections=connections)
     draft = parse_instant(
         body.text,
         catalog=catalog,
-        scope_hint=read_hint,
+        scope_hint=hint,
         internal_domains=await internal_domains(db, tenant_id=tenant_id),
+        own_actions=own,
     )
     if draft is None:
         # `_writable_connections` checked the agent: its model reads the text.
@@ -760,7 +743,8 @@ async def guardrail_interpret(
                 model_agent=agent,
                 text=body.text,
                 catalog=catalog,
-                scope_hint=read_hint,
+                scope_hint=hint,
+                own_actions=own,
             )
         except GuardrailNotUnderstood as exc:
             raise HTTPException(
@@ -768,11 +752,6 @@ async def guardrail_interpret(
             ) from exc
     rule = draft.rule
     de, en = draft.understood_as_de, draft.understood_as_en
-    if hint is not None and hint.own_action is not None:
-        rule = _on_own_action(rule, hint)
-        # Worded again on the own action: its label, never the generic tool.
-        de, en = understood_as(rule, catalog, own)
-        rule = rule.model_copy(update={"understood_as": de})
     found = check_rule(rule, catalog, own)
     info = RuleStatusInfoDTO(check=found.check, detail=dict(found.detail))
     return GuardrailDraftDTO(
@@ -786,35 +765,6 @@ async def guardrail_interpret(
 
 
 # -- setting up a record rule or an own action ------------------------------------
-
-#: How many setup reads (record fields, sample, value, retest) one agent
-#: may start per `SETUP_READ_WINDOW_S`, per process: each reaches the far
-#: system with the agent's own login.
-SETUP_READS_PER_WINDOW: Final = 20
-SETUP_READ_WINDOW_S: Final = 60.0
-#: Above this many tracked agents, those without a recent read are dropped.
-_MAX_TRACKED: Final = 4096
-_setup_reads: dict[uuid.UUID, deque[float]] = {}
-
-
-def take_setup_read(agent_id: uuid.UUID) -> int | None:
-    """Count one setup read for the agent (the editor's and the Copilot's
-    share one budget); when its budget for the window is used up, count
-    nothing and return how many seconds to wait."""
-    now = time.monotonic()
-    if len(_setup_reads) > _MAX_TRACKED:
-        for key in [
-            k for k, q in _setup_reads.items() if not q or now - q[-1] >= SETUP_READ_WINDOW_S
-        ]:
-            del _setup_reads[key]
-    reads = _setup_reads.setdefault(agent_id, deque())
-    while reads and now - reads[0] >= SETUP_READ_WINDOW_S:
-        reads.popleft()
-    if len(reads) >= SETUP_READS_PER_WINDOW:
-        oldest = reads[0] if reads else now
-        return max(1, math.ceil(SETUP_READ_WINDOW_S - (now - oldest)))
-    reads.append(now)
-    return None
 
 
 def _take_setup_read(agent_id: uuid.UUID) -> None:
@@ -860,18 +810,6 @@ def _read_refused(exc: Exception) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_check_path"})
 
 
-#: The audit event of each setup read, and of each retest. Their `outcome`
-#: is one of: `ok`; a refusal before any read -- `too_many_reads`,
-#: `unknown_connection`, `invalid_check_path`, `field_required`
-#: (record-value without a field), `not_found`, `invalid_example_id`,
-#: `no_record_condition`; a read that gave no record -- `read_not_allowed`,
-#: `read_failed`, or a `RecordUnusable` reason (`id_mismatch`,
-#: `unparseable`, `entity_from_call`, ...); for record-fields also
-#: `no_schema_resource`, `unknown_tool`, `entity_required`, `unusable`
-#: (`record_source.FieldOptionsRead`); `internal_error` when the request
-#: failed otherwise.
-SETUP_READ_AUDIT: Final = "agent.guardrail_setup_read"
-RETESTED_AUDIT: Final = "agent.guardrail_rule.retested"
 _ID_MAX: Final = 64
 
 
@@ -885,33 +823,8 @@ def _audited_id(value: Any) -> str | int | None:
     return None
 
 
-async def _audit(
-    actor: HumanActor,
-    agent: m.Agent,
-    action: str,
-    resource: dict[str, Any],
-    *,
-    db: DbSession | None = None,
-) -> None:
-    """One audit event of a setup step; without `db` on a session of its
-    own, so a refusal is audited although the request's transaction rolls
-    back."""
-    if db is not None:
-        await append_event(
-            db,
-            tenant_id=agent.tenant_id,
-            actor_type="operator",
-            actor_id=actor.member.id,
-            category="authz",
-            action=action,
-            resource=resource,
-            principal=actor.principal,
-        )
-        return
-    from oc8.db.session import tenant_session
-
-    async with tenant_session(agent.tenant_id) as own:
-        await _audit(actor, agent, action, resource, db=own)
+def _setup_actor(actor: HumanActor) -> SetupActor:
+    return SetupActor(actor_type="operator", actor_id=actor.member.id, principal=actor.principal)
 
 
 def _http_outcome(exc: HTTPException) -> str:
@@ -923,6 +836,10 @@ def _http_outcome(exc: HTTPException) -> str:
     return "not_found" if exc.status_code == status.HTTP_404_NOT_FOUND else "internal_error"
 
 
+def _outcome(exc: Exception) -> str:
+    return _http_outcome(exc) if isinstance(exc, HTTPException) else "internal_error"
+
+
 @asynccontextmanager
 async def _audited(
     actor: HumanActor,
@@ -932,45 +849,12 @@ async def _audited(
     *,
     ok_db: DbSession | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Audit the whole body of a setup endpoint once, whatever happens in
-    it: `resource["outcome"]` as the body set it, else `ok`, the refusal's
-    code (`_http_outcome`) or `internal_error`. A refusal is audited on a
-    session of its own and an audit failure then never hides it; a success
-    is audited on `ok_db` when given (its transaction), and is not answered
-    without its audit. Never holds a value of the record (D1)."""
-    resource.setdefault("outcome", None)
-    try:
-        yield resource
-    except Exception as exc:
-        if resource["outcome"] is None:
-            resource["outcome"] = (
-                _http_outcome(exc) if isinstance(exc, HTTPException) else "internal_error"
-            )
-        try:
-            await _audit(actor, agent, action, resource)
-        except Exception as audit_exc:
-            logger.warning("guardrails: a setup step's audit failed: %s", type(audit_exc).__name__)
-        raise
-    if resource["outcome"] is None:
-        resource["outcome"] = "ok"
-    await _audit(actor, agent, action, resource, db=ok_db)
-
-
-def _read_resource(agent: m.Agent, endpoint: str, connection: str, **more: Any) -> dict[str, Any]:
-    """A setup read's audit resource; the read tool, the entity, the field
-    and the outcome are filled in as they become known."""
-    return {
-        "agent_id": str(agent.id),
-        "endpoint": endpoint,
-        "connection": connection,
-        "tool": None,
-        "read_tool": None,
-        "entity": None,
-        "field": None,
-        "example_id": None,
-        "outcome": None,
-        **more,
-    }
+    """`setup_audit.audited` for an endpoint: a refusal's outcome is its
+    code (`_http_outcome`)."""
+    async with audited(
+        _setup_actor(actor), agent, action, resource, ok_db=ok_db, outcome_of=_outcome
+    ) as audit:
+        yield audit
 
 
 async def _read_entity(db: DbSession, agent: m.Agent, connection: str, cp: CheckPath) -> str | None:
@@ -997,7 +881,7 @@ async def guardrail_record_fields(
     system lists none (the picker then reads a sample). Audited with how the
     read went and the schema resource read."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    resource = _read_resource(
+    resource = read_resource(
         agent, "record_fields", body.connection, tool=body.tool, entity=body.entity
     )
     async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
@@ -1024,7 +908,7 @@ async def guardrail_record_sample(
     never a value (D1). `checkPath.field` may be empty. Nothing of the
     record is stored; the request is audited (without any value)."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    resource = _read_resource(
+    resource = read_resource(
         agent, "record_sample", body.connection, example_id=_audited_id(body.example_id)
     )
     async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
@@ -1061,7 +945,7 @@ async def guardrail_record_value(
     for another record. Nothing of the record is stored; the request is
     audited (the field's path, never its value)."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    resource = _read_resource(
+    resource = read_resource(
         agent, "record_value", body.connection, example_id=_audited_id(body.example_id)
     )
     async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:

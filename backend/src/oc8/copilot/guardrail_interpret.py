@@ -10,10 +10,11 @@ states and the scope kinds. The person's text goes in fenced, as data,
 with any credential value redacted (`copilot.redaction`), like every
 other model call on what a person typed; the catalog listing (labels a
 third-party server wrote) goes in fenced as data too. The scope stays
-within the hint: the model cannot name an own action, so text on an own
-action is read for its tool by the caller and put back on the own action
-(`copilot.guardrail_rules`, `api.v1.agent_guardrails`). `own_actions`
-are those the rule is checked and worded with.
+within the hint. The model cannot name an own action, so text on an own
+action is read for the own action's tool and the reading put back on the
+own action (`instant.onto_own_action`, the one mechanism the instant
+parser uses too; anything but exactly that tool, or a limit, is not
+understood). `own_actions` are those the rule is checked and worded with.
 
 The model only proposes. Its answer is validated strictly -- the rule
 model's strict parse, then the catalog: every field an option of the
@@ -64,7 +65,14 @@ from oc8.copilot.redaction import redact_text
 from oc8.guardrails.addresses import ascii_lower
 from oc8.guardrails.catalog import ActionEntry, ConnectionActions, internal_domains, scope_fields
 from oc8.guardrails.evaluate import kinds_of
-from oc8.guardrails.instant import MAX_AMOUNT, RuleDraft, draft_hints, understood_as
+from oc8.guardrails.instant import (
+    MAX_AMOUNT,
+    RuleDraft,
+    draft_hints,
+    onto_own_action,
+    reading_scope,
+    understood_as,
+)
 from oc8.guardrails.model import (
     OPS_BY_TYPE,
     GuardrailRule,
@@ -486,11 +494,13 @@ async def interpret_rule_text(
     if not text:
         raise GuardrailNotUnderstood()
     internal = await internal_domains(db, tenant_id=tenant_id)
+    # The model knows tools, not own actions: it reads for the tool.
+    read_hint = reading_scope(scope_hint)
     result = await _ask_once(
         db,
         tenant_id=tenant_id,
         model_agent=model_agent,
-        prompt=_prompt(text, catalog, scope_hint, internal),
+        prompt=_prompt(text, catalog, read_hint, internal),
         tool=_build_rule_tool(catalog),
     )
     call = next((c for c in result.tool_calls if c.name == _TOOL_NAME), None)
@@ -499,19 +509,24 @@ async def interpret_rule_text(
     rule = _validated(
         _rule_from_call(call.arguments, text),
         catalog,
-        hint=scope_hint,
+        hint=read_hint,
         text=text,
         internal=internal,
         own_actions=own_actions,
     )
     de, en = understood_as(rule, catalog, own_actions)
-    return RuleDraft(
+    draft = RuleDraft(
         rule=rule.model_copy(update={"understood_as": de}),
         understood_as_de=de,
         understood_as_en=en,
         via="model",
         hints=draft_hints(rule),
     )
+    # Text on an own action: the reading goes back on it, or is not understood.
+    moved = onto_own_action(draft, scope_hint, catalog, own_actions)
+    if moved is None:
+        raise GuardrailNotUnderstood()
+    return moved
 
 
 # -- interpret_own_action -----------------------------------------------------------
