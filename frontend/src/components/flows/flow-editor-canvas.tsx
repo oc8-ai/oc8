@@ -93,6 +93,9 @@ function FlowEditorCanvas({
 }: FlowEditorCanvasProps) {
   const t = useT();
   const reducedMotion = usePrefersReducedMotion();
+  // Fit once, on load, and only a flow that has stages: an empty one stays at
+  // zoom 1 and does not jump when its first stage arrives.
+  const [fitOnLoad] = useState(() => draft.stages.length > 0);
   const selectedKey = selection && "stage" in selection ? selection.stage : null;
   const selectedEdge = selection && "edge" in selection ? selection.edge : null;
   const selectedStageId = draft.stages.find((s) => s.key === selectedKey)?.id ?? null;
@@ -235,7 +238,8 @@ function FlowEditorCanvas({
           elementsSelectable={false}
           deleteKeyCode={null}
           connectionRadius={40}
-          fitView
+          fitView={fitOnLoad}
+          fitViewOptions={{ maxZoom: 1, duration: fitDuration(reducedMotion) }}
           minZoom={0.2}
         >
           <Background />

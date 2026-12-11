@@ -90,18 +90,7 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   await inspector.getByLabel("Instruction").fill("Check the invoice");
   await inspector.getByLabel("Result field 1 name").fill("verdict");
 
-  // The view fits the first stage when it appears: zoom out for room, and
-  // let it settle before dropping the second stage below the first.
-  await page.getByRole("button", { name: "Zoom out" }).click({ clickCount: 2 });
-  let settled = (await agent.boundingBox())!;
-  await expect
-    .poll(async () => {
-      const now = (await agent.boundingBox())!;
-      const same = now.x === settled.x && now.y === settled.y && now.width === settled.width;
-      settled = now;
-      return same;
-    })
-    .toBe(true);
+  const settled = (await agent.boundingBox())!;
   const area = (await canvas.boundingBox())!;
   await dragTo("Add stage: Approval", {
     x: settled.x + settled.width / 2 - area.x + 60,
