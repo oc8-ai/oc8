@@ -9,6 +9,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from oc8 import models as m
 from oc8.approvals import decide_approval
 from oc8.auth import get_identity_provider
 from oc8.authz.scope import subject_uuid_for
+from oc8.departments.repo import departments_of_members
 from oc8.guardrails import learned_rule
 from oc8.guardrails.validate import RuleRefused
 from oc8.learning import rule_suggestions
@@ -236,21 +238,21 @@ async def test_non_editor_gets_404(
     # Someone who may edit agents, but in another department only.
     other = await _other_department(app_session, o)
     await _member(app_session, o, "elsewhere", seat=(other, "dept_viewer", True))
+    routes = (
+        ("GET", _url(o)),
+        ("POST", _url(o, f"/{row.id}/accept")),
+        ("POST", _url(o, f"/{row.id}/decline")),
+    )
     async with _http() as c:
-        for headers in (
-            _h(o.tenant, "elsewhere", "member"),
-            _h(o.tenant, "viewer", "member"),
-            _h(o.tenant, "ap", "member"),
-        ):
-            for method, path in (
-                ("GET", _url(o)),
-                ("POST", _url(o, f"/{row.id}/accept")),
-                ("POST", _url(o, f"/{row.id}/decline")),
-            ):
-                r = await c.request(method, path, headers=headers, json={})
-                assert r.status_code in (403, 404), (method, path, r.text)
-        r = await c.get(_url(o), headers=_h(o.tenant, "elsewhere", "member"))
-        assert r.status_code == 404
+        # May edit no agent anywhere: refused at the door.
+        for subject in ("viewer", "ap"):
+            for method, path in routes:
+                r = await c.request(method, path, headers=_h(o.tenant, subject, "member"), json={})
+                assert r.status_code == 403, (subject, method, path, r.text)
+        # May edit agents, not this one: as if it did not exist.
+        for method, path in routes:
+            r = await c.request(method, path, headers=_h(o.tenant, "elsewhere", "member"), json={})
+            assert r.status_code == 404, (method, path, r.text)
     assert (await _row(app_session, o, row.id)).state == "open"
 
 
@@ -271,6 +273,11 @@ async def test_learning_off_lists_nothing(
             r = await c.post(_url(o, f"/{row.id}/{verb}"), headers=_editor(o), json={})
             assert r.status_code == 409, r.text
             assert r.json()["detail"] == {"code": "learning_off"}
+        # The row's own checks come first: an unknown id is `not_open`.
+        for verb in ("accept", "decline"):
+            r = await c.post(_url(o, f"/{uuid.uuid4()}/{verb}"), headers=_editor(o), json={})
+            assert r.status_code == 409, r.text
+            assert r.json()["detail"] == {"code": "not_open"}
     # Hidden, not superseded: switching learning back on restores it.
     assert (await _row(app_session, o, row.id)).state == "open"
 
@@ -408,6 +415,86 @@ async def test_accept_with_a_bound(
         r = await c.post(_url(o, f"/{row.id}/accept"), headers=_editor(o), json={"bound": 2500})
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "accepted"
+
+
+#: 20 integer digits: past 2**53, where a float loses digits.
+_BIG = 12345678901234567891
+
+
+async def test_a_large_bound_stays_exact(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 3)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        stored = await db.get(m.RuleSuggestion, row.id)
+        assert stored is not None
+        stored.bound = Decimal(_BIG)
+    async with _http() as c:
+        r = await c.get(_url(o), headers=_editor(o))
+        assert r.status_code == 200, r.text
+        # A JSON number, not a string, and every digit of it.
+        assert f'"bound":{_BIG}' in r.text
+        assert r.json()[0]["bound"] == _BIG
+        for bad in (10**28, 10**28 + 1):
+            r = await c.post(_url(o, f"/{row.id}/accept"), headers=_editor(o), json={"bound": bad})
+            assert r.status_code == 422, (bad, r.text)
+        r = await c.post(_url(o, f"/{row.id}/accept"), headers=_editor(o), json={"bound": _BIG + 1})
+    assert r.status_code == 200, r.text
+    async with app_session(o.tenant) as db:
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        [rule] = agent.guardrails["rules"]
+        assert rule["conditions"][0]["value"] == _BIG + 1
+
+
+async def test_approver_memberships_are_read_once_per_request(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No lookup per approver and suggestion: one batched read per request."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    await _approve(app_session, o, _jobs, 5, tool="mail_send", tier="outward", compared=NO_VALUE)
+    anna = await _member(app_session, o, "anna", name="Anna", seat=(o.dept, "dept_approver", False))
+    bob = await _member(app_session, o, "bob", name="Bob")
+    async with app_session(o.tenant) as db:
+        for row in (
+            await db.execute(select(m.RuleSuggestion).where(m.RuleSuggestion.state == "open"))
+        ).scalars():
+            row.evidence = {**row.evidence, "approvers": {str(anna): 3, str(bob): 2}}
+        await held_card(db, o, await held_run(db, o), compared=NO_VALUE)
+        await held_card(db, o, await held_run(db, o), tool="mail_send", tier="outward")
+    calls: list[int] = []
+    real = departments_of_members
+
+    async def _spy(db: Any, **kwargs: Any) -> Any:
+        calls.append(len(kwargs["member_ids"]))
+        return await real(db, **kwargs)
+
+    async def _never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("one member at a time")
+
+    monkeypatch.setattr("oc8.api.v1.rule_suggestions.departments_of_members", _spy)
+    monkeypatch.setattr("oc8.departments.repo.member_departments", _never)
+    async with _http() as c:
+        member_token = _h(o.tenant, "vw", "member")
+        await _member(app_session, o, "vw", seat=(o.dept, "dept_viewer", True))
+        r = await c.get(_url(o), headers=member_token)
+        assert r.status_code == 200, r.text
+        assert len(r.json()) == 2
+        for item in r.json():
+            assert item["approvers"] == [{"name": "Anna", "you": False, "count": 3}]
+            assert item["others"] == 2
+        assert calls == [2]
+        calls.clear()
+        r = await c.get("/api/v1/approvals", headers=member_token)
+        assert r.status_code == 200, r.text
+        assert len([a for a in r.json() if a["ruleSuggestion"]]) == 2
+        assert calls == [2]
 
 
 async def test_a_bound_on_always_is_422(

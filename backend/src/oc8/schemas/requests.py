@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 import jsonschema
@@ -226,7 +227,8 @@ class AcceptRuleSuggestionRequest(CamelModel):
     too); `acknowledge_outward` the extra tick an outward one needs ("Der
     Agent schickt das dann ohne Rückfrage nach außen."), never stored."""
 
-    bound: float | None = Field(default=None, gt=0, lt=1e28, allow_inf_nan=False)
+    #: Exact: a JSON number is read as a decimal, never through a float.
+    bound: Decimal | None = Field(default=None, gt=0, lt=Decimal("1e28"), allow_inf_nan=False)
     acknowledge_outward: bool = False
 
 

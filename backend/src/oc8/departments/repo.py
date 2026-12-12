@@ -265,6 +265,42 @@ async def visible_department(
     return None
 
 
+async def departments_of_members(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, frozenset[uuid.UUID]]:
+    """`member_departments` for many members in one read, as ids: per member
+    the departments they BELONG to (a live seat, or every department for
+    `all_departments`; standard, not archived). A member who belongs nowhere,
+    or is not of the tenant, is absent (fail closed)."""
+    if not member_ids:
+        return {}
+    seated = select(OrgMemberDepartment.department_id).where(
+        OrgMemberDepartment.member_id == OrgMember.id,
+        OrgMemberDepartment.department_id == Department.id,
+        OrgMemberDepartment.revoked_at.is_(None),
+    )
+    rows = (
+        await db.execute(
+            select(OrgMember.id, Department.id)
+            .join(
+                Department,
+                (Department.tenant_id == OrgMember.tenant_id)
+                & (OrgMember.all_departments.is_(True) | seated.exists()),
+            )
+            .where(
+                OrgMember.id.in_(list(member_ids)),
+                OrgMember.tenant_id == tenant_id,
+                Department.deleted_at.is_(None),
+                Department.kind == DEPARTMENT_KIND_STANDARD,
+            )
+        )
+    ).all()
+    out: dict[uuid.UUID, set[uuid.UUID]] = {}
+    for member_id, department_id in rows:
+        out.setdefault(member_id, set()).add(department_id)
+    return {k: frozenset(v) for k, v in out.items()}
+
+
 async def member_departments(
     db: AsyncSession, *, member: OrgMember, seats_only: bool = False
 ) -> list[Department]:

@@ -652,6 +652,97 @@ async def test_learning_off_refuses_accept(
     assert await _stored(app_session, o) == rule_set()
 
 
+async def _decline_code(app_session: AppSessionFactory, o: Office, suggestion_id: uuid.UUID) -> str:
+    async with app_session(o.tenant) as db:
+        with pytest.raises(SuggestionRefused) as info:
+            await decline_suggestion(
+                db,
+                suggestion_id=suggestion_id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+            )
+    return info.value.code
+
+
+async def test_learning_off_refuses_decline_after_the_row_checks(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """As accept: the row's own checks first (`not_open` for an unknown id),
+    then the learning switch; the row stays open."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        (await _agent(db, o)).learn_from_outcomes = False
+    assert await _decline_code(app_session, o, row.id) == "learning_off"
+    assert await _decline_code(app_session, o, uuid.uuid4()) == "not_open"
+    async with app_session(o.tenant) as db:
+        with pytest.raises(SuggestionRefused) as info:
+            await accept_suggestion(
+                db,
+                suggestion_id=uuid.uuid4(),
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+            )
+    assert info.value.code == "not_open"
+    assert (await _open_one(app_session, o)).id == row.id
+    assert await _events(app_session, o, AUDIT_DECLINED) == []
+
+
+async def test_another_agents_suggestion_is_not_locked(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """`_decidable` locks only a row of the agent it decides for: a foreign
+    id answers `not_open` and leaves that row free for its own agent."""
+    o = await _office(app_session)
+    async with app_session(o.tenant) as db:
+        other = m.Agent(
+            tenant_id=o.tenant,
+            department_id=o.dept,
+            name="Otto",
+            definition={"oc8_agent": 1},
+            guardrails=rule_set(),
+        )
+        db.add(other)
+        await db.flush()
+        foreign = m.RuleSuggestion(
+            tenant_id=o.tenant,
+            agent_id=other.id,
+            connection="email",
+            tool="mail_draft",
+            tier="write",
+            pattern="always",
+            proposal={"change": "new_rule", "field": None, "target": None},
+            evidence={"approved": 5, "rejected": 0, "approvers": {}},
+            marker="m",
+        )
+        db.add(foreign)
+        await db.flush()
+        foreign_id = foreign.id
+    async with app_session(o.tenant) as db:
+        with pytest.raises(SuggestionRefused) as info:
+            await decline_suggestion(
+                db,
+                suggestion_id=foreign_id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+            )
+        assert info.value.code == "not_open"
+        # Still inside the refused decline's transaction.
+        async with app_session(o.tenant) as other_db:
+            locked = (
+                await other_db.execute(
+                    select(m.RuleSuggestion.id)
+                    .where(m.RuleSuggestion.id == foreign_id)
+                    .with_for_update(nowait=True)
+                )
+            ).scalar_one()
+            assert locked == foreign_id
+
+
 # -- decline --------------------------------------------------------------------------
 
 

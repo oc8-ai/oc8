@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from decimal import Decimal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import Field, PlainSerializer
 
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
@@ -206,6 +207,19 @@ class HeldFileDTO(CamelModel):
     preview_note: str | None = None
 
 
+def _json_number(value: Decimal) -> int | float:
+    """An exact decimal as a JSON number: an int when integral (every digit
+    kept, past 2**53 too), else a float."""
+    integral = value.to_integral_value()
+    return int(integral) if value == integral else float(value)
+
+
+#: A bound or compared value: exact in Python, a number on the wire.
+JsonDecimal = Annotated[
+    Decimal, PlainSerializer(_json_number, return_type=int | float, when_used="json")
+]
+
+
 class SuggestionApproverDTO(CamelModel):
     """Who approved the calls a rule suggestion counts, as the viewer may see
     them (ruling G6): a name, or `you` for the viewer's own approvals (named
@@ -234,15 +248,15 @@ class RuleSuggestionDTO(CamelModel):
     pattern: Literal["always", "up_to"]
     #: A new learned rule, or the person's own bound raised (old -> new).
     change: Literal["new_rule", "raise_bound"]
-    bound: float | None
-    old_bound: float | None
+    bound: JsonDecimal | None
+    old_bound: JsonDecimal | None
     #: Only `value_eur` is shown as money; every other value as a number.
     value_kind: Literal["eur", "number"]
     field_label: str | None
     approved: int
     rejected: int
-    highest_approved: float | None
-    lowest_rejected: float | None
+    highest_approved: JsonDecimal | None
+    lowest_rejected: JsonDecimal | None
     approvers: list[SuggestionApproverDTO]
     #: The approvals of everyone the viewer may not see by name ("weitere").
     others: int

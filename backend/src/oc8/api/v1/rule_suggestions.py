@@ -21,10 +21,11 @@ bound, compared field, a raise's old bound), the counts, and the highest
 approved / lowest rejected compared value -- no other record data. Who
 approved (ruling G6): an approver is named when the viewer holds
 `member:view` tenant-wide or the approver belongs to the agent's department
-(`departments.repo.member_departments`: standard departments only, so a
-personal agent's department names nobody); the viewer's own approvals are
-always `you`; everyone else is summed into `others`. No member id is ever
-sent.
+(`departments.repo.departments_of_members`, read once per request;
+standard departments only, so a personal agent's department names nobody);
+the viewer's own approvals are always `you`; everyone else is summed into
+`others`. No member id is ever sent. Bounds and values are exact decimals,
+sent as JSON numbers.
 
 Errors: `SuggestionRefused` -> 409 `{"code": ...}` (`not_open`, `stale`,
 `rule_exists`, `learning_off`, `not_converted`, `unreadable`) or 422
@@ -39,6 +40,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Final, cast
 
@@ -55,7 +57,7 @@ from oc8.approvals.allow_rules import NotEligible
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import MEMBER, VIEW, perm
 from oc8.authz.scope import HumanActor
-from oc8.departments.repo import member_departments
+from oc8.departments.repo import departments_of_members
 from oc8.guardrails.catalog import ConnectionActions
 from oc8.guardrails.learned_rule import (
     SuggestionRefused,
@@ -82,15 +84,15 @@ _INPUT_REFUSALS: Final = frozenset(
 _VALUE_EUR: Final = {"source": "capa", "key": "value_eur"}
 
 
-def _number(value: Any) -> float | None:
-    """A stored bound or value (a plain decimal string or a Decimal)."""
+def _number(value: Any) -> Decimal | None:
+    """A stored bound or value (a plain decimal string or a Decimal), exact."""
     if value is None:
         return None
     try:
         number = Decimal(str(value))
     except (InvalidOperation, ValueError):
         return None
-    return float(number) if number.is_finite() else None
+    return number if number.is_finite() else None
 
 
 def _field_label(
@@ -117,9 +119,54 @@ def _field_label(
     return ref.key or ref.path
 
 
-async def _approvers(
-    db: AsyncSession,
-    raw: Any,
+def _counts(row: m.RuleSuggestion) -> dict[uuid.UUID, int]:
+    """Who approved how often, from the row's evidence (member id -> n)."""
+    evidence = row.evidence if isinstance(row.evidence, Mapping) else {}
+    raw = evidence.get("approvers")
+    counts: dict[uuid.UUID, int] = {}
+    for key, n in raw.items() if isinstance(raw, Mapping) else ():
+        try:
+            member_id = uuid.UUID(str(key))
+            counts[member_id] = counts.get(member_id, 0) + int(n)
+        except (TypeError, ValueError):
+            continue
+    return counts
+
+
+@dataclass(frozen=True)
+class Approvers:
+    """The counted approvers of a request's suggestions: their member rows
+    and the departments they belong to, each read once (`approvers_of`)."""
+
+    members: Mapping[uuid.UUID, m.OrgMember]
+    belongs: Mapping[uuid.UUID, frozenset[uuid.UUID]]
+
+
+async def approvers_of(
+    db: AsyncSession, *, tenant_id: uuid.UUID, rows: Sequence[m.RuleSuggestion]
+) -> Approvers:
+    """Everyone counted on `rows`, in two reads: their member rows and their
+    departments (`departments_of_members`)."""
+    ids = {member_id for row in rows for member_id in _counts(row)}
+    if not ids:
+        return Approvers(members={}, belongs={})
+    members = {
+        member.id: member
+        for member in (
+            await db.execute(
+                select(m.OrgMember).where(
+                    m.OrgMember.id.in_(ids), m.OrgMember.tenant_id == tenant_id
+                )
+            )
+        ).scalars()
+    }
+    belongs = await departments_of_members(db, tenant_id=tenant_id, member_ids=list(members))
+    return Approvers(members=members, belongs=belongs)
+
+
+def _approvers(
+    row: m.RuleSuggestion,
+    people: Approvers,
     *,
     agent: m.Agent,
     viewer_id: uuid.UUID,
@@ -127,30 +174,13 @@ async def _approvers(
 ) -> tuple[list[SuggestionApproverDTO], int]:
     """Who approved, as the viewer may see them (ruling G6), and the count
     of everyone else."""
-    counts: dict[uuid.UUID, int] = {}
     others = 0
-    for key, n in (raw or {}).items() if isinstance(raw, Mapping) else ():
-        try:
-            counts[uuid.UUID(str(key))] = counts.get(uuid.UUID(str(key)), 0) + int(n)
-        except (TypeError, ValueError):
-            continue
-    members = {
-        member.id: member
-        for member in (
-            await db.execute(
-                select(m.OrgMember).where(
-                    m.OrgMember.id.in_(counts), m.OrgMember.tenant_id == agent.tenant_id
-                )
-            )
-        ).scalars()
-    }
     out: list[SuggestionApproverDTO] = []
-    for member_id, n in counts.items():
-        member = members.get(member_id)
+    for member_id, n in _counts(row).items():
+        member = people.members.get(member_id)
         name: str | None = None
         if member is not None and (
-            tenant_wide_names
-            or agent.department_id in {d.id for d in await member_departments(db, member=member)}
+            tenant_wide_names or agent.department_id in people.belongs.get(member_id, ())
         ):
             name = member.display_name or member.email or None
         if member_id == viewer_id:
@@ -171,12 +201,16 @@ async def suggestion_dto(
     viewer_id: uuid.UUID,
     tenant_wide_names: bool,
     catalog: Sequence[ConnectionActions] | None = None,
+    people: Approvers | None = None,
 ) -> RuleSuggestionDTO:
     """The suggestion as `viewer_id` sees it (module docstring). Labels come
-    from the agent's action catalog (`catalog`, read once per request by a
-    caller with many rows), the own action's from the working copy."""
+    from the agent's action catalog, the own action's from the working copy.
+    A caller with many rows reads `catalog` and `people` (`approvers_of`)
+    once per request and passes them in."""
     if catalog is None:
         catalog = await agent_catalog(db, agent)
+    if people is None:
+        people = await approvers_of(db, tenant_id=agent.tenant_id, rows=[row])
     key = suggestion_key(row)
     connection = next((c for c in catalog if c.connection == key.connection), None)
     action = (
@@ -190,9 +224,9 @@ async def suggestion_dto(
     evidence = row.evidence if isinstance(row.evidence, Mapping) else {}
     field = proposal.get("field") if isinstance(proposal.get("field"), Mapping) else None
     target = proposal.get("target") if isinstance(proposal.get("target"), Mapping) else None
-    approvers, others = await _approvers(
-        db,
-        evidence.get("approvers"),
+    approvers, others = _approvers(
+        row,
+        people,
         agent=agent,
         viewer_id=viewer_id,
         tenant_wide_names=tenant_wide_names,
@@ -269,6 +303,9 @@ async def suggestion_offers(
     if not suggestions:
         return {}
     names = await _tenant_wide_names(request, db, actor)
+    people = await approvers_of(
+        db, tenant_id=actor.principal.tenant_id, rows=list(suggestions.values())
+    )
     catalogs: dict[uuid.UUID, Sequence[ConnectionActions]] = {}
     dtos: dict[uuid.UUID, RuleSuggestionDTO] = {}
     out: dict[uuid.UUID, RuleSuggestionDTO] = {}
@@ -287,6 +324,7 @@ async def suggestion_offers(
                 viewer_id=actor.member.id,
                 tenant_wide_names=names,
                 catalog=catalogs[agent.id],
+                people=people,
             )
         out[approval.id] = dtos[row.id]
     return out
@@ -294,7 +332,7 @@ async def suggestion_offers(
 
 def _refused(exc: SuggestionRefused) -> HTTPException:
     code = (
-        status.HTTP_422_UNPROCESSABLE_ENTITY
+        status.HTTP_422_UNPROCESSABLE_CONTENT
         if exc.code in _INPUT_REFUSALS
         else status.HTTP_409_CONFLICT
     )
@@ -333,6 +371,7 @@ async def list_rule_suggestions(
         return []
     names = await _tenant_wide_names(request, db, actor)
     catalog = await agent_catalog(db, agent)
+    people = await approvers_of(db, tenant_id=agent.tenant_id, rows=rows)
     return [
         await suggestion_dto(
             db,
@@ -341,6 +380,7 @@ async def list_rule_suggestions(
             viewer_id=actor.member.id,
             tenant_wide_names=names,
             catalog=catalog,
+            people=people,
         )
         for row in rows
     ]
@@ -372,7 +412,7 @@ async def accept_rule_suggestion(
             member_id=actor.member.id,
             token_role=actor.principal.role or None,
             may_publish=may_publish,
-            bound=Decimal(repr(body.bound)) if body.bound is not None else None,
+            bound=body.bound,
             outward_acknowledged=body.acknowledge_outward,
         )
     except SuggestionRefused as exc:
@@ -413,8 +453,6 @@ async def decline_rule_suggestion(
     offered again (an "up to" only at a bound at least a factor of 2 away)."""
     agent = await _editable_agent(db, request, actor, agent_id)
     try:
-        if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
-            raise SuggestionRefused("learning_off")
         await decline_suggestion(
             db,
             suggestion_id=suggestion_id,

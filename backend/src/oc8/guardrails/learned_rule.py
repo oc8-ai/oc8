@@ -101,7 +101,9 @@ person's confirmation the rules loosen); otherwise the rule waits in the
 working copy, accepted and "noch nicht veröffentlicht". Every accept is
 audited (`AUDIT_ACCEPTED`).
 
-A decline (`AUDIT_DECLINED`) keeps the row with its pattern and bound: that
+A decline (`AUDIT_DECLINED`) needs the same: an open row of the agent's,
+then learning switched on (`learning_off`). It keeps the row with its
+pattern and bound: that
 is the stored decline `rule_patterns.blocked` reads, so the suggestion is not
 offered again, an "up to" only at a bound at least a factor of 2 away.
 Refusals raise `NotEligible`, `SuggestionRefused` or `RuleRefused` and write
@@ -502,7 +504,8 @@ async def _decidable(
     row = (
         await db.execute(
             select(m.RuleSuggestion)
-            .where(m.RuleSuggestion.id == suggestion_id)
+            # The agent's own row only: never lock another agent's.
+            .where(m.RuleSuggestion.id == suggestion_id, m.RuleSuggestion.agent_id == agent.id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
@@ -737,13 +740,17 @@ async def decline_suggestion(
 ) -> m.RuleSuggestion:
     """Decline the suggestion for `agent` as `member_id`, in the caller's
     transaction: the row keeps its pattern and bound, which is the stored
-    decline (module docstring), and is audited. Raises `NotEligible` or
-    `SuggestionRefused("not_open")` and writes nothing then."""
+    decline (module docstring), and is audited. Raises `NotEligible`,
+    `SuggestionRefused("not_open")` or, checked after the row as on accept,
+    `SuggestionRefused("learning_off")`, and writes nothing then."""
     from oc8.audit import append_event
+    from oc8.learning.calls import learning_switched_on
 
     row, agent = await _decidable(
         db, suggestion_id=suggestion_id, agent=agent, member_id=member_id, token_role=token_role
     )
+    if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
+        raise SuggestionRefused("learning_off")
     now = dt.datetime.now(dt.UTC)
     row.state = "declined"
     row.decided_by = member_id
