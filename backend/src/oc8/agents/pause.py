@@ -12,6 +12,8 @@ Automatic starts ask `is_paused` and skip: a schedule moves on without firing
 or an event is dropped, a Copilot follow-up is skipped, and a batch or flow
 stage is refused. A run one of them queued before the pause ends before it
 starts (`cancellation_kind = "agent_paused"`, `oc8.runtime.executor`).
+A finished sub-run's wake-up of a paused lead waits on the lead's task and
+the resume hands it over (`oc8.runtime.parked_wakeups`).
 Resuming clears a manual pause only; a budget pause stays until the budget
 allows the agent again (`oc8.metering.budget`). A person's pause always wins
 over the budget's: it takes a budget pause over, and the budget never
@@ -147,10 +149,13 @@ async def set_lifecycle(
     apply_lifecycle(agent, action)
     await db.flush()
     if action == "start" and was_paused:
-        # What waited for the resume: a handoff parked on a paused lead.
+        # What waited for the resume: a handoff parked on a paused lead, and
+        # the result of a sub-task that finished while the lead was paused.
         from oc8.collab.intake import start_parked_handoffs
+        from oc8.runtime.parked_wakeups import deliver_parked_wakeups
 
         await start_parked_handoffs(db, agent)
+        await deliver_parked_wakeups(db, agent)
     resource: dict[str, Any] = {
         "agent_id": str(agent.id),
         "status": agent.status,

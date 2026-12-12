@@ -463,9 +463,11 @@ async def _after_paused_drop(
 
     A handoff's run: its task goes back to the backlog, parked for the lead's
     resume -- the ending just closed it, and its first run key is spent
-    (`collab.intake.start_parked_handoffs` derives the next). A delegated
-    sub-run: the lead that delegated it is woken with the outcome, as for a
-    failed sub-task, so it (and a chat waiting on it) is not left waiting."""
+    (`collab.intake.start_parked_handoffs` derives the next). A lead's
+    wake-up: the sub-run result it carried waits on the lead's task for the
+    resume (`oc8.runtime.parked_wakeups`). A delegated sub-run: the lead that
+    delegated it is woken with the outcome, as for a failed sub-task, so it
+    (and a chat waiting on it) is not left waiting."""
     from functools import partial
 
     from oc8.realtime.emit import publish_after_commit
@@ -480,37 +482,119 @@ async def _after_paused_drop(
     parent_raw = context.get("parent_task_id")
     if not parent_raw or is_rehearsal(run):
         return
+    if context.get("wake_of_run_id"):
+        await _keep_dropped_wakeup(db, run, agent)
+        return
     try:
-        wake_id = await _maybe_wake_parent(
+        wake_id = await wake_parent_for(
             db,
-            repo=repo,
-            tenant_id=run.tenant_id,
+            repo,
+            run,
             parent_task_id=uuid.UUID(str(parent_raw)),
-            delegation_depth=int(context.get("delegation_depth", 0)),
-            finished_agent_id=run.agent_id,
             sub_task_label=str(context.get("task", "")),
+            delegation_depth=int(context.get("delegation_depth", 0)),
             output=AGENT_PAUSED_OUTPUT,
             succeeded=False,
-            mcp_conn=None,
-            chat_session_id=context.get("chat_session_id"),
-            chat_channel=context.get("chat_channel"),
-            chat_channel_external_id=context.get("chat_channel_external_id"),
-            door=context.get("door"),
-            followup=context.get("followup"),
-            originating_operator=context.get("originating_operator"),
-            acting=await _acting_person(db, run),
-            trigger_id=context.get("trigger_id"),
-            for_person=context.get(FOR_PERSON),
-            temporary_chat=is_temporary_run(context),
-            chat_turn=context.get(CHAT_TURN_KEY),
             restricted=bool(context.get("contains_restricted")),
-            finished_run_id=run.id,
         )
     except Exception:
         logger.exception("run %s: failed to wake parent after a paused drop", run.id)
         return
     if wake_id is not None:
         publish_after_commit(db, partial(publish_run, run_id=wake_id, tenant_id=run.tenant_id))
+
+
+async def _keep_dropped_wakeup(db: AsyncSession, wake: m.AgentRun, lead: m.Agent) -> None:
+    """A lead's wake-up a pause ended before it started: keep the result of
+    the sub-run it was for on the lead's task, for the resume to hand over
+    (`oc8.runtime.parked_wakeups`). The result is read off the sub-run."""
+    from oc8.runtime.parked_wakeups import park_wakeup
+
+    context = wake.context or {}
+    try:
+        child_id = uuid.UUID(str(context["wake_of_run_id"]))
+        task_id = uuid.UUID(str(context["parent_task_id"]))
+    except (KeyError, ValueError):
+        return
+    child = await db.get(m.AgentRun, child_id)
+    if child is None:
+        return
+    child_context = child.context or {}
+    succeeded = child.state == RunState.DONE.value
+    output = child_context.get("output") if succeeded else child_context.get("error")
+    if output is None:
+        output = child_context.get("output") or child_context.get("error") or ""
+    await park_wakeup(
+        db,
+        task_id=task_id,
+        lead=lead,
+        child_run_id=child.id,
+        succeeded=succeeded,
+        output=str(output),
+        sub_task_label=str(child_context.get("task", "")),
+        delegation_depth=int(context.get("delegation_depth", 0)),
+        restricted=bool(context.get("contains_restricted")),
+        mcp_connection_id=_uuid_or_none(context.get("mcp_connection_id")),
+    )
+
+
+def _uuid_or_none(value: Any) -> uuid.UUID | None:
+    if not value:
+        return None
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
+async def wake_parent_for(
+    db: AsyncSession,
+    repo: RunRepository,
+    run: m.AgentRun,
+    *,
+    parent_task_id: uuid.UUID,
+    sub_task_label: str,
+    delegation_depth: int,
+    output: str,
+    succeeded: bool,
+    restricted: bool,
+    mcp_connection_id: uuid.UUID | str | None = None,
+    idempotency_key: str | None = None,
+) -> uuid.UUID | None:
+    """`_maybe_wake_parent` for finished sub-run `run`, with everything else
+    the wake-up carries read off `run`'s own context, as the executor's own
+    call sites do. Used after a paused drop and by a lead's resume
+    (`oc8.runtime.parked_wakeups`); `mcp_connection_id` is the sub-run's
+    connection, offered to the lead as `_maybe_wake_parent` decides."""
+    context = run.context or {}
+    conn_id = _uuid_or_none(mcp_connection_id)
+    mcp_conn = await db.get(m.McpConnection, conn_id) if conn_id is not None else None
+    return await _maybe_wake_parent(
+        db,
+        repo=repo,
+        tenant_id=run.tenant_id,
+        parent_task_id=parent_task_id,
+        delegation_depth=delegation_depth,
+        finished_agent_id=run.agent_id,
+        sub_task_label=sub_task_label,
+        output=output,
+        succeeded=succeeded,
+        mcp_conn=mcp_conn,
+        chat_session_id=context.get("chat_session_id"),
+        chat_channel=context.get("chat_channel"),
+        chat_channel_external_id=context.get("chat_channel_external_id"),
+        door=context.get("door"),
+        followup=context.get("followup"),
+        originating_operator=context.get("originating_operator"),
+        acting=await _acting_person(db, run),
+        trigger_id=context.get("trigger_id"),
+        for_person=context.get(FOR_PERSON),
+        temporary_chat=is_temporary_run(context),
+        chat_turn=context.get(CHAT_TURN_KEY),
+        restricted=restricted,
+        finished_run_id=run.id,
+        idempotency_key=idempotency_key,
+    )
 
 
 #: The audit action written when a forced stop had to roll the run's
@@ -1280,6 +1364,7 @@ async def _maybe_wake_parent(
     temporary_chat: bool = False,
     chat_turn: dict[str, Any] | None = None,
     restricted: bool = False,
+    idempotency_key: str | None = None,
 ) -> uuid.UUID | None:
     """Create a follow-up run for the team lead that delegated this sub-run, so
     it can react to the outcome (§7). Returns the new run's id for the caller to
@@ -1314,6 +1399,31 @@ async def _maybe_wake_parent(
     # Past that guard the parent is a real, different agent, so its row is worth
     # loading: the propagation decision below depends on what IT claims.
     parent_agent = await db.get(m.Agent, parent.assigned_agent_id)
+    # A paused lead is started by nothing automatic, its wake-up included
+    # (a chat's wake-up is the person's own turn, unless it is a Copilot
+    # follow-up). The result is not dropped: it waits on the lead's task and
+    # the resume hands it over (`oc8.runtime.parked_wakeups`).
+    if (
+        parent_agent is not None
+        and is_paused(parent_agent)
+        and finished_run_id is not None
+        and (not chat_session_id or followup is not None)
+    ):
+        from oc8.runtime.parked_wakeups import park_wakeup
+
+        await park_wakeup(
+            db,
+            task_id=parent.id,
+            lead=parent_agent,
+            child_run_id=finished_run_id,
+            succeeded=succeeded,
+            output=output,
+            sub_task_label=sub_task_label,
+            delegation_depth=delegation_depth,
+            restricted=restricted,
+            mcp_connection_id=mcp_conn.id if mcp_conn is not None else None,
+        )
+        return None
 
     outcome = "completed" if succeeded else "failed"
     context: dict[str, Any] = {
@@ -1417,6 +1527,7 @@ async def _maybe_wake_parent(
         agent_id=parent.assigned_agent_id,
         context=context,
         source=wake_source,
+        idempotency_key=idempotency_key,
     )
     return wake.id
 
