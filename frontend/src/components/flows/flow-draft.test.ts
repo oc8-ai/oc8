@@ -2,20 +2,24 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFlowSpec,
-  flowProblems,
+  flowProblemList,
   itemPlaceholders,
   inRoundSet,
   listSources,
   newRepeatDraft,
   newStageDraft,
+  nextVersion,
   publishedAfter,
   repeatBackToOptions,
   repeatWhenOptions,
   roundSet,
   resultPlaceholders,
+  specToDraft,
   type StageDraft,
 } from "@/components/flows/flow-draft";
 import { emptyResultField, type ResultFieldDraft } from "@/lib/result-fields";
+import { CUSTOMER_ONBOARDING_SPEC, QUOTE_TO_CASH_SPEC } from "@/test/demo-flow-specs";
+import { AGENT_A, DEPT_OPS, DEPT_SALES, EVERY_FIELD } from "@/test/flow-every-field-spec";
 
 const t = (en: string) => en;
 
@@ -65,10 +69,14 @@ const form = (stages: StageDraft[]) => ({
   stages,
 });
 
+/** What keeps the form from publishing, as messages. */
+const flowProblems = (f: Parameters<typeof flowProblemList>[0], tr: typeof t) =>
+  flowProblemList(f, tr).map((p) => p.message);
+
 describe("for-each authoring", () => {
   it("publishes a for-each stage with its items, retries and time limit", () => {
     const stages = [assessStage(), forEachStage({ retries: 2, timeoutMinutes: "30" })];
-    const spec = buildFlowSpec({ id: "quote", ...form(stages) });
+    const spec = buildFlowSpec({ id: "quote", ...form(stages) }, "1.0.0");
     expect((spec.stages as unknown[])[1]).toEqual({
       id: "price",
       kind: "for_each",
@@ -87,7 +95,7 @@ describe("for-each authoring", () => {
   it("publishes a start data key as the items and leaves default retries out", () => {
     const s = forEachStage({ items: " lines ", itemsFromStart: true, instruction: "{{item}}" });
     s.after = [];
-    const spec = buildFlowSpec({ id: "quote", ...form([s]) });
+    const spec = buildFlowSpec({ id: "quote", ...form([s]) }, "1.0.0");
     const body = (spec.stages as { for_each: Record<string, unknown> }[])[0].for_each;
     expect(body.items).toBe("lines");
     expect(body).not.toHaveProperty("retries");
@@ -98,7 +106,7 @@ describe("for-each authoring", () => {
     const a = assessStage();
     a.agent.retries = 1;
     a.agent.timeoutMinutes = "15";
-    const spec = buildFlowSpec({ id: "quote", ...form([a]) });
+    const spec = buildFlowSpec({ id: "quote", ...form([a]) }, "1.0.0");
     expect((spec.stages as { agent: Record<string, unknown> }[])[0].agent).toMatchObject({
       retries: 1,
       timeout_minutes: 15,
@@ -182,7 +190,7 @@ describe("for-each validation", () => {
     after.handoff.toDepartmentId = "d-finance";
     after.condition = "$.stages.price.result.rows > 0";
     expect(problems([assessStage(), forEachStage(), after])).toEqual([
-      expect.stringContaining("not its rows"),
+      expect.stringContaining("only done, failed or total of for-each stage 'price'"),
     ]);
     after.condition = "$.stages.price.result.failed > 0";
     expect(problems([assessStage(), forEachStage(), after])).toEqual([]);
@@ -211,10 +219,10 @@ describe("for-each validation", () => {
 
   it("publishes tokens per item only when set, and refuses them out of range", () => {
     const set = forEachStage({ maxTokensPerItem: "250000" });
-    const spec = buildFlowSpec({ id: "quote", ...form([assessStage(), set]) });
+    const spec = buildFlowSpec({ id: "quote", ...form([assessStage(), set]) }, "1.0.0");
     const body = (spec.stages as { for_each: Record<string, unknown> }[])[1].for_each;
     expect(body.max_tokens_per_item).toBe(250_000);
-    const unset = buildFlowSpec({ id: "quote", ...form([assessStage(), forEachStage()]) });
+    const unset = buildFlowSpec({ id: "quote", ...form([assessStage(), forEachStage()]) }, "1.0.0");
     expect(
       (unset.stages as { for_each: Record<string, unknown> }[])[1].for_each,
     ).not.toHaveProperty("max_tokens_per_item");
@@ -326,7 +334,7 @@ describe("repeat authoring", () => {
 
   it("publishes a rule only where one is set, so other specs stay the same", () => {
     const stages = offerStages();
-    const spec = buildFlowSpec({ id: "offer", ...form(stages) });
+    const spec = buildFlowSpec({ id: "offer", ...form(stages) }, "1.0.0");
     const out = spec.stages as Record<string, unknown>[];
     expect(out[1].repeat).toEqual({ back_to: "draft", when: "rejected", max: 2 });
     for (const i of [0, 2, 3]) expect(out[i]).not.toHaveProperty("repeat");
@@ -382,7 +390,7 @@ describe("repeats follow the published edges", () => {
     expect(stages[1].after).toEqual(["draft.completed"]);
     expect(publishedAfter(stages, 1)).toEqual([]);
     expect(repeatBackToOptions(stages, 1)).toEqual([]);
-    const spec = buildFlowSpec({ id: "offer", ...form(stages) });
+    const spec = buildFlowSpec({ id: "offer", ...form(stages) }, "1.0.0");
     expect((spec.stages as Record<string, unknown>[])[1]).not.toHaveProperty("after");
     expect(flowProblems(form(stages), t)).toEqual([
       "Stage 2: go back only to a stage this one waits for (Starts after), directly or through others.",
@@ -405,6 +413,389 @@ describe("repeats follow the published edges", () => {
     stages[3].after = ["draft.completed"];
     expect(flowProblems(form(stages), t)).toEqual([
       "Stages 'finance' and 'recheck': their repeats overlap (both would run 'audit' again); repeats must not share stages.",
+    ]);
+  });
+});
+
+type Spec = Record<string, unknown>;
+
+/** Load a published spec into the editor and publish it again unchanged. */
+function republish(spec: Spec): Spec {
+  const draft = specToDraft(spec);
+  return buildFlowSpec(
+    {
+      id: draft.id,
+      event: draft.trigger.event,
+      fromDepartmentId: draft.trigger.fromDepartmentId,
+      stages: draft.stages,
+      extra: draft.extra,
+      triggerExtra: draft.triggerExtra,
+    },
+    spec.version as string,
+  );
+}
+
+/** The server's defaults written out (flow_spec.py): `kind` handoff and a
+ *  handoff's `gate` auto. Only what the seeded specs leave out. */
+function withDefaults(spec: Spec): Spec {
+  return {
+    ...spec,
+    stages: (spec.stages as Spec[]).map((s) => ({
+      kind: "handoff",
+      ...s,
+      ...(s.handoff ? { handoff: { gate: "auto", ...(s.handoff as Spec) } } : {}),
+    })),
+  };
+}
+
+describe("specToDraft", () => {
+  it("round-trips every kind and field", () => {
+    expect(republish(EVERY_FIELD)).toStrictEqual(EVERY_FIELD);
+  });
+
+  it("reads every field into the draft", () => {
+    const draft = specToDraft(EVERY_FIELD);
+    expect(draft.id).toBe("quote");
+    expect(draft.trigger).toEqual({ fromDepartmentId: DEPT_SALES, event: "work.requested" });
+    const [intake, assess, price, lines, approve] = draft.stages;
+    expect(draft.stages.map((s) => s.id)).toEqual([
+      "intake",
+      "assess",
+      "price",
+      "lines",
+      "approve",
+    ]);
+    expect(intake.handoff).toMatchObject({
+      type: "project.kickoff",
+      toDepartmentId: DEPT_OPS,
+      gate: "approval",
+      payloadMap: { customer: "$.customer", budget_eur: "$.budget_eur" },
+    });
+    expect(assess).toMatchObject({
+      kind: "agent",
+      after: ["intake.completed"],
+      joinAll: false,
+      condition: "$.budget_eur > 1000",
+    });
+    expect(assess.agent).toMatchObject({ agentId: AGENT_A, retries: 2, timeoutMinutes: "30" });
+    expect(assess.agent.fields[0]).toMatchObject({ type: "list", name: "positions" });
+    expect(assess.agent.fields[0].itemFields.map((f) => f.name)).toEqual(["article", "qty"]);
+    expect(assess.agent.fields[1]).toMatchObject({
+      type: "choice",
+      options: ["low", "high"],
+      optionsText: "low, high",
+    });
+    expect(price.after).toEqual(["assess.completed", "assess.failed"]);
+    expect(price.forEach).toMatchObject({
+      items: "stages.assess.result.positions",
+      itemsFromStart: false,
+      retries: 1,
+      timeoutMinutes: "10",
+      maxTokensPerItem: "50000",
+    });
+    expect(lines).toMatchObject({ joinAll: true, after: ["intake.completed"] });
+    expect(lines.forEach).toMatchObject({
+      items: "lines",
+      itemsFromStart: true,
+      retries: 0,
+      timeoutMinutes: "",
+      maxTokensPerItem: "",
+    });
+    expect(approve.joinAll).toBe(true);
+    expect(approve.approval).toMatchObject({
+      departmentId: DEPT_OPS,
+      title: "Approve the quote",
+      detail: "Total {{stages.assess.result.risk}}",
+      expiresAfterHours: 24,
+    });
+    expect(approve.repeat).toMatchObject({ backTo: "assess", when: "rejected", max: 2 });
+    expect(flowProblems({ name: "quote", ...draft.trigger, stages: draft.stages }, t)).toEqual([]);
+  });
+
+  it("round-trips the seeded demo flows", () => {
+    for (const spec of [QUOTE_TO_CASH_SPEC, CUSTOMER_ONBOARDING_SPEC]) {
+      expect(republish(spec)).toStrictEqual(withDefaults(spec));
+    }
+  });
+
+  it("keeps fields the draft does not model", () => {
+    const spec: Spec = {
+      ...EVERY_FIELD,
+      description: "Kept at the top",
+      trigger: { ...(EVERY_FIELD.trigger as Spec), filter: { region: "EU" } },
+      stages: (EVERY_FIELD.stages as Spec[]).map((s) => {
+        const key = s.kind as string;
+        const repeat = s.repeat ? { repeat: { ...(s.repeat as Spec), cooldown: 5 } } : {};
+        return {
+          ...s,
+          note: `on ${s.id}`,
+          [key]: { ...(s[key] as Spec), future: [1, 2] },
+          ...repeat,
+        };
+      }),
+    };
+    expect(republish(spec)).toStrictEqual(spec);
+  });
+
+  it("gives every stage a key that is unique and stable", () => {
+    const keys = specToDraft(EVERY_FIELD).stages.map((s) => s.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(specToDraft(EVERY_FIELD).stages.map((s) => s.key)).toEqual(keys);
+    expect(keys).not.toContain(newStageDraft("x").key);
+  });
+
+  it("keeps result field data the editor does not split or model", () => {
+    const spec: Spec = {
+      ...EVERY_FIELD,
+      stages: (EVERY_FIELD.stages as Spec[]).map((s) => {
+        if (s.id !== "assess") return s;
+        const agent = s.agent as Spec;
+        const [positions, , urgent] = agent.result_fields as Spec[];
+        return {
+          ...s,
+          agent: {
+            ...agent,
+            result_fields: [
+              {
+                ...positions,
+                hint: "one per line",
+                item_fields: (positions.item_fields as Spec[]).map((f) => ({ ...f, min: 0 })),
+              },
+              { name: "risk", description: "", type: "choice", options: ["low, medium", "high"] },
+              urgent,
+            ],
+          },
+        };
+      }),
+    };
+    expect(republish(spec)).toStrictEqual(spec);
+  });
+
+  it("publishes the version it is given", () => {
+    expect(republish({ ...EVERY_FIELD, version: "2.0.7" }).version).toBe("2.0.7");
+  });
+
+  it("leaves an empty payload map out", () => {
+    const s = newStageDraft("hand");
+    s.handoff = { ...s.handoff, toDepartmentId: DEPT_OPS };
+    const spec = buildFlowSpec({ id: "f", ...form([s]) }, "1.0.0");
+    expect((spec.stages as Spec[])[0].handoff).not.toHaveProperty("payload_map");
+  });
+});
+
+describe("flowProblemList", () => {
+  it("names the stage each problem belongs to", () => {
+    const ok = assessStage();
+    const noAgent = newStageDraft("route");
+    noAgent.kind = "agent";
+    noAgent.after = ["assess.completed"];
+    const badRepeat = newStageDraft("check");
+    badRepeat.kind = "approval";
+    badRepeat.approval = { ...badRepeat.approval, departmentId: "d-1", title: "Check" };
+    badRepeat.repeat = { backTo: "nowhere", when: "rejected", max: 2 };
+    const f = { ...form([ok, noAgent, badRepeat]), name: "" };
+    const list = flowProblemList(f, t);
+    expect(list[0].stageKey).toBeNull();
+    const keyed = (key: string) => list.filter((p) => p.stageKey === key).map((p) => p.message);
+    expect(keyed(ok.key)).toEqual([]);
+    expect(keyed(noAgent.key).slice(0, 2)).toEqual([
+      "Stage 2: pick an agent.",
+      "Stage 2: write the instruction.",
+    ]);
+    expect(keyed(badRepeat.key)[0]).toMatch(/^Stage 3: go back only/);
+  });
+});
+
+describe("stage references", () => {
+  /** assess (agent), then an approval `check` whose detail reads `detail`
+   *  and whose condition is `condition`. */
+  function check(detail: string, condition = ""): StageDraft {
+    const c = newStageDraft("check");
+    c.kind = "approval";
+    c.after = ["assess.completed"];
+    c.condition = condition;
+    c.approval = { ...c.approval, departmentId: "d-ops", title: "Check", detail };
+    return c;
+  }
+  const problems = (stages: StageDraft[]) => flowProblemList(form(stages), t);
+
+  it("accepts a reference to a result field of an agent or for-each stage", () => {
+    const stages = [
+      assessStage(),
+      forEachStage(),
+      check(
+        "{{stages.assess.result.summary}}: {{stages.price.result.done}} {{customer}}",
+        "$.stages.price.result.failed == 0",
+      ),
+    ];
+    stages[2].after = ["price.completed"];
+    expect(problems(stages)).toEqual([]);
+  });
+
+  it("shows a deleted stage that is still referenced, on the stage that reads it", () => {
+    const c = check("{{stages.assess.result.summary}}");
+    c.after = [];
+    const list = problems([c]);
+    expect(list).toEqual([
+      {
+        stageKey: c.key,
+        message:
+          "Stage 1: {{stages.assess.result.summary}} reads stage 'assess', which does not exist.",
+      },
+    ]);
+  });
+
+  it("shows a renamed result field", () => {
+    const a = assessStage();
+    a.agent.fields = [a.agent.fields[0], field("overview")];
+    expect(problems([a, check("{{stages.assess.result.summary}}")])).toEqual([
+      {
+        stageKey: expect.any(String),
+        message:
+          "Stage 2: {{stages.assess.result.summary}} reads stage 'assess', which has no result field 'summary'.",
+      },
+    ]);
+  });
+
+  it("shows a stage whose kind changed to one with no results", () => {
+    const a = assessStage();
+    a.kind = "approval";
+    a.approval = { ...a.approval, departmentId: "d-ops", title: "Assess" };
+    const c = check("Hello", "$.stages.assess.result.summary == done");
+    c.after = ["assess.approved"];
+    expect(problems([a, c]).map((p) => p.message)).toEqual([
+      "Stage 2: the condition '$.stages.assess.result.summary == done' reads stage 'assess', which is no agent or for-each stage.",
+    ]);
+  });
+
+  it("reads the instructions of agent and for-each stages too", () => {
+    const fe = forEachStage({ instruction: "{{item.article}} {{stages.assess.result.gone}}" });
+    const later = newStageDraft("later");
+    later.kind = "agent";
+    later.agent = { ...later.agent, agentId: "a-1", instruction: "{{stages.price.rows}}" };
+    later.agent.fields = [field("note")];
+    const list = problems([assessStage(), fe, later]).map((p) => p.message);
+    expect(list).toEqual([
+      "Stage 2: {{stages.assess.result.gone}} reads stage 'assess', which has no result field 'gone'.",
+      "Stage 3: {{stages.price.rows}} must look like {{stages.<stage>.result.<field>}}.",
+    ]);
+  });
+
+  it("refuses a condition that is not <path> <operator> <value>", () => {
+    const messages = (condition: string) =>
+      problems([assessStage(), check("", condition)]).map((p) => p.message);
+    expect(messages("$.stages.assess.result.summary")).toEqual([
+      "Stage 2: the condition '$.stages.assess.result.summary' must look like $.<path> <operator> <value>.",
+    ]);
+    expect(messages("$.amount => 3")[0]).toContain("unknown operator '=>'");
+    expect(messages("amount > 3")[0]).toContain("the path must start with '$.'");
+    expect(messages("$.amount > two words")[0]).toContain("the value must be");
+    expect(messages("$.amount > $.limit")[0]).toContain("the value must be");
+    expect(messages("$.region == 'two words'")).toEqual([]);
+    expect(messages("$.stages.gone.result.x > 1")).toEqual([
+      "Stage 2: the condition '$.stages.gone.result.x > 1' reads stage 'gone', which does not exist.",
+    ]);
+  });
+
+  it("finds no problem in the seeded demo flows or a flow with every field", () => {
+    // Customer onboarding hands off within its own department: the server
+    // takes that, so the editor does too.
+    for (const spec of [QUOTE_TO_CASH_SPEC, CUSTOMER_ONBOARDING_SPEC, EVERY_FIELD]) {
+      const draft = specToDraft(spec);
+      expect(
+        flowProblemList({ name: draft.id, ...draft.trigger, stages: draft.stages }, t),
+      ).toEqual([]);
+    }
+  });
+
+  it("caps the stages at what the canvas layout holds", () => {
+    const stages = Array.from({ length: 201 }, (_, i) => {
+      const s = newStageDraft(`s${i}`);
+      s.handoff = { ...s.handoff, toDepartmentId: "d-ops" };
+      return s;
+    });
+    expect(problems(stages)).toEqual([
+      { stageKey: null, message: "A flow can have at most 200 stages on the canvas." },
+    ]);
+    expect(problems(stages.slice(0, 200))).toEqual([]);
+  });
+});
+
+describe("payload map problems", () => {
+  /** assess (agent), then a handoff `send` whose payload map is `map`. */
+  function send(map: Record<string, string>, after: string[] = ["assess.completed"]) {
+    const h = newStageDraft("send");
+    h.handoff = { ...h.handoff, toDepartmentId: "d-ops", payloadMap: map };
+    h.after = after;
+    return flowProblems(form([assessStage(), h]), t);
+  }
+
+  it("accepts start data and a stage that ran before", () => {
+    expect(send({ customer: "$.customer", sum: "$.stages.assess.result.summary" })).toEqual([]);
+  });
+
+  it("refuses an empty source, a stage that is not there, and one that does not run before", () => {
+    expect(send({ customer: " " })).toEqual(["Stage 2: payload field 'customer' has no source."]);
+    expect(send({ sum: "$.stages.gone.result.x" })).toEqual([
+      "Stage 2: payload field 'sum' reads stage 'gone', which does not exist.",
+    ]);
+    expect(send({ sum: "$.stages.assess.result.summary" }, [])).toEqual([
+      "Stage 2: payload field 'sum' reads stage 'assess'; let this stage wait for it (Starts after).",
+    ]);
+  });
+});
+
+describe("nextVersion", () => {
+  it("bumps the patch of x.y.z", () => {
+    expect(nextVersion("1.0.0", 1)).toBe("1.0.1");
+    expect(nextVersion("1.2.9", 4)).toBe("1.2.10");
+  });
+
+  it("falls back to 1.0.<versions + 1> for any other version", () => {
+    expect(nextVersion("1.0", 1)).toBe("1.0.2");
+    expect(nextVersion("v2", 3)).toBe("1.0.4");
+  });
+
+  it("starts a new flow at 1.0.0", () => {
+    expect(nextVersion(null, 0)).toBe("1.0.0");
+  });
+});
+
+describe("handoff types", () => {
+  /** A handoff stage to operations of `type`. */
+  function handoff(type: string): StageDraft {
+    const s = newStageDraft("handover");
+    s.handoff = { ...s.handoff, type, toDepartmentId: "d-ops" };
+    return s;
+  }
+  const messages = (type: string, handoffTypes?: ReadonlySet<string> | null) =>
+    flowProblemList(form([handoff(type)]), t, { handoffTypes }).map((p) => p.message);
+
+  it("flags a type that is not registered, on its stage", () => {
+    const list = flowProblemList(form([handoff("kunde.onboarding")]), t, {
+      handoffTypes: new Set(["it.access"]),
+    });
+    expect(list).toEqual([
+      {
+        stageKey: expect.any(String),
+        message:
+          "Stage 1: the handoff type 'kunde.onboarding' is not registered; pick one that is.",
+      },
+    ]);
+  });
+
+  it("accepts a registered type", () => {
+    expect(messages("it.access", new Set(["it.access"]))).toEqual([]);
+  });
+
+  it("says nothing about the type while the types are not loaded", () => {
+    expect(messages("kunde.onboarding")).toEqual([]);
+    expect(messages("kunde.onboarding", null)).toEqual([]);
+  });
+
+  it("asks for a type before checking it", () => {
+    expect(messages("", new Set(["it.access"]))).toEqual([
+      "Stage 1: pick the department and the handoff type.",
     ]);
   });
 });

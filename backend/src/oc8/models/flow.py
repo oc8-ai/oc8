@@ -22,6 +22,9 @@ class Flow(Base, PkMixin, TenantMixin, TimestampMixin):
     # Archived flows are hidden from the list and start no new runs; their
     # runs keep their history.
     archived_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Where the canvas draws each stage: `{stage_id: {x, y}}`. A property of
+    # the flow, not of a version: moving a box never makes a version.
+    layout: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_flow_tenant_name"),)
 

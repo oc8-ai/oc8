@@ -119,6 +119,28 @@ describe("toResultFieldDrafts", () => {
     ];
     expect(toResultFields(toResultFieldDrafts(fields))).toEqual(fields);
   });
+
+  it("keeps an option with a comma as one option", () => {
+    const fields: ResultColumn[] = [
+      { name: "size", description: "", type: "choice", options: ["a, b", "c"] },
+    ];
+    const drafts = toResultFieldDrafts(fields);
+    expect(drafts[0].options).toEqual(["a, b", "c"]);
+    expect(toResultFields(drafts)).toEqual(fields);
+  });
+
+  it("writes back keys it does not model, on a field and on an item field", () => {
+    const fields = [
+      {
+        name: "positions",
+        description: "",
+        type: "list",
+        unit_hint: "pieces",
+        item_fields: [{ name: "qty", description: "", type: "number", min: 0 }],
+      },
+    ] as unknown as ResultColumn[];
+    expect(toResultFields(toResultFieldDrafts(fields))).toStrictEqual(fields);
+  });
 });
 
 describe("resultFieldsValid", () => {

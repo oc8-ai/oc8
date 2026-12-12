@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ContractBindingsPanel } from "@/components/contract-bindings-panel";
-import { FlowsPage } from "@/routes/flows";
+import { FlowsPage } from "@/routes/flows.index";
 import { HandoffTypesPanel } from "@/routes/handoffs";
 
 const { apiGet, apiPost, apiDelete, toastSuccess, toastError } = vi.hoisted(() => ({
@@ -22,6 +22,17 @@ vi.mock("@/lib/api", async (importOriginal) => {
       post: (url: string, body?: unknown) => apiPost(url, body),
       delete: (url: string) => apiDelete(url),
     },
+  };
+});
+
+// The flows page links to the editor; these tests render it without a router.
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-router")>();
+  return {
+    ...actual,
+    Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
+      <a href={to}>{children}</a>
+    ),
   };
 });
 

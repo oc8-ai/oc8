@@ -218,22 +218,83 @@ handover     handoff   after: [check_each.failed]
    `check_each.failed` the run does not fail: a person gets a handoff and
    can read the partial table in the run view.
 
+## The canvas editor
+
+Flows are built on a canvas: each stage is a box, each connection an arrow
+from a stage's outcome to the stage it starts. Open **Flows** and choose
+**New flow**, or open a flow and choose **Edit** (routes `/flows/new` and
+`/flows/<id>/edit`). Both need permission to manage flows; everyone else sees
+the graph read-only. On a phone the canvas is view-only too: use a larger
+screen to edit.
+
+**Build.**
+
+- Add a stage from the **palette**: drag its kind onto the canvas or click it.
+- **Connect** stages by dragging from an outcome handle of one stage (for
+  example `completed` or `approved`) to another stage. That sets the other
+  stage's `after`. A stage that waits for several outcomes has an **any / all**
+  toggle: any one of them starts it (`after`), or all of them (`after_all`).
+- **Repeat:** drag an outcome handle to an *earlier* stage. Instead of a
+  normal connection this creates a repeat back to that stage (see
+  [Repeat](#repeat)); set how many times in the inspector.
+- **Auto-arrange** tidies the boxes. Moving boxes only changes the layout.
+- **Undo and redo** with Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z.
+- Keyboard: Enter opens the selected stage in the inspector, Delete removes
+  the selected stage or connection, Escape clears the selection.
+
+**Inspector.** Select a stage to edit it on the right: its name and id, the
+kind-specific fields (handoff, agent and instruction, result fields, items
+path, retries and timeout, department and question, expiry), its condition,
+and for a handoff the **payload map** that fills the handoff's data from the
+run. The **Flow** panel holds the flow's id (read-only when editing), its name,
+description and trigger, and **Publish as new flow**, which copies the graph to a
+new flow with an id you choose.
+
+**Problems.** The problems panel lists what stops publishing (a stage that
+waits for nothing that exists, a condition that does not fit, overlapping
+repeats) and selects the stage when you click a problem. Publishing is
+available once the list is empty.
+
+## Publishing and versions
+
+**Publish** saves the graph as the next version. The patch number goes up
+(1.0.0 becomes 1.0.1); a version that is not of the form x.y.z becomes
+`1.0.<n>`. Runs already going keep the version they started with, and an old
+run is drawn from its own version.
+
+If someone else published first, the editor says so and asks you to reload;
+nothing is overwritten. Moving boxes never creates a version: the layout is
+saved on its own.
+
+The editor does not publish while it lists something to fix. That includes a
+placeholder or condition that reads a stage or result field that is not there
+(for example after you deleted or renamed it), and a payload field without a
+source. An older flow may have such a field, and you need to fix it before you
+can publish the flow again.
+
+**Drafts.** Unpublished changes are kept in your browser, per user. When you
+come back the editor offers to restore them; leaving with unpublished changes
+asks first. Drafts are cleared when you sign out. They are not shared and not
+visible to other people or devices.
+
 ## What you do here
 
-1. Open **Flows**; create a flow or open an existing one.
-2. Add stages: pick the kind, then fill in the handoff, or the agent,
-   instruction and result fields, or the department and question. The agent
-   list only shows agents you may start yourself: the first 50 by name. Type
-   in the search box above it to find others by name; the agent you picked
-   stays selected while you search. For a for-each stage the editor offers the
-   list results of earlier stages and the start keys as the items path, and
-   chips for the `{{item.<field>}}` placeholders. Retries and timeout are
-   fields of the agent and for-each stages.
-3. Say when each stage starts (`after` or `after_all`) and add a condition if
-   needed.
+1. Open **Flows**; choose **New flow** or open an existing one and choose
+   **Edit**.
+2. Build the stages on the canvas: add them from the palette, then fill in each
+   in the inspector. The agent list only shows agents you may start yourself:
+   the first 50 by name. Type in the search box above it to find others by
+   name; the agent you picked stays selected while you search. For a for-each
+   stage the editor offers the list results of earlier stages and the start
+   keys as the items path, and chips for the `{{item.<field>}}` placeholders.
+   Retries and timeout are fields of the agent and for-each stages.
+3. Connect the stages and say when each starts (any or all), and add a
+   condition if needed. Fix what the problems panel lists, then **Publish**.
 4. **Start run.** Fill in the start data. If you may not start one of the
    agents, nothing starts and the message names it.
-5. Open the run to follow it live. The **run view** lists every stage with its
+5. Open the run to follow it live. The **run view** draws the flow as a
+   graph with every stage coloured by its status (click a stage to open its
+   detail), and lists every stage with its
    kind, status and result, and links to its agent run or, while it waits,
    its approval card in My work. Once an approval stage is decided, the run
    view shows who approved or rejected it, when, and their note; an expired

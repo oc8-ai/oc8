@@ -6,9 +6,11 @@
 import {
   emptyResultField,
   resultFieldsValid,
+  toResultFieldDrafts,
   toResultFields,
   type ResultFieldDraft,
 } from "@/lib/result-fields";
+import type { ResultColumn } from "@/lib/agent-batches";
 import type { FlowStageKind } from "@/lib/hooks";
 
 type Tr = (en: string, de: string) => string;
@@ -60,6 +62,8 @@ export interface RepeatDraft {
   backTo: string;
   when: string;
   max: number;
+  /** A loaded rule's fields the draft does not model. */
+  extra?: Extra;
 }
 
 /** An agent or for-each stage's retries (0..3) and its time limit in minutes
@@ -68,6 +72,10 @@ export interface RetryDraft {
   retries: number;
   timeoutMinutes: string;
 }
+
+/** A spec's fields the draft does not model, kept as loaded so publishing
+ *  the draft again writes them back unchanged. */
+export type Extra = Record<string, unknown>;
 
 export interface StageDraft {
   /** The card's React key: stays put while the id is retyped or a card goes. */
@@ -81,13 +89,21 @@ export interface StageDraft {
   /** Optional, e.g. `$.stages.rate.result.amount > 1000`; empty for none. */
   condition: string;
   // Every kind's body is kept, so switching the kind back loses nothing.
-  handoff: { type: string; toDepartmentId: string; gate: string };
+  /** `payloadMap`: target field -> source path (`payload_map`). */
+  handoff: {
+    type: string;
+    toDepartmentId: string;
+    gate: string;
+    payloadMap: Record<string, string>;
+    extra: Extra;
+  };
   /** `name` is the chosen agent's, for the picker; only `agentId` is published. */
   agent: {
     agentId: string;
     name: string;
     instruction: string;
     fields: ResultFieldDraft[];
+    extra: Extra;
   } & RetryDraft;
   /** `items` is an earlier list result (`stages.<id>.result.<field>`), or the
    *  start data key typed in when `itemsFromStart`. */
@@ -100,23 +116,36 @@ export interface StageDraft {
     fields: ResultFieldDraft[];
     /** Tokens per item as typed; empty for the default. */
     maxTokensPerItem: string;
+    extra: Extra;
   } & RetryDraft;
-  approval: { departmentId: string; title: string; detail: string; expiresAfterHours: number };
+  approval: {
+    departmentId: string;
+    title: string;
+    detail: string;
+    expiresAfterHours: number;
+    extra: Extra;
+  };
   /** Optional: go back to an earlier stage on an outcome; null for none. */
   repeat: RepeatDraft | null;
+  /** The stage's own fields the draft does not model (a loaded spec's). */
+  extra: Extra;
 }
 
 let keys = 0;
 
 export function newStageDraft(id: string): StageDraft {
+  return blankStage(`stage-card-${++keys}`, id);
+}
+
+function blankStage(key: string, id: string): StageDraft {
   return {
-    key: `stage-card-${++keys}`,
+    key,
     id,
     kind: "handoff",
     after: [],
     joinAll: false,
     condition: "",
-    handoff: { type: "work_item", toDepartmentId: "", gate: "auto" },
+    handoff: { type: "work_item", toDepartmentId: "", gate: "auto", payloadMap: {}, extra: {} },
     agent: {
       agentId: "",
       name: "",
@@ -124,6 +153,7 @@ export function newStageDraft(id: string): StageDraft {
       fields: [emptyResultField()],
       retries: 0,
       timeoutMinutes: "",
+      extra: {},
     },
     forEach: {
       agentId: "",
@@ -135,9 +165,17 @@ export function newStageDraft(id: string): StageDraft {
       retries: 0,
       timeoutMinutes: "",
       maxTokensPerItem: "",
+      extra: {},
     },
-    approval: { departmentId: "", title: "", detail: "", expiresAfterHours: DEFAULT_EXPIRY_HOURS },
+    approval: {
+      departmentId: "",
+      title: "",
+      detail: "",
+      expiresAfterHours: DEFAULT_EXPIRY_HOURS,
+      extra: {},
+    },
     repeat: null,
+    extra: {},
   };
 }
 
@@ -241,6 +279,52 @@ export function publishedAfter(stages: StageDraft[], index: number): string[] {
 
 const refOf = (outcome: string) => outcome.slice(0, outcome.lastIndexOf("."));
 
+/** The stages each stage waits for, as indexes, read by id and regardless
+ *  of order: an `after` entry counts when a stage has that id and its kind
+ *  has that outcome. The edges `publishedAfter` keeps once the stages are in
+ *  topological order. */
+export function stageEdges(stages: StageDraft[]): number[][] {
+  const at = new Map<string, number>();
+  stages.forEach((s, i) => {
+    if (STAGE_ID.test(s.id) && !at.has(s.id)) at.set(s.id, i);
+  });
+  return stages.map((s, i) => {
+    const from = new Set<number>();
+    for (const entry of s.after) {
+      const j = at.get(refOf(entry));
+      const outcome = entry.slice(entry.lastIndexOf(".") + 1);
+      if (j !== undefined && j !== i && STAGE_OUTCOMES[stages[j].kind].includes(outcome)) {
+        from.add(j);
+      }
+    }
+    return [...from];
+  });
+}
+
+/** The stages in an order where each comes after every stage it waits for,
+ *  otherwise as they were: a stage moves only when it must. A cycle (which
+ *  the server refuses) keeps its stages in their old order, at the end. */
+export function topoSort(stages: StageDraft[]): StageDraft[] {
+  const edges = stageEdges(stages);
+  const waiting = edges.map((from) => from.length);
+  const next = stages.map(() => [] as number[]);
+  edges.forEach((from, i) => from.forEach((j) => next[j].push(i)));
+  const placed = new Set<number>();
+  const order: number[] = [];
+  for (;;) {
+    // The first stage, in the old order, with nothing left to wait for.
+    const i = waiting.findIndex((n, k) => n === 0 && !placed.has(k));
+    if (i < 0) break;
+    placed.add(i);
+    order.push(i);
+    for (const k of next[i]) waiting[k]--;
+  }
+  stages.forEach((_, i) => {
+    if (!placed.has(i)) order.push(i);
+  });
+  return order.every((i, k) => i === k) ? stages : order.map((i) => stages[i]);
+}
+
 /** Every stage `index` waits for, theirs, and so on: what has ended before it
  *  fires (`_runs_before`), over the published edges. Stages are matched by
  *  id. */
@@ -256,6 +340,40 @@ function runsBefore(stages: StageDraft[], index: number): Set<string> {
     if (i !== undefined) todo.push(...publishedAfter(stages, i).map(refOf));
   }
   return seen;
+}
+
+/** A handoff's payload map: every field has a source, and a source reading a
+ *  stage's result (`$.stages.<id>.…`) names a stage that has ended before
+ *  this one fires, or the field would be empty when the work is handed off. */
+function payloadMapProblems(stages: StageDraft[], index: number, at: Tr): string[] {
+  const problems: string[] = [];
+  const before = runsBefore(stages, index);
+  for (const [field, source] of Object.entries(stages[index].handoff.payloadMap)) {
+    const m = /^\$\.stages\.([\w-]+)\./.exec(source.trim());
+    if (!source.trim()) {
+      problems.push(
+        at(
+          `payload field '${field}' has no source.`,
+          `das Nutzdaten-Feld '${field}' hat keine Quelle.`,
+        ),
+      );
+    } else if (m && !stages.some((o) => o.id === m[1])) {
+      problems.push(
+        at(
+          `payload field '${field}' reads stage '${m[1]}', which does not exist.`,
+          `das Nutzdaten-Feld '${field}' liest die Stufe '${m[1]}', die es nicht gibt.`,
+        ),
+      );
+    } else if (m && !before.has(m[1])) {
+      problems.push(
+        at(
+          `payload field '${field}' reads stage '${m[1]}'; let this stage wait for it (Starts after).`,
+          `das Nutzdaten-Feld '${field}' liest die Stufe '${m[1]}'; lass diese Stufe darauf warten (Startet nach).`,
+        ),
+      );
+    }
+  }
+  return problems;
 }
 
 /** The stages a repeat of the stage at `index` may go back to: the ones it
@@ -347,22 +465,24 @@ export function repeatRuleProblems(stages: StageDraft[], index: number, t: Tr): 
   return problems;
 }
 
-/** Why the stages' repeat rules cannot be published: each rule's own
- *  problems, and no two rules may share a stage (`_check_repeats`). */
-export function repeatProblems(stages: StageDraft[], t: Tr): string[] {
-  const problems: string[] = [];
+/** Why the stages' repeat rules cannot be published, each with the key of
+ *  the stage whose rule it is: each rule's own problems, and no two rules
+ *  may share a stage (`_check_repeats`). */
+function repeatProblemList(stages: StageDraft[], t: Tr): FlowProblem[] {
+  const problems: FlowProblem[] = [];
   const owner = new Map<string, string>();
   stages.forEach((s, i) => {
     if (!s.repeat) return;
     const n = i + 1;
-    problems.push(
-      ...repeatRuleProblems(stages, i, (en, de) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`)),
+    const push = (message: string) => problems.push({ stageKey: s.key, message });
+    repeatRuleProblems(stages, i, (en, de) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`)).forEach(
+      push,
     );
     if (!repeatBackToOptions(stages, i).includes(s.repeat.backTo)) return;
     for (const member of [...roundSet(stages, i)].sort()) {
       const other = owner.get(member);
       if (other !== undefined) {
-        problems.push(
+        push(
           t(
             `Stages '${other}' and '${s.id}': their repeats overlap (both would run '${member}' again); repeats must not share stages.`,
             `Stufen '${other}' und '${s.id}': Ihre Wiederholungen überschneiden sich (beide würden '${member}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
@@ -524,11 +644,172 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
   return problems;
 }
 
-/** What keeps the form from publishing, in the person's words. */
-export function flowProblems(
-  form: { name: string; fromDepartmentId: string; event: string; stages: StageDraft[] },
+/** One thing keeping the form from publishing; `stageKey` is the stage it
+ *  belongs to, null for the flow's own fields. */
+export interface FlowProblem {
+  stageKey: string | null;
+  message: string;
+}
+
+type ProblemForm = { name: string; fromDepartmentId: string; event: string; stages: StageDraft[] };
+
+/** The most stages the canvas can publish: the layout sent along holds a
+ *  position per stage, and `PUT /flows` refuses more (`MAX_LAYOUT_STAGES`). */
+export const MAX_CANVAS_STAGES = 200;
+
+/** The comparisons a condition may use (`CONDITION_OPS`). */
+const CONDITION_OPS = [">", "<", ">=", "<=", "==", "!="];
+
+/** A condition's value: a number, a quoted text, or a single bare word
+ *  (`_is_literal`; anything a number parses as is a bare word too). */
+function isLiteral(raw: string): boolean {
+  if (raw.length >= 2 && raw[0] === raw[raw.length - 1] && (raw[0] === "'" || raw[0] === '"')) {
+    return !raw.slice(1, -1).includes(raw[0]);
+  }
+  return !raw.startsWith("$") && !/[ \t'"]/.test(raw);
+}
+
+/** What later stages may read of each stage, by id (`fields` in
+ *  `_check_graph`): an agent stage's result fields, a for-each stage's table
+ *  and counts; nothing of a handoff or an approval. */
+function readableFields(stages: StageDraft[]): Map<string, string[] | null> {
+  const out = new Map<string, string[] | null>();
+  for (const s of stages) {
+    if (out.has(s.id)) continue;
+    out.set(
+      s.id,
+      s.kind === "agent"
+        ? toResultFields(s.agent.fields).map((f) => f.name)
+        : s.kind === "for_each"
+          ? FOR_EACH_RESULT
+          : null,
+    );
+  }
+  return out;
+}
+
+/** Why a `stages.` path cannot be read, if so (`_check_template_path`):
+ *  it must be `stages.<stage>.result.<field>` of an agent or for-each stage
+ *  that has that field. Any other path is start data, free-form. */
+function stagePathProblem(
+  path: string,
+  shown: { en: string; de: string },
+  form: string,
+  readable: Map<string, string[] | null>,
+  at: Tr,
+): string | null {
+  if (!path.startsWith("stages.")) return null;
+  const parts = path.split(".");
+  if (parts.length !== 4 || parts[2] !== "result") {
+    return at(`${shown.en} must look like ${form}.`, `${shown.de} muss wie ${form} aussehen.`);
+  }
+  const [, ref, , field] = parts;
+  if (!readable.has(ref)) {
+    return at(
+      `${shown.en} reads stage '${ref}', which does not exist.`,
+      `${shown.de} liest die Stufe '${ref}', die es nicht gibt.`,
+    );
+  }
+  const fields = readable.get(ref);
+  if (!fields) {
+    return at(
+      `${shown.en} reads stage '${ref}', which is no agent or for-each stage.`,
+      `${shown.de} liest die Stufe '${ref}', die keine Agenten- oder Für-jeden-Eintrag-Stufe ist.`,
+    );
+  }
+  if (!fields.includes(field)) {
+    return at(
+      `${shown.en} reads stage '${ref}', which has no result field '${field}'.`,
+      `${shown.de} liest die Stufe '${ref}', die kein Ergebnisfeld '${field}' hat.`,
+    );
+  }
+  return null;
+}
+
+/** Why the stage's condition cannot be published, if so (`_check_condition`):
+ *  `<path> <operator> <value>`, the path starts with `$.`, the value is a
+ *  literal, and a stage result it reads is there and is a scalar. */
+function conditionProblem(
+  stages: StageDraft[],
+  condition: string,
+  readable: Map<string, string[] | null>,
+  at: Tr,
+): string | null {
+  const shown = `condition '${condition}'`;
+  const shownDe = `Bedingung '${condition}'`;
+  const m = /^(\S+)\s+(\S+)\s+([\s\S]+)$/.exec(condition);
+  if (!m) {
+    return at(
+      `the ${shown} must look like $.<path> <operator> <value>.`,
+      `die ${shownDe} muss wie $.<pfad> <operator> <wert> aussehen.`,
+    );
+  }
+  const [, path, op, raw] = m;
+  if (!CONDITION_OPS.includes(op)) {
+    return at(
+      `the ${shown} uses an unknown operator '${op}'; use one of ${CONDITION_OPS.join(", ")}.`,
+      `die ${shownDe} nutzt einen unbekannten Operator '${op}'; nutze einen von ${CONDITION_OPS.join(", ")}.`,
+    );
+  }
+  if (!path.startsWith("$.") || path.length === 2) {
+    return at(
+      `the ${shown}: the path must start with '$.'.`,
+      `die ${shownDe}: Der Pfad muss mit '$.' beginnen.`,
+    );
+  }
+  if (!isLiteral(raw)) {
+    return at(
+      `the ${shown}: the value must be a number, a quoted text or a single word.`,
+      `die ${shownDe}: Der Wert muss eine Zahl, ein Text in Anführungszeichen oder ein einzelnes Wort sein.`,
+    );
+  }
+  const parts = path.slice(2).split(".");
+  if (parts.length === 4 && parts[0] === "stages") {
+    const ref = parts[1];
+    if (
+      stages.some((o) => o.id === ref && o.kind === "for_each") &&
+      !FOR_EACH_COUNTS.includes(parts[3])
+    ) {
+      return at(
+        `the ${shown} can read only done, failed or total of for-each stage '${ref}'.`,
+        `die ${shownDe} kann von der Für-jeden-Eintrag-Stufe '${ref}' nur done, failed oder total lesen.`,
+      );
+    }
+    const source = stages.find((o) => o.id === ref);
+    if (
+      source?.kind === "agent" &&
+      toResultFields(source.agent.fields).some((f) => f.name === parts[3] && f.type === "list")
+    ) {
+      return at(
+        `the ${shown} reads '${parts[3]}', which is a list; compare a text, a number, a yes/no or a date.`,
+        `die ${shownDe} liest '${parts[3]}', eine Liste; vergleiche einen Text, eine Zahl, ein Ja/Nein oder ein Datum.`,
+      );
+    }
+  }
+  return stagePathProblem(
+    path.slice(2),
+    { en: `the ${shown}`, de: `die ${shownDe}` },
+    "$.stages.<stage>.result.<field>",
+    readable,
+    at,
+  );
+}
+
+/** What the editor knows of the tenant, for problems only it can see. */
+export interface ProblemContext {
+  /** The registered handoff types' names; null or absent while they are not
+   *  loaded (or may not be read), which raises no problem about them. */
+  handoffTypes?: ReadonlySet<string> | null;
+}
+
+/** What keeps the form from publishing, in the person's words, each with
+ *  the stage it belongs to (the canvas marks it; null: the flow's own). */
+export function flowProblemList(
+  form: ProblemForm,
   t: Tr,
-): string[] {
+  known: ProblemContext = {},
+): FlowProblem[] {
+  const list: FlowProblem[] = [];
   const problems: string[] = [];
   if (!form.name.trim() || !form.fromDepartmentId || !form.event.trim()) {
     problems.push(
@@ -538,8 +819,19 @@ export function flowProblems(
       ),
     );
   }
+  if (form.stages.length > MAX_CANVAS_STAGES) {
+    problems.push(
+      t(
+        `A flow can have at most ${MAX_CANVAS_STAGES} stages on the canvas.`,
+        `Ein Flow kann höchstens ${MAX_CANVAS_STAGES} Stufen auf der Arbeitsfläche haben.`,
+      ),
+    );
+  }
+  const readable = readableFields(form.stages);
+  list.push(...problems.map((message) => ({ stageKey: null, message })));
   const seen = new Set<string>();
   form.stages.forEach((s, i) => {
+    problems.length = 0;
     const n = i + 1;
     const at = (en: string, de: string) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`);
     const texts =
@@ -549,9 +841,10 @@ export function flowProblems(
           ? [s.approval.title, s.approval.detail]
           : [];
     // Inside a round set `repeat.` is the stage's repeat (`_check_repeat_path`).
-    if (inRoundSet(form.stages, i)) {
-      const own = s.kind === "for_each" ? [s.forEach.instruction] : texts;
-      const wrong = own
+    const ownTexts = s.kind === "for_each" ? [s.forEach.instruction] : texts;
+    const repeats = inRoundSet(form.stages, i);
+    if (repeats) {
+      const wrong = ownTexts
         .flatMap(placeholderPaths)
         .filter((p) => REPEAT_PATH.test(p) && !REPEAT_PLACEHOLDERS.includes(p));
       for (const path of new Set(wrong)) {
@@ -582,31 +875,25 @@ export function flowProblems(
       problems.push(at(`the id '${s.id}' is used twice.`, `die ID '${s.id}' kommt zweimal vor.`));
     }
     seen.add(s.id);
-    // A condition compares scalars: never a list result field (`_check_condition`).
-    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.([^\s.]+)/g)) {
-      const source = form.stages.find((o) => o.id === m[1] && o.kind === "agent");
-      if (
-        source &&
-        toResultFields(source.agent.fields).some((f) => f.name === m[2] && f.type === "list")
-      ) {
-        problems.push(
-          at(
-            `the condition reads '${m[2]}', which is a list; compare a text, a number, a yes/no or a date.`,
-            `die Bedingung liest '${m[2]}', eine Liste; vergleiche einen Text, eine Zahl, ein Ja/Nein oder ein Datum.`,
-          ),
-        );
-      }
+    // What the server reads of other stages: the stage's texts' `stages.`
+    // placeholders (`_check_template_path`) and its condition.
+    const paths = ownTexts
+      .flatMap(placeholderPaths)
+      .filter((p) => !ITEM_PATH.test(p) && !(repeats && REPEAT_PATH.test(p)));
+    for (const path of new Set(paths)) {
+      const problem = stagePathProblem(
+        path,
+        { en: `{{${path}}}`, de: `{{${path}}}` },
+        "{{stages.<stage>.result.<field>}}",
+        readable,
+        at,
+      );
+      if (problem) problems.push(problem);
     }
-    // A condition compares a for-each stage's counts, never its table.
-    for (const m of s.condition.matchAll(/\$\.stages\.([\w-]+)\.result\.rows\b/g)) {
-      if (form.stages.some((o) => o.id === m[1] && o.kind === "for_each")) {
-        problems.push(
-          at(
-            `the condition can read only done, failed or total of for-each stage '${m[1]}', not its rows.`,
-            `die Bedingung kann von der Für-jeden-Eintrag-Stufe '${m[1]}' nur done, failed oder total lesen, nicht ihre rows.`,
-          ),
-        );
-      }
+    const condition = s.condition.trim();
+    if (condition) {
+      const problem = conditionProblem(form.stages, condition, readable, at);
+      if (problem) problems.push(problem);
     }
     if (s.kind === "handoff") {
       if (!s.handoff.toDepartmentId || !s.handoff.type.trim()) {
@@ -616,11 +903,18 @@ export function flowProblems(
             "wähle die Abteilung und den Übergabetyp.",
           ),
         );
-      } else if (s.handoff.toDepartmentId === form.fromDepartmentId) {
+      } else if (known.handoffTypes && !known.handoffTypes.has(s.handoff.type.trim())) {
+        // The engine finds the type by name when the stage fires; without
+        // it the run fails there (and publishing refuses it).
+        const type = s.handoff.type.trim();
         problems.push(
-          at("choose two different departments.", "wähle zwei verschiedene Abteilungen."),
+          at(
+            `the handoff type '${type}' is not registered; pick one that is.`,
+            `der Übergabetyp '${type}' ist nicht angelegt; wähle einen angelegten.`,
+          ),
         );
       }
+      problems.push(...payloadMapProblems(form.stages, i, at));
     } else if (s.kind === "agent") {
       const fields = toResultFields(s.agent.fields);
       if (!s.agent.agentId) problems.push(at("pick an agent.", "wähle einen Agenten."));
@@ -665,9 +959,39 @@ export function flowProblems(
         );
       }
     }
+    list.push(...problems.map((message) => ({ stageKey: s.key, message })));
   });
-  problems.push(...repeatProblems(form.stages, t));
-  return problems;
+  list.push(...repeatProblemList(form.stages, t));
+  return list;
+}
+
+// The spec fields the draft models, per level: everything else is `extra`.
+// `extra` is filtered by these before it is written back, so it can never add
+// or override one, even one the draft writes only sometimes (`after`,
+// `condition`, `retries`, ...).
+const SPEC_KEYS = ["id", "version", "trigger", "stages"];
+const TRIGGER_KEYS = ["event", "from_department_id"];
+const STAGE_KEYS = [
+  "id",
+  "kind",
+  "after",
+  "after_all",
+  "condition",
+  "repeat",
+  "handoff",
+  "agent",
+  "for_each",
+  "approval",
+];
+const HANDOFF_KEYS = ["type", "to_department_id", "gate", "payload_map"];
+const AGENT_KEYS = ["agent_id", "instruction", "result_fields", "retries", "timeout_minutes"];
+const FOR_EACH_KEYS = [...AGENT_KEYS, "items", "max_tokens_per_item"];
+const APPROVAL_KEYS = ["department_id", "title", "detail", "expires_after_hours"];
+const REPEAT_KEYS = ["back_to", "when", "max"];
+
+/** `raw` without the fields the draft models. */
+function rest(raw: Raw | undefined, modelled: string[]): Extra {
+  return Object.fromEntries(Object.entries(raw ?? {}).filter(([k]) => !modelled.includes(k)));
 }
 
 /** Retries and time limit, left out at their defaults (none), so a stage
@@ -680,7 +1004,12 @@ function retrySpec(r: RetryDraft): Record<string, number> {
 }
 
 function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = { id: stage.id, kind: stage.kind };
+  // What the draft does not model goes first, without any key it does model.
+  const out: Record<string, unknown> = {
+    ...rest(stage.extra, STAGE_KEYS),
+    id: stage.id,
+    kind: stage.kind,
+  };
   if (after.length > 0) {
     if (stage.joinAll) out.after_all = after;
     else out.after = after.length === 1 ? after[0] : after;
@@ -688,12 +1017,18 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   if (stage.condition.trim()) out.condition = stage.condition.trim();
   if (stage.kind === "handoff") {
     out.handoff = {
+      ...rest(stage.handoff.extra, HANDOFF_KEYS),
       type: stage.handoff.type.trim(),
       to_department_id: stage.handoff.toDepartmentId,
       gate: stage.handoff.gate,
+      // Left out when empty: the server's default (none) applies.
+      ...(Object.keys(stage.handoff.payloadMap).length > 0
+        ? { payload_map: { ...stage.handoff.payloadMap } }
+        : {}),
     };
   } else if (stage.kind === "agent") {
     out.agent = {
+      ...rest(stage.agent.extra, AGENT_KEYS),
       agent_id: stage.agent.agentId,
       instruction: stage.agent.instruction,
       result_fields: toResultFields(stage.agent.fields),
@@ -701,6 +1036,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
     };
   } else if (stage.kind === "for_each") {
     out.for_each = {
+      ...rest(stage.forEach.extra, FOR_EACH_KEYS),
       agent_id: stage.forEach.agentId,
       items: stage.forEach.items.trim(),
       instruction: stage.forEach.instruction,
@@ -713,6 +1049,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
     };
   } else {
     out.approval = {
+      ...rest(stage.approval.extra, APPROVAL_KEYS),
       department_id: stage.approval.departmentId,
       title: stage.approval.title.trim(),
       detail: stage.approval.detail,
@@ -722,6 +1059,7 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   // Only a stage with a rule carries one, so other specs publish as before.
   if (stage.repeat) {
     out.repeat = {
+      ...rest(stage.repeat.extra, REPEAT_KEYS),
       back_to: stage.repeat.backTo,
       when: stage.repeat.when,
       max: stage.repeat.max,
@@ -730,18 +1068,158 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   return out;
 }
 
-export function buildFlowSpec(form: {
-  id: string;
-  event: string;
-  fromDepartmentId: string;
-  stages: StageDraft[];
-}): Record<string, unknown> {
+/** The spec v2 the form publishes as `version`. `extra` and `triggerExtra`
+ *  are a loaded spec's fields the form does not model, written back as they
+ *  came. */
+export function buildFlowSpec(
+  form: {
+    id: string;
+    event: string;
+    fromDepartmentId: string;
+    stages: StageDraft[];
+    extra?: Extra;
+    triggerExtra?: Extra;
+  },
+  version: string,
+): Record<string, unknown> {
   return {
+    ...rest(form.extra, SPEC_KEYS),
     id: form.id,
-    version: "1.0.0",
-    trigger: { event: form.event.trim(), from_department_id: form.fromDepartmentId },
+    version,
+    trigger: {
+      ...rest(form.triggerExtra, TRIGGER_KEYS),
+      event: form.event.trim(),
+      from_department_id: form.fromDepartmentId,
+    },
     stages: form.stages.map((s, i) => toSpecStage(s, publishedAfter(form.stages, i))),
   };
+}
+
+type Raw = Record<string, unknown>;
+
+const isRaw = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
+const asRaw = (v: unknown): Raw => (isRaw(v) ? v : {});
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
+const strings = (v: unknown): string[] =>
+  typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+
+/** Retries and time limit as the form holds them: 0 and empty for none. */
+function retryDraft(raw: Raw): RetryDraft {
+  return {
+    retries: typeof raw.retries === "number" ? raw.retries : 0,
+    timeoutMinutes: typeof raw.timeout_minutes === "number" ? String(raw.timeout_minutes) : "",
+  };
+}
+
+const resultFieldDrafts = (v: unknown): ResultFieldDraft[] =>
+  toResultFieldDrafts(Array.isArray(v) ? (v as ResultColumn[]) : []);
+
+function stageFromSpec(raw: Raw, index: number): StageDraft {
+  const id = text(raw.id);
+  // Stable for the same spec and apart from `newStageDraft`'s keys.
+  const stage = blankStage(`loaded-${index}-${id}`, id);
+  stage.kind = (text(raw.kind) || "handoff") as FlowStageKind;
+  stage.joinAll = raw.after_all != null;
+  stage.after = strings(stage.joinAll ? raw.after_all : raw.after);
+  stage.condition = text(raw.condition);
+  stage.extra = rest(raw, STAGE_KEYS);
+  // Only the stage's own kind carries a body (`Stage._check_shape`).
+  const body = asRaw(raw[stage.kind]);
+  if (stage.kind === "handoff") {
+    stage.handoff = {
+      type: text(body.type),
+      toDepartmentId: text(body.to_department_id),
+      gate: text(body.gate) || "auto",
+      payloadMap: Object.fromEntries(
+        Object.entries(asRaw(body.payload_map)).map(([k, v]) => [k, text(v)]),
+      ),
+      extra: rest(body, HANDOFF_KEYS),
+    };
+  } else if (stage.kind === "agent") {
+    stage.agent = {
+      agentId: text(body.agent_id),
+      name: "",
+      instruction: text(body.instruction),
+      fields: resultFieldDrafts(body.result_fields),
+      ...retryDraft(body),
+      extra: rest(body, AGENT_KEYS),
+    };
+  } else if (stage.kind === "for_each") {
+    const items = text(body.items);
+    stage.forEach = {
+      agentId: text(body.agent_id),
+      name: "",
+      items,
+      // A start data key, as `_check_items` tells it from a list result.
+      itemsFromStart: START_KEY.test(items) && items !== "stages",
+      instruction: text(body.instruction),
+      fields: resultFieldDrafts(body.result_fields),
+      ...retryDraft(body),
+      maxTokensPerItem:
+        typeof body.max_tokens_per_item === "number" ? String(body.max_tokens_per_item) : "",
+      extra: rest(body, FOR_EACH_KEYS),
+    };
+  } else {
+    stage.approval = {
+      departmentId: text(body.department_id),
+      title: text(body.title),
+      detail: text(body.detail),
+      expiresAfterHours:
+        typeof body.expires_after_hours === "number"
+          ? body.expires_after_hours
+          : DEFAULT_EXPIRY_HOURS,
+      extra: rest(body, APPROVAL_KEYS),
+    };
+  }
+  if (isRaw(raw.repeat)) {
+    const r = raw.repeat;
+    stage.repeat = {
+      backTo: text(r.back_to),
+      when: text(r.when),
+      max: typeof r.max === "number" ? r.max : DEFAULT_REPEAT_MAX,
+      extra: rest(r, REPEAT_KEYS),
+    };
+  }
+  return stage;
+}
+
+/** A published spec as the form edits it, the inverse of `buildFlowSpec`:
+ *  stages in spec order (moved only where a stage waits for a later one),
+ *  and every field the form does not model kept in `extra` (spec, trigger,
+ *  stage and body) so publishing it again drops nothing. */
+export function specToDraft(spec: Raw): {
+  id: string;
+  trigger: { fromDepartmentId: string; event: string };
+  stages: StageDraft[];
+  extra: Extra;
+  triggerExtra: Extra;
+} {
+  const trigger = asRaw(spec.trigger);
+  const stages = Array.isArray(spec.stages) ? spec.stages : [];
+  return {
+    id: text(spec.id),
+    trigger: {
+      fromDepartmentId: text(trigger.from_department_id),
+      event: text(trigger.event),
+    },
+    // A spec may list a stage before one it waits for; `publishedAfter`
+    // keeps only edges to earlier stages, so sort or lose those edges.
+    stages: topoSort(stages.map((s, i) => stageFromSpec(asRaw(s), i))),
+    extra: rest(spec, SPEC_KEYS),
+    triggerExtra: rest(trigger, TRIGGER_KEYS),
+  };
+}
+
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+
+/** The version to publish after `current`: its patch bumped for `x.y.z`;
+ *  for any other (a plugin's "1.0" or "v2") `1.0.<versions + 1>`, one past
+ *  the flow's `versionCount` versions; 1.0.0 for a new flow. */
+export function nextVersion(current: string | null, versionCount: number): string {
+  if (current === null) return "1.0.0";
+  const m = SEMVER.exec(current);
+  if (m) return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+  return `1.0.${versionCount + 1}`;
 }
 
 export function kindLabel(kind: FlowStageKind, t: Tr): string {

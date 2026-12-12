@@ -389,38 +389,48 @@ export function validateFlowContracts(flow: FlowDef) {
   return problems;
 }
 
-export function flowToYaml(flow: FlowDef): string {
-  const lines: string[] = [];
-  lines.push(`name: ${flow.name}`);
-  lines.push(`version: ${flow.version}`);
-  lines.push(`status: ${flow.status}`);
-  lines.push(`departments: [${flow.departments.join(", ")}]`);
-  lines.push(`stages:`);
-  for (const s of flow.stages) {
-    lines.push(`  - id: ${s.id}`);
-    lines.push(`    label: ${s.label}`);
-    if (s.kind && s.kind !== "handoff") {
-      lines.push(`    kind: ${s.kind}`);
-      lines.push(`    ${s.kind === "agent" ? "agent" : "department"}: ${s.targetDept}`);
-    } else {
-      lines.push(`    handoff: ${s.handoffType}`);
-      lines.push(`    from: ${s.sourceDept}`);
-      lines.push(`    to: ${s.targetDept}`);
-      lines.push(`    gate: ${s.gate}`);
-      lines.push(`    timeout: "${s.timeout}"`);
-    }
-    if (s.repeat) {
-      const r = s.repeat;
-      lines.push(`    repeat: { back_to: ${r.backTo}, when: ${r.when}, max: ${r.max} }`);
-    }
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Holds more lines: a non-empty list or map. */
+const isBlock = (v: unknown) =>
+  (Array.isArray(v) && v.length > 0) || (isRecord(v) && Object.keys(v).length > 0);
+
+/** A text as YAML reads it back: plain when it is a plain word or path,
+ *  else quoted (JSON's quoting is YAML's double-quoted style). */
+function yamlScalar(v: unknown): string {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  if (Array.isArray(v)) return "[]";
+  if (isRecord(v)) return "{}";
+  const s = String(v);
+  const plain =
+    /^[\w$][\w$ ./@-]*$/u.test(s) &&
+    !s.endsWith(" ") &&
+    !/^(true|false|null|yes|no|on|off|~)$/i.test(s) &&
+    !/^[-+]?(\d|\.\d)/.test(s);
+  return plain ? s : JSON.stringify(s);
+}
+
+function yamlLines(value: unknown, indent: number): string[] {
+  const pad = " ".repeat(indent);
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      const lines = isBlock(item) ? yamlLines(item, indent + 2) : [`${pad}  ${yamlScalar(item)}`];
+      return [`${pad}- ${lines[0].slice(indent + 2)}`, ...lines.slice(1)];
+    });
   }
-  if (flow.compensations.length) {
-    lines.push(`compensations:`);
-    for (const c of flow.compensations) {
-      lines.push(`  - from: ${c.from}`);
-      lines.push(`    to: ${c.toDept}`);
-      lines.push(`    emit: ${c.type}`);
-    }
+  if (isRecord(value)) {
+    return Object.entries(value).flatMap(([key, v]) =>
+      isBlock(v)
+        ? [`${pad}${yamlScalar(key)}:`, ...yamlLines(v, indent + 2)]
+        : [`${pad}${yamlScalar(key)}: ${yamlScalar(v)}`],
+    );
   }
-  return lines.join("\n");
+  return [`${pad}${yamlScalar(value)}`];
+}
+
+/** A flow's published spec as YAML, every field as stored. */
+export function flowToYaml(spec: Record<string, unknown>): string {
+  return yamlLines(spec, 0).join("\n");
 }

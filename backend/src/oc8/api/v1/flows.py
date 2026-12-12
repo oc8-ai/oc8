@@ -6,12 +6,14 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import AfterValidator, Field
 from sqlalchemy import and_, func, select
 
 from oc8 import models as m
@@ -55,8 +57,54 @@ from oc8.schemas.base import CamelModel
 router = APIRouter()
 
 
+MAX_LAYOUT_STAGES = 200
+LAYOUT_LIMIT = 100_000.0
+_STAGE_KEY = re.compile(r"^[\w-]+$")
+
+
+class LayoutPoint(CamelModel):
+    x: Annotated[float, Field(ge=-LAYOUT_LIMIT, le=LAYOUT_LIMIT, allow_inf_nan=False)]
+    y: Annotated[float, Field(ge=-LAYOUT_LIMIT, le=LAYOUT_LIMIT, allow_inf_nan=False)]
+
+
+def _checked_layout(value: dict[str, LayoutPoint]) -> dict[str, LayoutPoint]:
+    if len(value) > MAX_LAYOUT_STAGES:
+        raise ValueError(f"a layout holds at most {MAX_LAYOUT_STAGES} stages")
+    for key in value:
+        if not _STAGE_KEY.fullmatch(key):
+            raise ValueError(f"'{key}' is not a stage id")
+    return value
+
+
+Layout = Annotated[dict[str, LayoutPoint], AfterValidator(_checked_layout)]
+
+
+def _layout_for(layout: Layout | None, stage_ids: Iterable[str]) -> dict[str, Any] | None:
+    """The layout as stored: only the stages the flow has."""
+    if layout is None:
+        return None
+    known = set(stage_ids)
+    return {k: {"x": p.x, "y": p.y} for k, p in layout.items() if k in known}
+
+
 class PublishFlowRequest(CamelModel):
     spec: dict[str, Any]
+    #: Where the canvas drew the stages. Kept beside the versions, not in the
+    #: spec: it never changes the artifact hash.
+    layout: Layout | None = None
+    #: The flow this version belongs to, when the editor republishes one. A
+    #: flow is not always named after its spec id (seeded and plugin flows carry
+    #: a display name), so the name alone cannot find it. Without it the flow is
+    #: the one named after the spec id, or a new one.
+    flow_id: uuid.UUID | None = None
+
+
+class FlowLayoutRequest(CamelModel):
+    layout: Layout
+
+
+class FlowLayoutDTO(CamelModel):
+    layout: dict[str, Any]
 
 
 class StartFlowRequest(CamelModel):
@@ -200,6 +248,8 @@ class FlowRunDTO(CamelModel):
     #: The repeat rules that sent the run back, by the stage that has the
     #: rule. Why they did shows per stage (`history`), to who may see it.
     rounds: dict[str, FlowRunRoundDTO] = {}
+    #: The flow's saved canvas layout (its current one, not the version's).
+    layout: dict[str, Any] | None = None
 
 
 class FlowListDTO(CamelModel):
@@ -210,6 +260,11 @@ class FlowListDTO(CamelModel):
     version_id: str
     spec: dict[str, Any]
     run_count: int
+    #: How many versions the flow has: the editor publishes a non-semver
+    #: current version's successor as `1.0.<version_count + 1>`.
+    version_count: int = 0
+    #: Where the canvas draws each stage (`{stage_id: {x, y}}`), if saved.
+    layout: dict[str, Any] | None = None
 
 
 class FlowDTO(CamelModel):
@@ -308,6 +363,53 @@ async def _refuse_unusable_departments(db: DbSession, spec: FlowSpec, tenant_id:
         )
 
 
+async def _flow_to_republish(db: DbSession, flow_id: uuid.UUID, tenant_id: uuid.UUID) -> m.Flow:
+    """The flow a republish names, locked so two publishes onto it queue. 404
+    when it is not the tenant's or was archived, like the layout write."""
+    flow = (
+        await db.execute(
+            select(m.Flow)
+            .where(m.Flow.id == flow_id, m.Flow.tenant_id == tenant_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if flow is None or flow.archived_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
+    return flow
+
+
+async def _refuse_unknown_handoff_types(db: DbSession, spec: FlowSpec) -> None:
+    """400 when a handoff stage names a type the tenant has not registered.
+    The engine looks the type up by name when the stage fires and fails the
+    run without it; types are the tenant's own rows, and one a live flow names
+    cannot be deleted, so what passes here still exists when the run starts."""
+    names = {s.handoff.type for s in spec.stages if s.handoff is not None}
+    if not names:
+        return
+    known = set(
+        (
+            await db.execute(select(m.HandoffType.name).where(m.HandoffType.name.in_(names)))
+        ).scalars()
+    )
+    refused = [
+        {"stageId": s.id, "type": s.handoff.type}
+        for s in spec.stages
+        if s.handoff is not None and s.handoff.type not in known
+    ]
+    if refused:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            {
+                "error": "unknown_handoff_type",
+                "message": "; ".join(
+                    f"stage '{r['stageId']}': unknown handoff type '{r['type']}'" for r in refused
+                ),
+                "stages": refused,
+            },
+        )
+
+
 def _hash(spec: dict[str, Any]) -> bytes:
     canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).digest()
@@ -328,16 +430,31 @@ async def publish(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     await _refuse_unusable_departments(db, spec, principal.tenant_id)
     await _refuse_unreachable_agents(db, spec, await _caller_member(db, principal), principal)
+    await _refuse_unknown_handoff_types(db, spec)
 
-    flow = (
+    named = (
         await db.execute(
             select(m.Flow).where(m.Flow.tenant_id == principal.tenant_id, m.Flow.name == spec.id)
         )
     ).scalar_one_or_none()
+    if body.flow_id is None:
+        flow = named
+    else:
+        flow = await _flow_to_republish(db, body.flow_id, principal.tenant_id)
+        if named is not None and named.id != flow.id and named.archived_at is None:
+            # Both would claim the spec id; a fork is "save as new flow". An
+            # archived one does not count: archiving a duplicate is how a
+            # tenant lets the original take its versions again.
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"another flow is already named '{spec.id}'",
+            )
     if flow is None:
         flow = m.Flow(tenant_id=principal.tenant_id, name=spec.id)
         db.add(flow)
         await db.flush()
+    if body.layout is not None:
+        flow.layout = _layout_for(body.layout, (st.id for st in spec.stages))
 
     existing = (
         await db.execute(
@@ -535,7 +652,20 @@ async def list_runs(
     decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
     openable = await _openable_cards(db, reader, set().union(*(_pending_cards(r) for r in rows)))
     batches = await _batch_view(request, db, reader, rows)
-    return [await _run_dto(db, r, reader, decisions, batches, openable) for r in rows]
+    layouts = await _layouts_of(db, rows)
+    return [await _run_dto(db, r, reader, decisions, batches, openable, layouts) for r in rows]
+
+
+async def _layouts_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, Any]:
+    """The layout of every flow the runs belong to, in two queries."""
+    version_ids = {r.flow_version_id for r in runs}
+    if not version_ids:
+        return {}
+    flow_ids = (
+        await db.execute(select(m.FlowVersion.flow_id).where(m.FlowVersion.id.in_(version_ids)))
+    ).scalars()
+    rows = await db.execute(select(m.Flow.id, m.Flow.layout).where(m.Flow.id.in_(set(flow_ids))))
+    return {fid: layout for fid, layout in rows}
 
 
 class StartableAgentDTO(CamelModel):
@@ -613,6 +743,21 @@ async def startable_agent_rows(
 )
 async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowListDTO]:
     flows = (await db.execute(select(m.Flow).where(m.Flow.archived_at.is_(None)))).scalars().all()
+    # Every listed flow's version count in one query, not one per flow.
+    version_counts: dict[uuid.UUID, int] = (
+        {
+            flow_id: int(count)
+            for flow_id, count in (
+                await db.execute(
+                    select(m.FlowVersion.flow_id, func.count())
+                    .where(m.FlowVersion.flow_id.in_([f.id for f in flows]))
+                    .group_by(m.FlowVersion.flow_id)
+                )
+            ).all()
+        }
+        if flows
+        else {}
+    )
     out: list[FlowListDTO] = []
     for flow in flows:
         version = (
@@ -637,9 +782,43 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 version_id=str(version.id),
                 spec=version.spec,
                 run_count=int(run_count),
+                version_count=version_counts.get(flow.id, 0),
+                layout=flow.layout,
             )
         )
     return out
+
+
+@router.put(
+    "/flows/{flow_id}/layout",
+    response_model=FlowLayoutDTO,
+    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
+)
+async def put_layout(
+    flow_id: uuid.UUID, body: FlowLayoutRequest, db: DbSession, principal: CurrentPrincipal
+) -> FlowLayoutDTO:
+    """Save where the canvas draws the flow's stages. Positions of stages the
+    current version does not have are dropped. Creates no version."""
+    # Lock the flow so a concurrent publish cannot add a stage between the
+    # read of its version and this write.
+    flow = (
+        await db.execute(
+            select(m.Flow)
+            .where(m.Flow.id == flow_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if flow is None or flow.archived_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
+    version = (
+        await db.get(m.FlowVersion, flow.current_version_id) if flow.current_version_id else None
+    )
+    spec = _spec_of(version)
+    stored = _layout_for(body.layout, (st.id for st in spec.stages) if spec else ()) or {}
+    flow.layout = stored
+    await db.flush()
+    return FlowLayoutDTO(layout=stored)
 
 
 @router.post(
@@ -1098,6 +1277,7 @@ async def _run_dto(
     decisions: dict[uuid.UUID, _Decision],
     batches: _BatchView,
     openable: frozenset[uuid.UUID] = frozenset(),
+    layouts: dict[uuid.UUID, Any] | None = None,
 ) -> FlowRunDTO:
     """A run as `reader` (`_approval_reader`) sees it, given its cards'
     decisions (`_decisions`), its batches (`_batch_view`) and the pending
@@ -1105,6 +1285,11 @@ async def _run_dto(
     of each at once."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
     spec = _spec_of(version)
+    if layouts is not None:
+        layout = layouts.get(version.flow_id) if version is not None else None
+    else:
+        flow = await db.get(m.Flow, version.flow_id) if version is not None else None
+        layout = flow.layout if flow is not None else None
     return FlowRunDTO(
         id=str(run.id),
         flow_version_id=str(run.flow_version_id),
@@ -1118,4 +1303,5 @@ async def _run_dto(
             _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
         ),
         rounds=_rounds(run, spec),
+        layout=layout,
     )
