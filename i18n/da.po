@@ -315,6 +315,12 @@ msgstr ""
 msgid "A flow runs this batch: it resumes by itself and can only be cancelled."
 msgstr ""
 
+msgid "A flow with this id already exists."
+msgstr ""
+
+msgid "A flow with this id already exists. Choose another id."
+msgstr ""
+
 msgid "a former member"
 msgstr ""
 
@@ -322,6 +328,9 @@ msgid "A guardrail could not be checked for this call (a value is missing or unc
 msgstr ""
 
 msgid "A guardrail for this action has not been checked yet, so it needs approval."
+msgstr ""
+
+msgid "A handoff stage names a handoff type that is not registered"
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
@@ -351,6 +360,12 @@ msgstr ""
 msgid "A newer version was published after the test."
 msgstr ""
 
+msgid "A published flow keeps its id. To use another, save it as a new flow."
+msgstr ""
+
+msgid "A repeat goes back on an outcome the stage ends with, never on skipped."
+msgstr ""
+
 msgid "A reset email was sent to them"
 msgstr ""
 
@@ -372,6 +387,9 @@ msgid "A skill is no longer available."
 msgstr "Denne runtime er ikke længere tilgængelig."
 
 msgid "A skill needs a system this agent would not have."
+msgstr ""
+
+msgid "A stage cannot wait for itself."
 msgstr ""
 
 msgid "A start data field…"
@@ -502,6 +520,11 @@ msgstr "Tilføj en modelkonfiguration"
 msgid "Add a passkey"
 msgstr "Adgang"
 
+#, fuzzy
+#| msgid "Add seat"
+msgid "Add a stage"
+msgstr "Tilføj plads"
+
 msgid "Add a test case first."
 msgstr ""
 
@@ -561,12 +584,12 @@ msgstr ""
 msgid "Add parameter"
 msgstr "Tilføj parameter"
 
-msgid "Add seat"
-msgstr "Tilføj plads"
-
 #, fuzzy
-#| msgid "Add seat"
-msgid "Add stage"
+#| msgid "Add model"
+msgid "Add payload field"
+msgstr "Tilføj model"
+
+msgid "Add seat"
 msgstr "Tilføj plads"
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -631,6 +654,16 @@ msgstr "Send svar"
 
 msgid "After a cheap answer, escalate once if a self-check looks uncertain."
 msgstr ""
+
+#, fuzzy
+#| msgid "Send answer"
+msgid "after all"
+msgstr "Send svar"
+
+#, fuzzy
+#| msgid "Send answer"
+msgid "after any"
+msgstr "Send svar"
 
 msgid "After publishing"
 msgstr ""
@@ -724,6 +757,11 @@ msgstr "Agent gendannet"
 msgid "Agent run interrupted"
 msgstr "Agent oprettet"
 
+#, fuzzy
+#| msgid "Agent archived"
+msgid "Agent search"
+msgstr "Agent arkiveret"
+
 msgid "agent's suggestion"
 msgstr "agentens forslag"
 
@@ -753,6 +791,11 @@ msgstr ""
 
 msgid "Alerts"
 msgstr "Notifikationer"
+
+#, fuzzy
+#| msgid "All"
+msgid "all"
+msgstr "Alle"
 
 msgid "All"
 msgstr "Alle"
@@ -940,6 +983,11 @@ msgstr ""
 msgid "an earlier configuration"
 msgstr "Tilføj en modelkonfiguration"
 
+#, fuzzy
+#| msgid "Knowledge base deleted"
+msgid "An edge is selected."
+msgstr "Vidensbase slettet"
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr ""
 
@@ -963,6 +1011,9 @@ msgstr "Omkostninger pr. agent"
 #| msgid "Connection"
 msgid "another condition"
 msgstr "Forbindelse"
+
+msgid "Another stage already has this id."
+msgstr ""
 
 msgid "Another tool already has this name."
 msgstr ""
@@ -1014,6 +1065,11 @@ msgstr ""
 
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
 msgstr ""
+
+#, fuzzy
+#| msgid "Change"
+msgid "any"
+msgstr "Ændr"
 
 #, fuzzy
 #| msgid "MCP Connections"
@@ -1371,6 +1427,9 @@ msgstr ""
 msgid "Auto router updated"
 msgstr "Datakilde opdateret"
 
+msgid "Auto-arrange"
+msgstr ""
+
 msgid "Automatic"
 msgstr ""
 
@@ -1583,6 +1642,9 @@ msgstr ""
 msgid "Budget per skill"
 msgstr "Budget pr. skill"
 
+msgid "Building and editing flows needs the right to manage flows. Ask an administrator if you need it."
+msgstr ""
+
 msgid "Building archive…"
 msgstr "Bygger arkiv…"
 
@@ -1677,6 +1739,9 @@ msgstr "Annullerer…"
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "Kan ikke ændres senere og kan ikke være navnet på en indbygget rolle."
+
+msgid "Canvas"
+msgstr ""
 
 #, fuzzy
 #| msgid "Capas"
@@ -1987,6 +2052,9 @@ msgstr ""
 msgid "Click Export to download the ZIP file."
 msgstr "Klik på Eksportér for at downloade ZIP-filen."
 
+msgid "Click to add, or drag onto the canvas"
+msgstr ""
+
 msgid "Click to review"
 msgstr "Klik for at gennemse"
 
@@ -2102,6 +2170,11 @@ msgstr "Effort (valgfrit)"
 #, fuzzy
 #| msgid "Choose a department."
 msgid "Condition not met"
+msgstr "Vælg en afdeling."
+
+#, fuzzy
+#| msgid "Choose a department."
+msgid "Condition start data field"
 msgstr "Vælg en afdeling."
 
 #, fuzzy
@@ -2706,6 +2779,11 @@ msgstr "Kunne ikke gendanne skillen."
 msgid "Could not save web search."
 msgstr "Kunne ikke gemme preset."
 
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Could not save where the stages are"
+msgstr "Kunne ikke gemme preset."
+
 msgid "Could not save workspace name"
 msgstr "Kunne ikke gemme arbejdsområdenavn"
 
@@ -2981,6 +3059,9 @@ msgstr ""
 msgid "Create"
 msgstr "Opret"
 
+msgid "Create a flow to coordinate a handoff between departments."
+msgstr ""
+
 msgid "Create a local company"
 msgstr "Opret en lokal virksomhed"
 
@@ -3011,7 +3092,7 @@ msgstr "Opret virksomhed"
 
 #, fuzzy
 #| msgid "Create new"
-msgid "Create flow"
+msgid "Create first flow"
 msgstr "Opret ny"
 
 msgid "Create limit"
@@ -3136,7 +3217,7 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Could not finish onboarding"
-msgid "Customer onboarding"
+msgid "customer-onboarding"
 msgstr "Kunne ikke afslutte opsætningen"
 
 msgid "Customised"
@@ -3748,6 +3829,9 @@ msgstr ""
 msgid "Each code works once. Store them somewhere safe — you will not see them again."
 msgstr "Hver kode virker én gang. Gem dem et sikkert sted — De ser dem ikke igen."
 
+msgid "Each field of the handed-off work and where its value comes from: $.<start data field> or $.stages.<stage>.result.<field>. Without fields the work carries no data."
+msgstr ""
+
 msgid "Each item of the list has these fields (1 to 10):"
 msgstr ""
 
@@ -3787,12 +3871,20 @@ msgid "Edit endpoints"
 msgstr "Redigér adgangsoplysninger"
 
 #, fuzzy
+#| msgid "Edit model"
+msgid "Edit flow"
+msgstr "Redigér model"
+
+#, fuzzy
 #| msgid "Your access"
 msgid "Edit message"
 msgstr "Deres adgang"
 
 msgid "Edit model"
 msgstr "Redigér model"
+
+msgid "Edit on a larger screen: on a phone the flow is shown read-only."
+msgstr ""
 
 #, fuzzy
 #| msgid "Edit model"
@@ -3809,6 +3901,11 @@ msgstr "Redigér skill"
 #| msgid "Your access"
 msgid "Edit test case"
 msgstr "Deres adgang"
+
+#, fuzzy
+#| msgid "Delete this memory"
+msgid "Edit the flow"
+msgstr "Slet dette minde"
 
 #, fuzzy
 #| msgid "Delete this memory"
@@ -4195,6 +4292,11 @@ msgstr "Henter modeller…"
 msgid "Fewer columns"
 msgstr ""
 
+#, fuzzy
+#| msgid "Add model"
+msgid "field"
+msgstr "Tilføj model"
+
 msgid "Field"
 msgstr ""
 
@@ -4317,14 +4419,9 @@ msgid "Flow archived"
 msgstr "Vis arkiverede"
 
 #, fuzzy
-#| msgid "Your name"
-msgid "Flow name"
-msgstr "Deres navn"
-
-#, fuzzy
-#| msgid "Never used"
-msgid "Flow published"
-msgstr "Aldrig brugt"
+#| msgid "Flows"
+msgid "Flow id"
+msgstr "Flows"
 
 msgid "Flow run cancelled"
 msgstr ""
@@ -4510,7 +4607,7 @@ msgstr "Giv først en begrundelse — en afvisning uden begrundelse er en blindg
 msgid "Give each endpoint a name first."
 msgstr ""
 
-msgid "Give the flow a name with letters or digits."
+msgid "Give this stage a unique id (letters, digits, '_' and '-') before connecting it."
 msgstr ""
 
 #, fuzzy
@@ -4518,13 +4615,27 @@ msgstr ""
 msgid "Give this tool a name."
 msgstr "Filen er for stor"
 
+msgid "Go back"
+msgstr ""
+
 msgid "go back 1 to 5 times."
+msgstr ""
+
+msgid "Go back at most (times)"
 msgstr ""
 
 msgid "Go back on…"
 msgstr ""
 
 msgid "go back only to a stage this one waits for (Starts after), directly or through others."
+msgstr ""
+
+#, fuzzy
+#| msgid "Back to office"
+msgid "Go back to"
+msgstr "Tilbage til kontoret"
+
+msgid "Go back when"
 msgstr ""
 
 msgid "Go to my work"
@@ -4798,6 +4909,11 @@ msgstr ""
 msgid "In use: local transcription (Whisper)"
 msgstr ""
 
+#, fuzzy
+#| msgid "MCP Connections"
+msgid "Incoming connection"
+msgstr "MCP-forbindelser"
+
 msgid "Independent"
 msgstr ""
 
@@ -4949,6 +5065,9 @@ msgid "Item"
 msgstr ""
 
 msgid "Items"
+msgstr ""
+
+msgid "Items start data field"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
@@ -5126,6 +5245,9 @@ msgstr "Lad stå tom, så den aldrig udløber."
 msgid "Leave empty to set up later"
 msgstr "Lad stå tom for at opsætte senere"
 
+msgid "Leave the editor? Your unpublished changes stay in this browser."
+msgstr ""
+
 msgid "Leave unassigned"
 msgstr "Lad være utildelt"
 
@@ -5246,6 +5368,16 @@ msgstr "Indlæser kørsel…"
 msgid "Loading runs…"
 msgstr "Indlæser kørsel…"
 
+#, fuzzy
+#| msgid "Loading the rights…"
+msgid "Loading the diagram…"
+msgstr "Indlæser rettighederne…"
+
+#, fuzzy
+#| msgid "Load into the editor"
+msgid "Loading the editor…"
+msgstr "Indlæs i editoren"
+
 msgid "Loading the permission model…"
 msgstr "Indlæser tilladelsesmodellen…"
 
@@ -5358,6 +5490,9 @@ msgid "Looking through its notes …"
 msgstr "Indlæser rettighederne…"
 
 msgid "Looks good"
+msgstr ""
+
+msgid "Lowercase letters, digits, '-' and '_'. It cannot change once published."
 msgstr ""
 
 msgid "Made a note"
@@ -5787,6 +5922,16 @@ msgid "New email"
 msgstr "Ny e-mail"
 
 #, fuzzy
+#| msgid "Create new"
+msgid "New flow"
+msgstr "Opret ny"
+
+#, fuzzy
+#| msgid "New model"
+msgid "New flow id"
+msgstr "Ny model"
+
+#, fuzzy
 #| msgid "New role"
 msgid "New hire"
 msgstr "Ny rolle"
@@ -6083,6 +6228,11 @@ msgstr "Endnu ingen filer vedhæftet."
 #| msgid "Login"
 msgid "No fixed login"
 msgstr "Login"
+
+#, fuzzy
+#| msgid "Plugin setup failed."
+msgid "No flows yet"
+msgstr "Plugin-opsætning mislykkedes."
 
 msgid "No follow-ups are scheduled."
 msgstr ""
@@ -6561,6 +6711,11 @@ msgstr "Intet på nogen af siderne."
 
 msgid "Nothing ticked: the stage starts with the run."
 msgstr ""
+
+#, fuzzy
+#| msgid "No chunks found."
+msgid "Nothing to fix"
+msgstr "Ingen chunks fundet."
 
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Intet under dette filter. Dine andre afdelinger har stadig arbejde."
@@ -7135,6 +7290,9 @@ msgstr ""
 msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
 
+msgid "Payload"
+msgstr ""
+
 #, fuzzy
 #| msgid "Sending…"
 msgid "Pending"
@@ -7379,6 +7537,9 @@ msgstr "Forrige side"
 msgid "Price updated"
 msgstr "Pris opdateret"
 
+msgid "Problems"
+msgstr ""
+
 msgid "Profile"
 msgstr "Profil"
 
@@ -7444,7 +7605,7 @@ msgstr ""
 msgid "Publish"
 msgstr ""
 
-msgid "Publish flow"
+msgid "Publish as new flow"
 msgstr ""
 
 msgid "Publish gate"
@@ -7457,6 +7618,9 @@ msgid "Published"
 msgstr ""
 
 msgid "Published configuration · newest first"
+msgstr ""
+
+msgid "Publishes what you see as a new flow at version 1.0.0; this flow stays as it is."
 msgstr ""
 
 msgid "Publishing is blocked until all tests pass"
@@ -7757,6 +7921,9 @@ msgstr ""
 msgid "Redirecting…"
 msgstr "Omdirigerer…"
 
+msgid "Redo"
+msgstr ""
+
 msgid "Reference material this agent can read on demand — never injected into every run automatically."
 msgstr "Referencemateriale, som denne agent kan læse ved behov — indsættes aldrig automatisk i hver kørsel."
 
@@ -7792,6 +7959,9 @@ msgstr "Afvist"
 #| msgid "Rejected"
 msgid "Rejected."
 msgstr "Afvist"
+
+msgid "Reload"
+msgstr ""
 
 msgid "Remove"
 msgstr "Fjern"
@@ -7993,6 +8163,11 @@ msgstr "Gendannelse fuldført."
 
 msgid "Restore failed."
 msgstr "Gendannelse mislykkedes."
+
+#, fuzzy
+#| msgid "Could not save changes."
+msgid "Restore unsaved changes?"
+msgstr "Kunne ikke gemme ændringer."
 
 msgid "Restoring…"
 msgstr "Gendanner…"
@@ -8215,6 +8390,9 @@ msgstr "Sampling-indstillinger gemt"
 msgid "Save"
 msgstr "Gem"
 
+msgid "Save as new flow…"
+msgstr ""
+
 msgid "Save as preset"
 msgstr "Gem som preset"
 
@@ -8284,6 +8462,9 @@ msgstr ""
 
 msgid "Saving…"
 msgstr "Gemmer…"
+
+msgid "Say where this field's value comes from."
+msgstr ""
 
 msgid "Scan with your authenticator app"
 msgstr "Scan med Deres authenticator-app"
@@ -8518,6 +8699,11 @@ msgstr "Vælg hvad der skal importeres"
 
 msgid "Select…"
 msgstr "Vælg…"
+
+#, fuzzy
+#| msgid "Select a model"
+msgid "Selected stage"
+msgstr "Vælg en model"
 
 msgid "Send"
 msgstr "Send"
@@ -9065,8 +9251,10 @@ msgstr "Side "
 msgid "Stages"
 msgstr "Side "
 
-msgid "Stages hand work to a department, run an agent (once or for each item of a list), or ask a department yes or no. A stage without a predecessor starts with the run."
-msgstr ""
+#, fuzzy
+#| msgid "Page "
+msgid "Stages to add"
+msgstr "Side "
 
 msgid "Standalone agents"
 msgstr "Enkeltstående agenter"
@@ -9077,6 +9265,21 @@ msgstr "fast systemprompt"
 #, fuzzy
 #| msgid "Start from"
 msgid "Start"
+msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start after all of them"
+msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start after any of them"
+msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start data field"
 msgstr "Skabelon"
 
 msgid "start data field, e.g. budget_eur"
@@ -9528,6 +9731,14 @@ msgid "That service is not available in your organisation."
 msgstr "Administrér brugerroller for Deres organisation."
 
 #, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "That stage no longer exists."
+msgstr "Denne runtime er ikke længere tilgængelig."
+
+msgid "That would make a loop: the stage already runs before this one. Use a repeat rule to go back."
+msgstr ""
+
+#, fuzzy
 #| msgid "Could not create user. Try again."
 msgid "The access could not be saved. Please try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
@@ -9842,6 +10053,17 @@ msgid "The file is larger than 5 MB."
 msgstr ""
 
 #, fuzzy
+#| msgid "Archive file"
+msgid "The flow"
+msgstr "Arkivfil"
+
+msgid "The flow's stages as a diagram"
+msgstr ""
+
+msgid "The flow's stages, editable"
+msgstr ""
+
+#, fuzzy
 #| msgid "The role list could not be loaded."
 msgid "The folder could not be loaded. Try again."
 msgstr "Rollelisten kunne ikke indlæses."
@@ -9972,6 +10194,9 @@ msgstr ""
 msgid "The reasoning level you picked couldn't be set. Your message wasn't sent – send it again or pick another level."
 msgstr ""
 
+msgid "The repeat rule went too: its stage no longer waits for the stage it went back to."
+msgstr ""
+
 #, fuzzy
 #| msgid "The task board could not be loaded"
 msgid "The result columns are not valid."
@@ -10010,6 +10235,9 @@ msgstr ""
 
 msgid "The run will stop at its next step boundary."
 msgstr "Kørslen stopper ved næste tringrænse."
+
+msgid "The run's stages as a diagram"
+msgstr ""
 
 msgid "The saved key will be removed."
 msgstr ""
@@ -10130,6 +10358,9 @@ msgstr ""
 msgid "then"
 msgstr ""
 
+msgid "Then two repeats would run the same stage again; repeats must not share stages."
+msgstr ""
+
 #, fuzzy
 #| msgid "No inline preview for this file type -- download it instead."
 msgid "There is no preview for this type of file."
@@ -10143,6 +10374,11 @@ msgstr "Disse fem roller følger med produktet, så ingen forespørgsels autoris
 
 msgid "These functions are counted separately: today's count starts again at 0."
 msgstr ""
+
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "These stages are already connected that way."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
 
 #, fuzzy
 #| msgid "This agent has not produced any files yet."
@@ -10305,6 +10541,11 @@ msgstr ""
 msgid "This browser does not support notifications."
 msgstr "Denne browser understøtter ikke push-notifikationer."
 
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "This browser kept changes you had not published yet."
+msgstr "Denne agent har endnu ikke produceret nogen filer."
+
 msgid "This call can change data in the API."
 msgstr ""
 
@@ -10391,6 +10632,9 @@ msgstr "Denne afdeling har ingen teamleder til at modtage opgaven."
 msgid "This feature is not available for your organisation."
 msgstr "Administrér brugerroller for Deres organisation."
 
+msgid "This field is named twice; the last row counts."
+msgstr ""
+
 #, fuzzy
 #| msgid "The role list could not be loaded."
 msgid "This file couldn't be queued for transcription."
@@ -10409,6 +10653,14 @@ msgstr ""
 
 msgid "This filter produces too many results. Narrow the date range, choose a coarser grouping, or filter by an agent or department."
 msgstr "Dette filter giver for mange resultater. Indsnævr datointervallet, vælg en grovere gruppering, eller filtrér efter en agent eller afdeling."
+
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "This flow does not exist or was archived."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
+
+msgid "This flow was changed by someone else — reload to see the new version"
+msgstr ""
 
 msgid "This folder can't be opened. Go back and pick another."
 msgstr ""
@@ -10580,6 +10832,9 @@ msgid "This source can't be browsed — pin it as a whole."
 msgstr ""
 
 msgid "This source is no longer available to you. Go back and pick another."
+msgstr ""
+
+msgid "This stage cannot end that way; connect one of its own outcomes."
 msgstr ""
 
 msgid "This step used its whole answer budget."
@@ -10975,6 +11230,9 @@ msgstr ""
 msgid "Understood as {text}"
 msgstr ""
 
+msgid "Undo"
+msgstr ""
+
 #, fuzzy
 #| msgid "Connection error"
 msgid "unknown"
@@ -11017,6 +11275,11 @@ msgstr ""
 #| msgid "Enable"
 msgid "unreadable"
 msgstr "Aktivér"
+
+#, fuzzy
+#| msgid "Save changes"
+msgid "Unsaved changes"
+msgstr "Gem ændringer"
 
 #, fuzzy
 #| msgid "This agent has not produced any files yet."
@@ -11330,6 +11593,11 @@ msgstr "Forrige side"
 
 msgid "vs. same period last year"
 msgstr ""
+
+#, fuzzy
+#| msgid "Waiting for task"
+msgid "Wait for"
+msgstr "Venter på opgave"
 
 msgid "Wait until the answer is finished."
 msgstr ""
@@ -11965,6 +12233,9 @@ msgstr "Kunne ikke oprette bruger. Prøv igen."
 
 msgid "Your assigned role could not be read from the database just now. What follows is what your token carries; an assignment on top of it would not be shown. Nothing was changed."
 msgstr "Deres tildelte rolle kunne ikke læses fra databasen lige nu. Det følgende er, hvad Deres token bærer; en tildeling oven på det ville ikke blive vist. Intet blev ændret."
+
+msgid "Your changes stay in this browser; after reloading you can restore them."
+msgstr ""
 
 msgid "Your changes to the instructions, tools and guardrails are replaced by the shipped version. Your edited versions stay in the history."
 msgstr ""
