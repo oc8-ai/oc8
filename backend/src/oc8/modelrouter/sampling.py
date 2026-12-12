@@ -25,6 +25,7 @@ is a much worse answer to a misconfiguration than a sane one.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -122,6 +123,17 @@ def budget_exhausted_message(max_tokens: int) -> str:
         "agent or its model connection (or OC8_DEFAULT_MAX_TOKENS for all), or "
         "lower the model's reasoning effort."
     )
+
+
+_BUDGET_EXHAUSTED = re.compile(r"^The model used its whole answer budget \(([\d,]+) tokens\)")
+
+
+def budget_exhausted_tokens(output: object) -> int | None:
+    """The answer budget a `budget_exhausted_message` names, or None when
+    `output` is not that message. Lets a reader that only has the run's
+    output (a flow stage) say why the run failed without repeating it."""
+    match = _BUDGET_EXHAUSTED.match(output) if isinstance(output, str) else None
+    return int(match.group(1).replace(",", "")) if match else None
 
 
 def _temperature(raw: Any) -> float | None:

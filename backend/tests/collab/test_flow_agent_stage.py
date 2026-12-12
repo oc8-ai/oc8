@@ -435,6 +435,57 @@ async def test_failed_agent_stage_run_records_its_error(
     assert stage_state(other, "rate")["error"] == "The stage's run was stopped"
 
 
+async def test_failed_stage_keeps_the_reason_its_run_ended_with(
+    app_session: AppSessionFactory,
+) -> None:
+    """A run that used its whole answer budget fails with that sentence as its
+    `output`, not as `error`: the stage used to read only `error` and said
+    nothing but "The stage's run failed". It now keeps the reason, as a line
+    and as a code the UI words; a raw error repr never becomes a code."""
+    from oc8.modelrouter.sampling import budget_exhausted_message
+
+    _agent, _member, run = await _start_one(app_session)
+    agent_run = await _stage_run(app_session, run, "rate")
+    await _set_context(app_session, agent_run, output=budget_exhausted_message(8192))
+    await _transition(app_session, agent_run, RunState.RUNNING, RunState.FAILED)
+    rate = stage_state(await _reload(app_session, run), "rate")
+    assert rate["status"] == "failed"
+    assert rate["failure"] == {"code": "answer_budget", "tokens": 8192}
+    assert rate["error"] == (
+        "The stage's run ran out of its token budget (8,192) before it answered"
+    )
+
+    # A run out of its token limit ends DONE with no result: said so too.
+    _agent, _member, limited = await _start_one(app_session)
+    limited_run = await _stage_run(app_session, limited, "rate")
+    await _set_context(app_session, limited_run, output="Reached token limit.")
+    await _transition(app_session, limited_run, RunState.RUNNING, RunState.DONE)
+    assert stage_state(await _reload(app_session, limited), "rate")["failure"] == {
+        "code": "token_limit"
+    }
+
+    # Nothing to go on: the generic line, and no code.
+    _agent, _member, bare = await _start_one(app_session)
+    bare_run = await _stage_run(app_session, bare, "rate")
+    await _set_context(app_session, bare_run, error="RuntimeError('boom')")
+    await _transition(app_session, bare_run, RunState.RUNNING, RunState.FAILED)
+    bare_state = stage_state(await _reload(app_session, bare), "rate")
+    assert bare_state["failure"] is None
+    assert bare_state["error"] == "RuntimeError('boom')"
+
+
+async def test_a_retried_attempt_keeps_its_failure_code(app_session: AppSessionFactory) -> None:
+    from oc8.modelrouter.sampling import budget_exhausted_message
+
+    _agent, run = await _start_with(app_session, retries=1)
+    first = await _stage_run(app_session, run, "rate")
+    await _set_context(app_session, first, output=budget_exhausted_message(4096))
+    await _transition(app_session, first, RunState.RUNNING, RunState.FAILED)
+    rate = stage_state(await _reload(app_session, run), "rate")
+    assert rate["status"] == "running"
+    assert rate["last_attempt_failure"] == {"code": "answer_budget", "tokens": 4096}
+
+
 async def test_sweep_records_a_missed_run_end(app_session: AppSessionFactory) -> None:
     agent, _member, run = await _start_one(app_session)
     agent_run = await _stage_run(app_session, run, "rate")

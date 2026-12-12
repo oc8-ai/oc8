@@ -538,6 +538,7 @@ async def _apply_outcome(
     *,
     result: dict[str, Any] | None = None,
     error: str | None = None,
+    failure: dict[str, Any] | None = None,
     reason: str | None = None,
     reason_source: str | None = None,
     repeatable: bool = True,
@@ -547,6 +548,9 @@ async def _apply_outcome(
         fields["result"] = result
     if error is not None:
         fields["error"] = error
+        # Set (or cleared) with the error it explains, never left over from
+        # an earlier one.
+        fields["failure"] = failure
     set_stage(run, stage.id, **fields)
     if repeatable and _repeats(stage, outcome, run):
         # Recorded first, so the round's history shows how it ended.
@@ -592,6 +596,7 @@ async def record_outcome(
     outcome: str,
     result: dict[str, Any] | None = None,
     error: str | None = None,
+    failure: dict[str, Any] | None = None,
     reason: str | None = None,
     reason_source: str | None = None,
     repeatable: bool = True,
@@ -611,6 +616,8 @@ async def record_outcome(
     run back (`_go_back`) instead of settling; `reason` (else `error`) is what
     `{{repeat.reason}}` reads in the next round. `repeatable=False` settles
     it all the same (an approval card that expired rather than was decided).
+    `failure` is the error as a code the UI words (`{"code": ...}`), when
+    the error has one.
     """
     if outcome == "skipped":
         raise FlowError("only the flow engine skips a stage")
@@ -644,6 +651,7 @@ async def record_outcome(
         outcome,
         result=result,
         error=error,
+        failure=failure,
         reason=reason,
         reason_source=reason_source,
         repeatable=repeatable,

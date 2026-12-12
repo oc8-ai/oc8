@@ -717,6 +717,51 @@ describe("FlowRunStages: for-each and attempts", () => {
     // No retries: no attempt count.
     expect(within(screen.getByTestId("run-stage-plain")).queryByText(/Attempt/)).toBeNull();
   });
+
+  it("says why an agent stage's run failed instead of the bare 'run failed'", () => {
+    show([
+      stage({
+        id: "rate",
+        kind: "agent",
+        agentId: "a-ready",
+        status: "failed",
+        error: "The stage's run ran out of its token budget (8,192) before it answered",
+        failure: { code: "answer_budget", tokens: 8192 },
+      }),
+      stage({
+        id: "retrying",
+        kind: "agent",
+        agentId: "a-ready",
+        status: "running",
+        retries: 1,
+        attempt: 2,
+        lastAttemptError: "The stage's run reached its step limit",
+        lastAttemptFailure: { code: "step_limit" },
+      }),
+      // A code this client does not know: the stage's own line stands.
+      stage({
+        id: "other",
+        kind: "agent",
+        agentId: "a-ready",
+        status: "failed",
+        error: "The stage's run failed",
+        failure: { code: "something_new" },
+      }),
+    ]);
+    expect(
+      within(screen.getByTestId("run-stage-rate")).getByText(
+        "The run ran out of its token budget (8,192) before it answered",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId("run-stage-retrying")).getByText(
+        "Previous attempt: The run reached its step limit before it handed back a result",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId("run-stage-other")).getByText("The stage's run failed"),
+    ).toBeTruthy();
+  });
 });
 
 describe("Starting a run: lists", () => {

@@ -12,9 +12,9 @@ import { Download } from "lucide-react";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { DEFAULT_TOKENS_PER_ITEM, kindLabel } from "@/components/flows/flow-draft";
 import { downloadFlowStageTable } from "@/lib/api";
-import { pausedText, stageStatusColor, stageStatusText } from "@/lib/flows";
+import { pausedText, stageFailureText, stageStatusColor, stageStatusText } from "@/lib/flows";
 import type { FlowStageDTO, FlowStageRoundDTO, FlowStageStatus, FlowTableRow } from "@/lib/hooks";
-import { useT } from "@/lib/i18n";
+import { useLang, useT } from "@/lib/i18n";
 import { saveDownload } from "@/lib/save-download";
 
 type Tr = (en: string, de: string) => string;
@@ -91,15 +91,12 @@ function Decision({ stage }: { stage: FlowStageDTO }) {
  *  limit. */
 function Attempts({ stage }: { stage: FlowStageDTO }) {
   const t = useT();
+  const { lang } = useLang();
   const minutes = stage.timeoutMinutes;
   const perItem = stage.kind === "for_each";
+  const previous = stageFailureText(stage.lastAttemptFailure, t, lang) ?? stage.lastAttemptError;
   const lines = [
-    stage.lastAttemptError
-      ? t(
-          `Previous attempt: ${stage.lastAttemptError}`,
-          `Vorheriger Versuch: ${stage.lastAttemptError}`,
-        )
-      : null,
+    previous ? t(`Previous attempt: ${previous}`, `Vorheriger Versuch: ${previous}`) : null,
     minutes
       ? perItem
         ? t(`Time limit: ${minutes} min per item`, `Zeitlimit: ${minutes} Min. pro Eintrag`)
@@ -383,8 +380,12 @@ export function StageRunDetail({
   onOpenApproval?: (approvalId: string) => void;
 }) {
   const t = useT();
+  const { lang } = useLang();
   const [approvalOpen, setApprovalOpen] = useState<string | null>(null);
   const runId = run.id;
+  // The reason the run's end gave, in the reader's language; the stage's own
+  // line (English, or the generic "run failed") when there is no code.
+  const error = stageFailureText(stage.failure, t, lang) ?? stage.error;
   const runEnded = run.status !== undefined && run.status !== "running";
   const openApproval = onOpenApproval ?? setApprovalOpen;
   const agentId = stage.kind === "agent" || stage.kind === "for_each" ? stage.agentId : null;
@@ -489,9 +490,7 @@ export function StageRunDetail({
       {stage.kind === "for_each" && <ForEach stage={stage} runId={runId} />}
       {(stage.kind === "agent" || stage.kind === "for_each") && <Attempts stage={stage} />}
       {stage.kind === "approval" && <Decision stage={stage} />}
-      {stage.error && (
-        <p className="mt-1 text-[11px] text-[color:var(--status-error)]">{stage.error}</p>
-      )}
+      {error && <p className="mt-1 text-[11px] text-[color:var(--status-error)]">{error}</p>}
       <History stage={stage} runEnded={runEnded} />
       {!onOpenApproval && (
         <MyWorkSheet

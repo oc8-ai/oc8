@@ -8384,6 +8384,9 @@ msgstr ""
 msgid "The model couldn't be changed. Try again."
 msgstr ""
 
+msgid "The model declined the request"
+msgstr ""
+
 msgid "The model is no longer available in the chat."
 msgstr ""
 
@@ -8490,6 +8493,18 @@ msgid "The run finished before it read this"
 msgstr ""
 
 msgid "The run has already finished."
+msgstr ""
+
+msgid "The run kept repeating the same call without progress"
+msgstr ""
+
+msgid "The run ran out of its token budget before it answered"
+msgstr ""
+
+msgid "The run reached its step limit before it handed back a result"
+msgstr ""
+
+msgid "The run reached its token limit before it handed back a result"
 msgstr ""
 
 msgid "The run was not stopped. Try again."
