@@ -22,12 +22,39 @@ def _force(dsn: str) -> tuple[str, str, str] | None:
     return None if row is None else (row[0], row[1], row[2])
 
 
+def _forced_index(dsn: str) -> str | None:
+    with psycopg.connect(dsn) as conn:
+        row = conn.execute(
+            "SELECT indexdef FROM pg_indexes "
+            "WHERE tablename = 'run_cancellation' AND indexname = 'ix_run_cancellation_forced'"
+        ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def test_0173_upgrade_downgrade(pg_url: str) -> None:
     dsn = pg_url.replace("+psycopg", "")
     cfg = _cfg()
     command.downgrade(cfg, "0172")
     try:
         assert _force(dsn) is None
+        assert _forced_index(dsn) is None
     finally:
         command.upgrade(cfg, "head")
     assert _force(dsn) == ("boolean", "NO", "false")
+    # The force sweep reads forced rows only: a partial index keeps that a
+    # look-up however many plain stops pile up.
+    index = _forced_index(dsn)
+    assert index is not None and "(run_id)" in index and "WHERE force" in index
+
+
+def test_0173_downgrade_bounds_its_lock_wait() -> None:
+    import importlib.util
+    import inspect
+
+    versions = Path(__file__).resolve().parents[2] / "migrations" / "versions"
+    path = versions / "0173_run_cancellation_force.py"
+    spec = importlib.util.spec_from_file_location("m0173", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert "SET LOCAL lock_timeout" in inspect.getsource(module.downgrade)

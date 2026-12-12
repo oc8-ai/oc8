@@ -814,3 +814,54 @@ async def test_closing_a_forced_run_gives_up_on_a_row_still_held(
     async with app_session(TENANT) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None and run.state == RunState.RUNNING.value
+
+
+async def test_closing_a_forced_run_restores_the_lock_timeout_it_found(
+    app_session: AppSessionFactory,
+) -> None:
+    """The close shortens lock_timeout for its wait only: the transaction
+    goes on with the value it had, not with '0' (no timeout at all)."""
+    from oc8.db.session import tenant_session
+    from oc8.runtime import cancellation
+
+    run_id, _agent = await _chat_run(app_session, TENANT, state=RunState.RUNNING.value)
+    async with tenant_session(TENANT) as closer:
+        await closer.execute(sql_text("SET LOCAL lock_timeout = '7s'"))
+        assert await cancellation.close_forced_run(closer, run_id) is True
+        after = (await closer.execute(sql_text("SHOW lock_timeout"))).scalar_one()
+        assert after == "7s"
+
+
+async def test_an_ownerless_forced_close_is_audited(app_session: AppSessionFactory) -> None:
+    """Nobody's executor ended it, so the chain says the system did."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:8]}", name="T"))
+    run_id, agent_id = await _chat_run(
+        app_session, tenant, state=RunState.RUNNING.value, agent_status="running"
+    )
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id == run_id)
+            .values(updated_at=_now() - dt.timedelta(minutes=5))
+        )
+    await _record_cancel(app_session, tenant, run_id, force=True)
+
+    assert run_id in await close_force_stopped_runs()
+
+    async with app_session(tenant) as db:
+        events = (
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(
+                        m.AuditEvent.action == "run.force_stop.closed_ownerless"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert [(e.actor_type, e.resource["run_id"], e.resource["agent_id"]) for e in events] == [
+            ("system", str(run_id), str(agent_id))
+        ]

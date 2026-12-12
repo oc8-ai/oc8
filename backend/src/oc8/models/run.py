@@ -10,11 +10,13 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Index,
     Integer,
     Text,
     UniqueConstraint,
     Uuid,
     false,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -127,6 +129,11 @@ class RunCancellation(Base, PkMixin, TenantMixin):
     #: from false to true: a later plain stop does not take a force back.
     force: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
+    )
+
+    __table_args__ = (
+        # The force sweep reads forced rows only (migration 0173).
+        Index("ix_run_cancellation_forced", "run_id", postgresql_where=text("force")),
     )
 
 

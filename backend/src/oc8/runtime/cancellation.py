@@ -445,6 +445,10 @@ FORCE_STOP_OUTPUT: Final = (
 FORCE_OWNERLESS_AFTER: Final = dt.timedelta(seconds=90)
 
 
+#: The audit action written when a forced stop closes a run nothing owns.
+CLOSED_OWNERLESS_ACTION: Final = "run.force_stop.closed_ownerless"
+
+
 async def close_ownerless_forced_run(
     db: AsyncSession, run: m.AgentRun, *, now: dt.datetime | None = None
 ) -> bool:
@@ -487,6 +491,20 @@ async def close_ownerless_forced_run(
     if state is RunState.RUNNING and row.updated_at >= cutoff:
         return False
     await _close_forced(db, row)
+    # No executor ended it, so nothing else records who did: the system.
+    from oc8.audit.chain import append_event
+
+    await append_event(
+        db,
+        tenant_id=row.tenant_id,
+        actor_type="system",
+        actor_id=None,
+        category="run",
+        action=CLOSED_OWNERLESS_ACTION,
+        resource={"run_id": str(row.id), "agent_id": str(row.agent_id), "state": state.value},
+        decision="allow",
+        reason="A forced stop found no executor owning the run and closed it.",
+    )
     logger.warning("run %s: force-stopped with no owner left, closed here", row.id)
     return True
 
@@ -510,6 +528,9 @@ async def close_forced_run(
 
     from oc8.runtime.states import TERMINAL, RunState
 
+    # Restored afterwards to what the transaction had, not to '0' (no
+    # timeout at all), which is what a plain reset would leave behind.
+    previous = (await db.execute(sql_text("SELECT current_setting('lock_timeout')"))).scalar_one()
     try:
         async with db.begin_nested():
             await db.execute(
@@ -529,7 +550,9 @@ async def close_forced_run(
             "run %s: its row is still held; the force sweep closes it", run_id, exc_info=True
         )
         return False
-    await db.execute(sql_text("SELECT set_config('lock_timeout', '0', true)"))
+    await db.execute(
+        sql_text("SELECT set_config('lock_timeout', :t, true)"), {"t": str(previous)}
+    )
     if row is None or RunState(row.state) in TERMINAL:
         return False
     await _close_forced(db, row, extra=extra)
