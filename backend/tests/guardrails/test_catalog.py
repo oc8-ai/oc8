@@ -8,9 +8,11 @@ from typing import Any
 
 import pytest
 
+from oc8 import models as m
 from oc8.guardrails.catalog import (
     VALUE_EUR_LABEL,
     AdminRow,
+    admin_frame_of,
     admin_rows,
     admin_rule_ids,
     build_connection_actions,
@@ -335,3 +337,12 @@ def test_suggestions_keep_only_the_tools_the_connection_lists() -> None:
     [kept] = catalog.suggestions
     assert (kept.key, kept.state, kept.tools) == ("quiet", "never", ("mail_delete",))
     assert (kept.reason_en, kept.reason_de) == ("Why", "Warum")
+
+
+def test_any_closed_department_frame_is_the_admins() -> None:
+    closed = {"tools": {"email": {"enabled": True}}, "closed": True}
+    # A standard department's closed frame too, not only a personal one's.
+    dept = m.Department(name="Vertrieb", frame=closed)
+    assert admin_frame_of(dept) == closed
+    assert admin_frame_of(m.Department(name="Offen", frame={})) is None
+    assert admin_frame_of(None) is None

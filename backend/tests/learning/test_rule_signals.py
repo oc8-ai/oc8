@@ -699,3 +699,40 @@ async def test_the_prune_never_deletes_approval_cards(app_session: AppSessionFac
         await db.flush()
         assert await rule_signals.prune_rule_signals(db, tenant_id=tenant) == 1
         assert await db.get(m.ApprovalRequest, card.id) is not None
+
+
+# -- fix round 2 ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("config", "annotations", "warm"),
+    [
+        ({"outward_tools": ["mail_send"], "destructive_tools": ["mail_send"]}, None, True),
+        ({"outward_tools": ["mail_send"], "irreversible_tools": ["mail_send"]}, None, True),
+        ({"outward_tools": ["mail_send"]}, {"destructiveHint": True}, True),
+        # The config alone decides with a cold listing.
+        ({"outward_tools": ["mail_send"], "destructive_tools": ["mail_send"]}, None, False),
+    ],
+    ids=["destructive_tools", "irreversible_tools", "destructive_hint", "cold_config"],
+)
+async def test_an_outward_tool_that_deletes_is_no_signal(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    config: dict[str, Any],
+    annotations: dict[str, Any] | None,
+    warm: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    listing = [SimpleNamespace(name="mail_send", parameters={}, annotations=annotations)]
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing if warm else None)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        o.connection.config = dict(config)
+        await db.flush()
+        row = await held_card(db, o, await held_run(db, o), tool="mail_send", tier="outward")
+        await _decide(db, o, row)
+    assert await _signals(app_session, tenant, _jobs) == []

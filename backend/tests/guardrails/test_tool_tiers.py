@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from oc8 import models as m
-from oc8.guardrails.catalog import admin_frame_of, tool_tiers
+from oc8.guardrails.catalog import deletes_or_irreversible, tool_tiers
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -135,10 +135,55 @@ async def test_a_malformed_skip_spec_never_skips(
     }
 
 
-def test_any_closed_department_frame_is_the_admins() -> None:
-    closed = {"tools": {"email": {"enabled": True}}, "closed": True}
-    # A standard department's closed frame too, not only a personal one's.
-    dept = m.Department(name="Vertrieb", frame=closed)
-    assert admin_frame_of(dept) == closed
-    assert admin_frame_of(m.Department(name="Offen", frame={})) is None
-    assert admin_frame_of(None) is None
+async def _deletes(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    *,
+    config: dict[str, Any],
+    listing: list[_Listed] | None,
+) -> bool:
+    tenant = uuid.uuid4()
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
+    async with app_session(tenant) as db:
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="email",
+                server_url="",
+                transport="stdio",
+                config=config,
+                scopes=SCOPES,
+            )
+        )
+        await db.flush()
+        return await deletes_or_irreversible(db, tenant_id=tenant, connection="email", tool=tool)
+
+
+@pytest.mark.parametrize("key", ["destructive_tools", "irreversible_tools"])
+@pytest.mark.parametrize("warm", [True, False])
+async def test_an_outward_tool_the_config_says_deletes_is_found_warm_or_cold(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, key: str, warm: bool
+) -> None:
+    # The outward rank would hide it: `tool_tiers` says {"outward"}.
+    config = {"outward_tools": ["mail_send"], key: ["mail_send"]}
+    listing = _ALL if warm else None
+    assert await _deletes(app_session, monkeypatch, "mail_send", config=config, listing=listing)
+
+
+async def test_a_destructive_hint_is_found_on_an_outward_tool(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing = [_Listed("mail_send", annotations={"destructiveHint": True})]
+    config = {"outward_tools": ["mail_send"]}
+    assert await _deletes(app_session, monkeypatch, "mail_send", config=config, listing=listing)
+
+
+async def test_a_plain_outward_tool_does_not_delete(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"outward_tools": ["mail_send"], "destructive_tools": ["mail_delete"]}
+    for listing in (_ALL, None):
+        assert not await _deletes(
+            app_session, monkeypatch, "mail_send", config=config, listing=listing
+        )

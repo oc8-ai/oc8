@@ -31,9 +31,12 @@ What is NOT a signal (spec "What is not a signal"), and why:
   hold, an admin limit, a skill threshold, the risk floor, a broken rule set,
   a web host's ask -- only plain holds (`LEARNABLE_SOURCES`) and a condition
   count;
-- a call of a tool the runtimes can also tier deleting or irreversible
-  (`catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`): an outward
-  tool whose skipped calls delete, say; no suggestion is made on it;
+- a call of a tool that deletes or cannot be undone, at whatever tier the
+  call was (`catalog.deletes_or_irreversible`: the config's destructive or
+  irreversible tools, or a `destructiveHint`; checked apart from the tier
+  ranking, where outward hides it), or that the runtimes can also tier so
+  (`catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`): no
+  suggestion is ever made on it, and the suggestion path must refuse it too;
 - a call that is more than one own action at once: which one was approved?
 - rehearsals and temporary chats (`outcomes.teaches`): nothing is learnt
   from them;
@@ -80,6 +83,7 @@ from oc8.guardrails.catalog import (
     NO_SUGGESTION_TIERS,
     admin_frame_of,
     admin_rule_ids,
+    deletes_or_irreversible,
     tool_tiers,
 )
 from oc8.guardrails.learned_rule import (
@@ -289,9 +293,11 @@ async def _record(
     if action_marker(pinned, key) != marker:
         return False
     tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
-    if tiers & NO_SUGGESTION_TIERS:
-        # A tool the runtimes may tier deleting or irreversible is never
-        # suggested for, so none of its calls is counted either.
+    if tiers & NO_SUGGESTION_TIERS or await deletes_or_irreversible(
+        db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
+    ):
+        # A tool that deletes or cannot be undone is never suggested for,
+        # whatever tier this call had, so none of its calls is counted.
         return False
     rule_id, value, value_field = signal.rule_id, signal.value, signal.value_field
     if signal.hold == "condition":

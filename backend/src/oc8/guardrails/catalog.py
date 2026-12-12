@@ -490,7 +490,8 @@ async def tool_tiers(
     listing is cold, or the tool is not in it (its annotations, which can
     raise it to destructive, are unknown). A set holding a tier of
     `NO_SUGGESTION_TIERS` means no suggestion for the tool at all; callers
-    of `learned_rule.suggestion_fits` must refuse it."""
+    of `learned_rule.suggestion_fits` must refuse it, and every tool
+    `deletes_or_irreversible` finds too (the outward rank hides those here)."""
     from oc8.agent.mcp_pool import warm_tools
     from oc8.capas.discovery import resolve_tool_pack_connection
 
@@ -528,6 +529,34 @@ async def tool_tiers(
         skipped.pop("outward_skip_spec", None)
         tiers.add(_tier(skipped))
     return frozenset(tiers)
+
+
+async def deletes_or_irreversible(
+    db: AsyncSession, *, tenant_id: uuid.UUID, connection: str, tool: str
+) -> bool:
+    """Whether the connection's tool deletes or cannot be undone, whatever
+    tier its calls end up at: its config's `destructive_tools` or
+    `irreversible_tools` names it, or its listed annotations say
+    `destructiveHint`. Independent of the tier ranking, under which outward
+    hides a deleting tier. The config needs no warm listing; with a cold one
+    only the config is read. No learned suggestion is ever made on such a
+    tool: the signal capture skips it (`learning.rule_signals`), and the
+    suggestion path (Task 7) must refuse it too."""
+    from oc8.agent.mcp_pool import warm_tools
+
+    row = await _manifest_row(db, tenant_id, connection)
+    if row is None:
+        return False
+    cfg = row.config if isinstance(row.config, dict) else {}
+    for key in ("destructive_tools", "irreversible_tools"):
+        named = cfg.get(key)
+        if isinstance(named, list | tuple) and tool in named:
+            return True
+    for listed in warm_tools(row.id) or ():
+        if str(_get(listed, "name")) == tool:
+            annotations = _get(listed, "annotations")
+            return isinstance(annotations, Mapping) and annotations.get("destructiveHint") is True
+    return False
 
 
 def admin_frame_of(dept: m.Department | None) -> Mapping[str, Any] | None:
