@@ -8,8 +8,8 @@ through a partial index. `run_cancellation` is small (one row per stopped
 run), so the index is built inside the transaction, under the same bounded
 lock wait.
 
-Revision ID: 0173
-Revises: 0172
+Revision ID: 0174
+Revises: 0173
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0173"
-down_revision: str | None = "0172"
+revision: str = "0174"
+down_revision: str | None = "0173"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
