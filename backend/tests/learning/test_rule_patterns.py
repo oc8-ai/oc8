@@ -349,3 +349,19 @@ def test_every_declined_bound_must_be_far_enough() -> None:
     declined = [Declined("up_to", Decimal(1900)), Declined("up_to", Decimal(7000))]
     assert blocked(_up_to(3800), declined) is True
     assert blocked(_up_to(3800), declined[:1]) is False
+
+
+def test_approvals_at_or_below_zero_do_not_count_toward_the_minimum() -> None:
+    assert _find(_valued(0, -5, 85)) is None
+
+
+@pytest.mark.parametrize("bad", ["Infinity", "NaN"])
+def test_a_non_finite_approval_is_ignored(bad: str) -> None:
+    assert _find(_valued(100, 200, bad)) is None
+    p = _find(_valued(100, 200, 300, bad))
+    assert p is not None and p.bound == Decimal("300") and p.evidence.approved == 3
+
+
+def test_a_non_finite_rejection_suggests_nothing() -> None:
+    assert _find([*_valued(100, 200, 300), _sig("rejected", "NaN")]) is None
+    assert _find([*_valued(100, 200, 300), _sig("rejected", "Infinity")]) is None

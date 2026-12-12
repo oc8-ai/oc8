@@ -132,8 +132,11 @@ def _pattern2(
     field = valued[0].value_field
 
     def counts(s: Signal) -> bool:
-        if s.value is None or s.value_field != field:
+        num = _number(s.value)
+        if num is None or not num.is_finite() or s.value_field != field:
             return False
+        if s.decision == "approved" and num <= 0:
+            return False  # no evidence for an upper bound; not a rejection either
         if s.hold == "plain":
             return field == VALUE_EUR_FIELD
         return s.rule_id is not None and s.rule_id in targets and targets[s.rule_id].field == field
