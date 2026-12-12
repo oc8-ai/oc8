@@ -97,9 +97,16 @@ describe("a rule suggestion in the inbox", () => {
     const approve = screen.getByRole("button", { name: "Zustimmen" });
     // Below Approve/Reject, as an action of its own.
     expect(approve.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const proposal = screen.getByText("→ Künftig bis 1.900 € selbstständig, darüber mit Freigabe?");
+    const evidence = screen.getByText("Das wird oft freigegeben: 4× bis 1.940 €");
     expect(
-      screen.getByText("→ Künftig bis 1.900 € selbstständig, darüber mit Freigabe?"),
-    ).toBeInTheDocument();
+      evidence.compareDocumentPosition(proposal) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(evidence.parentElement?.querySelector("[aria-hidden=true]")).toHaveTextContent("💡");
+    expect(screen.queryByText("💡 Vorschlag aus deinen Freigaben")).toBeNull();
+    expect(
+      screen.getByRole("group", { name: "💡 Vorschlag aus deinen Freigaben" }),
+    ).toContainElement(accept);
     // Approving decides the card only: no always-allow, no rule.
     fireEvent.click(approve);
     fireEvent.click(screen.getByRole("button", { name: "Ja, zustimmen" }));

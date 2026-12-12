@@ -13,6 +13,10 @@ export interface SuggestionText {
   heading: string;
   evidence: string;
   proposal: string;
+  /** The approval card's one line on what was approved, everyone's
+   *  approvals counted (so no "du"). Without its 💡: the card shows that
+   *  apart, hidden from screen readers. */
+  shortEvidence: string;
   /** Empty when nobody is counted. */
   approvers: string;
 }
@@ -59,6 +63,21 @@ export function suggestionText(
     evidence += t(", never rejected", ", nie abgelehnt");
   }
 
+  const shortEvidence =
+    s.pattern === "up_to" && s.highestApproved !== null
+      ? t("Often approved: {n} up to {v}", "Das wird oft freigegeben: {n} bis {v}")
+          .replace("{n}", times(s.approved))
+          .replace("{v}", value(s.highestApproved, s, lang))
+      : s.rejected === 0
+        ? t(
+            "Often approved: {n}, never rejected",
+            "Das wird oft freigegeben: {n}, nie abgelehnt",
+          ).replace("{n}", times(s.approved))
+        : t("Often approved: {n}", "Das wird oft freigegeben: {n}").replace(
+            "{n}",
+            times(s.approved),
+          );
+
   let proposal: string;
   if (s.pattern !== "up_to" || s.bound === null) {
     proposal = t("→ From now on on its own?", "→ Künftig selbstständig?");
@@ -86,6 +105,7 @@ export function suggestionText(
     heading: t("💡 Suggestion from your approvals", "💡 Vorschlag aus deinen Freigaben"),
     evidence: `${what}: ${evidence}`,
     proposal,
+    shortEvidence,
     approvers,
   };
 }

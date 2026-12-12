@@ -453,14 +453,17 @@ export function useDeclineRuleSuggestion(agentId: string) {
 
 /** The suggestion an approval card shows, kept once the person starts on
  *  it: accepting or declining refetches the approvals, whose row then
- *  carries none, and the result must stay readable where it was clicked. */
+ *  carries none, and the result must stay readable where it was clicked.
+ *  A newer suggestion on the row replaces it. */
 export function useKeptSuggestion(live: RuleSuggestion | null | undefined) {
   const [kept, setKept] = useState<RuleSuggestion | null>(null);
-  const suggestion = kept ?? live ?? null;
+  // A different suggestion on the live row wins; the kept one stands in
+  // only while the row carries none (or the same one).
+  const suggestion = kept && (!live || live.id === kept.id) ? kept : (live ?? null);
   return {
     suggestion,
     keep: () => {
-      if (kept === null && suggestion !== null) setKept(suggestion);
+      if (suggestion !== null && kept?.id !== suggestion.id) setKept(suggestion);
     },
   };
 }

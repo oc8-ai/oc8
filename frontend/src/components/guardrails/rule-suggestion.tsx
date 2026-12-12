@@ -337,20 +337,28 @@ export function ApprovalRuleSuggestion({
 }) {
   const t = useT();
   const { lang } = useLang();
-  const headingId = useId();
   const words = suggestionText(suggestion, t, lang === "de" ? "de" : "en");
+  // The heading names the group for screen readers only; what is seen is
+  // what was approved, then the proposal.
   return (
     <div
       role="group"
-      aria-labelledby={headingId}
+      aria-label={words.heading}
       onClickCapture={onEngage}
       className={`rounded-lg border border-border bg-background p-3 text-sm ${className ?? ""}`}
     >
-      <p id={headingId} className="text-xs font-medium text-muted-foreground">
-        {words.heading}
+      <p className="text-xs text-muted-foreground">
+        <span aria-hidden="true">💡 </span>
+        <span>{words.shortEvidence}</span>
       </p>
       <p className="mt-1 font-medium">{words.proposal}</p>
-      <RuleSuggestionActions agentId={agentId} suggestion={suggestion} compact />
+      {/* Keyed: a newer suggestion starts with fresh actions. */}
+      <RuleSuggestionActions
+        key={suggestion.id}
+        agentId={agentId}
+        suggestion={suggestion}
+        compact
+      />
     </div>
   );
 }

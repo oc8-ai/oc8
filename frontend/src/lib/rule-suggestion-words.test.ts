@@ -49,6 +49,19 @@ const ALWAYS: RuleSuggestion = {
 };
 
 describe("suggestionText", () => {
+  it("words the card's short evidence, without the bulb (the card hides it from readers)", () => {
+    expect(suggestionText(UP_TO, t_de, "de").shortEvidence).toBe(
+      "Das wird oft freigegeben: 4× bis 1.940 €",
+    );
+    expect(suggestionText(UP_TO, t_en, "en").shortEvidence).toBe("Often approved: 4× up to €1,940");
+    expect(suggestionText(ALWAYS, t_de, "de").shortEvidence).toBe(
+      "Das wird oft freigegeben: 6×, nie abgelehnt",
+    );
+    expect(suggestionText(ALWAYS, t_en, "en").shortEvidence).toBe(
+      "Often approved: 6×, never rejected",
+    );
+  });
+
   it("words the spec's example in German", () => {
     const s = suggestionText(UP_TO, t_de, "de");
     expect(s.heading).toBe("💡 Vorschlag aus deinen Freigaben");

@@ -127,8 +127,9 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   // refreshes, so once decided the card reads its row from that status's
   // list: the suggestion this very decision reached arrives there (the
   // live `agent.rule_suggestion` event refetches the approvals).
+  const may = useMay();
   const decidedList = useApprovals(status ?? "pending", {
-    enabled: status !== null && approval.agentId != null,
+    enabled: status !== null && approval.agentId != null && may("approval:view"),
   });
   const decidedRow =
     status !== null ? decidedList.data?.find((a) => a.id === approval.id) : undefined;

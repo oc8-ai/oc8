@@ -5618,6 +5618,15 @@ msgstr ""
 msgid "Office"
 msgstr ""
 
+msgid "Often approved: {n}"
+msgstr ""
+
+msgid "Often approved: {n} up to {v}"
+msgstr ""
+
+msgid "Often approved: {n}, never rejected"
+msgstr ""
+
 msgid "ok"
 msgstr ""
 

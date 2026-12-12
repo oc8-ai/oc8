@@ -10,6 +10,10 @@ const state = vi.hoisted(() => ({
   // The decided list a decided card reads its suggestion from.
   decided: [] as Approval[],
   listed: [] as { status: string; enabled: boolean | undefined }[],
+  mayView: true,
+}));
+vi.mock("@/lib/governance-hooks", () => ({
+  useMay: () => (key: string) => key === "approval:view" && state.mayView,
 }));
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
 vi.mock("@/lib/api", async (orig) => {
@@ -281,6 +285,7 @@ describe("HeldCallCard: the rule suggestion", () => {
     state.standing = { seats: [], decidesEverywhere: true };
     state.decided = [];
     state.listed = [];
+    state.mayView = true;
     api.get.mockReset().mockResolvedValue([]);
     api.post.mockReset();
   });
@@ -293,10 +298,57 @@ describe("HeldCallCard: the rule suggestion", () => {
     expect(before(screen.getByRole("button", { name: "Verwerfen" }), accept)).toBe(true);
     expect(screen.getByRole("button", { name: "Grenze ändern" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Nein, nicht vorschlagen" })).toBeInTheDocument();
-    // A labelled block of its own.
+    // A labelled block of its own; the heading is its name only.
+    const group = screen.getByRole("group", { name: "💡 Vorschlag aus deinen Freigaben" });
+    expect(group).toContainElement(accept);
+    expect(screen.queryByText("💡 Vorschlag aus deinen Freigaben")).toBeNull();
+  });
+
+  it("says first what was approved, the bulb hidden from readers", () => {
+    renderCard({ ...base, ruleSuggestion: UP_TO_SUGGESTION });
+    const evidence = screen.getByText("Das wird oft freigegeben: 4× bis 1.940 €");
+    expect(before(evidence, screen.getByText(PROPOSAL))).toBe(true);
+    const bulb = evidence.parentElement?.querySelector("[aria-hidden=true]");
+    expect(bulb).toHaveTextContent("💡");
+  });
+
+  it("words an always suggestion as never rejected", () => {
+    renderCard({
+      ...base,
+      ruleSuggestion: {
+        ...UP_TO_SUGGESTION,
+        pattern: "always",
+        bound: null,
+        approved: 6,
+        rejected: 0,
+        highestApproved: null,
+        lowestRejected: null,
+      },
+    });
+    expect(screen.getByText("Das wird oft freigegeben: 6×, nie abgelehnt")).toBeInTheDocument();
+  });
+
+  it("shows a newer suggestion over the one kept", () => {
+    const view = renderCard({ ...base, ruleSuggestion: UP_TO_SUGGESTION });
+    // Clicking into the block keeps it...
+    fireEvent.click(screen.getByRole("button", { name: "Grenze ändern" }));
+    // ...until another one arrives for the card.
+    view.rerenderCard({
+      ...base,
+      ruleSuggestion: { ...UP_TO_SUGGESTION, id: "s-2", bound: 5000, highestApproved: 5200 },
+    });
     expect(
-      screen.getByRole("group", { name: "💡 Vorschlag aus deinen Freigaben" }),
-    ).toContainElement(accept);
+      screen.getByText("→ Künftig bis 5.000 € selbstständig, darüber mit Freigabe?"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(PROPOSAL)).toBeNull();
+    // Its actions start afresh: the old one's limit field is gone.
+    expect(screen.queryByLabelText("Neue Grenze")).toBeNull();
+  });
+
+  it("asks no decided list without approval:view", () => {
+    state.mayView = false;
+    renderCard({ ...base, status: "approved" });
+    expect(state.listed.every((l) => !l.enabled)).toBe(true);
   });
 
   it("shows nothing without a suggestion", () => {
