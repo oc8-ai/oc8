@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.components import COMPONENT_CATALOG, PROPS_SHAPE
+from oc8.agent.components import COMPONENT_CATALOG, PROPS_SHAPE, USE_FOR
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     RENDER_COMPONENT,
@@ -1742,6 +1742,22 @@ _MINIMAL_PROPS: dict[str, dict[str, Any]] = {
     "status_cards": {"cards": [{"tone": "ok", "title": "x"}]},
     "progress_bars": {"rows": [{"label": "a", "value": 1}]},
     "steps_flow": {"steps": [{"title": "a"}]},
+    "callout": {"body": "x"},
+    "key_value": {"items": [{"label": "a", "value": "1"}]},
+    "stat_tiles": {"tiles": [{"label": "a", "value": "1"}]},
+    "checklist": {"items": ["a"]},
+    "timeline": {"events": [{"date": "1.1.", "title": "a"}]},
+    "comparison": {"options": [{"name": "a"}, {"name": "b"}]},
+    "cards_grid": {"cards": [{"title": "a"}]},
+    "tabs": {"sections": [{"title": "a", "body": "x"}]},
+    "accordion": {"sections": [{"title": "a", "body": "x"}]},
+    "code": {"code": "x = 1"},
+    "diff": {"before": "a", "after": "b"},
+    "pie_chart": {"labels": ["a"], "values": [1]},
+    "quote": {"text": "x"},
+    "divider": {},
+    "image": {"url": "https://example.com/a.png"},
+    "tree": {"root": {"title": "a", "children": [{"title": "b"}]}},
 }
 
 
@@ -1773,9 +1789,9 @@ def test_render_component_declares_the_props_it_takes() -> None:
     dumped = json.dumps(RENDER_COMPONENT.parameters)
     for unsupported in ("oneOf", "anyOf", "allOf", "$ref", "$defs"):
         assert unsupported not in dumped
-    # The description says which fields belong to which layout.
+    # The description says which fields belong to which layout, and when.
     for key, shape in PROPS_SHAPE.items():
-        assert f"{key}: {shape}" in RENDER_COMPONENT.description
+        assert f"{key} ({USE_FOR[key]}): {shape}" in RENDER_COMPONENT.description
 
 
 def test_render_component_is_not_asked_for_a_single_figure() -> None:
@@ -1793,10 +1809,10 @@ def test_render_component_is_not_asked_for_a_single_figure() -> None:
 
 def test_render_component_stays_small() -> None:
     """Sent with every request of every agent. Raised from 2000 when the four
-    rich-answer layouts (document, status_cards, progress_bars, steps_flow)
-    joined the catalogue (agent-control spec §7)."""
+    rich-answer layouts joined the catalogue, and to 6000 for the shared
+    display toolkit (agent-control spec §7)."""
     size = len(RENDER_COMPONENT.description) + len(json.dumps(RENDER_COMPONENT.parameters))
-    assert size < 3000, size
+    assert size < 6000, size
 
 
 @pytest.mark.asyncio
@@ -1932,9 +1948,14 @@ async def test_render_component_takes_the_shapes_models_send(app_session: Any) -
     assert table.rendered_component is not None
     assert table.rendered_component["props"] == {
         "title": "",
-        "columns": [{"key": "Agent", "label": "Agent"}, {"key": "Runs", "label": "Runs"}],
+        "columns": [
+            {"key": "Agent", "label": "Agent", "align": "left", "format": "text"},
+            {"key": "Runs", "label": "Runs", "align": "left", "format": "text"},
+        ],
         "rows": [{"Agent": "Sales", "Runs": "3"}, {"Agent": "Ops", "Runs": "5"}],
         "caption": None,
+        "sortable": True,
+        "row_tones": [],
     }
     assert table.output == "Rendered the 'data_table' card for the human."
 

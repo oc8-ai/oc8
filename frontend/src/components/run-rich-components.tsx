@@ -43,7 +43,7 @@ export type Tone = "ok" | "warn" | "info" | "error";
 
 // Fixed classes per tone; the colours are theme tokens (styles.css,
 // --tone-*), so light and dark each get theirs.
-const TONES: Record<Tone, { card: string; pill: string }> = {
+export const TONES: Record<Tone, { card: string; pill: string }> = {
   ok: {
     card: "bg-[var(--tone-ok-bg)]",
     pill: "text-[var(--tone-ok-fg)] bg-[var(--tone-ok-pill)]",
@@ -312,6 +312,35 @@ export function ProgressBars({ props }: Props) {
   );
 }
 
+/** The connector from one box to the row of boxes below it: an arrow for a
+ *  single child, a bracket fanning out to each for several. The bracket
+ *  reaches the middle of the outermost columns. */
+export function FanConnector({ count }: { count: number }) {
+  if (count <= 1)
+    return (
+      <div className="flex justify-center py-1 text-muted-foreground" aria-hidden>
+        <ArrowDown className="size-4" />
+      </div>
+    );
+  const edge = `${50 / count}%`;
+  return (
+    <div className="relative h-5" aria-hidden>
+      <span className="absolute left-1/2 top-0 h-2.5 w-px bg-muted-foreground/50" />
+      <span
+        className="absolute top-2.5 h-px bg-muted-foreground/50"
+        style={{ left: edge, right: edge }}
+      />
+      {Array.from({ length: count }, (_, i) => (
+        <span
+          key={i}
+          className="absolute top-2.5 h-2.5 w-px bg-muted-foreground/50"
+          style={{ left: `${((i + 0.5) / count) * 100}%` }}
+        />
+      ))}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- steps flow
 
 function FlowArrow() {
@@ -354,9 +383,14 @@ export function StepsFlow({ props }: Props) {
       </ol>
       {branches.length > 0 && (
         <>
-          <FlowArrow />
+          <div className="hidden sm:block">
+            <FanConnector count={branches.length} />
+          </div>
+          <div className="sm:hidden">
+            <FanConnector count={1} />
+          </div>
           <div
-            className={cn("grid gap-2.5", branches.length > 1 && "sm:grid-cols-2")}
+            className="grid gap-2.5 sm:auto-cols-fr sm:grid-flow-col"
             role="list"
             aria-label={t("Outcomes", "Ausgänge")}
           >

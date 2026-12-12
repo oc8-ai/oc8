@@ -17,6 +17,11 @@ from oc8.agent.components import (
 )
 
 
+def _key_label(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Columns as key and label only (format and align have their own test)."""
+    return [{"key": c["key"], "label": c["label"]} for c in columns]
+
+
 def test_record_card_is_in_the_catalog() -> None:
     assert COMPONENT_CATALOG["record_card"] is RecordCardProps
 
@@ -26,7 +31,7 @@ def test_data_table_is_in_the_catalog() -> None:
 
 
 def test_bar_and_line_chart_are_in_the_catalog() -> None:
-    assert COMPONENT_CATALOG["bar_chart"] is ChartProps
+    assert issubclass(COMPONENT_CATALOG["bar_chart"], ChartProps)
     assert COMPONENT_CATALOG["line_chart"] is ChartProps
 
 
@@ -111,7 +116,7 @@ def test_data_table_accepts_plain_string_columns() -> None:
     props = DataTableProps.model_validate(
         {"title": "Angebote", "columns": ["Kunde", {"key": "sum", "label": "Summe"}]}
     )
-    assert props.model_dump()["columns"] == [
+    assert _key_label(props.model_dump()["columns"]) == [
         {"key": "Kunde", "label": "Kunde"},
         {"key": "sum", "label": "Summe"},
     ]
@@ -216,7 +221,7 @@ def test_data_table_zips_array_rows_with_the_keys_of_object_columns() -> None:
         },
     )
     dumped = props.model_dump()
-    assert dumped["columns"] == [
+    assert _key_label(dumped["columns"]) == [
         {"key": "c", "label": "Kunde"},
         {"key": "Summe", "label": "Summe"},
         {"key": "n", "label": "n"},
@@ -307,7 +312,7 @@ def test_numeric_headings_and_labels_become_text() -> None:
         {"columns": [2024, {"key": 2025, "label": 2025}], "rows": [[1, 2], {"2024": 3}]},
     )
     dumped = props.model_dump()
-    assert dumped["columns"] == [
+    assert _key_label(dumped["columns"]) == [
         {"key": "2024", "label": "2024"},
         {"key": "2025", "label": "2025"},
     ]
@@ -446,3 +451,168 @@ def test_a_steps_flow_takes_plain_text_steps_and_tinted_branches() -> None:
     ]
     assert [b["tone"] for b in dumped["branches"]] == ["ok", "warn"]
     assert ignored == ["branches[].x"]
+
+
+# --- the shared display toolkit (agent-control spec §7, follow-up)
+
+_VALID: dict[str, dict[str, Any]] = {
+    "callout": {"tone": "warning", "title": "Achtung", "body": "**Vor** dem Lauf klären."},
+    "key_value": {"groups": [{"title": "Odoo", "items": {"Modell": "helpdesk.ticket"}}]},
+    "stat_tiles": {"tiles": [{"label": "Umsatz", "value": "600.000 €", "delta": "+12 %"}]},
+    "checklist": {"items": ["Zugang", {"text": "Regeln", "state": "blocked", "note": "fehlt"}]},
+    "timeline": {"events": [{"date": "2026-12-01", "title": "Start", "tone": "success"}]},
+    "comparison": {
+        "options": [{"name": "A", "pros": ["schnell"], "recommended": True}, {"name": "B"}]
+    },
+    "cards_grid": {
+        "cards": [{"title": "OPI", "badges": ["aktiv"], "link": {"kind": "agent", "id": "a-1"}}]
+    },
+    "tabs": {"sections": [{"title": "Kurz", "body": "x"}]},
+    "accordion": {
+        "sections": [
+            {"title": "Details", "component": {"component_key": "quote", "props": {"text": "q"}}}
+        ]
+    },
+    "code": {"code": "SELECT 1", "language": "sql", "filename": "q.sql"},
+    "diff": {"patch": "--- a\n+++ b\n-x\n+y"},
+    "pie_chart": {"labels": ["A", "B"], "values": [3, 1], "donut": True},
+    "quote": {"text": "Wer misst, misst Mist.", "source": "Volksmund"},
+    "divider": {"label": "Anhang"},
+    "image": {"file_id": "00000000-0000-4000-8000-000000000001", "alt": "Diagramm"},
+    "tree": {
+        "root": {
+            "title": "Du privat",
+            "children": [{"title": "Holding", "tone": "warn", "children": ["OPaaS", "Ginkgo"]}],
+        },
+        "footnote": [{"title": "Später zusätzlich", "tone": "muted"}],
+        "caption": "Angestrebte Struktur",
+    },
+}
+
+
+@pytest.mark.parametrize("key", sorted(_VALID))
+def test_every_toolkit_layout_accepts_its_documented_shape(key: str) -> None:
+    props, ignored = validate_props(key, _VALID[key])
+    assert ignored == []
+    assert props.model_dump(mode="json")
+
+
+def test_every_toolkit_layout_has_a_valid_example_here() -> None:
+    new = set(COMPONENT_CATALOG) - {
+        "record_card", "data_table", "bar_chart", "line_chart",
+        "document", "status_cards", "progress_bars", "steps_flow",
+    }  # fmt: skip
+    assert new == set(_VALID)
+
+
+@pytest.mark.parametrize(
+    ("key", "props"),
+    [
+        ("callout", {"title": "no body"}),
+        ("key_value", {"title": "nothing"}),
+        ("stat_tiles", {"tiles": [{"label": "x"}] * 9}),
+        ("checklist", {"items": []}),
+        ("comparison", {"options": [{"name": "only one"}]}),
+        ("cards_grid", {"cards": [{"title": "x", "link": {"kind": "agent", "id": "../../etc"}}]}),
+        ("tabs", {"sections": [{"title": "empty"}]}),
+        (
+            "tabs",
+            {"sections": [{"title": "t", "component": {"component_key": "tabs", "props": {}}}]},
+        ),
+        (
+            "tabs",
+            {"sections": [{"title": "t", "component": {"component_key": "nope", "props": {}}}]},
+        ),
+        ("code", {"code": "x", "language": "js<script>"}),
+        ("diff", {"before": "only before"}),
+        ("pie_chart", {"labels": ["a", "b"], "values": [1]}),
+        ("pie_chart", {"labels": ["a"], "values": [-1]}),
+        ("image", {"url": "javascript:alert(1)"}),
+        ("image", {"url": "http://plain.example/a.png"}),
+        ("image", {"file_id": "../secret"}),
+        ("image", {}),
+        ("tree", {"root": {"title": "r", "children": [{"title": str(i)} for i in range(7)]}}),
+        (
+            "tree",
+            {
+                "root": {
+                    "title": "0",
+                    "children": [
+                        {
+                            "title": "1",
+                            "children": [
+                                {
+                                    "title": "2",
+                                    "children": [
+                                        {
+                                            "title": "3",
+                                            "children": [
+                                                {"title": "4", "children": [{"title": "5"}]}
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            },
+        ),
+        ("quote", {"text": "x" * 4001}),
+    ],
+)
+def test_toolkit_props_out_of_bounds_are_refused(key: str, props: dict[str, Any]) -> None:
+    with pytest.raises(ComponentPropsError):
+        validate_props(key, props)
+
+
+def test_a_giant_payload_is_refused_before_validation() -> None:
+    with pytest.raises(ComponentPropsError, match="too large"):
+        validate_props("callout", {"body": "x", "junk": "y" * 60_000})
+
+
+def test_nested_components_are_validated_and_normalised() -> None:
+    props, _ = validate_props(
+        "tabs",
+        {
+            "sections": [
+                {"label": "A", "component": {"component_key": "callout", "props": {"text": "n"}}}
+            ]
+        },
+    )
+    section = props.model_dump()["sections"][0]
+    assert section["title"] == "A"
+    assert section["component"]["props"] == {"tone": "info", "title": None, "body": "n"}
+
+
+def test_table_columns_take_format_alignment_and_row_tones() -> None:
+    props, _ = validate_props(
+        "data_table",
+        {
+            "columns": [
+                {"key": "n", "label": "Name"},
+                {"key": "b", "label": "Betrag", "format": "Currency", "align": "right"},
+                {"key": "s", "label": "Status", "format": "sparkle"},
+            ],
+            "rows": [{"n": "A", "b": 12.5, "s": "offen"}],
+            "row_tones": ["warning", None],
+        },
+    )
+    dumped = props.model_dump()
+    assert [(c["format"], c["align"]) for c in dumped["columns"]] == [
+        ("text", "left"),
+        ("currency", "right"),
+        ("text", "left"),
+    ]
+    assert dumped["row_tones"] == ["warn", None]
+    assert dumped["sortable"] is True
+
+
+def test_markup_stays_text_in_every_field() -> None:
+    props, _ = validate_props(
+        "cards_grid",
+        {"cards": [{"title": "<img src=x onerror=alert(1)>", "body": "<script>x</script>"}]},
+    )
+    card = props.model_dump()["cards"][0]
+    assert card["title"] == "<img src=x onerror=alert(1)>"
+    assert card["body"] == "<script>x</script>"

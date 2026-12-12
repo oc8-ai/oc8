@@ -1451,6 +1451,9 @@ msgstr ""
 msgid "Block publishing"
 msgstr ""
 
+msgid "blocked"
+msgstr ""
+
 msgid "Browse content →"
 msgstr ""
 
@@ -1878,6 +1881,9 @@ msgid "Completed"
 msgstr ""
 
 msgid "Complexity router — picks among the tier models you configure (fast / balanced / strong)."
+msgstr ""
+
+msgid "Con"
 msgstr ""
 
 msgid "Condense this conversation into a decision record."
@@ -4148,6 +4154,9 @@ msgstr ""
 msgid "Image"
 msgstr ""
 
+msgid "Image not available."
+msgstr ""
+
 msgid "Import"
 msgstr ""
 
@@ -5933,6 +5942,9 @@ msgstr ""
 msgid "Only: {tools}"
 msgstr ""
 
+msgid "open"
+msgstr ""
+
 msgid "Open"
 msgstr ""
 
@@ -6414,6 +6426,9 @@ msgid "Previous version"
 msgstr ""
 
 msgid "Price updated"
+msgstr ""
+
+msgid "Pro"
 msgstr ""
 
 msgid "Problems"

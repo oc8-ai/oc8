@@ -307,7 +307,7 @@ def test_mission_guides_the_rich_answer_components() -> None:
     they help and stays prose otherwise, and uses what was attached with @."""
     from oc8.agent.assistant import _MISSION
 
-    for key in ("render_component", "document", "status_cards", "progress_bars", "steps_flow"):
+    for key in ("render_component", "document", "status_cards", "stat_tiles", "tree", "callout"):
         assert key in _MISSION
     assert "a short answer stays a sentence" in _MISSION
     assert "points at something with @" in _MISSION

@@ -32,6 +32,7 @@ from oc8.agent import view_images
 from oc8.agent.components import (
     COMPONENT_CATALOG,
     PROPS_SHAPE,
+    USE_FOR,
     ComponentPropsError,
     left_out_note,
     validate_props,
@@ -939,23 +940,70 @@ SEARCH_MEMORY = NeutralTool(
 
 _TEXT = {"type": "string"}
 _OBJECTS = {"type": "array", "items": {"type": "object"}}
+_TEXTS = {"type": "array", "items": _TEXT}
+_NUMBER = {"type": "number"}
+_BOOL = {"type": "boolean"}
+#: Every layout's fields in one flat object, not a oneOf per layout (see
+#: _BUILDER_OPERATION for why); which belong to which is in the description.
+#: `oc8.agent.components` enforces it, and takes the near-misses models send.
+#: A field not named here is text.
+_PROP_TYPES: dict[str, dict[str, Any]] = {
+    "fields": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {"label": _TEXT, "value": _TEXT},
+            "required": ["label", "value"],
+        },
+    },
+    "series": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {"name": _TEXT, "values": {"type": "array", "items": _NUMBER}},
+            "required": ["name", "values"],
+        },
+    },
+    "labels": _TEXTS,
+    "values": {"type": "array", "items": _NUMBER},
+    "row_tones": _TEXTS,
+    "root": {"type": "object"},
+    "max": _NUMBER,
+    "donut": _BOOL,
+    "stacked": _BOOL,
+    "sortable": _BOOL,
+    **{
+        name: _OBJECTS
+        for name in (
+            "columns",
+            "rows",
+            "cards",
+            "steps",
+            "branches",
+            "items",
+            "groups",
+            "tiles",
+            "events",
+            "options",
+            "sections",
+            "footnote",
+        )
+    },
+}
 RENDER_COMPONENT = NeutralTool(
     name="render_component",
     description=(
-        "Show the person a table, a chart or a record card in the chat. For "
-        "a table with several rows, a chart, or one record they will want to "
-        "look at (a deal, a ticket, an order) -- use it instead of a markdown "
-        "table. Also: document for a text they will copy (a prompt, a draft), "
-        "status_cards for 2-4 outcomes side by side, progress_bars for "
-        "amounts on one scale, steps_flow for a plan or process. A single "
-        "figure or a one-line fact is answered in plain text, without this "
-        "tool; an explanation stays prose. `props` per component_key, "
-        "optional ones in brackets -- "
-        + "; ".join(f"{key}: {shape}" for key, shape in PROPS_SHAPE.items())
-        + ". Only use data you already obtained through a real tool call "
-        "earlier in this conversation -- never invent or reuse stale values, "
-        "and never claim you rendered a component or fetched fresh data "
-        "unless you actually did so this turn."
+        "Show structured content in the chat (and the agent's Live view) as a "
+        "component instead of prose: a list of records, figures, a plan, a "
+        "comparison, a structure, a text to copy. A single figure, a one-line "
+        "fact or an explanation stays plain text. Never repeat a component's "
+        "content as text. Layouts as `key (use for): props`, optional ones in "
+        "brackets, md = markdown -- "
+        + "; ".join(f"{key} ({USE_FOR[key]}): {shape}" for key, shape in PROPS_SHAPE.items())
+        + ". Only use data you already obtained through a real tool call or "
+        "from the conversation -- never invent or reuse stale values, and never "
+        "claim you rendered a component or fetched fresh data unless you "
+        "actually did so this turn."
     ),
     parameters={
         "type": "object",
@@ -966,47 +1014,13 @@ RENDER_COMPONENT = NeutralTool(
                 # the model is given the whole catalogue -- no grant to check.
                 "enum": list(COMPONENT_CATALOG),
             },
-            # Every layout's fields in one flat object, not a oneOf per
-            # layout (see _BUILDER_OPERATION for why); which belong to which
-            # is in the description. `oc8.agent.components` enforces it, and
-            # takes the near-misses models send.
             "props": {
                 "type": "object",
                 "properties": {
-                    "title": _TEXT,
-                    "subtitle": _TEXT,
-                    "fields": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {"label": _TEXT, "value": _TEXT},
-                            "required": ["label", "value"],
-                        },
-                    },
-                    "link_label": _TEXT,
-                    "link_url": _TEXT,
-                    "columns": {"type": "array", "items": _TEXT},
-                    "rows": _OBJECTS,
-                    "caption": _TEXT,
-                    "body": _TEXT,
-                    "cards": _OBJECTS,
-                    "unit": _TEXT,
-                    "max": {"type": "number"},
-                    "total_label": _TEXT,
-                    "steps": _OBJECTS,
-                    "branches": _OBJECTS,
-                    "labels": {"type": "array", "items": _TEXT},
-                    "series": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": _TEXT,
-                                "values": {"type": "array", "items": {"type": "number"}},
-                            },
-                            "required": ["name", "values"],
-                        },
-                    },
+                    name: _PROP_TYPES.get(name, _TEXT)
+                    for name in sorted(
+                        {f for model in COMPONENT_CATALOG.values() for f in model.model_fields}
+                    )
                 },
             },
         },

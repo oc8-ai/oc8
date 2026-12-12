@@ -77,18 +77,24 @@ function ChartShell({
   title,
   labels,
   series,
+  scale,
   children,
 }: {
   title: string;
   labels: string[];
   series: ChartSeries[];
+  /** What the y axis spans, when it is not `series` (a stacked chart). */
+  scale?: ChartSeries[];
   children: (geo: ReturnType<typeof computeChartGeometry>) => ReactNode;
 }) {
-  const geo = computeChartGeometry(labels, series);
+  const geo = computeChartGeometry(labels, scale ?? series);
   const yTicks = [geo.min, (geo.min + geo.max) / 2, geo.max];
 
   return (
-    <section className="rounded-lg border border-border bg-background/40 p-3 text-sm">
+    <section
+      data-component="chart"
+      className="rounded-2xl border border-border bg-card p-3 text-sm"
+    >
       {title && <div className="mb-2 font-medium">{title}</div>}
       {labels.length === 0 || series.length === 0 ? (
         <div className="py-6 text-center text-xs text-muted-foreground">No data.</div>
@@ -139,10 +145,53 @@ export function BarChart({ props }: { props: Record<string, unknown> }) {
   const title = typeof props.title === "string" ? props.title : "";
   const labels = asLabels(props.labels);
   const series = asSeries(props.series);
+  const stacked = props.stacked === true && series.length > 1;
+  // A stacked chart's scale is each label's total (positive parts, as drawn).
+  const scale: ChartSeries[] = stacked
+    ? [
+        {
+          name: "total",
+          values: labels.map((_, i) =>
+            series.reduce((sum, s) => sum + Math.max(0, s.values[i] ?? 0), 0),
+          ),
+        },
+      ]
+    : series;
 
   return (
-    <ChartShell title={title} labels={labels} series={series}>
+    <ChartShell title={title} labels={labels} series={series} scale={scale}>
       {(geo) => {
+        if (stacked) {
+          const barWidth = geo.stepX * 0.5;
+          return (
+            <>
+              {labels.map((_, i) => {
+                let base = 0;
+                return (
+                  <g key={i}>
+                    {series.map((s, si) => {
+                      const v = Math.max(0, s.values[i] ?? 0);
+                      const top = geo.y(base + v);
+                      const bottom = geo.y(base);
+                      base += v;
+                      return (
+                        <rect
+                          key={si}
+                          data-stack={si}
+                          x={geo.x(i) - barWidth / 2}
+                          y={top}
+                          width={Math.max(barWidth, 1)}
+                          height={Math.max(bottom - top, 0)}
+                          fill={SERIES_COLORS[si % SERIES_COLORS.length]}
+                        />
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </>
+          );
+        }
         const groupWidth = geo.stepX * 0.6;
         const barWidth = groupWidth / Math.max(series.length, 1);
         return (

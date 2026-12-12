@@ -1785,7 +1785,10 @@ async def test_render_component_is_offered_to_the_tenant_assistant_through_the_g
     by_name = {t["name"]: t for t in listed["result"]["tools"]}
     assert "render_component" in by_name
     key_schema = by_name["render_component"]["inputSchema"]["properties"]["component_key"]
-    assert key_schema["enum"] == ["record_card", "data_table", "bar_chart", "line_chart"]
+    from oc8.agent.components import COMPONENT_CATALOG
+
+    assert key_schema["enum"] == list(COMPONENT_CATALOG)
+    assert key_schema["enum"][:4] == ["record_card", "data_table", "bar_chart", "line_chart"]
 
 
 async def test_rendering_a_component_without_any_grant_publishes_a_realtime_event(
