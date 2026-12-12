@@ -177,6 +177,14 @@ describe("when a setting takes effect", () => {
     expect(await screen.findByText(NOW)).toBeInTheDocument();
   });
 
+  it("badges the learning switch on the memory tab as immediate", async () => {
+    await openTab("memory");
+    const sw = await screen.findByRole("switch", { name: "Aus Ergebnissen lernen" });
+    let el: HTMLElement | null = sw;
+    while (el && !within(el).queryByTestId("apply-badge")) el = el.parentElement;
+    expect(el && within(el).getByTestId("apply-badge").textContent).toBe(NOW);
+  });
+
   it("says a new name takes effect at once while renaming", async () => {
     await openTab("overview");
     fireEvent.click(screen.getByTitle("Agent umbenennen"));
