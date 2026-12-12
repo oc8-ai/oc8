@@ -205,6 +205,11 @@ OWN_AUTO = _rule(
     {"connection": "mail", "tool": "mail_draft", "own_action": OWN_ACTION["id"]},
     "auto",
 )
+OWN_APPROVAL = _rule(
+    "oa2",
+    {"connection": "mail", "tool": "mail_draft", "own_action": OWN_ACTION["id"]},
+    "approval",
+)
 DRAFT_APPROVAL = _rule("ga1", {"connection": "mail", "tool": "mail_draft"}, "approval")
 DRAFT_NEVER = _rule("gn1", {"connection": "mail", "tool": "mail_draft"}, "never")
 SEND_RECORD = ("mail_send", {"record_id": 1})
@@ -287,6 +292,17 @@ CASES += [
         ("mail_draft", {"to": "Boss@x.de"}),
         "park",
         offered=True,
+        own_actions=[OWN_ACTION],
+    ),
+    Case(
+        # The call is the own action, and its rule holds it: the card names
+        # the own action and the value it carries.
+        "own_action_approval",
+        [OWN_APPROVAL],
+        ("mail_draft", {**OWN_MATCH, "amount": 250}),
+        "park",
+        offered=True,
+        basic="selbststaendig",
         own_actions=[OWN_ACTION],
     ),
     Case(
@@ -766,7 +782,10 @@ COMPARED: dict[str, Any] = {
         "value": 1940.0,
     },
     "record_over": {"field": {"source": "record", "check_path": CHECK_PATH}, "value": 3240.0},
+    "own_action_approval": {"field": {"source": "capa", "key": "value_eur"}, "value": 250.0},
 }
+#: What each parked case's cards name as the own actions the call is.
+OWN_ACTIONS: dict[str, Any] = {"own_action_approval": [OWN_ACTION["id"]]}
 
 
 @pytest.mark.parametrize("case", _PARKED, ids=[c.id for c in _PARKED])
@@ -786,14 +805,16 @@ async def test_cards_store_the_learning_terms_alike(
     (gateway_card,) = gateway_cards
     assert _learn(engine_card) == _learn(isolated_card) == _learn(gateway_card)
     assert _learn(engine_card)[3] == COMPARED.get(case.id)
+    assert _learn(engine_card)[4] == OWN_ACTIONS.get(case.id)
     assert _learn(engine_card)[1] is True
 
 
 async def _held_rerun_card(
-    app_session: AppSessionFactory, case: Case
+    app_session: AppSessionFactory, case: Case, **context: Any
 ) -> tuple[tuple[str, str] | None, list[dict[str, Any]]]:
     """Re-run `case`'s call after an answered elicitation
-    (`_finish_elicitation`): what it returned and the cards it raised."""
+    (`_finish_elicitation`): what it returned and the cards it raised.
+    `context`: merged into the run's context."""
     from oc8.api.v1 import internal_agent
 
     name, arguments = case.call
@@ -811,6 +832,7 @@ async def _held_rerun_card(
                 "merged": True,
             },
             "clarifications": [{"question": "?", "answer": "ja"}],
+            **context,
         }
         await db.flush()
         loaded_agent, dept, _conn_row, pinned = await internal_agent._load(db, run)
@@ -827,7 +849,9 @@ async def _held_rerun_card(
     return parked, await _cards(app_session, tenant)
 
 
-_RERUN = [c for c in CASES if c.id in {"record_over", "plain_outward_with_amount"}]
+_RERUN = [
+    c for c in CASES if c.id in {"record_over", "plain_outward_with_amount", "own_action_approval"}
+]
 
 
 @pytest.mark.parametrize("case", _RERUN, ids=[c.id for c in _RERUN])
@@ -842,7 +866,67 @@ async def test_the_held_rerun_card_stores_the_learning_terms(
     (isolated_card,) = isolated_cards
     assert _learn(card) == _learn(isolated_card)
     assert _learn(card)[3] == COMPARED[case.id]
+    assert _learn(card)[4] == OWN_ACTIONS.get(case.id)
     assert card["guardrail"]["connection"] == "mail" and card["guardrail"]["tool"] == case.call[0]
+
+
+async def test_a_rerun_that_loses_its_approval_to_a_race_keeps_the_card_terms(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answered call was approved, but a racing request used the
+    approval first (`claim_approval` finds none left): the call parks again,
+    and its card stores the same terms as a card the verdict parked."""
+    from oc8.api.v1 import internal_agent
+
+    async def _gone(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(internal_agent, "claim_approval", _gone)
+    case = next(c for c in CASES if c.id == "plain_outward_with_amount")
+    name, arguments = case.call
+    parked, cards = await _held_rerun_card(
+        app_session, case, resolved_tool_approvals=[_approval(name, arguments)]
+    )
+    assert parked is not None and parked[0] == "waiting_for_approval"
+    (card,) = cards
+    assert card["risk_tier"] == "outward" and card["connection_id"]
+    assert card["guardrail"]["source"] == "basic"
+    assert _learn(card)[3] == COMPARED[case.id]
+    monkeypatch.undo()
+    isolated_cards: list[dict[str, Any]] = []
+    await _isolated(app_session, case, isolated_cards)
+    (isolated_card,) = isolated_cards
+    assert _learn(card) == _learn(isolated_card)
+
+
+async def test_a_held_core_tool_card_names_no_connection_in_the_gateway(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A core tool held at the gateway stores `connection_id: None`, as the
+    engine stores it (`engine._card_connection(core=True)`), even when the
+    run has exactly one connection: no agent rule can name a core tool.
+
+    Today the gateway answers every core tool in its own branches (or its
+    backstop) before a call can be held, so the test lets one through to the
+    generic path and holds it there, pinning the card it would store."""
+    from oc8.agent.control_tools import CONTROL_TOOL_NAMES
+    from oc8.agent.engine import _card_connection
+    from oc8.authz.pdp import Decision, Effect
+
+    def _held(*_a: Any, **_kw: Any) -> Decision:
+        return Decision(Effect.REQUIRE_APPROVAL, "needs approval")
+
+    monkeypatch.setattr("oc8.api.mcp_gateway._authorize", _held)
+    monkeypatch.setattr(
+        "oc8.api.mcp_gateway.CONTROL_TOOL_NAMES", CONTROL_TOOL_NAMES - {"todo_write"}
+    )
+    case = Case("core_held", [], ("todo_write", {"text": "x"}), "park", offered=True)
+    cards: list[dict[str, Any]] = []
+    assert await _gateway(app_session, case, cards=cards) == "park"
+    (card,) = cards
+    assert "connection_id" in card and card["connection_id"] is None
+    assert {"connection_id": card["connection_id"]} == _card_connection(None, core=True)
+    assert "guardrail" not in card
 
 
 async def test_the_card_carries_only_the_one_compared_value(
@@ -925,6 +1009,7 @@ GATEWAY_CASES = [
         "record_over",
         "record_read_not_readonly",
         "own_action_auto",
+        "own_action_approval",
         "own_action_generic_never",
     }
 ]

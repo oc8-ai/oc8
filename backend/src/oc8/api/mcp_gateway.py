@@ -1622,9 +1622,16 @@ async def _call_tool(
                 "arguments": tc.arguments,
                 "run_id": str(run.id),
                 # The call's tier and connection, as the engine stores them
-                # (`engine._card_connection`).
+                # (`engine._card_connection`): None for a core tool, which no
+                # agent rule can name, whatever connection the run has.
                 "risk_tier": call_tier,
-                **({"connection_id": str(conn.id)} if conn is not None else {}),
+                **(
+                    {"connection_id": None}
+                    if is_core_call(tc.name, routed=routed)
+                    else {"connection_id": str(conn.id)}
+                    if conn is not None
+                    else {}
+                ),
                 **({"guardrail": held_by} if held_by is not None else {}),
                 # Every file the call names, where it goes, and -- rendered
                 # once the card is committed -- a preview (`oc8.previews.card`).

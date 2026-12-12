@@ -413,17 +413,15 @@ def _condition_terms(cond: RuleCondition, facts: CallFacts) -> tuple[str, dict[s
 
 
 def _compared(
-    ctx: GuardrailContext,
     verdict: Verdict,
     facts: CallFacts,
     value_eur: float | None,
-    today: dt.date,
+    cond: RuleCondition | None,
 ) -> dict[str, Any] | None:
     """The one value a held call was compared on, for learning from the
-    decision on its card: a matched number condition's field and its fact,
-    or a plain hold's `value_eur`. Nothing else of the call (D1)."""
+    decision on its card: the matched number condition's (`cond`) field and
+    its fact, or a plain hold's `value_eur`. Nothing else of the call (D1)."""
     if verdict.source == "condition":
-        cond = _matched_condition(ctx, verdict, facts, today)
         if cond is None or cond.type != "number":
             return None
         fv = facts.values.get(field_key(cond.field))
@@ -445,11 +443,10 @@ def _compared(
 
 
 def _learning_terms(
-    ctx: GuardrailContext,
     verdict: Verdict,
     facts: CallFacts,
     value_eur: float | None,
-    today: dt.date,
+    cond: RuleCondition | None,
 ) -> dict[str, Any]:
     """What a held call's card keeps for learning from its decision
     (`context["guardrail"]`): the compared value (`_compared`) and the own
@@ -458,7 +455,7 @@ def _learning_terms(
     if verdict.state != "approval":
         return {}
     terms: dict[str, Any] = {}
-    compared = _compared(ctx, verdict, facts, value_eur, today)
+    compared = _compared(verdict, facts, value_eur, cond)
     if compared is not None:
         terms["compared"] = compared
     if facts.own_actions:
@@ -531,21 +528,26 @@ def decide_connection_call(
             attributes=attributes,
         ),
     )
+    # The condition that held the call, read once for the card's sentence
+    # and its compared value.
+    cond = (
+        _matched_condition(ctx, verdict, facts, today)
+        if verdict.source == "condition" and verdict.state == "approval"
+        else None
+    )
     context: dict[str, Any] = {
         "guardrail": {
             "source": verdict.source,
             "rule_id": verdict.rule_id,
             "state": verdict.state,
-            **_learning_terms(ctx, verdict, facts, value_eur, today),
+            **_learning_terms(verdict, facts, value_eur, cond),
         },
         **verdict.context,
     }
     code = _code(verdict)
-    if verdict.source == "condition" and verdict.state == "approval":
-        cond = _matched_condition(ctx, verdict, facts, today)
-        if cond is not None:
-            code, terms = _condition_terms(cond, facts)
-            context.update(terms)
+    if cond is not None:
+        code, terms = _condition_terms(cond, facts)
+        context.update(terms)
     if verdict.state == "never":
         # The denial's terms, as the PDP names its own: which tool on which
         # connection, for the person (`oc8.connections.tool_denied`).

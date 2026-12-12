@@ -1334,7 +1334,10 @@ def _held_call_verdict(
 
     The card's terms are what a parked call's card stores as the other
     runtimes do (`_park_held_call`): its tier, its connection and why it is
-    held (`card_rule.card_guardrail`). Empty unless the call parks.
+    held (`card_rule.card_guardrail`). Given when the call parks and when it
+    runs on an approval, since the caller parks it after all when a racing
+    request used that approval; the caller uses them only when it parks.
+    Empty otherwise.
 
     An answered elicitation re-runs the call on a later /step. It runs NOW, so
     it is decided now, as /tools would decide it, on exactly the `arguments`
@@ -1408,7 +1411,7 @@ def _held_call_verdict(
     if gate.effect == "ask" and verdict != "approve":
         return "park", gate.preview or "", False, card
     if decision.effect is Effect.REQUIRE_APPROVAL or gate.effect == "ask":
-        return "run", decision.reason or gate.preview or "", True, {}
+        return "run", decision.reason or gate.preview or "", True, card
     return "run", "", False, {}
 
 
