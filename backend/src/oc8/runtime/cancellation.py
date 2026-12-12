@@ -550,9 +550,7 @@ async def close_forced_run(
             "run %s: its row is still held; the force sweep closes it", run_id, exc_info=True
         )
         return False
-    await db.execute(
-        sql_text("SELECT set_config('lock_timeout', :t, true)"), {"t": str(previous)}
-    )
+    await db.execute(sql_text("SELECT set_config('lock_timeout', :t, true)"), {"t": str(previous)})
     if row is None or RunState(row.state) in TERMINAL:
         return False
     await _close_forced(db, row, extra=extra)
