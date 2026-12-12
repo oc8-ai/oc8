@@ -703,3 +703,244 @@ async def test_a_decided_suggestion_cannot_be_decided_again(
     assert info.value.code == "not_open"
     assert len(await _events(app_session, o, AUDIT_ACCEPTED)) == 1
     assert await _events(app_session, o, AUDIT_DECLINED) == []
+
+
+# -- fix round 1 ----------------------------------------------------------------------
+
+
+async def _try_accept(
+    app_session: AppSessionFactory,
+    o: Office,
+    row: m.RuleSuggestion,
+    *,
+    delay: float = 0.0,
+    **kwargs: Any,
+) -> tuple[str, Any]:
+    """An accept in a session of its own that holds its locks a moment."""
+    await asyncio.sleep(delay)
+    try:
+        async with app_session(o.tenant) as db:
+            done = await accept_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+                **kwargs,
+            )
+            await asyncio.sleep(0.3)
+            return ("accepted", done.published)
+    except SuggestionRefused as exc:
+        return ("refused", exc.code)
+    except Exception as exc:  # the deadlock this pins
+        return ("error", f"{type(exc).__name__}: {exc}")
+
+
+async def test_an_accept_waits_for_a_publish_that_holds_the_agent(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """A publish (as the card rule's) holds the agent row and supersedes the
+    open suggestion in `after_publish`; the accept waits for the agent first,
+    so the two serialize instead of deadlocking."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+
+    async def _publisher() -> tuple[str, Any]:
+        try:
+            async with app_session(o.tenant) as db:
+                agent = (
+                    await db.execute(
+                        select(m.Agent)
+                        .where(m.Agent.id == o.agent.id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one()
+                agent.guardrails = rule_set(_WIDE)
+                await db.flush()
+                await asyncio.sleep(0.4)
+                await publish_version(db, agent, origin="person")
+                return ("published", None)
+        except Exception as exc:
+            return ("error", f"{type(exc).__name__}: {exc}")
+
+    published, accepted = await asyncio.gather(
+        _publisher(), _try_accept(app_session, o, row, delay=0.1, may_publish=True)
+    )
+    assert published == ("published", None)
+    # The publish superseded the row before the accept could read it.
+    assert accepted == ("refused", "not_open")
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+    assert await _stored(app_session, o) == rule_set(_WIDE)
+
+
+async def test_two_accepts_on_sibling_tiers_serialize(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """The write accept's publish supersedes the outward suggestion on the
+    same tool, which the other accept is deciding: one goes through, the
+    other finds its row decided."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE, tier="outward")
+    rows = {s.tier: s for s in await _suggestions(app_session, o) if s.state == "open"}
+    assert set(rows) == {"write", "outward"}
+
+    results = await asyncio.gather(
+        _try_accept(app_session, o, rows["write"], may_publish=True),
+        _try_accept(
+            app_session,
+            o,
+            rows["outward"],
+            delay=0.05,
+            may_publish=True,
+            outward_acknowledged=True,
+        ),
+    )
+    assert not [r for r in results if r[0] == "error"], results
+    assert sorted(results) == [("accepted", True), ("refused", "not_open")]
+    states = sorted(s.state for s in await _suggestions(app_session, o))
+    assert states == ["accepted", "superseded"]
+
+
+async def test_grenze_aendern_to_the_old_bound_is_refused(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o, row = await _raise_suggestion(app_session, _jobs)
+    async with app_session(o.tenant) as db:
+        with pytest.raises(SuggestionRefused) as info:
+            await accept_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+                may_publish=True,
+                bound=Decimal("500.0"),
+            )
+    assert info.value.code == "bound_invalid"
+    assert info.value.detail == "that is already the bound"
+    assert (await _open_one(app_session, o)).id == row.id
+    assert await _stored(app_session, o) == rule_set(_R1)
+    assert await _events(app_session, o, AUDIT_ACCEPTED) == []
+
+
+async def test_a_lowered_bound_is_audited_as_a_change(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o, row = await _raise_suggestion(app_session, _jobs)
+    accepted = await _accept(app_session, o, row, bound=Decimal(100))
+    assert accepted.rule.conditions[0].value == 100
+    assert accepted.bound_change == (Decimal(500), Decimal(100))
+    [audit] = await _events(app_session, o, AUDIT_ACCEPTED)
+    assert audit.resource["change"] == "change_bound"
+    assert audit.resource["bound"] == {"suggested": "1900", "before": "500", "after": "100"}
+
+
+async def test_raising_a_migrated_bound_makes_it_the_persons(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """No write produces a changed rule with a reserved origin other than
+    `learned`: a raised migrated rule becomes `user`, as a hand edit does."""
+    o = await _office(app_session, rule_set({**_R1, "origin": "migrated"}))
+    await _approve(app_session, o, _jobs, 3, source="condition", rule_id="r1")
+    row = await _open_one(app_session, o)
+    assert row.proposal["change"] == "raise_bound"
+    accepted = await _accept(app_session, o, row, may_publish=True)
+    assert accepted.rule.id == "r1" and accepted.rule.origin == "user"
+    [stored] = parse_guardrails(await _stored(app_session, o), strict=False).rules
+    assert stored.origin == "user" and stored.conditions[0].value == 1900
+
+
+async def test_a_bound_with_more_than_28_integer_digits_is_refused(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 3)
+    row = await _open_one(app_session, o)
+    assert await _refused(app_session, o, row, bound=Decimal("1E+28")) == "bound_invalid"
+    assert await _stored(app_session, o) == rule_set()
+    largest = Decimal("9" * 28)
+    accepted = await _accept(app_session, o, row, bound=largest)
+    assert accepted.rule.conditions[0].value == int("9" * 28)
+    [audit] = await _events(app_session, o, AUDIT_ACCEPTED)
+    assert audit.resource["bound"]["after"] == "9" * 28
+
+
+def test_plain_formats_any_bound() -> None:
+    plain = learned_rule._plain
+    assert plain(Decimal("1E+30")) == "1" + "0" * 30
+    assert plain(Decimal("1.9E+3")) == "1900"
+    assert plain(Decimal("5000.00")) == "5000"
+    assert plain(Decimal("12.50")) == "12.5"
+
+
+async def test_a_kindless_raise_whose_tool_turned_mixed_is_stale(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    listing = [SimpleNamespace(name="mail_draft", parameters={}, annotations=None)]
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
+    kindless = {**_R1, "scope": {"connection": "email", "tool": "mail_draft"}}
+    o = await _office(app_session, rule_set(kindless))
+    await _approve(app_session, o, _jobs, 3, source="condition", rule_id="r1")
+    row = await _open_one(app_session, o)
+    assert row.proposal["change"] == "raise_bound"
+
+    async def _mixed(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset({"write", "outward"})
+
+    # Raising it now would loosen the tool's outward calls too.
+    monkeypatch.setattr(learned_rule, "tool_tiers", _mixed)
+    assert await _refused(app_session, o, row) == "stale"
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+    assert await _stored(app_session, o) == rule_set(kindless)
+
+
+async def test_an_own_action_whose_tool_changed_tier_is_stale(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    o = await _office(app_session)
+    await _approve(
+        app_session, o, _jobs, 5, compared=NO_VALUE, source="own_action", own_actions=["oa_1"]
+    )
+    row = await _open_one(app_session, o)
+    assert (row.own_action, row.tier) == ("oa_1", "write")
+
+    async def _outward(*_: Any, **__: Any) -> str:
+        return "outward"
+
+    monkeypatch.setattr(rule_suggestions, "catalog_tier", _outward)
+    assert await _refused(app_session, o, row) == "stale"
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+    assert await _stored(app_session, o) == rule_set()
+
+
+async def test_a_declined_up_to_comes_back_only_at_twice_the_bound(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 3)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        await decline_suggestion(
+            db,
+            suggestion_id=row.id,
+            agent=await _agent(db, o),
+            member_id=o.editor,
+            token_role="org_admin",
+        )
+    value = {"source": "capa", "key": "value_eur"}
+    await _approve(app_session, o, _jobs, compared={"field": value, "value": 3000.0})
+    assert [s.state for s in await _suggestions(app_session, o)] == ["declined"]
+    await _approve(app_session, o, _jobs, compared={"field": value, "value": 3800.0})
+    again = await _open_one(app_session, o)
+    assert again.bound == Decimal("3800")

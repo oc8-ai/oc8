@@ -73,8 +73,11 @@ person's own call. Accepting needs:
 - for an `outward` suggestion the person's extra tick ("Der Agent schickt
   das dann ohne Rückfrage nach außen.", `outward_acknowledged`). It gates the
   accept only and is never stored as `risk_acknowledged`;
-- a bound ("Grenze ändern") only on an "up to", any positive finite number,
-  above the suggested one too, stored as an int when integral.
+- a bound ("Grenze ändern") only on an "up to", any positive finite number
+  of at most `MAX_BOUND_DIGITS` integer digits, above the suggested one too
+  (or below the person's old bound: audited as `change_bound`), stored as an
+  int when integral; an accept that would change nothing is refused
+  (`bound_invalid`).
 
 The write is its own path, not a save (`validate.parse_for_save` refuses the
 reserved origin `learned` on a new or changed rule), with the save's checks:
@@ -82,7 +85,9 @@ a converted, readable working copy (`not_converted`, `unreadable`: neither
 is ever rewritten); no other rule of the person's naming the action
 (`rule_exists`); for a raise, the person's rule unchanged in the working copy
 (its hash) and still accepted (`stale` otherwise) and not admin-locked
-(`RuleRefused("admin_rule_locked")`); the rule's strict parse,
+(`RuleRefused("admin_rule_locked")`) -- a raised `migrated` or
+`approval_card` rule becomes `user`, as a hand edit makes it; the rule's
+strict parse,
 `rule_misfits`, `own_action_problems` and `validate_for_agent`
 (`RuleRefused`); then the status upsert (`status.upsert_statuses`, which
 checks the rule as `check_rule` does). The row is marked `accepted` with the
@@ -360,7 +365,13 @@ def suggestion_fits(
 # -- accept and decline (writes) ------------------------------------------------------
 
 AUDIT_ACCEPTED: Final = "agent.guardrails.suggestion_accepted"
+#: Reserved origins a raise turns into `user`, as a hand edit does.
+_HAND_EDITED_ORIGINS: Final = frozenset({"migrated", "approval_card"})
 AUDIT_DECLINED: Final = "agent.guardrails.suggestion_declined"
+
+#: The most integer digits a bound may have ("Grenze ändern"): the default
+#: decimal context's precision, so every bound computes and prints exactly.
+MAX_BOUND_DIGITS: Final = 28
 
 #: Why an accept or decline was refused (`SuggestionRefused.code`).
 REFUSAL_CODES: Final = frozenset(
@@ -404,8 +415,10 @@ def _plain(value: Decimal | None) -> str | None:
     `1900.00`."""
     if value is None:
         return None
-    if value == value.to_integral_value():
-        return format(value.quantize(Decimal(1)), "f")
+    integral = value.to_integral_value()
+    if value == integral:
+        # Not `quantize`: it fails past the context's precision.
+        return format(integral, "f")
     return format(value.normalize(), "f")
 
 
@@ -465,25 +478,31 @@ async def _decidable(
     member_id: uuid.UUID,
     token_role: str | None,
 ) -> tuple[m.RuleSuggestion, m.Agent]:
-    """The suggestion row and then the agent row, both locked until the
+    """The agent row and then the suggestion row, both locked until the
     transaction ends; raises `NotEligible` unless the member may edit the
     agent, `SuggestionRefused("not_open")` unless the row is the agent's and
-    open."""
+    open.
+
+    The agent first, as every writer of the agent's rules locks it (the card
+    rule, a publish): a publish holding the agent supersedes suggestion rows
+    in `after_publish`, so taking a suggestion row before the agent would
+    deadlock against it, and against the accept of a sibling tier whose
+    publish supersedes this row."""
     from oc8.approvals.allow_rules import NotEligible
     from oc8.guardrails.card_rule import may_edit_agent
 
-    row = (
-        await db.execute(
-            select(m.RuleSuggestion)
-            .where(m.RuleSuggestion.id == suggestion_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
     locked = (
         await db.execute(
             select(m.Agent)
             .where(m.Agent.id == agent.id, m.Agent.tenant_id == agent.tenant_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    row = (
+        await db.execute(
+            select(m.RuleSuggestion)
+            .where(m.RuleSuggestion.id == suggestion_id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
@@ -584,7 +603,7 @@ async def accept_suggestion(
     if bound is not None:
         if row.pattern != "up_to":
             raise SuggestionRefused("bound_not_allowed")
-        if not bound.is_finite() or bound <= 0:
+        if not bound.is_finite() or bound <= 0 or bound.adjusted() >= MAX_BOUND_DIGITS:
             raise SuggestionRefused("bound_invalid")
     if not agent.guardrails:
         # Rules from before 0164 (`guardrails_of` derives them): writing a set
@@ -611,6 +630,10 @@ async def accept_suggestion(
         if limit is None:
             raise SuggestionRefused("stale", "a raise needs its bound")
         rule = with_raised_bound(person, target, limit)
+        if rule.origin in _HAND_EDITED_ORIGINS:
+            # A changed rule never keeps a reserved origin but `learned`: the
+            # raise is the person's edit, as by hand.
+            rule = rule.model_copy(update={"origin": "user"})
         rules = [rule if r.id == rule.id else r for r in stored.rules]
         bound_change = (target.old_bound, limit)
     else:
@@ -619,6 +642,11 @@ async def accept_suggestion(
         except ValueError as exc:
             raise SuggestionRefused("stale", str(exc)) from exc
         rules = [r for r in stored.rules if r.id != rule.id] + [rule]
+    before = next((r for r in stored.rules if r.id == rule.id), None)
+    if before is not None and before.accepted and rule_hash(before) == rule_hash(rule):
+        # Nothing would change: an accepted row would wait for a publish that
+        # never comes and block the action's suggestions.
+        raise SuggestionRefused("bound_invalid", "that is already the bound")
     after = stored.model_copy(update={"rules": rules})
     index = next(i for i, r in enumerate(after.rules) if r.id == rule.id)
     # The checks `parse_for_save` runs on a new or changed rule.
@@ -652,7 +680,13 @@ async def accept_suggestion(
         "own_action": key.own_action,
         "tier": key.tier,
         "pattern": row.pattern,
-        "change": "raise_bound" if target is not None else "new_rule",
+        "change": (
+            "new_rule"
+            if bound_change is None
+            else "change_bound"
+            if bound_change[1] < bound_change[0]
+            else "raise_bound"
+        ),
         "bound": {
             "suggested": _plain(row.bound),
             "before": _plain(target.old_bound) if target is not None else None,
