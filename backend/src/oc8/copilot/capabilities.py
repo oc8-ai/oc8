@@ -116,6 +116,51 @@ class MissionSet(_Operation):
     mission: str = Field(min_length=1, max_length=10_000)
 
 
+#: How the Copilot names a trigger kind to the person, for the warning that
+#: another kind stays active (`also_active_trigger_kinds`).
+_TRIGGER_KIND_NAMES: dict[str, str] = {
+    "cron": "der Zeitplan",
+    "webhook": "der Webhook",
+    "event": "der Ereignis-Auslöser",
+}
+
+
+async def also_active_trigger_kinds(
+    db: AsyncSession, *, agent_id: uuid.UUID, kind: str
+) -> list[str]:
+    """The kinds of trigger other than `kind` that are switched on for
+    `agent_id` (a Copilot follow-up aside): a new trigger of `kind` would
+    start the agent alongside them."""
+    rows = await db.execute(
+        select(m.Trigger.kind)
+        .where(
+            m.Trigger.agent_id == agent_id,
+            m.Trigger.enabled.is_(True),
+            m.Trigger.chat_session_id.is_(None),
+            m.Trigger.kind.in_(tuple(_TRIGGER_KIND_NAMES)),
+            m.Trigger.kind != kind,
+        )
+        .distinct()
+    )
+    return sorted(rows.scalars().all())
+
+
+def also_active_hint(kinds: list[str]) -> str:
+    """The proposal text's line for `also_active_trigger_kinds`: a fixed
+    sentence per kind, so the dual start is never silent."""
+    if not kinds:
+        return ""
+    # Every name is masculine (der Zeitplan/Webhook/Ereignis-Auslöser): "ihn".
+    warnings = " ".join(
+        f"Achtung: {_TRIGGER_KIND_NAMES[k]} bleibt aktiv \u2013 soll ich ihn abschalten?"
+        for k in kinds
+    )
+    return (
+        f" alsoActive: {', '.join(kinds)} -- the agent's other trigger stays switched on, "
+        f"so both would start it. Tell the person and ask: {warnings}"
+    )
+
+
 class TriggerCreate(_Operation):
     type: Literal["trigger.create"]
     agentId: uuid.UUID

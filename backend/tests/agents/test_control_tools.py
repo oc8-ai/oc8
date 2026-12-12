@@ -3247,3 +3247,69 @@ async def test_an_image_shows_only_a_file_of_its_own_task(app_session: Any) -> N
             outcome = await render(refused)
             assert outcome.output.startswith("ERROR"), outcome.output
             assert outcome.rendered_component is None
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_schedule_says_the_agents_webhook_stays_active(
+    app_session: Any,
+) -> None:
+    """Two kinds of start for one agent are never silent: proposing a
+    schedule for an agent whose webhook is on says that the webhook stays on,
+    and asks whether to switch it off."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        worker = m.Agent(tenant_id=tenant, department_id=assistant.department_id, name="Rep")
+        db.add(worker)
+        await db.flush()
+        db.add(
+            m.Trigger(
+                tenant_id=tenant, agent_id=worker.id, kind="webhook", task_text="t",
+                webhook_token=uuid.uuid4().hex, enabled=True,
+            )
+        )  # fmt: skip
+        await db.flush()
+        operation = {
+            "operation_type": "trigger.create",
+            "payload": {
+                "agentId": str(worker.id),
+                "kind": "cron",
+                "taskText": "Jeden Morgen",
+                "cronExpression": "0 8 * * *",
+            },
+        }
+        outcome = await _propose(db, tenant, assistant, task, operation)
+        assert outcome.output.startswith("Proposal created"), outcome.output
+        assert "alsoActive: webhook" in outcome.output
+        assert "Achtung: der Webhook bleibt aktiv \u2013 soll ich ihn abschalten?" in outcome.output
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_schedule_says_nothing_of_a_switched_off_webhook(
+    app_session: Any,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        worker = m.Agent(tenant_id=tenant, department_id=assistant.department_id, name="Rep")
+        db.add(worker)
+        await db.flush()
+        db.add(
+            m.Trigger(
+                tenant_id=tenant, agent_id=worker.id, kind="webhook", task_text="t",
+                webhook_token=uuid.uuid4().hex, enabled=False,
+            )
+        )  # fmt: skip
+        await db.flush()
+        operation = {
+            "operation_type": "trigger.create",
+            "payload": {
+                "agentId": str(worker.id),
+                "kind": "cron",
+                "taskText": "Jeden Morgen",
+                "cronExpression": "0 8 * * *",
+            },
+        }
+        outcome = await _propose(db, tenant, assistant, task, operation)
+        assert outcome.output.startswith("Proposal created"), outcome.output
+        assert "alsoActive" not in outcome.output

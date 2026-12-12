@@ -5549,10 +5549,26 @@ async def execute_control_tool(
             return ControlOutcome(
                 output=f"ERROR: invalid {operation_type} payload -- check the required fields"
             )
+        hint = ""
+        if operation_type == "trigger.create":
+            # Another kind of trigger left on would start the agent as well:
+            # never silent (the trigger UI asks the same in its dialog).
+            from oc8.copilot.capabilities import also_active_hint, also_active_trigger_kinds
+
+            try:
+                target_agent = uuid.UUID(str(payload.get("agentId")))
+            except ValueError:
+                target_agent = None
+            if target_agent is not None:
+                hint = also_active_hint(
+                    await also_active_trigger_kinds(
+                        db, agent_id=target_agent, kind=str(payload.get("kind", ""))
+                    )
+                )
         return ControlOutcome(
             output=(
                 f"Proposal created ({proposal.id}). A person has to confirm it "
-                "in oc8 before it takes effect."
+                f"in oc8 before it takes effect.{hint}"
             )
         )
 
