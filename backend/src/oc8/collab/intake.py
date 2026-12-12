@@ -38,6 +38,10 @@ from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
 
+#: `Task.payload` key of a handoff task parked because its lead was paused:
+#: the lead's resume starts exactly these (`start_parked_handoffs`).
+PARKED_FOR_PAUSED_LEAD = "parked_for_paused_lead"
+
 
 def brief(handoff: m.Handoff, type_name: str) -> str:
     """The task text a lead is handed. Readable, and complete enough to act on.
@@ -104,6 +108,9 @@ async def route_to_team_lead(
         # lead's resume starts it (`start_parked_handoffs`, under the same
         # `handoff:<id>` key as below, so it starts once).
         task.state = "backlog"
+        # Marked, so the resume starts this task and no other backlog task
+        # of the lead's (one a person put back there on purpose).
+        task.payload = {**(task.payload or {}), PARKED_FOR_PAUSED_LEAD: True}
         await db.flush()
         await record_activity(
             db,
@@ -167,9 +174,10 @@ async def route_to_team_lead(
 
 
 async def start_parked_handoffs(db: AsyncSession, lead: m.Agent) -> list[uuid.UUID]:
-    """Start the handoffs that waited on `lead`'s desk while it was paused
-    (`route_to_team_lead`): its backlog tasks a handoff was routed to. Called on
-    the lead's resume.
+    """Start the handoffs that waited on `lead`'s desk while it was paused:
+    the backlog tasks `route_to_team_lead` parked (`PARKED_FOR_PAUSED_LEAD`)
+    for an accepted handoff, while `lead` still leads the department. Called
+    on the lead's resume from a pause; the marker is cleared as each starts.
 
     Runs under the `handoff:<id>` key the routing would have used, so a second
     resume, or a handoff that already has its run, starts nothing new. Flushes
@@ -181,10 +189,14 @@ async def start_parked_handoffs(db: AsyncSession, lead: m.Agent) -> list[uuid.UU
         await db.execute(
             select(m.Handoff, m.Task)
             .join(m.Task, m.Task.id == m.Handoff.target_task_id)
+            .join(m.Department, m.Department.id == m.Task.department_id)
             .where(
                 m.Task.assigned_agent_id == lead.id,
                 m.Task.state == "backlog",
+                m.Task.payload.has_key(PARKED_FOR_PAUSED_LEAD),
+                m.Handoff.status == "accepted",
                 m.Handoff.target_department_id == m.Task.department_id,
+                m.Department.team_lead_agent_id == lead.id,
             )
             .order_by(m.Handoff.created_at)
         )
@@ -194,6 +206,7 @@ async def start_parked_handoffs(db: AsyncSession, lead: m.Agent) -> list[uuid.UU
     started: list[uuid.UUID] = []
     repo = RunRepository(db)
     for handoff, task in rows:
+        task.payload = {k: v for k, v in task.payload.items() if k != PARKED_FOR_PAUSED_LEAD}
         handoff_type = await db.get(m.HandoffType, handoff.handoff_type_id)
         type_name = handoff_type.name if handoff_type is not None else "Handoff"
         try:

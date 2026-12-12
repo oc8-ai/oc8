@@ -486,6 +486,7 @@ async def test_resuming_a_paused_lead_starts_its_parked_handoff_once(
     async with app_session(tenant) as db:
         task = await db.get(m.Task, task_id)
         assert task is not None and task.state == "in_progress"
+        assert "parked_for_paused_lead" not in task.payload, "started: no longer parked"
     message = await queue.dequeue(timeout=5)
     assert message is not None and message["run_id"] == str(runs[0].id)
     assert await queue.dequeue(timeout=0.5) is None
@@ -665,3 +666,84 @@ async def test_the_budgets_resume_starts_a_handoff_parked_on_its_lead(
     runs = await _runs(app_session, tenant)
     assert [(r.source, r.task_id) for r in runs] == [("handoff", task_id)]
     await queue.close()
+
+
+async def _parked_handoff(
+    app_session: AppSessionFactory, tenant: uuid.UUID
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A handoff routed to a paused lead: (department, lead, task)."""
+    async with app_session(tenant) as db:
+        dept, lead = await _handoff_department(db, tenant, with_lead=True)
+        assert lead is not None
+        apply_lifecycle(lead, "pause")
+        handoff = await _handoff(db, tenant, dept, {"kunde": "Acme"})
+        task_id = await route_to_team_lead(db, handoff, tenant_id=tenant)
+        assert task_id is not None
+        return dept.id, lead.id, task_id
+
+
+async def _resume(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID) -> None:
+    from oc8.agents.pause import set_lifecycle
+
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await set_lifecycle(db, agent, "start", tenant_id=tenant, actor_id=None, category="admin")
+
+
+async def test_resume_leaves_a_backlog_handoff_task_the_pause_did_not_park(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person put the lead's handoff task back in the backlog on purpose:
+    the resume does not start it."""
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: _NoQueue())
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept, lead = await _handoff_department(db, tenant, with_lead=True)
+        assert lead is not None
+        lead_id = lead.id
+        handoff = await _handoff(db, tenant, dept, {"kunde": "Acme"})
+        task = m.Task(
+            tenant_id=tenant, department_id=dept.id, assigned_agent_id=lead.id,
+            title="Handoff: sales.deal.won", state="backlog",
+        )  # fmt: skip
+        db.add(task)
+        await db.flush()
+        handoff.target_task_id = task.id
+        apply_lifecycle(lead, "pause")
+    await _resume(app_session, tenant, lead_id)
+    assert await _runs(app_session, tenant) == []
+
+
+async def test_resume_does_not_start_a_parked_handoff_of_an_agent_no_longer_lead(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: _NoQueue())
+    tenant = uuid.uuid4()
+    dept_id, lead_id, _task_id = await _parked_handoff(app_session, tenant)
+    async with app_session(tenant) as db:
+        dept = await db.get(m.Department, dept_id)
+        assert dept is not None
+        dept.team_lead_agent_id = None
+    await _resume(app_session, tenant, lead_id)
+    assert await _runs(app_session, tenant) == []
+
+
+async def test_starting_an_agent_that_was_not_paused_starts_no_parked_handoff(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a resume from a pause picks parked work up."""
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: _NoQueue())
+    tenant = uuid.uuid4()
+    _dept_id, lead_id, _task_id = await _parked_handoff(app_session, tenant)
+    async with app_session(tenant) as db:
+        lead = await db.get(m.Agent, lead_id)
+        assert lead is not None
+        lead.status, lead.pause_reason, lead.paused_at = "idle", None, None
+    await _resume(app_session, tenant, lead_id)
+    assert await _runs(app_session, tenant) == []
+
+
+class _NoQueue:
+    async def enqueue(self, *, run_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+        raise AssertionError("nothing may be published")

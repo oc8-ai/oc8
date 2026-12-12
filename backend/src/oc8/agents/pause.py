@@ -143,9 +143,10 @@ async def set_lifecycle(
     from oc8.audit import append_event
     from oc8.realtime.emit import publish_agent_status
 
+    was_paused = is_paused(agent)
     apply_lifecycle(agent, action)
     await db.flush()
-    if action == "start":
+    if action == "start" and was_paused:
         # What waited for the resume: a handoff parked on a paused lead.
         from oc8.collab.intake import start_parked_handoffs
 
