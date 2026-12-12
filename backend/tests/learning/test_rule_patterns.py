@@ -60,8 +60,14 @@ def _valued(*values: Any, **kw: Any) -> list[Signal]:
     return [_sig(value=v, days=1 + i * 0.01, **kw) for i, v in enumerate(values)]
 
 
-def _target(old: int = 500, field: Any = VALUE_EUR_FIELD, rule_id: str = "r1") -> dict[str, RaiseTarget]:
-    return {rule_id: RaiseTarget(rule_id=rule_id, rule_hash="h", condition=0, old_bound=Decimal(old), field=field)}
+def _target(
+    old: int = 500, field: Any = VALUE_EUR_FIELD, rule_id: str = "r1"
+) -> dict[str, RaiseTarget]:
+    return {
+        rule_id: RaiseTarget(
+            rule_id=rule_id, rule_hash="h", condition=0, old_bound=Decimal(old), field=field
+        )
+    }
 
 
 def _find(signals: list[Signal], targets: dict[str, RaiseTarget] | None = None) -> Proposal | None:
@@ -69,8 +75,12 @@ def _find(signals: list[Signal], targets: dict[str, RaiseTarget] | None = None) 
 
 
 def _up_to(bound: int) -> Proposal:
-    ev = Evidence(approved=3, rejected=0, highest_approved=Decimal(bound), lowest_rejected=None, approvers={})
-    return Proposal(pattern="up_to", bound=Decimal(bound), field=VALUE_EUR_FIELD, target=None, evidence=ev)
+    ev = Evidence(
+        approved=3, rejected=0, highest_approved=Decimal(bound), lowest_rejected=None, approvers={}
+    )
+    return Proposal(
+        pattern="up_to", bound=Decimal(bound), field=VALUE_EUR_FIELD, target=None, evidence=ev
+    )
 
 
 def _always() -> Proposal:
@@ -132,7 +142,9 @@ def test_a_rejection_older_than_the_window_does_not_block_always() -> None:
 
 
 def test_only_plain_holds_count_for_always() -> None:
-    assert _find([_sig(hold="condition", rule_id="r1", days=1 + i * 0.01) for i in range(5)]) is None
+    assert (
+        _find([_sig(hold="condition", rule_id="r1", days=1 + i * 0.01) for i in range(5)]) is None
+    )
 
 
 def test_an_action_with_values_never_gets_always() -> None:
@@ -163,7 +175,9 @@ def test_the_window_of_pattern_2_is_90_days() -> None:
 
 
 def test_bound_stays_below_the_lowest_rejection() -> None:
-    p = _find([*_valued(1200, 1500, 1940), _sig("rejected", 8500, days=2), _sig("rejected", 9000, days=3)])
+    p = _find(
+        [*_valued(1200, 1500, 1940), _sig("rejected", 8500, days=2), _sig("rejected", 9000, days=3)]
+    )
     assert p is not None
     assert p.bound == Decimal("1900")
     assert p.evidence.lowest_rejected == Decimal("8500")
@@ -309,9 +323,17 @@ def test_nothing_declined_blocks_nothing() -> None:
 
 @pytest.mark.parametrize(
     "declined, new, offered",
-    [(1900, 1900, False), (1900, 3700, False), (1900, 3800, True), (1900, 950, True), (1900, 951, False)],
+    [
+        (1900, 1900, False),
+        (1900, 3700, False),
+        (1900, 3800, True),
+        (1900, 950, True),
+        (1900, 951, False),
+    ],
 )
-def test_a_declined_up_to_comes_back_only_at_a_factor_of_two(declined: int, new: int, offered: bool) -> None:
+def test_a_declined_up_to_comes_back_only_at_a_factor_of_two(
+    declined: int, new: int, offered: bool
+) -> None:
     assert blocked(_up_to(new), [Declined("up_to", Decimal(declined))]) is not offered
 
 

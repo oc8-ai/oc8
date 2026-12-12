@@ -121,10 +121,12 @@ def _evidence(approved: Sequence[Signal], rejected: Sequence[Signal]) -> Evidenc
 
 def _pattern2(
     signals: Sequence[Signal], now: dt.datetime, targets: Mapping[str, RaiseTarget]
-) -> Proposal | None | Literal[False]:
+) -> Proposal | Literal[False] | None:
     """A proposal, None for "ambiguous, suggest nothing", False for "no pattern 2"."""
     w2 = [s for s in signals if now - s.decided_at <= PATTERN2_WINDOW]
-    valued = sorted((s for s in w2 if _usable(_number(s.value))), key=lambda s: s.decided_at, reverse=True)
+    valued = sorted(
+        (s for s in w2 if _usable(_number(s.value))), key=lambda s: s.decided_at, reverse=True
+    )
     if not valued:
         return False
     field = valued[0].value_field
@@ -150,7 +152,9 @@ def _pattern2(
     bound = round_down_2sig(high)
     if bound <= 0:
         return False
-    conditions = sorted((s for s in group if s.hold == "condition"), key=lambda s: s.decided_at, reverse=True)
+    conditions = sorted(
+        (s for s in group if s.hold == "condition"), key=lambda s: s.decided_at, reverse=True
+    )
     target = targets[conditions[0].rule_id] if conditions and conditions[0].rule_id else None
     if target is not None and bound <= target.old_bound:
         return False
