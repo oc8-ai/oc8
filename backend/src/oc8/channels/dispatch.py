@@ -183,6 +183,59 @@ async def _messenger_muted(
     return set(rows.scalars())
 
 
+async def _suggestion_hint(
+    db: AsyncSession, approval: m.ApprovalRequest, member_id: uuid.UUID
+) -> tuple[str, str] | None:
+    """The hint and link for one recipient, or None. Only someone who may edit
+    the agent is told, and only when an open suggestion exists for the card's
+    action. The text carries the suggested bound at most, never the approved
+    or rejected values or any names. Never raises: no hint, not a missed
+    delivery."""
+    try:
+        from oc8.config import get_settings
+        from oc8.copilot.guardrail_words import suggestion_words
+        from oc8.guardrails.card_rule import may_edit_agent
+        from oc8.learning.rule_signals import card_key
+        from oc8.learning.rule_suggestions import open_suggestions, suggestion_key
+
+        key = card_key(approval)
+        if key is None or approval.agent_id is None:
+            return None
+        agent = await db.get(m.Agent, approval.agent_id)
+        member = await db.get(m.OrgMember, member_id)
+        if agent is None or member is None:
+            return None
+        if not await may_edit_agent(
+            db, member_id=member_id, agent=agent, token_role=member.last_token_role
+        ):
+            return None
+        rows = await open_suggestions(db, agent=agent)
+        row = next((r for r in rows if suggestion_key(r) == key), None)
+        if row is None:
+            return None
+        proposal = row.proposal if isinstance(row.proposal, dict) else {}
+        target = proposal.get("target")
+        field = proposal.get("field")
+        old = target.get("old_bound") if isinstance(target, dict) else None
+        words = suggestion_words(
+            pattern=row.pattern,
+            change="raise_bound" if isinstance(target, dict) else "new_rule",
+            bound=None if row.bound is None else float(row.bound),
+            old_bound=None if old is None else float(old),
+            value_kind="eur"
+            if isinstance(field, dict) and field.get("key") == "value_eur"
+            else "number",
+        )
+        base = get_settings().frontend_base_url.rstrip("/")
+        return (
+            "💡 Vorschlag aus deinen Freigaben: " + words["de"],
+            f"{base}/agents/{agent.id}?tab=guardrails",
+        )
+    except Exception:
+        logger.warning("could not build a suggestion hint for %s", approval.id, exc_info=True)
+        return None
+
+
 async def announce(
     db: AsyncSession,
     approval: m.ApprovalRequest,
@@ -238,8 +291,13 @@ async def announce(
             for person in people:
                 if person.external_id is None or person.member_id in muted:
                     continue
+                personal = outgoing
+                if not outgoing.content_withheld and person.member_id is not None:
+                    found = await _suggestion_hint(db, approval, person.member_id)
+                    if found is not None:
+                        personal = replace(outgoing, hint=found[0], hint_url=found[1])
                 try:
-                    handle = await channel.deliver(outgoing, external_id=person.external_id)
+                    handle = await channel.deliver(personal, external_id=person.external_id)
                 except Exception:
                     # One approver unreachable is not everybody unreachable.
                     logger.warning(

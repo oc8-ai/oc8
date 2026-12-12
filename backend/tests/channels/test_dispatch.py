@@ -282,3 +282,93 @@ async def test_a_channel_widened_past_internal_still_carries_it() -> None:
     channel = FakeChannel(caps=ChannelCapabilities(max_classification="confidential"))
     await tell_sender_gated(channel, "42", "17 offene Tickets: ...")
     assert channel.said == [("42", "17 offene Tickets: ...")]
+
+
+# -- the rule suggestion hint (guardrail learning) --------------------------------
+
+
+async def _suggested_office(db: Any, tenant: uuid.UUID, *, suggestion: bool = True) -> Any:
+    from tests.learning.rule_fixtures import held_card, held_run, office
+
+    o = await office(db, tenant)
+    run = await held_run(db, o)
+    card = await held_card(db, o, run)
+    if suggestion:
+        db.add(
+            m.RuleSuggestion(
+                tenant_id=tenant,
+                agent_id=o.agent.id,
+                connection="email",
+                tool="mail_draft",
+                tier="write",
+                pattern="up_to",
+                bound=1900,
+                proposal={"change": "new_rule", "field": {"key": "value_eur"}, "target": None},
+                evidence={"approved": 5, "rejected": 0, "approvers": {}},
+                marker="m",
+            )
+        )
+    editor = await db.get(m.OrgMember, o.editor)
+    approver = await db.get(m.OrgMember, o.approver)
+    editor.last_token_role = "org_admin"
+    editor.all_departments = True
+    approver.last_token_role = "member"
+    for member, ext in ((editor, "chat-editor"), (approver, "chat-approver")):
+        db.add(
+            m.ApprovalChannelBinding(
+                tenant_id=tenant,
+                channel=CHANNEL,
+                user_id=member.subject_uuid,
+                external_id=ext,
+                member_id=member.id,
+            )
+        )
+    await db.flush()
+    return o, card
+
+
+async def _announce_suggested(
+    app_session: AppSessionFactory, *, suggestion: bool = True
+) -> FakeChannel:
+    tenant = uuid.uuid4()
+    channel = FakeChannel(caps=ChannelCapabilities(max_classification="internal"))
+    async with app_session(tenant) as db:
+        _o, card = await _suggested_office(db, tenant, suggestion=suggestion)
+        await announce(db, card, channels={CHANNEL: channel})
+    return channel
+
+
+async def test_an_editor_gets_the_suggestion_hint(app_session: AppSessionFactory) -> None:
+    channel = await _announce_suggested(app_session)
+    sent = dict(channel.delivered)
+    assert "Vorschlag aus deinen Freigaben" in sent["chat-editor"].hint
+    assert "1.900" in sent["chat-editor"].hint
+    assert sent["chat-editor"].hint_url.endswith("?tab=guardrails")
+    assert "/agents/" in sent["chat-editor"].hint_url
+
+
+async def test_a_non_editor_approver_gets_no_hint(app_session: AppSessionFactory) -> None:
+    channel = await _announce_suggested(app_session)
+    sent = dict(channel.delivered)
+    assert "chat-approver" in sent
+    assert sent["chat-approver"].hint == "" and sent["chat-approver"].hint_url == ""
+
+
+async def test_no_hint_without_an_open_suggestion(app_session: AppSessionFactory) -> None:
+    channel = await _announce_suggested(app_session, suggestion=False)
+    assert channel.delivered
+    assert all(n.hint == "" for _w, n in channel.delivered)
+
+
+async def test_a_failing_hint_never_stops_the_delivery(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import oc8.guardrails.card_rule as card_rule
+
+    async def _fail(*a: Any, **k: Any) -> bool:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(card_rule, "may_edit_agent", _fail)
+    channel = await _announce_suggested(app_session)
+    assert sorted(w for w, _ in channel.delivered) == ["chat-approver", "chat-editor"]
+    assert all(n.hint == "" for _w, n in channel.delivered)
