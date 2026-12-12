@@ -7,17 +7,33 @@ import type { Approval } from "@/lib/hooks";
 const state = vi.hoisted(() => ({
   mutate: vi.fn(),
   standing: { seats: [] as unknown[], decidesEverywhere: true },
+  // The decided list a decided card reads its suggestion from.
+  decided: [] as Approval[],
+  listed: [] as { status: string; enabled: boolean | undefined }[],
 }));
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
+vi.mock("@/lib/api", async (orig) => {
+  const actual = await orig<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    api: { get: api.get, post: api.post, put: api.put, patch: vi.fn(), delete: vi.fn() },
+  };
+});
 vi.mock("@/lib/hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/hooks")>();
   return {
     ...actual,
     useDecideApproval: () => ({ mutate: state.mutate, isPending: false }),
     useStanding: () => state.standing,
+    useApprovals: (status: string, options: { enabled?: boolean } = {}) => {
+      state.listed.push({ status, enabled: options.enabled });
+      return { data: options.enabled ? state.decided : undefined };
+    },
   };
 });
 
 import { HeldCallCard, messageShape } from "@/components/conversation/held-call-card";
+import { UP_TO_SUGGESTION } from "./guardrail-fixtures";
 
 const base: Approval = {
   id: "ap-1",
@@ -39,15 +55,30 @@ const base: Approval = {
   },
 };
 
+function card(approval: Approval) {
+  return (
+    <LanguageProvider>
+      <HeldCallCard approval={approval} />
+    </LanguageProvider>
+  );
+}
+
 function renderCard(approval: Approval = base) {
   window.localStorage.setItem("oc8-lang", "de");
-  return render(
-    <QueryClientProvider client={new QueryClient()}>
-      <LanguageProvider>
-        <HeldCallCard approval={approval} />
-      </LanguageProvider>
-    </QueryClientProvider>,
-  );
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={qc}>{card(approval)}</QueryClientProvider>);
+  return {
+    ...view,
+    rerenderCard: (next: Approval) =>
+      view.rerender(<QueryClientProvider client={qc}>{card(next)}</QueryClientProvider>),
+  };
+}
+
+const PROPOSAL = "→ Künftig bis 1.900 € selbstständig, darüber mit Freigabe?";
+
+/** `a` comes before `b` in the document. */
+function before(a: HTMLElement, b: HTMLElement): boolean {
+  return Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
 describe("messageShape", () => {
@@ -111,6 +142,10 @@ describe("HeldCallCard", () => {
   beforeEach(() => {
     state.mutate.mockReset();
     state.standing = { seats: [], decidesEverywhere: true };
+    state.decided = [];
+    state.listed = [];
+    api.get.mockReset();
+    api.post.mockReset();
   });
 
   it("shows a held message with recipients, subject and text", () => {
@@ -237,5 +272,90 @@ describe("HeldCallCard", () => {
   it("offers no agent-wide rule: the card stays personal", () => {
     renderCard({ ...base, alwaysAllowOffered: true, alwaysAllowAsRule: true });
     expect(screen.queryByText(/Regel hinzu/)).not.toBeInTheDocument();
+  });
+});
+
+describe("HeldCallCard: the rule suggestion", () => {
+  beforeEach(() => {
+    state.mutate.mockReset();
+    state.standing = { seats: [], decidesEverywhere: true };
+    state.decided = [];
+    state.listed = [];
+    api.get.mockReset().mockResolvedValue([]);
+    api.post.mockReset();
+  });
+
+  it("shows the suggestion below approve and reject", () => {
+    renderCard({ ...base, ruleSuggestion: UP_TO_SUGGESTION });
+    const proposal = screen.getByText(PROPOSAL);
+    const accept = screen.getByRole("button", { name: "Übernehmen" });
+    expect(before(screen.getByRole("button", { name: "Senden" }), proposal)).toBe(true);
+    expect(before(screen.getByRole("button", { name: "Verwerfen" }), accept)).toBe(true);
+    expect(screen.getByRole("button", { name: "Grenze ändern" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Nein, nicht vorschlagen" })).toBeInTheDocument();
+    // A labelled block of its own.
+    expect(
+      screen.getByRole("group", { name: "💡 Vorschlag aus deinen Freigaben" }),
+    ).toContainElement(accept);
+  });
+
+  it("shows nothing without a suggestion", () => {
+    renderCard();
+    expect(screen.queryByRole("button", { name: "Übernehmen" })).toBeNull();
+    expect(screen.queryByText(/Vorschlag aus deinen Freigaben/)).toBeNull();
+  });
+
+  it("keeps the suggestion on the decided card", () => {
+    renderCard({ ...base, status: "approved", ruleSuggestion: UP_TO_SUGGESTION });
+    expect(screen.getByText(PROPOSAL)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeInTheDocument();
+  });
+
+  it("approving decides the call only and creates no rule", () => {
+    state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
+    renderCard({ ...base, ruleSuggestion: UP_TO_SUGGESTION });
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(state.mutate).toHaveBeenCalledWith(
+      { approvalId: "ap-1", decision: "approve" },
+      expect.anything(),
+    );
+    expect(api.post).not.toHaveBeenCalled();
+    // The suggestion stays its own action after the decision.
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeInTheDocument();
+  });
+
+  it("shows the suggestion the decision just reached, from the decided list", () => {
+    state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
+    state.decided = [
+      { ...base, id: "other", ruleSuggestion: { ...UP_TO_SUGGESTION, id: "s-9" } },
+      { ...base, status: "approved", ruleSuggestion: UP_TO_SUGGESTION },
+    ];
+    renderCard();
+    // Pending: the card asks no decided list.
+    expect(state.listed.every((l) => !l.enabled)).toBe(true);
+    expect(screen.queryByRole("button", { name: "Übernehmen" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(state.listed.at(-1)).toEqual({ status: "approved", enabled: true });
+    expect(screen.getByText(PROPOSAL)).toBeInTheDocument();
+  });
+
+  it("asks no list for a card no agent raised", () => {
+    renderCard({ ...base, agentId: null, status: "approved" });
+    expect(state.listed.every((l) => !l.enabled)).toBe(true);
+  });
+
+  it("accepting goes through the suggestion and keeps its result in view", async () => {
+    api.post.mockResolvedValue({ ...UP_TO_SUGGESTION, state: "accepted", published: true });
+    const view = renderCard({ ...base, ruleSuggestion: UP_TO_SUGGESTION });
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith("/agents/ag-1/rule-suggestions/s-1/accept", {}),
+    );
+    expect(state.mutate).not.toHaveBeenCalled();
+    // The refetched list no longer carries it; the result stays readable.
+    view.rerenderCard({ ...base, ruleSuggestion: null });
+    const done = await screen.findByText("Übernommen");
+    expect(done.closest("[role=status]")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Übernehmen" })).toBeNull();
   });
 });

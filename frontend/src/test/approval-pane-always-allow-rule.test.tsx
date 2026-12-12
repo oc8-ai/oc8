@@ -13,6 +13,8 @@ vi.mock("sonner", () => ({
 
 import { ApprovalPane } from "@/components/dashboard/widgets/approvals-widget";
 import type { Approval } from "@/lib/hooks";
+import { LanguageProvider } from "@/lib/i18n";
+import { UP_TO_SUGGESTION } from "./guardrail-fixtures";
 
 const HELD: Approval = {
   id: "a1",
@@ -61,6 +63,61 @@ describe('"Immer erlauben" as a rule on the agent', () => {
   it("offers nothing when the server does not", () => {
     renderPane({ ...HELD, alwaysAllowOffered: false, alwaysAllowAsRule: false });
     expect(screen.queryByRole("button", { name: /always allow/i })).toBeNull();
+  });
+});
+
+describe("a rule suggestion in the inbox", () => {
+  async function renderGerman(approval: Approval, onDecide = vi.fn()) {
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    window.localStorage.setItem("oc8-lang", "de");
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <LanguageProvider>
+          <ApprovalPane
+            approval={approval}
+            mayAct
+            viewOnlyBecause="seat"
+            busy={false}
+            onDecide={onDecide}
+          />
+        </LanguageProvider>
+      </QueryClientProvider>,
+    );
+    return { view, onDecide };
+  }
+  const offered = { ...HELD, alwaysAllowOffered: true, alwaysAllowAsRule: true };
+
+  it("replaces Immer erlauben with the suggestion for that action", async () => {
+    const { view, onDecide } = await renderGerman({
+      ...offered,
+      ruleSuggestion: UP_TO_SUGGESTION,
+    });
+    expect(screen.queryByRole("button", { name: "Immer erlauben" })).toBeNull();
+    const accept = screen.getByRole("button", { name: "Übernehmen" });
+    const approve = screen.getByRole("button", { name: "Zustimmen" });
+    // Below Approve/Reject, as an action of its own.
+    expect(approve.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      screen.getByText("→ Künftig bis 1.900 € selbstständig, darüber mit Freigabe?"),
+    ).toBeInTheDocument();
+    // Approving decides the card only: no always-allow, no rule.
+    fireEvent.click(approve);
+    fireEvent.click(screen.getByRole("button", { name: "Ja, zustimmen" }));
+    expect(onDecide).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "a1" }),
+      "approve",
+      "",
+      null,
+      false,
+    );
+    view.unmount();
+  });
+
+  it("keeps Immer erlauben without a suggestion", async () => {
+    const { view } = await renderGerman({ ...offered, ruleSuggestion: null });
+    expect(screen.getByRole("button", { name: "Immer erlauben" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Übernehmen" })).toBeNull();
+    view.unmount();
   });
 });
 

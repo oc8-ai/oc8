@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CircleQuestionMark,
   LayoutDashboard,
+  Lightbulb,
   ShieldQuestionMark,
   Table2,
   Workflow,
@@ -39,6 +40,8 @@ const KIND_ICON = {
   "flow.finished": Workflow,
   agent_learned: BellRing,
   agent_lesson_proposed: ShieldQuestionMark,
+  // Links to the agent's "Tools & Zugriff" tab (`?tab=guardrails`).
+  agent_rule_suggested: Lightbulb,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

@@ -26,7 +26,7 @@
 // waits there (`published` false). `suggestionRefusal` reads a refusal's
 // code (`stale`, `not_open`, `bound_invalid`, ...).
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api";
 import {
@@ -449,4 +449,18 @@ export function useDeclineRuleSuggestion(agentId: string) {
       ),
     onSettled: () => settledSuggestion(qc, agentId),
   });
+}
+
+/** The suggestion an approval card shows, kept once the person starts on
+ *  it: accepting or declining refetches the approvals, whose row then
+ *  carries none, and the result must stay readable where it was clicked. */
+export function useKeptSuggestion(live: RuleSuggestion | null | undefined) {
+  const [kept, setKept] = useState<RuleSuggestion | null>(null);
+  const suggestion = kept ?? live ?? null;
+  return {
+    suggestion,
+    keep: () => {
+      if (kept === null && suggestion !== null) setKept(suggestion);
+    },
+  };
 }

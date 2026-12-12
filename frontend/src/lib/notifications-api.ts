@@ -13,7 +13,8 @@ export type NotificationKind =
   | "batch.finished"
   | "flow.finished"
   | "agent_learned"
-  | "agent_lesson_proposed";
+  | "agent_lesson_proposed"
+  | "agent_rule_suggested";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   "approval.created",
@@ -26,6 +27,7 @@ export const NOTIFICATION_KINDS: NotificationKind[] = [
   "flow.finished",
   "agent_learned",
   "agent_lesson_proposed",
+  "agent_rule_suggested",
 ];
 
 interface LocalizedText {

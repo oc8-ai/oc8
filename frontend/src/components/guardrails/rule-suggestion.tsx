@@ -319,3 +319,38 @@ export function RuleSuggestionBanner({
     </section>
   );
 }
+
+/** The suggestion on an approval card (chat, Live tab, inbox): its own
+ *  labelled block below the decision, never part of it -- deciding the
+ *  card creates no rule, only "Übernehmen" does. `onEngage` fires on the
+ *  first click into it (see `useKeptSuggestion`). */
+export function ApprovalRuleSuggestion({
+  agentId,
+  suggestion,
+  onEngage,
+  className,
+}: {
+  agentId: string;
+  suggestion: RuleSuggestion;
+  onEngage?: () => void;
+  className?: string;
+}) {
+  const t = useT();
+  const { lang } = useLang();
+  const headingId = useId();
+  const words = suggestionText(suggestion, t, lang === "de" ? "de" : "en");
+  return (
+    <div
+      role="group"
+      aria-labelledby={headingId}
+      onClickCapture={onEngage}
+      className={`rounded-lg border border-border bg-background p-3 text-sm ${className ?? ""}`}
+    >
+      <p id={headingId} className="text-xs font-medium text-muted-foreground">
+        {words.heading}
+      </p>
+      <p className="mt-1 font-medium">{words.proposal}</p>
+      <RuleSuggestionActions agentId={agentId} suggestion={suggestion} compact />
+    </div>
+  );
+}

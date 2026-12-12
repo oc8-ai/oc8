@@ -347,6 +347,9 @@ msgstr ""
 msgid "A rollback publishes a new version rather than reactivating the old one, so the history stays in order."
 msgstr ""
 
+msgid "A rule suggestion from approvals"
+msgstr ""
+
 msgid "A run is parked and nobody was asked"
 msgstr ""
 
