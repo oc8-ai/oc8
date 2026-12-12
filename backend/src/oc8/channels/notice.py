@@ -171,4 +171,7 @@ class ChannelCapabilities:
     max_classification: str = "public"
     unsolicited: bool = True
     supports_options: bool = True
+    #: True for a channel that renders `ApprovalNotice.hint`; core looks a hint
+    #: up only for those.
+    renders_hint: bool = False
     metadata: dict[str, str] = field(default_factory=dict)

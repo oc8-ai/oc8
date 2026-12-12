@@ -96,7 +96,7 @@ from oc8.copilot.guardrail_interpret import (
 from oc8.copilot.guardrail_words import MATCH_PROBLEM_WORDS as MATCH_PROBLEM_WORDS
 from oc8.copilot.guardrail_words import REASON_WORDS as REASON_WORDS
 from oc8.copilot.guardrail_words import TEST_FAILURE_WORDS as TEST_FAILURE_WORDS
-from oc8.copilot.guardrail_words import reason_words, suggestion_words
+from oc8.copilot.guardrail_words import reason_words
 from oc8.guardrails.catalog import ConnectionActions, action_catalog
 from oc8.guardrails.instant import RuleDraft, parse_instant, understood_as
 from oc8.guardrails.model import (
@@ -1094,7 +1094,7 @@ async def copilot_suggestion_lines(
     Suggestions: read-only; the person's click on the page applies them."""
     from oc8.guardrails.card_rule import may_edit_agent
     from oc8.guardrails.status import agent_catalog
-    from oc8.learning.rule_suggestions import open_suggestions
+    from oc8.learning.rule_suggestions import open_suggestions, suggestion_row_words
 
     if not await may_edit_agent(db, member_id=member_id, agent=agent, token_role=token_role):
         return []
@@ -1110,20 +1110,8 @@ async def copilot_suggestion_lines(
             if connection
             else None
         )
-        proposal = row.proposal if isinstance(row.proposal, Mapping) else {}
         evidence = row.evidence if isinstance(row.evidence, Mapping) else {}
-        field = proposal.get("field")
-        target = proposal.get("target")
-        old = target.get("old_bound") if isinstance(target, Mapping) else None
-        words = suggestion_words(
-            pattern=row.pattern,
-            change="raise_bound" if isinstance(target, Mapping) else "new_rule",
-            bound=None if row.bound is None else float(row.bound),
-            old_bound=None if old is None else float(old),
-            value_kind="eur"
-            if isinstance(field, Mapping) and field.get("key") == "value_eur"
-            else "number",
-        )
+        words = suggestion_row_words(row)
         tool = one_line(action.label if action else row.tool, 80)
         conn = one_line(connection.label if connection else row.connection, 80)
         outward = ", outward" if row.tier == "outward" else ""

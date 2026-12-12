@@ -116,6 +116,27 @@ def suggestion_key(row: m.RuleSuggestion) -> ActionKey:
     )
 
 
+def suggestion_row_words(row: m.RuleSuggestion) -> dict[str, str]:
+    """What an open suggestion would do, in German and English
+    (`guardrail_words.suggestion_words`). The bound is the rule's own number,
+    never the approved or rejected values behind it."""
+    from oc8.copilot.guardrail_words import suggestion_words
+
+    proposal = row.proposal if isinstance(row.proposal, Mapping) else {}
+    target = proposal.get("target")
+    field = proposal.get("field")
+    old = target.get("old_bound") if isinstance(target, Mapping) else None
+    return suggestion_words(
+        pattern=row.pattern,
+        change="raise_bound" if isinstance(target, Mapping) else "new_rule",
+        bound=None if row.bound is None else float(row.bound),
+        old_bound=None if old is None else float(old),
+        value_kind="eur"
+        if isinstance(field, Mapping) and field.get("key") == "value_eur"
+        else "number",
+    )
+
+
 def _plain(value: Decimal | None) -> str | None:
     """A bound or value as a plain decimal: never `1.9E+3`."""
     return None if value is None else format(value, "f")
@@ -572,5 +593,6 @@ __all__ = [
     "open_suggestions",
     "refresh_suggestion",
     "suggestion_key",
+    "suggestion_row_words",
     "supersede",
 ]

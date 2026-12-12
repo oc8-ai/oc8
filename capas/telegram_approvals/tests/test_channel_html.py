@@ -19,9 +19,7 @@ def _evict() -> None:
     both ship one), and sys.modules is keyed by NAME, not path. Mirrors
     test_free_text_parsing.py's convention for the same generic-name
     collision."""
-    for _stale in [
-        n for n in sys.modules if n == "channel" or n.startswith("channel.")
-    ]:
+    for _stale in [n for n in sys.modules if n == "channel" or n.startswith("channel.")]:
         del sys.modules[_stale]
 
 
@@ -132,8 +130,7 @@ async def test_say_never_links_an_at_handle() -> None:
 
     ch._post = _fake_post  # type: ignore[method-assign]
     await ch.say(
-        "123",
-        "Ask @evil_bot, x@evil_bot, .@evil_bot, (@evil_bot) or anna.b+1@weber-bau.de",
+        "123", "Ask @evil_bot, x@evil_bot, .@evil_bot, (@evil_bot) or anna.b+1@weber-bau.de"
     )
     [payload] = calls
     assert payload["text"] == (
@@ -194,9 +191,7 @@ def test_render_without_a_hint_says_nothing_of_suggestions() -> None:
 
 
 def test_a_redacted_notice_has_no_hint() -> None:
-    notice = _notice(
-        hint="💡 x", hint_url="https://oc8.example/agents/a?tab=guardrails"
-    )
+    notice = _notice(hint="💡 x", hint_url="https://oc8.example/agents/a?tab=guardrails")
     redacted = notice.redacted()
     assert redacted.hint == "" and redacted.hint_url == ""
 

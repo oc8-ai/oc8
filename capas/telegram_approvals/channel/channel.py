@@ -395,6 +395,7 @@ class TelegramChannel:
             max_classification=self._max_classification,
             unsolicited=True,
             supports_options=True,
+            renders_hint=True,
         )
 
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:

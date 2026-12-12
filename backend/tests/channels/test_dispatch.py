@@ -327,18 +327,41 @@ async def _suggested_office(db: Any, tenant: uuid.UUID, *, suggestion: bool = Tr
     return o, card
 
 
+@pytest.fixture
+def _own_sessions(monkeypatch: pytest.MonkeyPatch, app_session: AppSessionFactory) -> None:
+    """The hint's own sessions go to the test database."""
+    from oc8.channels import dispatch
+
+    monkeypatch.setattr(dispatch, "tenant_session", app_session)
+
+
 async def _announce_suggested(
-    app_session: AppSessionFactory, *, suggestion: bool = True
+    app_session: AppSessionFactory,
+    *,
+    suggestion: bool = True,
+    caps: ChannelCapabilities | None = None,
+    after: Any = None,
 ) -> FakeChannel:
+    """The office is committed first: the hint reads on sessions of its own."""
     tenant = uuid.uuid4()
-    channel = FakeChannel(caps=ChannelCapabilities(max_classification="internal"))
+    channel = FakeChannel(
+        caps=caps or ChannelCapabilities(max_classification="internal", renders_hint=True)
+    )
     async with app_session(tenant) as db:
         _o, card = await _suggested_office(db, tenant, suggestion=suggestion)
+        card_id = card.id
+    async with app_session(tenant) as db:
+        card = await db.get(m.ApprovalRequest, card_id)
+        assert card is not None
         await announce(db, card, channels={CHANNEL: channel})
+        if after is not None:
+            await after(db)
     return channel
 
 
-async def test_an_editor_gets_the_suggestion_hint(app_session: AppSessionFactory) -> None:
+async def test_an_editor_gets_the_suggestion_hint(
+    app_session: AppSessionFactory, _own_sessions: None
+) -> None:
     channel = await _announce_suggested(app_session)
     sent = dict(channel.delivered)
     assert "Vorschlag aus deinen Freigaben" in sent["chat-editor"].hint
@@ -347,28 +370,65 @@ async def test_an_editor_gets_the_suggestion_hint(app_session: AppSessionFactory
     assert "/agents/" in sent["chat-editor"].hint_url
 
 
-async def test_a_non_editor_approver_gets_no_hint(app_session: AppSessionFactory) -> None:
+async def test_a_non_editor_approver_gets_no_hint(
+    app_session: AppSessionFactory, _own_sessions: None
+) -> None:
     channel = await _announce_suggested(app_session)
     sent = dict(channel.delivered)
+    assert sent["chat-editor"].hint, "the editor of the same announcement is told"
     assert "chat-approver" in sent
     assert sent["chat-approver"].hint == "" and sent["chat-approver"].hint_url == ""
 
 
-async def test_no_hint_without_an_open_suggestion(app_session: AppSessionFactory) -> None:
+async def test_no_hint_without_an_open_suggestion(
+    app_session: AppSessionFactory, _own_sessions: None
+) -> None:
     channel = await _announce_suggested(app_session, suggestion=False)
     assert channel.delivered
     assert all(n.hint == "" for _w, n in channel.delivered)
 
 
-async def test_a_failing_hint_never_stops_the_delivery(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+async def test_a_channel_that_does_not_render_hints_is_not_asked(
+    app_session: AppSessionFactory, _own_sessions: None
 ) -> None:
-    import oc8.guardrails.card_rule as card_rule
+    caps = ChannelCapabilities(max_classification="internal")
+    channel = await _announce_suggested(app_session, caps=caps)
+    assert channel.delivered and all(n.hint == "" for _w, n in channel.delivered)
 
-    async def _fail(*a: Any, **k: Any) -> bool:
-        raise RuntimeError("boom")
 
-    monkeypatch.setattr(card_rule, "may_edit_agent", _fail)
-    channel = await _announce_suggested(app_session)
+async def test_a_withheld_notice_carries_no_hint(
+    app_session: AppSessionFactory, _own_sessions: None
+) -> None:
+    caps = ChannelCapabilities(max_classification="public", renders_hint=True)
+    channel = await _announce_suggested(app_session, caps=caps)
+    assert channel.delivered
+    assert all(
+        n.content_withheld and n.hint == "" and n.hint_url == "" for _w, n in channel.delivered
+    )
+
+
+async def test_a_database_error_in_the_hint_never_stops_the_delivery_or_the_caller(
+    app_session: AppSessionFactory,
+    _own_sessions: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from sqlalchemy import select, text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from oc8.channels import dispatch
+
+    async def _broken(db: AsyncSession, **_: Any) -> bool:
+        await db.execute(text("SELECT * FROM no_such_table_for_the_hint"))
+        return True
+
+    monkeypatch.setattr(dispatch, "may_edit_agent", _broken)
+
+    async def _caller_still_works(db: AsyncSession) -> None:
+        assert (await db.execute(select(1))).scalar() == 1
+
+    with caplog.at_level("WARNING", logger="oc8.channels.dispatch"):
+        channel = await _announce_suggested(app_session, after=_caller_still_works)
     assert sorted(w for w, _ in channel.delivered) == ["chat-approver", "chat-editor"]
     assert all(n.hint == "" for _w, n in channel.delivered)
+    assert any("suggestion hint" in r.getMessage() for r in caplog.records)
