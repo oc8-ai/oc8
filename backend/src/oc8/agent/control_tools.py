@@ -5732,6 +5732,23 @@ async def execute_control_tool(
                     "Rules you proposed (id | status | understood as):\n" + "\n".join(own),
                     tag="agent_rules",
                 )
+            from oc8.copilot.guardrail_rules import copilot_suggestion_lines
+
+            # Only mentioned: the person accepts a suggestion on the agent's
+            # page, the Copilot has no way to.
+            suggested = await copilot_suggestion_lines(
+                db,
+                target,
+                member_id=agent_actor.member.id,
+                token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            )
+            if suggested:
+                output += "\n" + fence(
+                    "Suggestions learned from approvals (only the person can accept them, "
+                    "on the agent's page under Tools & Access; you cannot):\n"
+                    + "\n".join(suggested),
+                    tag="rule_suggestions",
+                )
             return ControlOutcome(output=output)
         department_id_raw = tc.arguments.get("department_id")
         department_id: uuid.UUID | None = None
