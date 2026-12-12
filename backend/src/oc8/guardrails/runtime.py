@@ -54,6 +54,7 @@ from oc8 import models as m
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.authz import pdp
 from oc8.authz.pdp import Decision, Effect, ToolPolicy, UsageLimit
+from oc8.guardrails.card_rule import LEARNABLE_SOURCES
 from oc8.guardrails.compare import condition_outcome
 from oc8.guardrails.evaluate import (
     Verdict,
@@ -411,6 +412,60 @@ def _condition_terms(cond: RuleCondition, facts: CallFacts) -> tuple[str, dict[s
     }
 
 
+def _compared(
+    ctx: GuardrailContext,
+    verdict: Verdict,
+    facts: CallFacts,
+    value_eur: float | None,
+    today: dt.date,
+) -> dict[str, Any] | None:
+    """The one value a held call was compared on, for learning from the
+    decision on its card: a matched number condition's field and its fact,
+    or a plain hold's `value_eur`. Nothing else of the call (D1)."""
+    if verdict.source == "condition":
+        cond = _matched_condition(ctx, verdict, facts, today)
+        if cond is None or cond.type != "number":
+            return None
+        fv = facts.values.get(field_key(cond.field))
+        if fv is None or not fv.present:
+            return None
+        value = fv.value
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return {
+            "field": cond.field.model_dump(mode="json", exclude_defaults=True),
+            "value": float(value),
+        }
+    if verdict.source in LEARNABLE_SOURCES and value_eur is not None:
+        return {
+            "field": {"source": "capa", "key": VALUE_EUR},
+            "value": round(float(value_eur), 2),
+        }
+    return None
+
+
+def _learning_terms(
+    ctx: GuardrailContext,
+    verdict: Verdict,
+    facts: CallFacts,
+    value_eur: float | None,
+    today: dt.date,
+) -> dict[str, Any]:
+    """What a held call's card keeps for learning from its decision
+    (`context["guardrail"]`): the compared value (`_compared`) and the own
+    actions the call is. For the person's card only: the decision's reason,
+    which the model reads, never carries either."""
+    if verdict.state != "approval":
+        return {}
+    terms: dict[str, Any] = {}
+    compared = _compared(ctx, verdict, facts, value_eur, today)
+    if compared is not None:
+        terms["compared"] = compared
+    if facts.own_actions:
+        terms["own_actions"] = sorted(facts.own_actions)
+    return terms
+
+
 #: Why a verdict was reached, in words for a person and the model -- never
 #: a rule id (that stays in `context["guardrail"]`, for the audit).
 _BECAUSE: dict[str, str] = {
@@ -477,7 +532,12 @@ def decide_connection_call(
         ),
     )
     context: dict[str, Any] = {
-        "guardrail": {"source": verdict.source, "rule_id": verdict.rule_id, "state": verdict.state},
+        "guardrail": {
+            "source": verdict.source,
+            "rule_id": verdict.rule_id,
+            "state": verdict.state,
+            **_learning_terms(ctx, verdict, facts, value_eur, today),
+        },
         **verdict.context,
     }
     code = _code(verdict)

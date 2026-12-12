@@ -126,6 +126,7 @@ from oc8.copilot.door import chat_door
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
+from oc8.guardrails.card_rule import card_guardrail
 from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.runtime import GuardrailContext
 from oc8.memory.policy import authorize_memory_write
@@ -1603,6 +1604,11 @@ async def _call_tool(
         # Config only: the env is resolved further down, for a call that runs.
         held_ctx = link_context(conn)
         held_record = record_identity(tc.name, tc.arguments, focus_spec)
+        # Why the call is held, for "Immer erlauben" and for learning from
+        # the decision (`guardrails.card_rule`), as the other runtimes store it.
+        held_by = card_guardrail(
+            decision.context, connection=conn.name if conn is not None else None, tool=tc.name
+        )
         ar = await raise_approval(
             db,
             tenant_id=run.tenant_id,
@@ -1615,6 +1621,11 @@ async def _call_tool(
                 "tool": tc.name,
                 "arguments": tc.arguments,
                 "run_id": str(run.id),
+                # The call's tier and connection, as the engine stores them
+                # (`engine._card_connection`).
+                "risk_tier": call_tier,
+                **({"connection_id": str(conn.id)} if conn is not None else {}),
+                **({"guardrail": held_by} if held_by is not None else {}),
                 # Every file the call names, where it goes, and -- rendered
                 # once the card is committed -- a preview (`oc8.previews.card`).
                 **(

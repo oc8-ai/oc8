@@ -27,6 +27,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -1325,11 +1326,15 @@ def _held_call_verdict(
     stored: Mapping[str, Any] | None = None,
     decisions: Decisions | None = None,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
-) -> tuple[str, str, bool]:
+) -> tuple[str, str, bool, dict[str, Any]]:
     """What happens to a held connection call now: ("run" | "refuse" | "park",
-    why, whether it runs on an approval). A call that runs on one has it
-    claimed by the caller BEFORE it runs, and parks when none is left -- `why`
-    is then the reason to ask again.
+    why, whether it runs on an approval, the card's terms). A call that runs
+    on one has it claimed by the caller BEFORE it runs, and parks when none is
+    left -- `why` is then the reason to ask again.
+
+    The card's terms are what a parked call's card stores as the other
+    runtimes do (`_park_held_call`): its tier, its connection and why it is
+    held (`card_rule.card_guardrail`). Empty unless the call parks.
 
     An answered elicitation re-runs the call on a later /step. It runs NOW, so
     it is decided now, as /tools would decide it, on exactly the `arguments`
@@ -1373,9 +1378,9 @@ def _held_call_verdict(
     held_decisions = decisions if decisions is not None else Decisions(ctx)
     verdict = held_decisions.get(_call_sig(held))
     if decision.effect is Effect.DENY:
-        return "refuse", decision.reason or "denied", False
+        return "refuse", decision.reason or "denied", False, {}
     if verdict == "reject":
-        return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False
+        return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False, {}
     # The gate before the park: its refusals (read-before-write, a
     # procedure) come first, as in /tools.
     gate = _b_gate(
@@ -1391,14 +1396,20 @@ def _held_call_verdict(
         rules_decided=guardrail_runtime.rules_decided(decision),
     )
     if gate.effect == "deny":
-        return "refuse", gate.reason or "denied", False
+        return "refuse", gate.reason or "denied", False, {}
+    held_by = card_guardrail(decision.context, connection=conn.name, tool=tool, gate=gate)
+    card: dict[str, Any] = {
+        "risk_tier": guard.tier,
+        "connection_id": str(conn.id),
+        **({"guardrail": held_by} if held_by is not None else {}),
+    }
     if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
-        return "park", decision.reason or "", False
+        return "park", decision.reason or "", False, card
     if gate.effect == "ask" and verdict != "approve":
-        return "park", gate.preview or "", False
+        return "park", gate.preview or "", False, card
     if decision.effect is Effect.REQUIRE_APPROVAL or gate.effect == "ask":
-        return "run", decision.reason or gate.preview or "", True
-    return "run", "", False
+        return "run", decision.reason or gate.preview or "", True, {}
+    return "run", "", False, {}
 
 
 async def _park_held_call(
@@ -1411,10 +1422,13 @@ async def _park_held_call(
     tool: str,
     arguments: dict[str, Any],
     reason: str,
+    card: Mapping[str, Any] = MappingProxyType({}),
 ) -> None:
     """Hold the answered call for a human, exactly as /tools holds a new write:
     an approval of the MERGED call, and the run parked on it. The pending entry
-    keeps the merged arguments, so the approved call is the one that runs."""
+    keeps the merged arguments, so the approved call is the one that runs.
+    `card`: the card's tier, connection and why it is held, as
+    `_held_call_verdict` worked them out."""
     file_terms = await held_file_terms(
         db, files=RunFiles.of(run), arguments=arguments, paths=_call_file_paths(ctx, tool) or []
     )
@@ -1432,6 +1446,7 @@ async def _park_held_call(
             "justification": "",
             "preview": reason,
             "run_id": str(run.id),
+            **card,
             **file_terms,
         },
     )
@@ -1533,7 +1548,7 @@ async def _finish_elicitation(
         if held_guard is not None
         else NO_RECORD_VALUES
     )
-    effect, why, on_approval = (
+    effect, why, on_approval, held_card = (
         _held_call_verdict(
             agent=agent,
             dept=dept,
@@ -1552,12 +1567,12 @@ async def _finish_elicitation(
             record_values=held_records,
         )
         if conn is not None and held_guard is not None
-        else ("refuse", file_refusal or "", False)
+        else ("refuse", file_refusal or "", False, {})
     )
     if (effect == "park" or on_approval) and (
         unknown := _unknown_files_refusal(ctx, advertised, conn)
     ):
-        effect, why, on_approval = "refuse", unknown, False
+        effect, why, on_approval, held_card = "refuse", unknown, False, {}
     # A rehearsal never parks a call; should one reach here anyway, it is not
     # run (as the in-process engine's held-call resume).
     held_sim = (
@@ -1595,6 +1610,7 @@ async def _finish_elicitation(
             tool=tool,
             arguments=arguments,
             reason=why,
+            card=held_card,
         )
         return "waiting_for_approval", why
     refusal = why if effect == "refuse" else None

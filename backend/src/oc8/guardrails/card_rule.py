@@ -12,10 +12,13 @@ Who gets what:
 
 Only a plain hold offers it: a card the basic setting or a rule's plain
 state raised (`ELIGIBLE_SOURCES`, read off `payload["guardrail"]`, which the
-runtimes store from the decision's context, `card_guardrail`). A card a
-condition, doubt, a rule not yet in effect, an admin limit or a skill
-threshold raised never offers it, and neither does a call that is not
-`write` tier (outward, delete, irreversible): a shortcut never makes those
+runtimes store from the decision's context, `card_guardrail`). Every runtime
+stores it alike, with the card's `risk_tier` and `connection_id`: the
+in-process engine, the isolated runtime's `/tool`, its held re-run and the
+tool gateway, so the gateway's and the held re-run's plain write holds offer
+it too. A card a condition, doubt, a rule not yet in effect, an admin limit
+or a skill threshold raised never offers it, and neither does a call that is
+not `write` tier (outward, delete, irreversible): a shortcut never makes those
 run on their own.
 
 The rule is never looser than the card's call and never lifts anything
@@ -64,6 +67,12 @@ from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope, parse_g
 #: The verdict sources a card may come from to offer "Immer erlauben": the
 #: basic setting, an action row's or a wider rule's plain state.
 ELIGIBLE_SOURCES: Final = frozenset({"basic", "row", "rule"})
+
+#: The plain holds a decision on a card can teach (the learning in
+#: `oc8.learning`): the eligible sources and an own action's plain state.
+#: A plain hold's card records the call's `value_eur` as its compared value
+#: (`runtime.decide_connection_call`).
+LEARNABLE_SOURCES: Final = ELIGIBLE_SOURCES | frozenset({"own_action"})
 
 #: A web host (or search) the gate asks about: a core tool's per-host
 #: consent, which only ever becomes the person's own standing approval.

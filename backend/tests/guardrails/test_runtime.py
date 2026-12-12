@@ -326,7 +326,13 @@ def test_decision_context_names_source_and_rule() -> None:
     assert d.effect is Effect.REQUIRE_APPROVAL
     # The approval card's own code, so its translated sentence still shows.
     assert d.reason_code == "condition_matched"
-    assert d.context["guardrail"] == {"source": "condition", "rule_id": "r1", "state": "approval"}
+    assert d.context["guardrail"] == {
+        "source": "condition",
+        "rule_id": "r1",
+        "state": "approval",
+        # The one value the condition compared, for learning from the card.
+        "compared": {"field": {"source": "capa", "key": "value_eur"}, "value": 12.0},
+    }
     # What the approval card shows: the condition and the call's value.
     assert d.context["attribute"] == "value_eur"
     assert d.context["operator"] == "<"
@@ -704,3 +710,177 @@ def test_an_own_action_verdict_says_why() -> None:
     assert d.context["guardrail"]["source"] == "own_action"
     assert d.reason_code == "guardrail_approval"
     assert "the agent's guardrails" in d.reason
+
+
+# --- the learning terms on a held card ------------------------------------------
+
+
+VALUE_FIELD = {"source": "capa", "key": "value_eur"}
+
+
+def test_a_condition_hold_records_the_compared_value() -> None:
+    p = payload(
+        rule("r1", {"connection": "mail"}, None, conditions=[value_cond("gt", 5000, "approval")])
+    )
+    d = decide(ctx_of(p), facts(value=6000.0), value_eur=6000.0)
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.context["guardrail"]["compared"] == {"field": VALUE_FIELD, "value": 6000.0}
+
+
+def test_a_plain_hold_records_value_eur() -> None:
+    d = decide(ctx_of(payload(basic="vorsichtig")), facts("write", value=1940.0), value_eur=1940.0)
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    g = d.context["guardrail"]
+    assert g["source"] == "basic"
+    assert g["compared"] == {"field": VALUE_FIELD, "value": 1940.0}
+
+
+def test_a_plain_hold_without_a_value_records_none() -> None:
+    d = decide(ctx_of(payload(basic="vorsichtig")), facts("write"))
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert "compared" not in d.context["guardrail"]
+    assert "own_actions" not in d.context["guardrail"]
+
+
+def test_a_record_condition_hold_records_the_looked_up_value() -> None:
+    from oc8.guardrails.facts import field_key
+    from oc8.guardrails.model import CheckPath, FieldRef
+
+    ref = FieldRef(
+        source="record",
+        check_path=CheckPath(
+            read_tool="read_record",
+            from_call={"record_id": "id"},
+            id_arg="record_id",
+            response_id="id",
+            field="amount_total",
+        ),
+    )
+    dumped = ref.model_dump(mode="json", exclude_defaults=True)
+    cond = {"field": dumped, "type": "number", "op": "gt", "value": 2000, "then": "approval"}
+    p = payload(rule("r1", {"connection": "mail"}, "auto", conditions=[cond]))
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        values={field_key(ref): FieldValue(True, True, 3240.0)},
+    )
+    d = decide(ctx_of(p), f)
+    compared = d.context["guardrail"]["compared"]
+    assert compared == {"field": dumped, "value": 3240.0}
+    assert compared["field"]["check_path"]["field"] == "amount_total"
+
+
+def test_a_text_condition_hold_records_nothing() -> None:
+    cond = {
+        "field": {"source": "arg", "path": "to"},
+        "type": "text",
+        "op": "ends_with",
+        "value": "@x.de",
+        "then": "approval",
+    }
+    p = payload(rule("r1", {"connection": "mail"}, "auto", conditions=[cond]))
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        values={("arg", "to"): FieldValue(True, True, "a@x.de")},
+    )
+    d = decide(ctx_of(p), f, value_eur=None)
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.context["guardrail"]["source"] == "condition"
+    assert "compared" not in d.context["guardrail"]
+
+
+def test_a_boolean_fact_is_never_a_compared_value() -> None:
+    cond = {
+        "field": {"source": "arg", "path": "urgent"},
+        "type": "number",
+        "op": "gt",
+        "value": 0,
+        "then": "approval",
+    }
+    p = payload(rule("r1", {"connection": "mail"}, "auto", conditions=[cond]))
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        values={("arg", "urgent"): FieldValue(True, True, True)},
+    )
+    d = decide(ctx_of(p), f)
+    assert "compared" not in d.context["guardrail"]
+
+
+def test_auto_and_never_record_nothing() -> None:
+    auto = decide(
+        ctx_of(payload(basic="selbststaendig")), facts("write", value=12.0), value_eur=12.0
+    )
+    assert auto.effect is Effect.ALLOW
+    assert set(auto.context["guardrail"]) == {"source", "rule_id", "state"}
+    never = decide(
+        ctx_of(payload(rule("n1", {"connection": "mail", "tool": "mail_send"}, "never"))),
+        facts(value=12.0),
+        value_eur=12.0,
+    )
+    assert never.effect is Effect.DENY
+    assert set(never.context["guardrail"]) == {"source", "rule_id", "state"}
+
+
+def _own_action_payload(state: str) -> tuple[dict[str, Any], str]:
+    from oc8.guardrails.model import own_action_id
+
+    match = {"subject": "Angebot"}
+    oa = own_action_id("mail", "mail_send", match)
+    p = payload(
+        rule("o", {"connection": "mail", "tool": "mail_send", "own_action": oa}, state),
+        basic="selbststaendig",
+    )
+    p["guardrails"]["own_actions"] = [
+        {
+            "id": oa,
+            "label": "Angebot senden",
+            "connection": "mail",
+            "tool": "mail_send",
+            "match": match,
+        }
+    ]
+    return p, oa
+
+
+def test_an_own_action_call_names_its_own_action() -> None:
+    p, oa = _own_action_payload("approval")
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        values={VALUE: FieldValue(True, True, 812.5)},
+        own_actions=frozenset({oa}),
+    )
+    d = decide(ctx_of(p), f, value_eur=812.5)
+    g = d.context["guardrail"]
+    assert g["source"] == "own_action"
+    assert g["own_actions"] == [oa]
+    assert g["compared"] == {"field": VALUE_FIELD, "value": 812.5}
+
+
+def test_the_reason_never_carries_the_compared_value() -> None:
+    p, oa = _own_action_payload("approval")
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        values={VALUE: FieldValue(True, True, 1940.0)},
+        own_actions=frozenset({oa}),
+    )
+    d = decide(ctx_of(p), f, value_eur=1940.0)
+    assert d.context["guardrail"]["compared"]["value"] == 1940.0
+    assert "1940" not in d.reason and oa not in d.reason
+    plain = decide(
+        ctx_of(payload(basic="vorsichtig")), facts("write", value=1940.0), value_eur=1940.0
+    )
+    assert "1940" not in plain.reason
