@@ -56,6 +56,10 @@ person edited before approving (`edited_arguments`), the value is kept only
 for an argument no edit may change (`approval_resume.EDITABLE_KEYS`): a capa's
 or a record's value may have moved with the edit (ruling G7).
 
+A newly recorded signal refreshes the action's suggestion in the same job,
+in a SAVEPOINT (`rule_suggestions.refresh_suggestion`): a failure there is
+logged and keeps the signal.
+
 Signals older than `SIGNAL_RETENTION` are pruned daily (`prune_rule_signals`,
 from `learning.archive`), on the same inclusive boundary the patterns count.
 """
@@ -313,7 +317,7 @@ async def _record(
             rule_id, value, value_field = None, None, None
     if value is None:
         value_field = None
-    return await _insert_signal(
+    inserted = await _insert_signal(
         db,
         {
             "id": uuid.uuid4(),
@@ -334,6 +338,11 @@ async def _record(
             "decided_at": signal.decided_at,
         },
     )
+    if inserted:
+        from oc8.learning.rule_suggestions import guarded_refresh
+
+        await guarded_refresh(db, agent=agent, key=key, current=published)
+    return inserted
 
 
 async def record_rule_signal(

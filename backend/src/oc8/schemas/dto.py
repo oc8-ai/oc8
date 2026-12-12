@@ -2959,6 +2959,7 @@ class NotificationSettingDTO(CamelModel):
         "clarification.created",
         "agent_learned",
         "agent_lesson_proposed",
+        "agent_rule_suggested",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

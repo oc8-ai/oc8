@@ -85,6 +85,11 @@ ALLOWED: dict[str, str] = {
         "reads the agent of an already-decided card, and its department's frame, "
         "for its learning in the background; nothing is shown"
     ),
+    "learning/rule_suggestions.py": (
+        "reads the department frame of an agent whose decided card was just "
+        "counted, to keep admin-locked bounds out of a suggestion, in the "
+        "background; nothing is shown"
+    ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (
         "the judge loads the suite's own agent to grade a finished rehearsal; there "
