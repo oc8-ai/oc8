@@ -747,3 +747,62 @@ async def test_starting_an_agent_that_was_not_paused_starts_no_parked_handoff(
 class _NoQueue:
     async def enqueue(self, *, run_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
         raise AssertionError("nothing may be published")
+
+
+class _RecordingQueue:
+    def __init__(self) -> None:
+        self.enqueued: list[uuid.UUID] = []
+
+    async def enqueue(self, *, run_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+        self.enqueued.append(run_id)
+
+
+async def test_a_handoff_run_a_pause_ended_is_parked_and_started_again_on_resume(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Routed while the lead was free, paused before its run started: the run
+    ends `agent_paused`, the task goes back to the backlog parked, and the
+    resume starts exactly one new run on it -- the first key is spent."""
+    queue = _RecordingQueue()
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: queue)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:10]}", name="T"))
+        dept, lead = await _handoff_department(db, tenant, with_lead=True)
+        assert lead is not None
+        lead_id = lead.id
+        handoff = await _handoff(db, tenant, dept, {"kunde": "Acme"})
+        handoff_id = handoff.id
+        task_id = await route_to_team_lead(db, handoff, tenant_id=tenant)
+    (first,) = await _runs(app_session, tenant)
+    assert first.idempotency_key == f"handoff:{handoff_id}"
+    await _pause(app_session, tenant, lead_id)
+
+    await asyncio.wait_for(
+        execute_run(_message(first.id, tenant), runtime=_NeverRuntime()),  # type: ignore[arg-type]
+        timeout=30,
+    )
+    async with app_session(tenant) as db:
+        ended = await db.get(m.AgentRun, first.id)
+        task = await db.get(m.Task, task_id)
+        assert ended is not None and ended.context["cancellation_kind"] == AGENT_PAUSED
+        assert task is not None and task.state == "backlog"
+        assert task.payload.get("parked_for_paused_lead") is True
+        lines = (
+            (await db.execute(select(m.ActivityEvent).where(m.ActivityEvent.agent_id == lead_id)))
+            .scalars()
+            .all()
+        )
+        assert any("waits in the backlog" in line.message for line in lines)
+
+    queue.enqueued.clear()
+    await _resume(app_session, tenant, lead_id)
+    await _resume(app_session, tenant, lead_id)
+    runs = [r for r in await _runs(app_session, tenant) if r.id != first.id]
+    assert [(r.source, r.task_id, r.state) for r in runs] == [("handoff", task_id, "queued")]
+    assert runs[0].idempotency_key == f"handoff:{handoff_id}:resume:1"
+    assert queue.enqueued == [runs[0].id]
+    async with app_session(tenant) as db:
+        task = await db.get(m.Task, task_id)
+        assert task is not None and task.state == "in_progress"
+        assert "parked_for_paused_lead" not in task.payload

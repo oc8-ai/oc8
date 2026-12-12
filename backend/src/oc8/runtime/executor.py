@@ -456,6 +456,22 @@ async def _audit_paused_drop(db: AsyncSession, run: m.AgentRun, agent: m.Agent) 
     )
 
 
+async def _after_paused_drop(
+    db: AsyncSession, repo: RunRepository, run: m.AgentRun, agent: m.Agent
+) -> None:
+    """What a run ended for its paused agent leaves to do, in its transaction.
+
+    A handoff's run: its task goes back to the backlog, parked for the lead's
+    resume -- the ending just closed it, and its first run key is spent
+    (`collab.intake.start_parked_handoffs` derives the next)."""
+    if run.source == "handoff" and run.task_id is not None:
+        from oc8.collab.intake import park_for_paused_lead
+
+        task = await db.get(m.Task, run.task_id)
+        if task is not None:
+            await park_for_paused_lead(db, task, agent)
+
+
 #: The audit action written when a forced stop had to roll the run's
 #: transaction back, so the leg's own staged audit events are gone.
 LEG_DISCARDED_ACTION: Final = "run.force_stop.leg_discarded"
@@ -1846,6 +1862,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 await _end_queued_inputs(db, run, carry_over=False)
                 await repo.transition(run, RunState.INTERRUPTED)
                 await _audit_paused_drop(db, run, agent)
+                await _after_paused_drop(db, repo, run, agent)
                 await record_activity(
                     db,
                     tenant_id=tenant_id,
