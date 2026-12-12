@@ -3313,3 +3313,63 @@ async def test_a_proposed_schedule_says_nothing_of_a_switched_off_webhook(
         outcome = await _propose(db, tenant, assistant, task, operation)
         assert outcome.output.startswith("Proposal created"), outcome.output
         assert "alsoActive" not in outcome.output
+
+
+@pytest.mark.asyncio
+async def test_an_image_shows_a_file_attached_in_its_own_tasks_chat_only(
+    app_session: Any,
+) -> None:
+    """A chat attachment (`owner_type="chat_message"`, owned by the session or
+    by one of its messages) is shown when the session is this task's; the same
+    kind of file in another task's chat is refused."""
+    from oc8.agent.control_tools import _task_owns_file
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task = await _dept_agent_task(db, tenant)
+        other_task = m.Task(
+            tenant_id=tenant, department_id=task.department_id,
+            assigned_agent_id=agent.id, title="Anderes", state="in_progress",
+        )  # fmt: skip
+        db.add(other_task)
+        await db.flush()
+        member = uuid.uuid4()
+        mine = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=member, task_id=task.id)
+        theirs = m.ChatSession(
+            tenant_id=tenant, agent_id=agent.id, member_id=member, task_id=other_task.id
+        )
+        db.add_all([mine, theirs])
+        await db.flush()
+        my_message = m.ChatMessage(tenant_id=tenant, session_id=mine.id, role="user", content="x")
+        their_message = m.ChatMessage(
+            tenant_id=tenant, session_id=theirs.id, role="user", content="x"
+        )
+        db.add_all([my_message, their_message])
+        await db.flush()
+
+        def attachment(owner_id: uuid.UUID) -> m.FileAttachment:
+            return m.FileAttachment(
+                tenant_id=tenant, owner_type="chat_message", owner_id=owner_id,
+                bucket_key=f"k/{uuid.uuid4()}", filename="foto.png",
+                content_type="image/png", size_bytes=3, is_image=True,
+            )  # fmt: skip
+
+        files = {
+            "own session": attachment(mine.id),
+            "own message": attachment(my_message.id),
+            "other session": attachment(theirs.id),
+            "other message": attachment(their_message.id),
+        }
+        db.add_all(files.values())
+        await db.flush()
+
+        owned = {
+            name: await _task_owns_file(db, tenant_id=tenant, task=task, file_id=str(row.id))
+            for name, row in files.items()
+        }
+        assert owned == {
+            "own session": True,
+            "own message": True,
+            "other session": False,
+            "other message": False,
+        }
