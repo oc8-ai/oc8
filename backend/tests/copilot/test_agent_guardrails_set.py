@@ -434,7 +434,7 @@ async def test_the_card_lists_what_a_change_removes_and_replaces(
         assert "nie" in replaced["understoodAs"]["de"]
 
 
-@pytest.mark.parametrize("origin", ["user", "migrated", "approval_card"])
+@pytest.mark.parametrize("origin", ["user", "migrated", "approval_card", "learned"])
 async def test_the_copilot_may_not_touch_a_rule_it_did_not_write(
     app_session: AppSessionFactory, origin: str
 ) -> None:
@@ -924,7 +924,7 @@ async def test_the_copilot_reads_only_its_own_rules_back(app_session: AppSession
             ),
         )
         rules = list(agent.guardrails["rules"])
-        for origin in ("user", "migrated", "approval_card"):
+        for origin in ("user", "migrated", "approval_card", "learned"):
             rules.append(
                 {
                     "id": f"other-{origin}",

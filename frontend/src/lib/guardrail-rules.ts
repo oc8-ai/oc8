@@ -116,7 +116,7 @@ export interface RuleScope {
   ownAction?: string | null;
 }
 
-export type RuleOrigin = "user" | "copilot" | "migrated" | "approval_card";
+export type RuleOrigin = "user" | "copilot" | "migrated" | "approval_card" | "learned";
 
 /** One rule as `agent.guardrails` stores it (camelCase, as `PUT` takes it). */
 export interface GuardrailRule {

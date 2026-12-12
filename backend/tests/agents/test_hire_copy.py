@@ -782,6 +782,21 @@ async def test_migrated_rules_of_the_source_are_not_copied(app_session: AppSessi
         assert report.dropped_rules == 0
 
 
+async def test_a_copy_keeps_learned_rules(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        learned = _rule(
+            "l-1",
+            {"connection": "github_mcp", "kind": "outward"},
+            "auto",
+            origin="learned",
+        )
+        w = await _rules_world(db, tenant, [learned])
+        copy = await _copy(db, w)
+        assert "l-1" in _by_id(copy)
+        assert _by_id(copy)["l-1"]["origin"] == "learned"
+
+
 async def test_a_copy_never_keeps_the_sources_login_pins(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     pin = str(uuid.uuid4())
