@@ -1,87 +1,32 @@
 // "Was darf er?" on the agent's page: its rules as `GET
 // /agents/{id}/guardrails` returns them, edited in place and saved with
 // `PUT` to the working copy. Like every other edit of the agent they take
-// effect with "publish this version" (the publish bar above).
-import { useMemo, useState } from "react";
+// effect with "publish this version" (the publish bar above). Under the
+// heading, for editors only, a banner per rule the agent's approvals
+// suggest (`rule-suggestion.tsx`).
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import {
+  RuleSuggestionBanner,
+  type SuggestionOutcome,
+} from "@/components/guardrails/rule-suggestion";
 import { WasDarfErSection } from "@/components/guardrails/was-darf-er-section";
-import { ApiError } from "@/lib/api";
 import {
   statusesOf,
   type GuardrailSet,
   type RuleDraft,
   type RuleScope,
 } from "@/lib/guardrail-rules";
-import { useAgentGuardrails, useInterpretRule, useSaveAgentGuardrails } from "@/lib/guardrails-api";
+import {
+  useAgentGuardrails,
+  useInterpretRule,
+  useRuleSuggestions,
+  useSaveAgentGuardrails,
+  type RuleSuggestion,
+} from "@/lib/guardrails-api";
 import { useT } from "@/lib/i18n";
-
-type T = (en: string, de: string) => string;
-
-/** A refused save in words: the rule's position and why
- *  (`agents_write.refuse_rule`: `{error, index, detail}`). */
-function describeRuleSaveError(error: unknown, t: T): string {
-  if (error instanceof ApiError && error.status === 403) {
-    return t(
-      "You may not change this agent's rules.",
-      "Du darfst die Regeln dieses Agenten nicht ändern.",
-    );
-  }
-  const body = error instanceof ApiError ? (error.body as { detail?: unknown }) : null;
-  const detail = body?.detail as { error?: unknown; index?: unknown } | undefined;
-  if (detail && typeof detail.error === "string") {
-    const which =
-      typeof detail.index === "number"
-        ? t("Rule {n}: ", "Regel {n}: ").replace("{n}", String(detail.index + 1))
-        : "";
-    switch (detail.error) {
-      case "risk_not_acknowledged":
-        return (
-          which +
-          t(
-            "a deleting or irreversible action may only run on its own after you confirm it.",
-            "eine löschende oder unumkehrbare Aktion darf nur nach deiner Bestätigung allein laufen.",
-          )
-        );
-      case "unknown_connection":
-      case "unknown_tool":
-        return (
-          which +
-          t(
-            "it names a system or action this agent does not have.",
-            "sie nennt ein System oder eine Aktion, die dieser Agent nicht hat.",
-          )
-        );
-      case "admin_rule_locked":
-        return (
-          which +
-          t(
-            "the admin's settings cannot be changed here.",
-            "Vorgaben des Admins lassen sich hier nicht ändern.",
-          )
-        );
-      case "invalid_rule":
-        return (
-          which +
-          t(
-            "it is incomplete or contradicts itself; change it or describe it differently.",
-            "sie ist unvollständig oder widersprüchlich; ändere sie oder beschreibe sie anders.",
-          )
-        );
-      default:
-        return (
-          which +
-          t(
-            "the server refused it. Check the rule and try again.",
-            "der Server hat sie abgelehnt. Prüfe die Regel und versuche es erneut.",
-          )
-        );
-    }
-  }
-  return error instanceof Error && error.message
-    ? error.message
-    : t("The rules could not be saved.", "Die Regeln konnten nicht gespeichert werden.");
-}
+import { describeRuleSaveError } from "@/lib/rule-save-error";
 
 export function AgentRulesPanel({ agentId, mayManage }: { agentId: string; mayManage: boolean }) {
   const t = useT();
@@ -92,6 +37,19 @@ export function AgentRulesPanel({ agentId, mayManage }: { agentId: string; mayMa
   const [draft, setDraft] = useState<GuardrailSet | null>(null);
   const data = query.data;
   const statuses = useMemo(() => statusesOf(data?.rules ?? []), [data]);
+  const suggestions = useRuleSuggestions(agentId, mayManage && data?.mayEdit === true);
+  // Suggestions decided here that the list no longer carries, kept so the
+  // banner can say what became of them (accepted, no longer current).
+  const [kept, setKept] = useState<Record<string, RuleSuggestion>>({});
+  const [declined, setDeclined] = useState<string | null>(null);
+  const suggestionsRef = useRef<HTMLDivElement>(null);
+  const shown = useMemo(() => {
+    const open = suggestions.data ?? [];
+    const ids = new Set(open.map((s) => s.id));
+    return [...open, ...Object.values(kept).filter((s) => !ids.has(s.id))].sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    );
+  }, [suggestions.data, kept]);
 
   if (query.isLoading) {
     return (
@@ -120,6 +78,50 @@ export function AgentRulesPanel({ agentId, mayManage }: { agentId: string; mayMa
 
   const onInterpret = (text: string, scopeHint?: RuleScope): Promise<RuleDraft | null> =>
     interpret.mutateAsync({ text, scopeHint, connections, target: { agentId } });
+
+  const onOutcome = (outcome: SuggestionOutcome, s: RuleSuggestion) => {
+    if (outcome === "declined") {
+      setKept(({ [s.id]: _gone, ...rest }) => rest);
+      setDeclined(
+        t(
+          "Suggestion declined. It will not be suggested again.",
+          "Vorschlag abgelehnt. Er wird nicht wieder vorgeschlagen.",
+        ),
+      );
+      suggestionsRef.current?.focus();
+      return;
+    }
+    setDeclined(null);
+    setKept((prev) => ({ ...prev, [s.id]: s }));
+  };
+
+  const banner = mayEdit ? (
+    <div
+      ref={suggestionsRef}
+      tabIndex={-1}
+      className={`space-y-3 outline-none ${shown.length > 0 || declined ? "mt-4" : ""}`}
+    >
+      {shown.map((s) => (
+        <RuleSuggestionBanner
+          key={s.id}
+          agentId={agentId}
+          suggestion={s}
+          onOutcome={onOutcome}
+          blocked={
+            draft
+              ? t(
+                  "Save or discard your changes to the rules first.",
+                  "Speichere oder verwirf zuerst deine Änderungen an den Regeln.",
+                )
+              : undefined
+          }
+        />
+      ))}
+      <div role="status" aria-live="polite" className="text-sm text-muted-foreground">
+        {declined}
+      </div>
+    </div>
+  ) : null;
 
   const onSave = () => {
     if (!draft) return;
@@ -150,6 +152,7 @@ export function AgentRulesPanel({ agentId, mayManage }: { agentId: string; mayMa
         onInterpret={onInterpret}
         internalDomains={data.internalDomains}
         agentId={agentId}
+        banner={banner}
       />
       {mayEdit && draft && (
         <Panel className="flex flex-wrap items-center justify-between gap-3 p-4">

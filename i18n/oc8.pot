@@ -5,6 +5,12 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid " – rejected {n}"
+msgstr ""
+
+msgid " – rejected {n} at {v}"
+msgstr ""
+
 msgid " — from the last check on {time}: "
 msgstr ""
 
@@ -21,6 +27,12 @@ msgid "— none —"
 msgstr ""
 
 msgid "— required to reject"
+msgstr ""
+
+msgid ", all below {v}"
+msgstr ""
+
+msgid ", never rejected"
 msgstr ""
 
 msgid "· {n} rules"
@@ -51,6 +63,9 @@ msgid "(opens in a new tab)"
 msgstr ""
 
 msgid "(optional)"
+msgstr ""
+
+msgid "(outward)"
 msgstr ""
 
 msgid "(requires settings:manage)"
@@ -167,10 +182,22 @@ msgstr ""
 msgid "/summarise this conversation"
 msgstr ""
 
+msgid "→ From now on on its own up to {v}, above that with approval?"
+msgstr ""
+
+msgid "→ From now on on its own?"
+msgstr ""
+
+msgid "→ Raise the limit from {old} to {new}?"
+msgstr ""
+
 msgid "+ Add limit…"
 msgstr ""
 
 msgid "+ count also…"
+msgstr ""
+
+msgid "💡 Suggestion from your approvals"
 msgstr ""
 
 msgid "1 action"
@@ -366,6 +393,12 @@ msgid "A virtual router that picks among your connected models by task complexit
 msgstr ""
 
 msgid "Accept"
+msgstr ""
+
+msgid "Accepted"
+msgstr ""
+
+msgid "Accepted – not published yet. The rule takes effect once this version is published."
 msgstr ""
 
 msgid "Access"
@@ -824,6 +857,9 @@ msgstr ""
 msgid "another condition"
 msgstr ""
 
+msgid "Another rule now covers this action."
+msgstr ""
+
 msgid "Another tool already has this name."
 msgstr ""
 
@@ -983,7 +1019,13 @@ msgstr ""
 msgid "Approved — the agent sends it now."
 msgstr ""
 
+msgid "approved {n}"
+msgstr ""
+
 msgid "Approved by a person, but not carried out in this run."
+msgstr ""
+
+msgid "Approved by:"
 msgstr ""
 
 msgid "Approved with your changes — the agent sends this version now."
@@ -1493,6 +1535,9 @@ msgstr ""
 msgid "Change language"
 msgstr ""
 
+msgid "Change limit"
+msgstr ""
+
 msgid "Change password"
 msgstr ""
 
@@ -1797,6 +1842,9 @@ msgid "configured"
 msgstr ""
 
 msgid "Confirm"
+msgstr ""
+
+msgid "Confirm first that the agent then sends this outward without asking."
 msgstr ""
 
 msgid "Confirm Password"
@@ -2681,6 +2729,9 @@ msgstr ""
 msgid "Decisions and questions waiting on you."
 msgstr ""
 
+msgid "Declined. It will not be suggested again."
+msgstr ""
+
 msgid "default"
 msgstr ""
 
@@ -3240,6 +3291,9 @@ msgid "Enter ↵ – oc8 reads this in the background."
 msgstr ""
 
 msgid "Enter ↵ adds the rule"
+msgstr ""
+
+msgid "Enter a positive number (at most 28 digits before the decimal point)."
 msgstr ""
 
 msgid "Enter a sign-in email or username."
@@ -4253,6 +4307,9 @@ msgstr ""
 msgid "Learning"
 msgstr ""
 
+msgid "Learning from approvals is switched off for this agent."
+msgstr ""
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr ""
 
@@ -4853,6 +4910,9 @@ msgstr ""
 msgid "New key"
 msgstr ""
 
+msgid "New limit"
+msgstr ""
+
 msgid "New model"
 msgstr ""
 
@@ -5289,6 +5349,9 @@ msgid "No values in this period"
 msgstr ""
 
 msgid "no version"
+msgstr ""
+
+msgid "No, don't suggest"
 msgstr ""
 
 msgid "No, let's start from scratch."
@@ -5793,6 +5856,9 @@ msgid "other"
 msgstr ""
 
 msgid "Other answer"
+msgstr ""
+
+msgid "others"
 msgstr ""
 
 msgid "Others"
@@ -6848,6 +6914,9 @@ msgstr ""
 msgid "Save current layout as preset"
 msgstr ""
 
+msgid "Save or discard your changes to the rules first."
+msgstr ""
+
 msgid "Save rules"
 msgstr ""
 
@@ -7679,6 +7748,9 @@ msgstr ""
 msgid "Suggested template"
 msgstr ""
 
+msgid "Suggestion declined. It will not be suggested again."
+msgstr ""
+
 msgid "Summarise this"
 msgstr ""
 
@@ -7974,6 +8046,9 @@ msgid "The agent reads with each person's own login, so there is no single login
 msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
+msgstr ""
+
+msgid "The agent then sends this outward without asking."
 msgstr ""
 
 msgid "The agent was changed. Please review and confirm the changes in your profile, under your personal assistants."
@@ -8513,6 +8588,9 @@ msgstr ""
 msgid "This agent was already created."
 msgstr ""
 
+msgid "This agent's rules cannot be changed this way right now. Set the rule by hand under “What may it do?”."
+msgstr ""
+
 msgid "This app is not installed."
 msgstr ""
 
@@ -8702,6 +8780,9 @@ msgstr ""
 msgid "This legacy preview is read-only. The live token budgets above are the only enforced budget controls until a cost-limit API exists."
 msgstr ""
 
+msgid "This limit does not work: enter a positive number that differs from the current rule."
+msgstr ""
+
 msgid "This link is invalid or has expired."
 msgstr ""
 
@@ -8799,6 +8880,12 @@ msgid "This source is no longer available to you. Go back and pick another."
 msgstr ""
 
 msgid "This step used its whole answer budget."
+msgstr ""
+
+msgid "This suggestion has no limit to change."
+msgstr ""
+
+msgid "This suggestion is no longer current."
 msgstr ""
 
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."

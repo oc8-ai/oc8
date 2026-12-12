@@ -18,6 +18,13 @@
 // `own-action` reads words as an own action (a draft, never saved) and
 // `retest` tests a record rule again. The reads share a per-agent budget
 // (429 `too_many_reads`); `setupError` reads a refusal's code.
+//
+// Rule suggestions (`api/v1/rule_suggestions.py`): a rule the agent's
+// approvals suggest, for editors only (everyone else gets 404). Accepting
+// one writes the rule as a hand-made one would; it is published when the
+// working copy had no other change and the person may publish, else it
+// waits there (`published` false). `suggestionRefusal` reads a refusal's
+// code (`stale`, `not_open`, `bound_invalid`, ...).
 
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -45,6 +52,7 @@ export type GuardrailTarget = { agentId: string } | { departmentId: string };
 
 export const guardrailKeys = {
   agent: (agentId: string) => ["agents", agentId, "guardrails"] as const,
+  suggestions: (agentId: string) => ["agents", agentId, "rule-suggestions"] as const,
   catalog: (target: GuardrailTarget | null, connections: readonly string[]) =>
     ["guardrails", "catalog", target, [...connections].sort()] as const,
 };
@@ -323,5 +331,119 @@ export function useRetestRule(agentId: string) {
         input.exampleId === undefined ? {} : { exampleId: input.exampleId },
       ),
     onSuccess: () => void qc.invalidateQueries({ queryKey: guardrailKeys.agent(agentId) }),
+  });
+}
+
+// -- rule suggestions from approvals ---------------------------------------------------
+
+/** Who approved the calls a suggestion counts, as the viewer may see them:
+ *  a name, or `you` for the viewer's own approvals (named or not). */
+export interface SuggestionApprover {
+  name: string | null;
+  you: boolean;
+  count: number;
+}
+
+/** `RuleSuggestionDTO`: a rule the agent's approvals suggest for one action
+ *  and tier. Bounds and values are JSON numbers; only `valueKind` "eur" is
+ *  shown as money. */
+export interface RuleSuggestion {
+  id: string;
+  agentId: string;
+  connection: string;
+  connectionLabel: string;
+  tool: string;
+  toolLabel: string;
+  ownAction: string | null;
+  ownActionLabel: string | null;
+  tier: "write" | "outward";
+  pattern: "always" | "up_to";
+  /** A new learned rule, or the person's own bound raised (old -> new). */
+  change: "new_rule" | "raise_bound";
+  bound: number | null;
+  oldBound: number | null;
+  valueKind: "eur" | "number";
+  fieldLabel: string | null;
+  approved: number;
+  rejected: number;
+  highestApproved: number | null;
+  lowestRejected: number | null;
+  approvers: SuggestionApprover[];
+  /** The approvals of everyone the viewer may not see by name. */
+  others: number;
+  state: "open" | "accepted" | "declined" | "superseded";
+  ruleId: string | null;
+  /** Whether the accepted rule is published; null until accepted. */
+  published: boolean | null;
+  createdAt: string;
+}
+
+/** A suggestion route's own refusal code (`{detail: {code}}`); null for
+ *  anything else (a refused rule set answers `{detail: {error}}`). */
+export function suggestionRefusal(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return null;
+  const detail = (error.body as { detail?: unknown } | undefined)?.detail as
+    | { code?: unknown }
+    | undefined;
+  return detail && typeof detail.code === "string" ? detail.code : null;
+}
+
+/** The agent's open suggestions, oldest first; only asked when `enabled`
+ *  (the person may edit the agent). */
+export function useRuleSuggestions(agentId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: guardrailKeys.suggestions(agentId),
+    queryFn: () => api.get<RuleSuggestion[]>(`/agents/${agentId}/rule-suggestions`),
+    enabled: enabled && Boolean(agentId),
+  });
+}
+
+export interface AcceptSuggestionInput {
+  id: string;
+  /** "Grenze ändern": any positive number (an "up to" only). */
+  bound?: number;
+  /** The tick an outward suggestion needs; never stored. */
+  acknowledgeOutward?: boolean;
+}
+
+function settledSuggestion(qc: ReturnType<typeof useQueryClient>, agentId: string) {
+  void qc.invalidateQueries({ queryKey: guardrailKeys.suggestions(agentId) });
+  void qc.invalidateQueries({ queryKey: ["approvals"] });
+}
+
+/** Accept a suggestion; the answer is the row as decided (`published`).
+ *  Refetches the suggestions and approvals either way (a `stale` refusal
+ *  superseded the row), and on success the rules, the draft status and
+ *  the versions (the accept may have published). */
+export function useAcceptRuleSuggestion(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, bound, acknowledgeOutward }: AcceptSuggestionInput) =>
+      api.post<RuleSuggestion>(
+        `/agents/${agentId}/rule-suggestions/${encodeURIComponent(id)}/accept`,
+        {
+          ...(bound === undefined ? {} : { bound }),
+          ...(acknowledgeOutward ? { acknowledgeOutward: true } : {}),
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: guardrailKeys.agent(agentId) });
+      void qc.invalidateQueries({ queryKey: ["agents", agentId, "draft-status"] });
+      void qc.invalidateQueries({ queryKey: ["agents", agentId, "versions"] });
+    },
+    onSettled: () => settledSuggestion(qc, agentId),
+  });
+}
+
+/** Decline a suggestion: it is not offered again (an "up to" only at a
+ *  bound at least a factor of 2 away). */
+export function useDeclineRuleSuggestion(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.post<RuleSuggestion>(
+        `/agents/${agentId}/rule-suggestions/${encodeURIComponent(id)}/decline`,
+      ),
+    onSettled: () => settledSuggestion(qc, agentId),
   });
 }
