@@ -299,6 +299,14 @@ msgstr "Het type van een veld kan niet worden gewijzigd; voeg in plaats daarvan 
 msgid "A flow runs this batch: it resumes by itself and can only be cancelled."
 msgstr ""
 
+#, fuzzy
+#| msgid "This access already exists."
+msgid "A flow with this id already exists."
+msgstr "Deze toegang bestaat al."
+
+msgid "A flow with this id already exists. Choose another id."
+msgstr ""
+
 msgid "a former member"
 msgstr "een voormalig lid"
 
@@ -306,6 +314,9 @@ msgid "A guardrail could not be checked for this call (a value is missing or unc
 msgstr ""
 
 msgid "A guardrail for this action has not been checked yet, so it needs approval."
+msgstr ""
+
+msgid "A handoff stage names a handoff type that is not registered"
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
@@ -335,6 +346,12 @@ msgstr "Er is een nieuwere meegeleverde versie beschikbaar. Je wijzigingen blijv
 msgid "A newer version was published after the test."
 msgstr ""
 
+msgid "A published flow keeps its id. To use another, save it as a new flow."
+msgstr ""
+
+msgid "A repeat goes back on an outcome the stage ends with, never on skipped."
+msgstr ""
+
 msgid "A reset email was sent to them"
 msgstr "Er is een resetmail naar hen gestuurd"
 
@@ -355,6 +372,9 @@ msgstr "Een skill is niet meer beschikbaar."
 
 msgid "A skill needs a system this agent would not have."
 msgstr "Een skill heeft een systeem nodig dat deze agent niet zou hebben."
+
+msgid "A stage cannot wait for itself."
+msgstr ""
 
 msgid "A start data field…"
 msgstr ""
@@ -474,6 +494,11 @@ msgstr "Modelconfiguratie toevoegen"
 msgid "Add a passkey"
 msgstr "Passkey toevoegen"
 
+#, fuzzy
+#| msgid "Add seat"
+msgid "Add a stage"
+msgstr "Seat toevoegen"
+
 msgid "Add a test case first."
 msgstr "Voeg eerst een testgeval toe."
 
@@ -527,12 +552,12 @@ msgstr ""
 msgid "Add parameter"
 msgstr "Parameter toevoegen"
 
-msgid "Add seat"
-msgstr "Seat toevoegen"
-
 #, fuzzy
-#| msgid "Add seat"
-msgid "Add stage"
+#| msgid "Add model"
+msgid "Add payload field"
+msgstr "Model toevoegen"
+
+msgid "Add seat"
 msgstr "Seat toevoegen"
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -595,6 +620,16 @@ msgstr "Verstuur na"
 
 msgid "After a cheap answer, escalate once if a self-check looks uncertain."
 msgstr "Escaleer na een goedkoop antwoord één keer als een zelfcontrole onzeker lijkt."
+
+#, fuzzy
+#| msgid "Send after"
+msgid "after all"
+msgstr "Verstuur na"
+
+#, fuzzy
+#| msgid "Send after"
+msgid "after any"
+msgstr "Verstuur na"
 
 msgid "After publishing"
 msgstr "Na publicatie"
@@ -668,6 +703,11 @@ msgstr "Agent-run afgerond"
 msgid "Agent run interrupted"
 msgstr "Agent-run onderbroken"
 
+#, fuzzy
+#| msgid "Agent archived"
+msgid "Agent search"
+msgstr "Agent gearchiveerd"
+
 msgid "agent's suggestion"
 msgstr "suggestie van de agent"
 
@@ -697,6 +737,11 @@ msgstr ""
 
 msgid "Alerts"
 msgstr "Meldingen"
+
+#, fuzzy
+#| msgid "All"
+msgid "all"
+msgstr "Alle"
 
 msgid "All"
 msgstr "Alle"
@@ -854,6 +899,11 @@ msgstr ""
 msgid "an earlier configuration"
 msgstr "een eerdere configuratie"
 
+#, fuzzy
+#| msgid "Knowledge base deleted"
+msgid "An edge is selected."
+msgstr "Kennisbank verwijderd"
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Een endpoint leest of wijzigt, niet beide:"
 
@@ -875,6 +925,11 @@ msgstr "een andere agent"
 #| msgid "Trigger settings"
 msgid "another condition"
 msgstr "Triggerinstellingen"
+
+#, fuzzy
+#| msgid "Another tool already has this name."
+msgid "Another stage already has this id."
+msgstr "Een ander hulpmiddel heeft deze naam al."
 
 msgid "Another tool already has this name."
 msgstr "Een ander hulpmiddel heeft deze naam al."
@@ -920,6 +975,11 @@ msgstr "Beantwoordt vragen"
 
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
 msgstr ""
+
+#, fuzzy
+#| msgid "changed"
+msgid "any"
+msgstr "gewijzigd"
 
 #, fuzzy
 #| msgid "My connections"
@@ -1254,6 +1314,11 @@ msgid "Auto router updated"
 msgstr "Auto-router bijgewerkt"
 
 #, fuzzy
+#| msgid "Custom range"
+msgid "Auto-arrange"
+msgstr "Aangepast bereik"
+
+#, fuzzy
 #| msgid "Auto"
 msgid "Automatic"
 msgstr "Auto"
@@ -1455,6 +1520,9 @@ msgstr "Het budget raakt op"
 msgid "Budget per skill"
 msgstr "Budget per skill"
 
+msgid "Building and editing flows needs the right to manage flows. Ask an administrator if you need it."
+msgstr ""
+
 msgid "Building archive…"
 msgstr "Archief wordt samengesteld…"
 
@@ -1537,6 +1605,9 @@ msgstr "Annuleren…"
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "Kan later niet worden gewijzigd en mag niet de naam van een ingebouwde rol zijn."
+
+msgid "Canvas"
+msgstr ""
 
 #, fuzzy
 #| msgid "Capas"
@@ -1793,6 +1864,9 @@ msgstr ""
 msgid "Click Export to download the ZIP file."
 msgstr "Klik op Exporteren om een ZIP-bestand te downloaden."
 
+msgid "Click to add, or drag onto the canvas"
+msgstr ""
+
 msgid "Click to review"
 msgstr "Klik om te bekijken"
 
@@ -1892,6 +1966,11 @@ msgstr "Notitie (optioneel)"
 #, fuzzy
 #| msgid "Conditions (department)"
 msgid "Condition not met"
+msgstr "Voorwaarden (afdeling)"
+
+#, fuzzy
+#| msgid "Conditions (department)"
+msgid "Condition start data field"
 msgstr "Voorwaarden (afdeling)"
 
 msgid "Conditions"
@@ -2390,6 +2469,11 @@ msgstr "Kon de skill niet opslaan."
 msgid "Could not save web search."
 msgstr "Kon de zoekopdracht op internet niet opslaan."
 
+#, fuzzy
+#| msgid "Couldn't save the test case"
+msgid "Could not save where the stages are"
+msgstr "Kon de testcase niet opslaan"
+
 msgid "Could not save workspace name"
 msgstr "Werkruimtenaam opslaan mislukt"
 
@@ -2619,6 +2703,9 @@ msgstr "Ook meetellen"
 msgid "Create"
 msgstr "Aanmaken"
 
+msgid "Create a flow to coordinate a handoff between departments."
+msgstr ""
+
 msgid "Create a local company"
 msgstr "Een lokaal bedrijf aanmaken"
 
@@ -2647,7 +2734,7 @@ msgstr "Bedrijf aanmaken"
 
 #, fuzzy
 #| msgid "Create new"
-msgid "Create flow"
+msgid "Create first flow"
 msgstr "Nieuw aanmaken"
 
 msgid "Create limit"
@@ -2754,7 +2841,7 @@ msgstr "Aangepaste waarde"
 
 #, fuzzy
 #| msgid "Custom range"
-msgid "Customer onboarding"
+msgid "customer-onboarding"
 msgstr "Aangepast bereik"
 
 msgid "Customised"
@@ -3288,6 +3375,9 @@ msgstr "bijv. werklaptop"
 msgid "Each code works once. Store them somewhere safe — you will not see them again."
 msgstr "Elke code werkt één keer. Bewaar ze op een veilige plek — je ziet ze niet opnieuw."
 
+msgid "Each field of the handed-off work and where its value comes from: $.<start data field> or $.stages.<stage>.result.<field>. Without fields the work carries no data."
+msgstr ""
+
 msgid "Each item of the list has these fields (1 to 10):"
 msgstr ""
 
@@ -3318,11 +3408,19 @@ msgstr "Databron bewerken"
 msgid "Edit endpoints"
 msgstr "Endpoints bewerken"
 
+#, fuzzy
+#| msgid "Edit model"
+msgid "Edit flow"
+msgstr "Model bewerken"
+
 msgid "Edit message"
 msgstr "Bericht bewerken"
 
 msgid "Edit model"
 msgstr "Model bewerken"
+
+msgid "Edit on a larger screen: on a phone the flow is shown read-only."
+msgstr ""
 
 msgid "Edit project"
 msgstr "Project bewerken"
@@ -3335,6 +3433,11 @@ msgstr "Skill bewerken"
 
 msgid "Edit test case"
 msgstr "Bewerk testgeval"
+
+#, fuzzy
+#| msgid "Delete this memory"
+msgid "Edit the flow"
+msgstr "Deze herinnering verwijderen"
 
 #, fuzzy
 #| msgid "Delete this memory"
@@ -3697,6 +3800,11 @@ msgstr "Modellen ophalen…"
 msgid "Fewer columns"
 msgstr ""
 
+#, fuzzy
+#| msgid "Field"
+msgid "field"
+msgstr "Veld"
+
 msgid "Field"
 msgstr "Veld"
 
@@ -3807,14 +3915,9 @@ msgid "Flow archived"
 msgstr "Flow gearchiveerd"
 
 #, fuzzy
-#| msgid "Your name"
-msgid "Flow name"
-msgstr "Jouw naam"
-
-#, fuzzy
-#| msgid "Published"
-msgid "Flow published"
-msgstr "Gepubliceerd"
+#| msgid "Flows"
+msgid "Flow id"
+msgstr "Flows"
 
 msgid "Flow run cancelled"
 msgstr "Flow-run geannuleerd"
@@ -3978,19 +4081,37 @@ msgstr "Geef eerst een reden — een afwijzing zonder reden is een doodlopende w
 msgid "Give each endpoint a name first."
 msgstr "Geef eerst elk endpoint een naam."
 
-msgid "Give the flow a name with letters or digits."
+msgid "Give this stage a unique id (letters, digits, '_' and '-') before connecting it."
 msgstr ""
 
 msgid "Give this tool a name."
 msgstr "Geef dit hulpmiddel een naam."
 
+#, fuzzy
+#| msgid "Roll back"
+msgid "Go back"
+msgstr "Terugdraaien"
+
 msgid "go back 1 to 5 times."
 msgstr ""
+
+#, fuzzy
+#| msgid "At most {n} entries."
+msgid "Go back at most (times)"
+msgstr "Maximaal {n} items."
 
 msgid "Go back on…"
 msgstr ""
 
 msgid "go back only to a stage this one waits for (Starts after), directly or through others."
+msgstr ""
+
+#, fuzzy
+#| msgid "Back to Live"
+msgid "Go back to"
+msgstr "Terug naar Live"
+
+msgid "Go back when"
 msgstr ""
 
 msgid "Go to my work"
@@ -4240,6 +4361,11 @@ msgstr "In de context van de gebruiker"
 msgid "In use: local transcription (Whisper)"
 msgstr ""
 
+#, fuzzy
+#| msgid "My connections"
+msgid "Incoming connection"
+msgstr "Mijn verbindingen"
+
 msgid "Independent"
 msgstr ""
 
@@ -4387,6 +4513,9 @@ msgid "Item"
 msgstr ""
 
 msgid "Items"
+msgstr ""
+
+msgid "Items start data field"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
@@ -4550,6 +4679,9 @@ msgstr "Laat leeg om nooit te laten verlopen."
 msgid "Leave empty to set up later"
 msgstr "Laat leeg om later in te stellen"
 
+msgid "Leave the editor? Your unpublished changes stay in this browser."
+msgstr ""
+
 msgid "Leave unassigned"
 msgstr "Niet toegewezen laten"
 
@@ -4666,6 +4798,16 @@ msgstr "Run laden…"
 msgid "Loading runs…"
 msgstr "Runs laden…"
 
+#, fuzzy
+#| msgid "Loading the rights…"
+msgid "Loading the diagram…"
+msgstr "Rechten laden…"
+
+#, fuzzy
+#| msgid "Load into the editor"
+msgid "Loading the editor…"
+msgstr "In editor laden"
+
 msgid "Loading the permission model…"
 msgstr "Rechtenmodel laden…"
 
@@ -4765,6 +4907,9 @@ msgstr "Bladert door zijn notities …"
 
 msgid "Looks good"
 msgstr "Ziet er goed uit"
+
+msgid "Lowercase letters, digits, '-' and '_'. It cannot change once published."
+msgstr ""
 
 msgid "Made a note"
 msgstr "Maakte een notitie"
@@ -5152,6 +5297,16 @@ msgstr "Nieuwe afdeling"
 msgid "New email"
 msgstr "Nieuw e-mailadres"
 
+#, fuzzy
+#| msgid "Create new"
+msgid "New flow"
+msgstr "Nieuw aanmaken"
+
+#, fuzzy
+#| msgid "New model"
+msgid "New flow id"
+msgstr "Nieuw model"
+
 msgid "New hire"
 msgstr "Nieuwe aanstelling"
 
@@ -5401,6 +5556,11 @@ msgstr "Nog geen bestanden bijgevoegd."
 
 msgid "No fixed login"
 msgstr "Geen vaste inloggegevens"
+
+#, fuzzy
+#| msgid "No login set up yet"
+msgid "No flows yet"
+msgstr "Nog geen inloggegevens ingesteld"
 
 msgid "No follow-ups are scheduled."
 msgstr "Geen follow-ups gepland."
@@ -5803,6 +5963,11 @@ msgstr "Niets aan beide kanten."
 
 msgid "Nothing ticked: the stage starts with the run."
 msgstr ""
+
+#, fuzzy
+#| msgid "No chunks found."
+msgid "Nothing to fix"
+msgstr "Geen chunks gevonden."
 
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Niets onder dit filter. Je andere afdelingen hebben nog werk."
@@ -6319,6 +6484,9 @@ msgstr ""
 msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
 
+msgid "Payload"
+msgstr ""
+
 #, fuzzy
 #| msgid "Sending…"
 msgid "Pending"
@@ -6527,6 +6695,9 @@ msgstr "Vorige versie"
 msgid "Price updated"
 msgstr "Prijs bijgewerkt"
 
+msgid "Problems"
+msgstr ""
+
 msgid "Profile"
 msgstr "Profiel"
 
@@ -6590,7 +6761,7 @@ msgstr "Publiceren"
 
 #, fuzzy
 #| msgid "Publish"
-msgid "Publish flow"
+msgid "Publish as new flow"
 msgstr "Publiceren"
 
 msgid "Publish gate"
@@ -6604,6 +6775,9 @@ msgstr "Gepubliceerd"
 
 msgid "Published configuration · newest first"
 msgstr "Gepubliceerde configuratie · nieuwste eerst"
+
+msgid "Publishes what you see as a new flow at version 1.0.0; this flow stays as it is."
+msgstr ""
 
 msgid "Publishing is blocked until all tests pass"
 msgstr "Publiceren is geblokkeerd totdat alle tests slagen"
@@ -6863,6 +7037,9 @@ msgstr "terugkerend"
 msgid "Redirecting…"
 msgstr "Doorsturen…"
 
+msgid "Redo"
+msgstr ""
+
 msgid "Reference material this agent can read on demand — never injected into every run automatically."
 msgstr "Referentiemateriaal dat deze agent op verzoek kan lezen — wordt nooit automatisch aan elke run toegevoegd."
 
@@ -6892,6 +7069,9 @@ msgstr "Afgewezen"
 
 msgid "Rejected."
 msgstr "Afgewezen."
+
+msgid "Reload"
+msgstr ""
 
 msgid "Remove"
 msgstr "Verwijderen"
@@ -7069,6 +7249,11 @@ msgstr "Herstel voltooid."
 
 msgid "Restore failed."
 msgstr "Herstellen mislukt."
+
+#, fuzzy
+#| msgid "Could not save changes."
+msgid "Restore unsaved changes?"
+msgstr "Wijzigingen opslaan mislukt."
 
 msgid "Restoring…"
 msgstr "Herstellen…"
@@ -7267,6 +7452,9 @@ msgstr "Samplinginstellingen opgeslagen"
 msgid "Save"
 msgstr "Opslaan"
 
+msgid "Save as new flow…"
+msgstr ""
+
 msgid "Save as preset"
 msgstr "Opslaan als preset"
 
@@ -7328,6 +7516,9 @@ msgstr "Bij het opslaan wordt meteen een machtigingscontrole gestart."
 
 msgid "Saving…"
 msgstr "Opslaan…"
+
+msgid "Say where this field's value comes from."
+msgstr ""
 
 msgid "Scan with your authenticator app"
 msgstr "Scannen met je authenticator-app"
@@ -7524,6 +7715,11 @@ msgstr "Selecteer wat je wilt importeren"
 
 msgid "Select…"
 msgstr "Selecteren…"
+
+#, fuzzy
+#| msgid "Select a model"
+msgid "Selected stage"
+msgstr "Selecteer een model"
 
 msgid "Send"
 msgstr "Versturen"
@@ -7997,8 +8193,10 @@ msgstr "Pagina "
 msgid "Stages"
 msgstr "Pagina's"
 
-msgid "Stages hand work to a department, run an agent (once or for each item of a list), or ask a department yes or no. A stage without a predecessor starts with the run."
-msgstr ""
+#, fuzzy
+#| msgid "Page "
+msgid "Stages to add"
+msgstr "Pagina "
 
 msgid "Standalone agents"
 msgstr "Zelfstandige agents"
@@ -8008,6 +8206,21 @@ msgstr "vaste systeemprompt"
 
 msgid "Start"
 msgstr "Start"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start after all of them"
+msgstr "Beginnen vanuit"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start after any of them"
+msgstr "Beginnen vanuit"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start data field"
+msgstr "Beginnen vanuit"
 
 msgid "start data field, e.g. budget_eur"
 msgstr ""
@@ -8413,6 +8626,14 @@ msgstr "Dit denkniveau is niet beschikbaar. Kies een ander."
 msgid "That service is not available in your organisation."
 msgstr "Deze functie is niet beschikbaar voor je organisatie."
 
+#, fuzzy
+#| msgid "That department no longer exists."
+msgid "That stage no longer exists."
+msgstr "Die afdeling bestaat niet meer."
+
+msgid "That would make a loop: the stage already runs before this one. Use a repeat rule to go back."
+msgstr ""
+
 msgid "The access could not be saved. Please try again."
 msgstr "De toegang kon niet worden opgeslagen. Probeer het opnieuw."
 
@@ -8701,6 +8922,17 @@ msgstr "Het bestand kon niet worden weergegeven."
 msgid "The file is larger than 5 MB."
 msgstr ""
 
+#, fuzzy
+#| msgid "Archive flow?"
+msgid "The flow"
+msgstr "Flow archiveren?"
+
+msgid "The flow's stages as a diagram"
+msgstr ""
+
+msgid "The flow's stages, editable"
+msgstr ""
+
 msgid "The folder could not be loaded. Try again."
 msgstr "De map kon niet worden geladen. Probeer het opnieuw."
 
@@ -8812,6 +9044,9 @@ msgstr "Het denkniveau kon niet worden gewijzigd. Probeer het opnieuw."
 msgid "The reasoning level you picked couldn't be set. Your message wasn't sent – send it again or pick another level."
 msgstr "Het gekozen denkniveau kon niet worden ingesteld. Je bericht is niet verzonden – verstuur het opnieuw of kies een ander niveau."
 
+msgid "The repeat rule went too: its stage no longer waits for the stage it went back to."
+msgstr ""
+
 #, fuzzy
 #| msgid "The schedule or event is not valid."
 msgid "The result columns are not valid."
@@ -8854,6 +9089,9 @@ msgstr "De run is niet gestopt. Probeer het opnieuw."
 
 msgid "The run will stop at its next step boundary."
 msgstr "De run stopt zodra de huidige stap klaar is."
+
+msgid "The run's stages as a diagram"
+msgstr ""
 
 msgid "The saved key will be removed."
 msgstr "De opgeslagen sleutel wordt verwijderd."
@@ -8964,6 +9202,9 @@ msgstr "eigen inloggegevens"
 msgid "then"
 msgstr ""
 
+msgid "Then two repeats would run the same stage again; repeats must not share stages."
+msgstr ""
+
 msgid "There is no preview for this type of file."
 msgstr "Er is geen voorbeeld beschikbaar voor dit bestandstype."
 
@@ -8975,6 +9216,11 @@ msgstr "Deze vijf rollen zijn ingebouwd. Daardoor blijft autorisatie mogelijk zo
 
 msgid "These functions are counted separately: today's count starts again at 0."
 msgstr "Deze functies worden afzonderlijk geteld. De teller voor vandaag begint opnieuw bij 0."
+
+#, fuzzy
+#| msgid "This agent was already created."
+msgid "These stages are already connected that way."
+msgstr "Deze agent is al aangemaakt."
 
 #, fuzzy
 #| msgid "Takes effect when you publish this version."
@@ -9117,6 +9363,11 @@ msgstr "Deze browser ondersteunt geen passkeys. Probeer een andere browser of me
 msgid "This browser does not support notifications."
 msgstr "Deze browser ondersteunt geen pushmeldingen."
 
+#, fuzzy
+#| msgid "This agent has no published versions yet."
+msgid "This browser kept changes you had not published yet."
+msgstr "Deze agent heeft nog geen gepubliceerde versies."
+
 msgid "This call can change data in the API."
 msgstr "Deze aanroep kan gegevens in de API wijzigen."
 
@@ -9189,6 +9440,9 @@ msgstr "Deze afdeling heeft geen teamlead om de taak te ontvangen."
 msgid "This feature is not available for your organisation."
 msgstr "Deze functie is niet beschikbaar voor je organisatie."
 
+msgid "This field is named twice; the last row counts."
+msgstr ""
+
 #, fuzzy
 #| msgid "The folder could not be loaded. Try again."
 msgid "This file couldn't be queued for transcription."
@@ -9207,6 +9461,14 @@ msgstr ""
 
 msgid "This filter produces too many results. Narrow the date range, choose a coarser grouping, or filter by an agent or department."
 msgstr "Dit filter geeft te veel resultaten. Beperk het datumbereik, kies een grovere groepering, of filter op agent of afdeling."
+
+#, fuzzy
+#| msgid "This agent was already created."
+msgid "This flow does not exist or was archived."
+msgstr "Deze agent is al aangemaakt."
+
+msgid "This flow was changed by someone else — reload to see the new version"
+msgstr ""
 
 msgid "This folder can't be opened. Go back and pick another."
 msgstr "Deze map kan niet worden geopend. Ga terug en kies een andere."
@@ -9355,6 +9617,9 @@ msgstr "Deze bron kan niet worden doorbladerd — zet hem als geheel vast."
 
 msgid "This source is no longer available to you. Go back and pick another."
 msgstr "Deze bron is niet meer beschikbaar voor jou. Ga terug en kies een andere."
+
+msgid "This stage cannot end that way; connect one of its own outcomes."
+msgstr ""
 
 msgid "This step used its whole answer budget."
 msgstr "Deze stap heeft het hele antwoordbudget gebruikt."
@@ -9709,6 +9974,9 @@ msgstr ""
 msgid "Understood as {text}"
 msgstr ""
 
+msgid "Undo"
+msgstr ""
+
 #, fuzzy
 #| msgid "unknown error"
 msgid "unknown"
@@ -9745,6 +10013,11 @@ msgstr "Ongelezen"
 
 msgid "unreadable"
 msgstr "onleesbaar"
+
+#, fuzzy
+#| msgid "Save changes"
+msgid "Unsaved changes"
+msgstr "Wijzigingen opslaan"
 
 #, fuzzy
 #| msgid "It takes effect when you publish this version."
@@ -10014,6 +10287,11 @@ msgstr "ten opzichte van de vorige periode"
 
 msgid "vs. same period last year"
 msgstr "ten opzichte van dezelfde periode vorig jaar"
+
+#, fuzzy
+#| msgid "Waiting for you"
+msgid "Wait for"
+msgstr "Wacht op jou"
 
 msgid "Wait until the answer is finished."
 msgstr "Wacht tot het antwoord klaar is."
@@ -10569,6 +10847,9 @@ msgstr "Je antwoord is niet verstuurd. Probeer het opnieuw."
 
 msgid "Your assigned role could not be read from the database just now. What follows is what your token carries; an assignment on top of it would not be shown. Nothing was changed."
 msgstr "Je toegewezen rol kon zojuist niet uit de database worden gelezen. Wat volgt is wat je token bevat; een toewijzing daarbovenop wordt niet getoond. Er is niets gewijzigd."
+
+msgid "Your changes stay in this browser; after reloading you can restore them."
+msgstr ""
 
 msgid "Your changes to the instructions, tools and guardrails are replaced by the shipped version. Your edited versions stay in the history."
 msgstr "De meegeleverde versie vervangt je wijzigingen aan de instructies, hulpmiddelen en vangrails. Je bewerkte versies blijven beschikbaar in de geschiedenis."
