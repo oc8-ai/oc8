@@ -67,7 +67,16 @@ from oc8.models.knowledge import (
     MemoryStore,
 )
 from oc8.models.kpi import RunStateTransition
-from oc8.models.learning import RunOutcome
+from oc8.models.learning import (
+    RULE_DECISIONS,
+    RULE_HOLDS,
+    RULE_TIERS,
+    SUGGESTION_PATTERNS,
+    SUGGESTION_STATES,
+    RuleSignal,
+    RuleSuggestion,
+    RunOutcome,
+)
 from oc8.models.notifications import (
     MemberNotification,
     MemberNotificationSetting,
@@ -102,6 +111,11 @@ from oc8.models.skills import ImportedSkillFile, Skill, SkillAssignment, SkillVe
 from oc8.models.triggers import EventSourceCursor, Trigger
 
 __all__ = [
+    "RULE_DECISIONS",
+    "RULE_HOLDS",
+    "RULE_TIERS",
+    "SUGGESTION_PATTERNS",
+    "SUGGESTION_STATES",
     "AccountVerificationToken",
     "ActivityEvent",
     "Agent",
@@ -187,6 +201,8 @@ __all__ = [
     "Responsibility",
     "Role",
     "RolePermission",
+    "RuleSignal",
+    "RuleSuggestion",
     "RunCancellation",
     "RunInput",
     "RunMessage",
