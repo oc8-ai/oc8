@@ -14,7 +14,11 @@ import {
 } from "@/lib/guardrails-api";
 import { useLang, useT } from "@/lib/i18n";
 import { describeRuleSaveError } from "@/lib/rule-save-error";
-import { parseBound, suggestionText } from "@/lib/rule-suggestion-words";
+import {
+  boundText as startingBound,
+  parseBound,
+  suggestionText,
+} from "@/lib/rule-suggestion-words";
 
 type T = (en: string, de: string) => string;
 
@@ -82,7 +86,8 @@ function refusalWords(error: unknown, t: T): string {
       "Du darfst die Regeln dieses Agenten nicht ändern.",
     );
   }
-  return describeRuleSaveError(error, t);
+  // The rule an accept writes is no position in the person's list.
+  return describeRuleSaveError(error, t, { withPosition: false });
 }
 
 /** "Übernehmen", "Grenze ändern" (an "up to" only) and "Nein, nicht
@@ -110,9 +115,7 @@ export function RuleSuggestionActions({
   const id = useId();
   const [ack, setAck] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [boundText, setBoundText] = useState(
-    suggestion.bound === null ? "" : String(suggestion.bound),
-  );
+  const [boundText, setBoundText] = useState(startingBound(suggestion.bound));
   const [result, setResult] = useState<{ text: string; done: boolean } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLParagraphElement>(null);
@@ -143,7 +146,7 @@ export function RuleSuggestionActions({
     accept.mutate(
       {
         id: suggestion.id,
-        bound: typeof bound === "number" ? bound : undefined,
+        bound: bound === undefined || bound === "invalid" ? undefined : bound,
         acknowledgeOutward: outward ? ack : undefined,
       },
       {

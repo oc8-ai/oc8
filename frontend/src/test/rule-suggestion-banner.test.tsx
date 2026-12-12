@@ -127,7 +127,7 @@ describe("RuleSuggestionBanner", () => {
     await banner();
     expect(
       screen.getByText(
-        "„Rechnung versenden“ (Odoo): 4× freigegeben, alle unter 1.940 € – 1× abgelehnt bei 8.500 €",
+        "„Rechnung versenden“ (Odoo): 4× freigegeben, alle bis 1.940 € – 1× abgelehnt bei 8.500 €",
       ),
     ).toBeInTheDocument();
     expect(
@@ -200,8 +200,77 @@ describe("RuleSuggestionBanner", () => {
     fireEvent.change(input, { target: { value: "5000" } });
     fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
     await waitFor(() =>
-      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-1/accept`, { bound: 5000 }),
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-1/accept`, { bound: "5000" }),
     );
+  });
+
+  it("sends a long bound exactly", async () => {
+    acceptAnswers(true);
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Grenze ändern" }));
+    const input = screen.getByLabelText("Neue Grenze");
+    fireEvent.change(input, { target: { value: "9".repeat(28) } });
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-1/accept`, { bound: "9".repeat(28) }),
+    );
+  });
+
+  it("round-trips a 20-digit bound", async () => {
+    acceptAnswers(true);
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Grenze ändern" }));
+    fireEvent.change(screen.getByLabelText("Neue Grenze"), {
+      target: { value: "12345678901234567890" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-1/accept`, {
+        bound: "12345678901234567890",
+      }),
+    );
+  });
+
+  it("prefills a large bound without an exponent", async () => {
+    suggestions = [{ ...UP_TO, bound: 1e27 }];
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Grenze ändern" }));
+    const input = screen.getByLabelText("Neue Grenze") as HTMLInputElement;
+    expect(input.value).toBe("1" + "0".repeat(27));
+    expect(input.value).not.toContain("e");
+  });
+
+  it("says Übernommen only once the rules are fetched again", async () => {
+    acceptAnswers(true);
+    show();
+    await banner();
+    let release: (v: AgentGuardrails) => void = () => undefined;
+    api.get.mockImplementation((path: string) => {
+      if (path === `/agents/${AGENT_ID}/guardrails`)
+        return new Promise<AgentGuardrails>((resolve) => (release = resolve));
+      if (path === LIST) return Promise.resolve(suggestions);
+      return Promise.resolve([]);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Übernommen")).toBeNull();
+    release(RULES);
+    expect(await screen.findByText("Übernommen")).toBeInTheDocument();
+  });
+
+  it("words a refused rule without its position", async () => {
+    api.post.mockRejectedValue(
+      new ApiError("refused", 422, { detail: { error: "admin_rule_locked", index: 3 } }),
+    );
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    const said = await screen.findByText(/Vorgaben des Admins/);
+    expect(said.textContent).not.toMatch(/Regel 4/);
   });
 
   it("refuses a bound that is not a positive number", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RuleSuggestion } from "@/lib/guardrails-api";
-import { parseBound, suggestionText } from "@/lib/rule-suggestion-words";
+import { boundText, parseBound, suggestionText } from "@/lib/rule-suggestion-words";
 
 const t_de = (_en: string, de: string) => de;
 const t_en = (en: string) => en;
@@ -53,7 +53,7 @@ describe("suggestionText", () => {
     const s = suggestionText(UP_TO, t_de, "de");
     expect(s.heading).toBe("💡 Vorschlag aus deinen Freigaben");
     expect(s.evidence).toBe(
-      "„Rechnung versenden“ (Odoo): 4× freigegeben, alle unter 1.940 € – 1× abgelehnt bei 8.500 €",
+      "„Rechnung versenden“ (Odoo): 4× freigegeben, alle bis 1.940 € – 1× abgelehnt bei 8.500 €",
     );
     expect(s.proposal).toBe("→ Künftig bis 1.900 € selbstständig, darüber mit Freigabe?");
     expect(s.approvers).toBe("Freigegeben von: Anna (3×), du (1×)");
@@ -62,7 +62,7 @@ describe("suggestionText", () => {
   it("words the example in English", () => {
     const s = suggestionText(UP_TO, t_en, "en");
     expect(s.evidence).toBe(
-      "“Rechnung versenden” (Odoo): approved 4×, all below €1,940 – rejected 1× at €8,500",
+      "“Rechnung versenden” (Odoo): approved 4×, all up to €1,940 – rejected 1× at €8,500",
     );
     expect(s.proposal).toBe("→ From now on on its own up to €1,900, above that with approval?");
     expect(s.approvers).toBe("Approved by: Anna (3×), you (1×)");
@@ -86,7 +86,7 @@ describe("suggestionText", () => {
     const s = suggestionText({ ...UP_TO, valueKind: "number" }, t_de, "de");
     expect(s.proposal).toBe("→ Künftig bis 1.900 selbstständig, darüber mit Freigabe?");
     expect(s.evidence).not.toContain("€");
-    expect(s.evidence).toContain("alle unter 1.940 – 1× abgelehnt bei 8.500");
+    expect(s.evidence).toContain("alle bis 1.940 – 1× abgelehnt bei 8.500");
   });
 
   it("words a raised bound old to new", () => {
@@ -126,14 +126,30 @@ describe("suggestionText", () => {
 
 describe("parseBound", () => {
   it("takes any positive number", () => {
-    expect(parseBound("5000")).toBe(5000);
-    expect(parseBound(" 19.5 ")).toBe(19.5);
-    expect(parseBound("9".repeat(28))).toBe(Number("9".repeat(28)));
+    expect(parseBound("5000")).toBe("5000");
+    expect(parseBound(" 19.50 ")).toBe("19.5");
+    expect(parseBound("007")).toBe("7");
+    expect(parseBound("0.25")).toBe("0.25");
+  });
+
+  it("keeps a long bound exact, as a string", () => {
+    expect(parseBound("9".repeat(28))).toBe("9".repeat(28));
+    expect(parseBound("12345678901234567890")).toBe("12345678901234567890");
   });
 
   it("refuses zero, negatives, words and more than 28 integer digits", () => {
-    for (const text of ["0", "-5", "", "abc", "1e5", "1" + "0".repeat(28)]) {
+    for (const text of ["0", "0.00", "-5", "", "abc", "1e5", "1" + "0".repeat(28)]) {
       expect(parseBound(text)).toBe("invalid");
     }
+  });
+});
+
+describe("boundText", () => {
+  it("writes a bound without an exponent", () => {
+    expect(boundText(1900)).toBe("1900");
+    expect(boundText(19.5)).toBe("19.5");
+    expect(boundText(1e27)).toBe("1" + "0".repeat(27));
+    expect(boundText(1e27)).not.toContain("e");
+    expect(boundText(null)).toBe("");
   });
 });

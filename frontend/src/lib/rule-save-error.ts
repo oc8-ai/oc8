@@ -7,7 +7,11 @@ type T = (en: string, de: string) => string;
 
 /** A refused save in words: the rule's position and why
  *  (`agents_write.refuse_rule`: `{error, index, detail}`). */
-export function describeRuleSaveError(error: unknown, t: T): string {
+export function describeRuleSaveError(
+  error: unknown,
+  t: T,
+  { withPosition = true }: { withPosition?: boolean } = {},
+): string {
   if (error instanceof ApiError && error.status === 403) {
     return t(
       "You may not change this agent's rules.",
@@ -18,7 +22,7 @@ export function describeRuleSaveError(error: unknown, t: T): string {
   const detail = body?.detail as { error?: unknown; index?: unknown } | undefined;
   if (detail && typeof detail.error === "string") {
     const which =
-      typeof detail.index === "number"
+      withPosition && typeof detail.index === "number"
         ? t("Rule {n}: ", "Regel {n}: ").replace("{n}", String(detail.index + 1))
         : "";
     switch (detail.error) {

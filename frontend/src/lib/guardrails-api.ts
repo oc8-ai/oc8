@@ -400,8 +400,9 @@ export function useRuleSuggestions(agentId: string, enabled: boolean) {
 
 export interface AcceptSuggestionInput {
   id: string;
-  /** "Grenze ändern": any positive number (an "up to" only). */
-  bound?: number;
+  /** "Grenze ändern": any positive number (an "up to" only), as the exact
+   *  decimal string `parseBound` gives; the server reads it as a Decimal. */
+  bound?: string;
   /** The tick an outward suggestion needs; never stored. */
   acknowledgeOutward?: boolean;
 }
@@ -413,8 +414,8 @@ function settledSuggestion(qc: ReturnType<typeof useQueryClient>, agentId: strin
 
 /** Accept a suggestion; the answer is the row as decided (`published`).
  *  Refetches the suggestions and approvals either way (a `stale` refusal
- *  superseded the row), and on success the rules, the draft status and
- *  the versions (the accept may have published). */
+ *  superseded the row), and on success the rules (awaited), the draft
+ *  status and the versions (the accept may have published). */
 export function useAcceptRuleSuggestion(agentId: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -426,10 +427,12 @@ export function useAcceptRuleSuggestion(agentId: string) {
           ...(acknowledgeOutward ? { acknowledgeOutward: true } : {}),
         },
       ),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: guardrailKeys.agent(agentId) });
+    // Awaited: the accept counts as done once the rules show the new one,
+    // so no edit starts from the old rules.
+    onSuccess: async () => {
       void qc.invalidateQueries({ queryKey: ["agents", agentId, "draft-status"] });
       void qc.invalidateQueries({ queryKey: ["agents", agentId, "versions"] });
+      await qc.invalidateQueries({ queryKey: guardrailKeys.agent(agentId) });
     },
     onSettled: () => settledSuggestion(qc, agentId),
   });

@@ -42,7 +42,7 @@ export function suggestionText(
   let evidence = t("approved {n}", "{n} freigegeben").replace("{n}", times(s.approved));
   if (s.pattern === "up_to") {
     if (s.highestApproved !== null) {
-      evidence += t(", all below {v}", ", alle unter {v}").replace(
+      evidence += t(", all up to {v}", ", alle bis {v}").replace(
         "{v}",
         value(s.highestApproved, s, lang),
       );
@@ -90,13 +90,24 @@ export function suggestionText(
   };
 }
 
-/** The bound the person typed, or why it is no number the server takes
- *  (positive, at most 28 integer digits). */
-export function parseBound(text: string): number | "invalid" {
+/** The bound the person typed as the exact decimal the server takes
+ *  (`AcceptRuleSuggestionRequest.bound`: positive, at most 28 integer
+ *  digits), canonical ("007" -> "7", "19.50" -> "19.5"); never through a
+ *  float, so a long bound keeps every digit. */
+export function parseBound(text: string): string | "invalid" {
   const trimmed = text.trim();
   if (!/^\d+(\.\d+)?$/.test(trimmed)) return "invalid";
-  const integer = trimmed.split(".")[0].replace(/^0+/, "");
+  const [whole, fraction = ""] = trimmed.split(".");
+  const integer = whole.replace(/^0+/, "") || "0";
+  const decimals = fraction.replace(/0+$/, "");
   if (integer.length > 28) return "invalid";
-  const n = Number(trimmed);
-  return Number.isFinite(n) && n > 0 ? n : "invalid";
+  if (integer === "0" && decimals === "") return "invalid";
+  return decimals ? `${integer}.${decimals}` : integer;
+}
+
+/** A suggested bound as the input's starting text: plain digits, never an
+ *  exponent ("1e+27"). */
+export function boundText(bound: number | null): string {
+  if (bound === null) return "";
+  return bound.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 20 });
 }

@@ -29,7 +29,7 @@ msgstr ""
 msgid "— required to reject"
 msgstr ""
 
-msgid ", all below {v}"
+msgid ", all up to {v}"
 msgstr ""
 
 msgid ", never rejected"

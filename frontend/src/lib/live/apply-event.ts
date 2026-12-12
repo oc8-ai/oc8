@@ -336,11 +336,13 @@ const patchers: Record<string, Patcher> = {
   },
   // An agent's rule suggestions changed (backend learning/rule_suggestions:
   // found, refreshed, accepted, declined; ids only): refetch the banner
-  // under "Was darf er?" and the approvals, whose cards carry one.
+  // under "Was darf er?", the rules (another editor's accept added one)
+  // and the approvals, whose cards carry one.
   "agent.rule_suggestion": (qc, d) => {
     const agentId = d.agent_id as string | undefined;
     if (!agentId) return;
     qc.invalidateQueries({ queryKey: ["agents", agentId, "rule-suggestions"] });
+    qc.invalidateQueries({ queryKey: ["agents", agentId, "guardrails"] });
     qc.invalidateQueries({ queryKey: ["approvals"] });
   },
   "copilot.profile": (qc) => qc.invalidateQueries({ queryKey: ["copilot", "profile"] }),

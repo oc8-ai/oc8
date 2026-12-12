@@ -346,11 +346,12 @@ describe("run.status and the copilot work panel", () => {
 });
 
 describe("agent.rule_suggestion", () => {
-  it("refetches the agent's suggestions and the approvals", () => {
+  it("refetches the agent's suggestions, rules and the approvals", () => {
     const qc = new QueryClient();
     const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
     applyEvent(qc, event("agent.rule_suggestion", { agent_id: "a1" }));
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["agents", "a1", "rule-suggestions"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["agents", "a1", "guardrails"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["approvals"] });
   });
 
