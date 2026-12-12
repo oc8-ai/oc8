@@ -325,6 +325,14 @@ async def test_a_write_hold_with_a_cold_listing_still_records_a_signal(
     assert (row.tool, row.tier) == ("mail_draft", "write")
 
 
+async def test_copilot_decisions_are_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """The model must not manufacture evidence for loosening rules."""
+    *_, rows = await _one_decision(app_session, _jobs, via="copilot")
+    assert rows == []
+
+
 @pytest.mark.parametrize(
     "source", ["doubt", "strict", "admin", "skill", "risk_floor", "broken", "web_access"]
 )

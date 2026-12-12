@@ -16,6 +16,8 @@ What is NOT a signal (spec "What is not a signal"), and why:
 
 - a decision a personal "Immer erlauben" rule made (`via == allow_rules.
   VIA`): nobody looked at that call, so it says nothing new;
+- a decision the Copilot made for a person (`via == "copilot"`, `AgentActor`):
+  the model must not manufacture evidence for loosening rules;
 - the person's stage of a call a department decides afterwards
   (`department_after_person`): only the final stage counts, and once -- a
   department stage counts under the person's card (`member_approval_id`,
@@ -108,6 +110,9 @@ logger = logging.getLogger(__name__)
 
 #: The hold sources a decision can teach: plain holds and a condition.
 SIGNAL_SOURCES: Final = LEARNABLE_SOURCES | frozenset({"condition"})
+#: The doors whose decisions are no signal (module docstring): an "Immer
+#: erlauben" rule, and the Copilot (`authz.scope.AgentActor`).
+NOT_SIGNAL_VIAS: Final = frozenset({ALWAYS_ALLOW, "copilot"})
 _PATH_ROOT: Final = re.compile(r"[.\[]")
 
 
@@ -200,7 +205,7 @@ def signal_of(
     if (
         key is None
         or decision is None
-        or via == ALWAYS_ALLOW
+        or via in NOT_SIGNAL_VIAS
         or approval.decided_by is None
         or approval.decided_at is None
     ):
