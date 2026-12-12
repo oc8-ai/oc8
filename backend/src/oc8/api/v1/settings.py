@@ -39,6 +39,7 @@ from oc8.copilot.skills import (
     set_copilot_skills,
 )
 from oc8.credentials.service import list_credentials
+from oc8.learning.calls import LEARNING_TENANT_SETTING
 from oc8.mail.send import active_smtp_credential
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import CopilotPersonalSkillOwnerDTO
@@ -49,6 +50,13 @@ router = APIRouter()
 
 
 class HireApprovalSetting(BaseModel):
+    enabled: bool
+
+
+class LearningSetting(BaseModel):
+    """The tenant-wide "learn from outcomes" switch: off stops every agent
+    (and the Copilot) learning, whatever its own switch says."""
+
     enabled: bool
 
 
@@ -246,6 +254,53 @@ async def put_hire_approval(
     await set_require_hire_approval(db, tenant_id=principal.tenant_id, enabled=body.enabled)
     await db.commit()
     return HireApprovalSetting(enabled=body.enabled)
+
+
+@router.get(
+    "/settings/learning",
+    response_model=LearningSetting,
+    dependencies=[Depends(require_permission(perm(SETTINGS, VIEW)))],
+)
+async def get_learning_setting(db: DbSession, principal: CurrentPrincipal) -> LearningSetting:
+    organization = await db.get(m.Organization, principal.tenant_id)
+    settings = (organization.settings or {}) if organization is not None else {}
+    # Only an explicit False is off (`learning.calls.learning_switched_on`).
+    return LearningSetting(enabled=settings.get(LEARNING_TENANT_SETTING, True) is not False)
+
+
+@router.put(
+    "/settings/learning",
+    response_model=LearningSetting,
+    dependencies=[Depends(require_permission(perm(SETTINGS, MANAGE)))],
+)
+async def put_learning_setting(
+    body: LearningSetting, db: DbSession, principal: CurrentPrincipal
+) -> LearningSetting:
+    organization = await db.get(m.Organization, principal.tenant_id)
+    if organization is None:
+        raise HTTPException(status_code=404, detail="organization not found")
+    before = (organization.settings or {}).get(LEARNING_TENANT_SETTING, True) is not False
+    organization.settings = {
+        **(organization.settings or {}),
+        LEARNING_TENANT_SETTING: body.enabled,
+    }
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="organization.settings.updated",
+        resource={
+            "organization_id": str(organization.id),
+            "by": principal.subject,
+            "before": {LEARNING_TENANT_SETTING: before},
+            "after": {LEARNING_TENANT_SETTING: body.enabled},
+        },
+        principal=principal,
+    )
+    await db.commit()
+    return body
 
 
 @router.get(

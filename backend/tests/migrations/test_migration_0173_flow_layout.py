@@ -1,4 +1,4 @@
-"""Migration 0169: `flow.layout` (JSONB, nullable). Downgrading drops it."""
+"""Migration 0173: `flow.layout` (JSONB, nullable). Downgrading drops it."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ import sqlalchemy as sa
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 
-_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0169_flow_layout.py"
+_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0173_flow_layout.py"
 
 
 def _module() -> Any:
-    spec = importlib.util.spec_from_file_location("oc8_migration_0169", _PATH)
+    spec = importlib.util.spec_from_file_location("oc8_migration_0173", _PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

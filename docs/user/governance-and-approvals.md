@@ -130,6 +130,24 @@ says never). Saving never waits for a check. When an accepted rule's check
 passes after you published, it takes effect without another publish, and
 oc8 records that in the audit trail.
 
+### Fields from the record and your own actions
+
+- **Feld aus dem Datensatz** ("field from the record"). A condition can
+  judge the record the call is about, for example the total of the invoice
+  being sent. oc8 finds the record and the field once, while you set the
+  rule up, and shows a real example. You pick the field from a list of names
+  and types, and see only the value of the one you chose. The rule is
+  ⏳ until that test with a real record has passed, and counts strictly
+  until then. At run time oc8 reads the record just before the call; if it
+  cannot, the rule counts strictly. When a record condition holds a call
+  for approval, the approval card shows the approvers the value oc8 looked
+  up.
+- **Eigene Aktion** ("own action"). You define a specific action, such as
+  "Angebote bestätigen", by the call it makes. oc8 checks it once against
+  the action's fields (not on a real call) and matches only that exact call. It is more specific than the whole tool, so
+  it wins over a rule on the tool. "So prüft oc8 das" explains how each is
+  checked.
+
 ### Which rule wins
 
 1. **"Nie" always wins.** No other rule, condition or row can lift a never
@@ -217,10 +235,38 @@ budgets.
 - **Instant recognition is deliberately conservative.** A word it does not
   know might restrict or narrow the rule, so many sentences go to the
   interpreter rather than being read at once.
-- **Not available yet:** conditions on a record the call is about (for
-  example "send invoice 123" judged by the invoice's total), your own
-  actions ("Angebote bestätigen"), and rule suggestions learned from your
-  approvals. These come in later stages.
+- **Rules on a record can be changed in between.** For a condition such as
+  "Rechnung bis 5.000 €" judged by the record itself, oc8 reads the record
+  once, right before the call, and checks that the answer is the record it
+  asked for. It does not read it again right before sending the call, so the
+  other system can still change the field in the seconds in between (the
+  time oc8 needs to decide, plus at most 8 seconds). If a rule must hold even
+  against changes made at the same moment, also set the permissions in the
+  other system itself.
+- **Record conditions** work only on Odoo (capa 1.12.0) and on connections
+  whose schema lists record fields. Other capas refuse them until they
+  support it. Connections without a listed schema show "nicht verfügbar".
+- **Which record is meant** is, on generic connections, matched by the
+  argument's name only. oc8 asks you to confirm it.
+- **"Entität aus dem Aufruf"** (the record type comes from each call) can't
+  be tested yet, so such a rule stays out of effect.
+- **A record condition can miss a differently spelled record type.** A
+  condition that makes a rule stricter does not apply when the call names
+  the record type differently from the rule, for example on a generic
+  connection whose other system accepts two spellings of the same type.
+  Odoo model names are exact, so Odoo is not affected.
+- **A "Nie" on an own action is not a robust ban.** A slightly different
+  call is not that own action. For a real ban, use "Nie" on the tool or the
+  connection.
+- **What you see when picking a field:** field names and types, and only
+  the value of the field you chose. Examples show by id only, never by name.
+  The compared value of a test is shown only to people who may edit the
+  agent. Odoo amounts show as plain numbers, not as currency.
+- **Every look at a record while setting up is audited** (who, connection,
+  action, record type, field, example id; never the values) and limited to 20
+  per minute per agent.
+- **Not available yet:** rule suggestions learned from your approvals
+  (a later stage).
 
 ## Roles and permissions
 

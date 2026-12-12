@@ -34,7 +34,13 @@ class InviteRefused(Exception):
 
 class MemberInviter(Protocol):
     async def invite(
-        self, *, tenant_id: uuid.UUID, email: str, role: str, display_name: str, invited_by: Principal
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        email: str,
+        role: str,
+        display_name: str,
+        invited_by: Principal,
     ) -> InviteResult: ...
 
     async def remove(self, *, tenant_id: uuid.UUID, subject: str) -> None: ...

@@ -308,6 +308,7 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
     const body = createAgentMock.mock.calls[0][0];
     expect(body.guardrails).toEqual({
       schemaVersion: 1,
+      ownActions: [],
       basic: "ausgewogen",
       rules: [
         expect.objectContaining({
@@ -387,6 +388,7 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
     await waitFor(() => expect(createAgentMock).toHaveBeenCalled());
     expect(createAgentMock.mock.calls[0][0].guardrails).toEqual({
       schemaVersion: 1,
+      ownActions: [],
       basic: "vorsichtig",
       rules: [],
     });

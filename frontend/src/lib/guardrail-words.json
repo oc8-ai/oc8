@@ -1,0 +1,120 @@
+{
+  "match_problem": {
+    "not_an_object": {
+      "de": "„{path}“ führt in ein Feld, das keine Unterfelder hat",
+      "en": "“{path}” leads into a field that has no sub-fields"
+    },
+    "not_declared": {
+      "de": "Die Aktion kennt kein Feld „{path}“",
+      "en": "The action has no field “{path}”"
+    },
+    "not_in_enum": {
+      "de": "Der Wert für „{path}“ ist keiner der erlaubten Werte",
+      "en": "The value for “{path}” is not one of the allowed values"
+    },
+    "overlapping_paths": {
+      "de": "„{path}“ liegt unter einem anderen Feld der Aktion; beides zugleich kommt nie vor",
+      "en": "“{path}” lies under another field of the action; a call never has both"
+    },
+    "through_list": {
+      "de": "„{path}“ führt durch eine Liste, das erkennt oc8 nicht sicher",
+      "en": "“{path}” goes through a list, which oc8 cannot recognise safely"
+    },
+    "wrong_type": {
+      "de": "Der Wert für „{path}“ hat die falsche Art, etwa Text statt Zahl",
+      "en": "The value for “{path}” is the wrong kind, for example text instead of a number"
+    }
+  },
+  "reason": {
+    "catalog_unknown": {
+      "de": "Wird noch geprüft: oc8 kennt die Aktionen dieser Verbindung gerade nicht",
+      "en": "Still being checked: oc8 does not know this connection's actions right now"
+    },
+    "check_path_not_declared": {
+      "de": "So liest die Verbindung den Datensatz nicht",
+      "en": "This is not how the connection reads the record"
+    },
+    "check_path_unguarded": {
+      "de": "Die Regel könnte einen anderen Datensatz lesen als den, um den es im Aufruf geht",
+      "en": "The rule could read a different record than the one the call is about"
+    },
+    "limit_scope_unsupported": {
+      "de": "Eine Höchstzahl geht nur für eine Verbindung oder eine ihrer Aktionen, nicht für eine Art von Aktionen oder eine eigene Aktion",
+      "en": "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
+    },
+    "match_not_in_schema": {
+      "de": "Die eigene Aktion kann so nie erkannt werden",
+      "en": "The own action can never be recognised like this"
+    },
+    "read_tool_not_declared": {
+      "de": "Mit dieser Aktion liest die Verbindung keine Datensätze",
+      "en": "The connection does not read records with this action"
+    },
+    "read_tool_not_offered": {
+      "de": "Die Leseaktion gibt es bei dieser Verbindung nicht, oder sie tut mehr als lesen",
+      "en": "That read action is not offered on this connection, or it does more than read"
+    },
+    "record_path_mismatch": {
+      "de": "Feld und Datensatz-Nummer stammen nicht aus demselben Datensatz",
+      "en": "The field and the record number do not come from the same record"
+    },
+    "record_scope_unsupported": {
+      "de": "Ein Feld aus dem Datensatz geht nur bei genau einer Aktion",
+      "en": "A field of the record only works for exactly one action"
+    },
+    "schema_unknown": {
+      "de": "Wird noch geprüft: oc8 kennt die Felder dieser Aktion gerade nicht",
+      "en": "Still being checked: oc8 does not know this action's fields right now"
+    },
+    "test_failed": {
+      "de": "Der Test an einem echten Datensatz hat nicht geklappt",
+      "en": "The test on a real record did not work"
+    },
+    "test_pending": {
+      "de": "Wird getestet … an einem echten Datensatz; bis dahin braucht es eine Freigabe",
+      "en": "Being tested … on a real record; until then it needs approval"
+    },
+    "unknown_own_action": {
+      "de": "Die Regel nennt eine eigene Aktion, die es nicht gibt",
+      "en": "The rule names an own action that does not exist"
+    }
+  },
+  "test_failure": {
+    "ambiguous": {
+      "de": "die Antwort war nicht eindeutig",
+      "en": "the answer was not clear"
+    },
+    "entity_from_call": {
+      "de": "welcher Datensatz gelesen wird, steht erst im Aufruf, also gibt es kein Beispiel",
+      "en": "which record is read is only known from each call, so there is no example"
+    },
+    "id_mismatch": {
+      "de": "die Antwort war ein anderer Datensatz",
+      "en": "the answer was a different record"
+    },
+    "incomplete": {
+      "de": "der Test hat nicht jede Bedingung geprüft",
+      "en": "the test did not cover every condition"
+    },
+    "missing": {
+      "de": "das Feld fehlt im Datensatz",
+      "en": "the field is missing from the record"
+    },
+    "no_example": {
+      "de": "es wurde kein Beispiel-Datensatz gefunden",
+      "en": "no example record was found"
+    },
+    "personal_login": {
+      "de": "der Agent liest mit dem eigenen Login der jeweiligen Person, also gibt es keinen einen Login zum Testen",
+      "en": "the agent reads with each person's own login, so there is no single login to test with"
+    },
+    "refused": {
+      "de": "die Verbindung hat das Lesen abgelehnt",
+      "en": "the connection refused the read"
+    },
+    "type": {
+      "de": "das Feld hat eine andere Art als die Regel",
+      "en": "the field is a different kind than the rule's"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "records": [
+    {
+      "id": 412
+    }
+  ],
+  "total": 1,
+  "limit": 1,
+  "offset": 0,
+  "model": "account.move",
+  "note": null,
+  "skipped_fields": null
+}

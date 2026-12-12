@@ -57,6 +57,34 @@ export interface BuilderRuleDTO {
   replaces?: { text: string | null; understoodAs: { de: string; en: string } | null } | null;
   /** oc8's "changes stay off" `never` on its system outranks it. */
   overridden?: boolean;
+  /** The own action it is scoped to (its id), when it is. */
+  ownAction?: string | null;
+  /** How oc8 checks each record condition: the read tool and the whole
+   *  field it compares -- never a value of the record. */
+  checkPaths?: BuilderCheckPathDTO[];
+  /** Why it is not ✅ yet, in plain words. */
+  reasonWords?: { de: string; en: string } | null;
+}
+
+/** How a proposed record condition is checked (`BuilderCheckPathDTO`). */
+export interface BuilderCheckPathDTO {
+  readTool: string;
+  readToolLabel: string;
+  field: string;
+}
+
+/** An own action a Copilot proposal adds (`BuilderOwnActionDTO`): the one
+ *  exact call it is recognised by, and its check. */
+export interface BuilderOwnActionDTO {
+  id: string;
+  label: string;
+  connection: string;
+  tool: string;
+  match: Record<string, unknown>;
+  check: "pending" | "checkable" | "uncheckable";
+  reason: string | null;
+  reasonWords?: { de: string; en: string } | null;
+  understoodAs?: { de: string; en: string } | null;
 }
 
 export interface BuilderDatasetDTO {
@@ -97,6 +125,8 @@ export interface AgentBuilderDTO {
   rules: BuilderRuleDTO[];
   /** "Wird entfernt": every rule the proposal removes, as it reads today. */
   removedRules?: BuilderRuleDTO[];
+  /** The own actions the proposal adds, each with its check. */
+  ownActions?: BuilderOwnActionDTO[];
   expiresAt: string | null;
   mayCreate: boolean;
   mayRequest: boolean;

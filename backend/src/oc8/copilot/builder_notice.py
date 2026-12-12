@@ -121,7 +121,44 @@ REASONS: Final[dict[str, str]] = {
     ),
     "unknown_rule": "a rule to remove does not exist. Use the ids of the agent's rules",
     "invalid_rule": "a rule does not match the rule model. Check its scope, state and conditions",
-    "stage_not_available": "that kind of rule is not available yet. Leave it out",
+    "unknown_own_action": (
+        "a rule names an own action that is neither in the proposal nor among the "
+        "agent's. Add the own action agent.guardrails.own_action gave you, unchanged, "
+        "or leave the rule out"
+    ),
+    "match_not_in_schema": (
+        "an own action names an argument or value its action never carries, so it "
+        "could never be recognised. Ask agent.guardrails.own_action again with the "
+        "person's words"
+    ),
+    "read_tool_not_declared": (
+        "a record condition reads with an action the system does not use to read a "
+        "record. Take its check_path unchanged from agent.guardrails.record_fields"
+    ),
+    "check_path_not_declared": (
+        "a record condition reads the record differently from how the system declares "
+        "it. Take its check_path unchanged from agent.guardrails.record_fields"
+    ),
+    "record_path_mismatch": (
+        "a record condition's field and record id are not in the same record. Take its "
+        "check_path unchanged from agent.guardrails.record_fields"
+    ),
+    "check_path_unguarded": (
+        "a record condition could read another record than the one the call acts on. "
+        "Take its check_path from agent.guardrails.record_fields, naming the entity"
+    ),
+    "read_tool_not_offered": (
+        "a record condition reads with an action that is not a plain read of that "
+        "system. Take its check_path unchanged from agent.guardrails.record_fields"
+    ),
+    "record_scope_unsupported": (
+        "a record condition only works on a rule for exactly one action. Narrow the "
+        "rule to one action (scope.tool) or an own action"
+    ),
+    "limit_scope_unsupported": (
+        "a limit only works on a system or one of its actions, never on a kind of action "
+        "or an own action. Drop the limit or the kind"
+    ),
     "connection_not_allowed": (
         "a system is no longer usable in this department. Call builder_options "
         "again and use only the systems it lists; a missing one is connected on "

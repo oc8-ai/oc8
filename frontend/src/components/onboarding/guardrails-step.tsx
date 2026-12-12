@@ -133,14 +133,14 @@ export function GuardrailsStep({
         // the agent's "Was darf er?"; the person reviews them there.
         const path = `/agents/${encodeURIComponent(agent.id)}/guardrails`;
         const rules = await api.get<AgentGuardrails>(path);
+        // Its own actions stay: a PUT without them would drop them.
+        const current = { basic, rules: rules.rules, ownActions: rules.ownActions ?? [] };
         const set =
           basic === "selbststaendig"
-            ? withSelbststaendigSuggestions(
-                { basic, rules: rules.rules },
-                rules.actions ?? [],
-                (s) => (lang === "de" ? s.reasonDe : s.reasonEn),
+            ? withSelbststaendigSuggestions(current, rules.actions ?? [], (s) =>
+                lang === "de" ? s.reasonDe : s.reasonEn,
               )
-            : { basic, rules: rules.rules };
+            : current;
         suggested = set.rules.length - rules.rules.length;
         const saved = await api.put<AgentGuardrails>(path, setForSave(set));
         qc.setQueryData(guardrailKeys.agent(agent.id), saved);

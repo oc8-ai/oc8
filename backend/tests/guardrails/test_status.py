@@ -234,37 +234,12 @@ def test_check_rule_unknown_tool(rule: dict[str, Any]) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "rule",
-    [
-        pytest.param(
-            {"scope": {"connection": "email", "own_action": "x"}, "state": "never"}, id="own-action"
-        ),
-        pytest.param(
-            {
-                "scope": {"connection": "email"},
-                "state": None,
-                "conditions": [
-                    _cond({"source": "record", "check_path": {"a": 1}}, "eq", "x", "never", "text")
-                ],
-            },
-            id="check-path",
-        ),
-        pytest.param(
-            {
-                "scope": {"connection": "email"},
-                "state": None,
-                "conditions": [
-                    _cond({"source": "record", "key": "partner"}, "eq", "x", "never", "text")
-                ],
-            },
-            id="record-field",
-        ),
-    ],
-)
-def test_check_rule_stage_2_is_uncheckable(rule: dict[str, Any]) -> None:
-    found = check_rule(_rule(**rule), _catalog("mail"))
-    assert (found.check, found.detail["reason"]) == ("uncheckable", "stage_not_available")
+def test_check_rule_an_own_action_rule_without_its_own_action_is_uncheckable() -> None:
+    """An own-action rule is checked through its own action
+    (`test_own_actions`); one whose own action no version holds cannot be."""
+    rule = {"scope": {"connection": "email", "tool": "mail_send", "own_action": "x"}}
+    found = check_rule(_rule(**rule, state="never"), _catalog("mail"))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "unknown_own_action")
 
 
 def test_check_rule_text_only_is_pending() -> None:

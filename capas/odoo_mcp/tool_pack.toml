@@ -206,6 +206,36 @@ update_record = "Bearbeitet"
 get_record = "Öffnet"
 post_message = "Notiert an"
 
+# NEUTRAL SEAM (record_lookup): how a guardrail rule reads the record a call
+# acts on (oc8.guardrails.record_source) -- core never learns it is Odoo. On
+# this connection a record condition reads ONLY with `get_record`, keeps its
+# id at `record.id`, and reads the entity the call itself names: `model` of
+# the read is paired with focus_spec.entity_field (`model` of the call), so a
+# rule reading an account.move never reads one for a call on res.partner.
+# Read live off this file (like record_url), never copied onto the row.
+#
+# The example a rule is tested on is searched for its id ONLY: setup shows a
+# record by its id, never its name or any other value.
+#
+# No `schema_resource`: mcp-server-odoo's `odoo://{model}/fields` resource
+# is formatted text, not JSON (0.9.0, `_format_fields_result`), so the field
+# picker lists the keys of a real response instead (names and types only).
+# Shapes: capas/odoo_mcp/tests/fixtures/record_lookup/.
+[connections.config.record_lookup]
+read_tool = "get_record"
+entity_arg = "model"
+id_arg = "record_id"
+fields_arg = "fields"
+response_id = "record.id"
+record_path = "record"
+example_tool = "search_records"
+example_id = "records.0.id"
+
+[connections.config.record_lookup.example_args]
+model = "{entity}"
+limit = 1
+fields = ["id"]
+
 # NEUTRAL SEAM (tool_labels / model_labels): how this connection's calls read
 # to an end user in a run's step timeline. `search_records` is what the model
 # calls; "Looked up deals" is what a salesperson sees. The core cannot write

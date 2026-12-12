@@ -830,3 +830,139 @@ def test_rules_loosenings_accepts_added_never_rule() -> None:
     assert rules_loosenings(confirmed, _rules_part(_row("n1", "never"))) == []
     assert rules_loosenings(confirmed, _rules_part(_row("a1", "approval"))) == []
     assert rules_loosenings(confirmed, _rules_part(basic="vorsichtig")) == []
+
+
+# -- own actions and record conditions in the grant's `rules` part -----------------
+
+_M = {"model": "sale.order", "method": "action_confirm"}
+
+
+def _own_action(match: dict[str, Any] | None = None) -> dict[str, Any]:
+    from oc8.guardrails.model import own_action_id
+
+    match = match or _M
+    return {
+        "id": own_action_id("odoo", "call_method", match),
+        "label": "Angebote bestätigen",
+        "connection": "odoo",
+        "tool": "call_method",
+        "match": match,
+    }
+
+
+def _own_part(
+    *rules: dict[str, Any], own: list[dict[str, Any]] | None = None, basic: str = "ausgewogen"
+) -> dict[str, Any]:
+    from oc8.guardrails.model import parse_guardrails
+    from oc8.guardrails.tightening import snapshot
+
+    raw: dict[str, Any] = {"schema_version": 1, "basic": basic, "rules": list(rules)}
+    if own:
+        raw["own_actions"] = own
+    return snapshot(parse_guardrails(raw, strict=True))
+
+
+def _own_rule(state: str, action: dict[str, Any] | None = None, **extra: Any) -> dict[str, Any]:
+    action = action or _own_action()
+    return {
+        "id": "own-1",
+        "scope": {"connection": "odoo", "tool": "call_method", "own_action": action["id"]},
+        "state": state,
+        "accepted": True,
+        **extra,
+    }
+
+
+_GENERIC = {
+    "id": "g",
+    "scope": {"connection": "odoo", "tool": "call_method"},
+    "state": "approval",
+    "accepted": True,
+}
+
+
+def test_new_own_action_auto_rule_is_a_loosening() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    conf = _own_part(_GENERIC)
+    cur = _own_part(_GENERIC, _own_rule("auto"), own=[_own_action()])
+    assert rules_loosenings(conf, cur) == ["rules:odoo"]
+    assert rules_loosenings(cur, cur) == []
+
+
+def test_new_own_action_approval_rule_is_not() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    conf = _own_part(_GENERIC)
+    for state in ("approval", "never"):
+        cur = _own_part(_GENERIC, _own_rule(state), own=[_own_action()])
+        assert rules_loosenings(conf, cur) == []
+
+
+def test_an_own_action_rule_made_auto_is_a_loosening() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    conf = _own_part(_GENERIC, _own_rule("approval"), own=[_own_action()])
+    cur = _own_part(_GENERIC, _own_rule("auto"), own=[_own_action()])
+    assert rules_loosenings(conf, cur) == ["rules:odoo"]
+    # Sound, not complete: removing it counts as looser too, since the
+    # generic row could be milder than the own action's rule was.
+    assert rules_loosenings(conf, _own_part(_GENERIC)) == ["rules:odoo"]
+
+
+def test_changing_an_own_actions_signature_is_a_content_change() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    conf = _own_part(_GENERIC, _own_rule("auto"), own=[_own_action()])
+    wider = _own_action({"model": "sale.order"})
+    cur = _own_part(_GENERIC, _own_rule("auto", wider), own=[wider])
+    assert rules_loosenings(conf, cur) == ["rules:odoo"]
+
+
+def test_an_own_action_a_dangling_rule_gains_is_a_loosening() -> None:
+    """A confirmed rule whose own action was missing held every call of the
+    tool (doubt); the same rule with its own action back is new content."""
+    from oc8.guardrails.model import parse_guardrails
+    from oc8.guardrails.tightening import rules_loosenings, snapshot
+
+    dangling = parse_guardrails(
+        {"schema_version": 1, "rules": [_GENERIC, _own_rule("auto")]}, strict=False
+    )
+    conf = snapshot(dangling)
+    cur = _own_part(_GENERIC, _own_rule("auto"), own=[_own_action()])
+    assert rules_loosenings(conf, cur) == ["rules:odoo"]
+
+
+def _rec_rule(field: str) -> dict[str, Any]:
+    return {
+        "id": "rec-1",
+        "scope": {"connection": "odoo", "tool": "call_method"},
+        "state": "auto",
+        "accepted": True,
+        "conditions": [
+            {
+                "field": {
+                    "source": "record",
+                    "check_path": {
+                        "read_tool": "read_record",
+                        "from_call": {"record_id": "id"},
+                        "id_arg": "record_id",
+                        "response_id": "id",
+                        "field": field,
+                    },
+                },
+                "type": "number",
+                "op": "gt",
+                "value": 2000,
+                "then": "approval",
+            }
+        ],
+    }
+
+
+def test_changed_check_path_is_a_loosening_unless_unchanged() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    conf = _own_part(_rec_rule("amount_total"))
+    assert rules_loosenings(conf, _own_part(_rec_rule("amount_total"))) == []
+    assert rules_loosenings(conf, _own_part(_rec_rule("amount_untaxed"))) == ["rules:odoo"]

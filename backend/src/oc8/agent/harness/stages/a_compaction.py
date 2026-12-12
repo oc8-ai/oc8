@@ -57,11 +57,7 @@ def _prefix_end(messages: list[NeutralMessage]) -> int:
 
 
 def _recent_tail(messages: list[NeutralMessage]) -> list[NeutralMessage]:
-    candidates = [
-        message
-        for message in messages
-        if not _text(message).startswith(_LEDGER_PREFIX)
-    ]
+    candidates = [message for message in messages if not _text(message).startswith(_LEDGER_PREFIX)]
     if not candidates:
         return []
 

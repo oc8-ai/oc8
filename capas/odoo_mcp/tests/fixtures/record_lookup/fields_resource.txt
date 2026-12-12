@@ -1,0 +1,21 @@
+============================================================
+Field Definitions: account.move
+============================================================
+Total fields: 2
+
+
+MANY2ONE Fields (1):
+------------------------------
+
+partner_id:
+  Label: Partner
+  Required: False
+  Readonly: False
+
+MONETARY Fields (1):
+------------------------------
+
+amount_total:
+  Label: Total
+  Required: False
+  Readonly: True

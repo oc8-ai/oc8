@@ -49,9 +49,7 @@ async def create(
 ) -> TaskBoardRowDTO:
     authority = await authority_for_principal(request, db, actor.principal)
     if RUN_START not in authority.tenant_wide:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, f"requires permission: {RUN_START}"
-        )
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"requires permission: {RUN_START}")
     try:
         # `create_task` commits and publishes internally (it funnels through
         # `enqueue_run`, the same "commit, then publish" single intake point

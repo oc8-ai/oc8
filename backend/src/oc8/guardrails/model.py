@@ -5,10 +5,26 @@ rules. A rule scopes to a connection, a single tool or a kind of action and
 says `auto`, `approval` or `never` -- unconditionally, under conditions on
 the call's fields, or as a usage limit.
 
+A condition's field is a tool argument (`arg`), a value a capa extracts
+(`capa`) or a field of a record the call acts on (`record`), looked up
+before the call along the rule's stored `CheckPath`: which read tool, which
+arguments taken from the call, and which field of the response to compare.
+The check path is fixed when the rule is set up and is part of the rule
+hash, so editing it is a new rule version that must be tested again.
+
+An own action (`OwnAction`, in `GuardrailSet.own_actions`) is one exact call
+signature on a generic tool: a connection, a tool and the argument values a
+call must carry. Its id is derived from that signature (`own_action_id`), so
+an id names exactly one signature and editing the signature makes a new id:
+a rule on the old id no longer names an own action of the set
+(`own_action_problems`), and nothing that was granted for one signature
+carries over to another. A rule scoped to an own action (`scope.own_action`)
+names the own action's connection and tool too.
+
 Two parsing modes. `strict=True` is for writes: anything invalid raises
 `ValueError` -- including a field locator or a value that does not fit its
-source, op and type -- and a Stage 2 slot (`scope.own_action`,
-`field.check_path`) raises `StageNotAvailable`.
+source, op and type. That a rule's own action exists in the set is checked
+on save (`guardrails.validate`), not here.
 
 `strict=False` is for reading what is stored and never raises. Rules are
 validated one at a time, so an invalid rule never loosens the others: every
@@ -17,8 +33,18 @@ kept as an unconditional `never` on its scope (when the scope itself is
 valid), any other invalid rule is dropped, and the set is marked
 `broken=True`. Only an invalid envelope (`rules` not a list, an unknown
 `basic` or `schema_version`, an unknown key) fails the whole set: it comes
-back empty, `vorsichtig` and `broken`. Locator/value mismatches and Stage 2
-slots are kept; the evaluator treats such a rule as doubt.
+back empty, `vorsichtig` and `broken`, so every `never` rule is lost and
+degrades to approval. Own actions are validated one at a time like rules:
+an invalid one, or a later duplicate id, is dropped and the set marked
+`broken`; the rules, `never` included, are kept, and a rule naming a
+dropped own action dangles. Locator/value mismatches and a rule naming an
+own action the set lacks are kept; the evaluator treats such a rule as
+doubt.
+
+Rollback caveat: 0.62 does not know `own_actions`, so to it the key is an
+unknown envelope key and a set that has own actions fails as a whole there
+(`never` degrades to approval). A dump leaves the key out when there are
+none, so a set without own actions reads on 0.62 as before.
 
 `rule_hash` covers only what a rule DOES, so editing its text or accepting
 it does not invalidate a check status keyed by it.
@@ -37,9 +63,17 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    model_serializer,
+    model_validator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -93,24 +127,61 @@ STATE_RANK: dict[State, int] = {"auto": 0, "approval": 1, "never": 2}
 _LIST_OPS: frozenset[Op] = frozenset({"one_of", "not_one_of"})
 
 
-class StageNotAvailable(ValueError):
-    """A rule uses a slot reserved for Stage 2 (`scope.own_action`,
-    `field.check_path`). Refused on write; kept when read back."""
+#: A JSON scalar: what an own action's match and a check path's call guard
+#: compare against, exactly and type-strict.
+type JsonScalar = str | int | float | bool
+
+#: A name, path or key that must not be empty.
+NonEmpty = Annotated[str, Field(min_length=1)]
 
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CheckPath(_Strict):
+    """How to look up a record field for a call, fixed at setup: call
+    `read_tool` with arguments taken from the call (`from_call`, read
+    argument -> dotted path in the call's arguments) plus `fixed` ones, but
+    only when the call carries the `call_guard` values; check that the
+    response's `response_id` is the id the call named (`id_arg`); compare
+    `field`."""
+
+    read_tool: NonEmpty
+    from_call: dict[NonEmpty, NonEmpty] = Field(min_length=1)
+    #: The `from_call` key whose value is the record id.
+    id_arg: NonEmpty
+    fixed: dict[NonEmpty, Any] = Field(default_factory=dict)
+    call_guard: dict[NonEmpty, JsonScalar] = Field(default_factory=dict)
+    response_id: NonEmpty
+    field: NonEmpty
+
+    @model_validator(mode="after")
+    def _arguments(self) -> CheckPath:
+        if self.id_arg not in self.from_call:
+            raise ValueError(f"id_arg {self.id_arg!r} is not an argument taken from the call")
+        both = sorted(set(self.from_call) & set(self.fixed))
+        if both:
+            raise ValueError(f"read arguments both taken from the call and fixed: {both}")
+        return self
+
+
 class FieldRef(_Strict):
     """Where a condition's value comes from: a tool argument (`path`), a
-    value a capa extracts (`key`) or, in Stage 2, a looked-up record
-    (`check_path`)."""
+    value a capa extracts (`key`) or a looked-up record (`check_path`)."""
 
     source: Literal["arg", "capa", "record"]
     path: str | None = None
     key: str | None = None
-    check_path: dict[str, Any] | None = None
+    check_path: CheckPath | None = None
+
+    @model_validator(mode="after")
+    def _record_has_check_path(self) -> FieldRef:
+        if (self.source == "record") != (self.check_path is not None):
+            raise ValueError("a record field, and only a record field, has a check path")
+        if self.source == "record" and (self.path is not None or self.key is not None):
+            raise ValueError("a record field has no path or key")
+        return self
 
 
 class RuleCondition(_Strict):
@@ -145,7 +216,7 @@ class RuleScope(_Strict):
     kind: ActionKind | None = None
     #: Tools of the connection the rule leaves out; only for a whole-connection scope.
     except_tools: list[str] = Field(default_factory=list)
-    #: Stage 2: an action the agent defines itself.
+    #: An own action of the set (its id); the scope names its connection and tool.
     own_action: str | None = None
 
     @model_validator(mode="after")
@@ -156,6 +227,11 @@ class RuleScope(_Strict):
             raise ValueError("except_tools only applies to a scope wider than one tool")
         if self.except_tools and self.connection is None:
             raise ValueError("except_tools needs the connection its tools belong to")
+        if self.own_action is not None:
+            if self.connection is None or self.tool is None:
+                raise ValueError("an own-action scope names its connection and tool")
+            if self.kind is not None or self.except_tools:
+                raise ValueError("an own-action scope has no kind or except_tools")
         return self
 
 
@@ -186,12 +262,95 @@ def is_text_only(rule: GuardrailRule) -> bool:
     return rule.state is None and not rule.conditions and rule.limit is None
 
 
+def own_action_id(connection: str, tool: str, match: Mapping[str, JsonScalar]) -> str:
+    """The id an own action's signature pins: `oa_` and 24 hex digits of a
+    sha256 over the canonical JSON of connection, tool and match. Key order
+    does not matter; value types do (`7` and `"7"` differ)."""
+    canonical = json.dumps(
+        {"connection": connection, "tool": tool, "match": dict(match)},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "oa_" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
+
+
+def overlapping_paths(match: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Two match paths of which one lies under the other (`a` and `a.b`),
+    or None."""
+    for path in sorted(match):
+        for other in match:
+            if other.startswith(path + "."):
+                return path, other
+    return None
+
+
+class OwnAction(_Strict):
+    """An action the person defines on a generic tool: exactly the calls of
+    `tool` on `connection` whose arguments carry every `match` value (dotted
+    path -> JSON scalar). `id` is `own_action_id` of that signature."""
+
+    id: NonEmpty
+    label: str = Field(min_length=1, max_length=120)
+    connection: NonEmpty
+    tool: NonEmpty
+    match: dict[NonEmpty, JsonScalar] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _paths_do_not_overlap(self) -> OwnAction:
+        """No call carries a scalar at `a` and also anything under `a.`, so
+        such a signature could never match."""
+        if overlapping_paths(self.match):
+            raise ValueError("own action match paths overlap")
+        return self
+
+    @model_validator(mode="after")
+    def _id_pins_signature(self) -> OwnAction:
+        if self.id != own_action_id(self.connection, self.tool, self.match):
+            raise ValueError(f"own action id {self.id!r} does not match its signature")
+        return self
+
+
 class GuardrailSet(_Strict):
     schema_version: Literal[1] = 1
     basic: BasicSetting = "ausgewogen"
     rules: list[GuardrailRule] = Field(default_factory=list)
+    own_actions: list[OwnAction] = Field(default_factory=list)
     #: Set only by lenient parsing of a stored set that did not validate.
     broken: bool = False
+
+    @model_validator(mode="after")
+    def _own_action_ids_unique(self) -> GuardrailSet:
+        ids = [a.id for a in self.own_actions]
+        if len(ids) != len(set(ids)):
+            raise ValueError("own action ids are unique")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_no_own_actions(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """`own_actions` only when there are some, in every dump: a set
+        without own actions is stored byte for byte as before Stage 2 (and
+        stays readable by 0.62, whose envelope forbids unknown keys)."""
+        out: dict[str, Any] = handler(self)
+        if not self.own_actions:
+            out.pop("own_actions", None)
+        return out
+
+
+def own_action_problems(gs: GuardrailSet) -> list[str]:
+    """Rules whose `scope.own_action` names no own action of `gs`, or whose
+    connection or tool differ from that own action's; refused on save."""
+    by_id = {a.id: a for a in gs.own_actions}
+    found: list[str] = []
+    for rule in gs.rules:
+        ref = rule.scope.own_action
+        if ref is None:
+            continue
+        action = by_id.get(ref)
+        if action is None:
+            found.append(f"rule {rule.id}: no own action {ref!r}")
+        elif (rule.scope.connection, rule.scope.tool) != (action.connection, action.tool):
+            found.append(f"rule {rule.id}: scope differs from own action {ref!r}")
+    return found
 
 
 @dataclass(frozen=True)
@@ -217,17 +376,6 @@ def _log_broken_once(raw: Any, error: Exception) -> None:
         error,
         raw,
     )
-
-
-def _stage2_slots(parsed: GuardrailSet) -> list[str]:
-    found: list[str] = []
-    for rule in parsed.rules:
-        if rule.scope.own_action is not None:
-            found.append(f"rule {rule.id}: scope.own_action")
-        for cond in rule.conditions:
-            if cond.field.check_path is not None:
-                found.append(f"rule {rule.id}: field.check_path")
-    return found
 
 
 def _is_number(value: Any) -> bool:
@@ -324,11 +472,36 @@ def _salvage(item: Any, index: int) -> GuardrailRule | None:
     )
 
 
+def _own_actions_lenient(raw: Any) -> tuple[list[OwnAction], bool]:
+    """The stored own actions that validate, first of each id, and whether
+    any was dropped. A rule on a dropped one dangles (doubt)."""
+    if not isinstance(raw, list):
+        _log_broken_once(raw, ValueError("own_actions is a list"))
+        return [], True
+    kept: list[OwnAction] = []
+    seen: set[str] = set()
+    broken = False
+    for item in raw:
+        try:
+            action = OwnAction.model_validate(item)
+        except ValidationError as exc:
+            broken = True
+            _log_broken_once(item, exc)
+            continue
+        if action.id in seen:
+            broken = True
+            _log_broken_once(item, ValueError(f"duplicate own action id {action.id!r}"))
+            continue
+        seen.add(action.id)
+        kept.append(action)
+    return kept, broken
+
+
 def _parse_lenient(raw: Any) -> GuardrailSet:
     if not isinstance(raw, Mapping):
         _log_broken_once(raw, ValueError("a guardrail set is an object"))
         return GuardrailSet(basic="vorsichtig", broken=True)
-    envelope = {k: v for k, v in raw.items() if k != "rules"}
+    envelope = {k: v for k, v in raw.items() if k not in ("rules", "own_actions")}
     items = raw.get("rules", [])
     try:
         if not isinstance(items, list):
@@ -340,8 +513,8 @@ def _parse_lenient(raw: Any) -> GuardrailSet:
         _log_broken_once(raw, exc)
         return GuardrailSet(basic="vorsichtig", broken=True)
 
+    own_actions, broken = _own_actions_lenient(raw.get("own_actions", []))
     rules: list[GuardrailRule] = []
-    broken = False
     for index, item in enumerate(items):
         try:
             rules.append(GuardrailRule.model_validate(item))
@@ -352,7 +525,7 @@ def _parse_lenient(raw: Any) -> GuardrailSet:
         salvaged = _salvage(item, index)
         if salvaged is not None:
             rules.append(salvaged)
-    return parsed.model_copy(update={"rules": rules, "broken": broken})
+    return parsed.model_copy(update={"rules": rules, "own_actions": own_actions, "broken": broken})
 
 
 def parse_guardrails(raw: Mapping[str, Any] | None, *, strict: bool) -> GuardrailSet:
@@ -370,9 +543,6 @@ def parse_guardrails(raw: Mapping[str, Any] | None, *, strict: bool) -> Guardrai
     misfits = _misfits(parsed)
     if misfits:
         raise ValueError("; ".join(misfits))
-    reserved = _stage2_slots(parsed)
-    if reserved:
-        raise StageNotAvailable("not available yet: " + ", ".join(reserved))
     return parsed
 
 

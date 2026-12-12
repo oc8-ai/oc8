@@ -510,7 +510,12 @@ export function NewAgentDialog({
     const sent = rulesSet.rules.map(ruleForSave);
     const timer = setTimeout(() => {
       checkRulesRef.current
-        .mutateAsync({ rules: sent, connections: grantable, target: rulesTarget })
+        .mutateAsync({
+          rules: sent,
+          connections: grantable,
+          target: rulesTarget,
+          ownActions: rulesSet.ownActions ?? [],
+        })
         .then((results) => {
           if (seq !== checkSeq.current) return;
           const byId = new Map(sent.map((rule) => [rule.id, rule] as const));
@@ -526,7 +531,7 @@ export function NewAgentDialog({
         });
     }, 300);
     return () => clearTimeout(timer);
-  }, [rulesSet.rules, grantable, rulesTarget]);
+  }, [rulesSet.rules, rulesSet.ownActions, grantable, rulesTarget]);
 
   // Default the model / department selection once the lists load.
   useEffect(() => {
@@ -1009,7 +1014,11 @@ export function NewAgentDialog({
       const current = await api.get<AgentGuardrails>(path);
       await api.put(
         path,
-        setForSave({ basic: current.basic, rules: [...current.rules, ...rules] }),
+        setForSave({
+          basic: current.basic,
+          rules: [...current.rules, ...rules],
+          ownActions: current.ownActions ?? [],
+        }),
       );
     } catch {
       unsavedRules(rules);

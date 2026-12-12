@@ -38,9 +38,7 @@ class InProcessExecutor:
         assert handler.fn is not None
         return handler.fn(ctx, data)
 
-    async def run_action(
-        self, handler: HookHandler, ctx: HookCtx, kwargs: dict[str, Any]
-    ) -> None:
+    async def run_action(self, handler: HookHandler, ctx: HookCtx, kwargs: dict[str, Any]) -> None:
         assert handler.fn is not None
         handler.fn(ctx, **kwargs)
 
@@ -114,9 +112,7 @@ class SandboxedExecutor:
         resp = await self._invoke(handler, ctx, {"data": data})
         return resp.get("data", data)
 
-    async def run_action(
-        self, handler: HookHandler, ctx: HookCtx, kwargs: dict[str, Any]
-    ) -> None:
+    async def run_action(self, handler: HookHandler, ctx: HookCtx, kwargs: dict[str, Any]) -> None:
         await self._invoke(handler, ctx, {"kwargs": kwargs})
 
     async def teardown(self) -> None:

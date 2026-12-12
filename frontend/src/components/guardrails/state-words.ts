@@ -33,6 +33,7 @@ export function scopeKey(scope: RuleScope): string {
     scope.tool ?? null,
     scope.kind ?? null,
     [...(scope.exceptTools ?? [])].sort(),
+    scope.ownAction ?? null,
   ]);
 }
 
@@ -121,7 +122,14 @@ export function scopeLabel(scope: RuleScope, catalog: readonly ConnectionActions
   const system = conn?.label ?? scope.connection ?? "";
   let text: string;
   if (scope.tool) {
-    text = conn?.actions.find((a) => a.tool === scope.tool)?.label ?? scope.tool;
+    // An own action by its own label, never its generic tool's.
+    const own = scope.ownAction
+      ? conn?.actions.find((a) => a.ownActionId === scope.ownAction)
+      : undefined;
+    text =
+      own?.label ??
+      conn?.actions.find((a) => a.tool === scope.tool && !a.ownActionId)?.label ??
+      scope.tool;
   } else if (scope.kind) {
     text = scope.connection ? `${kindLabel(scope.kind, t)} (${system})` : kindLabel(scope.kind, t);
   } else if (scope.connection) {

@@ -31,13 +31,66 @@ export type Op =
   | "within_days";
 export type RuleCheck = "pending" | "checkable" | "uncheckable";
 
+/** How a record field is read before a call (`CheckPath`): call `readTool`
+ *  with arguments taken from the call (`fromCall`: read argument -> dotted
+ *  path in the call) plus `fixed` ones, only when the call carries the
+ *  `callGuard` values; the response's `responseId` must be the id the call
+ *  named (`idArg`); `field` is the compared value's full dotted path. The
+ *  keys of `fromCall`, `fixed` and `callGuard` are argument names. */
+export interface CheckPath {
+  readTool: string;
+  fromCall: Record<string, string>;
+  idArg: string;
+  fixed?: Record<string, unknown>;
+  callGuard?: Record<string, unknown>;
+  responseId: string;
+  field: string;
+}
+
 /** Where a condition's value comes from (`FieldRef`). Only the keys that are
  *  set; the API may send the others as null. */
 export interface FieldRef {
   source: "arg" | "capa" | "record";
   path?: string | null;
   key?: string | null;
-  checkPath?: Record<string, unknown> | null;
+  checkPath?: CheckPath | null;
+}
+
+/** An own action (`OwnAction`): the calls of `tool` on `connection` that
+ *  carry every `match` value (dotted argument path -> scalar). Its id is the
+ *  server's, derived from that signature. */
+export interface OwnAction {
+  id: string;
+  label: string;
+  connection: string;
+  tool: string;
+  match: Record<string, unknown>;
+}
+
+/** A field name of an example record and its type (`SampleFieldDTO`):
+ *  never a value. `type` null when the value does not say. */
+export interface SampleField {
+  path: string;
+  type: FieldType | null;
+}
+
+/** The chosen field of the example record and nothing else
+ *  (`RecordValueDTO`); `type` and `value` null when it is doubt. */
+export interface RecordValue {
+  path: string;
+  type: FieldType | null;
+  value: string | number | boolean | null;
+}
+
+/** What a passed real-example test read for one record condition
+ *  (`RuleEvidenceDTO`): the condition's `index`, the read tool, the
+ *  example's id, the compared value and when. */
+export interface RecordTestEvidence {
+  index: number;
+  readTool: string;
+  exampleId?: string | number | null;
+  value?: string | number | boolean | null;
+  testedAt?: string | null;
 }
 
 export interface RuleCondition {
@@ -84,6 +137,8 @@ export interface GuardrailSet {
   schemaVersion?: 1;
   basic: BasicSetting;
   rules: GuardrailRule[];
+  /** The own actions its rules may name. */
+  ownActions?: OwnAction[];
 }
 
 /** A rule's status (`RuleStatusInfoDTO`); `interpretation` is the background
@@ -95,6 +150,9 @@ export interface RuleStatus {
   interpretation?: Record<string, unknown> | null;
   inEffect?: boolean;
   needsReconfirm?: boolean;
+  /** The real-example test's evidence per record condition; only for an
+   *  editor (null for a viewer, and until a test passed). */
+  checkPath?: RecordTestEvidence[] | null;
   /** The rule as it was when this status was computed. A status holds only
    *  for that content (`sameContent`): after an edit it is about an earlier
    *  version, whatever map it arrives in. */
@@ -113,6 +171,8 @@ export interface FieldOption {
   type: FieldType;
   ops: Op[];
   enumValues?: string[];
+  /** The value is an amount of money (a schema's monetary field). */
+  money?: boolean;
 }
 
 export interface ActionEntry {
@@ -128,6 +188,8 @@ export interface ActionEntry {
   ruleCount?: number;
   /** The admin withholds it. */
   locked?: boolean;
+  /** The row of an own action (a call of `tool`): its id. */
+  ownActionId?: string | null;
 }
 
 /** Rules a connection proposes when a person picks "Selbstständig"
@@ -147,6 +209,9 @@ export interface ConnectionActions {
   actions: ActionEntry[];
   connectionFields: FieldOption[];
   schemaKnown: boolean;
+  /** A capa created the connection. On a generic one a check path pairs
+   *  the read with the call by argument name only. */
+  capa?: boolean;
   selbststaendigSuggestions?: SelbststaendigSuggestion[];
 }
 
@@ -163,6 +228,7 @@ export interface AdminRow {
 export interface AgentGuardrails {
   basic: BasicSetting;
   rules: RuleWithStatus[];
+  ownActions?: OwnAction[];
   actions: ConnectionActions[];
   adminRows: AdminRow[];
   mayEdit: boolean;
@@ -326,11 +392,35 @@ export function scopeActions(scope: RuleScope, conn: ConnectionActions): ActionE
   });
 }
 
-/** The key a field's value is stored under (`facts.field_key`). */
+/** The key a field's value is stored under (`facts.field_key`): a record
+ *  field by its whole check path, as sorted-key JSON like the server's. */
 export function fieldKey(ref: FieldRef): string {
   if (ref.source === "arg") return `arg\u0000${ref.path ?? ""}`;
   if (ref.source === "capa") return `capa\u0000${ref.key ?? ""}`;
-  return `record\u0000${JSON.stringify(ref.checkPath ?? null)}`;
+  return `record\u0000${JSON.stringify(canonical(keyedCheckPath(ref.checkPath)))}`;
+}
+
+/** A check path as its key reads it: an empty `fixed` or `callGuard` is
+ *  the same as none (the server leaves them out of the stored form). */
+function keyedCheckPath(cp: CheckPath | null | undefined): Record<string, unknown> | null {
+  if (!cp) return null;
+  const out: Record<string, unknown> = { ...cp };
+  for (const k of ["fixed", "callGuard"] as const) {
+    const v = cp[k];
+    if (v == null || Object.keys(v).length === 0) delete out[k];
+  }
+  return out;
+}
+
+/** Whether `scope` is exactly one action: one tool, or one own action
+ *  (`status._one_tool`). Only such a rule can compare a record field. */
+export function isOneTool(scope: RuleScope): boolean {
+  return (
+    scope.connection != null &&
+    scope.tool != null &&
+    scope.kind == null &&
+    (scope.exceptTools ?? []).length === 0
+  );
 }
 
 function offered(scope: RuleScope, conn: ConnectionActions): Map<string, FieldOption> {
@@ -403,15 +493,31 @@ export function isRowRule(rule: GuardrailRule, connection: string, tool: string)
   );
 }
 
+/** Whether `rule` is the unconditional row of own action `ownActionId`. */
+export function isOwnRowRule(rule: GuardrailRule, ownActionId: string): boolean {
+  return (
+    rule.scope.ownAction === ownActionId &&
+    rule.state !== null &&
+    rule.conditions.length === 0 &&
+    rule.limit == null
+  );
+}
+
 /** What an action's row shows (display only: the row's own unconditional
- *  rule, else the basic setting); `ruleCount` the other rules that apply. */
+ *  rule, else the basic setting); `ruleCount` the other rules that apply.
+ *  An own action's row counts only the rules on that own action. */
 export function rowState(
   set: GuardrailSet,
   conn: string,
   action: ActionEntry,
 ): { state: State; source: "basic" | "row"; ruleCount: number } {
-  const row = set.rules.find((r) => isRowRule(r, conn, action.tool));
-  const ruleCount = set.rules.filter((r) => r !== row && ruleApplies(r, conn, action)).length;
+  const own = action.ownActionId;
+  const row = set.rules.find((r) => (own ? isOwnRowRule(r, own) : isRowRule(r, conn, action.tool)));
+  const ruleCount = set.rules.filter(
+    (r) =>
+      r !== row &&
+      (own ? r.scope.ownAction === own : r.scope.ownAction == null && ruleApplies(r, conn, action)),
+  ).length;
   if (row && row.state) return { state: row.state, source: "row", ruleCount };
   return { state: basicState(set.basic, action.tier), source: "basic", ruleCount };
 }
@@ -477,18 +583,83 @@ function listingMissing(scope: RuleScope, catalog: readonly ConnectionActions[])
   return catalog.some((c) => !c.schemaKnown);
 }
 
-/** The rule's check status against `catalog` (`status.check_rule`, without
- *  the hash). */
+function parent(path: string): string {
+  const at = path.lastIndexOf(".");
+  return at < 0 ? "" : path.slice(0, at);
+}
+
+/** "'update_record' mit model = "sale.order"" (`own_actions._signature_text`). */
+function signatureText(action: OwnAction, joiner: string): string {
+  const pairs = Object.keys(action.match)
+    .sort()
+    .map((path) => `${path} = ${JSON.stringify(action.match[path])}`)
+    .join(", ");
+  return `'${action.tool}' ${joiner} ${pairs}`;
+}
+
+/** An own action's check (`own_actions.check`) without the tool schemas the
+ *  browser does not have: a known listing is trusted, the server checks the
+ *  match paths against the schema on save. */
+export function checkOwnAction(
+  action: OwnAction,
+  catalog: readonly ConnectionActions[],
+): { check: RuleCheck; detail: Record<string, unknown> } {
+  const conn = catalog.find((c) => c.connection === action.connection);
+  if (catalog.length === 0 || (conn && conn.actions.length === 0)) {
+    return { check: "pending", detail: { reason: "catalog_unknown" } };
+  }
+  if (!conn) {
+    return {
+      check: "uncheckable",
+      detail: { reason: "unknown_tool", connection: action.connection },
+    };
+  }
+  if (!conn.actions.some((a) => a.tool === action.tool)) {
+    return { check: "uncheckable", detail: { reason: "unknown_tool", tool: action.tool } };
+  }
+  if (!conn.schemaKnown) return { check: "pending", detail: { reason: "schema_unknown" } };
+  return {
+    check: "checkable",
+    detail: {
+      how: `Erkannt am Aufruf ${signatureText(action, "mit")}`,
+      how_en: `Recognised by the call ${signatureText(action, "with")}`,
+    },
+  };
+}
+
+/** The rule's check status against `catalog` and the own actions its rules
+ *  may name (`status.check_rule`, without the hash, the capa seam and the
+ *  tool schemas): a record condition waits for its real-example test
+ *  (`pending` `test_pending`), which only the server runs. */
 export function checkRule(
   rule: GuardrailRule,
   catalog: readonly ConnectionActions[],
+  ownActions: readonly OwnAction[] = [],
 ): { check: RuleCheck; detail: Record<string, unknown> } {
-  const stage2 =
-    rule.scope.ownAction != null ||
-    rule.conditions.some((c) => c.field.source === "record" || c.field.checkPath != null);
-  if (stage2) return { check: "uncheckable", detail: { reason: "stage_not_available" } };
-  if (isTextOnly(rule)) return { check: "pending", detail: {} };
   const scope = rule.scope;
+  const howDe: string[] = [];
+  const howEn: string[] = [];
+  if (scope.ownAction != null) {
+    if (rule.limit != null) {
+      return { check: "uncheckable", detail: { reason: "limit_scope_unsupported" } };
+    }
+    const action = ownActions.find((a) => a.id === scope.ownAction);
+    if (!action || action.connection !== scope.connection || action.tool !== scope.tool) {
+      return {
+        check: "uncheckable",
+        detail: { reason: "unknown_own_action", own_action: scope.ownAction },
+      };
+    }
+    const found = checkOwnAction(action, catalog);
+    if (found.check !== "checkable") return found;
+    howDe.push(String(found.detail.how));
+    howEn.push(String(found.detail.how_en));
+  }
+  const records = rule.conditions.filter((c) => c.field.source === "record");
+  if (records.length > 0 && !isOneTool(scope)) {
+    return { check: "uncheckable", detail: { reason: "record_scope_unsupported" } };
+  }
+  if (isTextOnly(rule)) return { check: "pending", detail: {} };
   if (catalog.length === 0) return { check: "pending", detail: { reason: "catalog_unknown" } };
   const conn = catalog.find((c) => c.connection === scope.connection);
   if (scope.connection != null && !conn) {
@@ -513,12 +684,11 @@ export function checkRule(
   if (rule.limit != null && (scope.connection == null || scope.kind != null)) {
     return { check: "uncheckable", detail: { reason: "limit_scope_unsupported" } };
   }
-  const howDe: string[] = [];
-  const howEn: string[] = [];
   let undecided = false;
   if (rule.conditions.length > 0) {
     const fields = new Map(scopeFields(scope, catalog).map((f) => [fieldKey(f.ref), f]));
     for (const cond of rule.conditions) {
+      if (cond.field.source === "record") continue;
       const option = fields.get(fieldKey(cond.field));
       if (!option || option.type !== cond.type) {
         if (cond.field.source === "arg" && listingMissing(scope, catalog)) {
@@ -534,7 +704,22 @@ export function checkRule(
       }
     }
   }
+  for (const cond of records) {
+    const cp = cond.field.checkPath;
+    const read = cp ? conn?.actions.find((a) => a.tool === cp.readTool) : undefined;
+    if (!cp || !read || read.tier !== "read" || read.right !== "read") {
+      return {
+        check: "uncheckable",
+        detail: { reason: "read_tool_not_offered", read_tool: cp?.readTool },
+      };
+    }
+    if (parent(cp.field) !== parent(cp.responseId)) {
+      return { check: "uncheckable", detail: { reason: "record_path_mismatch", field: cp.field } };
+    }
+    if (!conn?.schemaKnown) undecided = true;
+  }
   if (undecided) return { check: "pending", detail: { reason: "schema_unknown" } };
+  if (records.length > 0) return { check: "pending", detail: { reason: "test_pending" } };
   if (rule.limit != null) {
     const per = rule.limit.per === "day" ? ["Tag", "day"] : ["Stunde", "hour"];
     howDe.push(`Zählt die Aufrufe pro ${per[0]}`);
@@ -545,6 +730,82 @@ export function checkRule(
     howEn.push("Applies to every call, unconditionally");
   }
   return { check: "checkable", detail: { how: howDe.join("; "), how_en: howEn.join("; ") } };
+}
+
+// -- how a record condition is checked ----------------------------------------------
+
+/** One check path as a line shows it. */
+export interface CheckPathLine {
+  readTool: string;
+  /** The read action's label; its tool name when there is none. */
+  readToolLabel?: string;
+  field: string;
+}
+
+/** The check paths of `rule`'s record conditions, each once, with the read
+ *  action's label from `catalog`. */
+export function recordCheckPaths(
+  rule: GuardrailRule,
+  catalog: readonly ConnectionActions[],
+): CheckPathLine[] {
+  const conn = catalog.find((c) => c.connection === rule.scope.connection);
+  const out: CheckPathLine[] = [];
+  for (const cond of rule.conditions) {
+    const cp = cond.field.source === "record" ? cond.field.checkPath : null;
+    if (!cp) continue;
+    if (out.some((l) => l.readTool === cp.readTool && l.field === cp.field)) continue;
+    const label = conn?.actions.find((a) => a.tool === cp.readTool && !a.ownActionId)?.label;
+    out.push({ readTool: cp.readTool, readToolLabel: label, field: cp.field });
+  }
+  return out;
+}
+
+// -- the real-example test ----------------------------------------------------------
+
+/** A number in the person's language: grouped, at most two decimals
+ *  ("3.240", "1.234,57"); in euros when it is `money` ("3.240,00 €"). */
+export function formatNumber(value: number, lang: "de" | "en", money = false): string {
+  return new Intl.NumberFormat(
+    lang === "de" ? "de-DE" : "en-US",
+    money ? { style: "currency", currency: "EUR" } : { maximumFractionDigits: 2 },
+  )
+    .format(value)
+    .replace(/\u00a0/g, " ");
+}
+
+/** One value of a record in the person's language: a number as
+ *  `formatNumber`, yes/no in words, anything else as it is. */
+export function formatValue(
+  value: string | number | boolean | null | undefined,
+  lang: "de" | "en",
+  money = false,
+): string {
+  if (typeof value === "number") return formatNumber(value, lang, money);
+  if (value === true) return lang === "de" ? "ja" : "yes";
+  if (value === false) return lang === "de" ? "nein" : "no";
+  return String(value ?? "");
+}
+
+/** One test's evidence in words: "Test an RE-2026-0412: 3.240" /
+ *  "Tested on RE-2026-0412: 3,240"; in euros ("3.240,00 €", "€3,240.00")
+ *  only when the field is known to be `money`. */
+export function formatTestEvidence(
+  e: RecordTestEvidence,
+  lang: "de" | "en",
+  type: FieldType,
+  money = false,
+): string {
+  const value = formatValue(e.value, lang, money && type === "number");
+  const example = String(e.exampleId ?? "");
+  return lang === "de" ? `Test an ${example}: ${value}` : `Tested on ${example}: ${value}`;
+}
+
+/** Whether a condition's field holds money: the capa's amount (`value_eur`)
+ *  or a field an offered option marks as money. */
+export function isMoneyField(ref: FieldRef, options: readonly FieldOption[] = []): boolean {
+  if (ref.source === "capa" && ref.key === VALUE_EUR) return true;
+  const key = fieldKey(ref);
+  return options.some((o) => o.money === true && fieldKey(o.ref) === key);
 }
 
 // -- reading a rule back ----------------------------------------------------------
@@ -646,7 +907,10 @@ export function scopeText(
   const connLabel = conn ? conn.label : (scope.connection ?? "");
   let text: string;
   if (scope.tool != null) {
-    const action = conn?.actions.find((a) => a.tool === scope.tool);
+    const action =
+      (scope.ownAction != null
+        ? conn?.actions.find((a) => a.ownActionId === scope.ownAction)
+        : undefined) ?? conn?.actions.find((a) => a.tool === scope.tool && !a.ownActionId);
     return `${action ? action.label : scope.tool} (${connLabel})`;
   }
   if (scope.kind != null) {
@@ -675,7 +939,12 @@ export function understoodAs(
     const states = de ? STATE_DE : STATE_EN;
     const parts: string[] = [];
     for (const cond of rule.conditions) {
-      const label = labels.get(fieldKey(cond.field)) ?? cond.field.path ?? cond.field.key ?? "?";
+      const label =
+        labels.get(fieldKey(cond.field)) ??
+        cond.field.path ??
+        cond.field.key ??
+        cond.field.checkPath?.field ??
+        "?";
       const then = cond.then ?? rule.state;
       const said = then != null ? states[then] : de ? "wie bisher" : "as before";
       parts.push(`${de ? "wenn" : "if"} ${label} ${conditionValue(cond, de)}: ${said}`);
@@ -806,8 +1075,26 @@ function fieldRefFromAny(raw: unknown): FieldRef {
   if (typeof r.path === "string") ref.path = r.path;
   if (typeof r.key === "string") ref.key = r.key;
   const checkPath = r.checkPath ?? r.check_path;
-  if (checkPath != null) ref.checkPath = checkPath as Record<string, unknown>;
+  if (checkPath != null) ref.checkPath = checkPathFromAny(checkPath);
   return ref;
+}
+
+/** A check path from its stored snake_case form (or the camelCase one);
+ *  the argument names inside stay as they are. */
+export function checkPathFromAny(raw: unknown): CheckPath {
+  const c = obj(raw);
+  const out: CheckPath = {
+    readTool: String(c.readTool ?? c.read_tool ?? ""),
+    fromCall: obj(c.fromCall ?? c.from_call) as Record<string, string>,
+    idArg: String(c.idArg ?? c.id_arg ?? ""),
+    responseId: String(c.responseId ?? c.response_id ?? ""),
+    field: String(c.field ?? ""),
+  };
+  const fixed = obj(c.fixed);
+  if (Object.keys(fixed).length > 0) out.fixed = fixed;
+  const guard = obj(c.callGuard ?? c.call_guard);
+  if (Object.keys(guard).length > 0) out.callGuard = guard;
+  return out;
 }
 
 /** A rule from its stored snake_case form (or the camelCase one): the

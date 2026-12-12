@@ -23,6 +23,7 @@ from oc8.guardrails.card_rule import (
     card_rule_id,
     may_edit_agent,
     rule_from_approval,
+    rule_offered,
     rule_published,
 )
 from oc8.guardrails.compare import FieldValue
@@ -292,7 +293,7 @@ async def test_without_publish_right_the_rule_waits_in_the_working_copy(
         assert not await rule_published(db, office.agent.id, rule)
 
 
-@pytest.mark.parametrize("source", ["condition", "doubt", "strict", "admin", "skill"])
+@pytest.mark.parametrize("source", ["condition", "doubt", "strict", "admin", "skill", "own_action"])
 async def test_no_rule_from_a_card_a_condition_or_limit_raised(
     app_session: AppSessionFactory, source: str
 ) -> None:
@@ -538,3 +539,27 @@ async def test_another_persons_binding_breaks_when_the_card_rule_loosens_it(
             digest=digest,
             split=split.to_json(),
         )
+
+
+def test_own_action_hold_does_not_offer_always_allow() -> None:
+    """A hold an own action's rule raised was set deliberately for that
+    exact action: "Immer erlauben" must not lift it with a tool-wide rule."""
+    payload: dict[str, Any] = {
+        "tool": "call_method",
+        "arguments": {"model": "sale.order", "method": "action_confirm"},
+        "risk_tier": "write",
+        "connection_id": str(uuid.uuid4()),
+        "guardrail": {
+            "source": "own_action",
+            "rule_id": "own-1",
+            "state": "approval",
+            "connection": "odoo",
+            "tool": "call_method",
+        },
+    }
+    approval = m.ApprovalRequest(action_type="tool_send", agent_id=uuid.uuid4(), payload=payload)
+    assert not rule_offered(approval)
+    row = {**payload, "guardrail": {**payload["guardrail"], "source": "row"}}
+    assert rule_offered(
+        m.ApprovalRequest(action_type="tool_send", agent_id=uuid.uuid4(), payload=row)
+    )

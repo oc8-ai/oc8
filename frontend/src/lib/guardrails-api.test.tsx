@@ -159,3 +159,100 @@ describe("guardrails-api", () => {
     });
   });
 });
+
+import {
+  setupError,
+  useCheckRules,
+  useRecordValue,
+  useResolveOwnAction,
+  useRetestRule,
+} from "@/lib/guardrails-api";
+
+const OWN = {
+  id: "oa_1",
+  label: "Angebote bestätigen",
+  connection: "odoo",
+  tool: "update_record",
+  match: { model: "sale.order", "values.state": "sale" },
+};
+
+describe("guardrails-api, stage 2", () => {
+  beforeEach(() => {
+    post.mockReset();
+    put.mockReset();
+  });
+
+  it("setForSave sends own actions", () => {
+    const set = { basic: "ausgewogen" as const, rules: [], ownActions: [OWN] };
+    expect(setForSave(set).ownActions).toHaveLength(1);
+    expect(setForSave({ basic: "ausgewogen", rules: [] }).ownActions).toEqual([]);
+  });
+
+  it("sends the editor's own actions to the check, even none", async () => {
+    post.mockResolvedValue([]);
+    const { result } = renderHook(() => useCheckRules(), { wrapper });
+    await result.current.mutateAsync({
+      rules: [],
+      connections: ["odoo"],
+      target: { agentId: "ag-1" },
+      ownActions: [],
+    });
+    expect(post).toHaveBeenCalledWith("/guardrails/check", {
+      rules: [],
+      connections: ["odoo"],
+      agentId: "ag-1",
+      ownActions: [],
+    });
+  });
+
+  it("reads the chosen value with the check path and the example", async () => {
+    post.mockResolvedValue({ path: "record.amount_total", type: "number", value: 3240 });
+    const { result } = renderHook(() => useRecordValue("ag-1"), { wrapper });
+    const checkPath = {
+      readTool: "get_record",
+      fromCall: { record_id: "record_id" },
+      idArg: "record_id",
+      responseId: "record.id",
+      field: "record.amount_total",
+    };
+    await result.current.mutateAsync({ connection: "odoo", checkPath, exampleId: 412 });
+    expect(post).toHaveBeenCalledWith("/agents/ag-1/guardrails/record-value", {
+      connection: "odoo",
+      checkPath,
+      exampleId: 412,
+    });
+  });
+
+  it("answers null when the words are no own action", async () => {
+    post.mockRejectedValue(new ApiError("x", 422, { detail: { error: "not_understood" } }));
+    const { result } = renderHook(() => useResolveOwnAction("ag-1"), { wrapper });
+    await expect(result.current.mutateAsync({ text: "irgendwas" })).resolves.toBeNull();
+  });
+
+  it("retests with the example id only when one is given", async () => {
+    post.mockResolvedValue(undefined);
+    const { result } = renderHook(() => useRetestRule("ag-1"), { wrapper });
+    await result.current.mutateAsync({ ruleId: "r-1" });
+    await result.current.mutateAsync({ ruleId: "r-1", exampleId: "RE-1" });
+    expect(post.mock.calls).toEqual([
+      ["/agents/ag-1/guardrails/rules/r-1/retest", {}],
+      ["/agents/ag-1/guardrails/rules/r-1/retest", { exampleId: "RE-1" }],
+    ]);
+  });
+
+  it("reads a setup refusal's code", () => {
+    expect(setupError(new ApiError("x", 422, { detail: { error: "invalid_example_id" } }))).toEqual(
+      { code: "invalid_example_id" },
+    );
+    expect(
+      setupError(
+        new ApiError("x", 422, { detail: { error: "record_unusable", reason: "id_mismatch" } }),
+      ),
+    ).toEqual({ code: "record_unusable", reason: "id_mismatch" });
+    expect(setupError(new ApiError("x", 429, { detail: { error: "too_many_reads" } }))).toEqual({
+      code: "too_many_reads",
+    });
+    expect(setupError(new ApiError("x", 429, undefined))).toEqual({ code: "too_many_reads" });
+    expect(setupError(new Error("x"))).toBeNull();
+  });
+});

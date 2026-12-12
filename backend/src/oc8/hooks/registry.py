@@ -43,9 +43,7 @@ class HookRegistry:
         if pt is None:
             raise HookSecurityError(f"unknown hook point {handler.point!r}")
         if handler.replace and not pt.replaceable:
-            raise HookSecurityError(
-                f"hook point {handler.point!r} is not replaceable"
-            )
+            raise HookSecurityError(f"hook point {handler.point!r} is not replaceable")
         self._handlers[handler.point].append(handler)
         self._handlers[handler.point].sort(key=lambda h: h.priority)
 

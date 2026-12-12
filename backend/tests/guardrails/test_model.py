@@ -13,10 +13,16 @@ from oc8.guardrails import model as gm
 from oc8.guardrails.model import (
     OPS_BY_TYPE,
     STATE_RANK,
+    CheckPath,
+    FieldRef,
     GuardrailRule,
     GuardrailSet,
+    JsonScalar,
+    OwnAction,
+    RuleScope,
     RuleStatus,
-    StageNotAvailable,
+    own_action_id,
+    own_action_problems,
     parse_guardrails,
     rule_hash,
 )
@@ -315,39 +321,431 @@ def test_strict_accepts_values_that_fit() -> None:
     assert len(parse_guardrails(wrap({"conditions": conditions}), strict=True).rules) == 1
 
 
+CHECK_PATH_JSON: dict[str, Any] = {
+    "read_tool": "get_record",
+    "from_call": {"model": "model", "record_id": "record_id"},
+    "id_arg": "record_id",
+    "call_guard": {"model": "account.move"},
+    "response_id": "record.id",
+    "field": "record.amount_total",
+}
+CHECK_PATH = CheckPath.model_validate(CHECK_PATH_JSON)
+
+OWN_MATCH: dict[str, Any] = {"model": "sale.order", "method": "action_confirm"}
+OWN_ID = own_action_id("odoo", "call_method", OWN_MATCH)
+OWN_ACTION_JSON: dict[str, Any] = {
+    "id": OWN_ID,
+    "label": "Angebote bestätigen",
+    "connection": "odoo",
+    "tool": "call_method",
+    "match": OWN_MATCH,
+}
+
+RECORD_RULE_JSON: dict[str, Any] = {
+    "id": "rec",
+    "scope": {"connection": "odoo", "tool": "update_record"},
+    "state": "auto",
+    "conditions": [
+        {
+            "field": {"source": "record", "check_path": CHECK_PATH_JSON},
+            "type": "number",
+            "op": "gt",
+            "value": 1000,
+            "then": "approval",
+        }
+    ],
+}
+OWN_RULE_JSON: dict[str, Any] = {
+    "id": "own",
+    "scope": {"connection": "odoo", "tool": "call_method", "own_action": OWN_ID},
+    "state": "auto",
+}
+SET_WITH_RECORD_AND_OWN_ACTION: dict[str, Any] = {
+    "schema_version": 1,
+    "basic": "ausgewogen",
+    "own_actions": [OWN_ACTION_JSON],
+    "rules": [OWN_RULE_JSON, RECORD_RULE_JSON],
+}
+SET_WITH_DANGLING_OWN_ACTION: dict[str, Any] = {
+    "schema_version": 1,
+    "basic": "ausgewogen",
+    "rules": [
+        {
+            "id": "own",
+            "scope": {"connection": "odoo", "tool": "call_method", "own_action": "oa_missing"},
+            "state": "auto",
+        }
+    ],
+}
+
+#: Five Stage 1 rules and their hashes, printed on the Stage 1 code (33ef0860)
+#: before the Stage 2 fields existed. Adding fields must never change them.
+STAGE1_GOLDEN: list[tuple[dict[str, Any], str]] = [
+    (
+        {"id": "g1", "scope": {"connection": "odoo", "tool": "delete_record"}, "state": "never"},
+        "9588b00ff6f5c565e923f94c298e3994300bbafa99c53abab2a2e3a5f6016aa9",
+    ),
+    (
+        {
+            "id": "g2",
+            "scope": {"connection": "odoo", "kind": "write"},
+            "state": None,
+            "conditions": [
+                {
+                    "field": {"source": "capa", "key": "value_eur"},
+                    "type": "number",
+                    "op": "gt",
+                    "value": 1000,
+                    "then": "approval",
+                }
+            ],
+        },
+        "a6d7f6a75aaa72ccc695b3c3c5029b7fa9d56f869f1b561c46d496170ad969c9",
+    ),
+    (
+        {
+            "id": "g3",
+            "scope": {"connection": "email", "tool": "mail_send"},
+            "state": "approval",
+            "conditions": [
+                {
+                    "field": {"source": "arg", "path": "to"},
+                    "type": "text",
+                    "op": "ends_with",
+                    "value": "@firma.de",
+                    "then": "auto",
+                }
+            ],
+        },
+        "dcbfa234dd1803a8a245d767274754114c8439ec3c427004ed6632b60e726f37",
+    ),
+    (
+        {
+            "id": "g4",
+            "scope": {"connection": "email"},
+            "state": None,
+            "limit": {"max": 20, "per": "day"},
+        },
+        "318851a9435aea5ae376cfbf4ddd55ca360eeb2b5dba369a3c4f5e4e3071ed1a",
+    ),
+    (
+        {"id": "g5", "scope": {}, "state": None, "text": "Nie an Kunden mailen"},
+        "fe57a68762e5803e734267c225225171f0033abfd5dd60743c78315d7a43cf4d",
+    ),
+]
+
+
+def _record_rule(**check_path: Any) -> GuardrailRule:
+    data = copy.deepcopy(RECORD_RULE_JSON)
+    data["conditions"][0]["field"]["check_path"] = {**CHECK_PATH_JSON, **check_path}
+    return GuardrailRule.model_validate(data)
+
+
+def test_stage1_hashes_unchanged() -> None:
+    for raw, digest in STAGE1_GOLDEN:
+        assert rule_hash(GuardrailRule.model_validate(raw)) == digest
+
+
+def test_check_path_changes_the_hash() -> None:
+    a = _record_rule(field="record.amount_total")
+    b = _record_rule(field="record.amount_untaxed")
+    assert rule_hash(a) != rule_hash(b)
+    other_tool = FieldRef(
+        source="record", check_path=CHECK_PATH.model_copy(update={"read_tool": "other"})
+    )
+    edited = a.model_copy(
+        update={"conditions": [a.conditions[0].model_copy(update={"field": other_tool})]}
+    )
+    assert rule_hash(a) != rule_hash(edited)
+
+
+def test_check_path_defaults_do_not_change_the_hash() -> None:
+    explicit = _record_rule(fixed={}, call_guard={})
+    implicit = GuardrailRule.model_validate(
+        {
+            **RECORD_RULE_JSON,
+            "conditions": [
+                {
+                    **RECORD_RULE_JSON["conditions"][0],
+                    "field": {
+                        "source": "record",
+                        "check_path": {
+                            k: v for k, v in CHECK_PATH_JSON.items() if k != "call_guard"
+                        },
+                    },
+                }
+            ],
+        }
+    )
+    assert rule_hash(explicit) == rule_hash(implicit)
+    hashed = gm._hash_input(explicit)["conditions"][0]["field"]["check_path"]
+    assert "fixed" not in hashed and "call_guard" not in hashed
+
+
+def test_own_action_scope_changes_the_hash() -> None:
+    plain = GuardrailRule.model_validate(
+        {**OWN_RULE_JSON, "scope": {"connection": "odoo", "tool": "call_method"}}
+    )
+    assert rule_hash(plain) != rule_hash(GuardrailRule.model_validate(OWN_RULE_JSON))
+
+
+def test_own_action_id_pins_the_signature() -> None:
+    a = own_action_id("odoo", "call_method", {"model": "sale.order", "method": "action_confirm"})
+    assert a == own_action_id(
+        "odoo", "call_method", {"method": "action_confirm", "model": "sale.order"}
+    )
+    assert a != own_action_id(
+        "odoo", "call_method", {"model": "sale.order", "method": "action_cancel"}
+    )
+    assert a != own_action_id("odoo", "call_method", {"model": "sale.order", "method": 1})
+    assert a != own_action_id("odoo2", "call_method", OWN_MATCH)
+    assert a.startswith("oa_") and len(a) == 27
+
+
+def test_own_action_id_is_type_strict() -> None:
+    assert own_action_id("c", "t", {"ids": 7}) != own_action_id("c", "t", {"ids": "7"})
+    assert own_action_id("c", "t", {"x": True}) != own_action_id("c", "t", {"x": 1})
+
+
+def test_strict_parse_accepts_stage2_slots() -> None:
+    gs = parse_guardrails(SET_WITH_RECORD_AND_OWN_ACTION, strict=True)
+    assert gs.own_actions[0].label == "Angebote bestätigen"
+    check_path = gs.rules[1].conditions[0].field.check_path
+    assert check_path is not None and check_path.read_tool == "get_record"
+    assert gs.rules[0].scope.own_action == OWN_ID
+
+
+def test_round_trip_keeps_own_actions_and_check_paths() -> None:
+    gs = parse_guardrails(SET_WITH_RECORD_AND_OWN_ACTION, strict=True)
+    again = parse_guardrails(gs.model_dump(mode="json", exclude={"broken"}), strict=True)
+    assert again == gs
+
+
 @pytest.mark.parametrize(
-    "reserved",
+    "bad",
     [
+        pytest.param({"source": "record"}, id="no-check-path"),
+        pytest.param({"source": "arg", "path": "to", "check_path": CHECK_PATH_JSON}, id="arg"),
+        pytest.param({"source": "capa", "key": "k", "check_path": CHECK_PATH_JSON}, id="capa"),
         pytest.param(
-            {"scope": {"connection": "c", "own_action": "Angebote bestätigen"}}, id="own-action"
+            {"source": "record", "path": "to", "check_path": CHECK_PATH_JSON}, id="record-path"
+        ),
+        pytest.param(
+            {"source": "record", "key": "k", "check_path": CHECK_PATH_JSON}, id="record-key"
+        ),
+        pytest.param(
+            {"source": "record", "check_path": {**CHECK_PATH_JSON, "id_arg": "nope"}},
+            id="id-arg-not-in-from-call",
+        ),
+        pytest.param(
+            {"source": "record", "check_path": {**CHECK_PATH_JSON, "from_call": {}}},
+            id="empty-from-call",
+        ),
+        pytest.param(
+            {"source": "record", "check_path": {**CHECK_PATH_JSON, "read_tool": ""}},
+            id="empty-read-tool",
+        ),
+        pytest.param(
+            {"source": "record", "check_path": {**CHECK_PATH_JSON, "fixed": {"model": "x"}}},
+            id="fixed-overlaps-from-call",
+        ),
+        pytest.param(
+            {"source": "record", "check_path": {**CHECK_PATH_JSON, "call_guard": {"a": [1]}}},
+            id="call-guard-not-scalar",
+        ),
+        pytest.param(
+            {"source": "record", "check_path": {**CHECK_PATH_JSON, "extra": 1}},
+            id="unknown-key",
         ),
         pytest.param(
             {
-                "conditions": [
-                    {
-                        "field": {"source": "record", "check_path": {}},
-                        "type": "number",
-                        "op": "gt",
-                        "value": 5,
-                        "then": "approval",
-                    }
-                ]
+                "source": "record",
+                "check_path": {k: v for k, v in CHECK_PATH_JSON.items() if k != "field"},
             },
-            id="check-path",
+            id="no-field",
         ),
     ],
 )
-def test_stage2_slots_refused_when_strict(reserved: dict[str, Any]) -> None:
-    with pytest.raises(StageNotAvailable):
-        parse_guardrails(wrap(reserved), strict=True)
-    lenient = parse_guardrails(wrap(reserved), strict=False)
-    # Kept, not broken: the evaluator treats the rule as doubt.
-    assert lenient.broken is False
-    assert len(lenient.rules) == 1
+def test_bad_record_refs_are_refused(bad: dict[str, Any]) -> None:
+    raw = copy.deepcopy(RECORD_RULE_JSON)
+    raw["conditions"][0]["field"] = bad
+    with pytest.raises(ValueError):
+        parse_guardrails(wrap(raw), strict=True)
 
 
-def test_stage_not_available_is_a_value_error() -> None:
-    assert issubclass(StageNotAvailable, ValueError)
+def _with_own_action(**overrides: Any) -> dict[str, Any]:
+    return {**SET_WITH_RECORD_AND_OWN_ACTION, "own_actions": [{**OWN_ACTION_JSON, **overrides}]}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"id": "oa_wrong"}, id="wrong-id"),
+        pytest.param({"match": {"model": "sale.order"}}, id="id-of-another-match"),
+        pytest.param({"label": ""}, id="empty-label"),
+        pytest.param({"label": "x" * 121}, id="long-label"),
+        pytest.param({"match": {}, "id": own_action_id("odoo", "call_method", {})}, id="no-match"),
+        pytest.param({"match": {"ids": [7]}}, id="list-value"),
+    ],
+)
+def test_own_action_with_wrong_shape_is_refused(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        parse_guardrails(_with_own_action(**overrides), strict=True)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"read_tool": ""}, id="read-tool"),
+        pytest.param({"id_arg": "", "from_call": {"": "id"}}, id="id-arg"),
+        pytest.param({"from_call": {"record_id": "", "model": "model"}}, id="from-call-path"),
+        pytest.param({"fixed": {"": 1}}, id="fixed-key"),
+        pytest.param({"call_guard": {"": "x"}}, id="call-guard-key"),
+        pytest.param({"response_id": ""}, id="response-id"),
+        pytest.param({"field": ""}, id="field"),
+    ],
+)
+def test_check_path_strings_are_not_empty(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        CheckPath.model_validate({**CHECK_PATH_JSON, **overrides})
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        pytest.param({"connection": ""}, id="connection"),
+        pytest.param({"tool": ""}, id="tool"),
+        pytest.param({"match": {"": "x"}}, id="match-key"),
+    ],
+)
+def test_own_action_strings_are_not_empty(signature: dict[str, Any]) -> None:
+    raw = {**OWN_ACTION_JSON, **signature}
+    raw["id"] = own_action_id(raw["connection"], raw["tool"], raw["match"])
+    with pytest.raises(ValueError):
+        OwnAction.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "match",
+    [{"a": "x", "a.b": "y"}, {"a.b": 1, "a.b.c": 2}, {"a": "x", "a.b.c": True}],
+)
+def test_own_action_with_overlapping_paths_is_refused(match: dict[str, Any]) -> None:
+    """No call carries a scalar at `a` and also something under `a.`."""
+    raw = {**OWN_ACTION_JSON, "match": match}
+    raw["id"] = own_action_id(raw["connection"], raw["tool"], match)
+    with pytest.raises(ValueError):
+        OwnAction.model_validate(raw)
+
+
+def test_own_action_paths_sharing_only_a_prefix_string_are_fine() -> None:
+    match: dict[str, JsonScalar] = {"a": "x", "ab": "y", "a_b": 1}
+    raw = {**OWN_ACTION_JSON, "match": match}
+    raw["id"] = own_action_id(raw["connection"], raw["tool"], match)
+    assert OwnAction.model_validate(raw).match == match
+
+
+def test_own_action_with_wrong_id_is_refused() -> None:
+    with pytest.raises(ValueError):
+        OwnAction.model_validate({**OWN_ACTION_JSON, "id": "oa_x"})
+
+
+def test_own_action_ids_are_unique() -> None:
+    raw = {**SET_WITH_RECORD_AND_OWN_ACTION, "own_actions": [OWN_ACTION_JSON, OWN_ACTION_JSON]}
+    with pytest.raises(ValueError):
+        parse_guardrails(raw, strict=True)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param({"own_action": "oa_x"}, id="bare"),
+        pytest.param({"connection": "odoo", "own_action": "oa_x"}, id="no-tool"),
+        pytest.param(
+            {"connection": "odoo", "tool": "t", "kind": "write", "own_action": "oa_x"}, id="kind"
+        ),
+        pytest.param(
+            {"connection": "odoo", "tool": "t", "except_tools": ["u"], "own_action": "oa_x"},
+            id="except-tools",
+        ),
+    ],
+)
+def test_own_action_scope_needs_connection_and_tool(scope: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        RuleScope.model_validate(scope)
+
+
+def test_own_action_problems_names_dangling_and_mismatched_scopes() -> None:
+    gs = parse_guardrails(SET_WITH_RECORD_AND_OWN_ACTION, strict=True)
+    assert own_action_problems(gs) == []
+    dangling = parse_guardrails(SET_WITH_DANGLING_OWN_ACTION, strict=True)
+    assert len(own_action_problems(dangling)) == 1
+    other_tool = {**OWN_RULE_JSON, "scope": {**OWN_RULE_JSON["scope"], "tool": "write"}}
+    moved = parse_guardrails({**SET_WITH_RECORD_AND_OWN_ACTION, "rules": [other_tool]}, strict=True)
+    assert len(own_action_problems(moved)) == 1
+    other_conn = {**OWN_RULE_JSON, "scope": {**OWN_RULE_JSON["scope"], "connection": "erp"}}
+    moved = parse_guardrails({**SET_WITH_RECORD_AND_OWN_ACTION, "rules": [other_conn]}, strict=True)
+    assert len(own_action_problems(moved)) == 1
+
+
+def test_lenient_parse_keeps_rule_with_unknown_own_action() -> None:
+    gs = parse_guardrails(SET_WITH_DANGLING_OWN_ACTION, strict=False)
+    assert gs.rules[0].scope.own_action == "oa_missing" and not gs.broken
+
+
+READ_NEVER_RULE_JSON: dict[str, Any] = {
+    "id": "no-read",
+    "scope": {"connection": "odoo", "tool": "get_record"},
+    "state": "never",
+}
+
+
+def test_lenient_parse_drops_an_invalid_own_action_and_keeps_never() -> None:
+    raw = {
+        **SET_WITH_RECORD_AND_OWN_ACTION,
+        "own_actions": [{**OWN_ACTION_JSON, "id": "oa_bad"}],
+        "rules": [READ_NEVER_RULE_JSON, OWN_RULE_JSON],
+    }
+    gs = parse_guardrails(raw, strict=False)
+    assert gs.broken and gs.basic == "ausgewogen"
+    assert gs.own_actions == []
+    assert [(r.id, r.state) for r in gs.rules] == [("no-read", "never"), ("own", "auto")]
+    # The rule on the dropped own action dangles: the evaluator floors it.
+    assert len(own_action_problems(gs)) == 1
+
+
+def test_lenient_parse_keeps_valid_own_actions_beside_an_invalid_one() -> None:
+    raw = {
+        **SET_WITH_RECORD_AND_OWN_ACTION,
+        "own_actions": [{"label": "kaputt"}, OWN_ACTION_JSON, OWN_ACTION_JSON],
+    }
+    gs = parse_guardrails(raw, strict=False)
+    assert gs.broken
+    assert [a.id for a in gs.own_actions] == [OWN_ID]
+    assert len(gs.rules) == 2
+
+
+def test_lenient_parse_drops_own_actions_that_are_not_a_list() -> None:
+    raw = {**SET_WITH_RECORD_AND_OWN_ACTION, "own_actions": {"x": 1}}
+    gs = parse_guardrails(raw, strict=False)
+    assert gs.broken and gs.own_actions == [] and len(gs.rules) == 2
+
+
+def test_an_unknown_set_key_breaks_the_whole_set() -> None:
+    """An unknown envelope key fails the whole set: empty, `vorsichtig`,
+    every `never` rule lost (it degrades to approval). This is what 0.62,
+    which does not know `own_actions`, does with a set that has some: the
+    rollback caveat."""
+    gs = parse_guardrails({**SET_WITH_RECORD_AND_OWN_ACTION, "future_key": []}, strict=False)
+    assert gs.broken and gs.basic == "vorsichtig" and gs.rules == []
+
+
+def test_lenient_parse_salvages_never_of_an_invalid_record_rule() -> None:
+    raw = copy.deepcopy(RECORD_RULE_JSON)
+    raw["conditions"][0]["field"] = {"source": "record"}
+    raw["conditions"][0]["then"] = "never"
+    gs = parse_guardrails(wrap(raw), strict=False)
+    assert gs.broken
+    assert [(r.state, r.conditions) for r in gs.rules] == [("never", [])]
 
 
 def test_malformed_stored_set_is_broken_not_raised() -> None:

@@ -77,10 +77,12 @@ async def record_usage(
     cache_write_tokens: int = 0,
     member_id: uuid.UUID | None = None,
     ts: dt.datetime | None = None,
+    purpose: str | None = None,
 ) -> None:
     """Append one usage row. `ts` defaults to the database's now(); a caller
     passes one only to book a row on the day of an earlier one (a speech
-    settlement lands on its reservation's day)."""
+    settlement lands on its reservation's day). `purpose` labels a call oc8
+    made beside a run (``"learning"``); None for an ordinary call."""
     # `tokens_in`/`tokens_out` are what the limits count; the provider's own
     # counts are kept beside them only when a weight made the two differ.
     weight = get_model_token_weight(model)
@@ -123,6 +125,7 @@ async def record_usage(
             cache_read_tokens=cache_read_tokens,
             cache_write_tokens=cache_write_tokens,
             member_id=member_id,
+            purpose=purpose,
         )
         .values(**({"ts": ts} if ts is not None else {}))
         .on_conflict_do_nothing(index_elements=["request_id"])

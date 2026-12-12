@@ -1093,6 +1093,13 @@ async def decide_approval(
     # The person behind the run is told, in this transaction: a decision whose
     # effect raises below rolls back and tells nobody anything.
     await on_approval_decided(db, approval)
+    # An outcome on the run that held the call, for the agent to learn from:
+    # a rejection's reason is what it learns. Never fails the decision.
+    from oc8.learning.outcomes import record_approval_decision
+
+    record_approval_decision(
+        db, approval=approval, decision=decision, reason=reason, actor_member_id=actor.member.id
+    )
 
     from oc8.realtime.bus import get_event_bus
 

@@ -325,29 +325,57 @@ async def test_put_refuses_unacknowledged_delete_auto(
         assert resp.status_code == 200, resp.text
 
 
-async def test_put_refuses_stage2_slots(app_session: AppSessionFactory, _capas: None) -> None:
+async def test_put_takes_record_rules_and_refuses_bad_own_action_scopes(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
     tenant, _dept, agent_id = await _seed(app_session)
     url = f"/api/v1/agents/{agent_id}/guardrails"
-    own = _rule("a", {"ownAction": "approve_invoice"})
+    check_path = {
+        "read_tool": "mail_read",
+        "from_call": {"id": "message_id"},
+        "id_arg": "id",
+        "response_id": "id",
+        "field": "subject",
+    }
     record = _rule(
         "b",
         {"connection": "email"},
         None,
         conditions=[
             {
-                "field": {"source": "record", "checkPath": {"model": "x"}},
-                "type": "number",
-                "op": "gt",
-                "value": 1,
+                "field": {"source": "record", "checkPath": check_path},
+                "type": "text",
+                "op": "contains",
+                "value": "Mahnung",
                 "then": "approval",
             }
         ],
     )
+    bare_own = _rule("a", {"ownAction": "oa_x"})
+    dangling_own = _rule("a", {"connection": "email", "tool": "mail_send", "ownAction": "oa_x"})
+    bad_check_path = _rule(
+        "c",
+        {"connection": "email"},
+        None,
+        conditions=[
+            {
+                **record["conditions"][0],
+                "field": {"source": "record", "checkPath": {**check_path, "id_arg": "nope"}},
+            }
+        ],
+    )
     async with _http() as c:
-        for body in (_set(own), _set(record)):
+        r = await c.put(url, json=_set(record), headers=_h(tenant))
+        assert r.status_code == 200, r.text
+        for body, error in (
+            (_set(bare_own), "invalid_rule"),
+            (_set(bad_check_path), "invalid_rule"),
+            (_set(dangling_own), "unknown_own_action"),
+        ):
             r = await c.put(url, json=body, headers=_h(tenant))
-            assert r.status_code == 422
-            assert r.json()["detail"]["error"] == "stage_not_available"
+            assert r.status_code == 422, r.text
+            assert r.json()["detail"]["error"] == error
+            assert r.json()["detail"]["index"] == 0
         r = await c.put(
             url, json=_set({"id": "x", "scope": {}, "state": "maybe"}), headers=_h(tenant)
         )

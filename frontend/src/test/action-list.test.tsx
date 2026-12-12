@@ -18,6 +18,7 @@ function renderList(
         readonly={props.readonly ?? false}
         onSetRow={props.onSetRow ?? onSetRow}
         onDescribe={props.onDescribe ?? onDescribe}
+        onCreateOwnAction={props.onCreateOwnAction}
       />
     </LanguageProvider>,
   );
@@ -170,5 +171,98 @@ describe("ActionList", () => {
       expect.objectContaining({ tool: "mail_send" }),
       "approval",
     );
+  });
+});
+
+describe("ActionList, own actions", () => {
+  beforeEach(() => {
+    window.localStorage.setItem("oc8-lang", "de");
+  });
+
+  const WITH_OWN: ConnectionActions = {
+    ...ODOO,
+    actions: [
+      ...ODOO.actions,
+      {
+        tool: "invoice_send",
+        label: "Bezahlte Rechnung senden",
+        kind: "outward",
+        tier: "outward",
+        right: "modify",
+        fields: [],
+        ownActionId: "oa_1",
+      },
+    ],
+  };
+
+  it("lists own actions with their badge and state", async () => {
+    const set: GuardrailSet = {
+      basic: "ausgewogen",
+      rules: [
+        rule({
+          id: "own",
+          scope: { connection: "odoo", tool: "invoice_send", ownAction: "oa_1" },
+          state: "never",
+        }),
+      ],
+    };
+    const { onSetRow } = renderList({ set, catalog: [WITH_OWN] });
+    const row = await screen.findByTestId("action-row-odoo-own-oa_1");
+    expect(within(row).getByText("Bezahlte Rechnung senden")).toBeInTheDocument();
+    expect(within(row).getByText("Eigene Aktion")).toBeInTheDocument();
+    expect(row).toHaveAttribute("data-row-state", "never");
+    // The generic row keeps following the tile: the own action's rule is its own.
+    expect(screen.getByTestId("action-row-odoo-invoice_send")).toHaveAttribute(
+      "data-row-source",
+      "basic",
+    );
+    expect(
+      within(screen.getByTestId("action-group-odoo")).getByText("2 Aktionen"),
+    ).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("radio", { name: /Mit Freigabe/ }));
+    expect(onSetRow).toHaveBeenCalledWith(
+      "odoo",
+      expect.objectContaining({ ownActionId: "oa_1" }),
+      "approval",
+    );
+  });
+
+  it("+ Aktion offers Eigene Aktion anlegen", async () => {
+    const onCreateOwnAction = vi.fn();
+    renderList({ onCreateOwnAction });
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Eigene Aktion anlegen/ }));
+    expect(onCreateOwnAction).toHaveBeenCalled();
+  });
+
+  it("before hire says where to create an own action", async () => {
+    renderList();
+    fireEvent.click(screen.getByRole("button", { name: "Aktion" }));
+    expect(
+      await screen.findByText("Nach dem Einstellen auf der Agent-Seite einrichten"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Eigene Aktion anlegen/ })).toBeNull();
+  });
+});
+
+describe("own-action scope words", () => {
+  it("names an own action by its own label and keeps it apart from its tool", async () => {
+    const { scopeKey, scopeLabel } = await import("@/components/guardrails/state-words");
+    const t = (_en: string, de: string) => de;
+    const catalog: ConnectionActions[] = [
+      {
+        ...ODOO,
+        actions: [
+          ...ODOO.actions,
+          { ...ODOO.actions[0], label: "Bezahlte Rechnung senden", ownActionId: "oa_1" },
+        ],
+      },
+    ];
+    const own = { connection: "odoo", tool: "invoice_send", ownAction: "oa_1" };
+    expect(scopeLabel(own, catalog, t)).toBe("Bezahlte Rechnung senden");
+    expect(scopeLabel({ connection: "odoo", tool: "invoice_send" }, catalog, t)).toBe(
+      "Rechnung senden",
+    );
+    expect(scopeKey(own)).not.toBe(scopeKey({ connection: "odoo", tool: "invoice_send" }));
   });
 });

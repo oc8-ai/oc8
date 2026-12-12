@@ -99,6 +99,14 @@ def test_catalog_without_schema_offers_only_capa_fields() -> None:
         assert all(f.ref.source == "capa" for f in action.fields)
 
 
+def test_catalog_keeps_each_listed_tools_input_schema() -> None:
+    by_tool = {a.tool: a for a in _catalog().actions}
+    assert by_tool["mail_send"].input_schema == LISTING[0].parameters
+    # Offered by the scopes but not listed: no schema.
+    assert by_tool["mail_read"].input_schema is None
+    assert all(a.input_schema is None for a in _catalog(listing=None).actions)
+
+
 def test_catalog_tiers_and_kinds() -> None:
     catalog = _catalog()
     by_tool = {a.tool: a for a in catalog.actions}
@@ -247,11 +255,15 @@ def test_an_unchanged_migrated_doubt_condition_does_not_block_a_save() -> None:
         parse_for_save({**raw, "rules": [changed]}, stored=stored)
 
 
-def test_stage2_slots_and_duplicate_ids_are_refused() -> None:
+def test_bad_own_action_scopes_and_duplicate_ids_are_refused() -> None:
     own = {"id": "a", "scope": {"own_action": "x"}, "state": "never"}
     with pytest.raises(RuleRefused) as exc:
         parse_for_save({"rules": [own]}, stored=GuardrailSet())
-    assert exc.value.code == "stage_not_available"
+    assert (exc.value.code, exc.value.index) == ("invalid_rule", 0)
+    dangling = {"id": "a", "scope": {"connection": "mail", "tool": "t", "own_action": "x"}}
+    with pytest.raises(RuleRefused) as exc:
+        parse_for_save({"rules": [{**dangling, "state": "never"}]}, stored=GuardrailSet())
+    assert (exc.value.code, exc.value.index) == ("unknown_own_action", 0)
     dup = {"id": "a", "scope": {}, "state": "never"}
     with pytest.raises(RuleRefused) as exc:
         parse_for_save({"rules": [dup, dup]}, stored=GuardrailSet())

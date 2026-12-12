@@ -14,9 +14,7 @@ from oc8.oauth.tokens import get_access_token
 
 
 class ConnectionAuthContext:
-    def __init__(
-        self, db: AsyncSession, *, tenant_id: uuid.UUID, connection_id: uuid.UUID
-    ) -> None:
+    def __init__(self, db: AsyncSession, *, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
         self._db = db
         self._tenant_id = tenant_id
         self._connection_id = connection_id

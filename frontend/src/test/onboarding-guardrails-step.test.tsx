@@ -179,6 +179,7 @@ describe("GuardrailsStep", () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(putRules).toHaveBeenCalledWith("/agents/a1/guardrails", {
       schemaVersion: 1,
+      ownActions: [],
       basic: "vorsichtig",
       rules: [
         {
@@ -197,6 +198,30 @@ describe("GuardrailsStep", () => {
     );
     // The tool is switched on first, so the rules see it.
     expect(putTools.mock.invocationCallOrder[0]).toBeLessThan(putRules.mock.invocationCallOrder[0]);
+  });
+
+  it("keeps the agent's own actions when it saves the basic setting", async () => {
+    const own = {
+      id: "oa_1",
+      label: "Angebote bestätigen",
+      connection: "Mail",
+      tool: "mail_send",
+      match: { to: "chef@firma.de" },
+    };
+    getRules.mockResolvedValue({ ...AGENT_RULES, ownActions: [own] });
+    const onDone = vi.fn();
+    renderWithClient(
+      <GuardrailsStep
+        departmentId="dept-1"
+        connectionId="new-connection-id"
+        agent={{ id: "a1", currentVersionNo: 1 }}
+        onDone={onDone}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("radio", { name: /Careful/ }));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(putRules.mock.calls[0][1].ownActions).toEqual([own]);
   });
 
   it("Selbstständig adds the connections' suggested rules, unaccepted, and points to Was darf er?", async () => {

@@ -55,9 +55,7 @@ def _cost(message: NeutralMessage) -> int:
     return estimate_tokens(text) + images * IMAGE_TOKENS + 4
 
 
-def trim_to_budget(
-    messages: list[NeutralMessage], *, budget_tokens: int
-) -> list[NeutralMessage]:
+def trim_to_budget(messages: list[NeutralMessage], *, budget_tokens: int) -> list[NeutralMessage]:
     """Drop the oldest middle turns until the conversation fits `budget_tokens`.
 
     Returns the input unchanged when it already fits -- the common case must not
@@ -90,11 +88,7 @@ def trim_to_budget(
     # A tool result whose call did not survive refers to nothing, which providers
     # reject outright -- the same shape the nameless-call guard exists for.
     surviving_calls = {call.id for m in kept for call in m.tool_calls}
-    kept = [
-        m
-        for m in kept
-        if m.role != "tool" or (m.tool_call_id or "") in surviving_calls
-    ]
+    kept = [m for m in kept if m.role != "tool" or (m.tool_call_id or "") in surviving_calls]
     return [*head, notice, *kept]
 
 

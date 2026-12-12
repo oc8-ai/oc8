@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Info, Lock, Plug, Plus, Search, Sparkles } from "lucide-react";
+import { Info, Lock, Plug, Plus, Search, Sparkles, Wand2 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useT } from "@/lib/i18n";
@@ -30,6 +30,8 @@ function pinned(set: GuardrailSet, connection: string, action: ActionEntry): boo
 
 interface Group {
   conn: ConnectionActions;
+  /** Its own actions' rows ("Eigene Aktion"), always shown. */
+  own: ActionEntry[];
   changing: ActionEntry[];
   reads: ActionEntry[];
   /** The rows shown now. */
@@ -46,10 +48,12 @@ function group(
   showAll: boolean,
   showReads: boolean,
 ): Group {
-  const changing = conn.actions.filter((a) => a.kind !== "read");
-  const reads = conn.actions.filter((a) => a.kind === "read");
+  const actions = conn.actions.filter((a) => !a.ownActionId);
+  const own = conn.actions.filter((a) => a.ownActionId);
+  const changing = actions.filter((a) => a.kind !== "read");
+  const reads = actions.filter((a) => a.kind === "read");
   const first = new Set(changing.slice(0, FIRST_ROWS));
-  const rows = conn.actions.filter((a) => {
+  const rows = actions.filter((a) => {
     if (pinned(set, conn.connection, a)) return true;
     if (a.kind === "read") return showReads;
     return showAll || first.has(a);
@@ -58,10 +62,11 @@ function group(
   const beyond = changing.filter((a) => !first.has(a) && !pinned(set, conn.connection, a)).length;
   return {
     conn,
+    own,
     changing,
     reads,
     rows,
-    hidden: conn.actions.filter((a) => !shown.has(a)),
+    hidden: actions.filter((a) => !shown.has(a)),
     beyond,
   };
 }
@@ -78,14 +83,17 @@ function toggled(prev: ReadonlySet<string>, key: string, on: boolean): Set<strin
  *  Grundeinstellung" while it follows the basic setting. A large system
  *  shows its first rows and "Alle N anzeigen"; the reading actions are
  *  collapsed until opened. Which rows are open is only the view: every
- *  setting lives in `set`. "+ Aktion" reveals a function not shown yet, or
- *  hands over to the free text. */
+ *  setting lives in `set`. An own action has a row of its own under its
+ *  system, badged "Eigene Aktion". "+ Aktion" reveals a function not shown
+ *  yet, hands over to the free text, or creates an own action
+ *  (`onCreateOwnAction`; without it -- before hire -- it says where). */
 export function ActionList({
   set,
   catalog,
   readonly,
   onSetRow,
   onDescribe,
+  onCreateOwnAction,
 }: {
   set: GuardrailSet;
   catalog: readonly ConnectionActions[];
@@ -93,6 +101,8 @@ export function ActionList({
   /** `null` resets the row to the basic setting. */
   onSetRow: (connection: string, action: ActionEntry, state: State | null) => void;
   onDescribe: (scope: RuleScope) => void;
+  /** Opens "Eigene Aktion anlegen"; none before hire. */
+  onCreateOwnAction?: () => void;
 }) {
   const t = useT();
   const [showAll, setShowAll] = useState<ReadonlySet<string>>(new Set());
@@ -133,7 +143,7 @@ export function ActionList({
         )}
       </div>
       <div className="overflow-hidden rounded-md border border-border/70">
-        {groups.map(({ conn, changing, reads, rows, beyond }) => {
+        {groups.map(({ conn, own, changing, reads, rows, beyond }) => {
           const all = showAll.has(conn.connection);
           const readsOpen = showReads.has(conn.connection);
           return (
@@ -146,14 +156,27 @@ export function ActionList({
                   {conn.label}
                 </span>
                 <span className="ml-auto normal-case tracking-normal">
-                  {conn.actions.length === 1
+                  {changing.length + reads.length === 1
                     ? t("1 action", "1 Aktion")
-                    : t("{n} actions", "{n} Aktionen").replace("{n}", String(conn.actions.length))}
+                    : t("{n} actions", "{n} Aktionen").replace(
+                        "{n}",
+                        String(changing.length + reads.length),
+                      )}
                 </span>
               </div>
               {rows.map((action) => (
                 <ActionRow
                   key={action.tool}
+                  set={set}
+                  connection={conn.connection}
+                  action={action}
+                  readonly={readonly}
+                  onSetRow={onSetRow}
+                />
+              ))}
+              {own.map((action) => (
+                <ActionRow
+                  key={`own:${action.ownActionId}`}
                   set={set}
                   connection={conn.connection}
                   action={action}
@@ -210,6 +233,7 @@ export function ActionList({
             hidden={groups.map((g) => ({ conn: g.conn, actions: g.hidden }))}
             onAdd={reveal}
             onDescribe={onDescribe}
+            onCreateOwnAction={onCreateOwnAction}
           />
         )}
       </div>
@@ -238,9 +262,12 @@ function ActionRow({
   const isRead = action.kind === "read";
   const offered: readonly State[] = isRead ? ["never"] : STATES;
 
+  const own = action.ownActionId;
   return (
     <div
-      data-testid={`action-row-${connection}-${action.tool}`}
+      data-testid={
+        own ? `action-row-${connection}-own-${own}` : `action-row-${connection}-${action.tool}`
+      }
       data-row-state={state}
       data-row-source={locked ? "admin" : row.source}
       className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 px-3 py-2.5 last:border-b-0"
@@ -248,6 +275,11 @@ function ActionRow({
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate text-sm font-medium">{action.label}</span>
+          {own && (
+            <span className="rounded-full border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+              {t("Own action", "Eigene Aktion")}
+            </span>
+          )}
           {row.ruleCount > 0 && (
             <span className="text-[11px] text-muted-foreground">
               {row.ruleCount === 1
@@ -318,10 +350,12 @@ function AddAction({
   hidden,
   onAdd,
   onDescribe,
+  onCreateOwnAction,
 }: {
   hidden: { conn: ConnectionActions; actions: ActionEntry[] }[];
   onAdd: (connection: string, action: ActionEntry) => void;
   onDescribe: (scope: RuleScope) => void;
+  onCreateOwnAction?: () => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -419,6 +453,35 @@ function AddAction({
               </span>
             </span>
           </button>
+          {onCreateOwnAction ? (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onCreateOwnAction();
+              }}
+              className="flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
+            >
+              <Wand2 className="mt-0.5 h-4 w-4 text-primary" aria-hidden />
+              <span>
+                <span className="block">{t("Create an own action", "Eigene Aktion anlegen")}</span>
+                <span className="block text-[11px] text-muted-foreground">
+                  {t(
+                    "One specific action with its own state, e.g. confirming quotations.",
+                    "Eine bestimmte Aktion mit eigenem Zustand, z. B. Angebote bestätigen.",
+                  )}
+                </span>
+              </span>
+            </button>
+          ) : (
+            <p className="flex items-start gap-2 px-2 py-1.5 text-[11px] text-muted-foreground">
+              <Wand2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+              {t(
+                "Set up on the agent's page after hiring",
+                "Nach dem Einstellen auf der Agent-Seite einrichten",
+              )}
+            </p>
+          )}
         </div>
       </PopoverContent>
     </Popover>

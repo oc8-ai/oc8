@@ -4,11 +4,39 @@ when it is accepted and `checkable` for its hash (`evaluate.in_effect`);
 until then it counts strictly. Status is not content: the confirmation
 grant never reads it (`tightening`, ruling I2).
 
-`check_rule` is the Stage 1 check, deterministic and without a model. A
-rule is `uncheckable` (`detail.reason`) when:
+`check_rule` is the check, deterministic and without a model. A rule is
+`uncheckable` (`detail.reason`) when:
 
-- `stage_not_available`: it uses a Stage 2 slot (`scope.own_action`, a
-  record field or `check_path`);
+- it is scoped to an own action (`scope.own_action`) and that own action
+  does not check out (`own_actions.check`: `unknown_tool`,
+  `match_not_in_schema`; `pending` while its tool's listing is unknown);
+  `unknown_own_action` when no version given holds it (or it names another
+  connection or tool than the rule); `limit_scope_unsupported` when such a
+  rule has a limit (`evaluate.limits_for` never counts it). A rule on an
+  own action that checks out is checked further like one on its tool, and
+  its "So prüft oc8 das" starts with how the own action is recognised;
+- `stage_not_available`: only on a row stored before own actions could be
+  checked; the next refresh checks it again;
+- `record_scope_unsupported`: it compares a record field (`source
+  "record"`) on anything but one tool or one own action;
+- `read_tool_not_offered`: a record condition's `check_path.read_tool` is
+  not an action of the same connection with tier and right `read`;
+- `read_tool_not_declared`: on a connection a capa created, the read tool
+  is not the one its `record_lookup` seam declares, or the capa declares
+  none (`record_source.seam_problem`; on a generic connection the admin's
+  `read` scope stays the proof); `check_path_not_declared` when the check
+  path's `id_arg` or `response_id` is not the seam's, it reads arguments
+  the seam does not declare (`from_call` beyond the id and the entity,
+  `fixed` beyond the entity and the field list), or its record id is not
+  one of the call's own id fields (`focus_spec.id_fields`);
+- `record_path_mismatch`: its `field` and `response_id` are not in the same
+  object of the response (the id proves which record the field is from);
+- `check_path_unguarded`: a `fixed` read argument the acting tool takes
+  too (the entity a generic tool acts on) has no `call_guard` with the same
+  value, so a call on another entity would read this one's record; on a
+  capa connection also when the seam's entity argument is neither taken
+  from the call's entity field (`focus_spec.entity_field`) nor fixed with a
+  guard of the same value on that field, whatever the two are called;
 - `unknown_tool`: it names a connection the agent's catalog does not
   hold, or a tool its connection does not offer (scope, `except_tools` or
   the limit's tools);
@@ -16,7 +44,19 @@ rule is `uncheckable` (`detail.reason`) when:
 - `field_not_offered`: **any** condition's field is not one the scope
   offers with that type (`catalog.scope_fields`) -- a capa key the
   connection's capa does not declare, the amount on a connection without a
-  value spec, an argument the action does not take.
+  value spec, an argument the action does not take (a check path's
+  `from_call` and `call_guard` paths included: their first segment must be
+  an argument of the acting tool's input schema, `ActionEntry.input_schema`;
+  a listed schema without readable `properties` declares none);
+- `test_failed`: its record conditions failed their real-example test
+  (`detail.failure`: `no_example`, `entity_from_call` -- the check path
+  reads the entity each call names, so no example record can be chosen --,
+  `missing`, `type`, `ambiguous`,
+  `id_mismatch`, `refused`, `personal_login` -- the agent acts with each
+  person's own login, so there is no one login to test with --, or
+  `incomplete` for a pass whose evidence does
+  not name exactly the rule's record conditions). Final until the rule is
+  edited or `retest`.
 
 A rule is `pending` while the catalog is not known: none at all, or a
 connection in scope without actions (`detail.reason` `catalog_unknown`) --
@@ -25,9 +65,14 @@ check yet), and so is a rule
 whose only missing fields are arguments of a connection whose tool listing
 this process does not hold (`schema_known` false, `detail.reason`
 `schema_unknown`): the listing is per process, so a later refresh decides.
+So is a record rule whose acting tool has no listed input schema. A record
+rule that passes all of this is `pending` (`test_pending`) until a test on
+a real record passes (step 2b).
 Anything else is `checkable`, with `detail.how` / `detail.how_en` ("So
 prüft oc8 das").
-An `uncheckable` rule means its action always needs approval.
+An `uncheckable` rule means its action always needs approval. Every check
+here is given the own actions of the working copy and of the published
+version, each id once (an id pins one signature).
 
 Saving never waits (`upsert_statuses`): a new rule version gets its row at
 once -- the check's verdict for an unconditional rule, `pending` for one
@@ -42,11 +87,27 @@ with conditions, a limit or only text -- and `schedule_refresh` starts
    `interpretation` and the rule stays `pending` until the person accepts
    it. Text the interpreter cannot turn into a valid rule becomes
    `uncheckable` (`not_understood`, "konnte nicht übersetzt werden"); a
-   timeout or a failed call leaves it `pending`, which counts strictly;
+   timeout or a failed call leaves it `pending`, which counts strictly, and
+   so does text read onto an own action whose tool listing this process
+   does not hold yet (`instant.waits_for_listing`): it is read again;
 2. every rule not yet `checkable` is checked against the agent's
    connections (a `checkable` row keeps its verdict: the hash pins it); a
    row that stays `pending` is touched, so `GET` waits `STALE_AFTER`
    before it schedules again;
+2b. a record rule waiting for its test (`test_pending`) is tested on a real
+   record (`pending_probe`, at most `MAX_TESTED` per run, each on a session
+   of its own and never inside the refresh's write transaction; the test
+   reads through `setup_read`). A pass makes it `checkable` and stores the
+   evidence in the row's `check_path` (`{"conditions": [...]}`: per record
+   condition the read tool, the example's id, the compared value
+   and when -- nothing else of the record); a structural failure makes it
+   `uncheckable` (`test_failed`); anything else (a timeout, an unreachable
+   system, no answer) leaves it `pending` for the next refresh. Each
+   decided test is audited (`agent.guardrail_rule.tested`: the read tool,
+   the example's id and the compared value). `retest` puts a rule back to
+   `test_pending`, optionally with the person's example id (on the row,
+   never in the rule). Editing the rule is a new hash, so a new row and a
+   new test: no evidence carries over;
 3. each accepted rule of the **published** version that is now
    `checkable` and has not taken effect gets `effective_since` and an
    `agent.guardrail_rule.took_effect` audit event -- without a republish.
@@ -62,9 +123,10 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import math
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import select, update
@@ -73,17 +135,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
-from oc8.guardrails.catalog import ConnectionActions, FieldOption, scope_fields
+from oc8.guardrails.catalog import ActionEntry, ConnectionActions, FieldOption, scope_fields
 from oc8.guardrails.facts import VALUE_EUR, field_key
 from oc8.guardrails.model import (
+    CheckPath,
     GuardrailRule,
     GuardrailSet,
+    OwnAction,
+    RuleCondition,
     RuleScope,
     RuleStatus,
     is_text_only,
     parse_guardrails,
     rule_hash,
 )
+from oc8.guardrails.own_actions import check as own_action_check
+from oc8.guardrails.record_source import probe_check_path, seam_problem
 
 if TYPE_CHECKING:
     from oc8.guardrails.instant import RuleDraft
@@ -93,19 +160,23 @@ logger = logging.getLogger(__name__)
 #: A pending row older than this, with no proposal, is re-scheduled by GET.
 STALE_AFTER: Final = dt.timedelta(seconds=60)
 
-#: Verdicts a re-check never revisits.
-_FINAL_REASONS: frozenset[str] = frozenset({"not_understood", "stage_not_available"})
+#: Verdicts a re-check never revisits. A `stage_not_available` row (stored
+#: before own actions could be checked) is not one: it is checked again.
+_FINAL_REASONS: frozenset[str] = frozenset({"not_understood", "test_failed"})
 
 TOOK_EFFECT = "agent.guardrail_rule.took_effect"
+TESTED = "agent.guardrail_rule.tested"
 
 
 # -- the check ----------------------------------------------------------------------
 
 
-def _stage2(rule: GuardrailRule) -> bool:
-    return rule.scope.own_action is not None or any(
-        c.field.source == "record" or c.field.check_path is not None for c in rule.conditions
-    )
+def _own_action_scoped(rule: GuardrailRule) -> bool:
+    return rule.scope.own_action is not None
+
+
+def _record_conditions(rule: GuardrailRule) -> list[RuleCondition]:
+    return [c for c in rule.conditions if c.field.source == "record"]
 
 
 def _how(option: FieldOption) -> tuple[str, str]:
@@ -125,6 +196,14 @@ def _how(option: FieldOption) -> tuple[str, str]:
     )
 
 
+def _how_record(cp: CheckPath, read_label: str) -> tuple[str, str]:
+    label = cp.field.split(".")[-1]
+    return (
+        f"Feld '{label}' aus dem Datensatz, vor dem Aufruf gelesen mit '{read_label}'",
+        f"Field '{label}' of the record, read with '{read_label}' before the call",
+    )
+
+
 def _listing_missing(scope: RuleScope, catalog: Sequence[ConnectionActions]) -> bool:
     """Whether a connection in scope has no tool listing in this process, so
     its arguments are not known here."""
@@ -137,14 +216,114 @@ def _uncheckable(digest: str, reason: str, **more: Any) -> RuleStatus:
     return RuleStatus(digest, "uncheckable", {"reason": reason, **more})
 
 
-def check_rule(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> RuleStatus:
-    """The rule's check status against `catalog`; see the module docstring."""
+def _one_tool(scope: RuleScope) -> bool:
+    """A scope of exactly one action: one tool, or one own action (which
+    names its tool)."""
+    return (
+        scope.connection is not None
+        and scope.tool is not None
+        and scope.kind is None
+        and not scope.except_tools
+    )
+
+
+def _parent(path: str) -> str:
+    return path.rpartition(".")[0]
+
+
+def _check_path_problem(
+    digest: str, cp: CheckPath, conn: ConnectionActions, acting: ActionEntry
+) -> RuleStatus | None:
+    """Why `cp` cannot be checked for calls of `acting` (None when it can,
+    or when the listing does not say yet: `_record_check` waits for it)."""
+    read = next((a for a in conn.actions if a.tool == cp.read_tool), None)
+    if read is None or read.tier != "read" or read.right != "read":
+        return _uncheckable(digest, "read_tool_not_offered", read_tool=cp.read_tool)
+    undeclared = seam_problem(conn, cp)
+    if undeclared is not None:
+        return _uncheckable(digest, undeclared[0], **undeclared[1])
+    if _parent(cp.field) != _parent(cp.response_id):
+        # The id proves which record was read; the field must be that record's.
+        return _uncheckable(digest, "record_path_mismatch", field=cp.field)
+    if not conn.schema_known or acting.input_schema is None:
+        return None
+    # A listed schema without readable `properties` declares no arguments.
+    raw_props = acting.input_schema.get("properties")
+    props: Mapping[str, Any] = raw_props if isinstance(raw_props, Mapping) else {}
+    for path in [*cp.from_call.values(), *cp.call_guard]:
+        if path.split(".")[0] not in props:
+            return _uncheckable(digest, "field_not_offered", field={"source": "arg", "path": path})
+    for name, fixed in cp.fixed.items():
+        if name not in props:
+            continue
+        # The read is pinned to what the call names itself (an entity, a
+        # model): only a call carrying that same value is this record's.
+        guard = cp.call_guard.get(name, _NO_GUARD)
+        if type(guard) is not type(fixed) or guard != fixed:
+            return _uncheckable(digest, "check_path_unguarded", argument=name)
+    return None
+
+
+_NO_GUARD = object()
+
+
+def _record_check(
+    digest: str, rule: GuardrailRule, catalog: Sequence[ConnectionActions]
+) -> tuple[RuleStatus | None, bool, list[tuple[str, str]]]:
+    """The record conditions' verdict: (a final status or None, whether the
+    tool listing is still unknown, the "So prüft" sentences)."""
+    scope = rule.scope
+    conn = next((c for c in catalog if c.connection == scope.connection), None)
+    acting = (
+        next((a for a in conn.actions if a.tool == scope.tool), None) if conn is not None else None
+    )
+    if conn is None or acting is None:
+        return None, False, []  # `check_rule` names the unknown tool
+    hows: list[tuple[str, str]] = []
+    unknown = False
+    for cond in _record_conditions(rule):
+        cp = cond.field.check_path
+        assert cp is not None  # a record field has one (model)
+        problem = _check_path_problem(digest, cp, conn, acting)
+        if problem is not None:
+            return problem, False, []
+        if not conn.schema_known or acting.input_schema is None:
+            unknown = True
+        read_label = next(a.label for a in conn.actions if a.tool == cp.read_tool)
+        hows.append(_how_record(cp, read_label))
+    return None, unknown, hows
+
+
+def _check(
+    rule: GuardrailRule,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction],
+    *,
+    tested: bool,
+) -> RuleStatus:
+    """`check_rule`; with `tested`, the rule's record conditions passed
+    their real-example test, so they count as checked."""
     digest = rule_hash(rule)
-    if _stage2(rule):
-        return _uncheckable(digest, "stage_not_available")
+    scope = rule.scope
+    how_de: list[str] = []
+    how_en: list[str] = []
+    if _own_action_scoped(rule):
+        if rule.limit is not None:
+            # `evaluate.limits_for` never counts an own-action rule's limit.
+            return _uncheckable(digest, "limit_scope_unsupported")
+        action = next((a for a in own_actions if a.id == scope.own_action), None)
+        if action is None or (action.connection, action.tool) != (scope.connection, scope.tool):
+            return _uncheckable(digest, "unknown_own_action", own_action=scope.own_action)
+        verdict, detail = own_action_check(action, catalog)
+        if verdict != "checkable":
+            return RuleStatus(digest, verdict, detail)
+        how_de.append(detail["how"])
+        how_en.append(detail["how_en"])
+    records = bool(_record_conditions(rule))
+    if records and not _one_tool(scope):
+        return _uncheckable(digest, "record_scope_unsupported")
     if is_text_only(rule):
         return RuleStatus(digest, "pending", {})
-    scope = rule.scope
     if not catalog:
         return RuleStatus(digest, "pending", {"reason": "catalog_unknown"})
     conn = next((c for c in catalog if c.connection == scope.connection), None)
@@ -163,12 +342,12 @@ def check_rule(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> Rul
             return _uncheckable(digest, "unknown_tool", tool=missing[0])
     if rule.limit is not None and (scope.connection is None or scope.kind is not None):
         return _uncheckable(digest, "limit_scope_unsupported")
-    how_de: list[str] = []
-    how_en: list[str] = []
     undecided = False
     if rule.conditions:
         fields = {field_key(f.ref): f for f in scope_fields(scope, catalog)}
         for cond in rule.conditions:
+            if cond.field.source == "record":
+                continue  # `_record_check`
             option = fields.get(field_key(cond.field))
             if option is None or option.type != cond.type:
                 if cond.field.source == "arg" and _listing_missing(scope, catalog):
@@ -183,8 +362,19 @@ def check_rule(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> Rul
             if de not in how_de:
                 how_de.append(de)
                 how_en.append(en)
+    if records:
+        problem, unknown, hows = _record_check(digest, rule, catalog)
+        if problem is not None:
+            return problem
+        undecided = undecided or unknown
+        for de, en in hows:
+            if de not in how_de:
+                how_de.append(de)
+                how_en.append(en)
     if undecided:
         return RuleStatus(digest, "pending", {"reason": "schema_unknown"})
+    if records and not tested:
+        return RuleStatus(digest, "pending", {"reason": "test_pending"})
     if rule.limit is not None:
         per = {"day": ("Tag", "day"), "hour": ("Stunde", "hour")}[rule.limit.per]
         how_de.append(f"Zählt die Aufrufe pro {per[0]}")
@@ -193,6 +383,16 @@ def check_rule(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> Rul
         how_de.append("Gilt für jeden Aufruf, ohne Bedingung")
         how_en.append("Applies to every call, unconditionally")
     return RuleStatus(digest, "checkable", {"how": "; ".join(how_de), "how_en": "; ".join(how_en)})
+
+
+def check_rule(
+    rule: GuardrailRule,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction] = (),
+) -> RuleStatus:
+    """The rule's check status against `catalog`; see the module docstring.
+    `own_actions`: those of every version the rule may be read with."""
+    return _check(rule, catalog, own_actions, tested=False)
 
 
 # -- rows ---------------------------------------------------------------------------
@@ -212,13 +412,29 @@ async def stored_statuses(
     return {(row.rule_id, row.rule_hash): row for row in rows}
 
 
-def _first_status(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> RuleStatus:
+def _first_status(
+    rule: GuardrailRule,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction] = (),
+) -> RuleStatus:
     """A new row's verdict at save: the check for an unconditional rule (it
-    reads no field) or a Stage 2 one, `pending` for the background
-    otherwise."""
-    if _stage2(rule) or not (rule.conditions or rule.limit is not None or is_text_only(rule)):
-        return check_rule(rule, catalog)
+    reads no field) or an own-action one, `pending` for the background
+    otherwise (a record rule's real-example test included)."""
+    if _own_action_scoped(rule) or not (
+        rule.conditions or rule.limit is not None or is_text_only(rule)
+    ):
+        return check_rule(rule, catalog, own_actions)
     return RuleStatus(rule_hash(rule), "pending", {})
+
+
+def own_actions_of(*sets: GuardrailSet | None) -> list[OwnAction]:
+    """The own actions of every set given, each id once (an id names one
+    signature, so the same id is the same own action)."""
+    out: dict[str, OwnAction] = {}
+    for gs in sets:
+        for action in gs.own_actions if gs is not None else ():
+            out.setdefault(action.id, action)
+    return list(out.values())
 
 
 async def _insert(
@@ -257,13 +473,15 @@ async def upsert_statuses(
 ) -> None:
     """A status row for each rule version of `gs` that has none yet (module
     docstring). A row that exists keeps its verdict: the hash pins what was
-    checked."""
+    checked. Own actions are those of `gs` and of the published version."""
     known = await stored_statuses(db, agent_id=agent.id)
+    published = await _published(db, agent)
+    own = own_actions_of(gs, published[2] if published else None)
     new: dict[tuple[str, str], tuple[GuardrailRule, RuleStatus]] = {}
     for rule in gs.rules:
         key = (rule.id, rule_hash(rule))
         if key not in known and key not in new:
-            new[key] = (rule, _first_status(rule, catalog))
+            new[key] = (rule, _first_status(rule, catalog, own))
     await _insert(db, agent, list(new.values()))
     await db.flush()
 
@@ -418,7 +636,7 @@ async def interpret_pending(
     )
     from oc8.db.session import tenant_session
     from oc8.guardrails.catalog import internal_domains
-    from oc8.guardrails.instant import parse_instant
+    from oc8.guardrails.instant import parse_instant, waits_for_listing
 
     async with tenant_session(tenant_id) as db:
         agent = await db.get(m.Agent, agent_id)
@@ -432,6 +650,7 @@ async def interpret_pending(
         if not wanted:
             return {}
         catalog = await agent_catalog(db, agent)
+        own = own_actions_of(working, published[2] if published else None)
         domains = await internal_domains(db, tenant_id=tenant_id)
         # Detached: only what the model choice and metering read.
         who = m.Agent(
@@ -445,7 +664,9 @@ async def interpret_pending(
     for key, rule in wanted.items():
         hint = rule.scope if rule.scope != RuleScope() else None
         text = rule.text or ""
-        draft = parse_instant(text, catalog=catalog, scope_hint=hint, internal_domains=domains)
+        draft = parse_instant(
+            text, catalog=catalog, scope_hint=hint, internal_domains=domains, own_actions=own
+        )
         if draft is None:
             if asked >= MAX_INTERPRETED:
                 continue
@@ -459,6 +680,7 @@ async def interpret_pending(
                         text=text,
                         catalog=catalog,
                         scope_hint=hint,
+                        own_actions=own,
                     )
             except InterpreterUnavailable:
                 out[key] = None
@@ -466,9 +688,230 @@ async def interpret_pending(
             except GuardrailNotUnderstood:
                 out[key] = "not_understood"
                 continue
+        if waits_for_listing(check_rule(draft.rule, catalog, own)):
+            # Read onto an own action whose tool listing this process does
+            # not hold: no answer yet, so a later refresh reads it again --
+            # never "not understood" for good.
+            out[key] = None
+            continue
         # Accepting the proposal replaces the text-only rule in place.
         out[key] = replace(draft, rule=draft.rule.model_copy(update={"id": rule.id}))
     return out
+
+
+# -- the real-example test -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RecordTest:
+    """The outcome of a record rule's real-example test: `ok`, or why not
+    (`reason`), and per record condition what the test read (`evidence`:
+    `index` -- the condition's index in the rule --, `read_tool`,
+    `example_id`, `value`, `tested_at`). Anything else in an evidence item
+    is dropped, a label of the example included (owner decision D1: the
+    example is shown by its id only)."""
+
+    ok: bool
+    reason: str
+    evidence: list[dict[str, Any]]
+
+
+#: The most record rules one refresh tests; the rest wait for the next
+#: refresh (pending, strict).
+MAX_TESTED: Final = 5
+
+#: Structural failures: the rule cannot be checked as it is (final). Any
+#: other failure (a timeout, an unreachable system) leaves it pending.
+TEST_FAILURES: frozenset[str] = frozenset(
+    {
+        "no_example",
+        "entity_from_call",
+        "missing",
+        "type",
+        "ambiguous",
+        "id_mismatch",
+        "refused",
+        "personal_login",
+        "incomplete",
+    }
+)
+
+#: What a test result may store and show: the example's id (at most this
+#: long), the compared value, and nothing else of the record (D1).
+_EVIDENCE_KEYS = ("index", "read_tool", "example_id", "value", "tested_at")
+_EVIDENCE_TEXT_MAX = 64
+
+Tester = Callable[..., Coroutine[Any, Any, "RecordTest | None"]]
+
+
+#: The real-example test (`record_source.probe_check_path`), called as
+#: `_tester(db, agent, rule, example_id=...)` on a session of its own; None
+#: means "try again later". Swapped out in tests.
+_tester: Tester = probe_check_path
+
+Tests = Mapping[tuple[str, str], "RecordTest | None"]
+
+
+def _wants_test(
+    rule: GuardrailRule,
+    row: m.AgentGuardrailRuleStatus | None,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction],
+) -> bool:
+    if row is not None and (
+        row.check == "checkable" or (row.detail or {}).get("reason") in _FINAL_REASONS
+    ):
+        return False
+    return check_rule(rule, catalog, own_actions).detail.get("reason") == "test_pending"
+
+
+async def pending_probe(
+    tenant_id: uuid.UUID, agent_id: uuid.UUID
+) -> dict[tuple[str, str], RecordTest | None]:
+    """Real-example tests for the agent's record rules that wait for one,
+    by (rule id, hash): a `RecordTest`, or None (no answer; try again
+    later). Reads in a session it closes before any test; each test runs on
+    its own short session, never inside the refresh's write transaction. At
+    most `MAX_TESTED` tests."""
+    from oc8.db.session import tenant_session
+
+    async with tenant_session(tenant_id) as db:
+        agent = await db.get(m.Agent, agent_id)
+        if agent is None or agent.tenant_id != tenant_id or agent.deleted_at is not None:
+            return {}
+        working = parse_guardrails(agent.guardrails or None, strict=False)
+        published = await _published(db, agent)
+        rules = _all_rules(working, published[2] if published else None)
+        if not any(_record_conditions(r) for r in rules.values()):
+            return {}
+        own = own_actions_of(working, published[2] if published else None)
+        known = await stored_statuses(db, agent_id=agent.id)
+        catalog = await agent_catalog(db, agent)
+        wanted: list[tuple[tuple[str, str], GuardrailRule, Any]] = []
+        for key, rule in rules.items():
+            row = known.get(key)
+            if _wants_test(rule, row, catalog, own):
+                wanted.append((key, rule, (row.detail or {}).get("example_id") if row else None))
+            if len(wanted) >= MAX_TESTED:
+                break
+    out: dict[tuple[str, str], RecordTest | None] = {}
+    for key, rule, example_id in wanted:
+        try:
+            async with tenant_session(tenant_id) as db:
+                agent = await db.get(m.Agent, agent_id)
+                if agent is None:
+                    return out
+                out[key] = await _tester(db, agent, rule, example_id=example_id)
+        except Exception as exc:
+            logger.warning(
+                "guardrails: the real-example test of rule %s failed: %s",
+                rule.id,
+                type(exc).__name__,
+            )
+            out[key] = None
+    return out
+
+
+def _capped(value: Any) -> Any:
+    if isinstance(value, str):
+        return value[:_EVIDENCE_TEXT_MAX]
+    return value
+
+
+def _scalar(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, str | int | bool)
+
+
+def _evidence(test: RecordTest) -> list[dict[str, Any]]:
+    """What of a test is kept: the evidence keys, the id capped, a value
+    only when it is a plain scalar."""
+    out: list[dict[str, Any]] = []
+    for raw in test.evidence:
+        item = {k: _capped(raw.get(k)) for k in _EVIDENCE_KEYS}
+        if not _scalar(raw.get("value")):
+            item["value"] = None
+        out.append(item)
+    return out
+
+
+async def _audit_test(
+    db: AsyncSession,
+    agent: m.Agent,
+    rule: GuardrailRule,
+    row: m.AgentGuardrailRuleStatus,
+    test: RecordTest,
+    evidence: list[dict[str, Any]],
+) -> None:
+    """One audit event per test: whether it passed, and per condition the
+    read tool, the example's id and the compared value -- never the record."""
+    await append_event(
+        db,
+        tenant_id=agent.tenant_id,
+        actor_type="system",
+        actor_id=None,
+        category="authz",
+        action=TESTED,
+        resource={
+            "agent_id": str(agent.id),
+            "rule_id": rule.id,
+            "rule_hash": row.rule_hash,
+            "ok": test.ok,
+            "failure": None if test.ok else test.reason,
+            "conditions": [
+                {k: item[k] for k in ("index", "read_tool", "example_id", "value")}
+                for item in evidence
+            ],
+        },
+    )
+
+
+def _covers(rule: GuardrailRule, test: RecordTest) -> bool:
+    """Whether `test`'s evidence names each record condition of `rule`
+    exactly once, and nothing else."""
+    wanted = [i for i, c in enumerate(rule.conditions) if c.field.source == "record"]
+    got: list[int] = []
+    for item in test.evidence:
+        index = item.get("index")
+        if not isinstance(index, int) or isinstance(index, bool):
+            return False
+        got.append(index)
+    return sorted(got) == wanted
+
+
+async def _apply_test(
+    db: AsyncSession,
+    agent: m.Agent,
+    rule: GuardrailRule,
+    row: m.AgentGuardrailRuleStatus,
+    test: RecordTest,
+    *,
+    catalog: Sequence[ConnectionActions],
+    own_actions: Sequence[OwnAction],
+) -> bool:
+    """Write a test's outcome to `row`; False when it decides nothing (a
+    transient failure: the row stays pending)."""
+    if test.ok and not _covers(rule, test):
+        # A pass must speak for exactly the rule's record conditions.
+        test = RecordTest(ok=False, reason="incomplete", evidence=[])
+    if test.ok:
+        status = _check(rule, catalog, own_actions, tested=True)
+        if status.check != "checkable":
+            return False
+        evidence = _evidence(test)
+        row.check = "checkable"
+        row.detail = dict(status.detail)
+        row.check_path = {"conditions": evidence}
+    elif test.reason in TEST_FAILURES:
+        evidence = []
+        row.check = "uncheckable"
+        row.detail = {"reason": "test_failed", "failure": test.reason}
+        row.check_path = None
+    else:
+        return False
+    await _audit_test(db, agent, rule, row, test, evidence)
+    return True
 
 
 async def refresh_statuses(
@@ -477,15 +920,20 @@ async def refresh_statuses(
     tenant_id: uuid.UUID,
     agent_id: uuid.UUID,
     proposals: Proposals | None = None,
+    tests: Tests | None = None,
 ) -> list[str]:
-    """Interpret, check and put into effect; see the module docstring.
-    Returns the ids of the rules that took effect. Without `proposals` the
-    text-only rules are interpreted first (`interpret_pending`, on sessions
-    of its own); `db` is used only to write."""
+    """Interpret, check, test and put into effect; see the module
+    docstring. Returns the ids of the rules that took effect. Without
+    `proposals` the text-only rules are interpreted first
+    (`interpret_pending`), without `tests` the record rules are tested first
+    (`pending_probe`), each on sessions of its own; `db` is used only to
+    write."""
     from oc8.guardrails.instant import RuleDraft
 
     if proposals is None:
         proposals = await interpret_pending(tenant_id, agent_id)
+    if tests is None:
+        tests = await pending_probe(tenant_id, agent_id)
     agent = await db.get(m.Agent, agent_id)
     if agent is None or agent.tenant_id != tenant_id or agent.deleted_at is not None:
         return []
@@ -494,11 +942,14 @@ async def refresh_statuses(
     rules = _all_rules(working, published[2] if published else None)
     if not rules:
         return []
+    own = own_actions_of(working, published[2] if published else None)
     catalog = await agent_catalog(db, agent)
 
     had = await stored_statuses(db, agent_id=agent.id)
     await _insert(
-        db, agent, [(r, _first_status(r, catalog)) for k, r in rules.items() if k not in had]
+        db,
+        agent,
+        [(r, _first_status(r, catalog, own)) for k, r in rules.items() if k not in had],
     )
     known = await stored_statuses(db, agent_id=agent.id)
     now = dt.datetime.now(dt.UTC)
@@ -522,10 +973,21 @@ async def refresh_statuses(
             continue
         if (row.detail or {}).get("reason") in _FINAL_REASONS:
             continue
-        status = check_rule(rule, catalog)
-        if status.check != row.check or dict(status.detail) != dict(row.detail or {}):
+        status = check_rule(rule, catalog, own)
+        detail = dict(status.detail)
+        if detail.get("reason") == "test_pending":
+            test = tests.get(key)
+            if test is not None and await _apply_test(
+                db, agent, rule, row, test, catalog=catalog, own_actions=own
+            ):
+                continue
+            # The person's example stays for the next test (`retest`).
+            example_id = (row.detail or {}).get("example_id")
+            if example_id is not None:
+                detail["example_id"] = example_id
+        if status.check != row.check or detail != dict(row.detail or {}):
             row.check = status.check
-            row.detail = dict(status.detail)
+            row.detail = detail
         if status.check == "pending":
             row.updated_at = now  # checked again; GET waits STALE_AFTER
     await db.flush()
@@ -540,6 +1002,52 @@ async def refresh_statuses(
 
         await retire_bridges(db, agent, payload)
     return started
+
+
+def _valid_example_id(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, str) and 0 < len(value) <= _EVIDENCE_TEXT_MAX
+
+
+class InvalidExampleId(ValueError):
+    """An example id `retest` cannot use: neither an int nor a text of 1 to
+    64 characters."""
+
+
+async def retest(db: AsyncSession, agent: m.Agent, rule_id: str, *, example_id: Any = None) -> None:
+    """Test the working copy's rule `rule_id` again: its row goes back to
+    `pending` (`test_pending`, out of effect until it passes again), with
+    the person's `example_id` for the test when given (on the row, never in
+    the rule), and a refresh is scheduled for after the commit. Raises
+    `LookupError` for a rule the working copy lacks, `InvalidExampleId` (a
+    `ValueError`) for an `example_id` that is neither an int nor a text of 1
+    to 64 characters, and `ValueError` for a rule with no record
+    condition."""
+    if example_id is not None and not _valid_example_id(example_id):
+        raise InvalidExampleId("example_id must be an integer or a text of 1 to 64 characters")
+    working = parse_guardrails(agent.guardrails or None, strict=False)
+    rule = next((r for r in working.rules if r.id == rule_id), None)
+    if rule is None:
+        raise LookupError(rule_id)
+    if not _record_conditions(rule):
+        raise ValueError(f"rule {rule_id} reads no record")
+    detail: dict[str, Any] = {"reason": "test_pending"}
+    if example_id is not None:
+        detail["example_id"] = example_id
+    digest = rule_hash(rule)
+    row = (await stored_statuses(db, agent_id=agent.id)).get((rule.id, digest))
+    if row is None:
+        await _insert(db, agent, [(rule, RuleStatus(digest, "pending", detail))])
+    else:
+        row.check = "pending"
+        row.detail = detail
+        row.check_path = None
+        row.effective_since = None
+    await db.flush()
+    schedule_refresh(agent.tenant_id, agent.id, db=db)
 
 
 async def needs_refresh(db: AsyncSession, agent: m.Agent) -> bool:
@@ -606,12 +1114,17 @@ def schedule_refresh(
     async def _job() -> None:
         from oc8.db.session import tenant_session
 
-        # The model calls first, on sessions of their own; then one short
-        # transaction writes.
+        # The model calls and the real-example tests first, on sessions of
+        # their own; then one short transaction writes.
         proposals = await interpret_pending(tenant_id, agent_id)
+        tests = await pending_probe(tenant_id, agent_id)
         async with tenant_session(tenant_id) as session:
             await refresh_statuses(
-                session, tenant_id=tenant_id, agent_id=agent_id, proposals=proposals
+                session,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                proposals=proposals,
+                tests=tests,
             )
 
     if db is None:
