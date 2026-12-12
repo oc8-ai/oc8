@@ -118,8 +118,11 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
   const title = typeof props.title === "string" ? props.title : "";
   const caption = typeof props.caption === "string" ? props.caption : null;
   const columns = asColumns(props.columns);
-  const rows = asRows(props.rows);
-  const tones = Array.isArray(props.row_tones) ? props.row_tones : [];
+  const rows = useMemo(() => asRows(props.rows), [props.rows]);
+  const tones = useMemo(
+    () => (Array.isArray(props.row_tones) ? props.row_tones : []),
+    [props.row_tones],
+  );
   const sortable = props.sortable !== false;
   const show = useCellFormat();
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
