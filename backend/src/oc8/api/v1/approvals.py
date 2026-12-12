@@ -111,9 +111,11 @@ async def decide(
 
     dto = approval_to_dto(result.approval)
     dto.rule_pending = rule_pending
-    # Only a tool_send decision suspends and resumes a run; the other action types
-    # apply their effect directly, so they are never "resumed".
-    dto.resumed = result.resumed_run_id is not None
+    # Only a decision that wakes a parked run (a held tool call, a direct-access
+    # offer) reports whether it did. The other action types -- a flow's approval
+    # stage among them -- apply their effect directly: `null`, not `false`, or the
+    # inbox tells the approver a run "could not be resumed" that never existed.
+    dto.resumed = (result.resumed_run_id is not None) if result.resumes_run else None
     if result.resumed_run_id is not None:
         # Publish only after the re-queue is durably committed, so the worker
         # never reads a run whose QUEUED transition isn't visible yet.

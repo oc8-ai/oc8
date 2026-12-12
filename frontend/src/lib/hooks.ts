@@ -138,8 +138,9 @@ export interface Approval {
   // Only meaningful on a decision response: whether the suspended run was
   // actually resumed. False means the decision was recorded but the held action
   // never ran (no run left to resume), which the operator must be told rather
-  // than shown a bare "Approved".
-  resumed?: boolean;
+  // than shown a bare "Approved". Null when the decision had no run to resume
+  // (a flow's approval stage, a memory write, ...).
+  resumed?: boolean | null;
 
   // ---- department-scoped workspace (§5, additive) ----
   // `null` means TENANT-WIDE, which today is only the budget incident and is

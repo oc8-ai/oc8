@@ -229,9 +229,9 @@ class ApprovalDTO(CamelModel):
     # Whether deciding this approval actually resumed the suspended run. False on
     # a decision that could not be carried out (no run left to resume), so the UI
     # can say "recorded, but the held action never ran" instead of implying the
-    # agent picked the work back up. Only meaningful on a decision response; a
-    # listed approval reports False.
-    resumed: bool = False
+    # agent picked the work back up. `None` where there was no run to resume (a
+    # flow's approval stage, a memory write, ...) and on a listed approval.
+    resumed: bool | None = None
 
     # ------------------------------------------------------------------ §5, new
     #
