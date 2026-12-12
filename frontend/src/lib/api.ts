@@ -8,6 +8,7 @@
 import { stopSpeech } from "@/components/conversation/voice/speech-player";
 
 import { purgeAppCaches } from "./app-worker";
+import { allowFlowDrafts, forgetFlowDrafts } from "./flow-draft-storage";
 import { resetPython } from "./python-reset";
 
 const API_URL =
@@ -57,6 +58,7 @@ export function setCommunityToken(token: string): void {
   // Only a sign-in stores a token this way (the password login, a second
   // factor, setup) -- a refresh writes through `tokenStore` directly.
   if (typeof window !== "undefined") window.localStorage.removeItem(SIGNED_OUT_KEY);
+  allowFlowDrafts();
   tokenStore.set(token);
 }
 
@@ -87,6 +89,7 @@ export function endLocalSession(): void {
   resetPython();
   stopSpeech();
   purgeAppCaches();
+  forgetFlowDrafts();
 }
 
 /** Clears the local session and, if the identity provider has an external SSO
@@ -151,11 +154,12 @@ export function logoutDev(): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(TOKEN_KEY);
   // A chat's Python sandbox (with any file it was given), an answer being
-  // read aloud (or kept for the next tap) and the app's cached files go with
-  // the session.
+  // read aloud (or kept for the next tap), the app's cached files and the
+  // flow editor's unpublished drafts go with the session.
   resetPython();
   stopSpeech();
   purgeAppCaches();
+  forgetFlowDrafts();
 }
 
 export async function loginDev(opts: {
@@ -175,6 +179,7 @@ export async function loginDev(opts: {
   if (!res.ok) throw new Error(`dev-login failed: ${res.status}`);
   const data = (await res.json()) as { token: string };
   window.localStorage.setItem(TOKEN_KEY, data.token);
+  allowFlowDrafts();
 }
 
 export async function listDevTenants(): Promise<DevTenant[]> {

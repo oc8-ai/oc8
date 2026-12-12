@@ -45,11 +45,12 @@ type RefusalDetail = {
   error?: string;
   message?: string;
   agents?: { agentId: string; reason: string }[];
-  stages?: { stageId: string; reason: string }[];
+  stages?: { stageId: string; reason?: string; type?: string }[];
 };
 
 /** A publish or start refusal, readable: a 403 names each agent the caller
- *  may not start, a 400 each approval stage whose department cannot decide. */
+ *  may not start, a 400 each approval stage whose department cannot decide
+ *  or each handoff stage whose type is not registered. */
 export function describeFlowRefusal(
   err: unknown,
   t: Tr,
@@ -76,6 +77,17 @@ export function describeFlowRefusal(
       ),
       lines: (detail.stages ?? []).map((s) =>
         t(`Stage '${s.stageId}': ${s.reason}`, `Stufe '${s.stageId}': ${s.reason}`),
+      ),
+    };
+  }
+  if (detail && typeof detail === "object" && detail.error === "unknown_handoff_type") {
+    return {
+      message: t(
+        "A handoff stage names a handoff type that is not registered",
+        "Eine Übergabe-Stufe nennt einen Übergabetyp, der nicht angelegt ist",
+      ),
+      lines: (detail.stages ?? []).map((s) =>
+        t(`Stage '${s.stageId}': ${s.type}`, `Stufe '${s.stageId}': ${s.type}`),
       ),
     };
   }
@@ -236,6 +248,23 @@ export function pausedText(reason: string, t: Tr): string {
     default:
       return t(`Paused: ${reason}`, `Pausiert: ${reason}`);
   }
+}
+
+/** How a stage's status reads; a stage still pending once its run is over
+ *  was never reached. */
+export function stageStatusText(status: FlowStageStatus, t: Tr, runEnded: boolean): string {
+  if (runEnded && status === "pending") return t("Not reached", "Nicht erreicht");
+  const labels: Record<FlowStageStatus, string> = {
+    pending: t("Pending", "Ausstehend"),
+    running: t("Running", "Läuft"),
+    waiting: t("Waiting", "Wartet"),
+    completed: t("Completed", "Abgeschlossen"),
+    failed: t("Failed", "Fehlgeschlagen"),
+    approved: t("Approved", "Freigegeben"),
+    rejected: t("Rejected", "Abgelehnt"),
+    skipped: t("Skipped", "Übersprungen"),
+  };
+  return labels[status] ?? status;
 }
 
 /** The colour a stage status reads in, shared by the chips and the pipeline. */

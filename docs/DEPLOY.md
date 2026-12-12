@@ -1058,6 +1058,14 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.68.0:** flows get a canvas editor. **Migration 0173** adds
+  `flow.layout` (the stored box positions) and runs through the `migrate`
+  service on the next `up`; it is additive. A new endpoint,
+  `PUT /api/v1/flows/{id}/layout`, saves a layout without creating a flow
+  version; the flow list now also returns `layout` and `versionCount`. **No new
+  environment variables.** The frontend dependencies `@xyflow/react` and
+  `@dagrejs/dagre` (both MIT) are bundled into the built frontend. The Helm
+  Helm `appVersion` changes to 0.68.0 (chart 0.21.0 otherwise unchanged).
 - **Upgrading to 0.67.0:** guardrails can judge a record and a person's
   own actions. A rule's condition can read a field of the record the call is
   about (for example an invoice's total) and a rule can be scoped to an

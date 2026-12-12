@@ -40,11 +40,14 @@ import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as MembersIndexRouteImport } from './routes/members.index'
+import { Route as FlowsIndexRouteImport } from './routes/flows.index'
 import { Route as DepartmentsIndexRouteImport } from './routes/departments.index'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
 import { Route as MembersMemberIdRouteImport } from './routes/members.$memberId'
+import { Route as FlowsNewRouteImport } from './routes/flows.new'
 import { Route as DepartmentsIdRouteImport } from './routes/departments.$id'
 import { Route as AgentsIdRouteImport } from './routes/agents.$id'
+import { Route as FlowsFlowIdEditRouteImport } from './routes/flows.$flowId.edit'
 import { Route as KnowledgeBasesKbIdContentRouteImport } from './routes/knowledge_.bases.$kbId.content'
 
 const WorkspaceRoute = WorkspaceRouteImport.update({
@@ -202,6 +205,11 @@ const MembersIndexRoute = MembersIndexRouteImport.update({
   path: '/',
   getParentRoute: () => MembersRoute,
 } as any)
+const FlowsIndexRoute = FlowsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => FlowsRoute,
+} as any)
 const DepartmentsIndexRoute = DepartmentsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -217,6 +225,11 @@ const MembersMemberIdRoute = MembersMemberIdRouteImport.update({
   path: '/$memberId',
   getParentRoute: () => MembersRoute,
 } as any)
+const FlowsNewRoute = FlowsNewRouteImport.update({
+  id: '/new',
+  path: '/new',
+  getParentRoute: () => FlowsRoute,
+} as any)
 const DepartmentsIdRoute = DepartmentsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -226,6 +239,11 @@ const AgentsIdRoute = AgentsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
   getParentRoute: () => AgentsRoute,
+} as any)
+const FlowsFlowIdEditRoute = FlowsFlowIdEditRouteImport.update({
+  id: '/$flowId/edit',
+  path: '/$flowId/edit',
+  getParentRoute: () => FlowsRoute,
 } as any)
 const KnowledgeBasesKbIdContentRoute =
   KnowledgeBasesKbIdContentRouteImport.update({
@@ -248,7 +266,7 @@ export interface FileRoutesByFullPath {
   '/costs': typeof CostsRoute
   '/credentials': typeof CredentialsRoute
   '/departments': typeof DepartmentsRouteWithChildren
-  '/flows': typeof FlowsRoute
+  '/flows': typeof FlowsRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/governance': typeof GovernanceRoute
   '/handoffs': typeof HandoffsRoute
@@ -267,10 +285,13 @@ export interface FileRoutesByFullPath {
   '/workspace': typeof WorkspaceRoute
   '/agents/$id': typeof AgentsIdRoute
   '/departments/$id': typeof DepartmentsIdRoute
+  '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
+  '/flows/': typeof FlowsIndexRoute
   '/members/': typeof MembersIndexRoute
+  '/flows/$flowId/edit': typeof FlowsFlowIdEditRoute
   '/knowledge/bases/$kbId/content': typeof KnowledgeBasesKbIdContentRoute
 }
 export interface FileRoutesByTo {
@@ -285,7 +306,6 @@ export interface FileRoutesByTo {
   '/copilot': typeof CopilotRoute
   '/costs': typeof CostsRoute
   '/credentials': typeof CredentialsRoute
-  '/flows': typeof FlowsRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/governance': typeof GovernanceRoute
   '/handoffs': typeof HandoffsRoute
@@ -303,10 +323,13 @@ export interface FileRoutesByTo {
   '/workspace': typeof WorkspaceRoute
   '/agents/$id': typeof AgentsIdRoute
   '/departments/$id': typeof DepartmentsIdRoute
+  '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
   '/agents': typeof AgentsIndexRoute
   '/departments': typeof DepartmentsIndexRoute
+  '/flows': typeof FlowsIndexRoute
   '/members': typeof MembersIndexRoute
+  '/flows/$flowId/edit': typeof FlowsFlowIdEditRoute
   '/knowledge/bases/$kbId/content': typeof KnowledgeBasesKbIdContentRoute
 }
 export interface FileRoutesById {
@@ -324,7 +347,7 @@ export interface FileRoutesById {
   '/costs': typeof CostsRoute
   '/credentials': typeof CredentialsRoute
   '/departments': typeof DepartmentsRouteWithChildren
-  '/flows': typeof FlowsRoute
+  '/flows': typeof FlowsRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/governance': typeof GovernanceRoute
   '/handoffs': typeof HandoffsRoute
@@ -343,10 +366,13 @@ export interface FileRoutesById {
   '/workspace': typeof WorkspaceRoute
   '/agents/$id': typeof AgentsIdRoute
   '/departments/$id': typeof DepartmentsIdRoute
+  '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
+  '/flows/': typeof FlowsIndexRoute
   '/members/': typeof MembersIndexRoute
+  '/flows/$flowId/edit': typeof FlowsFlowIdEditRoute
   '/knowledge_/bases/$kbId/content': typeof KnowledgeBasesKbIdContentRoute
 }
 export interface FileRouteTypes {
@@ -384,10 +410,13 @@ export interface FileRouteTypes {
     | '/workspace'
     | '/agents/$id'
     | '/departments/$id'
+    | '/flows/new'
     | '/members/$memberId'
     | '/agents/'
     | '/departments/'
+    | '/flows/'
     | '/members/'
+    | '/flows/$flowId/edit'
     | '/knowledge/bases/$kbId/content'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -402,7 +431,6 @@ export interface FileRouteTypes {
     | '/copilot'
     | '/costs'
     | '/credentials'
-    | '/flows'
     | '/forgot-password'
     | '/governance'
     | '/handoffs'
@@ -420,10 +448,13 @@ export interface FileRouteTypes {
     | '/workspace'
     | '/agents/$id'
     | '/departments/$id'
+    | '/flows/new'
     | '/members/$memberId'
     | '/agents'
     | '/departments'
+    | '/flows'
     | '/members'
+    | '/flows/$flowId/edit'
     | '/knowledge/bases/$kbId/content'
   id:
     | '__root__'
@@ -459,10 +490,13 @@ export interface FileRouteTypes {
     | '/workspace'
     | '/agents/$id'
     | '/departments/$id'
+    | '/flows/new'
     | '/members/$memberId'
     | '/agents/'
     | '/departments/'
+    | '/flows/'
     | '/members/'
+    | '/flows/$flowId/edit'
     | '/knowledge_/bases/$kbId/content'
   fileRoutesById: FileRoutesById
 }
@@ -480,7 +514,7 @@ export interface RootRouteChildren {
   CostsRoute: typeof CostsRoute
   CredentialsRoute: typeof CredentialsRoute
   DepartmentsRoute: typeof DepartmentsRouteWithChildren
-  FlowsRoute: typeof FlowsRoute
+  FlowsRoute: typeof FlowsRouteWithChildren
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   GovernanceRoute: typeof GovernanceRoute
   HandoffsRoute: typeof HandoffsRoute
@@ -719,6 +753,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MembersIndexRouteImport
       parentRoute: typeof MembersRoute
     }
+    '/flows/': {
+      id: '/flows/'
+      path: '/'
+      fullPath: '/flows/'
+      preLoaderRoute: typeof FlowsIndexRouteImport
+      parentRoute: typeof FlowsRoute
+    }
     '/departments/': {
       id: '/departments/'
       path: '/'
@@ -740,6 +781,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MembersMemberIdRouteImport
       parentRoute: typeof MembersRoute
     }
+    '/flows/new': {
+      id: '/flows/new'
+      path: '/new'
+      fullPath: '/flows/new'
+      preLoaderRoute: typeof FlowsNewRouteImport
+      parentRoute: typeof FlowsRoute
+    }
     '/departments/$id': {
       id: '/departments/$id'
       path: '/$id'
@@ -753,6 +801,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/agents/$id'
       preLoaderRoute: typeof AgentsIdRouteImport
       parentRoute: typeof AgentsRoute
+    }
+    '/flows/$flowId/edit': {
+      id: '/flows/$flowId/edit'
+      path: '/$flowId/edit'
+      fullPath: '/flows/$flowId/edit'
+      preLoaderRoute: typeof FlowsFlowIdEditRouteImport
+      parentRoute: typeof FlowsRoute
     }
     '/knowledge_/bases/$kbId/content': {
       id: '/knowledge_/bases/$kbId/content'
@@ -791,6 +846,20 @@ const DepartmentsRouteWithChildren = DepartmentsRoute._addFileChildren(
   DepartmentsRouteChildren,
 )
 
+interface FlowsRouteChildren {
+  FlowsNewRoute: typeof FlowsNewRoute
+  FlowsIndexRoute: typeof FlowsIndexRoute
+  FlowsFlowIdEditRoute: typeof FlowsFlowIdEditRoute
+}
+
+const FlowsRouteChildren: FlowsRouteChildren = {
+  FlowsNewRoute: FlowsNewRoute,
+  FlowsIndexRoute: FlowsIndexRoute,
+  FlowsFlowIdEditRoute: FlowsFlowIdEditRoute,
+}
+
+const FlowsRouteWithChildren = FlowsRoute._addFileChildren(FlowsRouteChildren)
+
 interface MembersRouteChildren {
   MembersMemberIdRoute: typeof MembersMemberIdRoute
   MembersIndexRoute: typeof MembersIndexRoute
@@ -818,7 +887,7 @@ const rootRouteChildren: RootRouteChildren = {
   CostsRoute: CostsRoute,
   CredentialsRoute: CredentialsRoute,
   DepartmentsRoute: DepartmentsRouteWithChildren,
-  FlowsRoute: FlowsRoute,
+  FlowsRoute: FlowsRouteWithChildren,
   ForgotPasswordRoute: ForgotPasswordRoute,
   GovernanceRoute: GovernanceRoute,
   HandoffsRoute: HandoffsRoute,

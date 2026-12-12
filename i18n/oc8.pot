@@ -275,6 +275,12 @@ msgstr ""
 msgid "A flow runs this batch: it resumes by itself and can only be cancelled."
 msgstr ""
 
+msgid "A flow with this id already exists."
+msgstr ""
+
+msgid "A flow with this id already exists. Choose another id."
+msgstr ""
+
 msgid "a former member"
 msgstr ""
 
@@ -282,6 +288,9 @@ msgid "A guardrail could not be checked for this call (a value is missing or unc
 msgstr ""
 
 msgid "A guardrail for this action has not been checked yet, so it needs approval."
+msgstr ""
+
+msgid "A handoff stage names a handoff type that is not registered"
 msgstr ""
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
@@ -311,6 +320,12 @@ msgstr ""
 msgid "A newer version was published after the test."
 msgstr ""
 
+msgid "A published flow keeps its id. To use another, save it as a new flow."
+msgstr ""
+
+msgid "A repeat goes back on an outcome the stage ends with, never on skipped."
+msgstr ""
+
 msgid "A reset email was sent to them"
 msgstr ""
 
@@ -330,6 +345,9 @@ msgid "A skill is no longer available."
 msgstr ""
 
 msgid "A skill needs a system this agent would not have."
+msgstr ""
+
+msgid "A stage cannot wait for itself."
 msgstr ""
 
 msgid "A start data field…"
@@ -446,6 +464,9 @@ msgstr ""
 msgid "Add a passkey"
 msgstr ""
 
+msgid "Add a stage"
+msgstr ""
+
 msgid "Add a test case first."
 msgstr ""
 
@@ -497,10 +518,10 @@ msgstr ""
 msgid "Add parameter"
 msgstr ""
 
-msgid "Add seat"
+msgid "Add payload field"
 msgstr ""
 
-msgid "Add stage"
+msgid "Add seat"
 msgstr ""
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -558,6 +579,12 @@ msgid "after"
 msgstr ""
 
 msgid "After a cheap answer, escalate once if a self-check looks uncertain."
+msgstr ""
+
+msgid "after all"
+msgstr ""
+
+msgid "after any"
 msgstr ""
 
 msgid "After publishing"
@@ -632,6 +659,9 @@ msgstr ""
 msgid "Agent run interrupted"
 msgstr ""
 
+msgid "Agent search"
+msgstr ""
+
 msgid "agent's suggestion"
 msgstr ""
 
@@ -660,6 +690,9 @@ msgid "Agents that want to learn something"
 msgstr ""
 
 msgid "Alerts"
+msgstr ""
+
+msgid "all"
 msgstr ""
 
 msgid "All"
@@ -806,6 +839,9 @@ msgstr ""
 msgid "an earlier configuration"
 msgstr ""
 
+msgid "An edge is selected."
+msgstr ""
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr ""
 
@@ -822,6 +858,9 @@ msgid "another agent"
 msgstr ""
 
 msgid "another condition"
+msgstr ""
+
+msgid "Another stage already has this id."
 msgstr ""
 
 msgid "Another tool already has this name."
@@ -867,6 +906,9 @@ msgid "Answers to the questions"
 msgstr ""
 
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
+msgid "any"
 msgstr ""
 
 msgid "Any connection"
@@ -1181,6 +1223,9 @@ msgstr ""
 msgid "Auto router updated"
 msgstr ""
 
+msgid "Auto-arrange"
+msgstr ""
+
 msgid "Automatic"
 msgstr ""
 
@@ -1355,6 +1400,9 @@ msgstr ""
 msgid "Budget per skill"
 msgstr ""
 
+msgid "Building and editing flows needs the right to manage flows. Ask an administrator if you need it."
+msgstr ""
+
 msgid "Building archive…"
 msgstr ""
 
@@ -1428,6 +1476,9 @@ msgid "Cancelling…"
 msgstr ""
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
+msgstr ""
+
+msgid "Canvas"
 msgstr ""
 
 msgid "Capa"
@@ -1679,6 +1730,9 @@ msgstr ""
 msgid "Click Export to download the ZIP file."
 msgstr ""
 
+msgid "Click to add, or drag onto the canvas"
+msgstr ""
+
 msgid "Click to review"
 msgstr ""
 
@@ -1770,6 +1824,9 @@ msgid "Condition (optional)"
 msgstr ""
 
 msgid "Condition not met"
+msgstr ""
+
+msgid "Condition start data field"
 msgstr ""
 
 msgid "Conditions"
@@ -2252,6 +2309,9 @@ msgstr ""
 msgid "Could not save web search."
 msgstr ""
 
+msgid "Could not save where the stages are"
+msgstr ""
+
 msgid "Could not save workspace name"
 msgstr ""
 
@@ -2465,6 +2525,9 @@ msgstr ""
 msgid "Create"
 msgstr ""
 
+msgid "Create a flow to coordinate a handoff between departments."
+msgstr ""
+
 msgid "Create a local company"
 msgstr ""
 
@@ -2489,7 +2552,7 @@ msgstr ""
 msgid "Create company"
 msgstr ""
 
-msgid "Create flow"
+msgid "Create first flow"
 msgstr ""
 
 msgid "Create limit"
@@ -2594,7 +2657,7 @@ msgstr ""
 msgid "Custom value"
 msgstr ""
 
-msgid "Customer onboarding"
+msgid "customer-onboarding"
 msgstr ""
 
 msgid "Customised"
@@ -3104,6 +3167,9 @@ msgstr ""
 msgid "Each code works once. Store them somewhere safe — you will not see them again."
 msgstr ""
 
+msgid "Each field of the handed-off work and where its value comes from: $.<start data field> or $.stages.<stage>.result.<field>. Without fields the work carries no data."
+msgstr ""
+
 msgid "Each item of the list has these fields (1 to 10):"
 msgstr ""
 
@@ -3134,10 +3200,16 @@ msgstr ""
 msgid "Edit endpoints"
 msgstr ""
 
+msgid "Edit flow"
+msgstr ""
+
 msgid "Edit message"
 msgstr ""
 
 msgid "Edit model"
+msgstr ""
+
+msgid "Edit on a larger screen: on a phone the flow is shown read-only."
 msgstr ""
 
 msgid "Edit project"
@@ -3150,6 +3222,9 @@ msgid "Edit skill"
 msgstr ""
 
 msgid "Edit test case"
+msgstr ""
+
+msgid "Edit the flow"
 msgstr ""
 
 msgid "Edit this memory"
@@ -3485,6 +3560,9 @@ msgstr ""
 msgid "Fewer columns"
 msgstr ""
 
+msgid "field"
+msgstr ""
+
 msgid "Field"
 msgstr ""
 
@@ -3578,10 +3656,7 @@ msgstr ""
 msgid "Flow archived"
 msgstr ""
 
-msgid "Flow name"
-msgstr ""
-
-msgid "Flow published"
+msgid "Flow id"
 msgstr ""
 
 msgid "Flow run cancelled"
@@ -3734,19 +3809,31 @@ msgstr ""
 msgid "Give each endpoint a name first."
 msgstr ""
 
-msgid "Give the flow a name with letters or digits."
+msgid "Give this stage a unique id (letters, digits, '_' and '-') before connecting it."
 msgstr ""
 
 msgid "Give this tool a name."
 msgstr ""
 
+msgid "Go back"
+msgstr ""
+
 msgid "go back 1 to 5 times."
+msgstr ""
+
+msgid "Go back at most (times)"
 msgstr ""
 
 msgid "Go back on…"
 msgstr ""
 
 msgid "go back only to a stage this one waits for (Starts after), directly or through others."
+msgstr ""
+
+msgid "Go back to"
+msgstr ""
+
+msgid "Go back when"
 msgstr ""
 
 msgid "Go to my work"
@@ -3986,6 +4073,9 @@ msgstr ""
 msgid "In use: local transcription (Whisper)"
 msgstr ""
 
+msgid "Incoming connection"
+msgstr ""
+
 msgid "Independent"
 msgstr ""
 
@@ -4119,6 +4209,9 @@ msgid "Item"
 msgstr ""
 
 msgid "Items"
+msgstr ""
+
+msgid "Items start data field"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
@@ -4274,6 +4367,9 @@ msgstr ""
 msgid "Leave empty to set up later"
 msgstr ""
 
+msgid "Leave the editor? Your unpublished changes stay in this browser."
+msgstr ""
+
 msgid "Leave unassigned"
 msgstr ""
 
@@ -4388,6 +4484,12 @@ msgstr ""
 msgid "Loading runs…"
 msgstr ""
 
+msgid "Loading the diagram…"
+msgstr ""
+
+msgid "Loading the editor…"
+msgstr ""
+
 msgid "Loading the permission model…"
 msgstr ""
 
@@ -4482,6 +4584,9 @@ msgid "Looking through its notes …"
 msgstr ""
 
 msgid "Looks good"
+msgstr ""
+
+msgid "Lowercase letters, digits, '-' and '_'. It cannot change once published."
 msgstr ""
 
 msgid "Made a note"
@@ -4844,6 +4949,12 @@ msgstr ""
 msgid "New email"
 msgstr ""
 
+msgid "New flow"
+msgstr ""
+
+msgid "New flow id"
+msgstr ""
+
 msgid "New hire"
 msgstr ""
 
@@ -5076,6 +5187,9 @@ msgid "No files attached yet."
 msgstr ""
 
 msgid "No fixed login"
+msgstr ""
+
+msgid "No flows yet"
 msgstr ""
 
 msgid "No follow-ups are scheduled."
@@ -5460,6 +5574,9 @@ msgid "Nothing on either side."
 msgstr ""
 
 msgid "Nothing ticked: the stage starts with the run."
+msgstr ""
+
+msgid "Nothing to fix"
 msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
@@ -5939,6 +6056,9 @@ msgstr ""
 msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
 
+msgid "Payload"
+msgstr ""
+
 msgid "Pending"
 msgstr ""
 
@@ -6143,6 +6263,9 @@ msgstr ""
 msgid "Price updated"
 msgstr ""
 
+msgid "Problems"
+msgstr ""
+
 msgid "Profile"
 msgstr ""
 
@@ -6200,7 +6323,7 @@ msgstr ""
 msgid "Publish"
 msgstr ""
 
-msgid "Publish flow"
+msgid "Publish as new flow"
 msgstr ""
 
 msgid "Publish gate"
@@ -6213,6 +6336,9 @@ msgid "Published"
 msgstr ""
 
 msgid "Published configuration · newest first"
+msgstr ""
+
+msgid "Publishes what you see as a new flow at version 1.0.0; this flow stays as it is."
 msgstr ""
 
 msgid "Publishing is blocked until all tests pass"
@@ -6455,6 +6581,9 @@ msgstr ""
 msgid "Redirecting…"
 msgstr ""
 
+msgid "Redo"
+msgstr ""
+
 msgid "Reference material this agent can read on demand — never injected into every run automatically."
 msgstr ""
 
@@ -6483,6 +6612,9 @@ msgid "Rejected"
 msgstr ""
 
 msgid "Rejected."
+msgstr ""
+
+msgid "Reload"
 msgstr ""
 
 msgid "Remove"
@@ -6648,6 +6780,9 @@ msgid "Restore complete."
 msgstr ""
 
 msgid "Restore failed."
+msgstr ""
+
+msgid "Restore unsaved changes?"
 msgstr ""
 
 msgid "Restoring…"
@@ -6839,6 +6974,9 @@ msgstr ""
 msgid "Save"
 msgstr ""
 
+msgid "Save as new flow…"
+msgstr ""
+
 msgid "Save as preset"
 msgstr ""
 
@@ -6897,6 +7035,9 @@ msgid "Saving starts a permission check right away."
 msgstr ""
 
 msgid "Saving…"
+msgstr ""
+
+msgid "Say where this field's value comes from."
 msgstr ""
 
 msgid "Scan with your authenticator app"
@@ -7089,6 +7230,9 @@ msgid "Select what to import"
 msgstr ""
 
 msgid "Select…"
+msgstr ""
+
+msgid "Selected stage"
 msgstr ""
 
 msgid "Send"
@@ -7541,7 +7685,7 @@ msgstr ""
 msgid "Stages"
 msgstr ""
 
-msgid "Stages hand work to a department, run an agent (once or for each item of a list), or ask a department yes or no. A stage without a predecessor starts with the run."
+msgid "Stages to add"
 msgstr ""
 
 msgid "Standalone agents"
@@ -7551,6 +7695,15 @@ msgid "standing system prompt"
 msgstr ""
 
 msgid "Start"
+msgstr ""
+
+msgid "Start after all of them"
+msgstr ""
+
+msgid "Start after any of them"
+msgstr ""
+
+msgid "Start data field"
 msgstr ""
 
 msgid "start data field, e.g. budget_eur"
@@ -7925,6 +8078,12 @@ msgstr ""
 msgid "That service is not available in your organisation."
 msgstr ""
 
+msgid "That stage no longer exists."
+msgstr ""
+
+msgid "That would make a loop: the stage already runs before this one. Use a repeat rule to go back."
+msgstr ""
+
 msgid "The access could not be saved. Please try again."
 msgstr ""
 
@@ -8183,6 +8342,15 @@ msgstr ""
 msgid "The file is larger than 5 MB."
 msgstr ""
 
+msgid "The flow"
+msgstr ""
+
+msgid "The flow's stages as a diagram"
+msgstr ""
+
+msgid "The flow's stages, editable"
+msgstr ""
+
 msgid "The folder could not be loaded. Try again."
 msgstr ""
 
@@ -8294,6 +8462,9 @@ msgstr ""
 msgid "The reasoning level you picked couldn't be set. Your message wasn't sent – send it again or pick another level."
 msgstr ""
 
+msgid "The repeat rule went too: its stage no longer waits for the stage it went back to."
+msgstr ""
+
 msgid "The result columns are not valid."
 msgstr ""
 
@@ -8325,6 +8496,9 @@ msgid "The run was not stopped. Try again."
 msgstr ""
 
 msgid "The run will stop at its next step boundary."
+msgstr ""
+
+msgid "The run's stages as a diagram"
 msgstr ""
 
 msgid "The saved key will be removed."
@@ -8432,6 +8606,9 @@ msgstr ""
 msgid "then"
 msgstr ""
 
+msgid "Then two repeats would run the same stage again; repeats must not share stages."
+msgstr ""
+
 msgid "There is no preview for this type of file."
 msgstr ""
 
@@ -8442,6 +8619,9 @@ msgid "These five roles ship with the product, so no request’s authorization d
 msgstr ""
 
 msgid "These functions are counted separately: today's count starts again at 0."
+msgstr ""
+
+msgid "These stages are already connected that way."
 msgstr ""
 
 msgid "They take effect once you publish this version."
@@ -8567,6 +8747,9 @@ msgstr ""
 msgid "This browser does not support notifications."
 msgstr ""
 
+msgid "This browser kept changes you had not published yet."
+msgstr ""
+
 msgid "This call can change data in the API."
 msgstr ""
 
@@ -8639,6 +8822,9 @@ msgstr ""
 msgid "This feature is not available for your organisation."
 msgstr ""
 
+msgid "This field is named twice; the last row counts."
+msgstr ""
+
 msgid "This file couldn't be queued for transcription."
 msgstr ""
 
@@ -8652,6 +8838,12 @@ msgid "This file isn't in an audio format that can be transcribed."
 msgstr ""
 
 msgid "This filter produces too many results. Narrow the date range, choose a coarser grouping, or filter by an agent or department."
+msgstr ""
+
+msgid "This flow does not exist or was archived."
+msgstr ""
+
+msgid "This flow was changed by someone else — reload to see the new version"
 msgstr ""
 
 msgid "This folder can't be opened. Go back and pick another."
@@ -8796,6 +8988,9 @@ msgid "This source can't be browsed — pin it as a whole."
 msgstr ""
 
 msgid "This source is no longer available to you. Go back and pick another."
+msgstr ""
+
+msgid "This stage cannot end that way; connect one of its own outcomes."
 msgstr ""
 
 msgid "This step used its whole answer budget."
@@ -9131,6 +9326,9 @@ msgstr ""
 msgid "Understood as {text}"
 msgstr ""
 
+msgid "Undo"
+msgstr ""
+
 msgid "unknown"
 msgstr ""
 
@@ -9162,6 +9360,9 @@ msgid "Unread"
 msgstr ""
 
 msgid "unreadable"
+msgstr ""
+
+msgid "Unsaved changes"
 msgstr ""
 
 msgid "Unsaved changes. Saved rules take effect once you publish this version."
@@ -9423,6 +9624,9 @@ msgid "vs. previous period"
 msgstr ""
 
 msgid "vs. same period last year"
+msgstr ""
+
+msgid "Wait for"
 msgstr ""
 
 msgid "Wait until the answer is finished."
@@ -9948,6 +10152,9 @@ msgid "Your answer was not sent. Try again."
 msgstr ""
 
 msgid "Your assigned role could not be read from the database just now. What follows is what your token carries; an assignment on top of it would not be shown. Nothing was changed."
+msgstr ""
+
+msgid "Your changes stay in this browser; after reloading you can restore them."
 msgstr ""
 
 msgid "Your changes to the instructions, tools and guardrails are replaced by the shipped version. Your edited versions stay in the history."

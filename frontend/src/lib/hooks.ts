@@ -2967,7 +2967,12 @@ export interface FlowRunDTO {
   /** The repeats that sent the run back, by the stage with the rule: its
    *  round and the most rounds (as a stage's `maxRounds`). */
   rounds?: Record<string, { round: number; maxRounds: number }>;
+  /** The flow's saved stage positions (`flow.layout`), by stage id. */
+  layout?: FlowLayout | null;
 }
+
+/** Saved stage positions by stage id (`flow.layout`); null until saved. */
+export type FlowLayout = Record<string, { x: number; y: number }>;
 
 export interface FlowListDTO {
   id: string;
@@ -2977,6 +2982,10 @@ export interface FlowListDTO {
   versionId: string;
   spec: Record<string, unknown>;
   runCount: number;
+  /** How many versions the flow has (the editor's version bump reads it). */
+  versionCount?: number;
+  /** Saved stage positions by stage id; null until saved. */
+  layout?: FlowLayout | null;
 }
 
 export function useFlows() {
@@ -2994,6 +3003,22 @@ export function useFlowRuns() {
     queryKey: ["flow-runs"],
     queryFn: () => api.get<FlowRunDTO[]>("/flow-runs"),
     refetchInterval: (q) => flowRunsRefetchInterval(q.state.data),
+  });
+}
+
+/** Save where the canvas draws a flow's stages (`PUT /flows/{id}/layout`).
+ *  Creates no version; the server keeps only the current version's stages.
+ *  The flows list takes the saved layout as is: a refetch would only bring
+ *  the same back. */
+export function useSaveFlowLayout() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ flowId, layout }: { flowId: string; layout: FlowLayout }) =>
+      api.put<{ layout: FlowLayout }>(`/flows/${encodeURIComponent(flowId)}/layout`, { layout }),
+    onSuccess: (saved, { flowId }) =>
+      qc.setQueryData<FlowListDTO[]>(["flows"], (flows) =>
+        flows?.map((f) => (f.id === flowId ? { ...f, layout: saved.layout } : f)),
+      ),
   });
 }
 
@@ -3206,10 +3231,28 @@ export interface FlowVersionDTO {
   semver: string;
 }
 
+/** Publish a flow version, with where its stages sit. The flows list is
+ *  refetched before this resolves, so the new version is there to open. */
 export function usePublishFlow() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (spec: Record<string, unknown>) => api.post<FlowVersionDTO>("/flows", { spec }),
+    mutationFn: ({
+      spec,
+      layout,
+      flowId,
+    }: {
+      spec: Record<string, unknown>;
+      layout?: FlowLayout;
+      /** The flow a new version goes onto. A flow is not always named after
+       *  its spec id (seeded and plugin flows carry a display name), so
+       *  without it the server would make another flow named after the id. */
+      flowId?: string;
+    }) =>
+      api.post<FlowVersionDTO>("/flows", {
+        spec,
+        ...(layout ? { layout } : {}),
+        ...(flowId ? { flowId } : {}),
+      }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["flows"] }),
   });
 }
