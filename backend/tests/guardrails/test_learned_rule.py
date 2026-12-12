@@ -29,7 +29,6 @@ from oc8.guardrails.learned_rule import (
     learned_rule,
     learned_rule_id,
     names_action,
-    narrowed_rule,
     raise_targets,
     suggestion_fits,
     with_raised_bound,
@@ -49,6 +48,10 @@ TODAY = dt.date(2026, 12, 12)
 MATCH: dict[str, str | int | float | bool] = {"model": "account.move"}
 OA = own_action_id("erp", "execute_kw", MATCH)
 AMOUNT = {"source": "arg", "path": "amount"}
+#: The tiers a tool can be called at (the catalog's, Tasks 6/7).
+WRITE_ONLY = frozenset({"write"})
+WRITE_OUTWARD = frozenset({"write", "outward"})
+WRITE_DELETE = frozenset({"write", "destructive"})
 
 
 def _key(tier: LearnedTier = "write", *, own_action: str | None = None) -> ActionKey:
@@ -205,7 +208,7 @@ def test_a_non_positive_or_non_finite_bound_is_refused(bound: str) -> None:
         "auto",
         conditions=[_cond("gt", 1000)],
     )
-    target = raise_targets(_set(own), _key())["own"]
+    target = raise_targets(_set(own), _key(), tool_tiers=WRITE_ONLY)["own"]
     with pytest.raises(ValueError):
         with_raised_bound(own, target, Decimal(bound))
 
@@ -460,25 +463,25 @@ def test_raise_targets_only_the_persons_own_bound_on_that_action() -> None:
               conditions=[_cond("gt", 1000)]),
     ]  # fmt: skip
     gs = _set(own, *skipped)
-    targets = raise_targets(gs, _key(), locked=frozenset({"locked"}))
+    targets = raise_targets(gs, _key(), locked=frozenset({"locked"}), tool_tiers=WRITE_OUTWARD)
     assert targets == {
         "own": RaiseTarget("own", rule_hash(own), 1, Decimal(1000), AMOUNT),
     }
     # Unlocked, the exactly scoped rule is a target too.
-    assert set(raise_targets(gs, _key())) == {"own", "locked"}
+    assert set(raise_targets(gs, _key(), tool_tiers=WRITE_OUTWARD)) == {"own", "locked"}
 
 
 def test_raise_on_kindless_rule_loosens_outward() -> None:
-    """Write-tier approvals never raise a kindless rule's bound: that would
-    let its outward calls run too. The suggestion adds a kind-scoped learned
-    rule instead, and the outward call stays held."""
+    """On a tool that can also be called outward, write-tier approvals never
+    raise a kindless rule's bound -- that would let its outward calls run
+    too -- and nothing is suggested: the outward call stays held."""
     own = _rule(
         "own", {"connection": "email", "tool": "mail_draft"}, "auto", conditions=[_cond("gt", 1000)]
     )
-    assert raise_targets(_set(own), _key()) == {}
-    learned = learned_rule(_key(), _up_to("3000"))
-    for gs in (_set(own), _set(own, learned)):
-        assert _run(gs, _facts("outward", value=10, amount=2500)).state == "approval"
+    assert raise_targets(_set(own), _key(), tool_tiers=WRITE_OUTWARD) == {}
+    for proposal in (_always(), _up_to("3000")):
+        assert not suggestion_fits(_set(own), _key(), proposal, tool_tiers=WRITE_OUTWARD)
+    assert _run(_set(own), _facts("outward", value=10, amount=2500)).state == "approval"
 
 
 def test_raise_on_kindless_risk_ack_rule_loosens_delete() -> None:
@@ -489,11 +492,45 @@ def test_raise_on_kindless_risk_ack_rule_loosens_delete() -> None:
         conditions=[_cond("gt", 1000)],
         risk_acknowledged=True,
     )
-    assert raise_targets(_set(own), _key()) == {}
-    learned = learned_rule(_key(), _up_to("3000"))
+    assert raise_targets(_set(own), _key(), tool_tiers=WRITE_DELETE) == {}
+    for proposal in (_always(), _up_to("3000")):
+        assert not suggestion_fits(_set(own), _key(), proposal, tool_tiers=WRITE_DELETE)
     for tier in ("destructive", "irreversible"):
-        for gs in (_set(own), _set(own, learned)):
-            assert _run(gs, _facts(tier, value=10, amount=2500)).state == "approval"
+        assert _run(_set(own), _facts(tier, value=10, amount=2500)).state == "approval"
+
+
+def test_a_kindless_rule_on_a_single_tier_tool_is_raised_in_place() -> None:
+    """A tool only ever called at the key's tier: the kindless rule governs
+    that tier alone, so its bound is raised as a kind-scoped one would be."""
+    own = _rule(
+        "own", {"connection": "email", "tool": "mail_draft"}, "auto", conditions=[_cond("gt", 1000)]
+    )
+    targets = raise_targets(_set(own), _key(), tool_tiers=WRITE_ONLY)
+    assert targets == {"own": RaiseTarget("own", rule_hash(own), 0, Decimal(1000), AMOUNT)}
+    proposal = _up_to("3000", targets["own"])
+    assert suggestion_fits(_set(own), _key(), proposal, tool_tiers=WRITE_ONLY)
+    raised = with_raised_bound(own, targets["own"], Decimal(3000))
+    assert (raised.id, raised.origin, raised.scope) == ("own", "user", own.scope)
+    assert _run(_set(own), _facts(amount=2500)).state == "approval"
+    assert _run(_set(raised), _facts(amount=2500)).state == "auto"
+    assert _run(_set(raised), _facts(amount=3500)).state == "approval"
+    # Not for another tier, nor when the tool's tiers are another one.
+    assert raise_targets(_set(own), _key("outward"), tool_tiers=WRITE_ONLY) == {}
+    assert raise_targets(_set(own), _key(), tool_tiers=frozenset({"outward"})) == {}
+    # Anything other than raising its bound is no suggestion on it.
+    assert not suggestion_fits(_set(own), _key(), _always(), tool_tiers=WRITE_ONLY)
+    assert not suggestion_fits(_set(own), _key(), _up_to(), tool_tiers=WRITE_ONLY)
+
+
+def test_a_kindless_rule_on_a_multi_tier_tool_gets_no_suggestion() -> None:
+    own = _rule(
+        "own", {"connection": "email", "tool": "mail_draft"}, "auto", conditions=[_cond("gt", 1000)]
+    )
+    assert raise_targets(_set(own), _key(), tool_tiers=WRITE_OUTWARD) == {}
+    # A target taken while the tool had one tier no longer fits once it has two.
+    target = raise_targets(_set(own), _key(), tool_tiers=WRITE_ONLY)["own"]
+    for proposal in (_always(), _up_to(), _up_to("3000", target)):
+        assert not suggestion_fits(_set(own), _key(), proposal, tool_tiers=WRITE_OUTWARD)
 
 
 def test_kind_scoped_learned_rule_leaves_outward_and_delete_unchanged() -> None:
@@ -521,7 +558,7 @@ def test_raise_targets_on_an_own_action() -> None:
                 conditions=[_cond("gt", 10)])  # fmt: skip
     mine = _rule("oa", scope, "auto", conditions=[_cond("gt", 12.5)])
     gs = _set(row, mine, own_actions=[action])
-    targets = raise_targets(gs, _key(own_action=OA))
+    targets = raise_targets(gs, _key(own_action=OA), tool_tiers=WRITE_OUTWARD)
     assert set(targets) == {"oa"}
     assert targets["oa"].old_bound == Decimal("12.5")
 
@@ -599,55 +636,28 @@ def test_names_action() -> None:
 
 
 def test_suggestion_does_not_fit_when_another_rule_names_the_action() -> None:
-    assert suggestion_fits(_set(), _key(), _always())
+    assert suggestion_fits(_set(), _key(), _always(), tool_tiers=WRITE_OUTWARD)
     # Its own earlier learned rule, wider rules and other tiers leave room.
     earlier = learned_rule(_key(), _always())
     wide = _rule("wide", {"connection": "email"}, "approval")
     outward = _rule("o", {"connection": "email", "tool": "mail_draft", "kind": "outward"}, "auto")
-    assert suggestion_fits(_set(earlier, wide, outward), _key(), _up_to())
-    assert narrowed_rule(_set(earlier, wide, outward), _key()) is None
+    assert suggestion_fits(_set(earlier, wide, outward), _key(), _up_to(), tool_tiers=WRITE_OUTWARD)
     person = _rule("p", {"connection": "email", "tool": "mail_draft", "kind": "write"}, "approval")
-    assert not suggestion_fits(_set(person), _key(), _always())
-    assert not suggestion_fits(_set(person), _key(), _up_to())
-
-
-def test_a_kindless_rule_on_the_action_is_narrowed_not_blocking() -> None:
-    kindless = _rule("p", {"connection": "email", "tool": "mail_draft"}, "approval")
-    gs = _set(kindless)
-    assert suggestion_fits(gs, _key(), _always())
-    assert suggestion_fits(gs, _key(), _up_to())
-    assert narrowed_rule(gs, _key()) == "p"
-    assert narrowed_rule(_set(kindless, learned_rule(_key(), _always())), _key()) == "p"
-    # Two of them: which one the suggestion narrows is unclear, so none fits.
-    second = _rule("q", {"connection": "email", "tool": "mail_draft"}, "auto")
-    assert not suggestion_fits(_set(kindless, second), _key(), _always())
-    # An own action has no kind: its rule is never narrowed.
+    for tiers in (WRITE_ONLY, WRITE_OUTWARD):
+        assert not suggestion_fits(_set(person), _key(), _always(), tool_tiers=tiers)
+        assert not suggestion_fits(_set(person), _key(), _up_to(), tool_tiers=tiers)
     on_it = _rule("w", {"connection": "erp", "tool": "execute_kw", "own_action": OA}, "auto")
-    assert narrowed_rule(_set(on_it), _key(own_action=OA)) is None
-    assert not suggestion_fits(_set(on_it), _key(own_action=OA), _always())
-
-
-def test_a_narrowing_learned_rule_never_lifts_the_kindless_rule() -> None:
-    """A learned tool rule ranks with the person's kindless rule on the same
-    tool (both specificity 4): the stricter of the two wins, so the learned
-    rule never lifts what the person's rule holds, at its own tier either."""
-    kindless = _rule(
-        "p", {"connection": "email", "tool": "mail_draft"}, "auto", conditions=[_cond("gt", 1000)]
-    )
-    for learned in _learned():
-        gs = _set(kindless, learned)
-        assert _run(gs, _facts(value=10, amount=1500)).state == "approval"
-        assert _run(gs, _facts(value=10, amount=500)).state == "auto"
+    assert not suggestion_fits(_set(on_it), _key(own_action=OA), _always(), tool_tiers=WRITE_ONLY)
 
 
 def test_a_raise_fits_only_while_its_target_is_unchanged() -> None:
     own = _rule("own", {"connection": "email", "tool": "mail_draft", "kind": "write"}, "auto",
                 conditions=[_cond("gt", 1000)])  # fmt: skip
-    target = raise_targets(_set(own), _key())["own"]
+    target = raise_targets(_set(own), _key(), tool_tiers=WRITE_OUTWARD)["own"]
     proposal = _up_to("3000", target)
-    assert suggestion_fits(_set(own), _key(), proposal)
+    assert suggestion_fits(_set(own), _key(), proposal, tool_tiers=WRITE_OUTWARD)
     changed = own.model_copy(
         update={"conditions": [own.conditions[0].model_copy(update={"value": 2000})]}
     )
-    assert not suggestion_fits(_set(changed), _key(), proposal)
-    assert not suggestion_fits(_set(), _key(), proposal)
+    assert not suggestion_fits(_set(changed), _key(), proposal, tool_tiers=WRITE_OUTWARD)
+    assert not suggestion_fits(_set(), _key(), proposal, tool_tiers=WRITE_OUTWARD)

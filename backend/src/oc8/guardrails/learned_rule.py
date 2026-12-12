@@ -38,18 +38,16 @@ Why it never lifts anything stricter (`evaluate`):
 Decision 5: when the held calls were held by the person's own bound on the
 compared value, the suggestion raises that bound instead of adding a rule
 (`raise_targets`, `with_raised_bound`). Only a number condition (`gt`/`gte`
--> approval) of an accepted rule scoped exactly to the action qualifies --
-for a tool, on the key's tier as its `kind` -- never one on a
-connection-wide rule, an admin-locked one, or a tool rule without a kind:
-raising that from write-tier approvals would loosen its outward calls too,
-and its deletes when it acknowledged the risk. The raised rule keeps the
+-> approval) of an accepted rule scoped exactly to the action qualifies,
+never one on a connection-wide rule or an admin-locked one. A tool rule
+qualifies when its `kind` is the key's tier, or when it has no kind and the
+tool is only ever called at that tier (`tool_tiers`, the tiers the catalog
+gives the tool, is exactly `{tier}`; the reasoning of ruling G4). A kindless
+rule on a tool called at several tiers is never raised -- raising it from
+write-tier approvals would loosen its outward calls too, and its deletes
+when it acknowledged the risk -- and, since it names the action, no
+suggestion is made there at all (fail closed). The raised rule keeps the
 person's id and origin.
-
-A person's tool rule without a kind does not block a suggestion: the learned
-rule is kind-scoped, so it governs only its tier and the person's rule stays
-for everything else (`narrowed_rule` names it, for the words on the
-suggestion). Both rank as tool rules, so on that tier the stricter of the
-two wins: the learned rule never lifts what the person's rule holds.
 
 The marker (`action_marker`) fingerprints everything that bears on the
 action -- the basic setting, whether the set is broken, every rule that
@@ -160,19 +158,32 @@ def _bound_of(value: Any) -> Decimal | None:
     return out if out.is_finite() else None
 
 
+def _governs_only_the_tier(rule: GuardrailRule, key: ActionKey, tool_tiers: frozenset[str]) -> bool:
+    """Whether raising the rule loosens nothing beyond the key's tier: an own
+    action's rule (G4), a tool rule whose kind is the tier, or a kindless
+    tool rule on a tool only ever called at that tier."""
+    if key.own_action is not None or rule.scope.kind == key.tier:
+        return True
+    return rule.scope.kind is None and tool_tiers == frozenset({key.tier})
+
+
 def raise_targets(
-    gs: GuardrailSet, key: ActionKey, *, locked: frozenset[str] = frozenset()
+    gs: GuardrailSet,
+    key: ActionKey,
+    *,
+    tool_tiers: frozenset[str],
+    locked: frozenset[str] = frozenset(),
 ) -> dict[str, RaiseTarget]:
     """The person's own bounds on the action a suggestion may raise (decision
     5), by rule id: per accepted rule scoped exactly to the action
-    (`names_action`; a tool rule on the key's tier as its kind, never a
-    kindless one) and not admin-locked, its first number condition
-    `gt`/`gte` -> approval."""
+    (`names_action`) that governs only the key's tier (`tool_tiers`: the
+    tiers the tool can be called at) and is not admin-locked, its first
+    number condition `gt`/`gte` -> approval."""
     out: dict[str, RaiseTarget] = {}
     for rule in gs.rules:
         if not rule.accepted or rule.id in locked or not names_action(rule, key):
             continue
-        if key.own_action is None and rule.scope.kind != key.tier:
+        if not _governs_only_the_tier(rule, key, tool_tiers):
             continue
         for i, cond in enumerate(rule.conditions):
             bound = _bound_of(cond.value)
@@ -258,37 +269,25 @@ def with_raised_bound(rule: GuardrailRule, target: RaiseTarget, bound: Decimal) 
     return rule.model_copy(update={"conditions": conditions, "accepted": True})
 
 
-def _kindless(gs: GuardrailSet, key: ActionKey) -> list[str]:
-    """The ids of the tool rules without a kind that name the action."""
-    if key.own_action is not None:
-        return []
-    own = learned_rule_id(key)
-    return [r.id for r in gs.rules if r.id != own and names_action(r, key) and r.scope.kind is None]
-
-
-def narrowed_rule(gs: GuardrailSet, key: ActionKey) -> str | None:
-    """The person's tool rule without a kind that a learned rule on this tier
-    narrows ("gilt nur für <tier>, deine Regel bleibt für alles andere"), or
-    None."""
-    found = _kindless(gs, key)
-    return found[0] if len(found) == 1 else None
-
-
-def suggestion_fits(gs: GuardrailSet, key: ActionKey, proposal: Proposal) -> bool:
+def suggestion_fits(
+    gs: GuardrailSet, key: ActionKey, proposal: Proposal, *, tool_tiers: frozenset[str]
+) -> bool:
     """Whether the suggestion may still be offered on these rules: no rule of
-    the person's names the action other than the earlier learned rule, the
-    bound it raises and one tool rule without a kind (which the kind-scoped
-    learned rule narrows, `narrowed_rule`), and that bound's rule is
-    unchanged."""
+    the person's names the action other than the earlier learned rule and the
+    bound it raises, and that bound's rule is unchanged and still governs only
+    the key's tier (`tool_tiers`, as `raise_targets`). A kindless rule on a
+    tool called at several tiers names the action, so it leaves no
+    suggestion."""
     own = learned_rule_id(key)
     target = proposal.target
     allowed = {own} if target is None else {own, target.rule_id}
-    kindless = _kindless(gs, key)
-    if len(kindless) > 1:
-        return False
-    allowed.update(kindless)
     if any(names_action(r, key) and r.id not in allowed for r in gs.rules):
         return False
     if target is None:
         return True
-    return any(r.id == target.rule_id and rule_hash(r) == target.rule_hash for r in gs.rules)
+    return any(
+        r.id == target.rule_id
+        and rule_hash(r) == target.rule_hash
+        and _governs_only_the_tier(r, key, tool_tiers)
+        for r in gs.rules
+    )
