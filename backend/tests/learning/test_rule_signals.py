@@ -1,0 +1,550 @@
+"""Signals for rule suggestions (`oc8.learning.rule_signals`): one row per
+decision on an agent's held call, written after the decision commits, in the
+background, and only for what a suggestion may learn from."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from collections.abc import Iterator
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agents.versioning import publish_version
+from oc8.approvals import decide_approval
+from oc8.approvals.service import expire_approval
+from oc8.learning import calls, rule_signals
+from tests.conftest import AppSessionFactory
+from tests.learning.helpers import Jobs
+from tests.learning.rule_fixtures import (
+    VALUE_EUR,
+    Office,
+    actor,
+    held_card,
+    held_run,
+    office,
+    rule_set,
+)
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _jobs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Jobs]:
+    """Background jobs are collected, and run by `_signals`; what the run's
+    outcome schedules is not this file's concern."""
+    jobs = Jobs()
+    monkeypatch.setattr("oc8.learning.background._spawn", jobs)
+    monkeypatch.setattr("oc8.learning.reflect.schedule_reflection", lambda **_: None)
+    monkeypatch.setattr("oc8.learning.reflect.schedule_success_check", lambda **_: None)
+    yield jobs
+
+
+async def _signals(
+    app_session: AppSessionFactory, tenant: uuid.UUID, jobs: Jobs
+) -> list[m.RuleSignal]:
+    await jobs.run_all()
+    async with app_session(tenant) as db:
+        return list(
+            (await db.execute(select(m.RuleSignal).order_by(m.RuleSignal.created_at))).scalars()
+        )
+
+
+async def _decide(
+    db: AsyncSession,
+    o: Office,
+    card: m.ApprovalRequest,
+    decision: str = "approve",
+    *,
+    subject: str = "ap",
+    via: str = "inbox",
+    arguments: dict[str, Any] | None = None,
+) -> None:
+    await decide_approval(
+        db,
+        card,
+        decision=decision,
+        tenant_id=o.tenant,
+        actor=await actor(db, o, subject=subject, via=via),
+        reason="nein" if decision == "reject" else None,
+        arguments=arguments,
+    )
+
+
+async def _one_decision(
+    app_session: AppSessionFactory,
+    jobs: Jobs,
+    decision: str = "approve",
+    *,
+    guardrails: dict[str, Any] | None = None,
+    run_source: str = "manual",
+    run_context: dict[str, Any] | None = None,
+    via: str = "inbox",
+    **card: Any,
+) -> tuple[Office, uuid.UUID, list[m.RuleSignal]]:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant, guardrails)
+        run = await held_run(db, o, source=run_source, context=run_context)
+        row = await held_card(db, o, run, **card)
+        await _decide(db, o, row, decision, via=via)
+        card_id = row.id
+    return o, card_id, await _signals(app_session, tenant, jobs)
+
+
+async def test_an_approved_plain_hold_records_one_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o, card_id, [row] = await _one_decision(app_session, _jobs)
+    assert row.approval_id == card_id and row.agent_id == o.agent.id
+    assert (row.decision, row.hold, row.tier) == ("approved", "plain", "write")
+    assert (row.connection, row.tool, row.own_action) == ("email", "mail_draft", "")
+    assert row.decided_by == o.approver and row.rule_id is None
+    assert row.decided_at is not None and row.marker
+
+
+async def test_a_rejection_records_a_rejected_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    _o, _card_id, [row] = await _one_decision(app_session, _jobs, "reject")
+    assert row.decision == "rejected" and row.hold == "plain"
+
+
+async def test_the_compared_value_is_the_only_value_stored(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    _o, _card_id, [row] = await _one_decision(
+        app_session, _jobs, arguments={"amount": 1940, "qty": 7, "to": "x@kunde.de"}
+    )
+    assert row.value == Decimal("1940")
+    assert row.value_field == VALUE_EUR
+    stored = [getattr(row, c.key) for c in m.RuleSignal.__table__.columns]
+    assert not any(v == 7 or (isinstance(v, str) and "kunde" in v) for v in stored)
+
+
+async def test_an_own_action_is_recorded_with_its_id(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    _o, _c, [row] = await _one_decision(
+        app_session, _jobs, source="own_action", own_actions=["oa_1"]
+    )
+    assert row.own_action == "oa_1" and row.hold == "plain"
+
+
+async def test_a_call_of_two_own_actions_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, rows = await _one_decision(app_session, _jobs, own_actions=["oa_1", "oa_2"])
+    assert rows == []
+
+
+async def test_a_non_positive_value_is_not_kept(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, [row] = await _one_decision(
+        app_session, _jobs, compared={"field": dict(VALUE_EUR), "value": 0.0}
+    )
+    assert row.value is None and row.value_field is None
+
+
+async def test_always_allow_decisions_are_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, rows = await _one_decision(app_session, _jobs, via="always_allow")
+    assert rows == []
+
+
+async def test_person_and_department_stage_count_once(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    # On dev, two-stage cards come only from the Copilot's direct writes and
+    # web holds, which are no signal (tenant assistant; source web_access).
+    # The dedupe is defensive (G5): the two stage cards are built here on an
+    # ordinary agent's held write.
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        run = await held_run(db, o)
+        person = await held_card(
+            db,
+            o,
+            run,
+            direct_access={
+                "member_id": str(o.approver),
+                "decider": "member",
+                "department_id": str(o.dept),
+            },
+        )
+        await _decide(db, o, person)
+        person_id = person.id
+    assert await _signals(app_session, tenant, _jobs) == []
+
+    async with app_session(tenant) as db:
+        stage = next(
+            row
+            for row in (await db.execute(select(m.ApprovalRequest))).scalars()
+            if (row.payload.get("direct_access") or {}).get("member_approval_id") == str(person_id)
+        )
+        await _decide(db, o, stage)
+    [row] = await _signals(app_session, tenant, _jobs)
+    assert row.approval_id == person_id and row.decision == "approved"
+
+
+async def test_the_job_is_idempotent(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o, card_id, [first] = await _one_decision(app_session, _jobs)
+    await rule_signals.record_rule_signal(o.tenant, card_id, via="inbox")
+    assert [r.id for r in await _signals(app_session, o.tenant, _jobs)] == [first.id]
+
+
+async def test_an_edited_card_keeps_only_a_value_the_edit_cannot_touch(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    amount_rule = {
+        "id": "r-amount",
+        "scope": {"connection": "email", "tool": "mail_draft", "kind": "write"},
+        "state": "auto",
+        "accepted": True,
+        "conditions": [
+            {
+                "field": {"source": "arg", "path": "amount"},
+                "type": "number",
+                "op": "gt",
+                "value": 1000,
+                "then": "approval",
+            }
+        ],
+    }
+    tenant = uuid.uuid4()
+    held = {"amount": 1940, "body": "Hallo"}
+    edit = {"amount": 1940, "body": "Hallo, Frau Berg"}
+    async with app_session(tenant) as db:
+        o = await office(db, tenant, rule_set(amount_rule))
+        # A plain hold compared on the capa's value: the edit may have moved it.
+        plain = await held_card(db, o, await held_run(db, o), arguments=dict(held))
+        await _decide(db, o, plain, arguments=dict(edit))
+        # A condition on the `amount` argument, which no edit may change.
+        on_arg = await held_card(
+            db,
+            o,
+            await held_run(db, o),
+            source="condition",
+            rule_id="r-amount",
+            compared={"field": {"source": "arg", "path": "amount"}, "value": 1940.0},
+            arguments=dict(held),
+        )
+        await _decide(db, o, on_arg, arguments=dict(edit))
+        plain_id, arg_id = plain.id, on_arg.id
+    rows = {r.approval_id: r for r in await _signals(app_session, tenant, _jobs)}
+    assert rows[plain_id].value is None and rows[plain_id].value_field is None
+    assert rows[arg_id].value == Decimal("1940")
+    assert rows[arg_id].value_field == {"source": "arg", "path": "amount"}
+    assert rows[arg_id].rule_id == "r-amount" and rows[arg_id].hold == "condition"
+
+
+@pytest.mark.parametrize(
+    "action_type", ["flow_approval", "decision", "budget_incident", "memory_write"]
+)
+async def test_other_cards_are_no_signal(
+    app_session: AppSessionFactory, _jobs: Jobs, action_type: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        row = await held_card(db, o, await held_run(db, o), action_type=action_type)
+        row.status, row.decided_by = "approved", o.approver
+        row.decided_at = dt.datetime.now(dt.UTC)
+        await db.flush()
+        assert rule_signals.card_key(row) is None
+        card_id = row.id
+    await rule_signals.record_rule_signal(tenant, card_id, via="inbox")
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_an_expired_card_is_no_signal(app_session: AppSessionFactory, _jobs: Jobs) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        row = await held_card(db, o, await held_run(db, o))
+        await expire_approval(db, row)
+        card_id = row.id
+    assert _jobs.jobs == []
+    await rule_signals.record_rule_signal(tenant, card_id, via=None)
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_core_tools_without_a_connection_are_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, rows = await _one_decision(app_session, _jobs, connection_id=None)
+    assert rows == []
+
+
+@pytest.mark.parametrize("tier", ["read", "destructive", "irreversible"])
+async def test_tiers_other_than_write_and_outward_are_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, tier: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        row = await held_card(db, o, await held_run(db, o), tier=tier)
+        # Refused by the card's reading, not only by the table's CHECK.
+        assert rule_signals.card_key(row) is None
+        await _decide(db, o, row)
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_an_outward_hold_is_recorded_on_its_tier(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, [row] = await _one_decision(app_session, _jobs, tool="mail_send", tier="outward")
+    assert (row.tool, row.tier) == ("mail_send", "outward")
+
+
+@pytest.mark.parametrize(
+    "source", ["doubt", "strict", "admin", "skill", "risk_floor", "broken", "web_access"]
+)
+async def test_holds_a_suggestion_must_not_route_around_are_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, source: str
+) -> None:
+    *_, rows = await _one_decision(app_session, _jobs, source=source)
+    assert rows == []
+
+
+async def test_rehearsals_and_temporary_chats_are_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, rows = await _one_decision(app_session, _jobs, run_source="rehearsal")
+    assert rows == []
+    *_, rows = await _one_decision(
+        app_session, _jobs, run_context={"task": "x", "temporary_chat": True}
+    )
+    assert rows == []
+
+
+async def test_learning_switched_off_records_nothing(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    for switch_off in ("agent", "tenant"):
+        tenant = uuid.uuid4()
+        async with app_session(tenant) as db:
+            o = await office(db, tenant)
+            if switch_off == "agent":
+                o.agent.learn_from_outcomes = False
+            else:
+                db.add(
+                    m.Organization(
+                        id=tenant,
+                        slug=f"t-{tenant.hex[:12]}",
+                        name="T",
+                        settings={calls.LEARNING_TENANT_SETTING: False},
+                    )
+                )
+            await db.flush()
+            await _decide(db, o, await held_card(db, o, await held_run(db, o)))
+        assert await _signals(app_session, tenant, _jobs) == [], switch_off
+
+
+async def test_the_tenant_assistant_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        o.agent.is_tenant_assistant = True
+        await db.flush()
+        row = await held_card(db, o, await held_run(db, o))
+        card_id = row.id
+        row.status, row.decided_by = "approved", o.approver
+        row.decided_at = dt.datetime.now(dt.UTC)
+    await rule_signals.record_rule_signal(tenant, card_id, via="inbox")
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_a_card_raised_under_older_rules_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        row = await held_card(db, o, await held_run(db, o))
+        # A rule on the action is published between the hold and the decision.
+        o.agent.guardrails = rule_set(
+            {
+                "id": "r-draft",
+                "scope": {"connection": "email", "tool": "mail_draft"},
+                "state": "approval",
+                "accepted": True,
+            }
+        )
+        await db.flush()
+        await publish_version(db, o.agent, origin="system")
+        await _decide(db, o, row)
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_a_run_without_a_pinned_version_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        run = await held_run(db, o)
+        run.agent_version_id = None
+        await db.flush()
+        await _decide(db, o, await held_card(db, o, run))
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+_WIDE = {
+    "id": "r-wide",
+    "scope": {"connection": "email"},
+    "state": None,
+    "accepted": True,
+    "conditions": [
+        {
+            "field": dict(VALUE_EUR),
+            "type": "number",
+            "op": "gt",
+            "value": 1000,
+            "then": "approval",
+        }
+    ],
+}
+
+
+async def test_a_condition_of_a_wider_rule_counts_without_its_value(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, [row] = await _one_decision(
+        app_session, _jobs, guardrails=rule_set(_WIDE), source="condition", rule_id="r-wide"
+    )
+    assert row.hold == "condition" and row.decision == "approved"
+    assert row.rule_id is None and row.value is None and row.value_field is None
+
+
+async def test_a_condition_of_the_persons_own_bound_keeps_its_value(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    own = {
+        **_WIDE,
+        "id": "r-own",
+        "scope": {"connection": "email", "tool": "mail_draft", "kind": "write"},
+    }
+    *_, [row] = await _one_decision(
+        app_session, _jobs, guardrails=rule_set(own), source="condition", rule_id="r-own"
+    )
+    assert row.hold == "condition" and row.rule_id == "r-own"
+    assert row.value == Decimal("1940") and row.value_field == VALUE_EUR
+
+
+async def test_a_condition_on_another_field_counts_without_its_value(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    own = {
+        **_WIDE,
+        "id": "r-own",
+        "scope": {"connection": "email", "tool": "mail_draft", "kind": "write"},
+    }
+    *_, [row] = await _one_decision(
+        app_session,
+        _jobs,
+        guardrails=rule_set(own),
+        source="condition",
+        rule_id="r-own",
+        compared={"field": {"source": "arg", "path": "qty"}, "value": 7.0},
+    )
+    assert row.rule_id is None and row.value is None
+
+
+async def test_a_failing_signal_write_never_fails_the_decision(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _broken(*_a: Any, **_kw: Any) -> bool:
+        raise RuntimeError("insert failed")
+
+    monkeypatch.setattr(rule_signals, "_insert_signal", _broken)
+    o, card_id, rows = await _one_decision(app_session, _jobs)
+    assert rows == []
+    async with app_session(o.tenant) as db:
+        stored = await db.get(m.ApprovalRequest, card_id)
+        assert stored is not None and stored.status == "approved"
+
+
+async def test_a_rolled_back_decision_records_nothing(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        card_id = (await held_card(db, o, await held_run(db, o))).id
+    _jobs.jobs.clear()
+    async with app_session(tenant) as db:
+        card = await db.get(m.ApprovalRequest, card_id)
+        assert card is not None
+        await _decide(db, o, card)
+        async with db.begin_nested():
+            pass
+        # A savepoint's release is not the commit, and the rollback drops
+        # the queued work for good.
+        await db.rollback()
+    assert _jobs.jobs == []
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_signals_older_than_90_days_are_pruned(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    now = dt.datetime(2026, 12, 12, 12, tzinfo=dt.UTC)
+    ages = {"kept": dt.timedelta(days=90), "gone": dt.timedelta(days=90, seconds=1)}
+    async with app_session(tenant) as db:
+        for age in ages.values():
+            db.add(
+                m.RuleSignal(
+                    tenant_id=tenant,
+                    agent_id=uuid.uuid4(),
+                    approval_id=uuid.uuid4(),
+                    connection="email",
+                    tool="mail_draft",
+                    tier="write",
+                    decision="approved",
+                    hold="plain",
+                    decided_by=uuid.uuid4(),
+                    marker="m",
+                    decided_at=now - age,
+                )
+            )
+        await db.flush()
+        assert await rule_signals.prune_rule_signals(db, tenant_id=tenant, now=now) == 1
+        left = list((await db.execute(select(m.RuleSignal))).scalars())
+        assert [now - r.decided_at for r in left] == [ages["kept"]]
+
+
+async def test_the_daily_tick_prunes_each_tenants_signals(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.learning import archive
+
+    tenant = uuid.uuid4()
+    pruned: list[uuid.UUID] = []
+
+    async def _prune(_db: AsyncSession, *, tenant_id: uuid.UUID) -> int:
+        pruned.append(tenant_id)
+        return 1
+
+    async def _claim() -> bool:
+        return True
+
+    async def _tenants() -> list[uuid.UUID]:
+        return [tenant]
+
+    monkeypatch.setattr(archive, "claim_daily_run", _claim)
+    monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", _tenants)
+    monkeypatch.setattr(rule_signals, "prune_rule_signals", _prune)
+    await archive.archive_all_unused_lessons()
+    assert pruned == [tenant]

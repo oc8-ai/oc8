@@ -1098,7 +1098,12 @@ async def decide_approval(
     from oc8.learning.outcomes import record_approval_decision
 
     record_approval_decision(
-        db, approval=approval, decision=decision, reason=reason, actor_member_id=actor.member.id
+        db,
+        approval=approval,
+        decision=decision,
+        reason=reason,
+        actor_member_id=actor.member.id,
+        via=actor.via,
     )
 
     from oc8.realtime.bus import get_event_bus

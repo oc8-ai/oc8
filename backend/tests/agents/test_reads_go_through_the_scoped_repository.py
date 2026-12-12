@@ -81,6 +81,10 @@ ALLOWED: dict[str, str] = {
         "claims an ended run for its reflection (an UPDATE of agent_run) in the "
         "background; there is no human caller"
     ),
+    "learning/rule_signals.py": (
+        "reads the agent of an already-decided card, and its department's frame, "
+        "for its learning in the background; nothing is shown"
+    ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (
         "the judge loads the suite's own agent to grade a finished rehearsal; there "

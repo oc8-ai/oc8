@@ -467,6 +467,27 @@ async def action_catalog(
     return out
 
 
+async def tool_tiers(
+    db: AsyncSession, *, tenant_id: uuid.UUID, connection: str, tool: str
+) -> frozenset[str]:
+    """The tiers a call of the connection's tool can be tiered at: its static
+    tier (`classify_tier` without arguments, as the catalog lists it), and
+    both `write` and `outward` when the connection's `outward_skip_spec` can
+    skip the tool's outward reach for some arguments. Empty when the catalog
+    does not know the tool (no tier can be vouched for)."""
+    (conn,) = await action_catalog(db, tenant_id=tenant_id, connections=[connection])
+    entry = next((a for a in conn.actions if a.tool == tool), None)
+    if entry is None:
+        return frozenset()
+    tiers: set[str] = {entry.tier}
+    row = await _manifest_row(db, tenant_id, connection)
+    cfg = row.config if row is not None and isinstance(row.config, dict) else {}
+    skip = cfg.get("outward_skip_spec")
+    if tool in (cfg.get("outward_tools") or []) and isinstance(skip, Mapping) and tool in skip:
+        tiers |= {"write", "outward"}
+    return frozenset(tiers)
+
+
 async def internal_domains(db: AsyncSession, *, tenant_id: uuid.UUID) -> list[str]:
     """The e-mail domains of the tenant's members, sorted, without public
     mail providers (`addresses.is_free_mail`): what "nur interne Empfänger"
