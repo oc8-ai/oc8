@@ -230,8 +230,12 @@ async def resume_budget_scope(
             resumed += 1
             resumed_agents.append(agent)
     await db.flush()
+    from oc8.collab.intake import start_parked_handoffs
+
     for agent in resumed_agents:
         await publish_agent_status(agent)
+        # What waited for the resume: a handoff parked on a paused lead.
+        await start_parked_handoffs(db, agent)
     return resumed
 
 

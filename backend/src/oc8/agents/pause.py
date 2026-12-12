@@ -145,6 +145,11 @@ async def set_lifecycle(
 
     apply_lifecycle(agent, action)
     await db.flush()
+    if action == "start":
+        # What waited for the resume: a handoff parked on a paused lead.
+        from oc8.collab.intake import start_parked_handoffs
+
+        await start_parked_handoffs(db, agent)
     resource: dict[str, Any] = {
         "agent_id": str(agent.id),
         "status": agent.status,

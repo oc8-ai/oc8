@@ -443,7 +443,53 @@ async def test_a_handoff_to_a_paused_lead_waits_in_the_backlog(
     async with app_session(tenant) as db:
         task = await db.get(m.Task, task_id)
         assert task is not None and task.state == "backlog"
+        lines = (
+            (await db.execute(select(m.ActivityEvent).where(m.ActivityEvent.agent_id == lead.id)))
+            .scalars()
+            .all()
+        )
+        assert [line.message for line in lines] == [
+            "Sina: Handoff: sales.deal.won waits in the backlog -- the agent is paused"
+        ]
     assert await _runs(app_session, tenant) == []
+
+
+async def test_resuming_a_paused_lead_starts_its_parked_handoff_once(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.agents.pause import set_lifecycle
+    from oc8.runtime.queue import RunQueue
+
+    queue = RunQueue(redis_url, key=f"test:{uuid.uuid4()}")
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: queue)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept, lead = await _handoff_department(db, tenant, with_lead=True)
+        assert lead is not None
+        lead_id = lead.id
+        apply_lifecycle(lead, "pause")
+        handoff = await _handoff(db, tenant, dept, {"kunde": "Acme"})
+        task_id = await route_to_team_lead(db, handoff, tenant_id=tenant)
+        handoff_id = handoff.id
+    for _ in range(2):  # resuming twice starts it once
+        async with app_session(tenant) as db:
+            lead = await db.get(m.Agent, lead_id)
+            assert lead is not None
+            await set_lifecycle(
+                db, lead, "start", tenant_id=tenant, actor_id=None, category="admin"
+            )
+    runs = await _runs(app_session, tenant)
+    assert [(r.source, r.idempotency_key, r.task_id) for r in runs] == [
+        ("handoff", f"handoff:{handoff_id}", task_id)
+    ]
+    assert "Acme" in runs[0].context["task"]
+    async with app_session(tenant) as db:
+        task = await db.get(m.Task, task_id)
+        assert task is not None and task.state == "in_progress"
+    message = await queue.dequeue(timeout=5)
+    assert message is not None and message["run_id"] == str(runs[0].id)
+    assert await queue.dequeue(timeout=0.5) is None
+    await queue.close()
 
 
 # ------------------------------------------------------------- batch, flows
@@ -596,3 +642,26 @@ async def test_a_resumed_webhook_run_of_a_paused_agent_still_runs(
     async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None and run.state == RunState.DONE.value
+
+
+async def test_the_budgets_resume_starts_a_handoff_parked_on_its_lead(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.metering.budget import resume_budget_scope
+    from oc8.runtime.queue import RunQueue
+
+    queue = RunQueue(redis_url, key=f"test:{uuid.uuid4()}")
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: queue)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept, lead = await _handoff_department(db, tenant, with_lead=True)
+        assert lead is not None
+        lead.status, lead.pause_reason = "paused", "budget"
+        handoff = await _handoff(db, tenant, dept, {"kunde": "Acme"})
+        task_id = await route_to_team_lead(db, handoff, tenant_id=tenant)
+    assert await _runs(app_session, tenant) == []
+    async with app_session(tenant) as db:
+        assert await resume_budget_scope(db, tenant_id=tenant, department_id=None) == 1
+    runs = await _runs(app_session, tenant)
+    assert [(r.source, r.task_id) for r in runs] == [("handoff", task_id)]
+    await queue.close()
