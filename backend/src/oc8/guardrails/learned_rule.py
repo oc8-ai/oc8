@@ -38,9 +38,18 @@ Why it never lifts anything stricter (`evaluate`):
 Decision 5: when the held calls were held by the person's own bound on the
 compared value, the suggestion raises that bound instead of adding a rule
 (`raise_targets`, `with_raised_bound`). Only a number condition (`gt`/`gte`
--> approval) of an accepted rule scoped exactly to the action qualifies,
-never one on a connection-wide rule or an admin-locked one; the raised rule
-keeps the person's id and origin.
+-> approval) of an accepted rule scoped exactly to the action qualifies --
+for a tool, on the key's tier as its `kind` -- never one on a
+connection-wide rule, an admin-locked one, or a tool rule without a kind:
+raising that from write-tier approvals would loosen its outward calls too,
+and its deletes when it acknowledged the risk. The raised rule keeps the
+person's id and origin.
+
+A person's tool rule without a kind does not block a suggestion: the learned
+rule is kind-scoped, so it governs only its tier and the person's rule stays
+for everything else (`narrowed_rule` names it, for the words on the
+suggestion). Both rank as tool rules, so on that tier the stricter of the
+two wins: the learned rule never lifts what the person's rule holds.
 
 The marker (`action_marker`) fingerprints everything that bears on the
 action -- the basic setting, whether the set is broken, every rule that
@@ -93,7 +102,7 @@ class ActionKey:
 def learned_rule_id(key: ActionKey) -> str:
     """The id of the learned rule on one action and tier: stable, so a later
     suggestion replaces the earlier learned rule."""
-    raw = f"{key.connection}|{key.tool}|{key.own_action or ''}|{key.tier}"
+    raw = json.dumps([key.connection, key.tool, key.own_action, key.tier])
     return "learned-" + hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
@@ -132,7 +141,10 @@ def action_marker(gs: GuardrailSet, key: ActionKey) -> str:
             "basic": gs.basic,
             "broken": gs.broken,
             "rules": sorted([rule_hash(r), r.accepted] for r in gs.rules if _bears_on(r, key)),
-            "own_action": own_action.model_dump(mode="json") if own_action else None,
+            # Its signature, not its label: a rename changes nothing it does.
+            "own_action": (
+                own_action.model_dump(mode="json", exclude={"label"}) if own_action else None
+            ),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -153,11 +165,14 @@ def raise_targets(
 ) -> dict[str, RaiseTarget]:
     """The person's own bounds on the action a suggestion may raise (decision
     5), by rule id: per accepted rule scoped exactly to the action
-    (`names_action`) and not admin-locked, its first number condition
+    (`names_action`; a tool rule on the key's tier as its kind, never a
+    kindless one) and not admin-locked, its first number condition
     `gt`/`gte` -> approval."""
     out: dict[str, RaiseTarget] = {}
     for rule in gs.rules:
         if not rule.accepted or rule.id in locked or not names_action(rule, key):
+            continue
+        if key.own_action is None and rule.scope.kind != key.tier:
             continue
         for i, cond in enumerate(rule.conditions):
             bound = _bound_of(cond.value)
@@ -178,6 +193,11 @@ def raise_targets(
     return out
 
 
+def _check_bound(value: Decimal) -> None:
+    if not value.is_finite() or value <= 0:
+        raise ValueError("a bound is a positive finite number")
+
+
 def json_number(value: Decimal) -> int | float:
     """The bound as stored in a rule: an int when integral (1.9E+3 -> 1900),
     so the rule's hash never depends on how the bound was written."""
@@ -191,7 +211,7 @@ def learned_rule(
 ) -> GuardrailRule:
     """The rule accepting `proposal` writes; `bound` replaces the proposed
     bound of an "up to" ("Grenze ändern"). Raises ValueError for an "up to"
-    without a bound or field."""
+    without a bound or field, or with a bound that is not positive and finite."""
     if key.own_action is not None:
         scope = RuleScope(connection=key.connection, tool=key.tool, own_action=key.own_action)
     else:
@@ -201,6 +221,7 @@ def learned_rule(
         limit = bound if bound is not None else proposal.bound
         if limit is None or proposal.field is None:
             raise ValueError("an up-to rule needs a bound and its field")
+        _check_bound(limit)
         conditions.append(
             RuleCondition(
                 field=FieldRef.model_validate(dict(proposal.field)),
@@ -225,9 +246,11 @@ def learned_rule(
 def with_raised_bound(rule: GuardrailRule, target: RaiseTarget, bound: Decimal) -> GuardrailRule:
     """The person's rule with the target condition's bound raised to `bound`
     (decision 5), and accepted. Nothing else changes: id, origin, the other
-    conditions. Raises ValueError when `target` is not on this rule."""
+    conditions. Raises ValueError when `target` is not on this rule, or the
+    bound is not positive and finite."""
     if target.rule_id != rule.id or not 0 <= target.condition < len(rule.conditions):
         raise ValueError("the raise target is not a condition of this rule")
+    _check_bound(bound)
     conditions = list(rule.conditions)
     conditions[target.condition] = conditions[target.condition].model_copy(
         update={"value": json_number(bound)}
@@ -235,13 +258,35 @@ def with_raised_bound(rule: GuardrailRule, target: RaiseTarget, bound: Decimal) 
     return rule.model_copy(update={"conditions": conditions, "accepted": True})
 
 
+def _kindless(gs: GuardrailSet, key: ActionKey) -> list[str]:
+    """The ids of the tool rules without a kind that name the action."""
+    if key.own_action is not None:
+        return []
+    own = learned_rule_id(key)
+    return [r.id for r in gs.rules if r.id != own and names_action(r, key) and r.scope.kind is None]
+
+
+def narrowed_rule(gs: GuardrailSet, key: ActionKey) -> str | None:
+    """The person's tool rule without a kind that a learned rule on this tier
+    narrows ("gilt nur für <tier>, deine Regel bleibt für alles andere"), or
+    None."""
+    found = _kindless(gs, key)
+    return found[0] if len(found) == 1 else None
+
+
 def suggestion_fits(gs: GuardrailSet, key: ActionKey, proposal: Proposal) -> bool:
     """Whether the suggestion may still be offered on these rules: no rule of
-    the person's names the action other than the earlier learned rule and the
-    bound it raises, and that bound's rule is unchanged."""
+    the person's names the action other than the earlier learned rule, the
+    bound it raises and one tool rule without a kind (which the kind-scoped
+    learned rule narrows, `narrowed_rule`), and that bound's rule is
+    unchanged."""
     own = learned_rule_id(key)
     target = proposal.target
     allowed = {own} if target is None else {own, target.rule_id}
+    kindless = _kindless(gs, key)
+    if len(kindless) > 1:
+        return False
+    allowed.update(kindless)
     if any(names_action(r, key) and r.id not in allowed for r in gs.rules):
         return False
     if target is None:

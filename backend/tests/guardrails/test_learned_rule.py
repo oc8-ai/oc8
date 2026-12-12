@@ -29,6 +29,7 @@ from oc8.guardrails.learned_rule import (
     learned_rule,
     learned_rule_id,
     names_action,
+    narrowed_rule,
     raise_targets,
     suggestion_fits,
     with_raised_bound,
@@ -96,6 +97,7 @@ def _facts(
     *,
     value: float | None = None,
     to: str | None = None,
+    amount: float | None = None,
     tool: str = "mail_draft",
 ) -> CallFacts:
     return CallFacts(
@@ -106,14 +108,21 @@ def _facts(
         values={
             ("capa", "value_eur"): FieldValue(True, value is not None, value),
             ("arg", "to"): FieldValue(True, to is not None, to),
+            ("arg", "amount"): FieldValue(True, amount is not None, amount),
         },
         own_actions=frozenset(),
     )
 
 
-def _run(gs: GuardrailSet, facts: CallFacts) -> Verdict:
-    statuses = {r.id: RuleStatus(rule_hash(r), "checkable", {}) for r in gs.rules}
-    return evaluate_rules(gs, statuses, facts, today=TODAY)
+def _run(
+    gs: GuardrailSet, facts: CallFacts, statuses: dict[str, RuleStatus] | None = None
+) -> Verdict:
+    checked = {r.id: RuleStatus(rule_hash(r), "checkable", {}) for r in gs.rules}
+    return evaluate_rules(gs, {**checked, **(statuses or {})}, facts, today=TODAY)
+
+
+def _learned() -> list[GuardrailRule]:
+    return [learned_rule(_key(), _always()), learned_rule(_key(), _up_to())]
 
 
 # -- the rule's shape ------------------------------------------------------------
@@ -126,6 +135,13 @@ def test_learned_rule_id_is_stable_per_action_and_tier() -> None:
     assert learned_rule_id(_key("outward")) != learned_rule_id(_key())
     assert learned_rule_id(_key(own_action=OA)) != learned_rule_id(_key())
     assert LEARNED_TIERS == frozenset({"write", "outward"})
+    # The agent is not part of it; names with the old separator never collide.
+    assert learned_rule_id(_key()) == learned_rule_id(
+        ActionKey(uuid.uuid4(), "email", "mail_draft", None, "write")
+    )
+    assert learned_rule_id(ActionKey(AGENT, "a|b", "c", None, "write")) != learned_rule_id(
+        ActionKey(AGENT, "a", "b|c", None, "write")
+    )
 
 
 @pytest.mark.parametrize("tier", ["write", "outward"])
@@ -177,6 +193,23 @@ def test_up_to_without_a_bound_is_refused() -> None:
         learned_rule(_key(), Proposal("up_to", None, VALUE_EUR_FIELD, None, _evidence()))
 
 
+@pytest.mark.parametrize("bound", ["0", "-5", "NaN", "Infinity"])
+def test_a_non_positive_or_non_finite_bound_is_refused(bound: str) -> None:
+    with pytest.raises(ValueError):
+        learned_rule(_key(), _up_to(), bound=Decimal(bound))
+    with pytest.raises(ValueError):
+        learned_rule(_key(), _up_to(bound))
+    own = _rule(
+        "own",
+        {"connection": "email", "tool": "mail_draft", "kind": "write"},
+        "auto",
+        conditions=[_cond("gt", 1000)],
+    )
+    target = raise_targets(_set(own), _key())["own"]
+    with pytest.raises(ValueError):
+        with_raised_bound(own, target, Decimal(bound))
+
+
 # -- what the rule does, with the rules around it ----------------------------------
 
 
@@ -216,6 +249,56 @@ def test_learned_rule_never_lifts_a_never() -> None:
         for learned in (learned_rule(_key(), _always()), learned_rule(_key(), _up_to())):
             verdict = _run(_set(never, learned), _facts(value=10))
             assert (verdict.state, verdict.rule_id) == ("never", "n")
+
+
+def test_a_kind_scoped_or_own_action_never_wins() -> None:
+    for never in (
+        _rule("n", {"kind": "write"}, "never"),
+        _rule("n", {"connection": "email", "kind": "write"}, "never"),
+        _rule(
+            "n",
+            {"connection": "email", "tool": "mail_draft"},
+            None,
+            conditions=[_cond("gt", 5, then="never", **VALUE_EUR_FIELD)],
+        ),
+    ):
+        for learned in _learned():
+            assert _run(_set(never, learned), _facts(value=10)).state == "never", never.id
+    action = OwnAction(id=OA, label="Buchung", connection="erp", tool="execute_kw", match=MATCH)
+    the_own_action = CallFacts("erp", "execute_kw", "write", "modify", {}, frozenset({OA}))
+    # An own action's never beats a learned rule on its generic tool ...
+    never = _rule("n", {"connection": "erp", "tool": "execute_kw", "own_action": OA}, "never")
+    tool_key = ActionKey(AGENT, "erp", "execute_kw", None, "write")
+    gs = _set(never, learned_rule(tool_key, _always()), own_actions=[action])
+    assert _run(gs, the_own_action).state == "never"
+    # ... and the generic tool's never beats a learned rule on the own action.
+    row = _rule("n", {"connection": "erp", "tool": "execute_kw"}, "never")
+    gs = _set(row, learned_rule(_key(own_action=OA), _always()), own_actions=[action])
+    assert _run(gs, the_own_action).state == "never"
+
+
+def test_a_rule_not_in_effect_still_holds() -> None:
+    pending = _rule("p", {"connection": "email"}, "approval", accepted=False)
+    accepted = _rule("p", {"connection": "email"}, "approval")
+    cond = _rule(
+        "p", {"connection": "email"}, None, conditions=[_cond("gt", 5000, **VALUE_EUR_FIELD)]
+    )
+    for learned in _learned():
+        assert _run(_set(pending, learned), _facts(value=10)).state == "approval"
+        stale = {"p": RuleStatus("stale", "checkable", {})}
+        assert _run(_set(accepted, learned), _facts(value=10), stale).state == "approval"
+        unchecked = {"p": RuleStatus(rule_hash(cond), "uncheckable", {})}
+        assert _run(_set(cond, learned), _facts(value=10), unchecked).state == "approval"
+    # The learned rule itself, before its check, lets nothing run.
+    verdict = evaluate_rules(_set(_learned()[0]), {}, _facts(value=10), today=TODAY)
+    assert verdict.state == "approval"
+
+
+def test_learned_rule_never_lifts_a_number_condition_on_another_value() -> None:
+    other = _rule("o", {"connection": "email"}, None, conditions=[_cond("gt", 100)])
+    for learned in _learned():
+        assert _run(_set(other, learned), _facts(value=10, amount=500)).state == "approval"
+        assert _run(_set(other, learned), _facts(value=10, amount=50)).state == "auto"
 
 
 def test_learned_rule_never_lifts_a_condition_on_another_value() -> None:
@@ -328,7 +411,8 @@ def test_marker_of_an_own_action_follows_its_signature_and_rules() -> None:
     renamed = action.model_copy(update={"label": "Rechnung"})
     key = _key(own_action=OA)
     assert action_marker(_set(own_actions=[action]), key) != action_marker(_set(), key)
-    assert action_marker(_set(own_actions=[action]), key) != action_marker(
+    # A rename is no change to the action; another signature is.
+    assert action_marker(_set(own_actions=[action]), key) == action_marker(
         _set(own_actions=[renamed]), key
     )
     on_it = _rule("w", {"connection": "erp", "tool": "execute_kw", "own_action": OA}, "approval")
@@ -347,7 +431,7 @@ def test_marker_of_an_own_action_follows_its_signature_and_rules() -> None:
 def test_raise_targets_only_the_persons_own_bound_on_that_action() -> None:
     own = _rule(
         "own",
-        {"connection": "email", "tool": "mail_draft"},
+        {"connection": "email", "tool": "mail_draft", "kind": "write"},
         "auto",
         conditions=[
             {"field": {"source": "arg", "path": "to"}, "type": "text", "op": "eq", "value": "x"},
@@ -357,7 +441,9 @@ def test_raise_targets_only_the_persons_own_bound_on_that_action() -> None:
     )
     skipped = [
         _rule("wide", {"connection": "email"}, "auto", conditions=[_cond("gt", 1000)]),
-        _rule("locked", {"connection": "email", "tool": "mail_draft"}, "auto",
+        _rule("kindless", {"connection": "email", "tool": "mail_draft"}, "auto",
+              conditions=[_cond("gt", 1000)]),
+        _rule("locked", {"connection": "email", "tool": "mail_draft", "kind": "write"}, "auto",
               conditions=[_cond("gt", 1000)]),
         _rule("never", {"connection": "email", "tool": "mail_draft", "kind": "write"}, "auto",
               conditions=[_cond("gt", 1000, then="never")]),
@@ -382,6 +468,52 @@ def test_raise_targets_only_the_persons_own_bound_on_that_action() -> None:
     assert set(raise_targets(gs, _key())) == {"own", "locked"}
 
 
+def test_raise_on_kindless_rule_loosens_outward() -> None:
+    """Write-tier approvals never raise a kindless rule's bound: that would
+    let its outward calls run too. The suggestion adds a kind-scoped learned
+    rule instead, and the outward call stays held."""
+    own = _rule(
+        "own", {"connection": "email", "tool": "mail_draft"}, "auto", conditions=[_cond("gt", 1000)]
+    )
+    assert raise_targets(_set(own), _key()) == {}
+    learned = learned_rule(_key(), _up_to("3000"))
+    for gs in (_set(own), _set(own, learned)):
+        assert _run(gs, _facts("outward", value=10, amount=2500)).state == "approval"
+
+
+def test_raise_on_kindless_risk_ack_rule_loosens_delete() -> None:
+    own = _rule(
+        "own",
+        {"connection": "email", "tool": "mail_draft"},
+        "auto",
+        conditions=[_cond("gt", 1000)],
+        risk_acknowledged=True,
+    )
+    assert raise_targets(_set(own), _key()) == {}
+    learned = learned_rule(_key(), _up_to("3000"))
+    for tier in ("destructive", "irreversible"):
+        for gs in (_set(own), _set(own, learned)):
+            assert _run(gs, _facts(tier, value=10, amount=2500)).state == "approval"
+
+
+def test_kind_scoped_learned_rule_leaves_outward_and_delete_unchanged() -> None:
+    person = _rule(
+        "p",
+        {"connection": "email", "tool": "mail_draft"},
+        "auto",
+        conditions=[_cond("gt", 1000)],
+        risk_acknowledged=True,
+    )
+    for learned in _learned():
+        for basic in ("vorsichtig", "ausgewogen", "selbststaendig"):
+            for extra in ((), (person,)):
+                before, after = _set(*extra, basic=basic), _set(*extra, learned, basic=basic)
+                for tier in ("outward", "destructive", "irreversible"):
+                    for amount in (None, 500, 2500):
+                        facts = _facts(tier, value=10, amount=amount)
+                        assert _run(after, facts).state == _run(before, facts).state
+
+
 def test_raise_targets_on_an_own_action() -> None:
     action = OwnAction(id=OA, label="Buchung", connection="erp", tool="execute_kw", match=MATCH)
     scope = {"connection": "erp", "tool": "execute_kw", "own_action": OA}
@@ -397,7 +529,7 @@ def test_raise_targets_on_an_own_action() -> None:
 def test_with_raised_bound_changes_only_the_bound() -> None:
     own = _rule(
         "own",
-        {"connection": "email", "tool": "mail_draft"},
+        {"connection": "email", "tool": "mail_draft", "kind": "write"},
         "auto",
         conditions=[
             {"field": {"source": "arg", "path": "to"}, "type": "text", "op": "eq", "value": "x"},
@@ -436,7 +568,7 @@ def test_with_raised_bound_changes_only_the_bound() -> None:
 
 
 def test_with_raised_bound_refuses_another_rule() -> None:
-    own = _rule("own", {"connection": "email", "tool": "mail_draft"}, "auto",
+    own = _rule("own", {"connection": "email", "tool": "mail_draft", "kind": "write"}, "auto",
                 conditions=[_cond("gt", 1000)])  # fmt: skip
     with pytest.raises(ValueError):
         with_raised_bound(own, RaiseTarget("x", rule_hash(own), 0, Decimal(1), AMOUNT), Decimal(2))
@@ -473,13 +605,43 @@ def test_suggestion_does_not_fit_when_another_rule_names_the_action() -> None:
     wide = _rule("wide", {"connection": "email"}, "approval")
     outward = _rule("o", {"connection": "email", "tool": "mail_draft", "kind": "outward"}, "auto")
     assert suggestion_fits(_set(earlier, wide, outward), _key(), _up_to())
-    person = _rule("p", {"connection": "email", "tool": "mail_draft"}, "approval")
+    assert narrowed_rule(_set(earlier, wide, outward), _key()) is None
+    person = _rule("p", {"connection": "email", "tool": "mail_draft", "kind": "write"}, "approval")
     assert not suggestion_fits(_set(person), _key(), _always())
     assert not suggestion_fits(_set(person), _key(), _up_to())
 
 
+def test_a_kindless_rule_on_the_action_is_narrowed_not_blocking() -> None:
+    kindless = _rule("p", {"connection": "email", "tool": "mail_draft"}, "approval")
+    gs = _set(kindless)
+    assert suggestion_fits(gs, _key(), _always())
+    assert suggestion_fits(gs, _key(), _up_to())
+    assert narrowed_rule(gs, _key()) == "p"
+    assert narrowed_rule(_set(kindless, learned_rule(_key(), _always())), _key()) == "p"
+    # Two of them: which one the suggestion narrows is unclear, so none fits.
+    second = _rule("q", {"connection": "email", "tool": "mail_draft"}, "auto")
+    assert not suggestion_fits(_set(kindless, second), _key(), _always())
+    # An own action has no kind: its rule is never narrowed.
+    on_it = _rule("w", {"connection": "erp", "tool": "execute_kw", "own_action": OA}, "auto")
+    assert narrowed_rule(_set(on_it), _key(own_action=OA)) is None
+    assert not suggestion_fits(_set(on_it), _key(own_action=OA), _always())
+
+
+def test_a_narrowing_learned_rule_never_lifts_the_kindless_rule() -> None:
+    """A learned tool rule ranks with the person's kindless rule on the same
+    tool (both specificity 4): the stricter of the two wins, so the learned
+    rule never lifts what the person's rule holds, at its own tier either."""
+    kindless = _rule(
+        "p", {"connection": "email", "tool": "mail_draft"}, "auto", conditions=[_cond("gt", 1000)]
+    )
+    for learned in _learned():
+        gs = _set(kindless, learned)
+        assert _run(gs, _facts(value=10, amount=1500)).state == "approval"
+        assert _run(gs, _facts(value=10, amount=500)).state == "auto"
+
+
 def test_a_raise_fits_only_while_its_target_is_unchanged() -> None:
-    own = _rule("own", {"connection": "email", "tool": "mail_draft"}, "auto",
+    own = _rule("own", {"connection": "email", "tool": "mail_draft", "kind": "write"}, "auto",
                 conditions=[_cond("gt", 1000)])  # fmt: skip
     target = raise_targets(_set(own), _key())["own"]
     proposal = _up_to("3000", target)
