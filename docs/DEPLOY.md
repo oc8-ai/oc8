@@ -1058,6 +1058,57 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.69.0:** oc8 suggests rules learned from approvals. When
+  people keep approving the same held call of an agent, its editors see a
+  suggestion ("Vorschlag aus deinen Freigaben") on the agent page, on the
+  approval card and as a notification; it is never applied by itself. See
+  [Governance and approvals](user/governance-and-approvals.md#suggestions-from-your-approvals-vorschläge-aus-freigaben)
+  and [Guardrails & Permissions](developer/guardrails-and-permissions.md#learning-from-approvals).
+  - **Migration 0174** adds the tenant-isolated tables `agent_rule_signal`
+    and `agent_rule_suggestion` (RLS `tenant_isolation`). It is
+    catalogue-only and touches no existing rows; it runs through the
+    `migrate` service on the next `up`.
+  - Signals older than 90 days are pruned in the daily learning
+    housekeeping. The agent's "Aus Ergebnissen lernen" switch and the
+    tenant's learning setting stop suggestions too.
+  - New audit events: `agent.guardrails.suggestion_created`,
+    `agent.guardrails.suggestion_accepted`,
+    `agent.guardrails.suggestion_declined` and
+    `agent.guardrails.suggestion_superseded` (never names or values).
+  - **telegram_approvals capa 1.4.0** adds a short suggestion hint and link
+    to approval messages for the agent's editors. Reinstall or upgrade the
+    capa to get it.
+  - **No new environment variables and no Helm values change.** The Helm
+    chart is 0.22.0, `appVersion` 0.69.0.
+  - **Rollback to 0.68.0 or earlier** loses no data and fails closed. Those
+    releases don't know the rule origin `learned`, so they drop an accepted
+    learned rule when they read the agent's rules and mark the whole set as
+    broken: every call of that agent, reads included, then needs approval,
+    and a `never` rule still refuses (it is kept). The agent keeps working,
+    only nothing runs on its own until the set is repaired. To keep the
+    other rules, turn the learned rules into ordinary ones before rolling
+    back: edit and publish each one by hand in "Was darf er?" on 0.69.0
+    (an edit makes it `user`), or rewrite the origin in the agents and their
+    versions:
+
+    ```sql
+    UPDATE agent SET guardrails = jsonb_set(guardrails, '{rules}', (
+      SELECT jsonb_agg(CASE WHEN r->>'origin' = 'learned'
+        THEN jsonb_set(r, '{origin}', '"user"') ELSE r END ORDER BY i)
+      FROM jsonb_array_elements(guardrails->'rules') WITH ORDINALITY AS t(r, i)))
+    WHERE guardrails->'rules' @> '[{"origin": "learned"}]';
+    UPDATE agent_version SET payload = jsonb_set(payload, '{guardrails,rules}', (
+      SELECT jsonb_agg(CASE WHEN r->>'origin' = 'learned'
+        THEN jsonb_set(r, '{origin}', '"user"') ELSE r END ORDER BY i)
+      FROM jsonb_array_elements(payload->'guardrails'->'rules') WITH ORDINALITY AS t(r, i)))
+    WHERE payload->'guardrails'->'rules' @> '[{"origin": "learned"}]';
+    ```
+
+    The origin is not part of a rule's hash, so statuses stay valid.
+    Rewriting a version's payload changes the content its stored
+    `payload_hash` was computed from, so test-suite gate matches on those
+    versions break; that is the stricter outcome. The two new tables are
+    left behind unused; downgrading 0174 drops them.
 - **Upgrading to 0.68.0:** flows get a canvas editor. **Migration 0173** adds
   `flow.layout` (the stored box positions) and runs through the `migrate`
   service on the next `up`; it is additive. A new endpoint,
@@ -1096,8 +1147,7 @@ connections themselves.
     and stays out of effect. A tightening record condition does not fire
     when the call's `call_guard` value differs, for example a differently
     spelled entity on a generic connection whose far system accepts both
-    spellings (Odoo model names are exact). Learning from approvals is still
-    not implemented.
+    spellings (Odoo model names are exact).
   - **Rollback to 0.66.0 or earlier** (no earlier release knows
     `own_actions`) needs no data repair and loses no data, and it fails
     closed. Those releases read a set with the stored key `own_actions` as

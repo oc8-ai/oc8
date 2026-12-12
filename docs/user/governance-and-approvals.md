@@ -196,6 +196,57 @@ removes them with **Alte Grenzen entfernen** on the department's tools tab.
 Neither ever skips an approval a condition, a **Nie** or an admin limit
 requires.
 
+### Suggestions from your approvals ("Vorschläge aus Freigaben")
+
+When people keep approving the same action of an agent, oc8 suggests a rule
+for it, so the agent no longer has to ask. **A suggestion is never applied
+by itself**: it changes nothing until someone who may edit the agent clicks
+**Übernehmen**.
+
+- **When one appears:** after at least 5 approvals of the same action in 30
+  days with no rejection, oc8 suggests letting it run on its own. When the
+  calls carry an amount, at least 3 approvals are enough to suggest "on its
+  own up to X, above that with approval". X is the highest amount approved,
+  rounded down (1.940 € becomes 1.900 €), and always below any amount
+  someone rejected. If a rule of yours already holds these calls at a
+  limit, the suggestion raises that limit instead, shown as old → new.
+- **What counts:** every approval and rejection of a held call, whoever
+  made it. Sending outward and changing are counted apart, so a suggestion
+  for changes never lets the agent send on its own. Deleting, irreversible
+  actions, a **Nie**, admin limits and doubts are never suggested away.
+  After you publish a change to the rules for that action, counting starts
+  again.
+- **Where it appears:** as a banner **💡 Vorschlag aus deinen Freigaben** in
+  **Was darf er?** on the agent's page, and on the approval card (in the
+  chat and in the approvals inbox) right after a decision, in place of
+  **Immer erlauben**. It says what was approved and by whom
+  (**Freigegeben von:** "Anna (3×), du (1×)"; people you can't see are
+  summed up as "weitere"). Copilot can mention and explain open
+  suggestions, but cannot apply them.
+- **Who sees it:** only people who may edit the agent. People who may only
+  approve never loosen an agent.
+- **Your choices:**
+  - **Übernehmen** ("Accept") adds the rule. If you may publish the agent
+    and nothing else is waiting in its working copy, it takes effect at
+    once; otherwise it waits there and shows **noch nicht veröffentlicht**
+    until the version is published.
+  - **Grenze ändern** ("Change limit") lets you pick your own limit for an
+    "up to" suggestion before accepting, higher than the suggested one too.
+  - **Nein, nicht vorschlagen** ("No, don't suggest") is remembered: the
+    same suggestion does not come back. An "up to" suggestion only returns
+    if the new limit is clearly different (at least twice or half the one
+    you declined).
+- **Sending outward needs a tick:** for an action that sends something
+  outward, you confirm **Der Agent schickt das dann ohne Rückfrage nach
+  außen.** ("The agent then sends this outward without asking.") before
+  **Übernehmen** works.
+- **Telegram** shows only a short hint and a link to the agent below the
+  approval message. You accept or decline on the agent's page.
+- **Switching it off:** the agent's **Aus Ergebnissen lernen** ("Learn from
+  outcomes") switch on its **Memory** tab, or the tenant's learning setting,
+  also stops rule suggestions. While it is off, no approvals are counted and
+  open suggestions are hidden; switching it back on shows them again.
+
 ### Copilot
 
 Copilot proposes the basic setting and rules from the conversation ("ab
@@ -265,8 +316,19 @@ budgets.
 - **Every look at a record while setting up is audited** (who, connection,
   action, record type, field, example id; never the values) and limited to 20
   per minute per agent.
-- **Not available yet:** rule suggestions learned from your approvals
-  (a later stage).
+- **Rule suggestions** are never made for actions that delete or can't be
+  undone, for tools whose kind of action oc8 does not know yet, or where a
+  rule of yours covers a tool that both changes and sends.
+- **An "up to" rule from a suggestion** lets a call run without the limit
+  when that call has no such amount at all, the same as a limit you write
+  yourself.
+- **An older approval card** (beyond the newest 100 of its kind) can't show
+  its suggestion; the banner on the agent's page still does.
+- **Names on suggestions** stay after a person is removed from the tenant,
+  as in the audit trail.
+- **A person whose role was lowered** in the sign-in provider may still get
+  the Telegram hint (and lesson notices) until they next sign in. Accepting
+  always checks their current rights.
 
 ## Roles and permissions
 
