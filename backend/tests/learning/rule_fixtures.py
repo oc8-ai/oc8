@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -18,6 +20,16 @@ from oc8.authz.scope import HumanActor, scope_for_principal, subject_uuid_for
 MAIL = {"enabled": True, "read": True, "modify": True}
 #: The compared value of a plain hold: the call's value in euros.
 VALUE_EUR = {"source": "capa", "key": "value_eur"}
+
+
+def warm_listing(
+    monkeypatch: pytest.MonkeyPatch, *tools: str, annotations: dict[str, Any] | None = None
+) -> None:
+    """Every connection's listing warm, holding `tools` (with `annotations`).
+    An outward signal, suggestion or accept needs one (`catalog.
+    tiers_refuse_suggestion`)."""
+    listing = [SimpleNamespace(name=t, parameters={}, annotations=annotations) for t in tools]
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
 
 
 def rule_set(*rules: dict[str, Any], basic: str = "vorsichtig") -> dict[str, Any]:

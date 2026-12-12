@@ -36,7 +36,15 @@ from oc8.learning import rule_suggestions
 from oc8.notifications import delivery, service
 from tests.conftest import AppSessionFactory
 from tests.learning.helpers import Jobs
-from tests.learning.rule_fixtures import Office, actor, held_card, held_run, office, rule_set
+from tests.learning.rule_fixtures import (
+    Office,
+    actor,
+    held_card,
+    held_run,
+    office,
+    rule_set,
+    warm_listing,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -365,8 +373,9 @@ async def test_a_non_positive_bound_is_refused(
 
 
 async def test_outward_needs_the_extra_tick(
-    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    warm_listing(monkeypatch, "mail_send")
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 5, tool="mail_send", tier="outward", compared=NO_VALUE)
     row = await _open_one(app_session, o)
@@ -867,11 +876,12 @@ async def test_an_accept_waits_for_a_publish_that_holds_the_agent(
 
 
 async def test_two_accepts_on_sibling_tiers_serialize(
-    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The write accept's publish supersedes the outward suggestion on the
     same tool, which the other accept is deciding: one goes through, the
     other finds its row decided."""
+    warm_listing(monkeypatch, "mail_draft")
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE, tier="outward")
@@ -1035,3 +1045,48 @@ async def test_a_declined_up_to_comes_back_only_at_twice_the_bound(
     await _approve(app_session, o, _jobs, compared={"field": value, "value": 3800.0})
     again = await _open_one(app_session, o)
     assert again.bound == Decimal("3800")
+
+
+# -- final fix wave --------------------------------------------------------------
+
+
+async def _open_outward(
+    app_session: AppSessionFactory, jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Office, m.RuleSuggestion]:
+    warm_listing(monkeypatch, "mail_send")
+    o = await _office(app_session)
+    await _approve(app_session, o, jobs, 5, tool="mail_send", tier="outward", compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    assert row.tier == "outward"
+    return o, row
+
+
+async def test_an_outward_suggestion_with_a_cold_listing_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing went cold (a restart): the tool's `destructiveHint` is
+    unknown, and outward hides it, so the accept fails closed."""
+    o, row = await _open_outward(app_session, _jobs, monkeypatch)
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
+    assert await _refused(app_session, o, row, outward_acknowledged=True) == "stale"
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+    assert await _stored(app_session, o) == rule_set()
+
+
+async def test_an_outward_suggestion_whose_tool_now_hints_destructive_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Warm, the listing shows the `destructiveHint` (`deletes_or_irreversible`)."""
+    o, row = await _open_outward(app_session, _jobs, monkeypatch)
+    warm_listing(monkeypatch, "mail_send", annotations={"destructiveHint": True})
+    seen: list[bool] = []
+    from oc8.guardrails.catalog import deletes_or_irreversible as real
+
+    async def _spy(*args: Any, **kwargs: Any) -> bool:
+        seen.append(await real(*args, **kwargs))
+        return seen[-1]
+
+    monkeypatch.setattr(learned_rule, "deletes_or_irreversible", _spy)
+    assert await _refused(app_session, o, row, outward_acknowledged=True) == "stale"
+    assert seen == [True]
+    assert await _stored(app_session, o) == rule_set()

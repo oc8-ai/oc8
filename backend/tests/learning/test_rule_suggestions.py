@@ -26,7 +26,15 @@ from oc8.learning.rule_patterns import Evidence, Proposal
 from oc8.notifications import delivery, service
 from tests.conftest import AppSessionFactory
 from tests.learning.helpers import Jobs
-from tests.learning.rule_fixtures import Office, actor, held_card, held_run, office, rule_set
+from tests.learning.rule_fixtures import (
+    Office,
+    actor,
+    held_card,
+    held_run,
+    office,
+    rule_set,
+    warm_listing,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -717,3 +725,58 @@ async def test_an_accept_shaped_row_is_marked_published_and_never_superseded(
     [marked] = await _suggestions(app_session, o)
     assert (marked.state, marked.published) == ("accepted", True)
     assert await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED) == []
+
+
+# -- final fix wave --------------------------------------------------------------
+
+
+async def test_an_outward_tool_with_a_cold_listing_gets_no_suggestion(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """`mail_send` may carry a `destructiveHint` nobody can see while the
+    listing is cold; outward hides it, so nothing is learnt (fail closed)."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE, tool="mail_send", tier="outward")
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_an_outward_tool_with_a_destructive_hint_gets_no_suggestion(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm_listing(monkeypatch, "mail_send", annotations={"destructiveHint": True})
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE, tool="mail_send", tier="outward")
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_an_open_outward_suggestion_is_superseded_when_its_listing_goes_cold(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm_listing(monkeypatch, "mail_send")
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE, tool="mail_send", tier="outward")
+    [row] = await _open(app_session, o)
+    assert row.tier == "outward"
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
+    async with app_session(o.tenant) as db:
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        current = parse_guardrails(rule_set(), strict=False)
+        key = rule_suggestions.suggestion_key(row)
+        refreshed = await rule_suggestions.refresh_suggestion(
+            db, agent=agent, key=key, current=current
+        )
+    assert refreshed is None
+    [gone] = await _suggestions(app_session, o)
+    assert gone.id == row.id and gone.state == "superseded"
+
+
+async def test_a_write_tool_with_a_cold_listing_still_gets_a_kind_scoped_suggestion(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    [row] = await _open(app_session, o)
+    assert (row.tier, row.proposal["change"]) == ("write", "new_rule")
+    proposal = Proposal("always", None, None, None, Evidence(5, 0, None, None, {}))
+    assert learned_rule(rule_suggestions.suggestion_key(row), proposal).scope.kind == "write"

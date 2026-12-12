@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from oc8 import models as m
-from oc8.guardrails.catalog import deletes_or_irreversible, tool_tiers
+from oc8.guardrails.catalog import deletes_or_irreversible, tiers_refuse_suggestion, tool_tiers
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -187,3 +187,28 @@ async def test_a_plain_outward_tool_does_not_delete(
         assert not await _deletes(
             app_session, monkeypatch, "mail_send", config=config, listing=listing
         )
+
+
+@pytest.mark.parametrize("hint", [1, "true"], ids=["int", "str"])
+async def test_a_truthy_destructive_hint_counts_as_classify_tier_reads_it(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, hint: Any
+) -> None:
+    listing = [_Listed("mail_send", annotations={"destructiveHint": hint})]
+    config = {"outward_tools": ["mail_send"]}
+    assert await _deletes(app_session, monkeypatch, "mail_send", config=config, listing=listing)
+    # And `classify_tier` raises the same hint on a write tool to destructive.
+    tiers = await _tiers(
+        app_session,
+        monkeypatch,
+        "mail_draft",
+        listing=[_Listed("mail_draft", annotations={"destructiveHint": hint})],
+    )
+    assert "destructive" in tiers
+
+
+async def test_an_outward_key_with_unknown_tiers_refuses_a_suggestion() -> None:
+    assert tiers_refuse_suggestion(frozenset(), tier="outward")
+    # A write key still learns, kind-scoped (nothing is raised in place).
+    assert not tiers_refuse_suggestion(frozenset(), tier="write")
+    assert not tiers_refuse_suggestion(frozenset({"outward"}), tier="outward")
+    assert tiers_refuse_suggestion(frozenset({"outward", "destructive"}), tier="outward")

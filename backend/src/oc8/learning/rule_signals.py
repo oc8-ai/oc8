@@ -37,6 +37,9 @@ What is NOT a signal (spec "What is not a signal"), and why:
   ranking, where outward hides it), or that the runtimes can also tier so
   (`catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`): no
   suggestion is ever made on it, and the suggestion path must refuse it too;
+- an outward call while `catalog.tool_tiers` is empty (the listing is cold or
+  does not hold the tool): outward ranks above destructive, so only a warm
+  listing shows whether the tool deletes (`catalog.tiers_refuse_suggestion`);
 - a call that is more than one own action at once: which one was approved?
 - rehearsals and temporary chats (`outcomes.teaches`): nothing is learnt
   from them;
@@ -84,10 +87,10 @@ from oc8.approvals.allow_rules import VIA as ALWAYS_ALLOW
 from oc8.db.session import tenant_session
 from oc8.guardrails.card_rule import LEARNABLE_SOURCES
 from oc8.guardrails.catalog import (
-    NO_SUGGESTION_TIERS,
     admin_frame_of,
     admin_rule_ids,
     deletes_or_irreversible,
+    tiers_refuse_suggestion,
     tool_tiers,
 )
 from oc8.guardrails.learned_rule import (
@@ -297,11 +300,12 @@ async def _record(
     if action_marker(pinned, key) != marker:
         return False
     tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
-    if tiers & NO_SUGGESTION_TIERS or await deletes_or_irreversible(
+    if tiers_refuse_suggestion(tiers, tier=key.tier) or await deletes_or_irreversible(
         db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
     ):
         # A tool that deletes or cannot be undone is never suggested for,
-        # whatever tier this call had, so none of its calls is counted.
+        # whatever tier this call had, so none of its calls is counted; nor
+        # an outward call while the listing is cold (it may hide a delete).
         return False
     rule_id, value, value_field = signal.rule_id, signal.value, signal.value_field
     if signal.hold == "condition":

@@ -66,10 +66,12 @@ person's own call. Accepting needs:
 - the suggestion still `open`, learning switched on for the agent and tenant
   (`learning_off`; an open row is kept, not superseded), and still fitting:
   the marker of the published rules is the row's, the tool neither deletes
-  nor can be tiered destructive or irreversible, an own action's tool still
-  has the row's tier, and a raised kindless bound's tool is still called at
-  that one tier only -- otherwise the row is superseded and the accept
-  refused as `stale` (the caller commits that supersede);
+  nor can be tiered destructive or irreversible, an outward row's tool has a
+  warm listing (`catalog.tiers_refuse_suggestion`: an empty `tool_tiers`
+  may hide a delete), an own action's tool still has the row's tier, and a
+  raised kindless bound's tool is still called at that one tier only --
+  otherwise the row is superseded and the accept refused as `stale` (the
+  caller commits that supersede);
 - for an `outward` suggestion the person's extra tick ("Der Agent schickt
   das dann ohne Rückfrage nach außen.", `outward_acknowledged`). It gates the
   accept only and is never stored as `risk_acknowledged`;
@@ -127,11 +129,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.guardrails.catalog import (
-    NO_SUGGESTION_TIERS,
     action_catalog,
     admin_frame_of,
     admin_rule_ids,
     deletes_or_irreversible,
+    tiers_refuse_suggestion,
     tool_tiers,
 )
 from oc8.guardrails.model import (
@@ -546,7 +548,7 @@ async def _still_fits(
         except ValueError:
             reason = "evidence"
         if reason is None and (
-            tiers & NO_SUGGESTION_TIERS
+            tiers_refuse_suggestion(tiers, tier=key.tier)
             or await deletes_or_irreversible(
                 db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
             )

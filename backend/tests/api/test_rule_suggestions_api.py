@@ -29,7 +29,15 @@ from oc8.main import create_app
 from oc8.notifications import delivery, service
 from tests.conftest import AppSessionFactory
 from tests.learning.helpers import Jobs
-from tests.learning.rule_fixtures import MAIL, Office, actor, held_card, held_run, office
+from tests.learning.rule_fixtures import (
+    MAIL,
+    Office,
+    actor,
+    held_card,
+    held_run,
+    office,
+    warm_listing,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -456,6 +464,7 @@ async def test_approver_memberships_are_read_once_per_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No lookup per approver and suggestion: one batched read per request."""
+    warm_listing(monkeypatch, "mail_draft", "mail_send")
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
     await _approve(app_session, o, _jobs, 5, tool="mail_send", tier="outward", compared=NO_VALUE)
@@ -509,8 +518,9 @@ async def test_a_bound_on_always_is_422(
 
 
 async def test_accept_outward_without_the_tick_is_422(
-    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    warm_listing(monkeypatch, "mail_send")
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 5, tool="mail_send", tier="outward", compared=NO_VALUE)
     row = await _open_one(app_session, o)

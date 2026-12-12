@@ -29,6 +29,7 @@ from tests.learning.rule_fixtures import (
     held_run,
     office,
     rule_set,
+    warm_listing,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -301,10 +302,27 @@ async def test_tiers_other_than_write_and_outward_are_no_signal(
 
 
 async def test_an_outward_hold_is_recorded_on_its_tier(
-    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    warm_listing(monkeypatch, "mail_send")
     *_, [row] = await _one_decision(app_session, _jobs, tool="mail_send", tier="outward")
     assert (row.tool, row.tier) == ("mail_send", "outward")
+
+
+async def test_an_outward_hold_with_a_cold_listing_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """The listing is cold in tests unless warmed: an outward tool's
+    annotations are unknown, and outward hides a delete."""
+    *_, rows = await _one_decision(app_session, _jobs, tool="mail_send", tier="outward")
+    assert rows == []
+
+
+async def test_a_write_hold_with_a_cold_listing_still_records_a_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    *_, [row] = await _one_decision(app_session, _jobs)
+    assert (row.tool, row.tier) == ("mail_draft", "write")
 
 
 @pytest.mark.parametrize(
@@ -712,8 +730,19 @@ async def test_the_prune_never_deletes_approval_cards(app_session: AppSessionFac
         ({"outward_tools": ["mail_send"]}, {"destructiveHint": True}, True),
         # The config alone decides with a cold listing.
         ({"outward_tools": ["mail_send"], "destructive_tools": ["mail_send"]}, None, False),
+        # The hint is unknown with a cold listing: an outward call counts not.
+        ({"outward_tools": ["mail_send"]}, {"destructiveHint": True}, False),
+        # Truthy, as `classify_tier` reads it.
+        ({"outward_tools": ["mail_send"]}, {"destructiveHint": 1}, True),
     ],
-    ids=["destructive_tools", "irreversible_tools", "destructive_hint", "cold_config"],
+    ids=[
+        "destructive_tools",
+        "irreversible_tools",
+        "destructive_hint",
+        "cold_config",
+        "cold_destructive_hint",
+        "truthy_destructive_hint",
+    ],
 )
 async def test_an_outward_tool_that_deletes_is_no_signal(
     app_session: AppSessionFactory,

@@ -28,6 +28,9 @@ decisions committing at once leave one open row; the partial unique index
    - the tool deletes or cannot be undone (`catalog.deletes_or_irreversible`,
      or `catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`), whatever
      tier the counted calls had;
+   - the key is outward and `catalog.tool_tiers` is empty (a cold or unknown
+     listing): outward hides a deleting tier that only a warm listing shows
+     (`catalog.tiers_refuse_suggestion`);
    - the published set is broken;
    - no pattern fits, or it no longer fits the rules (`suggestion_fits`:
      another rule of the person's names the action, the raised bound's rule
@@ -71,11 +74,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit.chain import append_event
 from oc8.guardrails.catalog import (
-    NO_SUGGESTION_TIERS,
     action_catalog,
     admin_frame_of,
     admin_rule_ids,
     deletes_or_irreversible,
+    tiers_refuse_suggestion,
     tool_tiers,
 )
 from oc8.guardrails.learned_rule import (
@@ -270,7 +273,7 @@ async def _proposal(
     if current.broken:
         return None
     tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
-    if tiers & NO_SUGGESTION_TIERS or await deletes_or_irreversible(
+    if tiers_refuse_suggestion(tiers, tier=key.tier) or await deletes_or_irreversible(
         db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
     ):
         return None

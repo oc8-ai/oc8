@@ -476,6 +476,16 @@ async def action_catalog(
 NO_SUGGESTION_TIERS: Final = frozenset({"destructive", "irreversible"})
 
 
+def tiers_refuse_suggestion(tiers: frozenset[str], *, tier: str) -> bool:
+    """Whether `tool_tiers` rules out learning at `tier` on the tool: a tier
+    of `NO_SUGGESTION_TIERS` is among them, or the key is outward and they
+    are empty (a cold or unknown listing). Outward ranks above destructive,
+    so an outward call can hide a deleting tool (`destructiveHint`) that
+    only a warm listing shows: fail closed. A write key keeps learning with
+    an empty set (kind-scoped only, `raise_targets` raises nothing)."""
+    return bool(tiers & NO_SUGGESTION_TIERS) or (tier == "outward" and not tiers)
+
+
 async def tool_tiers(
     db: AsyncSession, *, tenant_id: uuid.UUID, connection: str, tool: str
 ) -> frozenset[str]:
@@ -555,7 +565,8 @@ async def deletes_or_irreversible(
     for listed in warm_tools(row.id) or ():
         if str(_get(listed, "name")) == tool:
             annotations = _get(listed, "annotations")
-            return isinstance(annotations, Mapping) and annotations.get("destructiveHint") is True
+            # Truthy, as `classify_tier` reads it.
+            return isinstance(annotations, Mapping) and bool(annotations.get("destructiveHint"))
     return False
 
 
