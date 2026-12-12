@@ -1,4 +1,4 @@
-"""0173: the rule-signal and rule-suggestion tables, tenant-isolated by RLS;
+"""0174: the rule-signal and rule-suggestion tables, tenant-isolated by RLS;
 the open suggestion per action and tier is a unique partial index.
 Downgrading drops both."""
 
@@ -44,10 +44,10 @@ def _open_index(dsn: str) -> tuple[bool, str] | None:
     return None if row is None else (bool(row[0]), str(row[1]))
 
 
-def test_0173_upgrade_downgrade(pg_url: str) -> None:
+def test_0174_upgrade_downgrade(pg_url: str) -> None:
     dsn = pg_url.replace("+psycopg", "")
     cfg = _cfg()
-    command.downgrade(cfg, "0172")
+    command.downgrade(cfg, "0173")
     try:
         for table in _TABLES:
             assert _rls(dsn, table) is None
