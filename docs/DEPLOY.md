@@ -1089,7 +1089,8 @@ connections themselves.
     other rules, turn the learned rules into ordinary ones before rolling
     back: edit and publish each one by hand in "Was darf er?" on 0.69.0
     (an edit makes it `user`), or rewrite the origin in the agents and their
-    versions:
+    versions. Run as the database owner (the migrate role); `agent` and
+    `agent_version` are RLS tables:
 
     ```sql
     UPDATE agent SET guardrails = jsonb_set(guardrails, '{rules}', (

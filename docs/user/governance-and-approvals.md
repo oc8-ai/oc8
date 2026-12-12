@@ -211,7 +211,8 @@ by itself**: it changes nothing until someone who may edit the agent clicks
   someone rejected. If a rule of yours already holds these calls at a
   limit, the suggestion raises that limit instead, shown as old → new.
 - **What counts:** every approval and rejection of a held call, whoever
-  made it. Sending outward and changing are counted apart, so a suggestion
+  made it, except decisions made through the Copilot. Sending outward and
+  changing are counted apart, so a suggestion
   for changes never lets the agent send on its own. Deleting, irreversible
   actions, a **Nie**, admin limits and doubts are never suggested away.
   After you publish a change to the rules for that action, counting starts
@@ -317,8 +318,12 @@ budgets.
   action, record type, field, example id; never the values) and limited to 20
   per minute per agent.
 - **Rule suggestions** are never made for actions that delete or can't be
-  undone, for tools whose kind of action oc8 does not know yet, or where a
-  rule of yours covers a tool that both changes and sends.
+  undone, or where a rule of yours covers a tool that both changes and
+  sends. While oc8 does not know a tool's kind of action yet (its
+  connection has not listed its tools since the last restart), it raises
+  none of your limits and suggests nothing for sending outward; suggestions
+  for changes still appear as a new rule for changes only.
+- **Decisions made through the Copilot** don't count towards a suggestion.
 - **An "up to" rule from a suggestion** lets a call run without the limit
   when that call has no such amount at all, the same as a limit you write
   yourself.

@@ -322,6 +322,8 @@ value.
   temporary chats teach nothing (`outcomes.teaches`).
 - **Not a signal:**
   - a decision a personal "Immer erlauben" rule made (`via="always_allow"`);
+  - a decision made through the Copilot (`via="copilot"`): the model must
+    not manufacture the evidence that loosens rules;
   - the person's stage of a call a department decides afterwards (only the
     final stage counts, once per root card);
   - expired cards, flow approvals, decisions, budget incidents and any other
@@ -333,6 +335,9 @@ value.
     (`catalog.deletes_or_irreversible`: the config's destructive or
     irreversible tools, or a `destructiveHint`), or that the runtimes can
     tier so (`catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`);
+  - an outward call while `catalog.tool_tiers` is empty (a cold listing, or
+    one without the tool): outward ranks above destructive, so only a warm
+    listing shows a `destructiveHint` (`catalog.tiers_refuse_suggestion`);
   - holds a suggestion must not route around: doubt, a strict basic
     setting's hold, an admin limit, a skill threshold, the risk floor, a
     broken set, a web host's ask. Only plain holds (`LEARNABLE_SOURCES`:
@@ -391,11 +396,15 @@ committing at once leave one open row. A suggestion is `open`, `accepted`,
 after each new signal (in the signal job, in a SAVEPOINT) and
 `after_publish` at every publish (in the publish's transaction, in a
 SAVEPOINT; a failure never fails the publish). It makes no suggestion, and
-supersedes an open one, when the tool deletes or cannot be undone, the
+supersedes an open one, when the tool deletes or cannot be undone, the key
+is outward and `tool_tiers` is empty (`tiers_refuse_suggestion`), the
 published set is broken, no pattern fits or it no longer fits the rules
 (`suggestion_fits`), an own action's tool is not at the key's tier (an
 own-action scope carries no kind), a decline blocks it, or an accepted
-suggestion on the same marker still waits to be published. While learning
+suggestion on the same marker still waits to be published. Fresher evidence
+is written only to a row still open. A refresh racing a publish that has not
+committed yet can open a row on the old marker; the accept re-reads the
+marker and refuses it as `stale`. While learning
 is switched off, open suggestions are hidden on read, not superseded:
 switching it back on restores them.
 
@@ -431,7 +440,8 @@ row first, then the suggestion. Accepting needs:
 
 - the suggestion still `open`, learning on, and still fitting (the
   published marker is the row's, the tool's tiers unchanged in the ways
-  that matter). Otherwise the row is superseded and the accept refused as
+  that matter, and for an outward row a warm listing: an empty `tool_tiers`
+  is refused). Otherwise the row is superseded and the accept refused as
   `stale`; the route commits that supersede before answering 409;
 - for an `outward` suggestion, the person's tick ("Der Agent schickt das
   dann ohne Rückfrage nach außen.", request flag `acknowledgeOutward`). The
@@ -509,9 +519,13 @@ event, `agent.guardrail_setup_read` (`setup_audit.SETUP_READ_AUDIT`).
 - A kindless rule raised in place on a single-tier tool stays raised if the
   tool later gains a second tier (a rare catalog change). A publish then
   blocks further raises of it.
-- No suggestion is made for tools that delete or cannot be undone, for tools
-  whose annotations are unknown (a cold listing gives empty `tool_tiers`, so
-  nothing is raised in place), or for a kindless rule on a mixed-tier tool.
+- No suggestion is made for tools that delete or cannot be undone, or for a
+  kindless rule on a mixed-tier tool. While a tool's annotations are unknown
+  (a cold listing gives empty `tool_tiers`), nothing is raised in place and
+  outward calls give no signal, suggestion or accept; write-tier calls still
+  get kind-scoped suggestions. Outward suggestions appear only once the
+  connection's listing is warm in that process.
+- Decisions made through the Copilot are not counted.
 - A decided card older than the newest 100 cards of its status
   (`approvals.repo.DEFAULT_LIMIT`) cannot show the suggestion its decision
   reached; the agent-page banner still does.
