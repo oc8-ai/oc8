@@ -163,4 +163,15 @@ describe("Live timeline refetches are throttled per agent", () => {
     vi.advanceTimersByTime(LIVE_REFETCH_WINDOW_MS);
     expect(liveCalls()).toHaveLength(3);
   });
+
+  it("throttles per client: a second client's event is not swallowed by the first's window", () => {
+    // E.g. a logout and login within the window: the new client must still refetch.
+    const first = liveClient();
+    const second = liveClient();
+    applyEvent(first.qc, hidden(1));
+    applyEvent(second.qc, hidden(2));
+    vi.advanceTimersByTime(LIVE_REFETCH_WINDOW_MS);
+    expect(first.liveCalls()).toHaveLength(1);
+    expect(second.liveCalls()).toHaveLength(1);
+  });
 });

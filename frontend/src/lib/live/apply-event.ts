@@ -79,17 +79,25 @@ const agentLiveKey = (agentId: string) => ["chat", "live", agentId];
  *  shows announce every transition; one refetch per window serves them all,
  *  and the agent.status + run.status of one webhook start collapse into one. */
 export const LIVE_REFETCH_WINDOW_MS = 1_500;
-const liveRefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Pending refetch timers per QueryClient, then per agent: a second client
+ *  (a logout and login within the window) has windows of its own. */
+const liveRefetchTimers = new WeakMap<QueryClient, Map<string, ReturnType<typeof setTimeout>>>();
 
 /** Refetch the agent's Live timelines once the window has passed (trailing).
  *  A later event schedules the next window, so a run still unseen then is
  *  looked for again. */
 function refetchLiveSoon(qc: QueryClient, agentId: string): void {
-  if (liveRefetchTimers.has(agentId)) return;
-  liveRefetchTimers.set(
+  let timers = liveRefetchTimers.get(qc);
+  if (!timers) {
+    timers = new Map();
+    liveRefetchTimers.set(qc, timers);
+  }
+  if (timers.has(agentId)) return;
+  const own = timers;
+  own.set(
     agentId,
     setTimeout(() => {
-      liveRefetchTimers.delete(agentId);
+      own.delete(agentId);
       void qc.invalidateQueries({ queryKey: agentLiveKey(agentId) });
     }, LIVE_REFETCH_WINDOW_MS),
   );
