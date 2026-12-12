@@ -30,6 +30,21 @@ def test_strips_each_kind_of_note_and_everything_after_it() -> None:
     assert strip_internal_notes(TODO_NOTE) == ""
 
 
+def test_keeps_a_note_quoted_in_the_middle_of_an_answer() -> None:
+    """Only the notes at the very end are the harness's: an answer that quotes
+    one, or the start of one, and goes on is never cut there."""
+    quoted = (
+        'Im Lauf stand "[Note: this run ended with 2 todo item(s) still open" -- '
+        "das heißt, zwei Punkte waren offen.\n\nDanach habe ich beide erledigt."
+    )
+    assert strip_internal_notes(quoted) == quoted
+    whole = f"Vorher:\n\n{TODO_NOTE}\n\nUnd jetzt ist alles erledigt."
+    assert strip_internal_notes(whole) == whole
+    # A quote mid-answer survives while the real trailing note still goes.
+    assert strip_internal_notes(f"{quoted}\n\n{TODO_NOTE}") == quoted
+    assert strip_internal_notes(f"{whole}\n\n{TODO_NOTE}") == whole
+
+
 def test_leaves_an_answer_without_a_note_alone() -> None:
     for text in ("", "Plain answer.", "[Note: remember the meeting] is fine to say"):
         assert strip_internal_notes(text) == text

@@ -25,6 +25,17 @@ describe("withoutInternalNotes", () => {
     ).toBe(answer);
   });
 
+  it("keeps a note quoted in the middle of an answer", () => {
+    const quoted =
+      'Im Lauf stand "[Note: this run ended with 2 todo item(s) still open" – ' +
+      "das heißt, zwei Punkte waren offen.\n\nDanach habe ich beide erledigt.";
+    expect(withoutInternalNotes(quoted)).toBe(quoted);
+    const whole = `Vorher:\n\n${TODO_NOTE}\n\nUnd jetzt ist alles erledigt.`;
+    expect(withoutInternalNotes(whole)).toBe(whole);
+    expect(withoutInternalNotes(`${quoted}\n\n${TODO_NOTE}`)).toBe(quoted);
+    expect(withoutInternalNotes(`${whole}\n\n${TODO_NOTE}`)).toBe(whole);
+  });
+
   it("leaves an answer without a harness note alone", () => {
     for (const text of ["", "Plain.", "[Note: bring the contract] — your words"]) {
       expect(withoutInternalNotes(text)).toBe(text);

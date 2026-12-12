@@ -16,14 +16,27 @@ from __future__ import annotations
 
 import re
 
-# The notes are always appended last, after a blank line, so everything from
-# the first one to the end goes.
-_NOTE = re.compile(
-    r"\s*\[Note: (?:this run ended with |\d+ change\(s\) were not re-verified)[\s\S]*\Z"
+# Each note exactly as the harness writes it: a header, then for the two
+# "ended with" notes one "- " line per open item, closed by "]" at the end of
+# its last line. Item text may hold brackets of its own, so a note is matched
+# by its shape, never by bracket counting.
+_ITEMS = r"(?:\n- [^\n]*)*\]"
+_ONE_NOTE = (
+    r"\[Note: (?:"
+    r"this run ended with \d+ todo item\(s\) still open after "
+    rf"\d+ continuation attempt\(s\):{_ITEMS}"
+    r"|this run ended with required procedure steps still open after "
+    rf"\d+ continuation attempt\(s\):{_ITEMS}"
+    r"|\d+ change\(s\) were not re-verified: [^\n]*\]"
+    r")"
 )
+# Only notes that END the text go -- one or several, each on its own after a
+# blank line (or the whole text). A note quoted mid-answer, or text that only
+# starts like one, is the answer's and stays.
+_TRAILING_NOTES = re.compile(rf"(?:(?:\A|\s+){_ONE_NOTE})+\s*\Z")
 
 
 def strip_internal_notes(text: str) -> str:
     """`text` without the harness's trailing notes (unchanged when it has none)."""
-    match = _NOTE.search(text)
+    match = _TRAILING_NOTES.search(text)
     return text if match is None else text[: match.start()]
