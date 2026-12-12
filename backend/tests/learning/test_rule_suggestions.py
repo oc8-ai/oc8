@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -780,3 +780,57 @@ async def test_a_write_tool_with_a_cold_listing_still_gets_a_kind_scoped_suggest
     assert (row.tier, row.proposal["change"]) == ("write", "new_rule")
     proposal = Proposal("always", None, None, None, Evidence(5, 0, None, None, {}))
     assert learned_rule(rule_suggestions.suggestion_key(row), proposal).scope.kind == "write"
+
+
+async def test_a_decided_row_keeps_its_evidence(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An accept that commits between the refresh's read of the open row and
+    its evidence update: the decided row keeps what it was decided on."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    [first] = await _open(app_session, o)
+    real_rows = rule_suggestions._rows
+
+    async def _then_accepted(db: AsyncSession, key: Any, *where: Any) -> Any:
+        found = await real_rows(db, key, *where)
+        for row in found:
+            if row.state == "open":
+                await db.execute(
+                    update(m.RuleSuggestion)
+                    .where(m.RuleSuggestion.id == row.id)
+                    .values(state="accepted", published=False)
+                    .execution_options(synchronize_session=False)
+                )
+        return found
+
+    async with app_session(o.tenant) as db:
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        key = rule_suggestions.suggestion_key(first)
+        current = parse_guardrails(rule_set(), strict=False)
+        # Evidence of one more approval, counted under the published marker.
+        db.add(
+            m.RuleSignal(
+                id=uuid.uuid4(),
+                tenant_id=o.tenant,
+                agent_id=o.agent.id,
+                approval_id=uuid.uuid4(),
+                connection="email",
+                tool="mail_draft",
+                own_action="",
+                tier="write",
+                decision="approved",
+                hold="plain",
+                decided_by=o.approver,
+                marker=first.marker,
+                decided_at=first.created_at,
+            )
+        )
+        await db.flush()
+        monkeypatch.setattr(rule_suggestions, "_rows", _then_accepted)
+        kept = await rule_suggestions.refresh_suggestion(db, agent=agent, key=key, current=current)
+    assert kept is None
+    [row] = await _suggestions(app_session, o)
+    assert row.id == first.id and row.state == "accepted"
+    assert row.evidence == first.evidence

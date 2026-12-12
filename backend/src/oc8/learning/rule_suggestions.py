@@ -432,10 +432,15 @@ async def refresh_suggestion(
     on the published rules (module docstring); the open suggestion
     afterwards, or None. `current` is the caller's view of the published
     rules; they are read again under the lock, so a publish that committed
-    in between never opens a row on the old marker (no readable published
-    version: nothing is touched). With learning switched off nothing is
-    touched and None is returned. Raises on a database failure: the caller
-    runs it in a SAVEPOINT."""
+    before the lock never opens a row on the old marker (no readable
+    published version: nothing is touched). A publish still uncommitted
+    while this runs is not seen: the refresh can open a row on the old
+    marker, and its `after_publish` may have run before that row existed;
+    such a row is refused as `stale` at accept (`learned_rule._still_fits`
+    re-reads the marker) and superseded then, or by the next refresh. Only
+    an open row's evidence is updated; one decided meanwhile is left as it
+    is. With learning switched off nothing is touched and None is returned.
+    Raises on a database failure: the caller runs it in a SAVEPOINT."""
     from oc8.learning.calls import learning_switched_on
     from oc8.learning.rule_signals import version_rules
 
@@ -460,13 +465,21 @@ async def refresh_suggestion(
             and row.proposal == _proposal_json(proposal)
         ):
             # The same suggestion on fresher evidence: no audit, no notice.
-            await db.execute(
-                update(m.RuleSuggestion)
-                .where(m.RuleSuggestion.id == row.id)
-                .values(evidence=_evidence_json(proposal.evidence), updated_at=now)
-                .execution_options(synchronize_session=False)
-            )
+            updated = (
+                await db.execute(
+                    update(m.RuleSuggestion)
+                    .where(m.RuleSuggestion.id == row.id, m.RuleSuggestion.state == "open")
+                    .values(evidence=_evidence_json(proposal.evidence), updated_at=now)
+                    .returning(m.RuleSuggestion.id)
+                    .execution_options(synchronize_session=False)
+                )
+            ).scalar_one_or_none()
             await db.refresh(row)
+            if updated is None:
+                # Decided meanwhile: it keeps the evidence it was decided on.
+                if changed:
+                    announce_live(db, agent)
+                return None
             return row
         reason = "rules_changed" if row.marker != marker else "evidence"
         await supersede(db, row, reason=reason, now=now)
