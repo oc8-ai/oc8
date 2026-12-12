@@ -10,10 +10,12 @@ a paused agent by hand and it stays paused afterwards.
 Automatic starts ask `is_paused` and skip: a schedule moves on without firing
 (`last_skip_reason = "agent_paused"`, nothing caught up on resume), a webhook
 or an event is dropped, a Copilot follow-up is skipped, and a batch or flow
-stage is refused. Resuming clears a manual pause only; a budget pause stays
-until the budget allows the agent again (`oc8.metering.budget`). A person's
-pause always wins over the budget's: it takes a budget pause over, and the
-budget never overwrites it.
+stage is refused. A run one of them queued before the pause ends before it
+starts (`cancellation_kind = "agent_paused"`, `oc8.runtime.executor`).
+Resuming clears a manual pause only; a budget pause stays until the budget
+allows the agent again (`oc8.metering.budget`). A person's pause always wins
+over the budget's: it takes a budget pause over, and the budget never
+overwrites it.
 """
 
 from __future__ import annotations
@@ -38,6 +40,17 @@ BUDGET = "budget"
 #: `Trigger.last_skip_reason` of a fire skipped because its agent is paused.
 AGENT_PAUSED = "agent_paused"
 
+#: `AgentRun.source` values of runs nobody started by hand: a schedule, a
+#: webhook, an event, a delegation, a handoff, a batch row, a flow stage. A
+#: Copilot follow-up is a `chat` run carrying `followup` (`starts_automatically`).
+#: `manual`, `chat`, `decision` (a person's answer continues the work) and
+#: `rehearsal` (a person's test suite) are a person's.
+AUTOMATIC_SOURCES = frozenset(
+    {"cron", "event", "webhook", "delegation", "handoff", "batch", "flow"}
+)
+#: What a queued automatic run of a paused agent ends with (`cancellation_kind`).
+AGENT_PAUSED_OUTPUT = "Cancelled: the agent is paused"
+
 #: What a lifecycle action shows: `stop` stays a display value of its own but
 #: is a pause for automatic starts.
 _PAUSED_STATUS = {"pause": "paused", "stop": "stopped"}
@@ -55,6 +68,14 @@ def is_paused(agent: m.Agent) -> bool:
     were recorded. A plain "stopped" -- the status a new agent row starts
     with -- is not a pause."""
     return agent.pause_reason is not None or agent.status == "paused"
+
+
+def starts_automatically(run: m.AgentRun) -> bool:
+    """Whether `run` was queued by nothing a person did (`AUTOMATIC_SOURCES`,
+    or a Copilot follow-up turn)."""
+    if run.source in AUTOMATIC_SOURCES:
+        return True
+    return run.source == "chat" and isinstance((run.context or {}).get("followup"), dict)
 
 
 async def paused_agent_ids(db: AsyncSession, agent_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:

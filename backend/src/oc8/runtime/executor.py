@@ -27,6 +27,12 @@ from oc8.agent.rehearsal import (
     names_batch_row,
     rehearsed_batch,
 )
+from oc8.agents.pause import (
+    AGENT_PAUSED,
+    AGENT_PAUSED_OUTPUT,
+    is_paused,
+    starts_automatically,
+)
 from oc8.agents.versioning import resolve_version, resolved_payload
 from oc8.approvals.repo import DIRECT_ACCESS_ACTION
 from oc8.authz.pdp import frame_allows_key
@@ -407,6 +413,47 @@ async def _session_after_force(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
         sql_text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
     )
     return True
+
+
+#: The audit action written when a queued automatic run of a paused agent is
+#: ended before it starts.
+AGENT_PAUSED_ACTION: Final = "run.agent_paused"
+
+
+async def _has_started(db: AsyncSession, run_id: uuid.UUID) -> bool:
+    """Whether `run_id` has been running before -- a run parked on an approval
+    or a question and re-queued by the answer, rather than a fresh one."""
+    return (
+        await db.execute(
+            select(m.RunStateTransition.id)
+            .where(
+                m.RunStateTransition.run_id == run_id,
+                m.RunStateTransition.to_state == RunState.RUNNING.value,
+            )
+            .limit(1)
+        )
+    ).first() is not None
+
+
+async def _audit_paused_drop(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> None:
+    from oc8.audit.chain import append_event
+
+    await append_event(
+        db,
+        tenant_id=run.tenant_id,
+        actor_type="system",
+        actor_id=None,
+        category="run",
+        action=AGENT_PAUSED_ACTION,
+        resource={
+            "run_id": str(run.id),
+            "agent_id": str(agent.id),
+            "source": run.source,
+            "pause_reason": agent.pause_reason,
+        },
+        decision="deny",
+        reason=AGENT_PAUSED_OUTPUT,
+    )
 
 
 #: The audit action written when a forced stop had to roll the run's
@@ -1776,6 +1823,37 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     message=f"{agent.name}: {TENANT_INACTIVE_OUTPUT}",
                 )
                 logger.info("run %s interrupted before start (organisation not active)", run_id)
+                record_run_outcome(RunState.INTERRUPTED.value)
+                return
+
+            # Paused: nothing starts the agent automatically -- nor a run an
+            # automatic source queued before the pause (`oc8.agents.pause`).
+            # A run that already started and parked is re-queued by a
+            # person's answer, not by its source: it goes on. A person's own
+            # runs (manual, chat, a decision) run as before.
+            if (
+                is_paused(agent)
+                and starts_automatically(run)
+                and not await _has_started(db, run_id)
+            ):
+                await merge_context(
+                    db,
+                    run,
+                    {"cancellation_kind": AGENT_PAUSED, "output": AGENT_PAUSED_OUTPUT},
+                )
+                # Never over the pause: compare-and-set keeps it.
+                await settle_agent_status(db, agent, "idle")
+                await _end_queued_inputs(db, run, carry_over=False)
+                await repo.transition(run, RunState.INTERRUPTED)
+                await _audit_paused_drop(db, run, agent)
+                await record_activity(
+                    db,
+                    tenant_id=tenant_id,
+                    agent_id=agent.id,
+                    status="error",
+                    message=f"{agent.name}: {AGENT_PAUSED_OUTPUT}",
+                )
+                logger.info("run %s interrupted before start (agent paused)", run_id)
                 record_run_outcome(RunState.INTERRUPTED.value)
                 return
 

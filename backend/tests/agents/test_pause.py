@@ -490,3 +490,109 @@ async def test_a_persons_run_of_a_paused_agent_runs_and_it_stays_paused(
         assert run is not None and run.state == RunState.DONE.value
     agent = await _agent(app_session, tenant, agent_id)
     assert (agent.status, agent.pause_reason) == ("paused", "manual")
+
+
+# ----------------------------------------------- runs queued before the pause
+
+
+async def _queued_run_of_paused_agent(
+    app_session: AppSessionFactory, source: str, **context: Any
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A run queued (with `source`) while the agent was still free, then the pause."""
+    tenant = uuid.uuid4()
+    agent_id, (run_id,) = await _office_with_queued_runs(app_session, tenant, 1)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.source = source
+        run.context = {**run.context, **context}
+        await db.flush()
+    await _pause(app_session, tenant, agent_id)
+    return tenant, agent_id, run_id
+
+
+class _NeverRuntime:
+    async def execute(self, db: Any, **kw: Any) -> Any:
+        raise AssertionError("a queued automatic run of a paused agent must not start")
+
+
+@pytest.mark.parametrize("source", ["webhook", "cron", "event", "delegation", "handoff", "flow"])
+async def test_a_queued_automatic_run_of_a_paused_agent_ends_agent_paused(
+    app_session: AppSessionFactory, source: str
+) -> None:
+    tenant, agent_id, run_id = await _queued_run_of_paused_agent(app_session, source)
+    await asyncio.wait_for(
+        execute_run(_message(run_id, tenant), runtime=_NeverRuntime()),  # type: ignore[arg-type]
+        timeout=30,
+    )
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        assert run.state == RunState.INTERRUPTED.value
+        assert run.context["cancellation_kind"] == AGENT_PAUSED
+        paused_events = select(m.AuditEvent).where(m.AuditEvent.action == "run.agent_paused")
+        events = (await db.execute(paused_events)).scalars().all()
+        assert [e.resource["run_id"] for e in events] == [str(run_id)]
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")
+
+
+async def test_a_queued_copilot_followup_of_a_paused_agent_ends_agent_paused(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, _agent_id, run_id = await _queued_run_of_paused_agent(
+        app_session, "chat", followup={"trigger_id": str(uuid.uuid4())}
+    )
+    await asyncio.wait_for(
+        execute_run(_message(run_id, tenant), runtime=_NeverRuntime()),  # type: ignore[arg-type]
+        timeout=30,
+    )
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.context["cancellation_kind"] == AGENT_PAUSED
+
+
+@pytest.mark.parametrize("source", ["manual", "chat", "decision"])
+async def test_a_queued_persons_run_of_a_paused_agent_still_runs(
+    app_session: AppSessionFactory, source: str
+) -> None:
+    tenant, agent_id, run_id = await _queued_run_of_paused_agent(app_session, source)
+    runtime = _ThinkingRuntime()
+    runtime.release.set()
+    await asyncio.wait_for(execute_run(_message(run_id, tenant), runtime=runtime), timeout=30)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.state == RunState.DONE.value
+    agent = await _agent(app_session, tenant, agent_id)
+    assert (agent.status, agent.pause_reason) == ("paused", "manual")
+
+
+async def test_a_resumed_webhook_run_of_a_paused_agent_still_runs(
+    app_session: AppSessionFactory,
+) -> None:
+    """A run that already started and parked (an approval, a question) is
+    re-queued by a person's answer: that is not an automatic start."""
+    tenant, _agent_id, run_id = await _queued_run_of_paused_agent(app_session, "webhook")
+    async with app_session(tenant) as db:
+        now = dt.datetime.now(dt.UTC)
+        db.add_all(
+            [
+                m.RunStateTransition(
+                    tenant_id=tenant, run_id=run_id, from_state="queued", to_state="running", at=now
+                ),
+                m.RunStateTransition(
+                    tenant_id=tenant,
+                    run_id=run_id,
+                    from_state="waiting_for_approval",
+                    to_state="queued",
+                    at=now,
+                ),
+            ]
+        )
+        await db.flush()
+    runtime = _ThinkingRuntime()
+    runtime.release.set()
+    await asyncio.wait_for(execute_run(_message(run_id, tenant), runtime=runtime), timeout=30)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.state == RunState.DONE.value
