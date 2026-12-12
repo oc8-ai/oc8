@@ -592,3 +592,120 @@ async def test_a_kindless_bound_is_raised_only_on_a_single_tier_tool(
     assert row.proposal["change"] == "raise_bound"
     assert row.proposal["target"]["rule_id"] == "r-own"
     assert row.proposal["target"]["old_bound"] == "500"
+
+
+# -- fix round 1 ---------------------------------------------------------------
+
+
+def _tiers(*tiers: str) -> Any:
+    async def _fake(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset(tiers)
+
+    return _fake
+
+
+async def test_no_suggestion_when_the_tool_can_be_tiered_destructive(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 4, compared=NO_VALUE)
+    monkeypatch.setattr(rule_suggestions, "tool_tiers", _tiers("write", "destructive"))
+    await _approve(app_session, o, _jobs, compared=NO_VALUE)
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_an_open_suggestion_is_superseded_when_its_tool_turns_out_to_delete(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    [row] = await _open(app_session, o)
+    monkeypatch.setattr(rule_suggestions, "deletes_or_irreversible", _yes)
+    await _approve(app_session, o, _jobs, compared=NO_VALUE)
+    [gone] = await _suggestions(app_session, o)
+    assert gone.id == row.id and gone.state == "superseded"
+    [audit] = await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED)
+    assert audit.reason == "evidence"
+
+
+async def test_a_kindless_raise_is_superseded_when_the_tool_turns_mixed(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    listing = [SimpleNamespace(name="mail_draft", parameters={}, annotations=None)]
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
+    o = await _office(app_session, rule_set(_KINDLESS))
+    await _approve(app_session, o, _jobs, 3, source="condition", rule_id="r-own")
+    [row] = await _open(app_session, o)
+    assert row.proposal["change"] == "raise_bound"
+    # The tool can now also be called outward: raising the kindless bound
+    # would loosen those calls too.
+    monkeypatch.setattr(rule_suggestions, "tool_tiers", _tiers("write", "outward"))
+    await _approve(app_session, o, _jobs, source="condition", rule_id="r-own")
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+
+
+async def test_the_refresh_reads_the_published_rules_under_its_lock(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    [row] = await _open(app_session, o)
+    key = rule_suggestions.suggestion_key(row)
+    async with app_session(o.tenant) as db:
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        # A caller holding rules a publish has since replaced.
+        stale = parse_guardrails(rule_set(_WIDE), strict=False)
+        kept = await rule_suggestions.refresh_suggestion(db, agent=agent, key=key, current=stale)
+    assert kept is not None and kept.id == row.id
+    [still] = await _suggestions(app_session, o)
+    assert still.state == "open" and still.marker == row.marker
+
+
+async def test_a_refresh_after_a_missed_publish_supersedes_as_rules_changed(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    [row] = await _open(app_session, o)
+
+    async def _missed(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(rule_suggestions, "after_publish", _missed)
+    await _publish(app_session, o, rule_set(_WIDE))
+    assert [s.state for s in await _suggestions(app_session, o)] == ["open"]
+    await _approve(app_session, o, _jobs, compared=NO_VALUE)
+    [gone] = await _suggestions(app_session, o)
+    assert gone.id == row.id and gone.state == "superseded"
+    [audit] = await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED)
+    assert audit.reason == "rules_changed"
+
+
+async def test_an_accept_shaped_row_is_marked_published_and_never_superseded(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """Task 8's contract: the accept writes the row's accepted shape and
+    flushes before it publishes, in the same transaction."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    [row] = await _open(app_session, o)
+    key = rule_suggestions.suggestion_key(row)
+    rule = learned_rule(key, Proposal("always", None, None, None, Evidence(5, 0, None, None, {})))
+    async with app_session(o.tenant) as db:
+        suggestion = await db.get(m.RuleSuggestion, row.id)
+        agent = await db.get(m.Agent, o.agent.id)
+        assert suggestion is not None and agent is not None
+        suggestion.state = "accepted"
+        suggestion.rule_id = rule.id
+        suggestion.rule_hash = rule_hash(rule)
+        suggestion.published = False
+        await db.flush()
+        agent.guardrails = rule_set(rule.model_dump(mode="json", exclude_defaults=True))
+        await db.flush()
+        await publish_version(db, agent, origin="system")
+    [marked] = await _suggestions(app_session, o)
+    assert (marked.state, marked.published) == ("accepted", True)
+    assert await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED) == []

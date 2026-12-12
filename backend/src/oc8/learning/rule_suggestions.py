@@ -64,7 +64,7 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Final, cast
 
-from sqlalchemy import ColumnElement, select, text, update
+from sqlalchemy import ColumnElement, and_, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -402,16 +402,25 @@ async def refresh_suggestion(
     now: dt.datetime | None = None,
 ) -> m.RuleSuggestion | None:
     """Bring the action's open suggestion in step with its counted decisions
-    on `current`, the published rules (module docstring); the open
-    suggestion afterwards, or None. With learning switched off nothing is
+    on the published rules (module docstring); the open suggestion
+    afterwards, or None. `current` is the caller's view of the published
+    rules; they are read again under the lock, so a publish that committed
+    in between never opens a row on the old marker (no readable published
+    version: nothing is touched). With learning switched off nothing is
     touched and None is returned. Raises on a database failure: the caller
     runs it in a SAVEPOINT."""
     from oc8.learning.calls import learning_switched_on
+    from oc8.learning.rule_signals import version_rules
 
     if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
         return None
     now = now or dt.datetime.now(dt.UTC)
     await _lock(db, key)
+    await db.refresh(agent, ["current_version_id"])
+    published = await version_rules(db, agent, agent.current_version_id)
+    if published is None:
+        return None
+    current = published
     marker = action_marker(current, key)
     proposal = await _proposal(db, agent=agent, key=key, current=current, marker=marker, now=now)
     changed = False
@@ -432,7 +441,8 @@ async def refresh_suggestion(
             )
             await db.refresh(row)
             return row
-        await _supersede(db, row, reason="evidence", now=now)
+        reason = "rules_changed" if row.marker != marker else "evidence"
+        await _supersede(db, row, reason=reason, now=now)
         changed = True
     created = None
     if proposal is not None:
@@ -465,7 +475,13 @@ async def _after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str,
             select(m.RuleSuggestion)
             .where(
                 m.RuleSuggestion.agent_id == agent.id,
-                m.RuleSuggestion.state.in_(("open", "accepted")),
+                or_(
+                    m.RuleSuggestion.state == "open",
+                    and_(
+                        m.RuleSuggestion.state == "accepted",
+                        m.RuleSuggestion.published.is_not(True),
+                    ),
+                ),
             )
             .order_by(m.RuleSuggestion.created_at)
             .execution_options(populate_existing=True)
@@ -479,7 +495,7 @@ async def _after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str,
             if action_marker(gs, suggestion_key(row)) != row.marker:
                 await _supersede(db, row, reason="rules_changed", now=now)
                 changed = True
-        elif row.published is not True and (row.rule_id, row.rule_hash) in live:
+        elif (row.rule_id, row.rule_hash) in live:
             published.append(row.id)
     if published:
         await db.execute(
@@ -499,7 +515,18 @@ async def after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str, 
     suggestion whose action's marker moved (`reason` "rules_changed": its
     counts start afresh), and mark accepted ones whose rule this version puts
     in effect (`(rule_id, rule_hash)`) as published. In a SAVEPOINT: a
-    failure is logged and never fails the publish."""
+    failure is logged and never fails the publish.
+
+    A SAVEPOINT in the caller's transaction, against `learning.outcomes`'
+    advice, on purpose: the publish path's `after_commit` listeners all check
+    `in_nested_transaction()` (a released SAVEPOINT fires none of them early),
+    and a publish never shares its transaction with a run, flow or batch
+    transition whose hooks that advice protects.
+
+    An accept (Task 8) writes its row's `accepted` shape (`rule_id`,
+    `rule_hash`, `published=False`) and flushes before it publishes: the
+    supersede's open-guard then skips it, and this stays the only writer of
+    `published=True`."""
     await db.flush()
     try:
         async with db.begin_nested():
