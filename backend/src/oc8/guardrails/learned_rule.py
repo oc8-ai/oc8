@@ -1,9 +1,11 @@
-"""The rule a suggestion from approvals writes, and what it is judged by.
+"""The rule a suggestion from approvals writes, what it is judged by, and
+the person's accept or decline of it.
 
-Pure: no database, no I/O. Finding the pattern is `learning.rule_patterns`;
-this module turns a proposal into a rule on one action, says whether the
-rules on that action changed since the signals were counted, and which of
-the person's own bounds a suggestion may raise.
+The first part is pure (no database, no I/O). Finding the pattern is
+`learning.rule_patterns`; this module turns a proposal into a rule on one
+action, says whether the rules on that action changed since the signals were
+counted, and which of the person's own bounds a suggestion may raise. The
+last part (`accept_suggestion`, `decline_suggestion`) writes.
 
 Who gets what: a suggestion is per action, (agent, connection, tool, own
 action, tier) as an `ActionKey`, and only for the `write` and `outward`
@@ -55,26 +57,88 @@ could apply to it (its hash and acceptance) and the own action's signature.
 Signals count only while the marker of the published rules is the one they
 were recorded under, so a publish that changes the action starts the count
 afresh.
+
+Who gets what (`accept_suggestion`, `decline_suggestion`): only a person who
+may edit the agent (`card_rule.may_edit_agent`) accepts or declines;
+everybody else gets `NotEligible`. Nothing is ever applied without that
+person's own call. Accepting needs:
+
+- the suggestion still `open`, learning switched on for the agent and tenant
+  (`learning_off`; an open row is kept, not superseded), and still fitting:
+  the marker of the published rules is the row's, the tool neither deletes
+  nor can be tiered destructive or irreversible, an own action's tool still
+  has the row's tier, and a raised kindless bound's tool is still called at
+  that one tier only -- otherwise the row is superseded and the accept
+  refused as `stale` (the caller commits that supersede);
+- for an `outward` suggestion the person's extra tick ("Der Agent schickt
+  das dann ohne Rückfrage nach außen.", `outward_acknowledged`). It gates the
+  accept only and is never stored as `risk_acknowledged`;
+- a bound ("Grenze ändern") only on an "up to", any positive finite number,
+  above the suggested one too, stored as an int when integral.
+
+The write is its own path, not a save (`validate.parse_for_save` refuses the
+reserved origin `learned` on a new or changed rule), with the save's checks:
+a converted, readable working copy (`not_converted`, `unreadable`: neither
+is ever rewritten); no other rule of the person's naming the action
+(`rule_exists`); for a raise, the person's rule unchanged in the working copy
+(its hash) and still accepted (`stale` otherwise) and not admin-locked
+(`RuleRefused("admin_rule_locked")`); the rule's strict parse,
+`rule_misfits`, `own_action_problems` and `validate_for_agent`
+(`RuleRefused`); then the status upsert (`status.upsert_statuses`, which
+checks the rule as `check_rule` does). The row is marked `accepted` with the
+rule's id and hash and `published=False`, and flushed, before any publish:
+the publish's `rule_suggestions.after_publish` stays the only writer of
+`published=True` and never supersedes the row it is accepting. When the
+working copy had no other unpublished change and the person may publish,
+the version is published with the note `PUBLISH_NOTE` as the person's own
+change (`card_rule.publish_owners_change`, which also breaks another
+person's confirmation the rules loosen); otherwise the rule waits in the
+working copy, accepted and "noch nicht veröffentlicht". Every accept is
+audited (`AUDIT_ACCEPTED`).
+
+A decline (`AUDIT_DECLINED`) keeps the row with its pattern and bound: that
+is the stored decline `rule_patterns.blocked` reads, so the suggestion is not
+offered again, an "up to" only at a bound at least a factor of 2 away.
+Refusals raise `NotEligible`, `SuggestionRefused` or `RuleRefused` and write
+nothing, except the supersede of a `stale` row.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal
-from typing import Any, Final, Literal
+from decimal import Decimal, InvalidOperation
+from typing import Any, Final, Literal, cast
 
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.guardrails.catalog import (
+    NO_SUGGESTION_TIERS,
+    action_catalog,
+    admin_frame_of,
+    admin_rule_ids,
+    deletes_or_irreversible,
+    tool_tiers,
+)
 from oc8.guardrails.model import (
     FieldRef,
     GuardrailRule,
     GuardrailSet,
     RuleCondition,
     RuleScope,
+    own_action_problems,
+    parse_guardrails,
     rule_hash,
+    rule_misfits,
 )
-from oc8.learning.rule_patterns import Proposal, RaiseTarget
+from oc8.learning.rule_patterns import Evidence, Proposal, RaiseTarget
 
 ORIGIN: Final = "learned"
 UNDERSTOOD_AS: Final = "Aus Freigaben gelernt"
@@ -291,3 +355,386 @@ def suggestion_fits(
         and _governs_only_the_tier(r, key, tool_tiers)
         for r in gs.rules
     )
+
+
+# -- accept and decline (writes) ------------------------------------------------------
+
+AUDIT_ACCEPTED: Final = "agent.guardrails.suggestion_accepted"
+AUDIT_DECLINED: Final = "agent.guardrails.suggestion_declined"
+
+#: Why an accept or decline was refused (`SuggestionRefused.code`).
+REFUSAL_CODES: Final = frozenset(
+    {
+        "not_open",
+        "stale",
+        "learning_off",
+        "outward_not_acknowledged",
+        "bound_not_allowed",
+        "bound_invalid",
+        "rule_exists",
+        "not_converted",
+        "unreadable",
+    }
+)
+
+
+class SuggestionRefused(ValueError):
+    """An accept or decline refused: `code` (one of `REFUSAL_CODES`) names why."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        assert code in REFUSAL_CODES, code
+        super().__init__(detail or code)
+        self.code = code
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Accepted:
+    """What an accept wrote: the rule (the learned one, or the person's rule
+    with its bound raised), whether it was published, and on a raise the
+    bound old -> new."""
+
+    rule: GuardrailRule
+    published: bool
+    bound_change: tuple[Decimal, Decimal] | None
+
+
+def _plain(value: Decimal | None) -> str | None:
+    """A bound as a plain decimal for an audit: `1900`, never `1.9E+3` or
+    `1900.00`."""
+    if value is None:
+        return None
+    if value == value.to_integral_value():
+        return format(value.quantize(Decimal(1)), "f")
+    return format(value.normalize(), "f")
+
+
+def _target_of(row: m.RuleSuggestion) -> RaiseTarget | None:
+    """The bound a raise suggestion raises, as its row stores it. Raises
+    ValueError when the stored proposal is not readable."""
+    proposal = row.proposal if isinstance(row.proposal, Mapping) else {}
+    raw = proposal.get("target")
+    if raw is None:
+        return None
+    try:
+        return RaiseTarget(
+            rule_id=str(raw["rule_id"]),
+            rule_hash=str(raw["rule_hash"]),
+            condition=int(raw["condition"]),
+            old_bound=Decimal(str(raw["old_bound"])),
+            field=dict(proposal.get("field") or {}),
+        )
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise ValueError("the suggestion's raise target is not readable") from exc
+
+
+def _proposal_of(row: m.RuleSuggestion) -> Proposal:
+    """The row's proposal, enough for `learned_rule` (the evidence counts
+    only; no values, no approvers)."""
+    proposal = row.proposal if isinstance(row.proposal, Mapping) else {}
+    field = proposal.get("field")
+    return Proposal(
+        pattern=cast(Any, row.pattern),
+        bound=row.bound,
+        field=dict(field) if isinstance(field, Mapping) else None,
+        target=None,
+        evidence=Evidence(
+            approved=int((row.evidence or {}).get("approved") or 0),
+            rejected=int((row.evidence or {}).get("rejected") or 0),
+            highest_approved=None,
+            lowest_rejected=None,
+            approvers={},
+        ),
+    )
+
+
+def _shown(row: m.RuleSuggestion) -> dict[str, int]:
+    """The counts the person was shown: never names or values."""
+    evidence = row.evidence or {}
+    return {
+        "approved": int(evidence.get("approved") or 0),
+        "rejected": int(evidence.get("rejected") or 0),
+    }
+
+
+async def _decidable(
+    db: AsyncSession,
+    *,
+    suggestion_id: uuid.UUID,
+    agent: m.Agent,
+    member_id: uuid.UUID,
+    token_role: str | None,
+) -> tuple[m.RuleSuggestion, m.Agent]:
+    """The suggestion row and then the agent row, both locked until the
+    transaction ends; raises `NotEligible` unless the member may edit the
+    agent, `SuggestionRefused("not_open")` unless the row is the agent's and
+    open."""
+    from oc8.approvals.allow_rules import NotEligible
+    from oc8.guardrails.card_rule import may_edit_agent
+
+    row = (
+        await db.execute(
+            select(m.RuleSuggestion)
+            .where(m.RuleSuggestion.id == suggestion_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    locked = (
+        await db.execute(
+            select(m.Agent)
+            .where(m.Agent.id == agent.id, m.Agent.tenant_id == agent.tenant_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if locked is None or not await may_edit_agent(
+        db, member_id=member_id, agent=locked, token_role=token_role
+    ):
+        raise NotEligible("only someone who may edit the agent decides its suggestions")
+    if (
+        row is None
+        or row.agent_id != locked.id
+        or row.tenant_id != locked.tenant_id
+        or row.state != "open"
+    ):
+        raise SuggestionRefused("not_open")
+    return row, locked
+
+
+async def _still_fits(
+    db: AsyncSession, row: m.RuleSuggestion, agent: m.Agent, key: ActionKey
+) -> RaiseTarget | None:
+    """The row's raise target (None for a new rule) when the suggestion still
+    fits the published rules and the tool (module docstring); otherwise the
+    row is superseded and `SuggestionRefused("stale")` raised."""
+    from oc8.learning.rule_signals import version_rules
+    from oc8.learning.rule_suggestions import catalog_tier, supersede
+
+    published = await version_rules(db, agent, agent.current_version_id)
+    reason: str | None = None
+    target: RaiseTarget | None = None
+    if published is None or action_marker(published, key) != row.marker:
+        reason = "rules_changed"
+    else:
+        tenant_id = agent.tenant_id
+        tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
+        try:
+            target = _target_of(row)
+        except ValueError:
+            reason = "evidence"
+        if reason is None and (
+            tiers & NO_SUGGESTION_TIERS
+            or await deletes_or_irreversible(
+                db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
+            )
+            or (key.own_action is not None and await catalog_tier(db, agent, key) != key.tier)
+            or (
+                target is not None
+                and not any(
+                    r.id == target.rule_id
+                    and rule_hash(r) == target.rule_hash
+                    and _governs_only_the_tier(r, key, tiers)
+                    for r in published.rules
+                )
+            )
+        ):
+            reason = "evidence"
+    if reason is not None:
+        await supersede(db, row, reason=reason, now=dt.datetime.now(dt.UTC))
+        raise SuggestionRefused("stale")
+    return target
+
+
+async def accept_suggestion(
+    db: AsyncSession,
+    *,
+    suggestion_id: uuid.UUID,
+    agent: m.Agent,
+    member_id: uuid.UUID,
+    token_role: str | None = None,
+    may_publish: bool = False,
+    bound: Decimal | None = None,
+    outward_acknowledged: bool = False,
+) -> Accepted:
+    """Accept the suggestion for `agent` as `member_id`, in the caller's
+    transaction; see the module docstring. `may_publish`: they hold
+    `agent_version:publish` for the agent's department; `bound`: "Grenze
+    ändern"; `outward_acknowledged`: the extra tick on an outward one.
+    Raises `NotEligible`, `SuggestionRefused` or `validate.RuleRefused` and
+    writes nothing then (a `stale` row is superseded)."""
+    from oc8.agents.versioning import draft_status
+    from oc8.audit import append_event
+    from oc8.guardrails.card_rule import publish_owners_change
+    from oc8.guardrails.legacy import guardrails_json
+    from oc8.guardrails.status import schedule_refresh, upsert_statuses
+    from oc8.guardrails.validate import RuleRefused, validate_for_agent
+    from oc8.learning.calls import learning_switched_on
+    from oc8.learning.rule_suggestions import suggestion_key
+
+    row, agent = await _decidable(
+        db, suggestion_id=suggestion_id, agent=agent, member_id=member_id, token_role=token_role
+    )
+    key = suggestion_key(row)
+    if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
+        raise SuggestionRefused("learning_off")
+    target = await _still_fits(db, row, agent, key)
+    if key.tier == "outward" and not outward_acknowledged:
+        raise SuggestionRefused("outward_not_acknowledged")
+    if bound is not None:
+        if row.pattern != "up_to":
+            raise SuggestionRefused("bound_not_allowed")
+        if not bound.is_finite() or bound <= 0:
+            raise SuggestionRefused("bound_invalid")
+    if not agent.guardrails:
+        # Rules from before 0164 (`guardrails_of` derives them): writing a set
+        # over them would drop what they hold.
+        raise SuggestionRefused("not_converted")
+    stored = parse_guardrails(agent.guardrails, strict=False)
+    if stored.broken:
+        # Rewriting a broken set would persist what lenient parsing dropped.
+        raise SuggestionRefused("unreadable")
+    own = learned_rule_id(key)
+    allowed = {own} if target is None else {own, target.rule_id}
+    if any(names_action(r, key) and r.id not in allowed for r in stored.rules):
+        raise SuggestionRefused("rule_exists")
+    limit = bound if bound is not None else row.bound
+    bound_change: tuple[Decimal, Decimal] | None = None
+    if target is not None:
+        person = next((r for r in stored.rules if r.id == target.rule_id), None)
+        if person is None or rule_hash(person) != target.rule_hash or not person.accepted:
+            raise SuggestionRefused("stale", "the bound's rule changed in the working copy")
+        dept = await db.get(m.Department, agent.department_id)
+        if person.id in admin_rule_ids(stored, admin_frame_of(dept)):
+            index = stored.rules.index(person)
+            raise RuleRefused("admin_rule_locked", index, person.id)
+        if limit is None:
+            raise SuggestionRefused("stale", "a raise needs its bound")
+        rule = with_raised_bound(person, target, limit)
+        rules = [rule if r.id == rule.id else r for r in stored.rules]
+        bound_change = (target.old_bound, limit)
+    else:
+        try:
+            rule = learned_rule(key, _proposal_of(row), bound=bound)
+        except ValueError as exc:
+            raise SuggestionRefused("stale", str(exc)) from exc
+        rules = [r for r in stored.rules if r.id != rule.id] + [rule]
+    after = stored.model_copy(update={"rules": rules})
+    index = next(i for i, r in enumerate(after.rules) if r.id == rule.id)
+    # The checks `parse_for_save` runs on a new or changed rule.
+    try:
+        GuardrailRule.model_validate(rule.model_dump(mode="json"))
+    except ValidationError as exc:
+        raise RuleRefused("invalid_rule", index, str(exc)) from exc
+    problems = rule_misfits(rule)
+    if problems:
+        raise RuleRefused("invalid_rule", index, "; ".join(problems))
+    dangling = own_action_problems(after.model_copy(update={"rules": [rule]}))
+    if dangling:
+        raise RuleRefused("unknown_own_action", index, "; ".join(dangling))
+    await validate_for_agent(db, agent, after)
+
+    # Read now: a refused publish rolls its savepoint back and expires the rows.
+    agent_id, tenant_id = agent.id, agent.tenant_id
+    digest = rule_hash(rule)
+    clean = not (await draft_status(db, agent)).dirty
+    agent.guardrails = guardrails_json(after)
+    catalog = await action_catalog(db, tenant_id=tenant_id, connections=[key.connection])
+    await upsert_statuses(db, agent=agent, gs=after, catalog=catalog)
+    now = dt.datetime.now(dt.UTC)
+    resource: dict[str, Any] = {
+        "agent_id": str(agent_id),
+        "suggestion_id": str(row.id),
+        "rule_id": rule.id,
+        "rule_hash": digest,
+        "connection": key.connection,
+        "tool": key.tool,
+        "own_action": key.own_action,
+        "tier": key.tier,
+        "pattern": row.pattern,
+        "change": "raise_bound" if target is not None else "new_rule",
+        "bound": {
+            "suggested": _plain(row.bound),
+            "before": _plain(target.old_bound) if target is not None else None,
+            "after": _plain(limit) if row.pattern == "up_to" else None,
+        },
+        "shown": _shown(row),
+    }
+    # The accepted shape first: the publish's `after_publish` then marks it
+    # published and never supersedes it.
+    row.state = "accepted"
+    row.decided_by = member_id
+    row.decided_at = now
+    row.rule_id = rule.id
+    row.rule_hash = digest
+    row.published = False
+    row.updated_at = now
+    await db.flush()
+    published = (
+        clean
+        and may_publish
+        and await publish_owners_change(db, agent, member_id, note=PUBLISH_NOTE)
+    )
+    member = await db.get(m.OrgMember, member_id)
+    await append_event(
+        db,
+        tenant_id=tenant_id,
+        actor_type="operator",
+        actor_id=member_id,
+        category="authz",
+        action=AUDIT_ACCEPTED,
+        resource={
+            **resource,
+            "published": published,
+            "by": member.subject if member is not None else None,
+        },
+    )
+    schedule_refresh(tenant_id, agent_id, db=db)
+    return Accepted(rule=rule, published=published, bound_change=bound_change)
+
+
+async def decline_suggestion(
+    db: AsyncSession,
+    *,
+    suggestion_id: uuid.UUID,
+    agent: m.Agent,
+    member_id: uuid.UUID,
+    token_role: str | None = None,
+) -> m.RuleSuggestion:
+    """Decline the suggestion for `agent` as `member_id`, in the caller's
+    transaction: the row keeps its pattern and bound, which is the stored
+    decline (module docstring), and is audited. Raises `NotEligible` or
+    `SuggestionRefused("not_open")` and writes nothing then."""
+    from oc8.audit import append_event
+
+    row, agent = await _decidable(
+        db, suggestion_id=suggestion_id, agent=agent, member_id=member_id, token_role=token_role
+    )
+    now = dt.datetime.now(dt.UTC)
+    row.state = "declined"
+    row.decided_by = member_id
+    row.decided_at = now
+    row.updated_at = now
+    await db.flush()
+    member = await db.get(m.OrgMember, member_id)
+    await append_event(
+        db,
+        tenant_id=agent.tenant_id,
+        actor_type="operator",
+        actor_id=member_id,
+        category="authz",
+        action=AUDIT_DECLINED,
+        resource={
+            "agent_id": str(agent.id),
+            "suggestion_id": str(row.id),
+            "connection": row.connection,
+            "tool": row.tool,
+            "own_action": row.own_action or None,
+            "tier": row.tier,
+            "pattern": row.pattern,
+            "bound": _plain(row.bound),
+            "shown": _shown(row),
+            "by": member.subject if member is not None else None,
+        },
+    )
+    return row

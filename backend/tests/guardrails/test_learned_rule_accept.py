@@ -1,0 +1,705 @@
+"""Accepting and declining a rule suggestion (`guardrails.learned_rule`):
+only a person who may edit the agent decides, the accept runs the save's
+checks and publishes as their own change, and a decline is stored so it does
+not come back."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agents.versioning import publish_version
+from oc8.approvals import decide_approval
+from oc8.approvals.allow_rules import NotEligible
+from oc8.guardrails import learned_rule
+from oc8.guardrails.card_rule import rule_published
+from oc8.guardrails.learned_rule import (
+    AUDIT_ACCEPTED,
+    AUDIT_DECLINED,
+    PUBLISH_NOTE,
+    SuggestionRefused,
+    accept_suggestion,
+    decline_suggestion,
+    learned_rule_id,
+)
+from oc8.guardrails.model import parse_guardrails, rule_hash
+from oc8.guardrails.validate import RuleRefused
+from oc8.learning import rule_suggestions
+from oc8.notifications import delivery, service
+from tests.conftest import AppSessionFactory
+from tests.learning.helpers import Jobs
+from tests.learning.rule_fixtures import Office, actor, held_card, held_run, office, rule_set
+
+pytestmark = pytest.mark.asyncio
+
+#: A card compared on nothing: its decisions can only make "always".
+NO_VALUE: dict[str, Any] = {}
+
+_R1: dict[str, Any] = {
+    "id": "r1",
+    "scope": {"connection": "email", "tool": "mail_draft", "kind": "write"},
+    "state": None,
+    "accepted": True,
+    "conditions": [
+        {
+            "field": {"source": "capa", "key": "value_eur"},
+            "type": "number",
+            "op": "gt",
+            "value": 500,
+            "then": "approval",
+        }
+    ],
+}
+
+#: A rule on the whole connection: bears on the action without naming it.
+_WIDE: dict[str, Any] = {
+    "id": "r-wide",
+    "scope": {"connection": "email"},
+    "state": "approval",
+    "accepted": True,
+}
+
+
+@pytest.fixture(autouse=True)
+def _jobs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Jobs]:
+    jobs = Jobs()
+    monkeypatch.setattr("oc8.learning.background._spawn", jobs)
+    monkeypatch.setattr("oc8.learning.reflect.schedule_reflection", lambda **_: None)
+    monkeypatch.setattr("oc8.learning.reflect.schedule_success_check", lambda **_: None)
+    yield jobs
+
+
+@pytest.fixture(autouse=True)
+async def _delivered(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    async def _fake(**_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(delivery, "deliver", _fake)
+    yield
+    while service._background_tasks:
+        await asyncio.gather(*list(service._background_tasks), return_exceptions=True)
+
+
+@pytest.fixture(autouse=True)
+def _bus(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Bus:
+        async def publish_event(self, *_: Any, **__: Any) -> None:
+            return None
+
+    monkeypatch.setattr(rule_suggestions, "get_event_bus", lambda: _Bus())
+
+
+async def _office(
+    app_session: AppSessionFactory, guardrails: dict[str, Any] | None = None
+) -> Office:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        return await office(db, tenant, guardrails)
+
+
+async def _approve(
+    app_session: AppSessionFactory, o: Office, jobs: Jobs, n: int = 1, **card: Any
+) -> None:
+    async with app_session(o.tenant) as db:
+        for _ in range(n):
+            row = await held_card(db, o, await held_run(db, o), **card)
+            await decide_approval(
+                db, row, decision="approve", tenant_id=o.tenant, actor=await actor(db, o)
+            )
+    await jobs.run_all()
+
+
+async def _suggestions(app_session: AppSessionFactory, o: Office) -> list[m.RuleSuggestion]:
+    async with app_session(o.tenant) as db:
+        return list(
+            (
+                await db.execute(select(m.RuleSuggestion).order_by(m.RuleSuggestion.created_at))
+            ).scalars()
+        )
+
+
+async def _open_one(app_session: AppSessionFactory, o: Office) -> m.RuleSuggestion:
+    [row] = [s for s in await _suggestions(app_session, o) if s.state == "open"]
+    return row
+
+
+async def _events(app_session: AppSessionFactory, o: Office, action: str) -> list[m.AuditEvent]:
+    async with app_session(o.tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.AuditEvent)
+                    .where(m.AuditEvent.action == action)
+                    .order_by(m.AuditEvent.seq)
+                )
+            ).scalars()
+        )
+
+
+async def _agent(db: AsyncSession, o: Office) -> m.Agent:
+    agent = await db.get(m.Agent, o.agent.id)
+    assert agent is not None
+    return agent
+
+
+async def _version_no(db: AsyncSession, agent_id: uuid.UUID) -> int:
+    no = (
+        await db.execute(
+            select(func.max(m.AgentVersion.version_no)).where(m.AgentVersion.agent_id == agent_id)
+        )
+    ).scalar()
+    return int(no or 0)
+
+
+async def _accept(
+    app_session: AppSessionFactory,
+    o: Office,
+    row: m.RuleSuggestion,
+    *,
+    member: uuid.UUID | None = None,
+    role: str = "org_admin",
+    **kwargs: Any,
+) -> learned_rule.Accepted:
+    async with app_session(o.tenant) as db:
+        return await accept_suggestion(
+            db,
+            suggestion_id=row.id,
+            agent=await _agent(db, o),
+            member_id=member or o.editor,
+            token_role=role,
+            **kwargs,
+        )
+
+
+async def _refused(
+    app_session: AppSessionFactory, o: Office, row: m.RuleSuggestion, **kwargs: Any
+) -> str:
+    """The code of the accept's refusal; the session commits afterwards, so
+    what the refusal wrote (a supersede) is kept as the route keeps it."""
+    async with app_session(o.tenant) as db:
+        with pytest.raises(SuggestionRefused) as info:
+            await accept_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+                **kwargs,
+            )
+    return info.value.code
+
+
+async def _stored(app_session: AppSessionFactory, o: Office) -> dict[str, Any]:
+    async with app_session(o.tenant) as db:
+        return dict((await _agent(db, o)).guardrails or {})
+
+
+async def _miss_publish_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _missed(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(rule_suggestions, "after_publish", _missed)
+
+
+# -- accept ---------------------------------------------------------------------------
+
+
+async def test_accept_adds_a_learned_rule_and_publishes(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        before = await _version_no(db, o.agent.id)
+
+    accepted = await _accept(app_session, o, row, may_publish=True)
+
+    rule = accepted.rule
+    assert rule.origin == "learned" and rule.accepted and rule.state == "auto"
+    assert rule.id == learned_rule_id(rule_suggestions.suggestion_key(row))
+    assert not rule.risk_acknowledged
+    assert accepted.published is True and accepted.bound_change is None
+    async with app_session(o.tenant) as db:
+        agent = await _agent(db, o)
+        assert await _version_no(db, agent.id) == before + 1
+        version = await db.get(m.AgentVersion, agent.current_version_id)
+        assert version is not None and version.note == PUBLISH_NOTE == "Vorschlag aus Freigaben"
+        assert version.published_by == o.editor
+        assert await rule_published(db, agent.id, rule)
+        status = (
+            await db.execute(
+                select(m.AgentGuardrailRuleStatus).where(
+                    m.AgentGuardrailRuleStatus.rule_id == rule.id
+                )
+            )
+        ).scalar_one()
+        assert status.rule_hash == rule_hash(rule)
+    [done] = await _suggestions(app_session, o)
+    assert (done.state, done.published) == ("accepted", True)
+    assert (done.rule_id, done.rule_hash) == (rule.id, rule_hash(rule))
+    assert done.decided_by == o.editor and done.decided_at is not None
+    # Exactly one accept audit, and its own publish never superseded it.
+    [audit] = await _events(app_session, o, AUDIT_ACCEPTED)
+    assert audit.resource["rule_hash"] == rule_hash(rule)
+    assert audit.resource["suggestion_id"] == str(row.id)
+    assert audit.resource["published"] is True and audit.resource["change"] == "new_rule"
+    assert audit.resource["shown"] == {"approved": 5, "rejected": 0}
+    assert audit.resource["by"] == "ed"
+    assert await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED) == []
+
+
+async def test_accept_waits_in_the_working_copy_when_the_draft_is_dirty(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        agent = await _agent(db, o)
+        before = await _version_no(db, agent.id)
+        agent.mission = "Antworte freundlich."
+        await db.flush()
+        accepted = await accept_suggestion(
+            db,
+            suggestion_id=row.id,
+            agent=agent,
+            member_id=o.editor,
+            token_role="org_admin",
+            may_publish=True,
+        )
+        assert accepted.published is False
+        assert await _version_no(db, agent.id) == before
+        assert not await rule_published(db, agent.id, accepted.rule)
+        stored = parse_guardrails(agent.guardrails, strict=False)
+        assert accepted.rule.id in {r.id for r in stored.rules}
+    [done] = await _suggestions(app_session, o)
+    assert (done.state, done.published) == ("accepted", False)
+    [audit] = await _events(app_session, o, AUDIT_ACCEPTED)
+    assert audit.resource["published"] is False
+
+
+async def test_accept_waits_without_the_publish_right(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        before = await _version_no(db, o.agent.id)
+    accepted = await _accept(app_session, o, row)
+    assert accepted.published is False
+    async with app_session(o.tenant) as db:
+        assert await _version_no(db, o.agent.id) == before
+    [done] = await _suggestions(app_session, o)
+    assert (done.state, done.published) == ("accepted", False)
+
+
+async def _raise_suggestion(app_session: AppSessionFactory, jobs: Jobs) -> tuple[Office, Any]:
+    o = await _office(app_session, rule_set(_R1))
+    await _approve(app_session, o, jobs, 3, source="condition", rule_id="r1")
+    row = await _open_one(app_session, o)
+    assert row.proposal["change"] == "raise_bound" and row.bound == Decimal("1900")
+    return o, row
+
+
+async def test_accept_raises_the_persons_bound_old_to_new(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o, row = await _raise_suggestion(app_session, _jobs)
+    accepted = await _accept(app_session, o, row, may_publish=True)
+    rule = accepted.rule
+    assert rule.id == "r1" and rule.origin == "user"
+    assert rule.conditions[0].value == 1900 and isinstance(rule.conditions[0].value, int)
+    assert accepted.bound_change == (Decimal(500), Decimal(1900))
+    stored = parse_guardrails(await _stored(app_session, o), strict=False)
+    assert [r.id for r in stored.rules] == ["r1"]
+    [audit] = await _events(app_session, o, AUDIT_ACCEPTED)
+    assert audit.resource["change"] == "raise_bound"
+    assert audit.resource["bound"] == {"suggested": "1900", "before": "500", "after": "1900"}
+    [done] = await _suggestions(app_session, o)
+    assert (done.state, done.published) == ("accepted", True)
+
+
+async def test_grenze_aendern_accepts_any_bound(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 3)
+    row = await _open_one(app_session, o)
+    assert row.pattern == "up_to" and row.bound == Decimal("1900")
+    accepted = await _accept(app_session, o, row, bound=Decimal("5000.00"))
+    value = accepted.rule.conditions[0].value
+    assert value == 5000 and isinstance(value, int)
+    [audit] = await _events(app_session, o, AUDIT_ACCEPTED)
+    assert audit.resource["bound"] == {"suggested": "1900", "before": None, "after": "5000"}
+
+
+async def test_a_bound_on_an_always_suggestion_is_refused(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    assert await _refused(app_session, o, row, bound=Decimal(100)) == "bound_not_allowed"
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+@pytest.mark.parametrize("bound", [Decimal(0), Decimal(-1), Decimal("Infinity"), Decimal("NaN")])
+async def test_a_non_positive_bound_is_refused(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, bound: Decimal
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 3)
+    row = await _open_one(app_session, o)
+    assert await _refused(app_session, o, row, bound=bound) == "bound_invalid"
+    assert await _stored(app_session, o) == rule_set()
+
+
+async def test_outward_needs_the_extra_tick(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, tool="mail_send", tier="outward", compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    assert row.tier == "outward"
+    assert await _refused(app_session, o, row) == "outward_not_acknowledged"
+    assert await _stored(app_session, o) == rule_set()
+    accepted = await _accept(app_session, o, row, outward_acknowledged=True)
+    assert accepted.rule.scope.kind == "outward"
+    # A gate for the learning only: never stored as the risk tick.
+    assert accepted.rule.risk_acknowledged is False
+    stored = parse_guardrails(await _stored(app_session, o), strict=False)
+    assert [r.risk_acknowledged for r in stored.rules] == [False]
+
+
+async def test_only_an_editor_may_accept_or_decline(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        with pytest.raises(NotEligible):
+            await accept_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.approver,
+                token_role="member",
+                may_publish=True,
+            )
+        with pytest.raises(NotEligible):
+            await decline_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.approver,
+                token_role="member",
+            )
+    assert await _stored(app_session, o) == rule_set()
+    assert (await _open_one(app_session, o)).id == row.id
+    assert await _events(app_session, o, AUDIT_ACCEPTED) == []
+    assert await _events(app_session, o, AUDIT_DECLINED) == []
+
+
+async def test_a_stale_suggestion_is_refused_and_superseded(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    # A publish whose hook missed the row: it is still open on the old marker.
+    await _miss_publish_hook(monkeypatch)
+    async with app_session(o.tenant) as db:
+        agent = await _agent(db, o)
+        agent.guardrails = rule_set(_WIDE)
+        await db.flush()
+        await publish_version(db, agent, origin="system")
+    assert (await _open_one(app_session, o)).id == row.id
+
+    assert await _refused(app_session, o, row) == "stale"
+
+    [gone] = await _suggestions(app_session, o)
+    assert gone.state == "superseded"
+    assert await _stored(app_session, o) == rule_set(_WIDE)
+    [audit] = await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED)
+    assert audit.reason == "rules_changed"
+
+
+async def test_a_tool_that_now_deletes_makes_the_suggestion_stale(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+
+    async def _yes(*_: Any, **__: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(learned_rule, "deletes_or_irreversible", _yes)
+    assert await _refused(app_session, o, row) == "stale"
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+    assert await _stored(app_session, o) == rule_set()
+
+
+async def test_a_tool_that_can_be_tiered_destructive_makes_the_suggestion_stale(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+
+    async def _tiers(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset({"write", "destructive"})
+
+    monkeypatch.setattr(learned_rule, "tool_tiers", _tiers)
+    assert await _refused(app_session, o, row) == "stale"
+    assert await _stored(app_session, o) == rule_set()
+
+
+async def test_accept_refuses_when_another_rule_now_names_the_action(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    mine = {
+        "id": "r-mine",
+        "scope": {"connection": "email", "tool": "mail_draft"},
+        "state": "approval",
+        "accepted": True,
+    }
+    async with app_session(o.tenant) as db:
+        # A draft save: the published marker stays, the working copy moved.
+        (await _agent(db, o)).guardrails = rule_set(mine)
+    assert await _refused(app_session, o, row) == "rule_exists"
+    assert await _stored(app_session, o) == rule_set(mine)
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+async def test_a_raise_whose_target_changed_in_the_draft_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o, row = await _raise_suggestion(app_session, _jobs)
+    edited = {**_R1, "conditions": [{**_R1["conditions"][0], "value": 700}]}
+    async with app_session(o.tenant) as db:
+        (await _agent(db, o)).guardrails = rule_set(edited)
+    assert await _refused(app_session, o, row) == "stale"
+    assert await _stored(app_session, o) == rule_set(edited)
+
+
+async def test_a_raise_whose_target_is_no_longer_accepted_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o, row = await _raise_suggestion(app_session, _jobs)
+    unaccepted = {**_R1, "accepted": False}
+    async with app_session(o.tenant) as db:
+        (await _agent(db, o)).guardrails = rule_set(unaccepted)
+    assert await _refused(app_session, o, row) == "stale"
+    assert await _stored(app_session, o) == rule_set(unaccepted)
+
+
+async def test_accept_refuses_an_admin_locked_target(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    o, row = await _raise_suggestion(app_session, _jobs)
+    # The admin closed the frame meanwhile and the bound became theirs.
+    monkeypatch.setattr(learned_rule, "admin_rule_ids", lambda *_: frozenset({"r1"}))
+    async with app_session(o.tenant) as db:
+        with pytest.raises(RuleRefused) as info:
+            await accept_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+            )
+    assert info.value.code == "admin_rule_locked"
+    assert await _stored(app_session, o) == rule_set(_R1)
+
+
+async def test_accept_runs_the_save_checks(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        agent = await _agent(db, o)
+        agent.narrowing = {
+            "tools": {"email": {**agent.narrowing["tools"]["email"], "enabled": False}}
+        }
+    async with app_session(o.tenant) as db:
+        with pytest.raises(RuleRefused) as info:
+            await accept_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+            )
+    assert info.value.code == "unknown_connection"
+    assert await _stored(app_session, o) == rule_set()
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+@pytest.mark.parametrize(
+    ("guardrails", "code"),
+    [
+        ({}, "not_converted"),
+        (rule_set({"id": "bad", "scope": {"connection": "email"}, "state": "maybe"}), "unreadable"),
+    ],
+)
+async def test_a_broken_or_unconverted_set_is_never_rewritten(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    guardrails: dict[str, Any],
+    code: str,
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        (await _agent(db, o)).guardrails = guardrails
+    assert await _refused(app_session, o, row) == code
+    assert await _stored(app_session, o) == guardrails
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+async def test_accepting_breaks_another_persons_confirmation_when_it_loosens(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    from oc8.connections.access import binding_fingerprint
+    from oc8.connections.confirmation import confirmation_holds, split_fingerprint
+
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        agent = await _agent(db, o)
+        digest = await binding_fingerprint(db, agent, "email", version_id=agent.current_version_id)
+        split = await split_fingerprint(
+            db, agent, "email", version_id=agent.current_version_id, held_back=True
+        )
+        accepted = await accept_suggestion(
+            db,
+            suggestion_id=row.id,
+            agent=agent,
+            member_id=o.editor,
+            token_role="org_admin",
+            may_publish=True,
+        )
+        assert await rule_published(db, agent.id, accepted.rule)
+        await db.refresh(agent)
+        assert not await confirmation_holds(
+            db,
+            agent,
+            "email",
+            version_id=agent.current_version_id,
+            digest=digest,
+            split=split.to_json(),
+        )
+
+
+async def test_approving_a_card_never_creates_a_rule(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    async with app_session(o.tenant) as db:
+        version = (await _agent(db, o)).current_version_id
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    assert await _stored(app_session, o) == rule_set()
+    async with app_session(o.tenant) as db:
+        assert (await _agent(db, o)).current_version_id == version
+    [only] = await _suggestions(app_session, o)
+    assert only.state == "open"
+    assert await _events(app_session, o, AUDIT_ACCEPTED) == []
+
+
+async def test_learning_off_refuses_accept(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        (await _agent(db, o)).learn_from_outcomes = False
+    assert await _refused(app_session, o, row) == "learning_off"
+    # Hidden while off, not superseded: switching back on restores it.
+    assert (await _open_one(app_session, o)).id == row.id
+    assert await _stored(app_session, o) == rule_set()
+
+
+# -- decline --------------------------------------------------------------------------
+
+
+async def test_decline_stores_the_pattern_and_audits(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 3)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        declined = await decline_suggestion(
+            db,
+            suggestion_id=row.id,
+            agent=await _agent(db, o),
+            member_id=o.editor,
+            token_role="org_admin",
+        )
+        assert declined.state == "declined"
+    [done] = await _suggestions(app_session, o)
+    assert (done.state, done.pattern, done.bound) == ("declined", "up_to", Decimal("1900"))
+    assert done.decided_by == o.editor and done.decided_at is not None
+    assert await _stored(app_session, o) == rule_set()
+    [audit] = await _events(app_session, o, AUDIT_DECLINED)
+    assert audit.actor_id == o.editor
+    assert audit.resource["pattern"] == "up_to" and audit.resource["bound"] == "1900"
+    assert audit.resource["shown"] == {"approved": 3, "rejected": 0}
+    # Not offered again on the same evidence.
+    await _approve(app_session, o, _jobs, 2)
+    assert [s.state for s in await _suggestions(app_session, o)] == ["declined"]
+
+
+async def test_a_decided_suggestion_cannot_be_decided_again(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    await _accept(app_session, o, row)
+    assert await _refused(app_session, o, row) == "not_open"
+    async with app_session(o.tenant) as db:
+        with pytest.raises(SuggestionRefused) as info:
+            await decline_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.editor,
+                token_role="org_admin",
+            )
+    assert info.value.code == "not_open"
+    assert len(await _events(app_session, o, AUDIT_ACCEPTED)) == 1
+    assert await _events(app_session, o, AUDIT_DECLINED) == []

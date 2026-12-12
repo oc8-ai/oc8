@@ -225,7 +225,7 @@ def _declines(rows: Sequence[m.RuleSuggestion], proposal: Proposal) -> list[Decl
     return out
 
 
-async def _catalog_tier(db: AsyncSession, agent: m.Agent, key: ActionKey) -> str | None:
+async def catalog_tier(db: AsyncSession, agent: m.Agent, key: ActionKey) -> str | None:
     """The tool's static tier, as the action catalog gives it."""
     for conn in await action_catalog(db, tenant_id=agent.tenant_id, connections=[key.connection]):
         for action in conn.actions:
@@ -261,7 +261,7 @@ async def _proposal(
     proposal = find_pattern(signals, now=now, targets=targets)
     if proposal is None or not suggestion_fits(current, key, proposal, tool_tiers=tiers):
         return None
-    if key.own_action is not None and await _catalog_tier(db, agent, key) != key.tier:
+    if key.own_action is not None and await catalog_tier(db, agent, key) != key.tier:
         return None
     if blocked(
         proposal, _declines(await _rows(db, key, m.RuleSuggestion.state == "declined"), proposal)
@@ -308,9 +308,11 @@ def _announce_live(db: AsyncSession, agent: m.Agent) -> None:
         logger.warning("learning: could not queue the rule suggestion event", exc_info=True)
 
 
-async def _supersede(
+async def supersede(
     db: AsyncSession, row: m.RuleSuggestion, *, reason: str, now: dt.datetime
 ) -> None:
+    """Supersede the row if it is still open, audited (`AUDIT_SUPERSEDED`,
+    by the system, with `reason`); a decided row is left as it is."""
     result = await db.execute(
         update(m.RuleSuggestion)
         .where(m.RuleSuggestion.id == row.id, m.RuleSuggestion.state == "open")
@@ -442,7 +444,7 @@ async def refresh_suggestion(
             await db.refresh(row)
             return row
         reason = "rules_changed" if row.marker != marker else "evidence"
-        await _supersede(db, row, reason=reason, now=now)
+        await supersede(db, row, reason=reason, now=now)
         changed = True
     created = None
     if proposal is not None:
@@ -493,7 +495,7 @@ async def _after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str,
     for row in list(rows):
         if row.state == "open":
             if action_marker(gs, suggestion_key(row)) != row.marker:
-                await _supersede(db, row, reason="rules_changed", now=now)
+                await supersede(db, row, reason="rules_changed", now=now)
                 changed = True
         elif (row.rule_id, row.rule_hash) in live:
             published.append(row.id)
@@ -553,8 +555,10 @@ __all__ = [
     "AUDIT_SUPERSEDED",
     "EVENT",
     "after_publish",
+    "catalog_tier",
     "guarded_refresh",
     "open_suggestions",
     "refresh_suggestion",
     "suggestion_key",
+    "supersede",
 ]

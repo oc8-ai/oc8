@@ -323,7 +323,11 @@ async def rule_from_approval(
         db, tenant_id=agent.tenant_id, connections=[rule.scope.connection or ""]
     )
     await upsert_statuses(db, agent=agent, gs=plan.after, catalog=catalog)
-    published = clean and may_publish and await _publish(db, agent, member_id)
+    published = (
+        clean
+        and may_publish
+        and await publish_owners_change(db, agent, member_id, note=PUBLISH_NOTE)
+    )
     if not published and rule_eligible(approval):
         # Not asked again on their own card until the rule is published;
         # that publish revokes it again (`retire_bridges`).
@@ -361,10 +365,15 @@ async def rule_from_approval(
     return rule
 
 
-async def _publish(db: AsyncSession, agent: m.Agent, member_id: uuid.UUID) -> bool:
-    """Publish the working copy as the member's own change; False when the
-    publish does not go through (a hire awaiting approval, a publish hook
-    refusing), which leaves the rule in the working copy."""
+async def publish_owners_change(
+    db: AsyncSession, agent: m.Agent, member_id: uuid.UUID, *, note: str
+) -> bool:
+    """Publish the working copy with `note` as the member's own change
+    (`owners_change_begins`), in a SAVEPOINT; False when the publish does not
+    go through (a hire awaiting approval, nothing to publish, a publish hook
+    refusing), which leaves the change in the working copy. A refused publish
+    rolls its SAVEPOINT back and expires the session's rows: read what you
+    need of `agent` before."""
     from oc8.agents.publish_hooks import PublishHookFailed
     from oc8.agents.versioning import AwaitingHireApproval, NoChangesToPublish, publish_version
     from oc8.departments.owner_confirmation import (
@@ -380,9 +389,7 @@ async def _publish(db: AsyncSession, agent: m.Agent, member_id: uuid.UUID) -> bo
             change = await owners_change_begins(
                 db, agent.department_id, member_id, touches=frozenset({CORE, TOOLS, RULES})
             )
-            await publish_version(
-                db, agent, origin="person", note=PUBLISH_NOTE, published_by=member_id
-            )
+            await publish_version(db, agent, origin="person", note=note, published_by=member_id)
             await owners_change_done(db, change)
     except (AwaitingHireApproval, NoChangesToPublish, PublishHookFailed):
         return False
