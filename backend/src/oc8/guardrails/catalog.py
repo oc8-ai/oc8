@@ -58,7 +58,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -417,6 +417,15 @@ async def _manifest_row(
     ).scalar_one_or_none()
 
 
+def _scopes_of(row: m.McpConnection | None, manifest: Any) -> Mapping[str, Any] | None:
+    """A connection's scopes: its capa manifest's, else the row's."""
+    if manifest is not None and isinstance(manifest.scopes, dict):
+        return cast(Mapping[str, Any], manifest.scopes)
+    if row is not None and isinstance(row.scopes, dict):
+        return row.scopes
+    return None
+
+
 async def action_catalog(
     db: AsyncSession, *, tenant_id: uuid.UUID, connections: Sequence[str]
 ) -> list[ConnectionActions]:
@@ -435,11 +444,7 @@ async def action_catalog(
         manifest = resolve_tool_pack_connection(
             str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
         )
-        scopes: Mapping[str, Any] | None = None
-        if manifest is not None and isinstance(manifest.scopes, dict):
-            scopes = manifest.scopes
-        elif row is not None and isinstance(row.scopes, dict):
-            scopes = row.scopes
+        scopes = _scopes_of(row, manifest)
         capa = bool(cfg.get("_plugin_name"))
         # A capa's declarations are read live off its manifest, never the
         # row (copied at install, possibly stale or edited).
@@ -467,25 +472,72 @@ async def action_catalog(
     return out
 
 
+#: The tiers a learned suggestion is never made on a tool for.
+NO_SUGGESTION_TIERS: Final = frozenset({"destructive", "irreversible"})
+
+
 async def tool_tiers(
     db: AsyncSession, *, tenant_id: uuid.UUID, connection: str, tool: str
 ) -> frozenset[str]:
-    """The tiers a call of the connection's tool can be tiered at: its static
-    tier (`classify_tier` without arguments, as the catalog lists it), and
-    both `write` and `outward` when the connection's `outward_skip_spec` can
-    skip the tool's outward reach for some arguments. Empty when the catalog
-    does not know the tool (no tier can be vouched for)."""
-    (conn,) = await action_catalog(db, tenant_id=tenant_id, connections=[connection])
-    entry = next((a for a in conn.actions if a.tool == tool), None)
-    if entry is None:
-        return frozenset()
-    tiers: set[str] = {entry.tier}
+    """The tiers the runtimes can tier a call of the connection's tool at,
+    as `classify_tier` does: with the tool's annotations from the warm
+    listing, the connection's config, and -- for an outward tool its
+    `outward_skip_spec` can skip (`agent.outward.is_outward_skipped`: the
+    spec's entry for the tool is a mapping) -- both the outward tier and the
+    tier of a skipped call.
+
+    Empty when that cannot be vouched for: the connection is unknown, its
+    listing is cold, or the tool is not in it (its annotations, which can
+    raise it to destructive, are unknown). A set holding a tier of
+    `NO_SUGGESTION_TIERS` means no suggestion for the tool at all; callers
+    of `learned_rule.suggestion_fits` must refuse it."""
+    from oc8.agent.mcp_pool import warm_tools
+    from oc8.capas.discovery import resolve_tool_pack_connection
+
     row = await _manifest_row(db, tenant_id, connection)
-    cfg = row.config if row is not None and isinstance(row.config, dict) else {}
+    if row is None:
+        return frozenset()
+    listing = warm_tools(row.id)
+    listed = next((t for t in listing or () if str(_get(t, "name")) == tool), None)
+    if listed is None:
+        return frozenset()
+    raw_annotations = _get(listed, "annotations")
+    annotations = dict(raw_annotations) if isinstance(raw_annotations, Mapping) else None
+    cfg: dict[str, Any] = dict(row.config) if isinstance(row.config, dict) else {}
+    manifest = resolve_tool_pack_connection(
+        str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
+    )
+    scopes = _scopes_of(row, manifest)
+
+    def _tier(config: Mapping[str, Any]) -> str:
+        return classify_tier(
+            tool,
+            scopes=dict(scopes) if scopes is not None else None,
+            config=dict(config),
+            annotations=annotations,
+            arguments=None,
+            core=False,
+        )
+
     skip = cfg.get("outward_skip_spec")
-    if tool in (cfg.get("outward_tools") or []) and isinstance(skip, Mapping) and tool in skip:
-        tiers |= {"write", "outward"}
+    # Tiered without the skip: an argument-less call is never "skipped".
+    tiers = {_tier({k: v for k, v in cfg.items() if k != "outward_skip_spec"})}
+    outward = cfg.get("outward_tools") or []
+    if tool in outward and isinstance(skip, Mapping) and isinstance(skip.get(tool), Mapping):
+        skipped = {**cfg, "outward_tools": [t for t in outward if t != tool]}
+        skipped.pop("outward_skip_spec", None)
+        tiers.add(_tier(skipped))
     return frozenset(tiers)
+
+
+def admin_frame_of(dept: m.Department | None) -> Mapping[str, Any] | None:
+    """The department's frame when it is closed -- the admin's, whose limit
+    rules are locked (`admin_rule_ids`); None otherwise. Any closed frame
+    counts: locking more raises less (fail closed)."""
+    if dept is None:
+        return None
+    frame = dict(dept.frame or {})
+    return frame if _closed(frame) else None
 
 
 async def internal_domains(db: AsyncSession, *, tenant_id: uuid.UUID) -> list[str]:

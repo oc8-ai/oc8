@@ -31,6 +31,9 @@ What is NOT a signal (spec "What is not a signal"), and why:
   hold, an admin limit, a skill threshold, the risk floor, a broken rule set,
   a web host's ask -- only plain holds (`LEARNABLE_SOURCES`) and a condition
   count;
+- a call of a tool the runtimes can also tier deleting or irreversible
+  (`catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`): an outward
+  tool whose skipped calls delete, say; no suggestion is made on it;
 - a call that is more than one own action at once: which one was approved?
 - rehearsals and temporary chats (`outcomes.teaches`): nothing is learnt
   from them;
@@ -73,7 +76,12 @@ from oc8.approvals import repo
 from oc8.approvals.allow_rules import VIA as ALWAYS_ALLOW
 from oc8.db.session import tenant_session
 from oc8.guardrails.card_rule import LEARNABLE_SOURCES
-from oc8.guardrails.catalog import admin_rule_ids, tool_tiers
+from oc8.guardrails.catalog import (
+    NO_SUGGESTION_TIERS,
+    admin_frame_of,
+    admin_rule_ids,
+    tool_tiers,
+)
 from oc8.guardrails.learned_rule import (
     LEARNED_TIERS,
     ActionKey,
@@ -280,16 +288,19 @@ async def _record(
     marker = action_marker(published, key)
     if action_marker(pinned, key) != marker:
         return False
+    tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
+    if tiers & NO_SUGGESTION_TIERS:
+        # A tool the runtimes may tier deleting or irreversible is never
+        # suggested for, so none of its calls is counted either.
+        return False
     rule_id, value, value_field = signal.rule_id, signal.value, signal.value_field
     if signal.hold == "condition":
         dept = await db.get(m.Department, agent.department_id)
         targets = raise_targets(
             published,
             key,
-            tool_tiers=await tool_tiers(
-                db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
-            ),
-            locked=admin_rule_ids(published, dept.frame if dept is not None else None),
+            tool_tiers=tiers,
+            locked=admin_rule_ids(published, admin_frame_of(dept)),
         )
         target = targets.get(rule_id) if rule_id is not None else None
         if target is None or value_field is None or dict(target.field) != dict(value_field):

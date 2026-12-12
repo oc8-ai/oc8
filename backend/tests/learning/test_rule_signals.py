@@ -548,3 +548,154 @@ async def test_the_daily_tick_prunes_each_tenants_signals(
     monkeypatch.setattr(rule_signals, "prune_rule_signals", _prune)
     await archive.archive_all_unused_lessons()
     assert pruned == [tenant]
+
+
+# -- fix round 1 ---------------------------------------------------------------
+
+
+async def _decided_on(
+    app_session: AppSessionFactory,
+    jobs: Jobs,
+    pin: Any,
+) -> list[m.RuleSignal]:
+    """One decision on a card whose run is pinned by `pin(db, office, run)`."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        run = await held_run(db, o)
+        await pin(db, o, run)
+        await db.flush()
+        await _decide(db, o, await held_card(db, o, run))
+    return await _signals(app_session, tenant, jobs)
+
+
+async def test_an_agent_without_a_published_version_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    async def _pin(_db: AsyncSession, o: Office, _run: m.AgentRun) -> None:
+        o.agent.current_version_id = None
+
+    assert await _decided_on(app_session, _jobs, _pin) == []
+
+
+async def test_a_deleted_pinned_version_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    async def _pin(_db: AsyncSession, _o: Office, run: m.AgentRun) -> None:
+        run.agent_version_id = uuid.uuid4()
+
+    assert await _decided_on(app_session, _jobs, _pin) == []
+
+
+async def test_another_agents_version_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    async def _pin(db: AsyncSession, o: Office, run: m.AgentRun) -> None:
+        other = m.Agent(
+            tenant_id=o.tenant,
+            department_id=o.dept,
+            name="Otto",
+            definition={"oc8_agent": 1},
+            guardrails=o.agent.guardrails,
+        )
+        db.add(other)
+        await db.flush()
+        version = await publish_version(db, other, origin="system")
+        # The same rules, but not this agent's version.
+        run.agent_version_id = version.id
+        o.agent.current_version_id = version.id
+
+    assert await _decided_on(app_session, _jobs, _pin) == []
+
+
+_SKIPPABLE_DELETE = {
+    "outward_tools": ["mail_send"],
+    "destructive_tools": ["mail_send"],
+    "outward_skip_spec": {"mail_send": {"subtype": ["note"]}},
+}
+
+
+async def test_a_tool_the_runtimes_may_tier_destructive_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    listing = [SimpleNamespace(name="mail_send", parameters={}, annotations=None)]
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        o.connection.config = dict(_SKIPPABLE_DELETE)
+        await db.flush()
+        row = await held_card(db, o, await held_run(db, o), tool="mail_send", tier="outward")
+        await _decide(db, o, row)
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_a_kindless_bound_keeps_its_value_only_on_a_single_tier_tool(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    kindless = {**_WIDE, "id": "r-own", "scope": {"connection": "email", "tool": "mail_draft"}}
+    for warm, kept in ((False, False), (True, True)):
+        listing = [SimpleNamespace(name="mail_draft", parameters={}, annotations=None)]
+        monkeypatch.setattr(
+            "oc8.agent.mcp_pool.warm_tools", lambda _id, _l=listing if warm else None: _l
+        )
+        *_, [row] = await _one_decision(
+            app_session,
+            _jobs,
+            guardrails=rule_set(kindless),
+            source="condition",
+            rule_id="r-own",
+        )
+        # A cold listing vouches for no tier: the bound is not raisable.
+        assert (row.rule_id == "r-own") is kept and (row.value is not None) is kept, warm
+
+
+def _old_signal(tenant: uuid.UUID, decided_at: dt.datetime, **kw: Any) -> m.RuleSignal:
+    return m.RuleSignal(
+        tenant_id=tenant,
+        agent_id=kw.get("agent_id", uuid.uuid4()),
+        approval_id=kw.get("approval_id", uuid.uuid4()),
+        connection="email",
+        tool="mail_draft",
+        tier="write",
+        decision="approved",
+        hold="plain",
+        decided_by=uuid.uuid4(),
+        marker="m",
+        decided_at=decided_at,
+    )
+
+
+async def test_the_prune_leaves_another_tenants_signals(app_session: AppSessionFactory) -> None:
+    mine, theirs = uuid.uuid4(), uuid.uuid4()
+    now = dt.datetime(2026, 12, 12, 12, tzinfo=dt.UTC)
+    old = now - dt.timedelta(days=200)
+    async with app_session(theirs) as db:
+        db.add(_old_signal(theirs, old))
+    async with app_session(mine) as db:
+        db.add(_old_signal(mine, old))
+        await db.flush()
+        assert await rule_signals.prune_rule_signals(db, tenant_id=mine, now=now) == 1
+    async with app_session(theirs) as db:
+        assert len(list((await db.execute(select(m.RuleSignal))).scalars())) == 1
+
+
+async def test_the_prune_never_deletes_approval_cards(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    now = dt.datetime.now(dt.UTC)
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        card = await held_card(db, o, await held_run(db, o), status="approved")
+        card.decided_at = now - dt.timedelta(days=200)
+        db.add(
+            _old_signal(
+                tenant, now - dt.timedelta(days=200), agent_id=o.agent.id, approval_id=card.id
+            )
+        )
+        await db.flush()
+        assert await rule_signals.prune_rule_signals(db, tenant_id=tenant) == 1
+        assert await db.get(m.ApprovalRequest, card.id) is not None
