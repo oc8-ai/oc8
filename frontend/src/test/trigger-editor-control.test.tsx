@@ -15,6 +15,13 @@ const m = vi.hoisted(() => ({
   update: vi.fn(),
   remove: vi.fn(),
   failUpdate: false,
+  /** Fail only the PATCH of this trigger (the second of a pair). */
+  failTrigger: null as string | null,
+  toastError: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({
+  toast: { error: m.toastError, success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -27,7 +34,9 @@ const settle =
   (fn: ReturnType<typeof vi.fn>, canFail = false) =>
   (vars: unknown, opts?: { onSuccess?: () => void; onError?: (e: unknown) => void }) => {
     fn(vars);
-    if (canFail && m.failUpdate) opts?.onError?.(new Error("boom"));
+    const failsThis =
+      m.failTrigger !== null && (vars as { triggerId?: string }).triggerId === m.failTrigger;
+    if (canFail && (m.failUpdate || failsThis)) opts?.onError?.(new Error("boom"));
     else opts?.onSuccess?.();
   };
 
@@ -101,6 +110,8 @@ beforeEach(() => {
   m.update.mockReset();
   m.remove.mockReset();
   m.failUpdate = false;
+  m.failTrigger = null;
+  m.toastError.mockReset();
 });
 afterEach(() => window.localStorage.removeItem("oc8-lang"));
 
@@ -347,6 +358,40 @@ describe("failure and dismissal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
     expect(m.update).toHaveBeenCalled();
     expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("says so when switching the schedule on fails after the webhook went off", () => {
+    m.triggers = [cron({ enabled: false }), hook()];
+    m.failTrigger = "c1";
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Zeitplan" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
+    fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
+    expect(calls()).toEqual([
+      ["w1", false],
+      ["c1", true],
+    ]);
+    expect(m.toastError).toHaveBeenCalledWith(
+      "Zeitplan konnte nicht eingeschaltet werden",
+      expect.objectContaining({ description: "boom" }),
+    );
+  });
+
+  it("says so when switching the webhook on fails after the schedule went off", () => {
+    m.triggers = [cron(), hook({ enabled: false })];
+    m.failTrigger = "w1";
+    editor();
+    fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Webhook aktiv" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zeitplan abschalten" }));
+    expect(calls()).toEqual([
+      ["c1", false],
+      ["w1", true],
+    ]);
+    expect(m.toastError).toHaveBeenCalledWith(
+      "Webhook konnte nicht eingeschaltet werden",
+      expect.objectContaining({ description: "boom" }),
+    );
   });
 
   it("does nothing when the dialog is dismissed", () => {

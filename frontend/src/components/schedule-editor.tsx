@@ -178,7 +178,16 @@ export function ScheduleEditor({
     if (what === "enable") {
       if (!cronTrigger) return;
       const enableCron = () =>
-        updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled: true });
+        updateTrigger.mutate(
+          { agentId, triggerId: cronTrigger.id, enabled: true },
+          {
+            onError: (error: unknown) =>
+              toast.error(
+                t("Couldn't switch the schedule on", "Zeitplan konnte nicht eingeschaltet werden"),
+                { description: error instanceof Error ? error.message : String(error) },
+              ),
+          },
+        );
       if (disableWebhook && webhookTrigger) {
         updateTrigger.mutate(
           { agentId, triggerId: webhookTrigger.id, enabled: false },

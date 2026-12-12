@@ -2552,7 +2552,16 @@ function WebhookTriggerPanel({
 
   function enableWebhook() {
     if (!trigger) return;
-    updateTrigger.mutate({ agentId, triggerId: trigger.id, enabled: true });
+    updateTrigger.mutate(
+      { agentId, triggerId: trigger.id, enabled: true },
+      {
+        onError: (error: unknown) =>
+          toast.error(
+            t("Couldn't switch the webhook on", "Webhook konnte nicht eingeschaltet werden"),
+            { description: error instanceof Error ? error.message : String(error) },
+          ),
+      },
+    );
   }
 
   // Switching the webhook on next to a schedule that is on asks the same question.
