@@ -94,6 +94,15 @@ ALLOWED: dict[str, str] = {
         "counted, to keep admin-locked bounds out of a suggestion, in the "
         "background; nothing is shown"
     ),
+    "guardrails/learned_rule.py": (
+        "accept and decline load the agent (and its department's frame) only after "
+        "_editable_agent ran authorize_agent_write, and re-check may_edit_agent on the "
+        "locked row before writing anything"
+    ),
+    "channels/dispatch.py": (
+        "reads the approval's own agent for the rule-suggestion hint; only a recipient "
+        "who may edit that agent is given it"
+    ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (
         "the judge loads the suite's own agent to grade a finished rehearsal; there "
