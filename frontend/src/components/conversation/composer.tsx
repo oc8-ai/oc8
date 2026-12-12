@@ -305,7 +305,11 @@ export function Composer(props: ComposerProps) {
             return {
               id: `${c.kind}:${c.id}`,
               label: c.label,
-              hint: c.hint,
+              hint: addressee
+                ? [c.hint, t("→ chat with it directly", "→ direkt damit chatten")]
+                    .filter(Boolean)
+                    .join(" · ")
+                : c.hint,
               icon: kindIcon(c.kind),
               group: mentionGroup(c.kind, t),
               action: addressee
@@ -529,6 +533,13 @@ export function Composer(props: ComposerProps) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         setPickerIndex((i) => cycleIndex(i, e.key === "ArrowDown" ? 1 : -1, sigilItems.length));
+        return;
+      }
+      // The highlighted row's second action (the dock's "Chat directly").
+      const action = sigilItems[Math.min(pickerIndex, sigilItems.length - 1)]?.action;
+      if (action && (e.key === "ArrowRight" || (e.key === "Enter" && e.shiftKey))) {
+        e.preventDefault();
+        action.onSelect();
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {

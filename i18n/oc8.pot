@@ -191,6 +191,9 @@ msgstr ""
 msgid "→ Raise the limit from {old} to {new}?"
 msgstr ""
 
+msgid "→ chat with it directly"
+msgstr ""
+
 msgid "+ Add limit…"
 msgstr ""
 

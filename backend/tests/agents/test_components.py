@@ -616,3 +616,21 @@ def test_markup_stays_text_in_every_field() -> None:
     card = props.model_dump()["cards"][0]
     assert card["title"] == "<img src=x onerror=alert(1)>"
     assert card["body"] == "<script>x</script>"
+
+
+def test_a_stat_tile_colour_is_its_tone_and_trend_is_a_lenient_alias() -> None:
+    props, ignored = validate_props(
+        "stat_tiles",
+        {
+            "tiles": [
+                {"label": "Offen", "value": "37", "delta": "-8", "tone": "good"},
+                {"label": "Antwortzeit", "value": "3,4 h", "delta": "+0,6 h", "trend": "down"},
+                {"label": "Läufe", "value": "1.204", "trend": "up"},
+                {"label": "x", "value": "1", "tone": "sparkly"},
+            ]
+        },
+    )
+    assert ignored == []
+    tones = [t["tone"] for t in props.model_dump()["tiles"]]
+    assert tones == ["good", "bad", "good", "neutral"]
+    assert "trend" not in props.model_dump()["tiles"][0]

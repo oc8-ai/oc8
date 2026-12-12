@@ -565,15 +565,32 @@ class KeyValueProps(_Text):
 class StatTile(_Text):
     label: str = Field(..., max_length=_SHORT)
     value: str = Field(..., max_length=60)
+    #: The change, as written ("+12 %", "-8"): its sign draws the arrow.
     delta: str | None = Field(default=None, max_length=40)
-    #: up (good), down (bad) or neutral -- the colour of the delta.
-    trend: str = "neutral"
+    #: Whether the change is good, bad or neutral -- the colour only, never
+    #: the arrow's direction (fewer open tickets is down, and good).
+    tone: str = "neutral"
     hint: str | None = Field(default=None, max_length=_SHORT)
 
-    @field_validator("trend", mode="before")
+    @model_validator(mode="before")
+    @classmethod
+    def _trend_as_tone(cls, data: Any) -> Any:
+        """`trend: up|down` (what models also send) is read as the colour:
+        up good, down bad."""
+        if isinstance(data, dict) and "trend" in data and "tone" not in data:
+            out = dict(data)
+            trend = str(out.pop("trend")).strip().lower()
+            out["tone"] = {"up": "good", "down": "bad"}.get(trend, "neutral")
+            return out
+        return data
+
+    @field_validator("tone", mode="before")
     @classmethod
     def _known(cls, value: Any) -> str:
-        return _one_of(value, ("up", "down", "neutral"), "neutral")
+        mapped = {"ok": "good", "positive": "good", "warn": "bad", "negative": "bad"}.get(
+            str(value).strip().lower(), value
+        )
+        return _one_of(mapped, ("good", "bad", "neutral"), "neutral")
 
 
 class StatTilesProps(_Text):
@@ -986,7 +1003,7 @@ PROPS_SHAPE: dict[str, str] = {
     ),
     "callout": "[tone info|success|warning|error], [title], body (md)",
     "key_value": "[title], items [{label, value}] | groups [{[title], items}]",
-    "stat_tiles": "[title], tiles [{label, value, [delta, trend up|down|neutral, hint]}]",
+    "stat_tiles": "[title], tiles [{label, value, [delta (signed), tone good|bad|neutral, hint]}]",
     "checklist": "[title], items [{text, [state done|open|blocked], [note]}]",
     "timeline": "[title], events [{date, title, [detail], [tone]}]",
     "comparison": "[title], options [{name, [summary], [pros], [cons], [recommended]}]",
@@ -1067,6 +1084,7 @@ _ALIASES: dict[type[BaseModel], dict[str, str]] = {
     DocumentProps: {"content": "body", "text": "body", "markdown": "body"},
     CalloutProps: {"text": "body", "content": "body", "message": "body"},
     StatTilesProps: {"stats": "tiles", "items": "tiles"},
+    StatTile: {"trend": "tone"},
     ChecklistItem: {"title": "text", "label": "text", "status": "state", "done": "state"},
     TimelineProps: {"items": "events"},
     TimelineEvent: {"when": "date", "time": "date", "subtitle": "detail"},

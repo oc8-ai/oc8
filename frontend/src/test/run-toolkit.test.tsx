@@ -15,7 +15,7 @@ vi.mock("@/lib/api", async (orig) => ({
 import { useTimelineRuns } from "@/components/conversation/timeline-runs";
 import { RUN_COMPONENT_REGISTRY, RunComponents } from "@/components/run-record-card";
 import { cellNumber } from "@/components/run-data-table";
-import { lineDiff } from "@/components/run-toolkit";
+import { deltaDirection, lineDiff } from "@/components/run-toolkit";
 import type { LiveRunDTO } from "@/lib/conversation-api";
 import type { RunComponentDTO } from "@/lib/hooks";
 
@@ -202,6 +202,37 @@ describe("the toolkit", () => {
     expect(cellNumber("1,234.50 €")).toBe(1234.5);
     expect(cellNumber("12 %")).toBe(12);
     expect(cellNumber("n/a")).toBeNull();
+  });
+
+  it("draws a tile's arrow from the delta's sign and colours it by tone", () => {
+    expect(["+12 %", "−8", "-3", "+0,6 h", "±0", "0 %", "+0.0", "12"].map(deltaDirection)).toEqual([
+      "up",
+      "down",
+      "down",
+      "up",
+      "flat",
+      "flat",
+      "flat",
+      "flat",
+    ]);
+    const { container } = one("stat_tiles", {
+      tiles: [
+        { label: "Offene Tickets", value: "37", delta: "−8", tone: "good" },
+        { label: "Antwortzeit", value: "3,4 h", delta: "+0,6 h", tone: "bad" },
+        { label: "Umsatz", value: "48.200 €", delta: "+12 %", trend: "up" },
+        { label: "Läufe", value: "1.204", delta: "±0" },
+      ],
+    });
+    const deltas = [...container.querySelectorAll("[data-direction]")].map((d) => [
+      d.getAttribute("data-direction"),
+      d.getAttribute("data-tone"),
+    ]);
+    expect(deltas).toEqual([
+      ["down", "good"],
+      ["up", "bad"],
+      ["up", "good"],
+      ["flat", "neutral"],
+    ]);
   });
 
   it("diffs lines", () => {

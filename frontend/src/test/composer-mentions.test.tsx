@@ -154,9 +154,33 @@ describe("@ in the composer", () => {
     type(box, "@ti");
     const direct = screen.getAllByRole("button", { name: "Chat directly" });
     expect(direct).toHaveLength(1);
+    expect(direct[0]).toHaveClass("min-h-8");
+    expect(
+      screen.getByRole("option", { name: /direkt damit chatten|chat with it directly/ }),
+    ).toBeInTheDocument();
     fireEvent.click(direct[0]);
     expect(onAddressAgent).toHaveBeenCalledWith("a1");
     expect(box.value).toBe("");
+  });
+
+  it("chats directly from the keyboard: → or Shift+Enter on the agent row", () => {
+    const onAddressAgent = vi.fn();
+    render(
+      <Harness agentItems={[{ id: "a1", label: "Ticket OPI" }]} onAddressAgent={onAddressAgent} />,
+    );
+    const box = screen.getByRole("textbox", { name: /Message/ }) as HTMLTextAreaElement;
+    type(box, "@ti");
+    // A row without the action: → is just the caret.
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "ArrowRight" });
+    expect(onAddressAgent).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    fireEvent.keyDown(box, { key: "ArrowRight" });
+    expect(onAddressAgent).toHaveBeenCalledWith("a1");
+    onAddressAgent.mockClear();
+    type(box, "@ti");
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(onAddressAgent).toHaveBeenCalledWith("a1");
   });
 });
 

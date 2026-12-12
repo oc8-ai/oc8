@@ -16,7 +16,13 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.components import COMPONENT_CATALOG, PROPS_SHAPE, USE_FOR
+from oc8.agent.components import (
+    COMPONENT_CATALOG,
+    PROPS_SHAPE,
+    USE_FOR,
+    ComponentPropsError,
+    validate_props,
+)
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     RENDER_COMPONENT,
@@ -1776,22 +1782,22 @@ def test_render_component_names_every_catalogue_component_to_the_model() -> None
         assert key in RENDER_COMPONENT.description
 
 
-def test_render_component_declares_the_props_it_takes() -> None:
-    """The schema said only "an object", so models guessed the field names and
-    half the calls were refused. Every real field is declared, and no schema
-    feature an adapter or a small model handles badly is used to do it."""
+def test_render_component_names_each_layout_and_leaves_shapes_to_the_refusal() -> None:
+    """The tool goes with every step of every agent, so it carries a one-line
+    catalogue (key: use for), not each layout's fields: a call with the wrong
+    props is refused with the exact shape (`PROPS_SHAPE`), and the model fixes
+    it in the next step. No schema feature an adapter handles badly."""
     props = RENDER_COMPONENT.parameters["properties"]["props"]
-    declared = set(props["properties"])
-    real = {name for model in COMPONENT_CATALOG.values() for name in model.model_fields}
-    assert declared == real
-    assert props["properties"]["fields"]["items"]["required"] == ["label", "value"]
-    assert props["properties"]["series"]["items"]["required"] == ["name", "values"]
+    assert props == {"type": "object"}
+    for key, use in USE_FOR.items():
+        assert f"{key}: {use}" in RENDER_COMPONENT.description
+    assert set(USE_FOR) == set(COMPONENT_CATALOG) == set(PROPS_SHAPE)
     dumped = json.dumps(RENDER_COMPONENT.parameters)
     for unsupported in ("oneOf", "anyOf", "allOf", "$ref", "$defs"):
         assert unsupported not in dumped
-    # The description says which fields belong to which layout, and when.
-    for key, shape in PROPS_SHAPE.items():
-        assert f"{key} ({USE_FOR[key]}): {shape}" in RENDER_COMPONENT.description
+    with pytest.raises(ComponentPropsError) as refused:
+        validate_props("stat_tiles", {"tiles": "nope"})
+    assert PROPS_SHAPE["stat_tiles"] in str(refused.value)
 
 
 def test_render_component_is_not_asked_for_a_single_figure() -> None:
@@ -1808,11 +1814,10 @@ def test_render_component_is_not_asked_for_a_single_figure() -> None:
 
 
 def test_render_component_stays_small() -> None:
-    """Sent with every request of every agent. Raised from 2000 when the four
-    rich-answer layouts joined the catalogue, and to 6000 for the shared
-    display toolkit (agent-control spec §7)."""
+    """Sent with every step of every agent: a one-line catalogue and an
+    untyped `props`, even with 24 layouts (agent-control spec §7)."""
     size = len(RENDER_COMPONENT.description) + len(json.dumps(RENDER_COMPONENT.parameters))
-    assert size < 6000, size
+    assert size < 2000, size
 
 
 @pytest.mark.asyncio
@@ -3177,3 +3182,68 @@ def test_propose_agent_asks_for_a_full_mission_and_a_run_text() -> None:
     assert "Not a copy of the mission" in step["taskText"]["description"]
     assert "Pass taskText with it" in props["schedule"]["description"]
     assert "Pass taskText with it" in props["eventType"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_an_image_shows_only_a_file_of_its_own_task(app_session: Any) -> None:
+    """`image.file_id` must name a file a run of THIS task wrote: another
+    task's output, or an id that names nothing, is refused like bad props."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task = await _dept_agent_task(db, tenant)
+        other_task = m.Task(
+            tenant_id=tenant,
+            department_id=task.department_id,
+            assigned_agent_id=agent.id,
+            title="Anderes",
+            state="in_progress",
+        )
+        db.add(other_task)
+        await db.flush()
+        mine = m.AgentRun(tenant_id=tenant, agent_id=agent.id, task_id=task.id, context={})
+        theirs = m.AgentRun(tenant_id=tenant, agent_id=agent.id, task_id=other_task.id, context={})
+        db.add_all([mine, theirs])
+        await db.flush()
+
+        def attachment(owner: m.AgentRun) -> m.FileAttachment:
+            return m.FileAttachment(
+                tenant_id=tenant,
+                owner_type="agent_run",
+                owner_id=owner.id,
+                bucket_key=f"k/{uuid.uuid4()}",
+                filename="chart.png",
+                content_type="image/png",
+                size_bytes=3,
+                is_image=True,
+            )
+
+        own_file, foreign_file = attachment(mine), attachment(theirs)
+        db.add_all([own_file, foreign_file])
+        await db.flush()
+
+        async def render(file_id: str) -> ControlOutcome:
+            outcome = await execute_control_tool(
+                db,
+                tenant_id=tenant,
+                agent=agent,
+                task=task,
+                tc=ToolCall(
+                    id="c1",
+                    name="render_component",
+                    arguments={"component_key": "image", "props": {"file_id": file_id}},
+                ),
+                decision=Decision(Effect.ALLOW),
+                assigned_skills=[],
+                active_skills=[],
+                mcp_conn=None,
+                originating_operator=None,
+            )
+            assert outcome is not None
+            return outcome
+
+        ok = await render(str(own_file.id))
+        assert ok.rendered_component is not None
+        for refused in (str(foreign_file.id), str(uuid.uuid4())):
+            outcome = await render(refused)
+            assert outcome.output.startswith("ERROR"), outcome.output
+            assert outcome.rendered_component is None

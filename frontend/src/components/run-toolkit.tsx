@@ -215,11 +215,35 @@ export function KeyValue({ props }: Props) {
   );
 }
 
-const TREND = {
-  up: { icon: ArrowUpRight, cls: "text-[var(--tone-ok-fg)]" },
-  down: { icon: ArrowDownRight, cls: "text-[var(--tone-error-fg)]" },
-  neutral: { icon: Minus, cls: "text-muted-foreground" },
+/** The arrow: the delta's own sign ("+12 %" up, "−8" down, "±0" or "0" flat). */
+const DIRECTION = {
+  up: ArrowUpRight,
+  down: ArrowDownRight,
+  flat: Minus,
 };
+
+export function deltaDirection(delta: string): keyof typeof DIRECTION {
+  const s = delta.trim();
+  if (/^±/.test(s) || /^[+\-−–]?\s*0+(?:[.,]0+)?(?![.,]?\d)/.test(s)) return "flat";
+  if (/^\+/.test(s)) return "up";
+  if (/^[-−–]/.test(s)) return "down";
+  return "flat";
+}
+
+/** The colour: whether the change is good or bad, which only the sender
+ *  knows (fewer open tickets is down, and good). `trend` is read as the
+ *  colour when `tone` is missing: up good, down bad. */
+const TILE_TONE = {
+  good: "text-[var(--tone-ok-fg)]",
+  bad: "text-[var(--tone-error-fg)]",
+  neutral: "text-muted-foreground",
+};
+
+export function tileTone(tile: Record<string, unknown>): keyof typeof TILE_TONE {
+  if (Object.prototype.hasOwnProperty.call(tile, "tone"))
+    return own(TILE_TONE, tile.tone, "neutral");
+  return tile.trend === "up" ? "good" : tile.trend === "down" ? "bad" : "neutral";
+}
 
 export function StatTiles({ props }: Props) {
   const title = optText(props.title);
@@ -232,8 +256,10 @@ export function StatTiles({ props }: Props) {
       {title && <Title>{title}</Title>}
       <div className="grid grid-cols-2 gap-2.5 @container sm:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))]">
         {tiles.map((tile, i) => {
-          const trend = TREND[own(TREND, tile.trend, "neutral")];
           const delta = optText(tile.delta);
+          const direction = delta ? deltaDirection(delta) : "flat";
+          const tone = tileTone(tile);
+          const Arrow = DIRECTION[direction];
           return (
             <div key={i} className={cn(CARD, "px-4 py-3")}>
               <div className="truncate text-xs text-muted-foreground">{text(tile.label)}</div>
@@ -242,13 +268,14 @@ export function StatTiles({ props }: Props) {
               </div>
               {delta && (
                 <div
-                  data-trend={own(TREND, tile.trend, "neutral")}
+                  data-direction={direction}
+                  data-tone={tone}
                   className={cn(
                     "mt-1 inline-flex items-center gap-0.5 text-xs font-medium",
-                    trend.cls,
+                    TILE_TONE[tone],
                   )}
                 >
-                  <trend.icon className="size-3.5" aria-hidden />
+                  <Arrow className="size-3.5" aria-hidden />
                   {delta}
                 </div>
               )}

@@ -161,9 +161,14 @@ export function SigilPopover({
                   <button
                     type="button"
                     onClick={item.action.onSelect}
-                    className="shrink-0 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    // → (or Shift+Enter) on the highlighted row does the same.
+                    aria-keyshortcuts="ArrowRight Shift+Enter"
+                    className="inline-flex min-h-8 min-w-8 shrink-0 items-center gap-1 rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {item.action.label}
+                    <kbd className="font-sans text-[10px] opacity-70" aria-hidden>
+                      →
+                    </kbd>
                   </button>
                 </div>
               ) : (
