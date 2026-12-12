@@ -291,8 +291,9 @@ def _resource(row: m.RuleSuggestion, **extra: Any) -> dict[str, Any]:
     }
 
 
-def _announce_live(db: AsyncSession, agent: m.Agent) -> None:
-    """`EVENT` once the root transaction commits; never raises."""
+def announce_live(db: AsyncSession, agent: m.Agent) -> None:
+    """`EVENT` once the root transaction commits; never raises. Also sent by
+    the accept and decline routes, so every editor's banner refreshes."""
     from oc8.realtime.emit import publish_after_commit
 
     tenant_id, agent_id = agent.tenant_id, agent.id
@@ -451,7 +452,7 @@ async def refresh_suggestion(
         created = await _create(db, agent=agent, key=key, proposal=proposal, marker=marker, now=now)
         changed = changed or created is not None
     if changed:
-        _announce_live(db, agent)
+        announce_live(db, agent)
     return created
 
 
@@ -508,7 +509,7 @@ async def _after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str,
         )
         changed = True
     if changed:
-        _announce_live(db, agent)
+        announce_live(db, agent)
 
 
 async def after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str, Any]) -> None:
@@ -537,13 +538,23 @@ async def after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str, 
         logger.warning("learning: could not update rule suggestions at publish", exc_info=True)
 
 
-async def open_suggestions(db: AsyncSession, *, agent_id: uuid.UUID) -> list[m.RuleSuggestion]:
-    """The agent's open suggestions, oldest first."""
+async def open_suggestions(db: AsyncSession, *, agent: m.Agent) -> list[m.RuleSuggestion]:
+    """The agent's open suggestions, oldest first; none while learning is
+    switched off for the agent or its tenant. Hidden then, not superseded:
+    switching learning back on shows them again."""
+    from oc8.learning.calls import learning_switched_on
+
+    if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
+        return []
     return list(
         (
             await db.execute(
                 select(m.RuleSuggestion)
-                .where(m.RuleSuggestion.agent_id == agent_id, m.RuleSuggestion.state == "open")
+                .where(
+                    m.RuleSuggestion.agent_id == agent.id,
+                    m.RuleSuggestion.tenant_id == agent.tenant_id,
+                    m.RuleSuggestion.state == "open",
+                )
                 .order_by(m.RuleSuggestion.created_at)
             )
         ).scalars()
@@ -555,6 +566,7 @@ __all__ = [
     "AUDIT_SUPERSEDED",
     "EVENT",
     "after_publish",
+    "announce_live",
     "catalog_tier",
     "guarded_refresh",
     "open_suggestions",

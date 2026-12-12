@@ -520,9 +520,17 @@ async def test_open_suggestions_lists_the_agents_open_rows(
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
     async with app_session(o.tenant) as db:
-        rows = await rule_suggestions.open_suggestions(db, agent_id=o.agent.id)
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        rows = await rule_suggestions.open_suggestions(db, agent=agent)
         assert [r.state for r in rows] == ["open"]
-        assert await rule_suggestions.open_suggestions(db, agent_id=uuid.uuid4()) == []
+        # Hidden while learning is off, not superseded.
+        agent.learn_from_outcomes = False
+        assert await rule_suggestions.open_suggestions(db, agent=agent) == []
+        agent.learn_from_outcomes = True
+        assert [r.id for r in await rule_suggestions.open_suggestions(db, agent=agent)] == [
+            rows[0].id
+        ]
 
 
 async def test_a_failing_refresh_keeps_the_signal(

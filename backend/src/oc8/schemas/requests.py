@@ -219,6 +219,17 @@ class AgentLearningRequest(CamelModel):
     enabled: bool
 
 
+class AcceptRuleSuggestionRequest(CamelModel):
+    """Accepting a rule suggestion (`guardrails.learned_rule.
+    accept_suggestion`): `bound` is "Grenze ändern" (an "up to" only; any
+    positive number of at most 28 integer digits, above the suggested one
+    too); `acknowledge_outward` the extra tick an outward one needs ("Der
+    Agent schickt das dann ohne Rückfrage nach außen."), never stored."""
+
+    bound: float | None = Field(default=None, gt=0, lt=1e28, allow_inf_nan=False)
+    acknowledge_outward: bool = False
+
+
 class MemoryRecordUpdateRequest(CamelModel):
     """A person's new wording of a memory record."""
 

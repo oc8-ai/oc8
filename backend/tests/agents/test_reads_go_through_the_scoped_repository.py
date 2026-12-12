@@ -50,6 +50,10 @@ ALLOWED: dict[str, str] = {
         "loads the agent like _load_agent and runs authorize_agent_write before "
         "anything else"
     ),
+    "api/v1/rule_suggestions.py": (
+        "agent rows behind `authorize_agent_write` (_editable_agent; the inbox "
+        "decoration only for agents `writable_agents` admits)"
+    ),
     "api/v1/catalog.py": "a different permission (catalog:view), id-only reads",
     "guardrails/card_rule.py": (
         "loads the agent of a card its caller already decided (load_for_actor) "
