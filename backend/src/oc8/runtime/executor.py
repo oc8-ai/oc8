@@ -463,13 +463,54 @@ async def _after_paused_drop(
 
     A handoff's run: its task goes back to the backlog, parked for the lead's
     resume -- the ending just closed it, and its first run key is spent
-    (`collab.intake.start_parked_handoffs` derives the next)."""
+    (`collab.intake.start_parked_handoffs` derives the next). A delegated
+    sub-run: the lead that delegated it is woken with the outcome, as for a
+    failed sub-task, so it (and a chat waiting on it) is not left waiting."""
+    from functools import partial
+
+    from oc8.realtime.emit import publish_after_commit
+
+    context = run.context or {}
     if run.source == "handoff" and run.task_id is not None:
         from oc8.collab.intake import park_for_paused_lead
 
         task = await db.get(m.Task, run.task_id)
         if task is not None:
             await park_for_paused_lead(db, task, agent)
+    parent_raw = context.get("parent_task_id")
+    if not parent_raw or is_rehearsal(run):
+        return
+    try:
+        wake_id = await _maybe_wake_parent(
+            db,
+            repo=repo,
+            tenant_id=run.tenant_id,
+            parent_task_id=uuid.UUID(str(parent_raw)),
+            delegation_depth=int(context.get("delegation_depth", 0)),
+            finished_agent_id=run.agent_id,
+            sub_task_label=str(context.get("task", "")),
+            output=AGENT_PAUSED_OUTPUT,
+            succeeded=False,
+            mcp_conn=None,
+            chat_session_id=context.get("chat_session_id"),
+            chat_channel=context.get("chat_channel"),
+            chat_channel_external_id=context.get("chat_channel_external_id"),
+            door=context.get("door"),
+            followup=context.get("followup"),
+            originating_operator=context.get("originating_operator"),
+            acting=await _acting_person(db, run),
+            trigger_id=context.get("trigger_id"),
+            for_person=context.get(FOR_PERSON),
+            temporary_chat=is_temporary_run(context),
+            chat_turn=context.get(CHAT_TURN_KEY),
+            restricted=bool(context.get("contains_restricted")),
+            finished_run_id=run.id,
+        )
+    except Exception:
+        logger.exception("run %s: failed to wake parent after a paused drop", run.id)
+        return
+    if wake_id is not None:
+        publish_after_commit(db, partial(publish_run, run_id=wake_id, tenant_id=run.tenant_id))
 
 
 #: The audit action written when a forced stop had to roll the run's

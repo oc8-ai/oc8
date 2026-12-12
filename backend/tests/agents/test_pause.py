@@ -806,3 +806,56 @@ async def test_a_handoff_run_a_pause_ended_is_parked_and_started_again_on_resume
         task = await db.get(m.Task, task_id)
         assert task is not None and task.state == "in_progress"
         assert "parked_for_paused_lead" not in task.payload
+
+
+async def test_a_delegation_a_paused_agent_drops_wakes_its_lead(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lead learns the sub-task did not happen, as for a failed one, and
+    does not wait for an answer that never comes."""
+    queue = _RecordingQueue()
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: queue)
+    tenant, worker_id = await _org_agent(app_session)
+    async with app_session(tenant) as db:
+        worker = await db.get(m.Agent, worker_id)
+        assert worker is not None
+        lead = m.Agent(
+            tenant_id=tenant, department_id=worker.department_id, name="Lead", status="idle"
+        )
+        db.add(lead)
+        await db.flush()
+        parent = m.Task(
+            tenant_id=tenant, department_id=lead.department_id, assigned_agent_id=lead.id,
+            title="Elternaufgabe", state="in_progress",
+        )  # fmt: skip
+        db.add(parent)
+        await db.flush()
+        sub = m.Task(
+            tenant_id=tenant, department_id=lead.department_id, assigned_agent_id=worker.id,
+            title="Teilaufgabe", state="in_progress", parent_task_id=parent.id,
+            delegation_depth=1,
+        )  # fmt: skip
+        db.add(sub)
+        await db.flush()
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=worker.id, task_id=sub.id, source="delegation",
+            context={
+                "task": "Angebot prüfen",
+                "parent_task_id": str(parent.id),
+                "delegation_depth": 1,
+            },
+        )  # fmt: skip
+        db.add(run)
+        await db.flush()
+        lead_id, run_id = lead.id, run.id
+    await _pause(app_session, tenant, worker_id)
+
+    await asyncio.wait_for(
+        execute_run(_message(run_id, tenant), runtime=_NeverRuntime()),  # type: ignore[arg-type]
+        timeout=30,
+    )
+    wakes = [r for r in await _runs(app_session, tenant) if r.agent_id == lead_id]
+    assert len(wakes) == 1
+    assert "failed" in wakes[0].context["task"]
+    assert "agent is paused" in wakes[0].context["task"]
+    assert queue.enqueued == [wakes[0].id]
