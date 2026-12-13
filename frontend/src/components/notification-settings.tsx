@@ -29,6 +29,7 @@ export function NotificationSettings() {
       "Agents that want to learn something",
       "Agents, die etwas dazulernen möchten",
     ),
+    agent_rule_suggested: t("A rule suggestion from approvals", "Ein Regelvorschlag aus Freigaben"),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>

@@ -167,6 +167,7 @@ async def test_settings_defaults_and_round_trip(client: AsyncClient) -> None:
         "clarification.created": (True, True),
         "agent_learned": (True, True),
         "agent_lesson_proposed": (True, True),
+        "agent_rule_suggested": (True, True),
     }
     put = [{"kind": "run.failed", "pushEnabled": False, "messengerEnabled": True}]
     assert (await client.put(f"{BASE}/settings", json=put, headers=h)).status_code == 200
@@ -215,6 +216,7 @@ async def test_settings_put_rejects_more_than_every_kind_or_duplicate_kinds(
         "flow.finished",
         "agent_learned",
         "agent_lesson_proposed",
+        "agent_rule_suggested",
     )
     every = [{**one, "kind": k} for k in kinds]
     assert (await client.put(f"{BASE}/settings", json=every, headers=h)).status_code == 200

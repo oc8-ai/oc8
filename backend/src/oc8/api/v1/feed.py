@@ -24,6 +24,7 @@ from oc8.api.v1._always_allow import rule_offers
 from oc8.api.v1._export_utils import csv_safe as _csv_safe
 from oc8.api.v1._export_utils import parse_date_bound as _parse_bound
 from oc8.api.v1._serializers import activity_to_dto, approval_to_dto, resolve_approval_names
+from oc8.api.v1.rule_suggestions import suggestion_offers
 from oc8.approvals.repo import DEFAULT_LIMIT, visible_approvals
 from oc8.audit.integrity import (
     BATCH as BATCH,  # re-exported: tests monkeypatch this name, same as audit.py
@@ -133,11 +134,14 @@ async def list_approvals(
     names = await resolve_approval_names(db, rows)
     # "Immer erlauben" adds the agent's rule where the caller may edit it.
     as_rule = await rule_offers(request, db, actor, rows)
+    # The rule suggestion a card reached, where the caller may edit the agent.
+    suggested = await suggestion_offers(request, db, actor, rows)
     out: list[ApprovalDTO] = []
     for a in rows:
         dto = approval_to_dto(a, names)
         if a.id in as_rule:
             dto.always_allow_offered = dto.always_allow_as_rule = True
+        dto.rule_suggestion = suggested.get(a.id)
         out.append(dto)
     return out
 

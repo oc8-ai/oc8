@@ -434,7 +434,7 @@ async def test_the_card_lists_what_a_change_removes_and_replaces(
         assert "nie" in replaced["understoodAs"]["de"]
 
 
-@pytest.mark.parametrize("origin", ["user", "migrated", "approval_card"])
+@pytest.mark.parametrize("origin", ["user", "migrated", "approval_card", "learned"])
 async def test_the_copilot_may_not_touch_a_rule_it_did_not_write(
     app_session: AppSessionFactory, origin: str
 ) -> None:
@@ -924,7 +924,7 @@ async def test_the_copilot_reads_only_its_own_rules_back(app_session: AppSession
             ),
         )
         rules = list(agent.guardrails["rules"])
-        for origin in ("user", "migrated", "approval_card"):
+        for origin in ("user", "migrated", "approval_card", "learned"):
             rules.append(
                 {
                     "id": f"other-{origin}",
@@ -1148,3 +1148,121 @@ async def test_one_agents_system_rule_does_not_override_anothers(
     statuses = proposal.result[STATUSES_KEY]
     assert statuses["a-send"].get("overridden") is True
     assert not statuses["b-send"].get("overridden")
+
+
+# -- open rule suggestions in agent_status --------------------------------------
+
+
+async def _suggested_agent(db: Any, tenant: uuid.UUID, *, role: str) -> tuple[Any, Any, m.Agent]:
+    from tests.agents.test_control_tools import (
+        _assistant_and_task,
+        _builtin_role,
+        _human_behind,
+    )
+
+    assistant, task = await _assistant_and_task(db, tenant)
+    member = await _human_behind(db, tenant, task)
+    member.role_id = (await _builtin_role(db, tenant, role)).id
+    target = m.Agent(
+        tenant_id=tenant,
+        department_id=assistant.department_id,
+        name="Nora",
+        status="idle",
+        definition={},
+        presentation={},
+    )
+    db.add(target)
+    await db.flush()
+    anna = uuid.uuid4()
+    db.add(
+        m.RuleSuggestion(
+            tenant_id=tenant,
+            agent_id=target.id,
+            connection="email",
+            tool="mail_draft",
+            tier="outward",
+            pattern="up_to",
+            bound=1900,
+            proposal={
+                "change": "new_rule",
+                "field": {"source": "capa", "key": "value_eur"},
+                "target": None,
+            },
+            evidence={
+                "approved": 3,
+                "rejected": 1,
+                "highest_approved": "1940",
+                "lowest_rejected": "2750",
+                "approvers": {str(anna): 3},
+            },
+            marker="m",
+        )
+    )
+    await db.flush()
+    return assistant, task, target
+
+
+async def _status_of(db: Any, tenant: uuid.UUID, assistant: Any, task: Any, target: m.Agent) -> str:
+    from tests.agents.test_control_tools import _agent_status
+
+    outcome = await _agent_status(db, tenant, assistant, task, {"agent_id": str(target.id)})
+    return str(outcome.output)
+
+
+async def test_agent_status_mentions_open_suggestions_to_an_editor(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.authz.permissions import ORG_ADMIN
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task, target = await _suggested_agent(db, tenant, role=ORG_ADMIN)
+        db.add(m.OrgMember(tenant_id=tenant, subject="anna", subject_uuid=uuid.uuid4()))
+        out = await _status_of(db, tenant, assistant, task, target)
+    assert "Suggestions learned from approvals" in out
+    assert "up to €1,900" in out
+    assert "3 approved, 1 rejected" in out
+    assert "outward" in out
+    assert "Anna" not in out
+    for leaked in ("1940", "2750", "2,750", "1,940"):
+        assert leaked not in out
+
+
+async def test_agent_status_hides_suggestions_from_a_non_editor(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.authz.permissions import OPERATOR
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task, target = await _suggested_agent(db, tenant, role=OPERATOR)
+        out = await _status_of(db, tenant, assistant, task, target)
+    assert "Nora" in out
+    assert "Suggestions learned" not in out
+
+
+async def test_agent_status_hides_suggestions_while_learning_is_off(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.authz.permissions import ORG_ADMIN
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task, target = await _suggested_agent(db, tenant, role=ORG_ADMIN)
+        target.learn_from_outcomes = False
+        await db.flush()
+        out = await _status_of(db, tenant, assistant, task, target)
+    assert "Suggestions learned" not in out
+
+
+def test_the_copilot_has_no_way_to_accept_a_suggestion() -> None:
+    import json
+
+    from oc8.agent.control_tools import CONTROL_TOOL_NAMES
+    from oc8.copilot import builder_ops, capabilities
+
+    schema = json.dumps(capabilities._OPERATIONS.json_schema()).lower()
+    source = Path(builder_ops.__file__).read_text(encoding="utf-8").lower()
+    assert not [n for n in CONTROL_TOOL_NAMES if "suggestion" in n]
+    assert "suggestion" not in schema
+    assert "suggestion" not in source

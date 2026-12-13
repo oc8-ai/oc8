@@ -30,6 +30,7 @@ import { formatReasonContext } from "@/lib/approval-reason";
 import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
 import { HeldFilePreview } from "@/components/conversation/held-file-preview";
+import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   useAnswerClarification,
@@ -43,6 +44,7 @@ import {
 } from "@/lib/hooks";
 import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { alwaysAllowChoice } from "@/lib/always-allow";
+import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -795,7 +797,11 @@ export function ApprovalPane({
   // A held web call the person may always allow for this one host (or for web
   // search), or a held write that becomes a rule on the agent: the server
   // says so, and names the scope.
-  const alwaysChoice = approval.alwaysAllowOffered ? alwaysAllowChoice(approval, t) : null;
+  // The rule the card's approvals suggest (editors only; the server
+  // decides) takes the place of "Immer erlauben" for this action.
+  const { suggestion, keep } = useKeptSuggestion(approval.ruleSuggestion);
+  const alwaysChoice =
+    approval.alwaysAllowOffered && !suggestion ? alwaysAllowChoice(approval, t) : null;
   const alwaysLabel = alwaysChoice?.label ?? null;
 
   const toolArguments = Object.entries(approval.toolArguments ?? {});
@@ -1060,6 +1066,14 @@ export function ApprovalPane({
               <Check className="h-4 w-4" /> {t("Approve", "Zustimmen")}
             </button>
           </>
+        )}
+        {suggestion && approval.agentId && (
+          <ApprovalRuleSuggestion
+            agentId={approval.agentId}
+            suggestion={suggestion}
+            onEngage={keep}
+            className="basis-full"
+          />
         )}
       </footer>
 

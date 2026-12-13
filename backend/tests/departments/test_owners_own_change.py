@@ -277,7 +277,12 @@ async def test_a_non_owners_card_rule_leaves_the_owners_confirmation_waiting(
     from oc8.approvals.allow_rules import NotEligible
     from oc8.authz.scope import subject_uuid_for
     from oc8.connections.access_write import write_tool_access
-    from oc8.guardrails.card_rule import _publish, card_rule_id, rule_from_approval
+    from oc8.guardrails.card_rule import (
+        PUBLISH_NOTE,
+        card_rule_id,
+        publish_owners_change,
+        rule_from_approval,
+    )
 
     w = await owned_world(app_session, tools={"a": _RW}, tool_key="a")
     assert w.agent_id is not None and w.credential_id is not None
@@ -347,6 +352,6 @@ async def test_a_non_owners_card_rule_leaves_the_owners_confirmation_waiting(
             ],
         }
         await db.flush()
-        assert await _publish(db, agent, other_id)
+        assert await publish_owners_change(db, agent, other_id, note=PUBLISH_NOTE)
 
     assert await _reason(app_session, w, "a") == "agent_changed"

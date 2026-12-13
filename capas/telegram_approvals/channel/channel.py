@@ -127,6 +127,12 @@ def render(notice: ApprovalNotice) -> str:
         # expiry line so the _MAX_TEXT truncation below can never cut a link in
         # half (a half URL is worse than none).
         lines += ["", _escape(notice.record_url)]
+    if notice.hint:
+        # For an editor only (core decides); a hint and a link, never a button:
+        # the outward acknowledgement cannot be given in a chat.
+        lines += ["", _escape(notice.hint)]
+        if notice.hint_url:
+            lines.append(_escape(notice.hint_url))
     if notice.expires_at is not None:
         lines += ["", f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}"]
     return "\n".join(lines)[:_MAX_TEXT]
@@ -389,6 +395,7 @@ class TelegramChannel:
             max_classification=self._max_classification,
             unsolicited=True,
             supports_options=True,
+            renders_hint=True,
         )
 
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:

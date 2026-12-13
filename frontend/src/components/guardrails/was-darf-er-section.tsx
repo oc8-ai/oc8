@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { Panel } from "@/components/app-shell";
 import {
@@ -120,6 +120,7 @@ export function WasDarfErSection({
   onInterpret,
   internalDomains,
   agentId,
+  banner,
 }: {
   value: GuardrailSet;
   onChange: (next: GuardrailSet) => void;
@@ -132,6 +133,8 @@ export function WasDarfErSection({
   internalDomains: string[];
   /** The agent being edited; none in the hire wizard. */
   agentId?: string;
+  /** Shown directly under the heading (the rule suggestions). */
+  banner?: ReactNode;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -304,6 +307,8 @@ export function WasDarfErSection({
           </span>
         )}
       </div>
+
+      {banner}
 
       <div className="mt-5 space-y-5">
         <BasicSettingTiles

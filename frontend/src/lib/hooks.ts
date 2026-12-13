@@ -49,6 +49,7 @@ import type {
   SourceAccessHint,
   Task,
 } from "@/lib/mock-data";
+import type { RuleSuggestion } from "@/lib/guardrails-api";
 import type { Skill } from "@/lib/skills";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
 import { useLang } from "@/lib/i18n";
@@ -199,6 +200,10 @@ export interface Approval {
   // included, and where they go (from the call's other arguments).
   heldFiles?: HeldFile[];
   heldTarget?: string;
+  // The open rule suggestion this card's approvals reached (pending or
+  // decided), for a caller who may edit the agent; only the list
+  // (`GET /approvals`) carries it. Never applied by deciding the card.
+  ruleSuggestion?: RuleSuggestion | null;
 }
 
 export interface HeldFile {

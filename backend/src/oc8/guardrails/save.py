@@ -207,10 +207,10 @@ async def start_template_rules(db: AsyncSession, agent: m.Agent, dept: m.Departm
 
 
 #: The origins of a source's rules a copy carries: what a person (or the
-#: Copilot, or an approval card, for them) decided for that agent. `migrated`
-#: rules are the source department's settings, which the copy's own floor
-#: replaces.
-_COPIED_ORIGINS: frozenset[str] = frozenset({"user", "copilot", "approval_card"})
+#: Copilot, an approval card, or a suggestion the person accepted, for them)
+#: decided for that agent. `migrated` rules are the source department's
+#: settings, which the copy's own floor replaces.
+_COPIED_ORIGINS: frozenset[str] = frozenset({"user", "copilot", "approval_card", "learned"})
 
 
 def _runs_owner_risk(rule: GuardrailRule, actions: Mapping[str, ConnectionActions]) -> bool:

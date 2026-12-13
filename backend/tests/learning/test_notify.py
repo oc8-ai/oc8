@@ -91,6 +91,7 @@ async def _rows(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[m.Mem
 async def test_the_kinds_are_registered_and_configurable() -> None:
     kinds = get_args(service.NotificationKind)
     assert "agent_learned" in kinds and "agent_lesson_proposed" in kinds
+    assert "agent_rule_suggested" in kinds
 
 
 async def test_only_members_who_may_edit_the_agent_are_told(
@@ -299,3 +300,61 @@ async def test_a_read_row_within_the_window_does_not_silence_a_new_one(
     rows = await _rows(app_session, tenant)
     assert sorted(r.read_at is None for r in rows) == [False, True]
     assert len(delivered) == 2
+
+
+def _suggestion(agent: m.Agent) -> m.RuleSuggestion:
+    return m.RuleSuggestion(
+        id=uuid.uuid4(),
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        connection="email",
+        tool="mail_draft",
+        own_action="",
+        tier="write",
+        pattern="up_to",
+        bound=1900,
+        proposal={},
+        evidence={"highest_approved": "1940"},
+        marker="m",
+    )
+
+
+async def test_a_rule_suggestion_tells_the_editors_without_its_values(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _agent(db, tenant)
+        editor = await _member(db, tenant, seat_in=agent.department_id, manage=True)
+        await _member(db, tenant, seat_in=agent.department_id)  # a viewer
+        await learn_notify.announce_rule_suggestion(db, agent=agent, suggestion=_suggestion(agent))
+        await learn_notify.announce_rule_suggestion(db, agent=agent, suggestion=_suggestion(agent))
+        agent_id = agent.id
+    [row] = await _rows(app_session, tenant)
+    assert (row.member_id, row.kind, row.subject_id) == (editor, "agent_rule_suggested", agent_id)
+    assert row.title == {
+        "en": "Nora could do something on its own",
+        "de": "Nora könnte etwas selbstständig erledigen",
+    }
+    assert row.body == {
+        "en": "Open Nora's Tools & Access to see the suggestion.",
+        "de": "Öffne „Tools & Zugriff“ von Nora, um den Vorschlag zu sehen.",
+    }
+    assert row.link == f"/agents/{agent_id}?tab=guardrails"
+    assert "1900" not in str(row.body) and "1940" not in str(row.body)
+    assert [c["kind"] for c in delivered] == ["agent_rule_suggested"]
+    assert delivered[0]["classification"] == "confidential"
+    assert delivered[0]["messenger"] is False
+
+
+async def test_the_copilot_gets_no_rule_suggestion_notice(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        copilot = await _agent(db, tenant, copilot=True)
+        await _member(db, tenant, seat_in=copilot.department_id, manage=True)
+        await learn_notify.announce_rule_suggestion(
+            db, agent=copilot, suggestion=_suggestion(copilot)
+        )
+    assert await _rows(app_session, tenant) == []

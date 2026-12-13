@@ -246,7 +246,7 @@ class GuardrailRule(_Strict):
     text: str | None = None
     understood_as: str | None = None
     accepted: bool = False
-    origin: Literal["user", "copilot", "migrated", "approval_card"] = "user"
+    origin: Literal["user", "copilot", "migrated", "approval_card", "learned"] = "user"
     risk_acknowledged: bool = False
     yields_to_conditions: bool = False
 

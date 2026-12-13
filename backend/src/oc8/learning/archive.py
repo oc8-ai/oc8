@@ -21,6 +21,8 @@ that is both the lock (two workers ticking together: one wins) and the
 last-run gate (until the key expires every other tick is a no-op). Redis
 unreachable: no run (the archive can wait a day; it must not run per tick).
 A run is one indexed UPDATE per tenant (`ix_memory_record_learned_unused`).
+The same daily run prunes each tenant's rule signals past their retention
+(`rule_signals.prune_rule_signals`), in a transaction of its own.
 """
 
 from __future__ import annotations
@@ -101,15 +103,26 @@ async def archive_all_unused_lessons() -> int:
     except Exception:
         logger.warning("learning: could not list tenants; skipping the archive", exc_info=True)
         return 0
-    archived = 0
+    from oc8.learning.rule_signals import prune_rule_signals
+
+    archived = pruned = 0
     for tenant_id in tenants:
         try:
             async with tenant_session(tenant_id) as db:
                 archived += await archive_unused_lessons(db, tenant_id=tenant_id)
         except Exception:
             logger.warning("learning: archive failed for tenant %s", tenant_id, exc_info=True)
+        try:
+            async with tenant_session(tenant_id) as db:
+                pruned += await prune_rule_signals(db, tenant_id=tenant_id)
+        except Exception:
+            logger.warning(
+                "learning: pruning rule signals failed for tenant %s", tenant_id, exc_info=True
+            )
     if archived:
         logger.info("learning: archived %d unused lesson(s)", archived)
+    if pruned:
+        logger.info("learning: pruned %d old rule signal(s)", pruned)
     return archived
 
 

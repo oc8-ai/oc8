@@ -1,0 +1,214 @@
+"""The tiers the runtimes can tier a connection tool's call at
+(`guardrails.catalog.tool_tiers`), which a learned raise of a kindless rule
+relies on: as `classify_tier` tiers it, or nothing when that is unknown."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from oc8 import models as m
+from oc8.guardrails.catalog import deletes_or_irreversible, tiers_refuse_suggestion, tool_tiers
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+SCOPES = {"read": ["mail_read"], "modify": ["mail_draft", "mail_send", "mail_delete"]}
+
+
+@dataclass
+class _Listed:
+    name: str
+    parameters: dict[str, Any] = field(default_factory=dict)
+    annotations: dict[str, Any] | None = None
+
+
+async def _tiers(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    *,
+    config: dict[str, Any] | None = None,
+    listing: list[_Listed] | None = None,
+) -> frozenset[str]:
+    tenant = uuid.uuid4()
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
+    async with app_session(tenant) as db:
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="email",
+                server_url="",
+                transport="stdio",
+                config=config or {},
+                scopes=SCOPES,
+            )
+        )
+        await db.flush()
+        return await tool_tiers(db, tenant_id=tenant, connection="email", tool=tool)
+
+
+_ALL = [_Listed("mail_read"), _Listed("mail_draft"), _Listed("mail_send"), _Listed("mail_delete")]
+_SKIP = {"mail_send": {"subtype": ["note"]}}
+
+
+async def test_an_unknown_tool_has_no_tiers(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await _tiers(app_session, monkeypatch, "mail_archive", listing=_ALL) == frozenset()
+
+
+async def test_an_unknown_connection_has_no_tiers(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assert await tool_tiers(db, tenant_id=tenant, connection="x", tool="y") == frozenset()
+
+
+async def test_a_cold_listing_has_no_tiers(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Its annotations (a destructive hint) are unknown, so is its tier.
+    assert await _tiers(app_session, monkeypatch, "mail_draft", listing=None) == frozenset()
+
+
+async def test_a_write_tool_with_known_annotations_is_write(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await _tiers(app_session, monkeypatch, "mail_draft", listing=_ALL) == {"write"}
+
+
+async def test_a_destructive_hint_is_read_off_the_listing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing = [_Listed("mail_draft", annotations={"destructiveHint": True})]
+    assert await _tiers(app_session, monkeypatch, "mail_draft", listing=listing) == {"destructive"}
+
+
+async def test_an_outward_tool_is_outward(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"outward_tools": ["mail_send"]}
+    assert await _tiers(app_session, monkeypatch, "mail_send", config=config, listing=_ALL) == {
+        "outward"
+    }
+
+
+async def test_a_write_tool_with_a_skip_spec_is_write_and_outward(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"outward_tools": ["mail_send"], "outward_skip_spec": _SKIP}
+    assert await _tiers(app_session, monkeypatch, "mail_send", config=config, listing=_ALL) == {
+        "write",
+        "outward",
+    }
+
+
+async def test_a_destructive_tool_with_a_skip_spec_is_destructive_and_outward(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {
+        "outward_tools": ["mail_send"],
+        "destructive_tools": ["mail_send"],
+        "outward_skip_spec": _SKIP,
+    }
+    assert await _tiers(app_session, monkeypatch, "mail_send", config=config, listing=_ALL) == {
+        "destructive",
+        "outward",
+    }
+
+
+@pytest.mark.parametrize(
+    "skip", [{"mail_send": ["note"]}, {"mail_send": None}, ["mail_send"], "mail_send"]
+)
+async def test_a_malformed_skip_spec_never_skips(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, skip: Any
+) -> None:
+    # As `agent.outward.is_outward_skipped`: only a mapping per tool skips.
+    config = {"outward_tools": ["mail_send"], "outward_skip_spec": skip}
+    assert await _tiers(app_session, monkeypatch, "mail_send", config=config, listing=_ALL) == {
+        "outward"
+    }
+
+
+async def _deletes(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    *,
+    config: dict[str, Any],
+    listing: list[_Listed] | None,
+) -> bool:
+    tenant = uuid.uuid4()
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
+    async with app_session(tenant) as db:
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="email",
+                server_url="",
+                transport="stdio",
+                config=config,
+                scopes=SCOPES,
+            )
+        )
+        await db.flush()
+        return await deletes_or_irreversible(db, tenant_id=tenant, connection="email", tool=tool)
+
+
+@pytest.mark.parametrize("key", ["destructive_tools", "irreversible_tools"])
+@pytest.mark.parametrize("warm", [True, False])
+async def test_an_outward_tool_the_config_says_deletes_is_found_warm_or_cold(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, key: str, warm: bool
+) -> None:
+    # The outward rank would hide it: `tool_tiers` says {"outward"}.
+    config = {"outward_tools": ["mail_send"], key: ["mail_send"]}
+    listing = _ALL if warm else None
+    assert await _deletes(app_session, monkeypatch, "mail_send", config=config, listing=listing)
+
+
+async def test_a_destructive_hint_is_found_on_an_outward_tool(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing = [_Listed("mail_send", annotations={"destructiveHint": True})]
+    config = {"outward_tools": ["mail_send"]}
+    assert await _deletes(app_session, monkeypatch, "mail_send", config=config, listing=listing)
+
+
+async def test_a_plain_outward_tool_does_not_delete(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"outward_tools": ["mail_send"], "destructive_tools": ["mail_delete"]}
+    for listing in (_ALL, None):
+        assert not await _deletes(
+            app_session, monkeypatch, "mail_send", config=config, listing=listing
+        )
+
+
+@pytest.mark.parametrize("hint", [1, "true"], ids=["int", "str"])
+async def test_a_truthy_destructive_hint_counts_as_classify_tier_reads_it(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, hint: Any
+) -> None:
+    listing = [_Listed("mail_send", annotations={"destructiveHint": hint})]
+    config = {"outward_tools": ["mail_send"]}
+    assert await _deletes(app_session, monkeypatch, "mail_send", config=config, listing=listing)
+    # And `classify_tier` raises the same hint on a write tool to destructive.
+    tiers = await _tiers(
+        app_session,
+        monkeypatch,
+        "mail_draft",
+        listing=[_Listed("mail_draft", annotations={"destructiveHint": hint})],
+    )
+    assert "destructive" in tiers
+
+
+async def test_an_outward_key_with_unknown_tiers_refuses_a_suggestion() -> None:
+    assert tiers_refuse_suggestion(frozenset(), tier="outward")
+    # A write key still learns, kind-scoped (nothing is raised in place).
+    assert not tiers_refuse_suggestion(frozenset(), tier="write")
+    assert not tiers_refuse_suggestion(frozenset({"outward"}), tier="outward")
+    assert tiers_refuse_suggestion(frozenset({"outward", "destructive"}), tier="outward")

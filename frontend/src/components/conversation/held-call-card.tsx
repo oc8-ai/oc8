@@ -8,11 +8,13 @@ import { Check, Pencil, Send, ShieldQuestion, X } from "lucide-react";
 import { useState } from "react";
 
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
 import { formatReasonContext } from "@/lib/approval-reason";
+import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { useMay } from "@/lib/governance-hooks";
 import { mayActOn, useApprovals, useDecideApproval, useStanding, type Approval } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
@@ -120,6 +122,19 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const args = editedArgs ?? held;
   const shown = editedArgs ? messageShape(editedArgs) : message;
   const status = decided ?? (approval.status === "pending" ? null : approval.status);
+  // The rule suggestion the card's approvals reached (editors only; the
+  // server decides). `approval` is the pending list's snapshot and never
+  // refreshes, so once decided the card reads its row from that status's
+  // list: the suggestion this very decision reached arrives there (the
+  // live `agent.rule_suggestion` event refetches the approvals).
+  const may = useMay();
+  const decidedList = useApprovals(status ?? "pending", {
+    enabled: status !== null && approval.agentId != null && may("approval:view"),
+  });
+  const decidedRow =
+    status !== null ? decidedList.data?.find((a) => a.id === approval.id) : undefined;
+  const liveSuggestion = decidedRow ? decidedRow.ruleSuggestion : approval.ruleSuggestion;
+  const { suggestion, keep } = useKeptSuggestion(liveSuggestion);
   const title = resolveTranslation(approval.title, approval.titleTranslations, lang);
   // Why it waits: in words when the reason is known (an agent rule, a
   // condition), else the server's own detail.
@@ -338,6 +353,15 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
           </p>
         )}
       </div>
+
+      {suggestion && approval.agentId && (
+        <ApprovalRuleSuggestion
+          agentId={approval.agentId}
+          suggestion={suggestion}
+          onEngage={keep}
+          className="mt-3"
+        />
+      )}
     </section>
   );
 }

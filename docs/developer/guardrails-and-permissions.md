@@ -72,9 +72,14 @@ payload) is a `GuardrailSet`:
 - **`limit`**: a usage cap `max` per `day` or `hour`, optionally over a
   subset of `tools`. Limits on a kind or on every action are not supported
   (the check marks them uncheckable).
-- **`origin`**: `user`, `copilot`, `migrated` or `approval_card`.
-  `approval_card` is reserved for the "Immer erlauben" path
-  (`card_rule.py`); `validate.parse_for_save` refuses it on a new rule.
+- **`origin`**: `user`, `copilot`, `migrated`, `approval_card` or
+  `learned`. `migrated`, `approval_card` and `learned` are reserved
+  (`validate._RESERVED_ORIGINS`): `approval_card` for the "Immer erlauben"
+  path (`card_rule.py`), `learned` for an accepted rule suggestion
+  (`learned_rule.py`, see [Learning from approvals](#learning-from-approvals));
+  `validate.parse_for_save` refuses a reserved origin on a new or changed
+  rule. Agent copies keep `user`, `copilot`, `approval_card` and `learned`
+  rules (`save._COPIED_ORIGINS`).
 - **`yields_to_conditions`**: set on rules from an approval card, so they
   never lift a condition. **`risk_acknowledged`**: the only way a delete or
   irreversible action can be `auto`, on a single tool row.
@@ -201,8 +206,6 @@ any other rule holds every call for approval. Stripping the payloads changes
 the content their stored `payload_hash` was computed from, so suite-gate
 matches break; that is the stricter outcome.
 
-Learning from approvals is not implemented (Stage 3).
-
 ## Statuses
 
 A rule takes effect only when it is `accepted` **and** its status row in
@@ -292,6 +295,246 @@ evaluated as if every accepted rule were in effect, so a status flip (a
 check passing later) is not an edit and never breaks a confirmation.
 Anything it cannot prove counts as looser.
 
+## Learning from approvals
+
+oc8 suggests a rule when people keep approving the same held call. A
+suggestion is **never applied by itself**: only a person who may edit the
+agent (`card_rule.may_edit_agent`) accepts it, through the same checks as a
+hand-made rule. There are no tightening suggestions, and no model (LLM)
+takes part in finding a pattern.
+
+### Signals
+
+`learning/rule_signals.py` writes one `agent_rule_signal` row per decision
+on a held call's card: the action (`ActionKey`: agent, connection, tool, own
+action, tier), approved or rejected, who and when, the kind of hold (`plain`
+or `condition`), and the **one** value the call was compared on
+(`payload["guardrail"]["compared"]`), never another argument or record
+value.
+
+- **When:** after the decision commits, in the background
+  (`learning.background.after_commit`), on a session of its own, never in the
+  decision's transaction or a SAVEPOINT of it. A rolled-back decision
+  records nothing; a failure is logged and never raised into the decision.
+- **Switch:** nothing is recorded while `agent.learn_from_outcomes` or the
+  tenant's `learn_from_outcomes` setting is off (`calls.learning_switched_on`),
+  for the tenant's Assistant, or for a deleted agent. Rehearsals and
+  temporary chats teach nothing (`outcomes.teaches`).
+- **Not a signal:**
+  - a decision a personal "Immer erlauben" rule made (`via="always_allow"`);
+  - a decision made through the Copilot (`via="copilot"`): the model must
+    not manufacture the evidence that loosens rules;
+  - the person's stage of a call a department decides afterwards (only the
+    final stage counts, once per root card);
+  - expired cards, flow approvals, decisions, budget incidents and any other
+    card that is not a held call (`tool_send`);
+  - core tools without a connection;
+  - the read, delete and irreversible tiers (`LEARNED_TIERS` is `write` and
+    `outward` only);
+  - a tool that deletes or cannot be undone, at whatever tier the call was
+    (`catalog.deletes_or_irreversible`: the config's destructive or
+    irreversible tools, or a `destructiveHint`), or that the runtimes can
+    tier so (`catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`);
+  - an outward call while `catalog.tool_tiers` is empty (a cold listing, or
+    one without the tool): outward ranks above destructive, so only a warm
+    listing shows a `destructiveHint` (`catalog.tiers_refuse_suggestion`);
+  - holds a suggestion must not route around: doubt, a strict basic
+    setting's hold, an admin limit, a skill threshold, the risk floor, a
+    broken set, a web host's ask. Only plain holds (`LEARNABLE_SOURCES`:
+    `card_rule.ELIGIBLE_SOURCES` plus `own_action`) and a condition count;
+  - a call that is several own actions at once;
+  - a card held under older rules (see the marker below).
+- **Values:** a condition hold keeps its rule and value only when the
+  condition is the person's own bound on that value that a suggestion may
+  raise (`raise_targets`). Only a positive, finite value is kept. On a card
+  whose message was edited before approval, the value is kept only for an
+  argument no edit may change (`approval_resume.EDITABLE_KEYS`).
+- **Retention:** signals older than `rule_patterns.SIGNAL_RETENTION` (90
+  days) are pruned in the daily learning housekeeping
+  (`rule_signals.prune_rule_signals`, from `learning.archive`).
+
+### The marker
+
+`learned_rule.action_marker` fingerprints everything that bears on one
+action: the basic setting, whether the set is broken, every rule that could
+apply to it (its hash and acceptance) and the own action's signature. A
+signal is recorded only when the marker of the run's **pinned** version
+equals the marker of the **published** rules, and the patterns count only
+signals under the published marker. A publish that changes the action
+starts the count afresh; a draft save resets nothing. No pinned or
+published version means no signal (fail closed).
+
+### Tables
+
+Migration **0174** (`0174_rule_suggestions.py`) adds `agent_rule_signal`
+and `agent_rule_suggestion`, both tenant-isolated like `run_outcome` (RLS
+policy `tenant_isolation`, grants to `oc8_app`). The partial unique index
+`ux_agent_rule_suggestion_open` keeps at most one `open` suggestion per
+agent, connection, tool, own action and tier; `refresh_suggestion` also
+takes a transaction advisory lock on the action, so two decisions
+committing at once leave one open row. A suggestion is `open`, `accepted`,
+`declined` or `superseded`. Suggestions never become memory lessons.
+
+### Patterns and thresholds
+
+`learning/rule_patterns.py` holds the thresholds as constants:
+
+- **Pattern 1, "always approved":** at least `PATTERN1_MIN_APPROVALS` (5)
+  approvals within `PATTERN1_WINDOW` (30 days) and no rejection there. It
+  suggests `auto`.
+- **Pattern 2, "up to X":** at least `PATTERN2_MIN_APPROVALS` (3) approvals
+  with a positive value within `PATTERN2_WINDOW` (90 days). The bound is the
+  highest approved value rounded down to two significant digits (1,940 →
+  1,900) and strictly below the lowest rejected value; a rejection below the
+  highest approved value makes the pattern ambiguous, and nothing is
+  suggested. Pattern 2 wins when both fit.
+- **Declines:** a declined suggestion is kept with its pattern and bound
+  (`rule_patterns.blocked`) and not offered again, except an "up to" whose
+  bound differs from the declined one by at least `REOFFER_FACTOR` (2).
+
+`learning/rule_suggestions.py` keeps the row in step: `refresh_suggestion`
+after each new signal (in the signal job, in a SAVEPOINT) and
+`after_publish` at every publish (in the publish's transaction, in a
+SAVEPOINT; a failure never fails the publish). It makes no suggestion, and
+supersedes an open one, when the tool deletes or cannot be undone, the key
+is outward and `tool_tiers` is empty (`tiers_refuse_suggestion`), the
+published set is broken, no pattern fits or it no longer fits the rules
+(`suggestion_fits`), an own action's tool is not at the key's tier (an
+own-action scope carries no kind), a decline blocks it, or an accepted
+suggestion on the same marker still waits to be published. Fresher evidence
+is written only to a row still open. A refresh racing a publish that has not
+committed yet can open a row on the old marker; the accept re-reads the
+marker and refuses it as `stale`. While learning
+is switched off, open suggestions are hidden on read, not superseded:
+switching it back on restores them.
+
+### The learned rule
+
+`learned_rule.learned_rule` builds the rule: a stable id per action and tier
+(a later suggestion replaces the earlier learned rule), scope `{connection,
+tool, kind: tier}` (or the own action itself), `state="auto"`, for "up to X"
+one condition `value > X → approval` on the compared field (the bound a
+plain JSON number), `accepted`, origin `learned`, `yields_to_conditions`, no
+`risk_acknowledged`. So it never lifts anything stricter: a matched
+condition of another rule still holds, a `write` rule never lets the same
+tool's outward calls run, the risk floor still holds deletes, and a `never`
+and the admin floor win.
+
+**Decision 5, raising a bound.** When the held calls were held by the
+person's own number condition (`gt`/`gte` → approval) on the compared
+value, on an accepted rule scoped exactly to the action and not
+admin-locked, the suggestion raises that bound (old → new) instead of adding
+a rule (`raise_targets`, `with_raised_bound`). A tool rule qualifies when
+its `kind` is the key's tier, or when it has no kind and the tool is only
+ever called at that one tier (`tool_tiers == {tier}`). A kindless rule on a
+tool called at several tiers is never raised, and no suggestion is made on
+that action at all. A raised `migrated` or `approval_card` rule becomes
+`user`, as a hand edit makes it.
+
+### Accepting and declining
+
+`accept_suggestion` and `decline_suggestion` (`POST
+/api/v1/agents/{id}/rule-suggestions/{sid}/accept` and `/decline`; `GET
+/api/v1/agents/{id}/rule-suggestions` lists the open ones) lock the agent
+row first, then the suggestion. Accepting needs:
+
+- the suggestion still `open`, learning on, and still fitting (the
+  published marker is the row's, the tool's tiers unchanged in the ways
+  that matter, and for an outward row a warm listing: an empty `tool_tiers`
+  is refused). Otherwise the row is superseded and the accept refused as
+  `stale`; the route commits that supersede before answering 409;
+- for an `outward` suggestion, the person's tick ("Der Agent schickt das
+  dann ohne Rückfrage nach außen.", request flag `acknowledgeOutward`). The
+  tick gates the accept only and is **never** stored as
+  `risk_acknowledged`; outward rules set by hand are unchanged;
+- a changed bound ("Grenze ändern") only on an "up to": any positive number
+  of at most `MAX_BOUND_DIGITS` (28) integer digits, above the suggested one
+  too, sent as an exact decimal string. An accept that would change nothing
+  is refused (`bound_invalid`).
+
+The write is its own path, not a save (`parse_for_save` refuses `learned`),
+with the save's checks: a converted, readable working copy, no other rule
+of the person's naming the action (`rule_exists`), the raised rule
+unchanged, then the rule's strict parse, `rule_misfits`,
+`own_action_problems`, `validate_for_agent` and `status.upsert_statuses`.
+The row is marked `accepted` (rule id and hash, `published=False`) and
+flushed before any publish; `after_publish` is the only writer of
+`published=True`. When the working copy had no other unpublished change and
+the person may publish (`agent_version:publish`), the version is published
+as the owner's change (`card_rule.publish_owners_change`, note "Vorschlag
+aus Freigaben"), which also breaks another person's confirmation the rules
+loosen. Otherwise the rule waits in the working copy and the suggestion
+reads "noch nicht veröffentlicht".
+
+### Surfaces
+
+- **Agent page:** the banner in "Was darf er?" (`rule-suggestion.tsx`),
+  with "Übernehmen", "Grenze ändern" and "Nein, nicht vorschlagen".
+- **Approval card and inbox:** `held-call-card.tsx` and `ApprovalPane`
+  carry the suggestion the card reached (`ApprovalDTO.ruleSuggestion`, from
+  `api/v1/rule_suggestions.suggestion_offers`), for editors of the agent, in place
+  of "Immer erlauben".
+- **Copilot:** `copilot.guardrail_rules.copilot_suggestion_lines` gives the
+  model one read-only line per open suggestion, to editors only, with no
+  names, no ids and no values. The Copilot can never write `learned`.
+- **Notification and Telegram:** a new suggestion notifies the agent's
+  editors (kind `agent_rule_suggested`, once per window) and is announced
+  live (`agent.rule_suggestion`, ids only). Telegram approval messages to an
+  editor carry a hint and a link to the agent (`channels.dispatch`,
+  `telegram_approvals` capa 1.4.0), never a button.
+- **Approver names (ruling G6):** shown when the viewer holds `member:view`
+  tenant-wide or the approver belongs to the agent's department; the
+  viewer's own approvals read "du"; everyone else is summed into "weitere
+  (n×)".
+
+### Runtime terms and parity
+
+A held call's card stores the learning terms in `payload["guardrail"]`
+(`runtime.py`): `compared` (the field and value the deciding rule compared)
+and `own_actions` (the own actions the call matched). The engine, the
+isolated runtime's `/tool`, the held re-run and the tool gateway store the
+same terms; the gateway and held re-run cards now also carry `risk_tier`,
+`connection_id` and `guardrail` like the engine's, so "Immer erlauben" is
+offered on them alike. `tests/agent/test_guardrail_runtime_parity.py`
+covers it.
+
+### Audit
+
+- `agent.guardrails.suggestion_created` (by the system) and
+  `agent.guardrails.suggestion_superseded` (`reason` `evidence` or
+  `rules_changed`), from `rule_suggestions.py`;
+- `agent.guardrails.suggestion_accepted` and
+  `agent.guardrails.suggestion_declined`, from `learned_rule.py`, by the
+  person.
+
+They carry no member names, no compared values and no record data; the
+audit's bound is the suggested rule's own number. Setup reads keep their own
+event, `agent.guardrail_setup_read` (`setup_audit.SETUP_READ_AUDIT`).
+
+### Known limits
+
+- A learned "up to" rule runs **without its bound** when the compared field
+  does not apply to a call (the condition is skipped), the same as a
+  hand-made rule with that condition.
+- A kindless rule raised in place on a single-tier tool stays raised if the
+  tool later gains a second tier (a rare catalog change). A publish then
+  blocks further raises of it.
+- No suggestion is made for tools that delete or cannot be undone, or for a
+  kindless rule on a mixed-tier tool. While a tool's annotations are unknown
+  (a cold listing gives empty `tool_tiers`), nothing is raised in place and
+  outward calls give no signal, suggestion or accept; write-tier calls still
+  get kind-scoped suggestions. Outward suggestions appear only once the
+  connection's listing is warm in that process.
+- Decisions made through the Copilot are not counted.
+- A decided card older than the newest 100 cards of its status
+  (`approvals.repo.DEFAULT_LIMIT`) cannot show the suggestion its decision
+  reached; the agent-page banner still does.
+- A visible approver who was soft-deleted keeps their name on suggestions
+  (history, as in the audit).
+- A stale `last_token_role` can keep the Telegram hint (and lesson notices)
+  for a demoted SSO user until their next login. Accepting re-checks the
+  rights.
+
 ## The instant parser and its shared fixture
 
 `instant.parse_instant` reads the shapes people type most (amounts and
@@ -336,6 +579,9 @@ narrow sends the text to the interpreter instead of being dropped.
   fingerprints read the frame and narrowing as they were, while the
   grant's `rules` part reads the lifted rules, so a lift breaks the
   confirmation and the person confirms the loosening.
+- **0174** (`0174_rule_suggestions.py`) adds `agent_rule_signal` and
+  `agent_rule_suggestion` for [learning from approvals](#learning-from-approvals);
+  catalogue-only, no existing rows touched.
 
 `legacy.py` is **frozen**: 0164 imports it. Change it only together with a
 new migration. `tests/guardrails/test_legacy_at_least_as_strict.py` proves

@@ -152,3 +152,63 @@ async def test_say_still_swallows_a_send_failure() -> None:
 
     ch._post = _boom  # type: ignore[method-assign]
     await ch.say("123", "hello")
+
+
+def _notice(**kw):  # type: ignore[no-untyped-def]
+    import uuid
+
+    from oc8.channels.notice import ApprovalNotice, NoticeOption
+
+    base = {
+        "approval_id": uuid.uuid4(),
+        "tenant_id": uuid.uuid4(),
+        "title": "Mail senden?",
+        "detail": "An Kunde",
+        "options": (NoticeOption(key="ok", label="Ja"),),
+    }
+    return ApprovalNotice(**{**base, **kw})
+
+
+def test_render_appends_the_suggestion_hint_and_link() -> None:
+    from channel.channel import render
+
+    agent = "11111111-1111-1111-1111-111111111111"
+    url = f"https://oc8.example/agents/{agent}?tab=guardrails"
+    text = render(
+        _notice(
+            hint="💡 Vorschlag aus deinen Freigaben: Künftig selbstständig",
+            hint_url=url,
+        )
+    )
+    assert "💡 Vorschlag aus deinen Freigaben" in text
+    assert f"/agents/{agent}?tab=guardrails" in text
+
+
+def test_render_without_a_hint_says_nothing_of_suggestions() -> None:
+    from channel.channel import render
+
+    assert "Vorschlag" not in render(_notice())
+
+
+def test_a_redacted_notice_has_no_hint() -> None:
+    notice = _notice(hint="💡 x", hint_url="https://oc8.example/agents/a?tab=guardrails")
+    redacted = notice.redacted()
+    assert redacted.hint == "" and redacted.hint_url == ""
+
+
+def test_the_keyboard_has_no_suggestion_button() -> None:
+    import uuid
+
+    from channel.channel import keyboard
+
+    ident, tenant = uuid.uuid4(), uuid.uuid4()
+    plain = keyboard(_notice(approval_id=ident, tenant_id=tenant))
+    hinted = keyboard(
+        _notice(
+            approval_id=ident,
+            tenant_id=tenant,
+            hint="💡 x",
+            hint_url="https://oc8.example/a",
+        )
+    )
+    assert plain == hinted

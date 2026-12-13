@@ -60,6 +60,7 @@ from oc8.api.v1 import (
     record_links,
     reports,
     roles,
+    rule_suggestions,
     run,
     run_inputs,
     runtimes,
@@ -88,6 +89,7 @@ api_router.include_router(agents.router, tags=["agents"])
 api_router.include_router(agents_write.router, tags=["agents"])
 api_router.include_router(agent_memory.router, tags=["agents"])
 api_router.include_router(agent_guardrails.router, tags=["agents"])
+api_router.include_router(rule_suggestions.router, tags=["agents"])
 api_router.include_router(agent_templates.router, tags=["agents"])
 api_router.include_router(agent_tool_access.router, tags=["agents"])
 api_router.include_router(agent_batches.router, tags=["agents"])

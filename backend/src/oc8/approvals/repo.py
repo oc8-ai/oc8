@@ -710,3 +710,25 @@ async def card_rule_bridges(db: AsyncSession, *, agent_id: uuid.UUID) -> list[Ap
         .execution_options(populate_existing=True)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+#: The statuses a decision leaves a card in (an expired card was not decided).
+DECIDED_STATUSES: tuple[str, ...] = ("approved", "rejected")
+
+
+async def decided_tool_card(db: AsyncSession, *, approval_id: uuid.UUID) -> ApprovalRequest | None:
+    """The decided held-call card `approval_id` (`tool_send`, approved or
+    rejected), or None.
+
+    No actor: the agent's learning reads it after the decision committed, in
+    the background (`learning.rule_signals`). Nothing about a card is shown
+    to anyone."""
+    return (
+        await db.execute(
+            select(ApprovalRequest).where(
+                ApprovalRequest.id == approval_id,
+                ApprovalRequest.action_type == "tool_send",
+                ApprovalRequest.status.in_(DECIDED_STATUSES),
+            )
+        )
+    ).scalar_one_or_none()

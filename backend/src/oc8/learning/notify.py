@@ -1,9 +1,11 @@
 """Telling an agent's editors what it learned.
 
-Two kinds: `agent_learned` for a lesson applied at once, and
+Three kinds: `agent_learned` for a lesson applied at once,
 `agent_lesson_proposed` for a control lesson waiting for a person's
-"Übernehmen" / "Verwerfen". Both go to the people who may edit the agent (the
-rule `authorize_agent_write` applies, `guardrails.card_rule.may_edit_agent`);
+"Übernehmen" / "Verwerfen", and `agent_rule_suggested` for a rule suggestion
+from approvals (`learning.rule_suggestions`). All go to the people who may
+edit the agent (the rule `authorize_agent_write` applies,
+`guardrails.card_rule.may_edit_agent`);
 for the Copilot, whose lessons are one person's own notes, to that person
 alone. Never to whoever's chat produced the lesson, unless they are an editor.
 
@@ -11,8 +13,8 @@ One notification per agent and kind per `LEARNED_NOTIFY_WINDOW`: a member with a
 unread one within the window is not told again (an older unread row is
 refreshed by `notify`; a read one never silences a new notification).
 
-Runs in the reflection background job, inside a SAVEPOINT: a failure here is
-logged and never undoes or fails the lesson.
+Runs in the reflection (or rule-signal) background job, inside a SAVEPOINT:
+a failure here is logged and never undoes or fails the lesson or suggestion.
 """
 
 from __future__ import annotations
@@ -106,6 +108,41 @@ async def _already_told(db: AsyncSession, *, agent: m.Agent, kind: str) -> froze
     )
 
 
+async def _tell_editors(
+    db: AsyncSession,
+    *,
+    kind: NotificationKind,
+    title: Localized,
+    body: Localized,
+    link: str,
+    agent: m.Agent,
+    label: str,
+    member_id: uuid.UUID | None = None,
+) -> None:
+    """Tell the agent's editors (`lesson_recipients`) about `kind`, once per
+    window (`_already_told`); `label` names it in the log. In a SAVEPOINT: a
+    failure is logged and never undoes the caller's work."""
+
+    async def _hook() -> None:
+        told = await _already_told(db, agent=agent, kind=kind)
+        members = await lesson_recipients(db, agent=agent, member_id=member_id, exclude=told)
+        await notify(
+            db,
+            tenant_id=agent.tenant_id,
+            member_ids=members,
+            kind=kind,
+            subject_id=agent.id,
+            title=title,
+            body=body,
+            link=link,
+            classification="confidential",
+            neutral_text=title[1],
+            messenger=False,
+        )
+
+    await _guarded(db, label, _hook)
+
+
 async def _tell(
     db: AsyncSession,
     *,
@@ -115,38 +152,30 @@ async def _tell(
     record: m.MemoryRecord,
     member_id: uuid.UUID | None,
 ) -> None:
-    async def _hook() -> None:
-        told = await _already_told(db, agent=agent, kind=kind)
-        members = await lesson_recipients(db, agent=agent, member_id=member_id, exclude=told)
-        # The lesson itself never travels: not in the row (the bell outlives
-        # the right to edit), not in push. It lives in the access-checked
-        # memory tab (the Copilot's: the person's notes) the link opens.
-        body: Localized = (
-            (
-                "Open your notes in the Copilot's work panel to see it.",
-                "Öffne deine Notizen im Arbeitsbereich des Copilots, um sie anzusehen.",
-            )
-            if agent.is_tenant_assistant
-            else (
-                f"Open {agent.name}'s memory to see it.",
-                f"Öffne das Gedächtnis von {agent.name}, um sie anzusehen.",
-            )
+    # The lesson itself never travels: not in the row (the bell outlives the
+    # right to edit), not in push. It lives in the access-checked memory tab
+    # (the Copilot's: the person's notes) the link opens.
+    body: Localized = (
+        (
+            "Open your notes in the Copilot's work panel to see it.",
+            "Öffne deine Notizen im Arbeitsbereich des Copilots, um sie anzusehen.",
         )
-        await notify(
-            db,
-            tenant_id=agent.tenant_id,
-            member_ids=members,
-            kind=kind,
-            subject_id=agent.id,
-            title=title,
-            body=body,
-            link=lesson_link(agent),
-            classification="confidential",
-            neutral_text=title[1],
-            messenger=False,
+        if agent.is_tenant_assistant
+        else (
+            f"Open {agent.name}'s memory to see it.",
+            f"Öffne das Gedächtnis von {agent.name}, um sie anzusehen.",
         )
-
-    await _guarded(db, f"lesson {record.id}", _hook)
+    )
+    await _tell_editors(
+        db,
+        kind=kind,
+        title=title,
+        body=body,
+        link=lesson_link(agent),
+        agent=agent,
+        label=f"lesson {record.id}",
+        member_id=member_id,
+    )
 
 
 async def announce_learned(
@@ -175,4 +204,29 @@ async def announce_proposed(
         agent=agent,
         record=record,
         member_id=member_id,
+    )
+
+
+async def announce_rule_suggestion(
+    db: AsyncSession, *, agent: m.Agent, suggestion: m.RuleSuggestion
+) -> None:
+    """A rule suggestion was made (`learning.rule_suggestions`): tell the
+    agent's editors -- the only people who see or accept one. Neither the
+    rule, its bound nor any approved value travels; the link opens the
+    access-checked "Tools & Zugriff" tab. The Copilot gets none (nobody edits
+    its rules, and it makes no suggestions)."""
+    await _tell_editors(
+        db,
+        kind="agent_rule_suggested",
+        title=(
+            f"{agent.name} could do something on its own",
+            f"{agent.name} könnte etwas selbstständig erledigen",
+        ),
+        body=(
+            f"Open {agent.name}'s Tools & Access to see the suggestion.",
+            f"Öffne „Tools & Zugriff“ von {agent.name}, um den Vorschlag zu sehen.",
+        ),
+        link=f"/agents/{agent.id}?tab=guardrails",
+        agent=agent,
+        label=f"rule suggestion {suggestion.id}",
     )

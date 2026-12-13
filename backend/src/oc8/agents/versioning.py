@@ -427,6 +427,12 @@ async def publish_version(
     await took_effect(db, agent, payload, by=published_by, version_no=version.version_no)
     # A card rule now in effect ends the personal approval its wait gave.
     await retire_bridges(db, agent, payload)
+    # A rule suggestion whose action this version changed starts afresh, and
+    # an accepted one this version puts in effect is published (its own
+    # SAVEPOINT: a failure is logged, never fails the publish).
+    from oc8.learning.rule_suggestions import after_publish
+
+    await after_publish(db, agent, payload)
     # Inside this transaction, and last: the hooks may read the version row and
     # the audit event, and a refusal must be able to undo both. Every publish
     # path reaches here -- `create_agent`'s v1, the publish endpoint, and the
