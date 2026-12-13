@@ -201,7 +201,9 @@ async def _handoff_run_key(db: AsyncSession, handoff_id: uuid.UUID) -> str:
     return base if count == 0 else f"{base}:resume:{count}"
 
 
-async def start_parked_handoffs(db: AsyncSession, lead: m.Agent) -> list[uuid.UUID]:
+async def start_parked_handoffs(
+    db: AsyncSession, lead: m.Agent, *, continued: set[uuid.UUID] | None = None
+) -> list[uuid.UUID]:
     """Start the handoffs that waited on `lead`'s desk while it was paused:
     the backlog tasks `route_to_team_lead` parked (`PARKED_FOR_PAUSED_LEAD`)
     for an accepted handoff, while `lead` still leads the department. Called
@@ -209,7 +211,10 @@ async def start_parked_handoffs(db: AsyncSession, lead: m.Agent) -> list[uuid.UU
 
     Runs under the `handoff:<id>` key the routing would have used -- or, when
     a pause ended the run it had, the next `handoff:<id>:resume:<n>` -- so a
-    second or concurrent resume starts nothing new. Flushes
+    second or concurrent resume starts nothing new. A task in `continued`
+    already got a run of the lead on this resume (a kept sub-task result,
+    `runtime.parked_wakeups.resume_parked_work`): it is unparked and starts
+    nothing more. Flushes
     only -- the caller's transaction is the lifecycle change's -- and publishes
     each run once that commits. Returns the started runs' ids."""
     from oc8.tenants.activity import tenant_may_run
@@ -236,6 +241,14 @@ async def start_parked_handoffs(db: AsyncSession, lead: m.Agent) -> list[uuid.UU
     repo = RunRepository(db)
     for handoff, task in rows:
         task.payload = {k: v for k, v in task.payload.items() if k != PARKED_FOR_PAUSED_LEAD}
+        if continued and task.id in continued:
+            task.state = "in_progress"
+            logger.info(
+                "handoff %s: task %s continues with a kept sub-task result; no second run",
+                handoff.id,
+                task.id,
+            )
+            continue
         handoff_type = await db.get(m.HandoffType, handoff.handoff_type_id)
         type_name = handoff_type.name if handoff_type is not None else "Handoff"
         try:

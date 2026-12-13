@@ -151,11 +151,9 @@ async def set_lifecycle(
     if action == "start" and was_paused:
         # What waited for the resume: a handoff parked on a paused lead, and
         # the result of a sub-task that finished while the lead was paused.
-        from oc8.collab.intake import start_parked_handoffs
-        from oc8.runtime.parked_wakeups import deliver_parked_wakeups
+        from oc8.runtime.parked_wakeups import resume_parked_work
 
-        await start_parked_handoffs(db, agent)
-        await deliver_parked_wakeups(db, agent)
+        await resume_parked_work(db, agent)
     resource: dict[str, Any] = {
         "agent_id": str(agent.id),
         "status": agent.status,

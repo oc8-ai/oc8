@@ -483,7 +483,7 @@ async def _after_paused_drop(
     if not parent_raw or is_rehearsal(run):
         return
     if context.get("wake_of_run_id"):
-        await _keep_dropped_wakeup(db, run, agent)
+        await _keep_dropped_wakeup(db, repo, run, agent)
         return
     try:
         wake_id = await wake_parent_for(
@@ -504,11 +504,18 @@ async def _after_paused_drop(
         publish_after_commit(db, partial(publish_run, run_id=wake_id, tenant_id=run.tenant_id))
 
 
-async def _keep_dropped_wakeup(db: AsyncSession, wake: m.AgentRun, lead: m.Agent) -> None:
-    """A lead's wake-up a pause ended before it started: keep the result of
+async def _keep_dropped_wakeup(
+    db: AsyncSession, repo: RunRepository, wake: m.AgentRun, lead: m.Agent
+) -> None:
+    """A lead's wake-up a pause ended before it started: keep a reference to
     the sub-run it was for on the lead's task, for the resume to hand over
-    (`oc8.runtime.parked_wakeups`). The result is read off the sub-run."""
-    from oc8.runtime.parked_wakeups import park_wakeup
+    (`oc8.runtime.parked_wakeups`). A resume that committed meanwhile hands
+    it over at once instead. Never fails the drop's transaction: a failure
+    is logged and rolled back to a savepoint."""
+    from functools import partial
+
+    from oc8.realtime.emit import publish_after_commit
+    from oc8.runtime import parked_wakeups
 
     context = wake.context or {}
     try:
@@ -516,26 +523,23 @@ async def _keep_dropped_wakeup(db: AsyncSession, wake: m.AgentRun, lead: m.Agent
         task_id = uuid.UUID(str(context["parent_task_id"]))
     except (KeyError, ValueError):
         return
-    child = await db.get(m.AgentRun, child_id)
-    if child is None:
+    try:
+        async with db.begin_nested():
+            kept = await parked_wakeups.park_wakeup(
+                db, task_id=task_id, lead=lead, child_run_id=child_id
+            )
+            wake_id = (
+                None
+                if kept
+                else await parked_wakeups.hand_over(
+                    db, repo, task_id=task_id, child_run_id=child_id
+                )
+            )
+    except Exception:
+        logger.exception("run %s: could not keep the sub-task result for the resume", wake.id)
         return
-    child_context = child.context or {}
-    succeeded = child.state == RunState.DONE.value
-    output = child_context.get("output") if succeeded else child_context.get("error")
-    if output is None:
-        output = child_context.get("output") or child_context.get("error") or ""
-    await park_wakeup(
-        db,
-        task_id=task_id,
-        lead=lead,
-        child_run_id=child.id,
-        succeeded=succeeded,
-        output=str(output),
-        sub_task_label=str(child_context.get("task", "")),
-        delegation_depth=int(context.get("delegation_depth", 0)),
-        restricted=bool(context.get("contains_restricted")),
-        mcp_connection_id=_uuid_or_none(context.get("mcp_connection_id")),
-    )
+    if wake_id is not None:
+        publish_after_commit(db, partial(publish_run, run_id=wake_id, tenant_id=wake.tenant_id))
 
 
 def _uuid_or_none(value: Any) -> uuid.UUID | None:
@@ -1409,21 +1413,20 @@ async def _maybe_wake_parent(
         and finished_run_id is not None
         and (not chat_session_id or followup is not None)
     ):
-        from oc8.runtime.parked_wakeups import park_wakeup
+        from oc8.runtime import parked_wakeups
 
-        await park_wakeup(
-            db,
-            task_id=parent.id,
-            lead=parent_agent,
-            child_run_id=finished_run_id,
-            succeeded=succeeded,
-            output=output,
-            sub_task_label=sub_task_label,
-            delegation_depth=delegation_depth,
-            restricted=restricted,
-            mcp_connection_id=mcp_conn.id if mcp_conn is not None else None,
-        )
-        return None
+        try:
+            async with db.begin_nested():
+                kept = await parked_wakeups.park_wakeup(
+                    db, task_id=parent.id, lead=parent_agent, child_run_id=finished_run_id
+                )
+        except Exception:
+            # Woken as usual instead: the executor ends that wake-up
+            # `agent_paused` and keeps its result then (`_keep_dropped_wakeup`).
+            logger.exception("run %s: could not keep the result for paused lead", finished_run_id)
+            kept = False
+        if kept:
+            return None
 
     outcome = "completed" if succeeded else "failed"
     context: dict[str, Any] = {

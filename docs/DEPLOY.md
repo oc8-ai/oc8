@@ -1067,9 +1067,10 @@ connections themselves.
   without firing, `last_skip_reason = 'agent_paused'`, nothing caught up on
   resume), a webhook, an event, a Copilot follow-up, a batch or a flow stage;
   a person may still chat with it or run it by hand. A sub-task that finishes
-  while the lead that delegated it is paused keeps its result on the lead's
-  task (`task.payload.pending_wakeups`); the lead's resume hands it over
-  once. A forced stop has the
+  while the lead that delegated it is paused leaves a reference to itself on
+  the lead's task (`task.payload.pending_wakeups`, the sub-run id only, at
+  most 50 per task); the lead's resume reads the result off the sub-run and
+  hands it over once. A forced stop has the
   owning executor abort the call in flight (it waits up to about 5 s for a
   statement in flight to finish) and closes a run nothing owns any more at
   once; each executor polls its running runs for a forced stop every 2 s.
