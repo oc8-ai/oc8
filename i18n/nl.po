@@ -13,6 +13,12 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
 "X-Generator: Weblate 2026.11.1\n"
 
+msgid " – rejected {n}"
+msgstr ""
+
+msgid " – rejected {n} at {v}"
+msgstr ""
+
 msgid " — from the last check on {time}: "
 msgstr " — sinds de laatste controle op {time}: "
 
@@ -30,6 +36,14 @@ msgstr "— geen —"
 
 msgid "— required to reject"
 msgstr "— vereist om af te wijzen"
+
+msgid ", all up to {v}"
+msgstr ""
+
+#, fuzzy
+#| msgid "Never tested"
+msgid ", never rejected"
+msgstr "Nooit getest"
 
 msgid "· {n} rules"
 msgstr ""
@@ -60,6 +74,9 @@ msgstr "(opent in een nieuw tabblad)"
 
 msgid "(optional)"
 msgstr "(optioneel)"
+
+msgid "(outward)"
+msgstr ""
 
 msgid "(requires settings:manage)"
 msgstr "(vereist settings:manage)"
@@ -181,11 +198,25 @@ msgstr "/do voer het plan hierboven uit"
 msgid "/summarise this conversation"
 msgstr "/summarise deze conversatie"
 
+msgid "→ From now on on its own up to {v}, above that with approval?"
+msgstr ""
+
+msgid "→ From now on on its own?"
+msgstr ""
+
+msgid "→ Raise the limit from {old} to {new}?"
+msgstr ""
+
 msgid "+ Add limit…"
 msgstr "+ Limiet toevoegen…"
 
 msgid "+ count also…"
 msgstr "+ tel ook…"
+
+#, fuzzy
+#| msgid "Send for approval"
+msgid "💡 Suggestion from your approvals"
+msgstr "Ter goedkeuring versturen"
 
 #, fuzzy
 #| msgid "Last action"
@@ -361,6 +392,9 @@ msgstr "Een rol is een naam en een set rechten — meer niet. De rol geldt voor 
 msgid "A rollback publishes a new version rather than reactivating the old one, so the history stays in order."
 msgstr "Een rollback publiceert een nieuwe versie in plaats van de oude te heractiveren, zodat de geschiedenis in volgorde blijft."
 
+msgid "A rule suggestion from approvals"
+msgstr ""
+
 msgid "A run is parked and nobody was asked"
 msgstr "Een run is geparkeerd en er is niemand om goedkeuring gevraagd"
 
@@ -413,6 +447,14 @@ msgstr "Een virtuele router die op basis van taakcomplexiteit kiest uit je gekop
 
 msgid "Accept"
 msgstr "Accepteren"
+
+#, fuzzy
+#| msgid "Accept"
+msgid "Accepted"
+msgstr "Accepteren"
+
+msgid "Accepted – not published yet. The rule takes effect once this version is published."
+msgstr ""
 
 msgid "Access"
 msgstr "Toegang"
@@ -926,6 +968,9 @@ msgstr "een andere agent"
 msgid "another condition"
 msgstr "Triggerinstellingen"
 
+msgid "Another rule now covers this action."
+msgstr ""
+
 #, fuzzy
 #| msgid "Another tool already has this name."
 msgid "Another stage already has this id."
@@ -1099,8 +1144,18 @@ msgstr "Goedgekeurd"
 msgid "Approved — the agent sends it now."
 msgstr "Goedgekeurd — de agent verstuurt het nu."
 
+#, fuzzy
+#| msgid "Approved"
+msgid "approved {n}"
+msgstr "Goedgekeurd"
+
 msgid "Approved by a person, but not carried out in this run."
 msgstr "Goedgekeurd door een persoon, maar niet uitgevoerd in deze run."
+
+#, fuzzy
+#| msgid "Approved"
+msgid "Approved by:"
+msgstr "Goedgekeurd"
 
 msgid "Approved with your changes — the agent sends this version now."
 msgstr "Goedgekeurd met jouw wijzigingen — de agent verstuurt deze versie nu."
@@ -1678,6 +1733,11 @@ msgstr "Sleutel wijzigen"
 msgid "Change language"
 msgstr "Taal wijzigen"
 
+#, fuzzy
+#| msgid "Usage limits"
+msgid "Change limit"
+msgstr "Verbruikslimieten"
+
 msgid "Change password"
 msgstr "Wachtwoord wijzigen"
 
@@ -1999,6 +2059,9 @@ msgstr "geconfigureerd"
 
 msgid "Confirm"
 msgstr "Bevestigen"
+
+msgid "Confirm first that the agent then sends this outward without asking."
+msgstr ""
 
 msgid "Confirm Password"
 msgstr "Bevestig wachtwoord"
@@ -2934,6 +2997,11 @@ msgstr "Actie bij drempel"
 msgid "Decisions and questions waiting on you."
 msgstr "Beslissingen en vragen die op jou wachten."
 
+#, fuzzy
+#| msgid "The new chat could not be created. Try again."
+msgid "Declined. It will not be suggested again."
+msgstr "De nieuwe chat kon niet worden aangemaakt. Probeer het opnieuw."
+
 msgid "default"
 msgstr "standaard"
 
@@ -3535,6 +3603,9 @@ msgid "Enter ↵ – oc8 reads this in the background."
 msgstr ""
 
 msgid "Enter ↵ adds the rule"
+msgstr ""
+
+msgid "Enter a positive number (at most 28 digits before the decimal point)."
 msgstr ""
 
 msgid "Enter a sign-in email or username."
@@ -4658,6 +4729,9 @@ msgstr ""
 msgid "Learning"
 msgstr "waarschuwing"
 
+msgid "Learning from approvals is switched off for this agent."
+msgstr ""
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr "Laat een veld leeg voor onbeperkt gebruik. Dit geldt voor elke persoonlijke afdeling die de standaardinstellingen volgt."
 
@@ -5316,6 +5390,11 @@ msgstr "Nieuwe aanstellingen zijn uitgeschakeld door je organisatie."
 msgid "New key"
 msgstr "Nieuwe sleutel"
 
+#, fuzzy
+#| msgid "New cost limit"
+msgid "New limit"
+msgstr "Nieuwe kostenlimiet"
+
 msgid "New model"
 msgstr "Nieuw model"
 
@@ -5781,6 +5860,9 @@ msgstr "Geen waarden in deze periode"
 msgid "no version"
 msgstr "geen versie"
 
+msgid "No, don't suggest"
+msgstr ""
+
 msgid "No, let's start from scratch."
 msgstr ""
 
@@ -6067,6 +6149,17 @@ msgstr ""
 msgid "Office"
 msgstr "Kantoor"
 
+#, fuzzy
+#| msgid "Open approvals"
+msgid "Often approved: {n}"
+msgstr "Open goedkeuringen"
+
+msgid "Often approved: {n} up to {v}"
+msgstr ""
+
+msgid "Often approved: {n}, never rejected"
+msgstr ""
+
 msgid "ok"
 msgstr "ok"
 
@@ -6331,6 +6424,11 @@ msgstr "overig"
 
 msgid "Other answer"
 msgstr "Ander antwoord"
+
+#, fuzzy
+#| msgid "other"
+msgid "others"
+msgstr "overig"
 
 msgid "Others"
 msgstr "Anderen"
@@ -7464,6 +7562,9 @@ msgstr "Wijzigingen opslaan"
 msgid "Save current layout as preset"
 msgstr "Huidige indeling opslaan als preset"
 
+msgid "Save or discard your changes to the rules first."
+msgstr ""
+
 #, fuzzy
 #| msgid "Save title"
 msgid "Save rules"
@@ -8370,6 +8471,9 @@ msgstr ""
 msgid "Suggested template"
 msgstr "Voorgestelde antwoorden"
 
+msgid "Suggestion declined. It will not be suggested again."
+msgstr ""
+
 msgid "Summarise this"
 msgstr "Vat dit samen"
 
@@ -8692,6 +8796,9 @@ msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr "De agent die het dashboard moet vullen, bestaat niet meer of is niet toegankelijk."
+
+msgid "The agent then sends this outward without asking."
+msgstr ""
 
 msgid "The agent was changed. Please review and confirm the changes in your profile, under your personal assistants."
 msgstr "De agent is gewijzigd. Controleer en bevestig de wijzigingen in je profiel onder ‘Mijn persoonlijke assistenten’."
@@ -9301,6 +9408,9 @@ msgstr "Alleen deze agent"
 msgid "This agent was already created."
 msgstr "Deze agent is al aangemaakt."
 
+msgid "This agent's rules cannot be changed this way right now. Set the rule by hand under “What may it do?”."
+msgstr ""
+
 msgid "This app is not installed."
 msgstr "Deze app is niet geïnstalleerd."
 
@@ -9520,6 +9630,9 @@ msgstr "Deze kennisbank bestaat niet, of de link is stuk. Kies er een op de kenn
 msgid "This legacy preview is read-only. The live token budgets above are the only enforced budget controls until a cost-limit API exists."
 msgstr "Dit oudere overzicht is alleen-lezen. Totdat er een API voor kostenlimieten is, gelden alleen de actieve tokenbudgetten hierboven als afdwingbare limieten."
 
+msgid "This limit does not work: enter a positive number that differs from the current rule."
+msgstr ""
+
 msgid "This link is invalid or has expired."
 msgstr "Deze link is ongeldig of verlopen."
 
@@ -9623,6 +9736,16 @@ msgstr ""
 
 msgid "This step used its whole answer budget."
 msgstr "Deze stap heeft het hele antwoordbudget gebruikt."
+
+#, fuzzy
+#| msgid "This dashboard was already saved."
+msgid "This suggestion has no limit to change."
+msgstr "Dit dashboard is al opgeslagen."
+
+#, fuzzy
+#| msgid "This proposal is no longer open."
+msgid "This suggestion is no longer current."
+msgstr "Dit voorstel is niet meer open."
 
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
 msgstr ""

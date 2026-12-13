@@ -7,6 +7,12 @@ msgstr ""
 "X-Native-Name: Deutsch\n"
 "X-Flag: 🇩🇪\n"
 
+msgid " – rejected {n}"
+msgstr ""
+
+msgid " – rejected {n} at {v}"
+msgstr ""
+
 msgid " — from the last check on {time}: "
 msgstr ""
 
@@ -24,6 +30,14 @@ msgstr "— keines —"
 
 msgid "— required to reject"
 msgstr "— zum Ablehnen erforderlich"
+
+msgid ", all up to {v}"
+msgstr ""
+
+#, fuzzy
+#| msgid "Never tested"
+msgid ", never rejected"
+msgstr "Nie getestet"
 
 msgid "· {n} rules"
 msgstr ""
@@ -58,6 +72,9 @@ msgstr " (öffnet in neuem Tab)"
 
 msgid "(optional)"
 msgstr "(optional)"
+
+msgid "(outward)"
+msgstr ""
 
 msgid "(requires settings:manage)"
 msgstr "(benötigt settings:manage)"
@@ -193,6 +210,15 @@ msgstr "/do führe den Plan oben aus"
 msgid "/summarise this conversation"
 msgstr "/summarise dieses Gespräch"
 
+msgid "→ From now on on its own up to {v}, above that with approval?"
+msgstr ""
+
+msgid "→ From now on on its own?"
+msgstr ""
+
+msgid "→ Raise the limit from {old} to {new}?"
+msgstr ""
+
 #, fuzzy
 #| msgid "Add limit"
 msgid "+ Add limit…"
@@ -200,6 +226,11 @@ msgstr "Limit hinzufügen"
 
 msgid "+ count also…"
 msgstr ""
+
+#, fuzzy
+#| msgid "Send for approval"
+msgid "💡 Suggestion from your approvals"
+msgstr "Zur Freigabe senden"
 
 #, fuzzy
 #| msgid "Last action"
@@ -381,6 +412,9 @@ msgstr "Eine Rolle ist ein Name und eine Menge von Rechten — mehr nicht. Sie g
 msgid "A rollback publishes a new version rather than reactivating the old one, so the history stays in order."
 msgstr "Ein Rollback veröffentlicht eine neue Version statt die alte wieder zu aktivieren – so bleibt der Verlauf in Reihenfolge."
 
+msgid "A rule suggestion from approvals"
+msgstr ""
+
 msgid "A run is parked and nobody was asked"
 msgstr "Ein Lauf steht und niemand wurde gefragt"
 
@@ -433,6 +467,14 @@ msgstr "Ein virtueller Router, der unter deinen verbundenen Modellen nach Aufgab
 
 msgid "Accept"
 msgstr "Übernehmen"
+
+#, fuzzy
+#| msgid "Accept"
+msgid "Accepted"
+msgstr "Übernehmen"
+
+msgid "Accepted – not published yet. The rule takes effect once this version is published."
+msgstr ""
 
 msgid "Access"
 msgstr "Zugriff"
@@ -986,6 +1028,9 @@ msgstr "einem anderen Agenten"
 msgid "another condition"
 msgstr "Verbindungen"
 
+msgid "Another rule now covers this action."
+msgstr ""
+
 #, fuzzy
 #| msgid "Another tool already has this name."
 msgid "Another stage already has this id."
@@ -1173,8 +1218,18 @@ msgstr "Zugestimmt"
 msgid "Approved — the agent sends it now."
 msgstr ""
 
+#, fuzzy
+#| msgid "Approved"
+msgid "approved {n}"
+msgstr "Zugestimmt"
+
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
+
+#, fuzzy
+#| msgid "Approved"
+msgid "Approved by:"
+msgstr "Zugestimmt"
 
 msgid "Approved with your changes — the agent sends this version now."
 msgstr ""
@@ -1768,6 +1823,11 @@ msgstr "Schlüssel ändern"
 msgid "Change language"
 msgstr "Sprache ändern"
 
+#, fuzzy
+#| msgid "Create limit"
+msgid "Change limit"
+msgstr "Limit erstellen"
+
 msgid "Change password"
 msgstr "Passwort ändern"
 
@@ -2115,6 +2175,9 @@ msgstr "konfiguriert"
 
 msgid "Confirm"
 msgstr "Bestätigen"
+
+msgid "Confirm first that the agent then sends this outward without asking."
+msgstr ""
 
 msgid "Confirm Password"
 msgstr "Passwort bestätigen"
@@ -3152,6 +3215,11 @@ msgstr "Aktion bei Schwelle"
 msgid "Decisions and questions waiting on you."
 msgstr "Entscheidungen und Rückfragen, die auf dich warten."
 
+#, fuzzy
+#| msgid "The new chat could not be created. Try again."
+msgid "Declined. It will not be suggested again."
+msgstr "Der neue Chat konnte nicht angelegt werden. Versuch es noch einmal."
+
 msgid "default"
 msgstr "Standard"
 
@@ -3795,6 +3863,9 @@ msgid "Enter ↵ – oc8 reads this in the background."
 msgstr ""
 
 msgid "Enter ↵ adds the rule"
+msgstr ""
+
+msgid "Enter a positive number (at most 28 digits before the decimal point)."
 msgstr ""
 
 msgid "Enter a sign-in email or username."
@@ -4988,6 +5059,9 @@ msgstr ""
 msgid "Learning"
 msgstr "Warnung"
 
+msgid "Learning from approvals is switched off for this agent."
+msgstr ""
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr ""
 
@@ -5682,6 +5756,11 @@ msgstr "Verwalte Benutzerrollen für deine Organisation."
 msgid "New key"
 msgstr "Neuer Key"
 
+#, fuzzy
+#| msgid "New cost limit"
+msgid "New limit"
+msgstr "Neues Kostenlimit"
+
 msgid "New model"
 msgstr "Neues Modell"
 
@@ -6213,6 +6292,9 @@ msgstr "Noch keine Chats in diesem Projekt."
 msgid "no version"
 msgstr "keine Version"
 
+msgid "No, don't suggest"
+msgstr ""
+
 msgid "No, let's start from scratch."
 msgstr ""
 
@@ -6530,6 +6612,17 @@ msgid "Office"
 msgstr "Büro"
 
 #, fuzzy
+#| msgid "Open approvals"
+msgid "Often approved: {n}"
+msgstr "Offene Freigaben"
+
+msgid "Often approved: {n} up to {v}"
+msgstr ""
+
+msgid "Often approved: {n}, never rejected"
+msgstr ""
+
+#, fuzzy
 #| msgid "Look"
 msgid "ok"
 msgstr "Ansehen"
@@ -6823,6 +6916,11 @@ msgstr "sonstige"
 
 msgid "Other answer"
 msgstr "Andere Antwort"
+
+#, fuzzy
+#| msgid "other"
+msgid "others"
+msgstr "sonstige"
 
 #, fuzzy
 #| msgid "other"
@@ -8046,6 +8144,9 @@ msgstr "Änderungen speichern"
 msgid "Save current layout as preset"
 msgstr "Aktuelles Layout als Preset speichern"
 
+msgid "Save or discard your changes to the rules first."
+msgstr ""
+
 #, fuzzy
 #| msgid "Save title"
 msgid "Save rules"
@@ -9040,6 +9141,9 @@ msgstr ""
 msgid "Suggested template"
 msgstr "Vorgeschlagene Antworten"
 
+msgid "Suggestion declined. It will not be suggested again."
+msgstr ""
+
 msgid "Summarise this"
 msgstr "Das zusammenfassen"
 
@@ -9389,6 +9493,9 @@ msgid "The agent reads with each person's own login, so there is no single login
 msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
+msgstr ""
+
+msgid "The agent then sends this outward without asking."
 msgstr ""
 
 msgid "The agent was changed. Please review and confirm the changes in your profile, under your personal assistants."
@@ -10037,6 +10144,9 @@ msgstr "Nur dieser Agent"
 msgid "This agent was already created."
 msgstr "Dieser Agent wurde schon angelegt."
 
+msgid "This agent's rules cannot be changed this way right now. Set the rule by hand under “What may it do?”."
+msgstr ""
+
 msgid "This app is not installed."
 msgstr "Diese App ist nicht installiert."
 
@@ -10282,6 +10392,9 @@ msgstr "Diese Wissensdatenbank gibt es nicht, oder der Link ist kaputt. Wähl ei
 msgid "This legacy preview is read-only. The live token budgets above are the only enforced budget controls until a cost-limit API exists."
 msgstr "Diese Altansicht ist schreibgeschützt. Die Live-Token-Budgets oben sind bis zu einer Kostenlimit-API die einzigen durchgesetzten Budgetkontrollen."
 
+msgid "This limit does not work: enter a positive number that differs from the current rule."
+msgstr ""
+
 msgid "This link is invalid or has expired."
 msgstr "Dieser Link ist ungültig oder abgelaufen."
 
@@ -10395,6 +10508,16 @@ msgstr ""
 
 msgid "This step used its whole answer budget."
 msgstr "Dieser Schritt hat sein ganzes Antwortbudget verbraucht."
+
+#, fuzzy
+#| msgid "This agent was already created."
+msgid "This suggestion has no limit to change."
+msgstr "Dieser Agent wurde schon angelegt."
+
+#, fuzzy
+#| msgid "This proposal is no longer open."
+msgid "This suggestion is no longer current."
+msgstr "Dieser Vorschlag ist nicht mehr offen."
 
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
 msgstr ""

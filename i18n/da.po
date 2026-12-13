@@ -7,6 +7,12 @@ msgstr ""
 "X-Native-Name: Dansk\n"
 "X-Flag: 🇩🇰\n"
 
+msgid " – rejected {n}"
+msgstr ""
+
+msgid " – rejected {n} at {v}"
+msgstr ""
+
 msgid " — from the last check on {time}: "
 msgstr ""
 
@@ -24,6 +30,14 @@ msgstr ""
 
 msgid "— required to reject"
 msgstr "— påkrævet for at afvise"
+
+msgid ", all up to {v}"
+msgstr ""
+
+#, fuzzy
+#| msgid "Never tested"
+msgid ", never rejected"
+msgstr "Aldrig testet"
 
 msgid "· {n} rules"
 msgstr ""
@@ -56,6 +70,9 @@ msgstr ""
 
 msgid "(optional)"
 msgstr "(valgfri)"
+
+msgid "(outward)"
+msgstr ""
 
 msgid "(requires settings:manage)"
 msgstr "(kræver settings:manage)"
@@ -193,6 +210,15 @@ msgstr ""
 msgid "/summarise this conversation"
 msgstr ""
 
+msgid "→ From now on on its own up to {v}, above that with approval?"
+msgstr ""
+
+msgid "→ From now on on its own?"
+msgstr ""
+
+msgid "→ Raise the limit from {old} to {new}?"
+msgstr ""
+
 #, fuzzy
 #| msgid "Add limit"
 msgid "+ Add limit…"
@@ -200,6 +226,11 @@ msgstr "Tilføj limit"
 
 msgid "+ count also…"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "💡 Suggestion from your approvals"
+msgstr "Åbne godkendelser"
 
 #, fuzzy
 #| msgid "Last action"
@@ -375,6 +406,9 @@ msgstr "En rolle er et navn og et sæt rettigheder — ikke andet. Den gælder i
 msgid "A rollback publishes a new version rather than reactivating the old one, so the history stays in order."
 msgstr ""
 
+msgid "A rule suggestion from approvals"
+msgstr ""
+
 msgid "A run is parked and nobody was asked"
 msgstr ""
 
@@ -429,6 +463,14 @@ msgstr ""
 
 msgid "Accept"
 msgstr "Acceptér"
+
+#, fuzzy
+#| msgid "Accept"
+msgid "Accepted"
+msgstr "Acceptér"
+
+msgid "Accepted – not published yet. The rule takes effect once this version is published."
+msgstr ""
 
 msgid "Access"
 msgstr "Adgang"
@@ -1012,6 +1054,9 @@ msgstr "Omkostninger pr. agent"
 msgid "another condition"
 msgstr "Forbindelse"
 
+msgid "Another rule now covers this action."
+msgstr ""
+
 msgid "Another stage already has this id."
 msgstr ""
 
@@ -1207,8 +1252,18 @@ msgstr "Godkendt"
 msgid "Approved — the agent sends it now."
 msgstr ""
 
+#, fuzzy
+#| msgid "Approved"
+msgid "approved {n}"
+msgstr "Godkendt"
+
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
+
+#, fuzzy
+#| msgid "Approved"
+msgid "Approved by:"
+msgstr "Godkendt"
 
 msgid "Approved with your changes — the agent sends this version now."
 msgstr ""
@@ -1820,6 +1875,11 @@ msgstr "Skift nøgle"
 msgid "Change language"
 msgstr "Skift sprog"
 
+#, fuzzy
+#| msgid "Create limit"
+msgid "Change limit"
+msgstr "Opret limit"
+
 msgid "Change password"
 msgstr "Skift adgangskode"
 
@@ -2209,6 +2269,9 @@ msgstr "konfigureret"
 
 msgid "Confirm"
 msgstr "Bekræft"
+
+msgid "Confirm first that the agent then sends this outward without asking."
+msgstr ""
 
 msgid "Confirm Password"
 msgstr "Bekræft adgangskode"
@@ -3327,6 +3390,11 @@ msgid "Decisions and questions waiting on you."
 msgstr "Beslutninger og spørgsmål, der venter på dig."
 
 #, fuzzy
+#| msgid "Could not create user. Try again."
+msgid "Declined. It will not be suggested again."
+msgstr "Kunne ikke oprette bruger. Prøv igen."
+
+#, fuzzy
 #| msgid "Default"
 msgid "default"
 msgstr "Standard"
@@ -4009,6 +4077,9 @@ msgid "Enter ↵ – oc8 reads this in the background."
 msgstr ""
 
 msgid "Enter ↵ adds the rule"
+msgstr ""
+
+msgid "Enter a positive number (at most 28 digits before the decimal point)."
 msgstr ""
 
 msgid "Enter a sign-in email or username."
@@ -5220,6 +5291,9 @@ msgstr ""
 msgid "Learning"
 msgstr "advarsel"
 
+msgid "Learning from approvals is switched off for this agent."
+msgstr ""
+
 msgid "Leave a field empty for no limit. Applies to every personal department that follows the default."
 msgstr ""
 
@@ -5944,6 +6018,11 @@ msgstr "Administrér brugerroller for Deres organisation."
 msgid "New key"
 msgstr "Ny nøgle"
 
+#, fuzzy
+#| msgid "New cost limit"
+msgid "New limit"
+msgstr "Ny omkostningsgrænse"
+
 msgid "New model"
 msgstr "Ny model"
 
@@ -6497,6 +6576,9 @@ msgstr ""
 msgid "no version"
 msgstr "ingen version"
 
+msgid "No, don't suggest"
+msgstr ""
+
 msgid "No, let's start from scratch."
 msgstr ""
 
@@ -6822,6 +6904,17 @@ msgid "Office"
 msgstr "Kontor"
 
 #, fuzzy
+#| msgid "Open approvals"
+msgid "Often approved: {n}"
+msgstr "Åbne godkendelser"
+
+msgid "Often approved: {n} up to {v}"
+msgstr ""
+
+msgid "Often approved: {n}, never rejected"
+msgstr ""
+
+#, fuzzy
 #| msgid "Look"
 msgid "ok"
 msgstr "Se"
@@ -7124,6 +7217,11 @@ msgstr ""
 #, fuzzy
 #| msgid "Your answer"
 msgid "Other answer"
+msgstr "Dit svar"
+
+#, fuzzy
+#| msgid "Your answer"
+msgid "others"
 msgstr "Dit svar"
 
 #, fuzzy
@@ -8402,6 +8500,9 @@ msgstr "Gem ændringer"
 msgid "Save current layout as preset"
 msgstr "Gem aktuelt layout som preset"
 
+msgid "Save or discard your changes to the rules first."
+msgstr ""
+
 #, fuzzy
 #| msgid "Saved presets"
 msgid "Save rules"
@@ -9448,6 +9549,9 @@ msgstr ""
 msgid "Suggested template"
 msgstr "Søg efter personer"
 
+msgid "Suggestion declined. It will not be suggested again."
+msgstr ""
+
 msgid "Summarise this"
 msgstr ""
 
@@ -9801,6 +9905,9 @@ msgid "The agent reads with each person's own login, so there is no single login
 msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
+msgstr ""
+
+msgid "The agent then sends this outward without asking."
 msgstr ""
 
 msgid "The agent was changed. Please review and confirm the changes in your profile, under your personal assistants."
@@ -10467,6 +10574,9 @@ msgstr "Kun denne agent"
 msgid "This agent was already created."
 msgstr "Denne agent har endnu ikke skrevet nogen minder."
 
+msgid "This agent's rules cannot be changed this way right now. Set the rule by hand under “What may it do?”."
+msgstr ""
+
 #, fuzzy
 #| msgid "No Capas installed yet."
 msgid "This app is not installed."
@@ -10718,6 +10828,9 @@ msgstr ""
 msgid "This legacy preview is read-only. The live token budgets above are the only enforced budget controls until a cost-limit API exists."
 msgstr "Denne ældre forhåndsvisning er skrivebeskyttet. De live token-budgetter ovenfor er de eneste håndhævede budgetkontroller, indtil der findes en omkostningsgrænse-API."
 
+msgid "This limit does not work: enter a positive number that differs from the current rule."
+msgstr ""
+
 msgid "This link is invalid or has expired."
 msgstr "Dette link er ugyldigt eller udløbet."
 
@@ -10839,6 +10952,16 @@ msgstr ""
 
 msgid "This step used its whole answer budget."
 msgstr ""
+
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "This suggestion has no limit to change."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "This suggestion is no longer current."
+msgstr "Denne runtime er ikke længere tilgængelig."
 
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
 msgstr ""
