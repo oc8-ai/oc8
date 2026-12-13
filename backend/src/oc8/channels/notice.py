@@ -64,6 +64,12 @@ class ApprovalNotice:
     #: not None -- to match every other optional text field on this frozen
     #: dataclass, so a renderer only ever has to test truthiness.
     record_url: str = ""
+    #: A rule suggestion for this recipient, and the link to the agent page
+    #: where they can take it. Set per person, only for someone who may edit
+    #: the agent; never an accept action (the outward acknowledgement cannot
+    #: be given in a chat).
+    hint: str = ""
+    hint_url: str = ""
 
     def redacted(self) -> ApprovalNotice:
         """The same request, announced without saying what it is about.
@@ -82,6 +88,8 @@ class ApprovalNotice:
             # The URL names the system, the entity and the record id -- the same
             # disclosure the buttons are withheld for.
             record_url="",
+            hint="",
+            hint_url="",
         )
 
 
@@ -163,4 +171,7 @@ class ChannelCapabilities:
     max_classification: str = "public"
     unsolicited: bool = True
     supports_options: bool = True
+    #: True for a channel that renders `ApprovalNotice.hint`; core looks a hint
+    #: up only for those.
+    renders_hint: bool = False
     metadata: dict[str, str] = field(default_factory=dict)

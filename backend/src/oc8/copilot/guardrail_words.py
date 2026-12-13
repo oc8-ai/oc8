@@ -155,6 +155,52 @@ def reason_words(detail: Mapping[str, Any]) -> dict[str, str] | None:
     return {"de": de, "en": en}
 
 
+def _number(value: float, *, lang: str, eur: bool) -> str:
+    """A bound as a person reads it: grouped, at most two decimals, "€" only
+    for an amount (German "1.900 €", English "€1,900")."""
+    text = f"{value:,.2f}".rstrip("0").rstrip(".")
+    if lang == "de":
+        text = text.replace(",", "\x00").replace(".", ",").replace("\x00", ".")
+        return f"{text} €" if eur else text
+    return f"€{text}" if eur else text
+
+
+def suggestion_words(
+    *,
+    pattern: str,
+    change: str,
+    bound: float | None,
+    old_bound: float | None,
+    value_kind: str,
+) -> dict[str, str]:
+    """What an open rule suggestion would do, in German and English. The
+    bound is the rule's own number (the person sees it as a rule value);
+    never the approved or rejected values behind it."""
+    eur = value_kind == "eur"
+    if pattern != "up_to" or bound is None:
+        return {"de": "Künftig selbstständig", "en": "From now on on its own"}
+    if change == "raise_bound" and old_bound is not None:
+        return {
+            "de": (
+                f"Grenze von {_number(old_bound, lang='de', eur=eur)} "
+                f"auf {_number(bound, lang='de', eur=eur)} anheben"
+            ),
+            "en": (
+                f"Raise the limit from {_number(old_bound, lang='en', eur=eur)} "
+                f"to {_number(bound, lang='en', eur=eur)}"
+            ),
+        }
+    return {
+        "de": (
+            f"Künftig bis {_number(bound, lang='de', eur=eur)} selbstständig, darüber mit Freigabe"
+        ),
+        "en": (
+            f"From now on on its own up to {_number(bound, lang='en', eur=eur)}, "
+            "above that with approval"
+        ),
+    }
+
+
 def words_json() -> dict[str, dict[str, dict[str, str]]]:
     """Every map of this module as the browser's copy keeps it
     (`frontend/src/lib/guardrail-words.json`): code -> {de, en}."""

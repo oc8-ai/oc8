@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from decimal import Decimal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import Field, PlainSerializer
 
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
@@ -206,6 +207,66 @@ class HeldFileDTO(CamelModel):
     preview_note: str | None = None
 
 
+def _json_number(value: Decimal) -> int | float:
+    """An exact decimal as a JSON number: an int when integral (every digit
+    kept, past 2**53 too), else a float."""
+    integral = value.to_integral_value()
+    return int(integral) if value == integral else float(value)
+
+
+#: A bound or compared value: exact in Python, a number on the wire.
+JsonDecimal = Annotated[
+    Decimal, PlainSerializer(_json_number, return_type=int | float, when_used="json")
+]
+
+
+class SuggestionApproverDTO(CamelModel):
+    """Who approved the calls a rule suggestion counts, as the viewer may see
+    them (ruling G6): a name, or `you` for the viewer's own approvals (named
+    only when the viewer would be named to others). Never a member id."""
+
+    name: str | None
+    you: bool
+    count: int
+
+
+class RuleSuggestionDTO(CamelModel):
+    """A rule the agent's approvals suggest for one action and tier
+    (`agent_rule_suggestion`), for whoever may edit the agent only: the
+    proposal, the counts and the highest approved / lowest rejected compared
+    value (D1: no other record data)."""
+
+    id: str
+    agent_id: str
+    connection: str
+    connection_label: str
+    tool: str
+    tool_label: str
+    own_action: str | None
+    own_action_label: str | None
+    tier: Literal["write", "outward"]
+    pattern: Literal["always", "up_to"]
+    #: A new learned rule, or the person's own bound raised (old -> new).
+    change: Literal["new_rule", "raise_bound"]
+    bound: JsonDecimal | None
+    old_bound: JsonDecimal | None
+    #: Only `value_eur` is shown as money; every other value as a number.
+    value_kind: Literal["eur", "number"]
+    field_label: str | None
+    approved: int
+    rejected: int
+    highest_approved: JsonDecimal | None
+    lowest_rejected: JsonDecimal | None
+    approvers: list[SuggestionApproverDTO]
+    #: The approvals of everyone the viewer may not see by name ("weitere").
+    others: int
+    state: Literal["open", "accepted", "declined", "superseded"]
+    rule_id: str | None
+    #: Whether the accepted rule is published; None until accepted.
+    published: bool | None
+    created_at: datetime
+
+
 class ApprovalDTO(CamelModel):
     id: str
     #: None for a card no agent raised: a flow stage's question (`flow_approval`).
@@ -320,6 +381,10 @@ class ApprovalDTO(CamelModel):
     held_files: list[HeldFileDTO] = []
     #: Where they go, from the call's other arguments, in neutral words.
     held_target: str = ""
+    #: The open rule suggestion this card's action reached
+    #: (`api.v1.rule_suggestions.suggestion_offers`), for a caller who may
+    #: edit the agent only; None for everyone else and while learning is off.
+    rule_suggestion: RuleSuggestionDTO | None = None
 
 
 class ToolAllowRuleDTO(CamelModel):
@@ -2959,6 +3024,7 @@ class NotificationSettingDTO(CamelModel):
         "clarification.created",
         "agent_learned",
         "agent_lesson_proposed",
+        "agent_rule_suggested",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

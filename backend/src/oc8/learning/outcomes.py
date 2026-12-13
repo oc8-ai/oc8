@@ -138,6 +138,14 @@ async def record_outcome(
     return row
 
 
+async def teaches(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether anything may be learnt from `run`: it is no rehearsal and
+    works for no temporary chat."""
+    if run.source in _NO_LEARNING_SOURCES:
+        return False
+    return not await in_temporary_chat(db, run.context)
+
+
 async def write_signal(
     db: AsyncSession,
     run: m.AgentRun,
@@ -152,9 +160,7 @@ async def write_signal(
     temporary chat); once `db` commits, a bad one schedules a reflection, a
     thumbs up a corrected-success check. Returns whether it was recorded.
     Raises on a database error: the job logs it."""
-    if run.source in _NO_LEARNING_SOURCES:
-        return False
-    if await in_temporary_chat(db, run.context):
+    if not await teaches(db, run):
         return False
     await record_outcome(
         db,
@@ -250,10 +256,12 @@ def record_approval_decision(
     decision: str,
     reason: str | None,
     actor_member_id: uuid.UUID,
+    via: str | None = None,
 ) -> None:
     """A person's decision on a held tool call, on the run that held it, once
     the decision commits: a rejection (with its reason) is bad, an approval
-    good. Never raises."""
+    good. Then the decision as a signal for rule suggestions
+    (`rule_signals`; `via` is the channel that carried it). Never raises."""
     if approval.action_type not in _LEARNING_APPROVALS:
         return
     approval_id = approval.id
@@ -275,6 +283,9 @@ def record_approval_decision(
         detail=reason if rejected else None,
         actor_member_id=actor_member_id,
     )
+    from oc8.learning import rule_signals
+
+    rule_signals.schedule_rule_signal(db, approval=approval, via=via)
 
 
 def _failure_detail(run: m.AgentRun) -> str:

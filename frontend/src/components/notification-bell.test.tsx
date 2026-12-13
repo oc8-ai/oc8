@@ -74,6 +74,18 @@ describe("NotificationBell", () => {
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ href: "/copilot?session=s1" }));
   });
 
+  it("opens a rule suggestion on the agent's Tools & Access tab", async () => {
+    setup(1, [{ ...item("n1"), kind: "agent_rule_suggested", link: "/agents/a1?tab=guardrails" }]);
+    fireEvent.pointerDown(await screen.findByLabelText("Notifications"), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(await screen.findByText("Title n1"));
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith({ href: "/agents/a1?tab=guardrails" }),
+    );
+  });
+
   it("does not navigate to an external or protocol-relative link", async () => {
     setup(1, [
       { ...item("n1"), link: "//evil.example/x" },

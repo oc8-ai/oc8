@@ -12,8 +12,9 @@ Shared by `PUT /agents/{id}/guardrails` and the Copilot. Two steps:
    copy (same id and `rule_hash`) is accepted: migration 0164 wrote some old
    conditions as always doubt, and those must not block an unrelated save.
    Such a rule "needs re-confirm" (`needs_reconfirm`); a new or changed
-   rule is parsed strictly, and may not claim the origin `migrated` or
-   `approval_card`, which only the migration and the approval card write.
+   rule is parsed strictly, and may not claim the origin `migrated`,
+   `approval_card` or `learned`, which only the migration, the approval card
+   and an accepted suggestion write.
 2. `validate_for_agent` -- against the agent: every connection a rule
    names is assigned to it (`unknown_connection`; a stored rule kept
    unchanged is exempt, so the department's "off" rule never blocks a
@@ -49,9 +50,10 @@ from oc8.guardrails.model import (
 )
 from oc8.guardrails.runtime import assigned_policies
 
-#: Origins only migration 0164 (`migrated`) and the approval card
-#: (`approval_card`) write; a save keeps such a rule unchanged or not at all.
-_RESERVED_ORIGINS: frozenset[str] = frozenset({"migrated", "approval_card"})
+#: Origins only migration 0164 (`migrated`), the approval card
+#: (`approval_card`) and an accepted suggestion (`learned`) write;
+#: a save keeps such a rule unchanged or not at all.
+_RESERVED_ORIGINS: frozenset[str] = frozenset({"migrated", "approval_card", "learned"})
 
 
 class RuleRefused(ValueError):

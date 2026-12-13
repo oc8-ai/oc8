@@ -114,6 +114,7 @@ from oc8.guardrails.catalog import (
     ConnectionActions,
     FieldOption,
     action_catalog,
+    admin_frame_of,
     admin_rows,
     admin_rule_ids,
     internal_domains,
@@ -439,11 +440,11 @@ def _evidence(raw: Any) -> list[RuleEvidenceDTO] | None:
 
 
 def _admin_frame(dept: m.Department | None) -> Mapping[str, Any] | None:
-    """A personal agent's closed department frame; none for anybody else."""
+    """A personal agent's closed department frame (`admin_frame_of`); none
+    for anybody else: only a personal agent's page shows the admin's rows."""
     if dept is None or dept.kind != DEPARTMENT_KIND_PERSONAL:
         return None
-    frame = dict(dept.frame or {})
-    return frame if pdp.frame_is_closed(frame) else None
+    return admin_frame_of(dept)
 
 
 async def _published_set(db: DbSession, agent: m.Agent) -> GuardrailSet | None:

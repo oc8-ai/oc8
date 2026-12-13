@@ -60,6 +60,49 @@ def _token_role(actor: HumanActor) -> str | None:
     return actor.principal.role or None
 
 
+async def may_publish_agent(
+    request: Request, db: AsyncSession, actor: HumanActor, agent: m.Agent
+) -> bool:
+    """Whether `actor` may publish the agent's version: `agent_version:
+    publish` for its department. A change they may make but not publish
+    waits in the working copy."""
+    return await _passes(
+        authorize_in_department(
+            request,
+            db,
+            actor.principal,
+            AGENT_VERSION_PUBLISH,
+            agent.department_id,
+            not_found=_REFUSED,
+            scope=actor.scope,
+        )
+    )
+
+
+async def writable_agents(
+    request: Request, db: AsyncSession, actor: HumanActor, agent_ids: set[uuid.UUID]
+) -> set[uuid.UUID]:
+    """The agents among `agent_ids` that `actor` may edit (`agent_write_
+    allowed`, as `authorize_agent_write` decides it), in one read."""
+    if not agent_ids:
+        return set()
+    authority = await authority_for_principal(request, db, actor.principal)
+    found = (
+        await db.execute(
+            select(m.Agent.id, m.Agent.department_id, m.Department.kind)
+            .join(m.Department, m.Department.id == m.Agent.department_id)
+            .where(m.Agent.id.in_(agent_ids))
+        )
+    ).all()
+    return {
+        agent_id
+        for agent_id, department_id, kind in found
+        if agent_write_allowed(
+            kind=kind or "", department_id=department_id, scope=actor.scope, authority=authority
+        )
+    }
+
+
 async def plan_always_allow(
     request: Request,
     db: AsyncSession,
@@ -83,17 +126,7 @@ async def plan_always_allow(
                 db, approval=approval, member_id=actor.member.id, token_role=_token_role(actor)
             )
         ):
-            may_publish = await _passes(
-                authorize_in_department(
-                    request,
-                    db,
-                    actor.principal,
-                    AGENT_VERSION_PUBLISH,
-                    agent.department_id,
-                    not_found=_REFUSED,
-                    scope=actor.scope,
-                )
-            )
+            may_publish = await may_publish_agent(request, db, actor, agent)
             return AlwaysAllow(as_rule=True, may_publish=may_publish)
     if rule_eligible(approval):
         return AlwaysAllow(as_rule=False)
@@ -130,23 +163,9 @@ async def rule_offers(
     rule for `actor` (`ApprovalDTO.always_allow_as_rule`)."""
     offered = [a for a in rows if a.status == "pending" and rule_offered(a)]
     agent_ids = {a.agent_id for a in offered if a.agent_id is not None}
-    if not agent_ids:
+    writable = await writable_agents(request, db, actor, agent_ids)
+    if not writable:
         return set()
-    authority = await authority_for_principal(request, db, actor.principal)
-    found = (
-        await db.execute(
-            select(m.Agent.id, m.Agent.department_id, m.Department.kind)
-            .join(m.Department, m.Department.id == m.Agent.department_id)
-            .where(m.Agent.id.in_(agent_ids))
-        )
-    ).all()
-    writable = {
-        agent_id
-        for agent_id, department_id, kind in found
-        if agent_write_allowed(
-            kind=kind or "", department_id=department_id, scope=actor.scope, authority=authority
-        )
-    }
     # Once per agent and action, not per card: a queue holds many alike.
     possible: dict[tuple[uuid.UUID | None, tuple[str, str] | None], bool] = {}
     out: set[uuid.UUID] = set()

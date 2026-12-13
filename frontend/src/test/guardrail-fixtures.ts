@@ -5,6 +5,7 @@ import type {
   GuardrailRule,
   GuardrailSet,
 } from "@/lib/guardrail-rules";
+import type { RuleSuggestion } from "@/lib/guardrails-api";
 
 export const TO_FIELD: FieldOption = {
   ref: { source: "arg", path: "to" },
@@ -143,3 +144,35 @@ export function rule(partial: Partial<GuardrailRule>): GuardrailRule {
 }
 
 export const EMPTY_SET: GuardrailSet = { basic: "ausgewogen", rules: [] };
+
+/** An open "up to" suggestion, as an approval card carries it (editors only). */
+export const UP_TO_SUGGESTION: RuleSuggestion = {
+  id: "s-1",
+  agentId: "ag-1",
+  connection: "odoo",
+  connectionLabel: "Odoo",
+  tool: "invoice_send",
+  toolLabel: "Rechnung versenden",
+  ownAction: null,
+  ownActionLabel: null,
+  tier: "write",
+  pattern: "up_to",
+  change: "new_rule",
+  bound: 1900,
+  oldBound: null,
+  valueKind: "eur",
+  fieldLabel: "Betrag",
+  approved: 4,
+  rejected: 1,
+  highestApproved: 1940,
+  lowestRejected: 8500,
+  approvers: [
+    { name: "Anna", you: false, count: 3 },
+    { name: null, you: true, count: 1 },
+  ],
+  others: 0,
+  state: "open",
+  ruleId: null,
+  published: null,
+  createdAt: "2026-12-12T09:00:00Z",
+};

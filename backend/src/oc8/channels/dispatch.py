@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
@@ -36,6 +37,11 @@ from oc8.channels.notice import (
     NoticeOption,
     outranks,
 )
+from oc8.config import get_settings
+from oc8.db.session import tenant_session
+from oc8.guardrails.card_rule import may_edit_agent
+from oc8.learning.rule_signals import card_key
+from oc8.learning.rule_suggestions import open_suggestions, suggestion_key, suggestion_row_words
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -183,6 +189,80 @@ async def _messenger_muted(
     return set(rows.scalars())
 
 
+class _Hints:
+    """The rule-suggestion hint for one announcement, looked up lazily and once.
+
+    Every read runs on a session of its own (`tenant_session`), never the
+    caller's: a database error here must not abort the transaction that is
+    raising the approval, and a SAVEPOINT would fire after-commit hooks early.
+    The agent and its open suggestion are loaded once, not per recipient and
+    channel. Any failure means no hint, never a missed delivery."""
+
+    def __init__(self, approval: m.ApprovalRequest) -> None:
+        self._approval = approval
+        self._stack = AsyncExitStack()
+        self._db: AsyncSession | None = None
+        self._agent: m.Agent | None = None
+        self._hint: tuple[str, str] | None = None
+        self._loaded = False
+        self._broken = False
+
+    async def _load(self) -> None:
+        self._loaded = True
+        key = card_key(self._approval)
+        if key is None or self._approval.agent_id is None:
+            return
+        self._db = await self._stack.enter_async_context(tenant_session(self._approval.tenant_id))
+        agent = await self._db.get(m.Agent, self._approval.agent_id)
+        if agent is None:
+            return
+        rows = await open_suggestions(self._db, agent=agent)
+        row = next((r for r in rows if suggestion_key(r) == key), None)
+        if row is None:
+            return
+        base = get_settings().frontend_base_url.rstrip("/")
+        self._agent = agent
+        self._hint = (
+            "💡 Vorschlag aus deinen Freigaben: " + suggestion_row_words(row)["de"],
+            f"{base}/agents/{agent.id}?tab=guardrails",
+        )
+
+    async def for_member(self, member_id: uuid.UUID) -> tuple[str, str] | None:
+        """The hint and link for one recipient, or None: only someone who may
+        edit the agent is told, and the text carries the suggested bound at
+        most, never approved or rejected values or names."""
+        if self._broken:
+            return None
+        try:
+            if not self._loaded:
+                await self._load()
+            if self._hint is None or self._agent is None or self._db is None:
+                return None
+            member = await self._db.get(m.OrgMember, member_id)
+            if member is None or not await may_edit_agent(
+                self._db, member_id=member_id, agent=self._agent, token_role=member.last_token_role
+            ):
+                return None
+            return self._hint
+        except Exception:
+            self._broken = True
+            logger.warning(
+                "could not build a suggestion hint for %s", self._approval.id, exc_info=True
+            )
+            if self._db is not None:
+                try:
+                    await self._db.rollback()
+                except Exception:
+                    pass
+            return None
+
+    async def close(self) -> None:
+        try:
+            await self._stack.aclose()
+        except Exception:
+            logger.warning("closing the suggestion hint session failed", exc_info=True)
+
+
 async def announce(
     db: AsyncSession,
     approval: m.ApprovalRequest,
@@ -204,6 +284,26 @@ async def announce(
         return {}
     notice = notice_for(approval)
     handles: dict[str, dict[str, str]] = {}
+    hints = _Hints(approval)
+    try:
+        await _announce_to(
+            db, approval, channels, notice, allowed_only=only_member, hints=hints, handles=handles
+        )
+    finally:
+        await hints.close()
+    return handles
+
+
+async def _announce_to(
+    db: AsyncSession,
+    approval: m.ApprovalRequest,
+    channels: dict[str, ApprovalChannel],
+    notice: ApprovalNotice,
+    *,
+    allowed_only: uuid.UUID | None,
+    hints: _Hints,
+    handles: dict[str, dict[str, str]],
+) -> None:
     for channel_id, channel in channels.items():
         try:
             caps = channel.capabilities()
@@ -231,15 +331,24 @@ async def announce(
                 department_id=approval.department_id,
                 action_type=approval.action_type,
                 # A person's own web card: their phone, nobody else's.
-                only_member=only_member,
+                only_member=allowed_only,
             )
             muted = await _messenger_muted(db, approval.tenant_id, [p.member_id for p in people])
             sent: dict[str, str] = {}
             for person in people:
                 if person.external_id is None or person.member_id in muted:
                     continue
+                personal = outgoing
+                if (
+                    caps.renders_hint
+                    and not outgoing.content_withheld
+                    and person.member_id is not None
+                ):
+                    found = await hints.for_member(person.member_id)
+                    if found is not None:
+                        personal = replace(outgoing, hint=found[0], hint_url=found[1])
                 try:
-                    handle = await channel.deliver(outgoing, external_id=person.external_id)
+                    handle = await channel.deliver(personal, external_id=person.external_id)
                 except Exception:
                     # One approver unreachable is not everybody unreachable.
                     logger.warning(
@@ -260,7 +369,6 @@ async def announce(
                 approval.id,
                 exc_info=True,
             )
-    return handles
 
 
 async def close_out(

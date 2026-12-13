@@ -50,6 +50,10 @@ ALLOWED: dict[str, str] = {
         "loads the agent like _load_agent and runs authorize_agent_write before "
         "anything else"
     ),
+    "api/v1/rule_suggestions.py": (
+        "agent rows behind `authorize_agent_write` (_editable_agent; the inbox "
+        "decoration only for agents `writable_agents` admits)"
+    ),
     "api/v1/catalog.py": "a different permission (catalog:view), id-only reads",
     "guardrails/card_rule.py": (
         "loads the agent of a card its caller already decided (load_for_actor) "
@@ -80,6 +84,24 @@ ALLOWED: dict[str, str] = {
     "learning/reflect.py": (
         "claims an ended run for its reflection (an UPDATE of agent_run) in the "
         "background; there is no human caller"
+    ),
+    "learning/rule_signals.py": (
+        "reads the agent of an already-decided card, and its department's frame, "
+        "for its learning in the background; nothing is shown"
+    ),
+    "learning/rule_suggestions.py": (
+        "reads the department frame of an agent whose decided card was just "
+        "counted, to keep admin-locked bounds out of a suggestion, in the "
+        "background; nothing is shown"
+    ),
+    "guardrails/learned_rule.py": (
+        "accept and decline load the agent (and its department's frame) only after "
+        "_editable_agent ran authorize_agent_write, and re-check may_edit_agent on the "
+        "locked row before writing anything"
+    ),
+    "channels/dispatch.py": (
+        "reads the approval's own agent for the rule-suggestion hint; only a recipient "
+        "who may edit that agent is given it"
     ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (

@@ -24,6 +24,7 @@ const settings = [
   { kind: "flow.finished", pushEnabled: true, messengerEnabled: true },
   { kind: "agent_learned", pushEnabled: true, messengerEnabled: true },
   { kind: "agent_lesson_proposed", pushEnabled: true, messengerEnabled: true },
+  { kind: "agent_rule_suggested", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -63,6 +64,18 @@ describe("NotificationSettings", () => {
     expect(await screen.findByLabelText("Finished flows: Push")).toBeTruthy();
   });
 
+  it("lists the rule suggestion notification", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("A rule suggestion from approvals: Push")).toBeTruthy();
+    expect(screen.getByLabelText("A rule suggestion from approvals: Messenger")).toBeTruthy();
+  });
+
   it("sends a PUT with the changed value", async () => {
     vi.mocked(api.get).mockResolvedValue(settings);
     vi.mocked(api.put).mockResolvedValue(settings);
@@ -87,6 +100,7 @@ describe("NotificationSettings", () => {
       settings[7],
       settings[8],
       settings[9],
+      settings[10],
     ]);
   });
 
