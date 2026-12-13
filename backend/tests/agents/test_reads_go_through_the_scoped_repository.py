@@ -253,6 +253,10 @@ ALLOWED: dict[str, str] = {
     "agent/claims.py": "the runtime resolving a record-claim holder's display name",
     "agent/engine.py": "the agent runtime loading its OWN department's tool frame",
     "agents/hire.py": "hire_agent effect resolution acts on the approval's own bound agent",
+    "agents/pause.py": (
+        "paused_agent_ids reads only the ids of the given agents that are paused, "
+        "for the automatic-start gate; it returns no agent and serves no caller's view"
+    ),
     "api/llm_gateway.py": "agent-token-authenticated path, scoped to the token's own run",
     "api/mcp_gateway.py": "agent-token-authenticated path, scoped to the token's own run",
     "api/v1/audit.py": (
