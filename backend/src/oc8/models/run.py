@@ -132,7 +132,7 @@ class RunCancellation(Base, PkMixin, TenantMixin):
     )
 
     __table_args__ = (
-        # The force sweep reads forced rows only (migration 0174).
+        # The force sweep reads forced rows only (migration 0175).
         Index("ix_run_cancellation_forced", "run_id", postgresql_where=text("force")),
     )
 

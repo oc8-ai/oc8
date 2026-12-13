@@ -1,4 +1,4 @@
-"""0174: a forced stop, `run_cancellation.force`."""
+"""0175: a forced stop, `run_cancellation.force`."""
 
 from __future__ import annotations
 
@@ -31,10 +31,10 @@ def _forced_index(dsn: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def test_0174_upgrade_downgrade(pg_url: str) -> None:
+def test_0175_upgrade_downgrade(pg_url: str) -> None:
     dsn = pg_url.replace("+psycopg", "")
     cfg = _cfg()
-    command.downgrade(cfg, "0173")
+    command.downgrade(cfg, "0174")
     try:
         assert _force(dsn) is None
         assert _forced_index(dsn) is None
@@ -47,13 +47,13 @@ def test_0174_upgrade_downgrade(pg_url: str) -> None:
     assert index is not None and "(run_id)" in index and "WHERE force" in index
 
 
-def test_0174_downgrade_bounds_its_lock_wait() -> None:
+def test_0175_downgrade_bounds_its_lock_wait() -> None:
     import importlib.util
     import inspect
 
     versions = Path(__file__).resolve().parents[2] / "migrations" / "versions"
-    path = versions / "0174_run_cancellation_force.py"
-    spec = importlib.util.spec_from_file_location("m0174", path)
+    path = versions / "0175_run_cancellation_force.py"
+    spec = importlib.util.spec_from_file_location("m0175", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
