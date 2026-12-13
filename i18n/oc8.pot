@@ -182,6 +182,9 @@ msgstr ""
 msgid "/summarise this conversation"
 msgstr ""
 
+msgid "→ chat with it directly"
+msgstr ""
+
 msgid "→ From now on on its own up to {v}, above that with approval?"
 msgstr ""
 
@@ -189,9 +192,6 @@ msgid "→ From now on on its own?"
 msgstr ""
 
 msgid "→ Raise the limit from {old} to {new}?"
-msgstr ""
-
-msgid "→ chat with it directly"
 msgstr ""
 
 msgid "+ Add limit…"
