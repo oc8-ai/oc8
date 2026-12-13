@@ -470,7 +470,6 @@ export function FlowEditor({
             <FlowPanel
               id={draft.id}
               fromDepartmentId={draft.fromDepartmentId}
-              event={draft.event}
               isNew={!flowId}
               departments={departments}
               takenIds={takenIds}

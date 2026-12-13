@@ -247,7 +247,8 @@ kind-specific fields (handoff, agent and instruction, result fields, items
 path, retries and timeout, department and question, expiry), its condition,
 and for a handoff the **payload map** that fills the handoff's data from the
 run. The **Flow** panel holds the flow's id (read-only when editing), its name,
-description and trigger, and **Publish as new flow**, which copies the graph to a
+description and the department it starts from (a flow starts by hand or
+through the API), and **Publish as new flow**, which copies the graph to a
 new flow with an id you choose.
 
 **Problems.** The problems panel lists what stops publishing (a stage that

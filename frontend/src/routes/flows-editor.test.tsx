@@ -163,14 +163,14 @@ describe("flow editor routes", () => {
     serve(["flow:view", "flow:manage"]);
     const { EditFlowPage } = await import("./flows.$flowId.edit");
     render(<EditFlowPage flowId="f1" />, { wrapper });
-    const event = (await screen.findByLabelText("Trigger event")) as HTMLInputElement;
+    const event = (await screen.findByLabelText("From department")) as HTMLSelectElement;
     const last = () =>
       blocker.mock.calls.at(-1)![0] as {
         disabled: boolean;
         shouldBlockFn: () => boolean;
       };
     expect(last().disabled).toBe(true);
-    fireEvent.change(event, { target: { value: "lead.won" } });
+    fireEvent.change(event, { target: { value: "d-finance" } });
     await waitFor(() => expect(last().disabled).toBe(false));
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     expect(last().shouldBlockFn()).toBe(true);
@@ -217,14 +217,14 @@ describe("flow editor routes", () => {
     serve(["flow:view", "flow:manage"], { tenantId: "t1", subject: "u1" });
     const { EditFlowPage } = await import("./flows.$flowId.edit");
     render(<EditFlowPage flowId="f1" />, { wrapper });
-    const event = (await screen.findByLabelText("Trigger event")) as HTMLInputElement;
+    const event = (await screen.findByLabelText("From department")) as HTMLSelectElement;
     expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
-    fireEvent.change(event, { target: { value: "lead.won" } });
+    fireEvent.change(event, { target: { value: "d-finance" } });
     await waitFor(() =>
       expect(
         JSON.parse(localStorage.getItem(flowDraftKey("t1", "u1", "f1")!) ?? "null"),
       ).toMatchObject({
-        draft: { event: "lead.won" },
+        draft: { fromDepartmentId: "d-finance" },
       }),
     );
   });
@@ -233,8 +233,8 @@ describe("flow editor routes", () => {
     serve(["flow:view", "flow:manage"], {});
     const { EditFlowPage } = await import("./flows.$flowId.edit");
     render(<EditFlowPage flowId="f1" />, { wrapper });
-    const event = (await screen.findByLabelText("Trigger event")) as HTMLInputElement;
-    fireEvent.change(event, { target: { value: "lead.won" } });
+    const event = (await screen.findByLabelText("From department")) as HTMLSelectElement;
+    fireEvent.change(event, { target: { value: "d-finance" } });
     await new Promise((r) => setTimeout(r, 700));
     expect(Object.keys(localStorage).filter((k) => k.startsWith("oc8-flow-draft-"))).toEqual([]);
   });

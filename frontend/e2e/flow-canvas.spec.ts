@@ -121,7 +121,7 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   const panel = page.getByTestId("flow-panel");
   await panel.getByLabel("Flow id").fill(FLOW_ID);
   await panel.getByLabel("From department").selectOption({ label: DEPARTMENT.name });
-  await panel.getByLabel("Trigger event").fill("work.requested");
+  await expect(panel).toContainText("Starts by hand or through the API");
 
   const problems = page.getByTestId("flow-problems");
   await expect(problems).toContainText("Nothing to fix");
