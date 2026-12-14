@@ -516,12 +516,23 @@ export class ApiError extends Error {
   /** The parsed JSON body, when there was one (typed errors such as the
    *  OAuth completion's `{error, adminConsentUrl}` carry no `detail`). */
   body?: unknown;
-  constructor(message: string, status: number, body?: unknown) {
+  /** How many seconds to wait before trying again, from a `Retry-After`
+   *  header in whole seconds (a 429); undefined without one. */
+  retryAfter?: number;
+  constructor(message: string, status: number, body?: unknown, retryAfter?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.body = body;
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
   }
+}
+
+/** A `Retry-After` header's whole seconds; undefined for an HTTP date, a
+ *  fraction, a negative number or anything else. */
+export function retryAfterSeconds(header: string | null): number | undefined {
+  if (header === null || !/^\d{1,9}$/.test(header.trim())) return undefined;
+  return Number(header.trim());
 }
 
 /** A query's `retry`: a refusal (4xx -- gone, not yours, invalid) is final;
@@ -552,6 +563,7 @@ async function toError(res: Response): Promise<Error> {
     typeof detail === "string" ? detail : JSON.stringify(detail),
     res.status,
     body,
+    retryAfterSeconds(res.headers.get("retry-after")),
   );
 }
 

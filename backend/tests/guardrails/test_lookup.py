@@ -92,6 +92,7 @@ def ctx_of(
     own_actions: list[dict[str, Any]] | None = None,
     frame: dict[str, Any] | None = None,
     unchecked: tuple[str, ...] = (),
+    details: dict[str, dict[str, Any]] | None = None,
 ) -> Any:
     p = {
         "guardrails": {
@@ -105,7 +106,9 @@ def ctx_of(
     }
     statuses = {
         r["id"]: RuleStatus(
-            rule_hash=rule_hash(GuardrailRule.model_validate(r)), check="checkable", detail={}
+            rule_hash=rule_hash(GuardrailRule.model_validate(r)),
+            check="checkable",
+            detail=(details or {}).get(r["id"], {}),
         )
         for r in rules
         if r["id"] not in unchecked
@@ -822,3 +825,66 @@ async def test_a_failed_read_logs_only_its_kind(caplog: pytest.LogCaptureFixture
     assert res[0].status == "error"
     assert "RuntimeError" in caplog.text and "get_record" in caplog.text
     assert "SECRET" not in caplog.text
+
+
+# ------------------------------------------------- an entity from each call
+
+#: A check path whose entity is each call's (`update_record`'s `model`).
+FROM_CALL = path(
+    from_call={"record_id": "record_id", "model": "model"}, fixed={"fields": ["amount_total"]}
+)
+FROM_CALL_KEY = field_key(FieldRef(source="record", check_path=FROM_CALL))
+TESTED_MOVE = {"tested_entities": ["account.move"]}
+_KW: dict[str, Any] = {
+    "connection": "odoo",
+    "tool": "update_record",
+    "tier": "write",
+    "right": "modify",
+}
+
+
+def test_an_entity_from_the_call_reads_only_a_tested_entity() -> None:
+    ctx = ctx_of(
+        rule("r1", UPDATE, "auto", conditions=[rec_cond(FROM_CALL)]), details={"r1": TESTED_MOVE}
+    )
+    on_move = {"record_id": 1, "model": "account.move"}
+    assert planned(ctx, arguments=on_move, **_KW) == [(FROM_CALL, ("r1",), False)]
+    for other in ({"record_id": 1, "model": "hr.payslip"}, {"record_id": 1}, {"model": 7}):
+        assert planned(ctx, arguments=other, **_KW) == []
+
+
+def test_an_entity_from_the_call_without_tested_entities_reads_nothing() -> None:
+    ctx = ctx_of(rule("r1", UPDATE, "auto", conditions=[rec_cond(FROM_CALL)]))
+    assert planned(ctx, arguments={"record_id": 1, "model": "account.move"}, **_KW) == []
+
+
+def test_a_fixed_entity_needs_no_tested_entities() -> None:
+    assert planned(DEFAULT_CTX, arguments={"record_id": 1}, **_KW) == [(PATH, ("r1",), False)]
+
+
+def test_a_shared_check_path_reads_only_when_every_rule_tested_the_entity() -> None:
+    """The value of one check path serves every rule that compares it: it is
+    read only when each of them was tested on the call's entity."""
+    r1 = rule("r1", UPDATE, "auto", conditions=[rec_cond(FROM_CALL)])
+    r2 = rule("r2", UPDATE, "auto", conditions=[rec_cond(FROM_CALL, value=10)])
+    on_move = {"record_id": 1, "model": "account.move"}
+    one = ctx_of(r1, r2, details={"r1": TESTED_MOVE, "r2": {"tested_entities": ["sale.order"]}})
+    assert planned(one, arguments=on_move, **_KW) == []
+    both = ctx_of(r1, r2, details={"r1": TESTED_MOVE, "r2": TESTED_MOVE})
+    assert planned(both, arguments=on_move, **_KW) == [(FROM_CALL, ("r1", "r2"), False)]
+
+
+async def test_an_untested_entity_is_doubt_without_a_read() -> None:
+    ctx = ctx_of(
+        rule("r1", UPDATE, "auto", conditions=[rec_cond(FROM_CALL)]), details={"r1": TESTED_MOVE}
+    )
+    good = {"record": {"id": 1, "amount_total": 10}}
+    vals, res, reader = await resolve(
+        args={"record_id": 1, "model": "hr.payslip"}, ctx=ctx, reply=good
+    )
+    assert reader.reads == [] and res == [] and FROM_CALL_KEY not in vals
+    vals, _res, reader = await resolve(
+        args={"record_id": 1, "model": "account.move"}, ctx=ctx, reply=good
+    )
+    assert len(reader.reads) == 1
+    assert vals[FROM_CALL_KEY] == FieldValue(True, True, 10)

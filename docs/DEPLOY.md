@@ -1063,6 +1063,15 @@ connections themselves.
   characters, trimmed), shown instead of its id in the editor and the run view;
   specs without one load and run exactly as before. `GET /flows/startable-agents`
   also returns each agent's `departmentId`.
+- **Upgrading to 0.70.3:** guardrail follow-ups. **No migration**, no new
+  environment variables. The per-agent setup-read budget (20 reads a minute)
+  is now shared by every API process through Redis; if Redis is unreachable,
+  each process falls back to a budget of its own, still limited. A retest of
+  a record rule whose record type comes from each call ("Datensatz-Art") can
+  name the record type to test on, and such a rule then applies only to the
+  record types it was tested on: a call on any other type is held as doubt,
+  with no read. A 429 on a setup read names the real wait (`Retry-After`,
+  now exposed through CORS). The Helm chart is 0.23.1, `appVersion` 0.70.3.
 - **Upgrading to 0.70.1:** fixes only. **No migration**, no new environment
   variables. Deciding a flow's approval card in My work no longer warns that an
   agent run could not be resumed (`resumed` is now `null` on a decision that
@@ -1169,7 +1178,8 @@ connections themselves.
     against usage limits on that read tool and are audited as
     `agent.guardrail.lookup`. Setup reads are audited as
     `agent.guardrail_setup_read` (never values) and limited to 20 per
-    minute per agent per API process.
+    minute per agent, shared by every API process through Redis (per
+    process only while Redis is unavailable).
   - **Residual risk (TOCTOU).** oc8 reads the record once, immediately before
     the call, and checks that the response is the requested record. It does
     not read again right before dispatching, so the far system can still

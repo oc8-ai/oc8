@@ -65,7 +65,10 @@ def _odoo(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_budget() -> Iterator[None]:
+def _fresh_budget(redis_url: str) -> Iterator[None]:
+    # The budget is kept in Redis (`setup_audit.take_setup_read`): request
+    # `redis_url` so it is this session's container, not the compose Redis.
+    # Every test seeds its own organisation and agent, so their keys differ.
     from oc8.guardrails import setup_audit
 
     setup_audit._setup_reads.clear()
@@ -430,6 +433,25 @@ async def test_record_fields_op_reads_nothing_into_the_rules(
     # The Odoo seam lists no fields: the Copilot asks the person instead.
     assert "lists no fields" in listed
     assert after == before
+
+
+async def test_a_copilot_read_over_budget_names_the_wait(
+    app_session: AppSessionFactory, _odoo: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.guardrails import setup_audit
+
+    async def _wait(**_k: Any) -> int:
+        return 23
+
+    monkeypatch.setattr(setup_audit, "take_setup_read", _wait)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _odoo_agent(db, tenant)
+        out = await record_fields_text(
+            db, agent, connection="odoo", tool="update_record", entity="account.move", field=None
+        )
+    assert out.startswith("ERROR: too many reads")
+    assert "in 23 seconds" in out
 
 
 # -- wording ------------------------------------------------------------------------------

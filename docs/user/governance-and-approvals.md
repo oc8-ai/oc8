@@ -300,8 +300,18 @@ budgets.
   support it. Connections without a listed schema show "nicht verfügbar".
 - **Which record is meant** is, on generic connections, matched by the
   argument's name only. oc8 asks you to confirm it.
-- **"Entität aus dem Aufruf"** (the record type comes from each call) can't
-  be tested yet, so such a rule stays out of effect.
+- **"Entität aus dem Aufruf"** (the record type comes from each call) is
+  tested on the kind of record you name with "Erneut testen"
+  ("Datensatz-Art", for example `account.move`). The rule then applies only
+  to the kinds of record you tested ("So prüft oc8 das" lists them); each
+  further test on another kind adds it. A call on any other kind of record
+  counts strictly: a condition that would loosen the rule does not, and a
+  condition that makes it stricter holds. oc8 reads nothing for such a
+  call. Until one test has passed, the rule stays out of effect.
+- **A field can mean something else on another kind of record.** A field of
+  the same name on two record types need not mean the same. If that matters,
+  set the rule up for one fixed record type instead (pick the record type
+  when you choose the field), so it never reads another.
 - **A record condition can miss a differently spelled record type.** A
   condition that makes a rule stricter does not apply when the call names
   the record type differently from the rule, for example on a generic

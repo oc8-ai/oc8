@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useLang, useT } from "@/lib/i18n";
-import { codeWords } from "@/lib/guardrail-words";
+import { refusalWords } from "@/lib/guardrail-words";
 import {
   setupError,
   useRecordCheckPath,
@@ -59,9 +59,8 @@ function exampleIdOf(text: string): string | number {
 }
 
 function errorWords(error: unknown, t: T): string {
-  const code = setupError(error)?.code;
   return (
-    (code ? codeWords(code, t) : null) ??
+    refusalWords(setupError(error), t) ??
     t("That did not work. Please try again.", "Das hat nicht geklappt. Bitte noch einmal.")
   );
 }

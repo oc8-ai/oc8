@@ -143,6 +143,9 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # A 429's wait (`Retry-After`) is not a CORS-safelisted header: the
+        # browser shows it to a page on another origin only when exposed.
+        expose_headers=["Retry-After"],
     )
 
     @app.middleware("http")

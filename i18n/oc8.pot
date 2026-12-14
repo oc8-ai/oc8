@@ -8723,6 +8723,12 @@ msgstr ""
 msgid "the item"
 msgstr ""
 
+msgid "The kind of record does not fit: a technical name such as account.move"
+msgstr ""
+
+msgid "the kind of record read is only known from each call: name one when you test again, e.g. account.move"
+msgstr ""
+
 msgid "the ladder"
 msgstr ""
 
@@ -9542,6 +9548,9 @@ msgstr ""
 msgid "Too many reads just now; please try again in a minute"
 msgstr ""
 
+msgid "Too many reads, try again in {n} seconds"
+msgstr ""
+
 msgid "Tool"
 msgstr ""
 
@@ -10302,9 +10311,6 @@ msgid "Which action?"
 msgstr ""
 
 msgid "Which model should think?"
-msgstr ""
-
-msgid "which record is read is only known from each call, so there is no example"
 msgstr ""
 
 msgid "which systems it uses"

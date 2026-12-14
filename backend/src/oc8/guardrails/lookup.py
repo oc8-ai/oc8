@@ -38,6 +38,14 @@ Safety properties:
 - **In effect only.** Only rules in effect (accepted and checked for this
   version) read anything. A rule not in effect only ever tightens (its
   record fields stay doubt), so reading for it could only loosen it.
+- **Tested entities only.** A check path that takes its entity from the
+  call (a `from_call` argument beside the record id: the seam's entity
+  argument) was tested on the entities the person named
+  (`TESTED_ENTITIES` on the rule's status). On a call naming any other
+  entity -- or none -- it reads nothing and its field is doubt: a field of
+  the same name can mean something else on another kind of record. When
+  rules share one check path, every one of them must have tested the
+  call's entity.
 - **Doubt.** Every failure is doubt (`FieldValue(True, False, None)`):
   refused, usage limit full, timeout, error, a response that is not JSON
   (prose around JSON included), a record id that is absent or differs from
@@ -96,7 +104,7 @@ from oc8.guardrails.evaluate import (
     static_state,
 )
 from oc8.guardrails.facts import call_facts, dig, field_key
-from oc8.guardrails.model import CheckPath, FieldRef
+from oc8.guardrails.model import CheckPath, FieldRef, RuleStatus
 from oc8.guardrails.own_actions import matching
 from oc8.guardrails.runtime import (
     GuardrailContext,
@@ -183,6 +191,34 @@ def _record_ref(cp: CheckPath) -> FieldRef:
     return FieldRef(source="record", check_path=cp)
 
 
+#: The status detail key of the entities a rule's check paths that take
+#: their entity from the call were tested on (`status`, editors only).
+TESTED_ENTITIES: Final = "tested_entities"
+
+
+def entity_from_call(cp: CheckPath) -> bool:
+    """Whether `cp` takes more than the record id from the call: only the
+    seam's entity argument may be (`record_source.seam_problem`)."""
+    return any(arg != cp.id_arg for arg in cp.from_call)
+
+
+def _entity_tested(cp: CheckPath, status: RuleStatus | None, arguments: Mapping[str, Any]) -> bool:
+    """Whether the call's entity is one `cp` was tested on for the rule
+    whose `status` it is; always for a check path that fixes its entity."""
+    if not entity_from_call(cp):
+        return True
+    tested = status.detail.get(TESTED_ENTITIES) if status is not None else None
+    if not isinstance(tested, list):
+        return False
+    for arg, call_path in cp.from_call.items():
+        if arg == cp.id_arg:
+            continue
+        got = _at(arguments, call_path)
+        if not isinstance(got, str) or got not in tested:
+            return False
+    return True
+
+
 def planned(
     ctx: GuardrailContext,
     *,
@@ -198,7 +234,9 @@ def planned(
     matched as `call_facts` matches them. A rule not in effect reads
     nothing (its record fields stay doubt: it only ever tightens), nor does
     one whose own action dangles (a doubt floor whose conditions are never
-    judged)."""
+    judged). A check path whose entity comes from the call is left out when
+    a rule reading it was not tested on the call's entity (`_entity_tested`):
+    its field stays doubt, unread."""
     gs = ctx.rules
     kinds = kinds_of(tier, right)
     own = matching(gs.own_actions, connection=connection, tool=tool, arguments=arguments)
@@ -206,8 +244,10 @@ def planned(
     paths: dict[tuple[str, str], CheckPath] = {}
     rules: dict[tuple[str, str], list[str]] = {}
     boolean: dict[tuple[str, str], bool] = {}
+    untested: set[tuple[str, str]] = set()
     for rule in gs.rules:
-        if not in_effect(rule, ctx.statuses.get(rule.id)):
+        status = ctx.statuses.get(rule.id)
+        if not in_effect(rule, status):
             continue
         known = known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
         if rule.scope.own_action is not None and not known:
@@ -229,7 +269,9 @@ def planned(
             if rule.id not in rules[key]:
                 rules[key].append(rule.id)
             boolean[key] = boolean[key] or cond.type == "boolean"
-    return [(paths[k], tuple(rules[k]), boolean[k]) for k in order]
+            if not _entity_tested(cp, status, arguments):
+                untested.add(key)
+    return [(paths[k], tuple(rules[k]), boolean[k]) for k in order if k not in untested]
 
 
 def read_request(cp: CheckPath, arguments: Mapping[str, Any]) -> ReadRequest | LookupStatus:
