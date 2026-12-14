@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFlowSpec,
+  displayName,
   newStageDraft,
   specToDraft,
   type StageDraft,
@@ -455,6 +456,25 @@ describe("link", () => {
   });
 });
 
+describe("freeSpot below an anchor", () => {
+  it("lands centred under the lowest node, one auto-layout row down", () => {
+    const taken = [
+      { x: 24, y: 24 },
+      { x: 300, y: 24 + NODE_HEIGHT + 72 },
+    ];
+    expect(freeSpot(taken)).toEqual({ x: 300, y: 24 + 2 * (NODE_HEIGHT + 72) });
+  });
+
+  it("lands under the given anchor, and keeps going down past a taken row", () => {
+    const taken = [
+      { x: 24, y: 24 },
+      { x: 24, y: 24 + NODE_HEIGHT + 72 },
+      { x: 400, y: 600 },
+    ];
+    expect(freeSpot(taken, taken[0])).toEqual({ x: 24, y: 24 + 2 * (NODE_HEIGHT + 72) });
+  });
+});
+
 describe("freeSpot", () => {
   it("starts top left on an empty canvas", () => {
     expect(freeSpot([])).toEqual({ x: 24, y: 24 });
@@ -780,6 +800,17 @@ describe("runToDraft", () => {
       ["after", "completed"],
       ["repeat", "rejected"],
     ]);
+  });
+
+  it("keeps a stage's title, so a run node shows it", () => {
+    const [titled, untitled] = runToDraft([
+      runStage({ id: "draft", title: "Write the draft" }),
+      runStage({ id: "check", after: "draft.completed" }),
+    ]);
+    expect(titled.title).toBe("Write the draft");
+    expect(displayName(titled)).toBe("Write the draft");
+    expect(untitled.title).toBe("");
+    expect(displayName(untitled)).toBe("check");
   });
 
   it("keys a stage by its id, so a polled run keeps its nodes", () => {

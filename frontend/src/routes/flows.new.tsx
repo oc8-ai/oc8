@@ -20,7 +20,7 @@ export function NewFlowPage() {
   const [initial] = useState(emptyEditorDraft);
   const [dirty, setDirty] = useState(false);
   return (
-    <FlowEditorFrame title={t("New flow", "Neuer Flow")}>
+    <FlowEditorFrame title={t("New flow", "Neuer Flow")} editing={draftKey !== undefined}>
       {draftKey === undefined ? (
         <p className="text-sm text-muted-foreground">{t("Loading…", "Wird geladen…")}</p>
       ) : (

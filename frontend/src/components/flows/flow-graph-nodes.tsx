@@ -99,8 +99,13 @@ export function StageNodeView({ id, data, isConnectable }: NodeProps<StageNode>)
         isConnectableStart={false}
       />
       <div className="flex min-w-0 items-center gap-1.5">
-        <Icon className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-        <span className="truncate font-mono font-medium">{data.stageId}</span>
+        <Icon className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+        <span
+          title={data.name}
+          className={cn("truncate text-sm font-medium", data.untitled && "font-mono")}
+        >
+          {data.name}
+        </span>
         {data.problems.length > 0 && (
           <span
             data-testid="graph-stage-problems"

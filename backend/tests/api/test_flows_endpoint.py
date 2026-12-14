@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -106,3 +107,38 @@ async def test_publish_refuses_a_malformed_condition() -> None:
     assert refused.status_code == 400
     assert "condition '$.budget_eur > $.limit'" in refused.json()["detail"]
     assert "literal" in refused.json()["detail"]
+
+
+async def test_run_stages_carry_their_title(app_session: AppSessionFactory) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    from_dept, to_dept = uuid.uuid4(), uuid.uuid4()
+    flow_id = f"flow-title-{uuid.uuid4().hex[:6]}"
+    stages: list[dict[str, Any]] = _spec(from_dept, to_dept)["stages"]  # type: ignore[assignment]
+    async with app_session(tenant) as db:
+        for stage in stages:
+            # Its own types, apart from the other tests' in the shared tenant.
+            stage["handoff"]["type"] += f".{flow_id}"
+            await create_handoff_type(
+                db,
+                tenant_id=tenant,
+                name=stage["handoff"]["type"],
+                payload_schema={"type": "object"},
+            )
+    stages[0]["title"] = "Projekt anstoßen"
+    spec = {**_spec(from_dept, to_dept), "id": flow_id, "stages": stages}
+
+    app = create_app()
+    headers = {"Authorization": f"Bearer {_token(tenant)}"}
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            pub = await client.post("/api/v1/flows", json={"spec": spec}, headers=headers)
+            assert pub.status_code == 201
+            started = await client.post(
+                f"/api/v1/flow-versions/{pub.json()['id']}/start",
+                json={"context": {}},
+                headers=headers,
+            )
+    assert started.status_code == 201
+    # The titled stage shows its title; the untitled one has none.
+    assert [st["title"] for st in started.json()["stages"]] == ["Projekt anstoßen", None]

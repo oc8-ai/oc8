@@ -178,10 +178,11 @@ describe("FlowEditor", () => {
   it("lists the problems, marks their stages and focuses one on click", async () => {
     render(<FlowEditor initial={emptyEditorDraft()} />, { wrapper });
     fireEvent.click(await screen.findByRole("button", { name: "Add stage: Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: /to fix before publishing$/ }));
     const problems = screen.getByTestId("flow-problems");
     // The flow's own fields, and the new stage's.
     expect(within(problems).getByText(/Name the flow/)).toBeTruthy();
-    const pick = within(problems).getByRole("button", { name: "Stage 1: pick an agent." });
+    const pick = within(problems).getByRole("button", { name: "stage-1: pick an agent." });
     expect(within(await node("stage-1")).getByTestId("graph-stage-problems").textContent).toBe("3");
     fireEvent.click(screen.getByTestId("graph-stage-stage-1").closest(".react-flow__pane")!);
     await waitFor(() => expect(inspectedId()).toBeUndefined());
@@ -457,5 +458,31 @@ describe("useFlowEditor", () => {
     expect(editor.current.draft.layout.deliver).toEqual({ x: 5, y: 7 });
     act(() => editor.current.undo());
     expect(editor.current.draft.layout.deliver).not.toEqual({ x: 5, y: 7 });
+  });
+
+  it("lands a second added stage below the first, and one added with a stage selected below that stage", () => {
+    const editor = open();
+    let first = "";
+    let second = "";
+    act(() => {
+      first = editor.current.addStage("agent");
+    });
+    act(() => {
+      second = editor.current.addStage("approval");
+    });
+    const at = (key: string) =>
+      editor.current.draft.layout[editor.current.draft.stages.find((s) => s.key === key)!.id];
+    expect(at(second).x).toBe(at(first).x);
+    expect(at(second).y).toBeGreaterThan(at(first).y + 96);
+
+    const anchor = keyOf(editor.current.draft, "draft");
+    const anchorAt = editor.current.draft.layout.draft;
+    act(() => editor.current.select({ stage: anchor }));
+    let third = "";
+    act(() => {
+      third = editor.current.addStage("agent");
+    });
+    expect(at(third).x).toBe(anchorAt.x);
+    expect(at(third).y).toBeGreaterThan(anchorAt.y + 96);
   });
 });

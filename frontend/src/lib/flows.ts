@@ -11,6 +11,8 @@ type Tr = (en: string, de: string) => string;
 export interface StartableAgent {
   id: string;
   name: string;
+  /** The agent's department, shown beside it in the picker. */
+  departmentId?: string;
 }
 
 /** How many agents the picker shows: the first page, by name. */

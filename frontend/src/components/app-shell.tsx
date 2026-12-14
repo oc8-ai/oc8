@@ -449,6 +449,10 @@ function NavItemSection({
   );
 }
 
+/** The flow editor's routes: /flows/new and /flows/$flowId/edit. */
+const isFlowEditorPath = (pathname: string) =>
+  pathname === "/flows/new" || /^\/flows\/[^/]+\/edit\/?$/.test(pathname);
+
 /** Everything the sidebar lists: the edition's header slot, the navigation and
  *  the edition's footer slot. The desktop `<aside>` and the phone drawer both
  *  render this one component, so the two can never list different entries. */
@@ -956,8 +960,13 @@ export function AppShell() {
   const showsDock =
     !showsTabBar && pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
   // Pages that fill the height under the header and scroll inside themselves:
-  // the chat, and the approvals page, whose decision bar stays in view.
-  const fillsHeight = pathname === "/copilot" || pathname === "/approvals";
+  // the chat, the approvals page, whose decision bar stays in view, and the
+  // flow editor beside a phone (where it is view-only), whose canvas takes
+  // the whole height.
+  const fillsHeight =
+    pathname === "/copilot" ||
+    pathname === "/approvals" ||
+    (!isMobile && isFlowEditorPath(pathname));
 
   const [notifOpen, setNotifOpen] = useState(false);
   const { data: unreadNotifications = 0 } = useUnreadCount();
@@ -1308,7 +1317,9 @@ export function AppShell() {
                 fillsHeight ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
                 // Room to scroll the last rows and table columns out from under
                 // the floating Copilot button (56 px at 20 px from the bottom).
+                // Not the flow editor's: its canvas pans under the button.
                 showsDock &&
+                  !isFlowEditorPath(pathname) &&
                   "pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(7rem+env(safe-area-inset-bottom,0px))]",
               )}
             >

@@ -76,6 +76,48 @@ export type DisconnectNotice = "repeat_removed";
 export const NODE_WIDTH = 240;
 export const NODE_HEIGHT = 96;
 
+/** The zoom below which a stage's text is too small to read: a new stage,
+ *  a stage a problem points at and a flow opened that fits all show at
+ *  this zoom or closer. */
+export const MIN_READABLE_ZOOM = 0.9;
+
+export interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+/** The view that shows `box` (a stage, in flow coordinates) readably in a
+ *  pane of `size`: centred on it, at `MIN_READABLE_ZOOM` or closer. `inset`
+ *  is what covers the pane from the right and the bottom (an open drawer or
+ *  sheet): the stage is centred in what stays uncovered. Null when the
+ *  current view does all that already, so nothing jumps. */
+export function revealViewport(
+  view: Viewport,
+  pane: { width: number; height: number },
+  box: { x: number; y: number; width: number; height: number },
+  inset: { right: number; bottom: number } = { right: 0, bottom: 0 },
+): Viewport | null {
+  const size = {
+    width: Math.max(0, pane.width - inset.right),
+    height: Math.max(0, pane.height - inset.bottom),
+  };
+  const left = view.x + box.x * view.zoom;
+  const top = view.y + box.y * view.zoom;
+  const inView =
+    left >= 0 &&
+    top >= 0 &&
+    left + box.width * view.zoom <= size.width &&
+    top + box.height * view.zoom <= size.height;
+  if (view.zoom >= MIN_READABLE_ZOOM && inView) return null;
+  const zoom = Math.max(view.zoom, MIN_READABLE_ZOOM);
+  return {
+    x: size.width / 2 - (box.x + box.width / 2) * zoom,
+    y: size.height / 2 - (box.y + box.height / 2) * zoom,
+    zoom,
+  };
+}
+
 /** The one funnel every draft change goes through, the canvas's and the
  *  inspector's (a rename, a kind change, a join): it ends in `topoSort`, so
  *  `publishedAfter`'s earlier-stages rule keeps every edge by id. */
@@ -302,14 +344,16 @@ export function isValidLink(
   return !("refusal" in link(draft, source, sourceHandle, target));
 }
 
-const SPOT_GAP_X = 48;
 const SPOT_GAP_Y = 72;
 const SPOT_MARGIN = 24;
-const SPOT_COLUMNS = 4;
 
-/** The first place, row by row from the top left, where a new node covers
- *  none of the nodes at `taken` (their top-left corners). */
-export function freeSpot(taken: Point[]): Point {
+/** Where a new node goes: centred under `anchor` (default: the lowest of the
+ *  nodes at `taken`, their top-left corners), one row down at the auto-layout
+ *  spacing, and further down while a node covers that spot. Edges run top to
+ *  bottom, so a stage that follows the anchor lands where its edge is short. */
+export function freeSpot(taken: Point[], anchor?: Point): Point {
+  const from = anchor ?? taken.reduce<Point | null>((a, p) => (!a || p.y > a.y ? p : a), null);
+  if (!from) return { x: SPOT_MARGIN, y: SPOT_MARGIN };
   const clear = (x: number, y: number) =>
     taken.every(
       (p) =>
@@ -318,13 +362,9 @@ export function freeSpot(taken: Point[]): Point {
         y >= p.y + NODE_HEIGHT + SPOT_MARGIN ||
         p.y >= y + NODE_HEIGHT + SPOT_MARGIN,
     );
-  for (let row = 0; ; row++) {
-    for (let col = 0; col < SPOT_COLUMNS; col++) {
-      const x = SPOT_MARGIN + col * (NODE_WIDTH + SPOT_GAP_X);
-      const y = SPOT_MARGIN + row * (NODE_HEIGHT + SPOT_GAP_Y);
-      if (clear(x, y)) return { x, y };
-    }
-  }
+  let y = from.y + NODE_HEIGHT + SPOT_GAP_Y;
+  while (!clear(from.x, y)) y += NODE_HEIGHT + SPOT_GAP_Y;
+  return { x: from.x, y };
 }
 
 /** The keys of the stages whose repeat rule goes back to a stage they wait
@@ -487,7 +527,7 @@ export function renameStage<D extends Draft>(
 }
 
 /** A run's own stages as a draft to draw (`draftToGraph`): each stage's id,
- *  kind, what it waits for (all of `afterAll`, else any of `after`), its
+ *  title, kind, what it waits for (all of `afterAll`, else any of `after`), its
  *  repeat rule and its agent, sorted like a loaded spec. A run keeps the
  *  stages of the version it ran, which need not be the flow's current ones. */
 export function runToDraft(stages: FlowStageDTO[]): StageDraft[] {
@@ -498,6 +538,7 @@ export function runToDraft(stages: FlowStageDTO[]): StageDraft[] {
       // run is polled.
       draft.key = `run-stage:${s.id}`;
       draft.kind = s.kind;
+      draft.title = s.title ?? "";
       const all = s.afterAll ?? [];
       draft.joinAll = all.length > 0;
       draft.after = draft.joinAll

@@ -10,12 +10,13 @@ import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Download } from "lucide-react";
 import { MyWorkSheet } from "@/components/my-work-sheet";
-import { DEFAULT_TOKENS_PER_ITEM, kindLabel } from "@/components/flows/flow-draft";
+import { DEFAULT_TOKENS_PER_ITEM, displayName, kindLabel } from "@/components/flows/flow-draft";
 import { downloadFlowStageTable } from "@/lib/api";
 import { pausedText, stageFailureText, stageStatusColor, stageStatusText } from "@/lib/flows";
 import type { FlowStageDTO, FlowStageRoundDTO, FlowStageStatus, FlowTableRow } from "@/lib/hooks";
 import { useLang, useT } from "@/lib/i18n";
 import { saveDownload } from "@/lib/save-download";
+import { cn } from "@/lib/utils";
 
 type Tr = (en: string, de: string) => string;
 
@@ -402,7 +403,9 @@ export function StageRunDetail({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono font-medium">{stage.id}</span>
+        <span className={cn("font-medium", !stage.title?.trim() && "font-mono")}>
+          {displayName(stage)}
+        </span>
         <span className="rounded-full border border-border bg-background/40 px-1.5 py-0.5 text-[10px] text-muted-foreground">
           {kindLabel(stage.kind, t)}
         </span>

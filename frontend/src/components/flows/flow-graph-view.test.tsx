@@ -68,6 +68,21 @@ const run = (stages: FlowStageDTO[], over: Partial<FlowRunDTO> = {}): FlowRunDTO
 const node = (id: string) => screen.findByTestId(`graph-stage-${id}`);
 
 describe("FlowGraphView", () => {
+  it("names a stage by its title, and by its id without one", async () => {
+    const titled = {
+      ...spec,
+      stages: [{ ...spec.stages[0], title: "Write the draft" }, ...spec.stages.slice(1)],
+    };
+    render(<FlowGraphView draft={specToDraft(titled)} layout={null} names={names} />);
+    const draft = await node("draft");
+    expect(within(draft).getByText("Write the draft")).toBeTruthy();
+    expect(within(draft).queryByText("draft")).toBeNull();
+    expect(within(await node("finance")).getByText("finance")).toBeTruthy();
+    expect(draft.closest(".react-flow__node")?.getAttribute("aria-label")).toMatch(
+      /^Write the draft, Agent/,
+    );
+  });
+
   it("draws a spec's stages and their edges, the repeat dashed with its max", async () => {
     render(<FlowGraphView draft={specToDraft(spec)} layout={null} names={names} />);
     const draft = await node("draft");

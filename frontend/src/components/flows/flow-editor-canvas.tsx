@@ -44,11 +44,24 @@ import {
   graphView,
   type GraphNames,
 } from "@/components/flows/flow-graph-model";
-import { NODE_HEIGHT, NODE_WIDTH, type Layout, type Point } from "@/components/flows/flow-graph";
+import {
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  revealViewport,
+  type Layout,
+  type Point,
+} from "@/components/flows/flow-graph";
 import type { StageDraft } from "@/components/flows/flow-draft";
 import type { FlowStageKind } from "@/lib/hooks";
+import { coveredInset, type EditorLayout } from "@/components/flows/use-editor-layout";
 import { fitDuration, usePrefersReducedMotion } from "@/components/flows/use-reduced-motion";
 import { useT } from "@/lib/i18n";
+
+/** Room at the top for the editor's "+ Add stage" button, which floats over
+ *  the canvas's top left: the first stage of a new flow, and a fitted flow's
+ *  top row, start below it. */
+const ADD_MENU_ROOM = 40;
+const CLEAR_OF_ADD_MENU = { top: `${ADD_MENU_ROOM + 16}px`, x: "24px", bottom: "24px" } as const;
 
 export type CanvasSelection = { stage: string } | { edge: string } | null;
 
@@ -74,6 +87,9 @@ export interface FlowEditorCanvasProps {
   onSetJoin: (key: string, all: boolean) => void;
   /** A palette entry was dropped: add a stage of `kind` at `position`. */
   onDropStage: (kind: FlowStageKind, position: Point) => void;
+  /** What lies over the canvas while a stage is shown (the inspector as a
+   *  drawer or sheet): a stage brought into view goes beside or above it. */
+  coveredBy?: EditorLayout | null;
 }
 
 function FlowEditorCanvas({
@@ -90,11 +106,14 @@ function FlowEditorCanvas({
   onMoveStage,
   onSetJoin,
   onDropStage,
+  coveredBy = null,
 }: FlowEditorCanvasProps) {
   const t = useT();
   const reducedMotion = usePrefersReducedMotion();
   // Fit once, on load, and only a flow that has stages: an empty one stays at
-  // zoom 1 and does not jump when its first stage arrives.
+  // zoom 1 and does not jump when its first stage arrives. Never closer than
+  // 1, so a flow that fits at a readable zoom opens at one (from
+  // MIN_READABLE_ZOOM up); only a flow too big for that opens smaller.
   const [fitOnLoad] = useState(() => draft.stages.length > 0);
   const selectedKey = selection && "stage" in selection ? selection.stage : null;
   const selectedEdge = selection && "edge" in selection ? selection.edge : null;
@@ -163,13 +182,31 @@ function FlowEditorCanvas({
   );
 
   const instance = useRef<ReactFlowInstance<StageNode, OutcomeEdge> | null>(null);
+  const pane = useRef<HTMLDivElement>(null);
+  // A new stage, or one a problem points at: into view at a readable zoom,
+  // and no move at all when it is readable in view already.
   useEffect(() => {
-    if (!focus) return;
-    void instance.current?.fitView({
-      nodes: [{ id: focus.key }],
-      duration: fitDuration(reducedMotion),
-      maxZoom: 1.2,
-    });
+    if (!focus || !instance.current || !pane.current) return;
+    const stage = draft.stages.find((s) => s.key === focus.key);
+    const at = stage ? layout[stage.id] : undefined;
+    if (!at) return;
+    const rect = pane.current.getBoundingClientRect();
+    const remPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const inset = coveredBy
+      ? coveredInset(
+          coveredBy,
+          rect,
+          { width: window.innerWidth, height: window.innerHeight },
+          remPx,
+        )
+      : undefined;
+    const next = revealViewport(
+      instance.current.getViewport(),
+      { width: pane.current.clientWidth, height: pane.current.clientHeight },
+      { ...at, width: NODE_WIDTH, height: NODE_HEIGHT },
+      inset,
+    );
+    if (next) void instance.current.setViewport(next, { duration: fitDuration(reducedMotion) });
     // Only a new request moves the view, not a change of the setting.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus]);
@@ -210,6 +247,7 @@ function FlowEditorCanvas({
   return (
     <EditorControlsContext.Provider value={controls}>
       <div
+        ref={pane}
         className="h-full w-full"
         style={THEME}
         role="group"
@@ -239,7 +277,12 @@ function FlowEditorCanvas({
           deleteKeyCode={null}
           connectionRadius={40}
           fitView={fitOnLoad}
-          fitViewOptions={{ maxZoom: 1, duration: fitDuration(reducedMotion) }}
+          fitViewOptions={{
+            maxZoom: 1,
+            duration: fitDuration(reducedMotion),
+            padding: CLEAR_OF_ADD_MENU,
+          }}
+          defaultViewport={{ x: 0, y: ADD_MENU_ROOM, zoom: 1 }}
           minZoom={0.2}
         >
           <Background />

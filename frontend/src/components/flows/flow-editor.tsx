@@ -1,40 +1,41 @@
-// The flow editor: a palette of stage kinds, the canvas, a toolbar (undo,
-// redo, auto-arrange, delete, publish), the problems that keep the flow from
-// publishing, and the inspector: the selected stage's fields, or the flow's
-// own. React Flow is client-only, so the editable canvas loads lazily behind
-// `ClientOnly`, like the viewer. On a phone the flow is shown read-only.
+// The flow editor, filling the page under the app's header: a slim toolbar
+// (undo, redo, auto-arrange, delete, the problems and publish), the canvas
+// with a "+ Add stage" menu, a rail of stage kinds on a wide screen, and the
+// inspector (the selected stage's fields, or the flow's own) as a panel, a
+// drawer or a sheet by width (`InspectorContainer`). React Flow is
+// client-only, so the editable canvas loads lazily behind `ClientOnly`, like
+// the viewer. On a phone the flow is shown read-only.
 
 import { ClientOnly } from "@tanstack/react-router";
-import { AlertTriangle, LayoutGrid, Redo2, Send, Trash2, Undo2 } from "lucide-react";
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type DragEvent,
-} from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { kindLabel, type StageDraft } from "@/components/flows/flow-draft";
-import type { Layout } from "@/components/flows/flow-graph";
-import {
-  KIND_ICON,
-  STAGE_KIND_MIME,
-  STAGE_KINDS,
-  type GraphNames,
-} from "@/components/flows/flow-graph-model";
+import { useEditorHeader } from "@/components/flows/editor-header-context";
+import { focusFieldIn } from "@/components/flows/field-focus";
+import { displayName, kindLabel, type StageDraft } from "@/components/flows/flow-draft";
+import type { CanvasSelection } from "@/components/flows/flow-editor-canvas";
+import { AddStageMenu, PaletteRail } from "@/components/flows/flow-editor-palette";
+import { FlowEditorToolbar } from "@/components/flows/flow-editor-toolbar";
+import type { Layout, Point } from "@/components/flows/flow-graph";
+import { KIND_ICON, type GraphNames } from "@/components/flows/flow-graph-model";
 import { FlowGraphView } from "@/components/flows/flow-graph-view";
 import { FlowPanel } from "@/components/flows/inspector/flow-panel";
+import { InspectorContainer } from "@/components/flows/inspector/inspector-container";
+import { StageActions, StageTitleInput } from "@/components/flows/inspector/stage-header";
 import { StageInspector } from "@/components/flows/inspector/stage-inspector";
 import { RefusalAlert } from "@/components/flows/refusal-alert";
+import { useEditorLayout } from "@/components/flows/use-editor-layout";
 import { useFlowEditor, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { useFlowPublish, type PublishedBase } from "@/components/flows/use-flow-publish";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useMay } from "@/lib/governance-hooks";
-import { useDepartments, useFlows, useHandoffTypes, useSaveFlowLayout } from "@/lib/hooks";
+import {
+  useDepartments,
+  useFlows,
+  useHandoffTypes,
+  useSaveFlowLayout,
+  type FlowStageKind,
+} from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -42,9 +43,6 @@ const FlowEditorCanvas = lazy(() => import("@/components/flows/flow-editor-canva
 
 /** How long a moved stage waits before its position is saved. */
 export const LAYOUT_SAVE_DELAY_MS = 800;
-
-const TOOL =
-  "inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition hover:bg-muted/40 hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent";
 
 /** The saved positions of the published stages, as the draft has them now:
  *  a published stage the draft no longer has keeps its saved position. */
@@ -121,6 +119,21 @@ function isEditorKey(event: KeyboardEvent, root: HTMLElement | null): boolean {
   return !(el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 }
 
+/** The stage (key) whose node is under screen point (x, y) on the editor's
+ *  canvas; null over empty canvas, outside the canvas, or anything else. */
+function stageAt(root: HTMLElement | null, x: number, y: number): string | null {
+  if (!root) return null;
+  // Only where the canvas shows: a node panned under the toolbar (or out of
+  // the pane any other way) is not what a press there means.
+  const pane = root.querySelector(".react-flow__pane")?.getBoundingClientRect();
+  if (!pane || x < pane.left || x > pane.right || y < pane.top || y > pane.bottom) return null;
+  for (const el of root.querySelectorAll<HTMLElement>(".react-flow__node")) {
+    const r = el.getBoundingClientRect();
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el.dataset.id ?? null;
+  }
+  return null;
+}
+
 /** A key for the change funnel while someone types into a field of `scope`:
  *  their keystrokes there make one undo step. Undefined for a click (a
  *  select, a checkbox, a button): each of those is a step of its own. */
@@ -169,6 +182,8 @@ export function FlowEditor({
 }) {
   const t = useT();
   const mobile = useIsMobile();
+  const layout = useEditorLayout();
+  const header = useEditorHeader();
   // The registered handoff types: the inspector's picker and the problem a
   // type nobody registered raises. Asked only by whoever may read them.
   const may = useMay();
@@ -185,6 +200,24 @@ export function FlowEditor({
   const { draft, selection, selectedStage, select, undo, redo, removeSelection } = editor;
   const [focus, setFocus] = useState<{ key: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const toolbarEl = useRef<HTMLDivElement>(null);
+  // Where the toolbar ends on screen: the drawer starts there.
+  const [drawerTop, setDrawerTop] = useState(0);
+  useEffect(() => {
+    const el = toolbarEl.current;
+    if (!el) return;
+    const measure = () => setDrawerTop(Math.max(0, Math.ceil(el.getBoundingClientRect().bottom)));
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, true);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+      observer?.disconnect();
+    };
+  }, []);
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
   const departments = useMemo(() => departmentsPage?.items ?? [], [departmentsPage]);
   const { data: flows } = useFlows();
@@ -224,6 +257,7 @@ export function FlowEditor({
         ? [
             {
               stageKey: null,
+              fieldKey: "flowId",
               message: t(
                 "A flow with this id already exists. Choose another id.",
                 "Einen Flow mit dieser ID gibt es schon. Wähle eine andere ID.",
@@ -233,6 +267,59 @@ export function FlowEditor({
           ]
         : editor.problems,
     [flowId, draft.id, takenIds, editor.problems, t],
+  );
+
+  // The drawer or sheet (below the panel's width): open on a stage picked,
+  // or on the flow's settings; closed again by ✕ or Escape, which leaves the
+  // stage selected (the next Escape lets go of it).
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const pick = useCallback(
+    (next: CanvasSelection) => {
+      select(next);
+      setSheetOpen(!!next && "stage" in next);
+    },
+    [select],
+  );
+  const addStage = useCallback(
+    (kind: FlowStageKind, at?: Point) => {
+      const key = editor.addStage(kind, at);
+      setSheetOpen(true);
+      setFocus({ key });
+    },
+    [editor],
+  );
+
+  // A field to focus once the inspector shows it: the panel has it at the
+  // next render, a drawer or sheet only once it has opened.
+  const pendingField = useRef<{ fieldKey?: string } | null>(null);
+  const inspectorEl = useRef<HTMLElement | null>(null);
+  const [fieldRequest, setFieldRequest] = useState(0);
+  const inspectorRef = useCallback((el: HTMLElement | null) => {
+    inspectorEl.current = el;
+    if (el && pendingField.current) {
+      focusFieldIn(el, pendingField.current.fieldKey);
+      pendingField.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    const el = inspectorEl.current;
+    if (!el || !pendingField.current) return;
+    focusFieldIn(el, pendingField.current.fieldKey);
+    pendingField.current = null;
+  }, [fieldRequest]);
+
+  /** Show a field to fix: select its stage (none: the flow's own fields),
+   *  bring the stage into view, open the inspector and focus the field
+   *  (`data-field-key`), or the inspector where no field has that key. */
+  const focusField = useCallback(
+    (stageKey: string | null, fieldKey?: string) => {
+      select(stageKey ? { stage: stageKey } : null);
+      if (stageKey) setFocus({ key: stageKey });
+      setSheetOpen(true);
+      pendingField.current = { fieldKey };
+      setFieldRequest((n) => n + 1);
+    },
+    [select],
   );
 
   useEffect(() => {
@@ -251,7 +338,13 @@ export function FlowEditor({
       } else if (!mod && event.key === "Escape" && selection) {
         event.preventDefault();
         select(null);
-      } else if (!mod && (event.key === "Delete" || event.key === "Backspace") && selection) {
+      } else if (
+        !mod &&
+        (event.key === "Delete" || event.key === "Backspace") &&
+        selection &&
+        // A key pressed in the inspector is about its fields, not the stage.
+        !(event.target as HTMLElement).closest("[data-flow-inspector]")
+      ) {
         event.preventDefault();
         removeSelection();
       }
@@ -260,17 +353,15 @@ export function FlowEditor({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [mobile, undo, redo, removeSelection, select, selection]);
 
-  const focusStage = useCallback(
-    (key: string) => {
-      select({ stage: key });
-      setFocus({ key });
-    },
-    [select],
-  );
-
   if (mobile) {
     return (
       <div className="space-y-3">
+        {header && (
+          <div className="flex min-w-0 items-center gap-2">
+            {header.back}
+            <h3 className="min-w-0 truncate font-serif text-lg">{header.title}</h3>
+          </div>
+        )}
         <p className="rounded-md border border-border bg-panel px-3 py-2 text-sm text-muted-foreground">
           {t(
             "Edit on a larger screen: on a phone the flow is shown read-only.",
@@ -294,288 +385,234 @@ export function FlowEditor({
       {t("Loading the editor…", "Editor wird geladen…")}
     </div>
   );
-  const blocked = problems.length > 0;
   const stageIndex = selectedStage ? draft.stages.indexOf(selectedStage) : -1;
+  // A stage the flow's current version has keeps its id when retitled.
+  const published = !!selectedStage && pub.base.ids.includes(selectedStage.id);
+  const edgeSelected = !!selection && "edge" in selection;
+  const KindIcon = selectedStage ? KIND_ICON[selectedStage.kind] : null;
+
+  const canvas = (
+    <div
+      data-testid="flow-editor-canvas"
+      className="relative h-full min-h-[28rem] min-w-0 flex-1 overflow-hidden bg-background/40"
+    >
+      <ClientOnly fallback={loading}>
+        <Suspense fallback={loading}>
+          <FlowEditorCanvas
+            draft={draft}
+            layout={draft.layout}
+            names={names}
+            problems={editor.stageProblems}
+            selection={selection}
+            focus={focus}
+            label={t("The flow's stages, editable", "Die Stufen des Flows, bearbeitbar")}
+            onSelect={pick}
+            onConnect={editor.connect}
+            isValidConnection={editor.isValidConnection}
+            onMoveStage={editor.moveStage}
+            onSetJoin={editor.setJoin}
+            onDropStage={addStage}
+            coveredBy={layout === "panel" ? null : layout}
+          />
+        </Suspense>
+      </ClientOnly>
+      <AddStageMenu onAdd={addStage} />
+    </div>
+  );
 
   return (
-    <div ref={root} className="grid gap-3 lg:grid-cols-[11rem_minmax(0,1fr)_18rem]">
-      {(pub.offer || pub.collision || pub.refusal) && (
-        <div className="space-y-2 lg:col-span-3">
-          {pub.offer && (
-            <section
-              aria-label={t("Unsaved changes", "Ungespeicherte Änderungen")}
-              className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-panel px-3 py-2 text-sm"
-            >
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">
-                  {t("Restore unsaved changes?", "Ungespeicherte Änderungen wiederherstellen?")}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {pub.offer.baseSemver !== pub.base.semver && pub.offer.baseSemver !== null
-                    ? t(
-                        `They were made on version ${pub.offer.baseSemver}; the flow is now at version ${pub.base.semver}. Publishing them replaces what changed since.`,
-                        `Sie wurden an Version ${pub.offer.baseSemver} gemacht; der Flow ist jetzt bei Version ${pub.base.semver}. Veröffentlichst du sie, ersetzen sie, was sich seitdem geändert hat.`,
-                      )
-                    : t(
-                        "This browser kept changes you had not published yet.",
-                        "Dieser Browser hat Änderungen behalten, die du noch nicht veröffentlicht hattest.",
-                      )}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={pub.restoreKept}
-                className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
-              >
-                {t("Restore", "Wiederherstellen")}
-              </button>
-              <button
-                type="button"
-                onClick={pub.discardKept}
-                className="rounded-md border border-border px-2.5 py-1 text-xs"
-              >
-                {t("Discard", "Verwerfen")}
-              </button>
-            </section>
-          )}
-          {pub.collision && (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center gap-3 rounded-md border border-[color:var(--status-error)]/40 px-3 py-2 text-sm"
-            >
-              <p className="min-w-0 flex-1">
-                {t(
-                  "This flow was changed by someone else — reload to see the new version",
-                  "Dieser Flow wurde von jemand anderem geändert – lade neu, um die neue Version zu sehen",
-                )}
-                <span className="block text-xs text-muted-foreground">
-                  {t(
-                    "Your changes stay in this browser; after reloading you can restore them.",
-                    "Deine Änderungen bleiben in diesem Browser; nach dem Neuladen kannst du sie wiederherstellen.",
-                  )}
-                </span>
-              </p>
-              <button
-                type="button"
-                onClick={pub.reload}
-                className="rounded-md border border-border px-2.5 py-1 text-xs"
-              >
-                {t("Reload", "Neu laden")}
-              </button>
-            </div>
-          )}
-          {pub.refusal && <RefusalAlert refusal={pub.refusal} />}
-        </div>
-      )}
-
-      <Palette onAdd={(kind) => editor.addStage(kind)} />
-
-      <div className="min-w-0 space-y-2">
-        <div
-          role="toolbar"
-          aria-label={t("Edit the flow", "Flow bearbeiten")}
-          className="flex flex-wrap items-center gap-1.5"
+    <div ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+      <div ref={toolbarEl} className="shrink-0">
+        <FlowEditorToolbar
+          undo={undo}
+          redo={redo}
+          canUndo={editor.canUndo}
+          canRedo={editor.canRedo}
+          autoArrange={editor.autoArrange}
+          canArrange={draft.stages.length > 0}
+          remove={removeSelection}
+          canRemove={!!selection}
+          onFlowSettings={() => focusField(null)}
+          problems={problems}
+          onProblem={(p) => focusField(p.stageKey, p.fieldKey)}
+          publish={() => void pub.publish()}
+          publishing={pub.publishing}
+          version={pub.version}
         >
-          <button type="button" className={TOOL} onClick={undo} disabled={!editor.canUndo}>
-            <Undo2 className="h-3.5 w-3.5" aria-hidden /> {t("Undo", "Rückgängig")}
-          </button>
-          <button type="button" className={TOOL} onClick={redo} disabled={!editor.canRedo}>
-            <Redo2 className="h-3.5 w-3.5" aria-hidden /> {t("Redo", "Wiederholen")}
-          </button>
-          <button
-            type="button"
-            className={TOOL}
-            onClick={editor.autoArrange}
-            disabled={draft.stages.length === 0}
-          >
-            <LayoutGrid className="h-3.5 w-3.5" aria-hidden /> {t("Auto-arrange", "Anordnen")}
-          </button>
-          <button
-            type="button"
-            className={cn(TOOL, "hover:border-destructive/50 hover:text-destructive")}
-            onClick={removeSelection}
-            disabled={!selection}
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden /> {t("Delete", "Löschen")}
-          </button>
-          <button
-            type="button"
-            onClick={() => void pub.publish()}
-            disabled={blocked || pub.publishing}
-            aria-describedby="flow-problems"
-            className="ml-auto inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
-          >
-            <Send className="h-3.5 w-3.5" aria-hidden />
-            {pub.publishing
-              ? t("Publishing…", "Wird veröffentlicht…")
-              : blocked
-                ? t(
-                    `Publish (${problems.length} to fix)`,
-                    `Veröffentlichen (${problems.length} zu beheben)`,
-                  )
-                : t(`Publish ${pub.version}`, `${pub.version} veröffentlichen`)}
-          </button>
-        </div>
-        <div
-          data-testid="flow-editor-canvas"
-          className="h-[36rem] overflow-hidden rounded-md border border-border bg-background/40"
-        >
-          <ClientOnly fallback={loading}>
-            <Suspense fallback={loading}>
-              <FlowEditorCanvas
-                draft={draft}
-                layout={draft.layout}
-                names={names}
-                problems={editor.stageProblems}
-                selection={selection}
-                focus={focus}
-                label={t("The flow's stages, editable", "Die Stufen des Flows, bearbeitbar")}
-                onSelect={editor.select}
-                onConnect={editor.connect}
-                isValidConnection={editor.isValidConnection}
-                onMoveStage={editor.moveStage}
-                onSetJoin={editor.setJoin}
-                onDropStage={editor.addStage}
-              />
-            </Suspense>
-          </ClientOnly>
-        </div>
+          <Notices pub={pub} />
+        </FlowEditorToolbar>
       </div>
 
-      <div className="space-y-3">
-        <section
-          data-testid="flow-inspector"
-          aria-label={
-            selectedStage ? t("Selected stage", "Ausgewählte Stufe") : t("The flow", "Der Flow")
+      <div className="flex min-h-[28rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border">
+        {layout === "panel" && <PaletteRail onAdd={addStage} />}
+        <InspectorContainer
+          layout={layout}
+          open={sheetOpen}
+          onClose={() => (layout === "panel" ? select(null) : setSheetOpen(false))}
+          closable={!!selection}
+          icon={KindIcon && <KindIcon className="h-4 w-4 shrink-0 text-primary" aria-hidden />}
+          title={
+            selectedStage
+              ? displayName(selectedStage)
+              : edgeSelected
+                ? t("Connection", "Verbindung")
+                : t("The flow", "Der Flow")
           }
-          onBlur={editor.seal}
-          className="rounded-md border border-border bg-panel px-3 py-2 text-xs"
+          heading={
+            selectedStage ? (
+              <StageTitleInput
+                key={selectedStage.key}
+                stage={selectedStage}
+                onChange={(title) =>
+                  editor.retitle(
+                    selectedStage.key,
+                    title,
+                    { keepId: published, taken: pub.base.ids },
+                    typingKey(selectedStage.key),
+                  )
+                }
+              />
+            ) : undefined
+          }
+          detail={selectedStage ? kindLabel(selectedStage.kind, t) : undefined}
+          actions={
+            selectedStage ? (
+              <StageActions
+                kind={selectedStage.kind}
+                onKind={(kind) =>
+                  kind !== selectedStage.kind &&
+                  editor.updateStage(selectedStage.key, { ...selectedStage, kind })
+                }
+              />
+            ) : undefined
+          }
+          canvas={canvas}
+          top={drawerTop}
+          onOutsidePress={(x, y) => {
+            const key = stageAt(root.current, x, y);
+            if (key) pick({ stage: key });
+            return key !== null;
+          }}
         >
-          {selectedStage ? (
-            <StageInspector
-              key={selectedStage.key}
-              stage={selectedStage}
-              index={stageIndex}
-              stages={draft.stages}
-              departments={departments}
-              handoffTypes={handoffTypes}
-              onChange={(next) =>
-                editor.updateStage(selectedStage.key, next, typingKey(selectedStage.key))
-              }
-              onRename={(id) => editor.rename(selectedStage.key, id)}
-            />
-          ) : selection && "edge" in selection ? (
-            <p>{t("An edge is selected.", "Eine Kante ist ausgewählt.")}</p>
-          ) : (
-            <FlowPanel
-              id={draft.id}
-              fromDepartmentId={draft.fromDepartmentId}
-              isNew={!flowId}
-              departments={departments}
-              takenIds={takenIds}
-              publishing={pub.publishing}
-              blocked={problems.length}
-              onChange={(over) => editor.updateFlow(over, typingKey("flow"))}
-              onSaveAsNew={flowId ? (id) => void pub.saveAsNew(id) : undefined}
-            />
-          )}
-        </section>
-        <Problems problems={problems} onFocus={focusStage} />
+          <section
+            ref={inspectorRef}
+            tabIndex={-1}
+            data-testid="flow-inspector"
+            aria-label={
+              selectedStage ? t("Selected stage", "Ausgewählte Stufe") : t("The flow", "Der Flow")
+            }
+            onBlur={editor.seal}
+            className="px-3 py-2 text-xs outline-none"
+          >
+            {selectedStage ? (
+              <StageInspector
+                key={selectedStage.key}
+                stage={selectedStage}
+                index={stageIndex}
+                stages={draft.stages}
+                departments={departments}
+                handoffTypes={handoffTypes}
+                problems={problems.filter((p) => p.stageKey === selectedStage.key)}
+                published={published}
+                onChange={(next) =>
+                  editor.updateStage(selectedStage.key, next, typingKey(selectedStage.key))
+                }
+                onRename={(id) => editor.rename(selectedStage.key, id)}
+              />
+            ) : edgeSelected ? (
+              <p>{t("An edge is selected.", "Eine Kante ist ausgewählt.")}</p>
+            ) : (
+              <FlowPanel
+                id={draft.id}
+                fromDepartmentId={draft.fromDepartmentId}
+                isNew={!flowId}
+                departments={departments}
+                takenIds={takenIds}
+                publishing={pub.publishing}
+                blocked={problems.length}
+                onChange={(over) => editor.updateFlow(over, typingKey("flow"))}
+                onSaveAsNew={flowId ? (id) => void pub.saveAsNew(id) : undefined}
+              />
+            )}
+          </section>
+        </InspectorContainer>
       </div>
     </div>
   );
 }
 
-function Palette({ onAdd }: { onAdd: (kind: (typeof STAGE_KINDS)[number]) => void }) {
+/** A kept draft to restore, a collision with someone else's publish, and a
+ *  refusal: compact strips under the toolbar, above the canvas. */
+function Notices({ pub }: { pub: ReturnType<typeof useFlowPublish> }) {
   const t = useT();
+  if (!pub.offer && !pub.collision && !pub.refusal) return null;
+  // They wrap rather than cut off: a warning must be read whole.
+  const STRIP =
+    "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1 text-xs";
+  const offerDetail = pub.offer
+    ? pub.offer.baseSemver !== pub.base.semver && pub.offer.baseSemver !== null
+      ? t(
+          `They were made on version ${pub.offer.baseSemver}; the flow is now at version ${pub.base.semver}. Publishing them replaces what changed since.`,
+          `Sie wurden an Version ${pub.offer.baseSemver} gemacht; der Flow ist jetzt bei Version ${pub.base.semver}. Veröffentlichst du sie, ersetzen sie, was sich seitdem geändert hat.`,
+        )
+      : t(
+          "This browser kept changes you had not published yet.",
+          "Dieser Browser hat Änderungen behalten, die du noch nicht veröffentlicht hattest.",
+        )
+    : "";
   return (
-    <section
-      aria-label={t("Stages to add", "Stufen zum Hinzufügen")}
-      className="space-y-1.5 rounded-md border border-border bg-panel p-2"
-    >
-      <div className="px-1 text-[10px] uppercase tracking-widest text-muted-foreground">
-        {t("Add a stage", "Stufe hinzufügen")}
-      </div>
-      {STAGE_KINDS.map((kind) => {
-        const Icon = KIND_ICON[kind];
-        const label = kindLabel(kind, t);
-        return (
+    <div className="space-y-1.5">
+      {pub.offer && (
+        <section
+          aria-label={t("Unsaved changes", "Ungespeicherte Änderungen")}
+          className={cn(STRIP, "border-border bg-panel")}
+        >
+          <p className="min-w-0 flex-1">
+            <span className="font-medium">
+              {t("Restore unsaved changes?", "Ungespeicherte Änderungen wiederherstellen?")}
+            </span>{" "}
+            <span className="text-muted-foreground">{offerDetail}</span>
+          </p>
           <button
-            key={kind}
             type="button"
-            draggable
-            onDragStart={(e: DragEvent<HTMLButtonElement>) => {
-              e.dataTransfer.setData(STAGE_KIND_MIME, kind);
-              e.dataTransfer.effectAllowed = "copy";
-            }}
-            onClick={() => onAdd(kind)}
-            aria-label={t(`Add stage: ${label}`, `Stufe hinzufügen: ${label}`)}
-            title={t(
-              "Click to add, or drag onto the canvas",
-              "Klicke zum Hinzufügen oder zieh sie auf die Fläche",
-            )}
-            className="flex w-full cursor-grab items-center gap-2 rounded-md border border-border bg-background/40 px-2 py-1.5 text-left text-xs transition hover:border-primary/50"
+            onClick={pub.restoreKept}
+            className="shrink-0 rounded-md bg-primary px-2 py-0.5 font-medium text-primary-foreground"
           >
-            <Icon className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-            {label}
+            {t("Restore", "Wiederherstellen")}
           </button>
-        );
-      })}
-    </section>
-  );
-}
-
-function Problems({
-  problems,
-  onFocus,
-}: {
-  problems: { stageKey: string | null; message: string }[];
-  onFocus: (key: string) => void;
-}) {
-  const t = useT();
-  return (
-    <section
-      id="flow-problems"
-      data-testid="flow-problems"
-      aria-label={t("Problems", "Probleme")}
-      className="rounded-md border border-border bg-panel px-3 py-2 text-xs"
-    >
-      <div className="mb-1 flex items-center gap-1.5 font-medium">
-        <AlertTriangle
-          className={cn(
-            "h-3.5 w-3.5",
-            problems.length > 0 ? "text-[color:var(--status-error)]" : "text-muted-foreground",
-          )}
-          aria-hidden
-        />
-        {problems.length > 0
-          ? t(
-              `${problems.length} to fix before publishing`,
-              `${problems.length} vor dem Veröffentlichen zu beheben`,
-            )
-          : t("Nothing to fix", "Nichts zu beheben")}
-      </div>
-      {problems.length > 0 && (
-        <ul className="max-h-64 space-y-1 overflow-y-auto">
-          {problems.map((p, i) => (
-            <li key={i}>
-              {p.stageKey ? (
-                <button
-                  type="button"
-                  onClick={() => onFocus(p.stageKey!)}
-                  className="w-full rounded px-1 py-0.5 text-left text-[color:var(--status-error)] hover:bg-muted/40"
-                >
-                  {p.message}
-                </button>
-              ) : (
-                <span className="block px-1 py-0.5 text-[color:var(--status-error)]">
-                  {p.message}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+          <button
+            type="button"
+            onClick={pub.discardKept}
+            className="shrink-0 rounded-md border border-border px-2 py-0.5"
+          >
+            {t("Discard", "Verwerfen")}
+          </button>
+        </section>
       )}
-    </section>
+      {pub.collision && (
+        <div role="alert" className={cn(STRIP, "border-[color:var(--status-error)]/40")}>
+          <p className="min-w-0 flex-1">
+            {t(
+              "This flow was changed by someone else — reload to see the new version",
+              "Dieser Flow wurde von jemand anderem geändert – lade neu, um die neue Version zu sehen",
+            )}{" "}
+            <span className="text-muted-foreground">
+              {t(
+                "Your changes stay in this browser; after reloading you can restore them.",
+                "Deine Änderungen bleiben in diesem Browser; nach dem Neuladen kannst du sie wiederherstellen.",
+              )}
+            </span>
+          </p>
+          <button
+            type="button"
+            onClick={pub.reload}
+            className="shrink-0 rounded-md border border-border px-2 py-0.5"
+          >
+            {t("Reload", "Neu laden")}
+          </button>
+        </div>
+      )}
+      {pub.refusal && <RefusalAlert refusal={pub.refusal} />}
+    </div>
   );
 }

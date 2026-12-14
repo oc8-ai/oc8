@@ -4,7 +4,12 @@
 
 import { Bot, ListChecks, Send, ShieldCheck, type LucideIcon } from "lucide-react";
 
-import { STAGE_OUTCOMES, kindLabel, type StageDraft } from "@/components/flows/flow-draft";
+import {
+  STAGE_OUTCOMES,
+  displayName,
+  kindLabel,
+  type StageDraft,
+} from "@/components/flows/flow-draft";
 import {
   draftToGraph,
   runToDraft,
@@ -36,6 +41,10 @@ export interface GraphNames {
  *  node data assignable to `Record<string, unknown>`. */
 export type StageNodeData = {
   stageId: string;
+  /** What the stage is called on screen: its title, or its id. */
+  name: string;
+  /** Whether `name` is the id (no title): shown as code then. */
+  untitled: boolean;
   kind: FlowStageKind;
   kindLabel: string;
   /** The receiving department, the agent that runs or the deciding one. */
@@ -55,7 +64,7 @@ export type StageNodeData = {
     round: string | null;
   } | null;
   selected: boolean;
-  /** What a screen reader says of the node: id, kind and, on a run, status. */
+  /** What a screen reader says of the node: name, kind and, on a run, status. */
   ariaLabel: string;
 };
 
@@ -170,6 +179,8 @@ export function graphView({
       position: n.position,
       data: {
         stageId: stage.id,
+        name: displayName(stage),
+        untitled: !stage.title?.trim(),
         kind: stage.kind,
         kindLabel: kindLabel(stage.kind, t),
         target: stageTarget(stage, names),
@@ -189,7 +200,7 @@ export function graphView({
           : null,
         selected: !!selectedStageId && stage.id === selectedStageId,
         ariaLabel: [
-          stage.id,
+          displayName(stage),
           kindLabel(stage.kind, t),
           fired ? stageStatusText(fired.status, t, runEnded) : null,
         ]

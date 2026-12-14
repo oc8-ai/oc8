@@ -1,7 +1,9 @@
 // The flow editor in a real browser: a stage dragged from the palette onto the
 // canvas, two outcomes joined by dragging between handles, the fields set,
 // the flow published (the request is checked) and the editor reopened on the
-// published flow. A phone sees the same flow view-only. Served and signed in
+// published flow. At each width from 768 the editor fills the height, nothing
+// scrolls sideways, and the inspector is a panel, drawer or sheet whose keys
+// stay its own. A phone sees the same flow view-only. Served and signed in
 // by e2e/mobile-harness.ts with a mocked API, like the mobile specs.
 import { API_URL, defaultFixtures, expect, signedInWithMockApi, test } from "./mobile-harness";
 
@@ -86,7 +88,10 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   await expect(agent).toBeVisible();
   // The new stage is open in the inspector: pick its agent.
   const inspector = page.getByTestId("flow-inspector");
-  await inspector.getByLabel("Agent", { exact: true }).selectOption({ label: AGENT.name });
+  await inspector
+    .getByRole("radiogroup", { name: "Agent" })
+    .getByRole("radio", { name: AGENT.name })
+    .click();
   await inspector.getByLabel("Instruction").fill("Check the invoice");
   await inspector.getByLabel("Result field 1 name").fill("verdict");
 
@@ -99,8 +104,9 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   const approval = page.getByTestId("graph-stage-stage-2");
   await expect(approval).toBeVisible();
   await inspector
-    .getByLabel("Department", { exact: true })
-    .selectOption({ label: DEPARTMENT.name });
+    .getByRole("radiogroup", { name: "Department" })
+    .getByRole("radio", { name: DEPARTMENT.name })
+    .click();
   await inspector.getByLabel("Title", { exact: true }).fill("Release the invoice?");
 
   // Connect the agent's `completed` outcome to the approval by dragging
@@ -117,14 +123,13 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   await expect(page.getByTestId("graph-edge-label")).toHaveText("completed");
 
   // The flow's own fields: nothing is selected once the pane is clicked.
-  await canvas.locator(".react-flow__pane").click({ position: { x: 40, y: 40 } });
+  await canvas.locator(".react-flow__pane").click({ position: { x: 40, y: 140 } });
   const panel = page.getByTestId("flow-panel");
   await panel.getByLabel("Flow id").fill(FLOW_ID);
   await panel.getByLabel("From department").selectOption({ label: DEPARTMENT.name });
   await expect(panel).toContainText("Starts by hand or through the API");
 
-  const problems = page.getByTestId("flow-problems");
-  await expect(problems).toContainText("Nothing to fix");
+  await expect(page.getByRole("button", { name: "Nothing to fix" })).toBeVisible();
 
   await page.getByRole("button", { name: /^Publish 1\.0\.0$/ }).click();
   await expect(page).toHaveURL(new RegExp(`/flows/${FLOW_ID}/edit$`));
@@ -178,4 +183,219 @@ test("a phone sees the flow view-only, with a hint", async ({ page }) => {
   await expect(page.getByText(/Edit on a larger screen/)).toBeVisible();
   await expect(page.getByRole("button", { name: /^Add stage/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+});
+
+/** Whether the page itself can be scrolled sideways. */
+const overflows = (page: import("@playwright/test").Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+
+for (const [width, form] of [
+  [768, "sheet"],
+  [1024, "drawer"],
+  [1280, "panel"],
+  [1440, "panel"],
+] as const) {
+  test(`at ${width} px the canvas fills the height and the inspector is a ${form}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openWithMockApi(page);
+    await page.goto("/flows/new");
+    const canvas = page.getByTestId("flow-editor-canvas");
+    await expect(canvas.locator(".react-flow")).toBeVisible();
+    expect(await overflows(page)).toBe(false);
+    const box = (await canvas.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(900 * 0.6);
+
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Approval" }).click();
+    const container = page.getByTestId("flow-inspector-container");
+    await expect(container).toHaveAttribute("data-form", form);
+    await expect(container.getByLabel("Stage id")).toHaveValue("stage-1");
+    expect(await overflows(page)).toBe(false);
+    // The rail only where the inspector is a panel.
+    await expect(page.getByRole("region", { name: "Stages to add" })).toHaveCount(
+      form === "panel" ? 1 : 0,
+    );
+  });
+}
+
+for (const width of [1100, 900]) {
+  test(`at ${width} px keys in the inspector stay there; Escape closes it, then deselects`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openWithMockApi(page);
+    await page.goto("/flows/new");
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Approval" }).click();
+    const container = page.getByTestId("flow-inspector-container");
+    const nodes = page.locator(".react-flow__node");
+    await expect(container).toBeVisible();
+
+    // Delete on a control of the inspector is not the stage's.
+    await container.getByRole("button", { name: "Close the inspector" }).focus();
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Backspace");
+    await expect(nodes).toHaveCount(1);
+
+    // Escape closes the inspector first; the stage stays selected ...
+    await page.keyboard.press("Escape");
+    await expect(container).toHaveCount(0);
+    // ... and the next Escape lets go of it, so Delete removes nothing.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Delete");
+    await expect(nodes).toHaveCount(1);
+
+    // Picked again and closed, the stage is still selected: Delete removes it.
+    await nodes.first().click();
+    await expect(container).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(container).toHaveCount(0);
+    await page.keyboard.press("Delete");
+    await expect(nodes).toHaveCount(0);
+  });
+}
+
+test("at 1200 px the open drawer leaves the toolbar's Publish button in reach", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  await page.getByRole("button", { name: "Add stage", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Approval" }).click();
+  const container = page.getByTestId("flow-inspector-container");
+  await expect(container).toHaveAttribute("data-form", "drawer");
+  const publish = page.getByRole("button", { name: /^Publish/ });
+  await expect(publish).toBeVisible();
+  // Nothing covers it: the topmost element at its centre is the button.
+  const box = (await publish.boundingBox())!;
+  const drawer = (await container.boundingBox())!;
+  expect(drawer.y).toBeGreaterThanOrEqual(box.y + box.height);
+  const hit = await publish.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !!top && el.contains(top);
+  });
+  expect(hit).toBe(true);
+});
+
+test("at 1280 px the widest kept inspector beside the open sidebar leaves the canvas room", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("oc8.flowInspectorWidth", "40");
+    window.localStorage.setItem("oc8-sidebar-collapsed", "0");
+  });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const canvas = page.getByTestId("flow-editor-canvas");
+  await expect(canvas.locator(".react-flow")).toBeVisible();
+  await expect(page.getByRole("navigation").first()).toBeVisible();
+  await expect(page.getByTestId("flow-inspector-container")).toHaveAttribute("data-width", "40");
+  expect(await overflows(page)).toBe(false);
+  expect((await canvas.boundingBox())!.width).toBeGreaterThanOrEqual(20 * 16);
+});
+
+test("on a short screen (1280 x 720) the canvas still takes most of the height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const canvas = page.getByTestId("flow-editor-canvas");
+  await expect(canvas.locator(".react-flow")).toBeVisible();
+  expect((await canvas.boundingBox())!.height).toBeGreaterThanOrEqual(720 * 0.6);
+  expect(await overflows(page)).toBe(false);
+});
+
+test("beside the open drawer a press on another stage opens it; on the empty canvas closes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const add = async (kind: string) => {
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: kind }).click();
+  };
+  const container = page.getByTestId("flow-inspector-container");
+  await add("Agent");
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-1");
+  await page.keyboard.press("Escape");
+  await add("Approval");
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-2");
+  // The view glides to the new stage: measure once it has settled.
+  const settledBox = async (testId: string) => {
+    let last = "";
+    for (;;) {
+      const box = (await page.getByTestId(testId).boundingBox())!;
+      const now = JSON.stringify(box);
+      if (now === last) return box;
+      last = now;
+      await page.waitForTimeout(150);
+    }
+  };
+  await settledBox("graph-stage-stage-2");
+  // The new stage came into view left of the drawer.
+  const drawer = await settledBox("flow-inspector-container");
+  const second = await settledBox("graph-stage-stage-2");
+  expect(second.x + second.width).toBeLessThanOrEqual(drawer.x);
+
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  expect(second.x).toBeGreaterThanOrEqual(pane.x);
+
+  // Both stages in view (the drawer closed, the view fitted), stage-2 picked
+  // by a click: the drawer opens without moving the view.
+  await page.keyboard.press("Escape");
+  await expect(container).toHaveCount(0);
+  await page.locator(".react-flow__controls-fitview").click();
+  // The stages stack in one column, centred: zoomed out far enough, the
+  // column fits left of the drawer that opens next.
+  for (let i = 0; i < 8; i++) await page.locator(".react-flow__controls-zoomout").click();
+  await settledBox("graph-stage-stage-1");
+  await page.getByTestId("graph-stage-stage-2").click();
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-2");
+  const first = await settledBox("graph-stage-stage-1");
+  const open = await settledBox("flow-inspector-container");
+  expect(first.x).toBeGreaterThanOrEqual(pane.x);
+  expect(first.x + first.width).toBeLessThanOrEqual(open.x);
+  // A press on stage-1 beside the drawer opens it there.
+  await page.mouse.click(first.x + 30, first.y + 20);
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-1");
+
+  const canvas = (await page.getByTestId("flow-editor-canvas").boundingBox())!;
+  await page.mouse.click(canvas.x + 40, canvas.y + canvas.height - 200);
+  await expect(container).toHaveCount(0);
+});
+
+test("at 1100 px a long title and its id leave the inspector without a sideways scroll", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const container = page.getByTestId("flow-inspector-container");
+  const add = async (kind: string) => {
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: kind }).click();
+  };
+  await add("Agent");
+  // One long word: no dash for the outcome label to wrap at.
+  const long = "Auftragsbestätigungsprüfungsverfahrensdokumentationsablage";
+  await container.getByLabel("Stage title").fill(long);
+  const id = "auftragsbestaetigungspruefungsverfahrensdokument";
+  await expect(container.getByLabel("Stage id")).toHaveValue(id);
+  await page.keyboard.press("Escape");
+  await add("Approval");
+  // The second stage may start after the first: its long outcome is listed.
+  await expect(container.getByLabel(`${id}.completed`)).toBeVisible();
+  await container.getByRole("button", { name: "Advanced" }).click();
+  await expect(container.getByLabel("Stage id")).toBeVisible();
+  const body = page.getByTestId("flow-inspector-body");
+  const sizes = await body.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+  expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
+  expect(await overflows(page)).toBe(false);
 });
