@@ -10098,6 +10098,9 @@ msgstr "Définition…"
 msgid "Starts after"
 msgstr "Partir de"
 
+msgid "Starts by hand or through the API"
+msgstr ""
+
 #, fuzzy
 msgid "State"
 msgstr "Statut"
@@ -10951,6 +10954,9 @@ msgstr "Le mode n'a pas pu être modifié."
 msgid "The model couldn't be changed. Try again."
 msgstr "Le modèle n'a pas pu être modifié. Réessayez."
 
+msgid "The model declined the request"
+msgstr ""
+
 #, fuzzy
 msgid "The model is no longer available in the chat."
 msgstr "Le modèle n'est plus disponible dans le chat."
@@ -11089,6 +11095,19 @@ msgstr "L'exécution s'est terminée avant de lire ceci"
 #, fuzzy
 msgid "The run has already finished."
 msgstr "L'exécution est déjà terminée."
+
+msgid "The run kept repeating the same call without progress"
+msgstr ""
+
+#, fuzzy
+msgid "The run ran out of its token budget before it answered"
+msgstr "L'exécution s'est terminée avant de lire ceci"
+
+msgid "The run reached its step limit before it handed back a result"
+msgstr ""
+
+msgid "The run reached its token limit before it handed back a result"
+msgstr ""
 
 #, fuzzy
 msgid "The run was not stopped. Try again."
@@ -12041,10 +12060,6 @@ msgstr "Source retirée"
 #, fuzzy
 msgid "Trigger conditions"
 msgstr "Connexions"
-
-#, fuzzy
-msgid "Trigger event"
-msgstr "Source retirée"
 
 #, fuzzy
 msgid "Trigger removed"

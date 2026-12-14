@@ -8539,6 +8539,9 @@ msgstr "Instellen…"
 msgid "Starts after"
 msgstr "Beginnen vanuit"
 
+msgid "Starts by hand or through the API"
+msgstr ""
+
 #, fuzzy
 #| msgid "Status"
 msgid "State"
@@ -9289,6 +9292,9 @@ msgstr "De modus kon niet worden gewijzigd."
 msgid "The model couldn't be changed. Try again."
 msgstr "Het model kon niet worden gewijzigd. Probeer het opnieuw."
 
+msgid "The model declined the request"
+msgstr ""
+
 msgid "The model is no longer available in the chat."
 msgstr "Het model is niet meer beschikbaar in de chat."
 
@@ -9406,6 +9412,20 @@ msgstr "De run was klaar voordat hij dit las"
 
 msgid "The run has already finished."
 msgstr "De run is al afgerond."
+
+msgid "The run kept repeating the same call without progress"
+msgstr ""
+
+#, fuzzy
+#| msgid "The run finished before it read this"
+msgid "The run ran out of its token budget before it answered"
+msgstr "De run was klaar voordat hij dit las"
+
+msgid "The run reached its step limit before it handed back a result"
+msgstr ""
+
+msgid "The run reached its token limit before it handed back a result"
+msgstr ""
 
 msgid "The run was not stopped. Try again."
 msgstr "De run is niet gestopt. Probeer het opnieuw."
@@ -10223,11 +10243,6 @@ msgstr "Trigger en beoordeling"
 #| msgid "Trigger settings"
 msgid "Trigger conditions"
 msgstr "Triggerinstellingen"
-
-#, fuzzy
-#| msgid "Trigger removed"
-msgid "Trigger event"
-msgstr "Trigger verwijderd"
 
 msgid "Trigger removed"
 msgstr "Trigger verwijderd"
