@@ -3,7 +3,7 @@
 // problems that field has.
 
 import { ChevronRight, Info } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { REVEAL_EVENT } from "@/components/flows/field-focus";
 import type { FlowProblem } from "@/components/flows/flow-draft";
@@ -100,8 +100,24 @@ export function Field({
   problems?: FlowProblem[];
   children: ReactNode;
 }) {
+  const problemsId = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const invalid = problems.length > 0;
+  // The field's controls say they are invalid and point at what is wrong
+  // (`aria-invalid`, `aria-describedby`). They are any control, so this is
+  // set on them here rather than by each, again whenever controls appear
+  // (an agent list that has loaded).
+  useLayoutEffect(() => {
+    const root = box.current;
+    if (!root) return;
+    const apply = () => markControls(root, problemsId, invalid);
+    apply();
+    const observer = new MutationObserver(apply);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [problemsId, invalid]);
   return (
-    <div data-field-key={fieldKey} className="grid min-w-0 gap-1.5">
+    <div ref={box} data-field-key={fieldKey} className="grid min-w-0 gap-1.5">
       {(label || info) && (
         <div className="flex min-w-0 items-center gap-1">
           {label && <span className="min-w-0 truncate">{label}</span>}
@@ -110,16 +126,39 @@ export function Field({
       )}
       {children}
       {hint && <p className={cn(HINT, "truncate")}>{hint}</p>}
-      <FieldProblems problems={problems} />
+      <FieldProblems id={problemsId} problems={problems} />
     </div>
   );
 }
 
+function markControls(root: HTMLElement, problemsId: string, invalid: boolean) {
+  for (const el of root.querySelectorAll<HTMLElement>(PROBLEM_TARGETS)) {
+    const others = (el.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .filter((id) => id && id !== problemsId);
+    const ids = invalid ? [...others, problemsId] : others;
+    if (ids.length) el.setAttribute("aria-describedby", ids.join(" "));
+    else el.removeAttribute("aria-describedby");
+    if (invalid) {
+      el.setAttribute("aria-invalid", "true");
+      el.dataset.problemInvalid = "";
+    } else if (el.dataset.problemInvalid !== undefined) {
+      el.removeAttribute("aria-invalid");
+      delete el.dataset.problemInvalid;
+    }
+  }
+}
+
+/** What a field's problems describe: its own entry controls, not a search
+ *  box, a checkbox or a button beside them. */
+const PROBLEM_TARGETS =
+  "input:not([type=search]):not([type=checkbox]):not([type=radio]), select, textarea, [role=radiogroup]";
+
 /** A field's problems, in red under it. */
-export function FieldProblems({ problems }: { problems: FlowProblem[] }) {
+export function FieldProblems({ problems, id }: { problems: FlowProblem[]; id?: string }) {
   if (problems.length === 0) return null;
   return (
-    <ul className="grid gap-0.5">
+    <ul id={id} className="grid gap-0.5">
       {problems.map((p) => (
         <li key={p.message} className="text-[11px] text-[color:var(--status-error)]">
           {p.inline ?? p.message}

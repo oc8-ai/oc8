@@ -20,6 +20,7 @@ import {
   newRepeatDraft,
   outcomeOptions,
   repeatBackToOptions,
+  runsBefore,
   type FlowProblem,
   type StageDraft,
 } from "@/components/flows/flow-draft";
@@ -146,6 +147,12 @@ export function StageInspector({
   );
   const textData = availableData(stages, index, t, { startKeys });
   const conditionData = availableData(stages, index, t, { condition: true, startKeys });
+  // A payload is read when the handoff fires: only what has ended by then
+  // (`runsBefore`), not every earlier stage.
+  const upstream = runsBefore(stages, index);
+  const payloadData = textData.filter(
+    (g) => g.key === "start" || (g.key.startsWith("stage:") && upstream.has(g.key.slice(6))),
+  );
   const startField = t("Start data field", "Startdaten-Feld");
   const insert = t("Insert", "Einfügen");
   const available = (
@@ -350,7 +357,7 @@ export function StageInspector({
             <PayloadMapEditor
               value={stage.handoff.payloadMap}
               onChange={(payloadMap) => set("handoff", { payloadMap })}
-              groups={textData.filter((g) => g.key === "start" || g.key.startsWith("stage:"))}
+              groups={payloadData}
             />
           </Field>
         )}

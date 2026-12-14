@@ -1063,6 +1063,10 @@ describe("the condition grammar", () => {
     expect(conditionWithValue({ ...at, value: "", quote: '"' }, 'say "hi"')).toBe(
       "$.x == 'say \"hi\"'",
     );
+    // A comparison loaded as text stays one.
+    expect(conditionWithValue({ ...at, value: "EU", quote: "'" }, "5000", { asText: true })).toBe(
+      "$.x == '5000'",
+    );
     // Both quotes: no literal holds it.
     expect(conditionWithValue({ ...at, value: "", quote: '"' }, `it's "x"`)).toBeNull();
   });

@@ -428,6 +428,9 @@ msgstr ""
 msgid "A unique webhook URL is generated once the agent is hired. You'll land on the agent's page to copy it — Odoo's Automation Rules or any other tool that can send a POST request works."
 msgstr ""
 
+msgid "A value with both ' and \" fits no quote: edit it here."
+msgstr ""
+
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr ""
 

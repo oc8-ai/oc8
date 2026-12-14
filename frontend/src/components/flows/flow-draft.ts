@@ -363,7 +363,7 @@ export function topoSort(stages: StageDraft[]): StageDraft[] {
 /** Every stage `index` waits for, theirs, and so on: what has ended before it
  *  fires (`_runs_before`), over the published edges. Stages are matched by
  *  id. */
-function runsBefore(stages: StageDraft[], index: number): Set<string> {
+export function runsBefore(stages: StageDraft[], index: number): Set<string> {
   const at = new Map(stages.map((s, i) => [s.id, i]));
   const seen = new Set<string>();
   const todo = publishedAfter(stages, index).map(refOf);
@@ -788,10 +788,15 @@ const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 
 /** The condition with `value` typed in: a number as it is (compared as a
  *  number), anything else quoted (compared as text), in the quote it had
- *  where the text allows; null when no quote can hold it. */
-export function conditionWithValue(parts: ConditionParts, value: string): string | null {
+ *  where the text allows; null when no quote can hold it. `asText` keeps a
+ *  number quoted: a comparison loaded as text stays one. */
+export function conditionWithValue(
+  parts: ConditionParts,
+  value: string,
+  { asText = false }: { asText?: boolean } = {},
+): string | null {
   let quote: ConditionParts["quote"];
-  if (NUMBER.test(value)) quote = "";
+  if (!asText && NUMBER.test(value)) quote = "";
   else if (parts.quote && !value.includes(parts.quote)) quote = parts.quote;
   else if (!value.includes('"')) quote = '"';
   else if (!value.includes("'")) quote = "'";

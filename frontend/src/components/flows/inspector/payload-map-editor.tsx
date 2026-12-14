@@ -116,7 +116,11 @@ export function PayloadMapEditor({
             <button
               type="button"
               aria-label={t(`Remove payload field ${i + 1}`, `Nutzdaten-Feld ${i + 1} entfernen`)}
-              onClick={() => edit(rows.filter((_, j) => j !== i))}
+              onClick={() => {
+                edit(rows.filter((_, j) => j !== i));
+                // The source written in last moves up with its row, or goes.
+                setLastSource((at) => (at === null || at === i ? null : at > i ? at - 1 : at));
+              }}
               className="rounded-md border border-border p-1.5 text-muted-foreground transition hover:border-destructive/50 hover:text-destructive"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden />

@@ -33,13 +33,21 @@ export function ConditionBuilder({
   const t = useT();
   const parts = builderCondition(condition);
   const [asText, setAsText] = useState(() => condition !== "" && parts === null);
+  // Why the builder handed over to the text, if it did.
+  const [handedOver, setHandedOver] = useState(false);
   const known = groups.flatMap((g) => g.fields.map((f) => f.path));
   const [typedField, setTypedField] = useState(
     () => !!parts && !known.includes(parts.path) && !parts.path.startsWith("stages."),
   );
+  // A value compared as text (loaded quoted) stays text when edited; only a
+  // bare value (or a new one) becomes a number when it reads as one.
+  const [comparesText, setComparesText] = useState(() => !!parts?.quote && parts.value !== "");
 
-  // Undone (or loaded) to something the builder cannot show: as text.
-  if (asText || (condition !== "" && parts === null)) {
+  // Undone (or loaded) to something the builder cannot show: as text, and it
+  // stays text while it is typed into, even once the builder could read it.
+  const showText = asText || (condition !== "" && parts === null);
+  if (showText && !asText) setAsText(true);
+  if (showText) {
     const readable = condition === "" || parseCondition(condition) !== null;
     return (
       <div className="grid gap-1.5">
@@ -57,13 +65,23 @@ export function ConditionBuilder({
             const read = parseCondition(condition);
             if (read) onChange(serializeCondition(read));
             setTypedField(!!read && !known.includes(read.path) && !read.path.startsWith("stages."));
+            setComparesText(!!read?.quote && read.value !== "");
+            setHandedOver(false);
             setAsText(false);
           }}
           className="justify-self-start rounded-md border border-border px-2 py-0.5 text-xs disabled:opacity-50"
         >
           {t("Use builder", "Baukasten nutzen")}
         </button>
-        {!readable && (
+        {handedOver && (
+          <span className="text-[11px] text-muted-foreground">
+            {t(
+              "A value with both ' and \" fits no quote: edit it here.",
+              "Ein Wert mit ' und \" passt in keine Anführungszeichen: Bearbeite ihn hier.",
+            )}
+          </span>
+        )}
+        {!readable && !handedOver && (
           <span className="text-[11px] text-muted-foreground">
             {t(
               "The builder can take it once it reads $.<field> <comparison> <value>.",
@@ -136,8 +154,16 @@ export function ConditionBuilder({
             value={current.value}
             placeholder={t("number or text", "Zahl oder Text")}
             onChange={(e) => {
-              const next = conditionWithValue(current, e.target.value);
-              if (next !== null) onChange(next);
+              const value = e.target.value;
+              const next = conditionWithValue(current, value, { asText: comparesText });
+              if (next !== null) {
+                onChange(next);
+                return;
+              }
+              // No quote holds it: the text takes it as typed, to be fixed there.
+              onChange(serializeCondition({ ...current, value, quote: '"' }));
+              setHandedOver(true);
+              setAsText(true);
             }}
             className={`${FIELD} w-0 min-w-0 flex-1 text-xs`}
           />

@@ -856,6 +856,9 @@ describe("Stage inspector: available data", () => {
     typeInto("Result field 1 name", "amount");
     await add("Handoff");
     const map = within(screen.getByTestId("payload-map"));
+    // Only what has ended when the handoff fires: rate, once it waits for it.
+    expect(map.queryByRole("button", { name: "rate › amount" })).toBeNull();
+    fireEvent.click(within(inspector()).getByRole("checkbox", { name: "rate.completed" }));
     // No source yet: a new row named after the field.
     fireEvent.click(map.getByRole("button", { name: "rate › amount" }));
     expect((map.getByLabelText("Payload field 1") as HTMLInputElement).value).toBe("amount");
@@ -872,6 +875,28 @@ describe("Stage inspector: available data", () => {
     expect((map.getByLabelText("Payload field 1 source") as HTMLInputElement).value).toBe(
       "$.customer",
     );
+  });
+
+  it("follows the source written in last when a row above it goes", async () => {
+    await openEditor();
+    await add("Handoff");
+    const map = within(screen.getByTestId("payload-map"));
+    for (const [i, name] of ["a", "b"].entries()) {
+      fireEvent.click(map.getByRole("button", { name: "Add payload field" }));
+      fireEvent.change(map.getByLabelText(`Payload field ${i + 1}`), { target: { value: name } });
+    }
+    fireEvent.focus(map.getByLabelText("Payload field 2 source"));
+    fireEvent.click(map.getByRole("button", { name: "Remove payload field 1" }));
+    fireEvent.change(map.getByLabelText("Payload start data field"), {
+      target: { value: "customer" },
+    });
+    fireEvent.click(map.getByRole("button", { name: "Insert into payload" }));
+    // Into b's source, now the first row's; no row added.
+    expect((map.getByLabelText("Payload field 1") as HTMLInputElement).value).toBe("b");
+    expect((map.getByLabelText("Payload field 1 source") as HTMLInputElement).value).toBe(
+      "$.customer",
+    );
+    expect(map.queryByLabelText("Payload field 2")).toBeNull();
   });
 });
 
@@ -953,6 +978,62 @@ describe("Stage inspector: condition builder", () => {
     expect(await republished()).toBe('$.region != "two words"');
   });
 
+  it("keeps a value compared as text quoted, and makes a bare one a number", async () => {
+    openWith('$.region == "EU"');
+    await select("ok");
+    openAdvanced();
+    typeInto("Condition value", "5000");
+    expect(await republished()).toBe('$.region == "5000"');
+  });
+
+  it("makes a bare value typed as a number a number", async () => {
+    openWith("$.region == open");
+    await select("ok");
+    openAdvanced();
+    typeInto("Condition value", "5000");
+    expect(await republished()).toBe("$.region == 5000");
+  });
+
+  it("hands a value with both quotes to the text, as typed, saying why", async () => {
+    openWith('$.region == "EU"');
+    await select("ok");
+    openAdvanced();
+    typeInto("Condition value", `it's "x"`);
+    expect(value("Condition")).toBe(`$.region == "it's "x""`);
+    expect(within(inspector()).getByText(/fits no quote/)).toBeTruthy();
+    // Fixed in the text, it stays text while typed into.
+    typeInto("Condition", "$.region == 'its \"x\"'");
+    expect(value("Condition")).toBe(`$.region == 'its "x"'`);
+    expect(within(inspector()).queryByLabelText("Condition value")).toBeNull();
+    expect(await republished()).toBe(`$.region == 'its "x"'`);
+  });
+
+  it("compares a start data field typed in by name", async () => {
+    openWith("");
+    await select("ok");
+    openAdvanced();
+    expect(value("Condition field")).toBe("");
+    typeInto("Condition field", "__other__");
+    // Nothing written until a field is named.
+    expect(within(inspector()).queryByLabelText("Condition value")).toBeNull();
+    typeInto("Condition start data field", "budget eur");
+    expect(value("Condition start data field")).toBe("budgeteur");
+    typeInto("Condition start data field", "budget_eur");
+    typeInto("Condition comparison", ">");
+    typeInto("Condition value", "1000");
+    // Read by the flow now, it is offered among the start data.
+    await select("rate");
+    await select("ok");
+    openAdvanced();
+    expect(value("Condition field")).toBe("budget_eur");
+    expect(
+      within(field("Condition field"))
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toContain("Start › budget_eur");
+    expect(await republished()).toBe("$.budget_eur > 1000");
+  });
+
   it("leaves a condition the builder would rewrite as text, until asked", async () => {
     openWith("$.region  ==  EU");
     await select("ok");
@@ -980,6 +1061,8 @@ describe("Stage inspector: condition builder", () => {
     const at = field("Condition").closest<HTMLElement>("[data-field-key=condition]")!;
     expect(at.textContent).toContain("the value must be a number");
     typeInto("Condition", "$.region == 'two words'");
+    // Readable now, but it stays the text being typed in.
+    expect(value("Condition")).toBe("$.region == 'two words'");
     expect(use.disabled).toBe(false);
     expect(await republished()).toBe("$.region == 'two words'");
   });
@@ -1024,6 +1107,21 @@ describe("Stage inspector: problems at their fields", () => {
     expect(inspector().querySelector("[data-field-key=retries]")?.textContent).toContain(
       "Retries are 0 to 3.",
     );
+  });
+
+  it("ties each problem to its control", async () => {
+    await openEditor();
+    await add("Agent");
+    const instruction = field("Instruction");
+    expect(instruction.getAttribute("aria-invalid")).toBe("true");
+    const said = document.getElementById(instruction.getAttribute("aria-describedby")!);
+    expect(said?.textContent).toBe("Write the instruction.");
+    // The cards once the agents have loaded.
+    const agents = await within(inspector()).findByRole("radiogroup", { name: "Agent" });
+    await waitFor(() => expect(agents.getAttribute("aria-invalid")).toBe("true"));
+    typeInto("Instruction", "Rate");
+    expect(field("Instruction").getAttribute("aria-invalid")).toBeNull();
+    expect(field("Instruction").getAttribute("aria-describedby")).toBeNull();
   });
 
   it("shows a stage's problems by its title", async () => {
