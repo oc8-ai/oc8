@@ -32,6 +32,7 @@ import { liveArtifactsId } from "./artifacts/context";
 import { isEmptyReply } from "./empty-reply";
 import { Sources } from "./sources";
 import { StepList } from "./step-list";
+import { withoutInternalNotes } from "./internal-notes";
 import { StreamingText } from "./streaming-text";
 import { ThinkingPresence } from "./thinking-presence";
 import { ThoughtDisclosure, thoughtOf } from "./thought-disclosure";
@@ -162,9 +163,13 @@ export function AssistantTurn({
   const answerExpected = !run || !TERMINAL.has(run.state) || run.state === "done";
   // A run that is not a chat turn (a timeline run) has no answer message:
   // once it has ended, its output is the answer.
-  const answer = message
-    ? message.content
-    : run?.liveAnswer || (run && TERMINAL.has(run.state) ? (run.output ?? "") : "");
+  // The harness's own notes about how the run ended never show (see
+  // internal-notes.ts).
+  const answer = withoutInternalNotes(
+    message
+      ? message.content
+      : run?.liveAnswer || (run && TERMINAL.has(run.state) ? (run.output ?? "") : ""),
+  );
   const thought = run ? thoughtOf(run) : { text: null, seconds: null };
   // The live turn before its first word -- including the moment before its
   // run has loaded and an isolated run's workspace start.

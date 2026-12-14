@@ -135,6 +135,25 @@ export interface ComposerProps {
 }
 
 const MAX_REFS = 10;
+/** What `@` lists, in this order (agent-control spec §7). */
+export const MENTION_KINDS = ["agent", "department", "skill", "file", "flow"];
+
+function mentionGroup(kind: string, t: (en: string, de?: string) => string): string {
+  switch (kind) {
+    case "agent":
+      return t("Agents", "Agenten");
+    case "department":
+      return t("Departments", "Abteilungen");
+    case "skill":
+      return t("Skills", "Skills");
+    case "file":
+      return t("Files", "Dateien");
+    case "flow":
+      return t("Flows", "Abläufe");
+    default:
+      return kindLabel(kind, t);
+  }
+}
 const EDITION_PREFIX = "edition:";
 // Read when needed, not at import: every page imports this through the dock,
 // and tests that stub `@/lib/api` should not have to stub this constant too.
@@ -204,12 +223,11 @@ export function Composer(props: ComposerProps) {
   const [dismissed, setDismissed] = useState<SigilToken | null>(null);
   const textOnly = !!props.textOnlyHint;
   const typedSigil = props.disabled ? null : activeSigil(props.draft, caret);
-  // # pins context, which an answer cannot carry; @ addresses an agent only
-  // where the surface offers some (the dock).
+  // # pins context, which an answer cannot carry. `@` points at an agent, department, skill, file or flow (a reference
+  // the Copilot is handed, agent-control spec §7) -- context too, so it is
+  // off where `#` is.
   const rawSigil =
-    (textOnly && typedSigil?.kind === "#") || (typedSigil?.kind === "@" && !props.agentItems)
-      ? null
-      : typedSigil;
+    textOnly && (typedSigil?.kind === "#" || typedSigil?.kind === "@") ? null : typedSigil;
   const sigil: SigilToken | null =
     rawSigil &&
     !(
@@ -253,6 +271,13 @@ export function Composer(props: ComposerProps) {
   const contextItems = useContextSearch(sigil?.kind === "#" ? sigil.query : null, undefined, {
     recents: true,
   });
+  // `@`: the server's own search, so only what this member may see is listed.
+  const mentionHits = useContextSearch(sigil?.kind === "@" ? sigil.query : null, MENTION_KINDS, {
+    recents: true,
+  });
+  const mentionItems = MENTION_KINDS.flatMap((kind) =>
+    mentionHits.filter((c) => c.kind === kind),
+  ).filter((c) => !refs.some((r) => r.kind === c.kind && r.id === c.id));
 
   const sigilItems: SigilItem[] =
     sigil?.kind === "/"
@@ -271,9 +296,30 @@ export function Composer(props: ComposerProps) {
             })),
         ]
       : sigil?.kind === "@"
-        ? (props.agentItems ?? [])
-            .filter((a) => a.label.toLowerCase().includes(sigil.query.toLowerCase()))
-            .slice(0, 8)
+        ? mentionItems.map((c) => {
+            // The dock can also hand the chat to that agent instead.
+            const addressee =
+              c.kind === "agent" && props.onAddressAgent
+                ? props.agentItems?.find((a) => a.id === c.id && !a.blocked)
+                : undefined;
+            return {
+              id: `${c.kind}:${c.id}`,
+              label: c.label,
+              hint: addressee
+                ? [c.hint, t("→ chat with it directly", "→ direkt damit chatten")]
+                    .filter(Boolean)
+                    .join(" · ")
+                : c.hint,
+              icon: kindIcon(c.kind),
+              group: mentionGroup(c.kind, t),
+              action: addressee
+                ? {
+                    label: t("Chat directly", "Direkt chatten"),
+                    onSelect: () => address(addressee.id),
+                  }
+                : undefined,
+            };
+          })
         : sigil?.kind === "#"
           ? contextItems
               .filter((c) => !refs.some((r) => r.kind === c.kind && r.id === c.id))
@@ -306,22 +352,33 @@ export function Composer(props: ComposerProps) {
         props.onDraftChange(next);
         setCaret(item.id.length + 2);
       }
-    } else if (sigil.kind === "@") {
-      props.onAddressAgent?.(item.id);
-      props.onDraftChange(replaceSigil(props.draft, sigil, ""));
-      setCaret(sigil.start);
     } else {
       // A source_file id holds colons of its own: only the first one splits.
       const [kind, ...rest] = item.id.split(":");
-      const found = contextItems.find((c) => c.kind === kind && c.id === rest.join(":"));
+      const mention = sigil.kind === "@";
+      const found = (mention ? mentionHits : contextItems).find(
+        (c) => c.kind === kind && c.id === rest.join(":"),
+      );
+      const ref = found ?? { kind, id: rest.join(":"), label: item.label };
       if (refs.length < MAX_REFS) {
-        setRefs([...refs, found ?? { kind, id: rest.join(":"), label: item.label }]);
+        setRefs([...refs, mention ? { ...ref, mention: true } : ref]);
       } else {
         setError(t("You can attach up to 10 items.", "Du kannst bis zu 10 Einträge anhängen."));
       }
       props.onDraftChange(replaceSigil(props.draft, sigil, ""));
       setCaret(sigil.start);
     }
+    setPickerIndex(0);
+    textarea.current?.focus();
+  }
+
+  /** The dock's "Chat directly" on an `@` agent row: the chat goes to that
+   *  agent, and the typed `@…` goes away. */
+  function address(agentId: string) {
+    if (!sigil) return;
+    props.onAddressAgent?.(agentId);
+    props.onDraftChange(replaceSigil(props.draft, sigil, ""));
+    setCaret(sigil.start);
     setPickerIndex(0);
     textarea.current?.focus();
   }
@@ -476,6 +533,13 @@ export function Composer(props: ComposerProps) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         setPickerIndex((i) => cycleIndex(i, e.key === "ArrowDown" ? 1 : -1, sigilItems.length));
+        return;
+      }
+      // The highlighted row's second action (the dock's "Chat directly").
+      const action = sigilItems[Math.min(pickerIndex, sigilItems.length - 1)]?.action;
+      if (action && (e.key === "ArrowRight" || (e.key === "Enter" && e.shiftKey))) {
+        e.preventDefault();
+        action.onSelect();
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
@@ -664,7 +728,7 @@ export function Composer(props: ComposerProps) {
             sigil.kind === "/"
               ? t("Commands", "Befehle")
               : sigil.kind === "@"
-                ? t("Agents", "Agenten")
+                ? t("Point at", "Verweisen auf")
                 : t("Attach context", "Kontext anhängen")
           }
           items={sigilItems}
@@ -677,7 +741,7 @@ export function Composer(props: ComposerProps) {
       <div
         ref={card}
         className={cn(
-          "relative rounded-lg border border-border bg-card p-2 focus-within:ring-2 focus-within:ring-ring",
+          "relative rounded-3xl border border-border bg-card px-3 py-2 shadow-lg shadow-black/10 focus-within:ring-2 focus-within:ring-ring",
           dragging && "ring-2 ring-ring",
         )}
         onPointerDownCapture={(e) => {
@@ -733,10 +797,19 @@ export function Composer(props: ComposerProps) {
               return (
                 <li
                   key={`${r.kind}:${r.id}`}
-                  className="inline-flex h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-border pl-3 text-xs text-muted-foreground"
+                  data-mention={r.mention ? "" : undefined}
+                  className={cn(
+                    "inline-flex h-9 min-w-0 max-w-full items-center gap-1 rounded-full border pl-3 text-xs",
+                    r.mention
+                      ? "border-primary/25 bg-primary/12 font-medium text-[var(--tone-info-fg)]"
+                      : "border-border text-muted-foreground",
+                  )}
                 >
                   <Icon className="size-3.5 shrink-0" aria-hidden />
-                  <span className="min-w-0 truncate">{r.label}</span>
+                  <span className="min-w-0 truncate">
+                    {r.mention ? "@" : ""}
+                    {r.label}
+                  </span>
                   {props.onPinRef && (
                     <button
                       type="button"
@@ -796,7 +869,7 @@ export function Composer(props: ComposerProps) {
               onKeyDown={onKeyDown}
               onPaste={onPaste}
               className={cn(
-                "edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-base outline-none md:text-sm placeholder:text-muted-foreground",
+                "edition-accent-focus text-chat max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground",
                 // Room for the dictation and send buttons beside the line.
                 // The same line height in both states, so the text stays put.
                 isMobile && "py-2",

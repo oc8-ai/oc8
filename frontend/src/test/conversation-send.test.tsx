@@ -654,6 +654,53 @@ describe("writing to the own running answer (Ruling 52)", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith("/runs/r1/stop"));
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("keeps Stopping … after a reload, with the force at once once 15 s are past", () => {
+    steering.value = { mayWrite: true, acceptsInputs: false, inputs: [] };
+    const at = new Date(Date.now() - 20_000).toISOString();
+    conv.session = detail({
+      activeRuns: [{ runId: "r1", replyToId: "u1", state: "running", stopRequestedAt: at }],
+    });
+    mount("s");
+    expect(screen.getByText("Stopping …")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Force stop" })).toBeInTheDocument();
+  });
+
+  it("shows a stop on its way to a read-only reader too, without the force", () => {
+    const at = new Date(Date.now() - 20_000).toISOString();
+    conv.session = detail({
+      readOnly: true,
+      activeRuns: [{ runId: "r1", replyToId: "u1", state: "running", stopRequestedAt: at }],
+    });
+    mount("s");
+    expect(screen.getByText("Stopping …")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Force stop" })).toBeNull();
+  });
+
+  it("says Stopping … after Stop and offers a forced stop after 15 s", async () => {
+    steering.value = { mayWrite: true, acceptsInputs: false, inputs: [] };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const post = vi
+        .spyOn(api, "post")
+        .mockResolvedValue({ state: "running", stopping: true } as never);
+      mount("s");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Stop the answer" }));
+      });
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByText("Stopping …")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Force stop" })).toBeNull();
+
+      act(() => vi.advanceTimersByTime(15_000));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Force stop" }));
+      });
+      expect(post).toHaveBeenLastCalledWith("/runs/r1/stop", { force: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("send errors by status (Ruling 53)", () => {

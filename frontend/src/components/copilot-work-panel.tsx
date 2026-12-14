@@ -142,7 +142,7 @@ function ResponsibilityRow({ r }: { r: ResponsibilityDTO }) {
   const paused = r.state === "paused";
   const updated = ago(r.lastUpdateAt, lang);
   return (
-    <div className="space-y-1.5 rounded-md border border-border p-3 text-sm">
+    <div className="space-y-1.5 rounded-xl bg-muted p-3 text-sm">
       <div className="flex items-start gap-2">
         <span className="min-w-0 flex-1 font-medium">{r.title}</span>
         <Badge variant="secondary">{stateLabel(t, r.state)}</Badge>
@@ -155,7 +155,7 @@ function ResponsibilityRow({ r }: { r: ResponsibilityDTO }) {
         </p>
       )}
       {updated && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {t("Updated", "Aktualisiert")} {updated}
         </p>
       )}
@@ -212,12 +212,13 @@ function DelegatedRun({ run }: { run: RunDTO }) {
   const qc = useQueryClient();
   const active = ACTIVE_RUN_STATES.has(run.state);
   return (
-    <div className="space-y-1">
-      <RunStepTimeline run={run} />
+    <div className="space-y-1 rounded-xl border border-border bg-card py-1">
+      <RunStepTimeline run={run} variant="cards" />
       {active && (
         <Button
           size="sm"
           variant="outline"
+          className="mx-3 mb-2"
           disabled={cancel.isPending}
           onClick={() =>
             cancel.mutate(undefined, {
@@ -248,7 +249,7 @@ function ActivityTab() {
       )}
       {runs.length > 0 && (
         <div className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <h3 className="font-sans text-xs font-medium tracking-normal text-muted-foreground">
             {t("Delegated to the team", "An das Team delegiert")}
           </h3>
           {runs.map((run) => (
@@ -267,9 +268,7 @@ function FollowupRow({ f }: { f: FollowupDTO }) {
   const next = inZone(f.nextRunAt, f.timezone, lang);
   const ends = dayInZone(f.endsAt, f.timezone, lang);
   return (
-    <div
-      className={`space-y-1 rounded-md border border-border p-3 text-sm ${f.enabled ? "" : "opacity-60"}`}
-    >
+    <div className={`space-y-1 rounded-xl bg-muted p-3 text-sm ${f.enabled ? "" : "opacity-60"}`}>
       <div className="font-medium">{f.responsibilityTitle}</div>
       <div className="text-xs text-muted-foreground" title={f.cronExpression ?? undefined}>
         {f.kind === "once" || !f.cronExpression
@@ -400,7 +399,7 @@ export function CopilotWorkPanel({ initialTab = "activity" }: { initialTab?: Wor
           </TabsContent>
         </div>
       </Tabs>
-      <p className="border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
         {t(
           "Stopping work does not undo actions already taken.",
           "Stoppen macht bereits ausgeführte Aktionen nicht rückgängig.",

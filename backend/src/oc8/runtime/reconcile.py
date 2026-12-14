@@ -198,8 +198,10 @@ _cancelled_parked_rotation = 0
 
 
 async def wake_cancelled_parked_runs() -> list[uuid.UUID]:
-    """Wake every run parked on an approval that has a recorded cancel. Returns
-    the ids woken.
+    """Wake every run parked on an approval, or waiting for input, that has a
+    recorded cancel. Returns the ids woken. (A run waiting for input is woken
+    the same way through `cancellation.wake_input_wait`: its questions closed,
+    then the run re-queued only if it still waits.)
 
     A stop on a parked run wakes it at once (`cancellation._wake_parked_run`),
     but that wake gives up rather than wait on a row somebody holds: the cancel
@@ -218,7 +220,7 @@ async def wake_cancelled_parked_runs() -> list[uuid.UUID]:
     """
     # Deferred: the cancellation module reaches the run queue and the
     # approvals service, which reach the engine.
-    from oc8.runtime.cancellation import _wake_parked_run
+    from oc8.runtime.cancellation import _wake_parked_run, wake_input_wait
 
     global _cancelled_parked_rotation
     loop = asyncio.get_running_loop()
@@ -240,7 +242,14 @@ async def wake_cancelled_parked_runs() -> list[uuid.UUID]:
                         await db.execute(
                             select(m.AgentRun.id)
                             .join(m.RunCancellation, m.RunCancellation.run_id == m.AgentRun.id)
-                            .where(m.AgentRun.state == RunState.WAITING_FOR_APPROVAL.value)
+                            .where(
+                                m.AgentRun.state.in_(
+                                    (
+                                        RunState.WAITING_FOR_APPROVAL.value,
+                                        RunState.WAITING_FOR_INPUT.value,
+                                    )
+                                )
+                            )
                             .order_by(m.AgentRun.updated_at)
                             .limit(_CANCELLED_PARKED_PER_TICK - attempts)
                         )
@@ -260,7 +269,10 @@ async def wake_cancelled_parked_runs() -> list[uuid.UUID]:
                     run = await db.get(m.AgentRun, run_id)
                     if run is None:
                         continue
-                    await _wake_parked_run(db, run)
+                    if run.state == RunState.WAITING_FOR_INPUT.value:
+                        await wake_input_wait(db, run)
+                    else:
+                        await _wake_parked_run(db, run)
                     moved = run.state == RunState.QUEUED.value
             except Exception:
                 logger.exception("cancelled parked run %s could not be woken", run_id)
@@ -517,6 +529,62 @@ async def release_stale_running_agents(*, now: dt.datetime | None = None) -> lis
     return released
 
 
+async def close_force_stopped_runs(*, now: dt.datetime | None = None) -> list[uuid.UUID]:
+    """Close every force-stopped run nothing owns any more. Returns the ids.
+
+    A forced stop closes an ownerless run itself, at once
+    (`cancellation.close_ownerless_forced_run`). This is its second chance,
+    for a run whose owner was still beating when the force arrived and died
+    before it could act on it: once its heartbeat has been silent for
+    `FORCE_OWNERLESS_AFTER` (not the full `ABANDONED_AFTER` -- somebody asked
+    for this run to end), the same close runs here. Candidates are read
+    without a lock; the close takes each row with SKIP LOCKED, so a run an
+    executor holds is left to it. Never raises: it runs on the worker's timer.
+    """
+    from oc8.runtime.cancellation import FORCE_OWNERLESS_AFTER, close_ownerless_forced_run
+
+    moment = now or dt.datetime.now(tz=dt.UTC)
+    cutoff = moment - FORCE_OWNERLESS_AFTER
+    closed: list[uuid.UUID] = []
+    for tenant_id in await list_active_tenant_ids():
+        try:
+            async with tenant_session(tenant_id) as db:
+                candidates = (
+                    (
+                        await db.execute(
+                            select(m.AgentRun)
+                            .join(m.RunCancellation, m.RunCancellation.run_id == m.AgentRun.id)
+                            .where(
+                                m.RunCancellation.force.is_(True),
+                                m.AgentRun.state.in_(
+                                    (RunState.RUNNING.value, RunState.QUEUED.value)
+                                ),
+                                m.AgentRun.updated_at < cutoff,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for run in candidates:
+                    # Each in a savepoint: one that fails leaves the others.
+                    try:
+                        async with db.begin_nested():
+                            if await close_ownerless_forced_run(db, run, now=moment):
+                                closed.append(run.id)
+                    except Exception:
+                        logger.exception("force sweep: run %s could not be closed", run.id)
+        except Exception:
+            logger.exception("force sweep failed for tenant %s", tenant_id)
+    if closed:
+        logger.warning(
+            "force sweep: closed %d force-stopped run(s) with no owner: %s",
+            len(closed),
+            ", ".join(str(r) for r in closed),
+        )
+    return closed
+
+
 __all__ = [
     "ABANDONED_AFTER",
     "HEARTBEAT_SECONDS",
@@ -524,6 +592,7 @@ __all__ = [
     "REASON",
     "STALE_RUNNING_AFTER",
     "close_abandoned_runs",
+    "close_force_stopped_runs",
     "heartbeat",
     "recover_stranded_runs",
     "release_stale_running_agents",

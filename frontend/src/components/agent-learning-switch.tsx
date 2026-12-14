@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { ApplyBadge } from "@/components/apply-badge";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
 import { useSetAgentLearning, type AgentDetail } from "@/lib/hooks-agent-detail";
@@ -62,6 +63,7 @@ export function AgentLearningSwitch({
         />
         <span className="text-sm font-medium">{label}</span>
       </div>
+      <ApplyBadge when="now" className="mt-2" />
       <p className="mt-2 text-xs text-muted-foreground">{help}</p>
     </Panel>
   );

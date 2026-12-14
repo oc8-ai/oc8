@@ -35,19 +35,19 @@ function OrganisationRow({ skill }: { skill: CopilotOrganisationSkillDTO }) {
   const choose = useChooseOrganisationSkill();
   const forEveryone = skill.state === "everyone";
   return (
-    <li className="flex items-start gap-3 py-2">
+    <li className="flex items-start gap-3 rounded-xl bg-muted px-3 py-2">
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm">{skill.name}</div>
         {skill.description && (
-          <div className="line-clamp-2 text-[11px] text-muted-foreground">{skill.description}</div>
+          <div className="line-clamp-2 text-xs text-muted-foreground">{skill.description}</div>
         )}
         {forEveryone ? (
-          <div className="mt-0.5 text-[11px] text-muted-foreground">
+          <div className="mt-0.5 text-xs text-muted-foreground">
             {t("On for everyone in your organisation.", "Für alle in deiner Organisation an.")}
           </div>
         ) : (
           skill.systems.length > 0 && (
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
+            <div className="mt-0.5 text-xs text-muted-foreground">
               {t(
                 `Uses ${skill.systems.join(", ")}: works where you may use it.`,
                 `Nutzt ${skill.systems.join(", ")}: funktioniert, wo du es nutzen darfst.`,
@@ -102,7 +102,7 @@ function OwnSkillForm({ skill, onDone }: { skill: CopilotOwnSkillDTO | null; onD
   };
   return (
     <form
-      className="space-y-2 rounded-md border border-border p-3"
+      className="space-y-2 rounded-xl border border-border p-3"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -161,11 +161,11 @@ function OwnRow({ skill, onEdit }: { skill: CopilotOwnSkillDTO; onEdit: () => vo
   const save = useSaveOwnSkill();
   const del = useDeleteOwnSkill();
   return (
-    <li className="flex items-start gap-2 py-2">
+    <li className="flex items-start gap-2 rounded-xl bg-muted px-3 py-2">
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm">{skill.name}</div>
         {skill.description && (
-          <div className="line-clamp-2 text-[11px] text-muted-foreground">{skill.description}</div>
+          <div className="line-clamp-2 text-xs text-muted-foreground">{skill.description}</div>
         )}
       </div>
       <Button
@@ -245,7 +245,7 @@ export function CopilotSkillsTab() {
             </Button>
           )}
         </div>
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-xs text-muted-foreground">
           {t(
             "Only you and your Copilot read what you write here.",
             "Was du hier schreibst, lesen nur du und dein Copilot.",
@@ -256,7 +256,7 @@ export function CopilotSkillsTab() {
             <OwnSkillForm skill={null} onDone={() => setEditing(null)} />
           </div>
         )}
-        <ul className="mt-1 divide-y divide-border">
+        <ul className="mt-1.5 space-y-1.5">
           {data.own.map((skill) =>
             editing === skill.id ? (
               <li key={skill.id} className="py-2">
@@ -282,7 +282,7 @@ export function CopilotSkillsTab() {
           <h4 className="text-sm font-medium">
             {t("From your organisation", "Aus deiner Organisation")}
           </h4>
-          <ul className="mt-1 divide-y divide-border">
+          <ul className="mt-1.5 space-y-1.5">
             {data.organisation.map((skill) => (
               <OrganisationRow key={skill.skillId} skill={skill} />
             ))}

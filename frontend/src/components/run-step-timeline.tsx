@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { RunModelSteps, RunPreparation } from "@/components/run-reasoning";
+import { modelSteps, runPreparation } from "@/lib/run-model-steps";
 import {
   SLOW_START_TEXT,
   START_TEXT,
@@ -64,14 +65,31 @@ function StateGlyph({ state }: { state: StepState }) {
   }
 }
 
-function Row({ row, agentId }: { row: RunStepRow; agentId?: string }) {
+/** How a timeline looks: `list` (compact lines, the default) or `cards`
+ *  (the Copilot work panel: one soft card per step, what happened in plain
+ *  words with where and how long on a quiet line below). */
+export type TimelineVariant = "list" | "cards";
+
+function Row({
+  row,
+  agentId,
+  variant = "list",
+}: {
+  row: RunStepRow;
+  agentId?: string;
+  variant?: TimelineVariant;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const args = Object.entries(row.args);
   const hasDetail = args.length > 0 || !!row.result || !!row.reason;
+  const cards = variant === "cards";
+  const duration =
+    row.state !== "running" && row.durationMs !== null ? formatMs(row.durationMs) : null;
+  const meta = [row.connection, duration].filter(Boolean).join(" · ");
 
   return (
-    <li className="px-3 py-1">
+    <li className={cards ? "rounded-xl bg-muted px-2.5 py-2" : "px-3 py-1"}>
       <button
         type="button"
         onClick={() => hasDetail && setOpen((v) => !v)}
@@ -79,11 +97,16 @@ function Row({ row, agentId }: { row: RunStepRow; agentId?: string }) {
         aria-expanded={hasDetail ? open : undefined}
       >
         <StateGlyph state={row.state} />
-        <span className="min-w-0 flex-1 truncate">{row.label}</span>
-        {row.state !== "running" && row.durationMs !== null && (
-          <span className="shrink-0 tabular-nums text-muted-foreground">
-            {formatMs(row.durationMs)}
+        {cards ? (
+          <span className="min-w-0 flex-1">
+            <span className="block break-words font-medium">{row.label}</span>
+            {meta && <span className="block text-muted-foreground">{meta}</span>}
           </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate">{row.label}</span>
+        )}
+        {!cards && duration !== null && (
+          <span className="shrink-0 tabular-nums text-muted-foreground">{duration}</span>
         )}
         {hasDetail &&
           (open ? (
@@ -164,24 +187,30 @@ function Group({
   rows,
   connection,
   agentId,
+  variant = "list",
 }: {
   rows: RunStepRow[];
   connection: string | null;
   agentId?: string;
+  variant?: TimelineVariant;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const cards = variant === "cards";
 
   // A group of one is a row, not a group -- collapsing it would hide a step
   // behind a header that says the same thing.
-  if (rows.length === 1) return <Row row={rows[0]} agentId={agentId} />;
+  if (rows.length === 1) return <Row row={rows[0]} agentId={agentId} variant={variant} />;
 
   return (
     <li>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-2 px-3 py-1 text-left text-muted-foreground"
+        className={cn(
+          "flex w-full items-center gap-2 text-left text-muted-foreground",
+          cards ? "px-1 py-1" : "px-3 py-1",
+        )}
         aria-expanded={open}
       >
         {open ? (
@@ -196,9 +225,9 @@ function Group({
         </span>
       </button>
       {open && (
-        <ul className="border-l border-border pl-2">
+        <ul className={cards ? "space-y-1.5" : "border-l border-border pl-2"}>
           {rows.map((row) => (
-            <Row key={row.key} row={row} agentId={agentId} />
+            <Row key={row.key} row={row} agentId={agentId} variant={variant} />
           ))}
         </ul>
       )}
@@ -206,15 +235,63 @@ function Group({
   );
 }
 
+/** The technical side of a run -- how long it prepared, what each model
+ *  step used against its token budget, the model's reasoning -- behind one
+ *  "Details" row, closed by default: the steps above say what happened in
+ *  plain words, this is for whoever wants the numbers. Nothing when the run
+ *  recorded none of it. */
+function TechnicalDetails({ run, live }: { run: TimelineRun; live: boolean }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const prep = runPreparation(run.stepTimings);
+  const hasLiveReasoning = live && !!run.liveReasoning?.text;
+  if (
+    (!prep || prep.totalMs < 500) &&
+    modelSteps(run.stepTimings).length === 0 &&
+    !hasLiveReasoning
+  )
+    return null;
+  return (
+    <div className="px-3 pb-2" data-testid="run-technical-details">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground"
+        aria-expanded={open}
+      >
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+        )}
+        {t("Details", "Details")}
+      </button>
+      {open && (
+        <div className="mt-1.5 space-y-2 border-l border-border pl-3">
+          <RunPreparation stepTimings={run.stepTimings} />
+          <RunModelSteps
+            stepTimings={run.stepTimings}
+            liveReasoning={run.liveReasoning}
+            live={live}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RunStepTimeline({
   run,
   defaultOpen = false,
   className,
+  variant = "list",
 }: {
   run: TimelineRun;
   defaultOpen?: boolean;
   className?: string;
+  variant?: TimelineVariant;
 }) {
+  const cards = variant === "cards";
   const t = useT();
   const { lang } = useLang();
   const [open, setOpen] = useState(defaultOpen);
@@ -294,13 +371,6 @@ export function RunStepTimeline({
               )}
             </p>
           )}
-          <RunPreparation stepTimings={run.stepTimings} className="px-3 pb-2" />
-          <RunModelSteps
-            stepTimings={run.stepTimings}
-            liveReasoning={run.liveReasoning}
-            live={steps.live}
-            className="px-3 pb-2"
-          />
           {steps.truncated > 0 && (
             <p className="px-3 pb-1 text-muted-foreground">
               {t(
@@ -309,7 +379,7 @@ export function RunStepTimeline({
               )}
             </p>
           )}
-          <ul className="pb-2">
+          <ul className={cards ? "space-y-1.5 px-3 pb-2" : "pb-2"}>
             {steps.groups
               ? steps.groups.map((g, i) => (
                   <Group
@@ -317,16 +387,25 @@ export function RunStepTimeline({
                     rows={g.rows}
                     connection={g.connection}
                     agentId={run.agentId}
+                    variant={variant}
                   />
                 ))
-              : steps.rows.map((row) => <Row key={row.key} row={row} agentId={run.agentId} />)}
+              : steps.rows.map((row) => (
+                  <Row key={row.key} row={row} agentId={run.agentId} variant={variant} />
+                ))}
             {steps.live && (
-              <li className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
+              <li
+                className={cn(
+                  "flex items-center gap-2 text-muted-foreground",
+                  cards ? "px-2.5 py-1" : "px-3 py-1",
+                )}
+              >
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 <span className="min-w-0 flex-1 truncate">{t("Working…", "Arbeitet …")}</span>
               </li>
             )}
           </ul>
+          <TechnicalDetails run={run} live={steps.live} />
         </>
       )}
     </div>

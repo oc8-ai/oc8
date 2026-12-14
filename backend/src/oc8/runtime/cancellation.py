@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -51,6 +52,7 @@ async def record_operator_cancel(
     resource_extra: dict[str, Any] | None = None,
     cancellation_kind: str = "operator_interrupted",
     actor_type: str = "operator",
+    force: bool = False,
 ) -> None:
     """Record the cancel on an UNLOCKED row. NEVER write agent_run here: a
     running executor holds that row's lock for the whole run, so a write would
@@ -63,9 +65,18 @@ async def record_operator_cancel(
     purge), so the audit names no operator.
     The caller has already refused a terminal run and commits.
 
-    A run parked on an approval is the exception: no executor holds it and
-    nothing would ever loop it to a step boundary, so it is woken here (see
-    `_wake_parked_run`) -- the before-start check then ends it."""
+    A parked run is the exception: no executor holds it and nothing would
+    ever loop it to a step boundary, so it is woken here -- one parked on an
+    approval (`_wake_parked_run`) and one waiting for input
+    (`wake_input_wait`, its questions closed: a person who stops the run will
+    not be answering them) -- and the before-start check then ends it.
+
+    `force` (`Stopp erzwingen`, the same permission as the stop): the row says
+    so, and the executor that owns the run -- on whichever replica -- aborts
+    the call in flight within about a second (`oc8.runtime.executor`,
+    `_force_watch`). A run nothing owns any more is closed here at once
+    (`close_ownerless_forced_run`). A second cancel keeps the row and may
+    only add the force, never take it back."""
     existing = (
         await db.execute(select(m.RunCancellation).where(m.RunCancellation.run_id == run.id))
     ).scalar_one_or_none()
@@ -76,8 +87,11 @@ async def record_operator_cancel(
                 run_id=run.id,
                 requested_at=dt.datetime.now(tz=dt.UTC),
                 cancellation_kind=cancellation_kind,
+                force=force,
             )
         )
+    elif force and not existing.force:
+        existing.force = True
 
     await append_event(
         db,
@@ -86,14 +100,60 @@ async def record_operator_cancel(
         actor_id=actor_id,
         category="run",
         action="run.cancel",
-        resource={"run_id": str(run.id), "was_state": run.state, **(resource_extra or {})},
+        resource={
+            "run_id": str(run.id),
+            "was_state": run.state,
+            **({"force": True} if force else {}),
+            **(resource_extra or {}),
+        },
         decision="allow",
         principal=principal,
     )
     await _wake_parked_run(db, run)
+    await wake_input_wait(db, run)
+    if force:
+        await db.flush()
+        await close_ownerless_forced_run(db, run)
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class StopRequest:
+    """A stop asked of a run that has not ended yet (`Wird gestoppt …`): when,
+    and whether it was forced. The run_cancellation row is the source of
+    truth, so a reload or another viewer sees the stop on its way too."""
+
+    requested_at: dt.datetime
+    force: bool
+
+
+def stop_fields(request: StopRequest | None) -> dict[str, Any]:
+    """`stop_requested_at` / `force_requested` of a run DTO."""
+    if request is None:
+        return {"stop_requested_at": None, "force_requested": False}
+    return {
+        "stop_requested_at": request.requested_at.isoformat(),
+        "force_requested": request.force,
+    }
+
+
+async def stop_requests(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, StopRequest]:
+    """The stop asked of each of `run_ids` that has one, in one query."""
+    ids = list(set(run_ids))
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(
+            m.RunCancellation.run_id, m.RunCancellation.requested_at, m.RunCancellation.force
+        ).where(m.RunCancellation.run_id.in_(ids))
+    )
+    return {
+        run_id: StopRequest(requested_at=at, force=bool(force)) for run_id, at, force in rows.all()
+    }
 
 
 #: The holds a run parks on and is resumed from. A `decision` card carries a
@@ -217,11 +277,9 @@ INPUT_WAIT_CANCELLED_ANSWER: Final = "Cancelled: nobody will answer this questio
 
 
 async def wake_input_wait(db: AsyncSession, run: m.AgentRun) -> bool:
-    """For a run nobody will answer (a skipped batch row): close the questions
-    it waits on and re-queue it, so the worker's before-start check honours the
-    cancel already recorded and ends it. A single run someone may still answer
-    keeps its documented behaviour (`record_operator_cancel` leaves it parked
-    until /answer); only callers that know no answer is coming use this.
+    """For a run nobody will answer (a stopped run, a skipped batch row): close
+    the questions it waits on and re-queue it, so the worker's before-start
+    check honours the cancel already recorded and ends it.
 
     The same pattern as `_wake_parked_run`: in a savepoint, with a lock
     timeout, the questions locked first (/answer's order), then the run moved
@@ -368,3 +426,224 @@ async def agent_archived(db: AsyncSession, agent_id: uuid.UUID) -> bool:
         await db.execute(select(m.Agent.deleted_at).where(m.Agent.id == agent_id))
     ).one_or_none()
     return deleted_at is None or deleted_at[0] is not None
+
+
+#: What a forced stop says on the run, where a plain stop says
+#: `OPERATOR_CANCEL_OUTPUT`: the run did not reach a step boundary, so what
+#: was in flight was cut off and never got its result.
+FORCE_STOP_OUTPUT: Final = (
+    "Run stopped at once by operator: the call in progress was aborted and has no result."
+)
+
+#: How long a running run's heartbeat (`oc8.runtime.reconcile.heartbeat`,
+#: every 30 s) may be silent before a forced stop takes it for a run nothing
+#: executes any more and closes it itself. Three missed beats: far shorter
+#: than the reconciler's `ABANDONED_AFTER`, because here a person asked for
+#: the run to end -- a live owner that is merely slow to report loses a run
+#: it was told to stop anyway, and its own end then finds the run closed and
+#: leaves it (`RunRepository.transition`).
+FORCE_OWNERLESS_AFTER: Final = dt.timedelta(seconds=90)
+
+
+#: The audit action written when a forced stop closes a run nothing owns.
+CLOSED_OWNERLESS_ACTION: Final = "run.force_stop.closed_ownerless"
+
+
+async def close_ownerless_forced_run(
+    db: AsyncSession, run: m.AgentRun, *, now: dt.datetime | None = None
+) -> bool:
+    """End a force-stopped run here when nothing owns it any more; True when
+    closed. The caller has recorded the forced cancel and commits.
+
+    Who owns a run is read from the run row itself, never from this process
+    (a run may be executing on any replica):
+
+    - its row is LOCKED: an executor is in the middle of it -- the in-process
+      engine holds the row for the whole run. That owner aborts the call in
+      flight itself (`executor._force_watch`); nothing is done here.
+    - it is `running` and its heartbeat is fresh: a container runtime's
+      executor beats for it, and aborts it the same way.
+    - it is `running` with a heartbeat silent for `FORCE_OWNERLESS_AFTER`, or
+      `queued` (a run woken from a park, or one whose in-process owner died
+      and whose transaction was rolled back): nobody is running it, so it is
+      closed here -- `interrupted`, the force's reason on it, its queued
+      inputs cancelled, its agent freed -- the way the reconciler closes an
+      abandoned run. A delivery that arrives later finds it ended and leaves.
+
+    The row is taken with SKIP LOCKED, never waited for, so a Stop never
+    hangs on the run it is stopping."""
+    from oc8.runtime.states import TERMINAL, RunState
+
+    row = (
+        await db.execute(
+            select(m.AgentRun)
+            .where(m.AgentRun.id == run.id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return False
+    state = RunState(row.state)
+    if state in TERMINAL or state not in (RunState.QUEUED, RunState.RUNNING):
+        return False
+    cutoff = (now or dt.datetime.now(tz=dt.UTC)) - FORCE_OWNERLESS_AFTER
+    if state is RunState.RUNNING and row.updated_at >= cutoff:
+        return False
+    await _close_forced(db, row)
+    # No executor ended it, so nothing else records who did: the system.
+    from oc8.audit.chain import append_event
+
+    await append_event(
+        db,
+        tenant_id=row.tenant_id,
+        actor_type="system",
+        actor_id=None,
+        category="run",
+        action=CLOSED_OWNERLESS_ACTION,
+        resource={"run_id": str(row.id), "agent_id": str(row.agent_id), "state": state.value},
+        decision="allow",
+        reason="A forced stop found no executor owning the run and closed it.",
+    )
+    logger.warning("run %s: force-stopped with no owner left, closed here", row.id)
+    return True
+
+
+#: How long `close_forced_run` waits for the run's row.
+_CLOSE_LOCK_TIMEOUT: Final = "10s"
+
+
+async def close_forced_run(
+    db: AsyncSession, run_id: uuid.UUID, *, extra: dict[str, Any] | None = None
+) -> bool:
+    """End a force-stopped run from a session of the caller's own, waiting for
+    its row: the executor whose runtime call would not unwind after the force
+    (`executor._until_forced`) abandoned the run's own session and closes the
+    run here instead. True when closed; False when it had already ended, or
+    its row stayed held past `_CLOSE_LOCK_TIMEOUT` (the old transaction not
+    yet gone): the force sweep (`reconcile.close_force_stopped_runs`) closes
+    it then."""
+    from sqlalchemy import text as sql_text
+    from sqlalchemy.exc import DBAPIError
+
+    from oc8.runtime.states import TERMINAL, RunState
+
+    # Restored afterwards to what the transaction had, not to '0' (no
+    # timeout at all), which is what a plain reset would leave behind.
+    previous = (await db.execute(sql_text("SELECT current_setting('lock_timeout')"))).scalar_one()
+    try:
+        async with db.begin_nested():
+            await db.execute(
+                sql_text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _CLOSE_LOCK_TIMEOUT},
+            )
+            row = (
+                await db.execute(
+                    select(m.AgentRun)
+                    .where(m.AgentRun.id == run_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+    except DBAPIError:
+        logger.warning(
+            "run %s: its row is still held; the force sweep closes it", run_id, exc_info=True
+        )
+        return False
+    await db.execute(sql_text("SELECT set_config('lock_timeout', :t, true)"), {"t": str(previous)})
+    if row is None or RunState(row.state) in TERMINAL:
+        return False
+    await _close_forced(db, row, extra=extra)
+    return True
+
+
+async def _close_forced(
+    db: AsyncSession, row: m.AgentRun, *, extra: dict[str, Any] | None = None
+) -> None:
+    """The writes that end a force-stopped run nobody else ends: `row` is
+    locked by the caller, who commits."""
+    from oc8.agent.rehearsal import REHEARSAL_SOURCE
+    from oc8.chat.carry_over import end_queued_inputs
+    from oc8.observability import record_run_outcome
+    from oc8.runtime.repository import RunRepository
+    from oc8.runtime.run_context import merge_context
+    from oc8.runtime.run_inputs import lock_run_inputs
+    from oc8.runtime.states import RunState
+
+    kind = (
+        await db.execute(
+            select(m.RunCancellation.cancellation_kind).where(m.RunCancellation.run_id == row.id)
+        )
+    ).scalar_one_or_none() or "operator_interrupted"
+    await merge_context(
+        db,
+        row,
+        {
+            "cancellation_kind": kind,
+            "output": FORCE_STOP_OUTPUT,
+            "forced": True,
+            **(extra or {}),
+        },
+    )
+    if row.source != REHEARSAL_SOURCE:
+        # A rehearsal never set its agent running (`leave_status_alone`).
+        await _free_agent_nobody_works_for(db, row)
+    # No input arrives until this commits; stop means stop, so what was
+    # queued for after this run is cancelled with it.
+    await lock_run_inputs(db, tenant_id=row.tenant_id, run_id=row.id)
+    await end_queued_inputs(db, run=row, carry_over=False)
+    await RunRepository(db).transition(row, RunState.INTERRUPTED)
+    record_run_outcome(RunState.INTERRUPTED.value)
+
+
+async def _free_agent_nobody_works_for(db: AsyncSession, run: m.AgentRun) -> None:
+    """Set the run's agent idle if it reads `running` and nothing else is
+    running for it: no other run of it is `running`, and no executor holds
+    its run slot (an in-process run holds it for its whole run). A pause is
+    never overwritten. Announced once this commits."""
+    from functools import partial
+
+    from sqlalchemy import func, update
+
+    from oc8.realtime.emit import publish_after_commit, publish_agent_status
+    from oc8.runtime.agent_status import slot_key
+    from oc8.runtime.states import RunState
+
+    other_running = (
+        await db.execute(
+            select(m.AgentRun.id)
+            .where(
+                m.AgentRun.agent_id == run.agent_id,
+                m.AgentRun.id != run.id,
+                m.AgentRun.state == RunState.RUNNING.value,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if other_running is not None:
+        return
+    slot_free = (
+        await db.execute(
+            select(func.pg_try_advisory_xact_lock(func.hashtextextended(slot_key(run.agent_id), 0)))
+        )
+    ).scalar_one()
+    if not slot_free:
+        return
+    freed = (
+        await db.execute(
+            update(m.Agent)
+            .where(
+                m.Agent.id == run.agent_id,
+                m.Agent.status == "running",
+                m.Agent.pause_reason.is_(None),
+            )
+            .values(status="idle")
+            .returning(m.Agent.id)
+            .execution_options(synchronize_session=False)
+        )
+    ).first()
+    if freed is None:
+        return
+    agent = await db.get(m.Agent, run.agent_id, populate_existing=True)
+    if agent is not None:
+        publish_after_commit(db, partial(publish_agent_status, agent))

@@ -1286,6 +1286,16 @@ class UpdateResponsibilityRequest(CamelModel):
     reason: str = ""
 
 
+class StopRunRequest(CamelModel):
+    """The body of `POST /runs/{id}/stop` and `/runs/{id}/cancel`, optional.
+
+    `force` (`Stopp erzwingen`): abort the call in flight instead of waiting
+    for the run's next step boundary; a run nothing owns any more is closed at
+    once. The same permission as the plain stop."""
+
+    force: bool = False
+
+
 class RunInputRequest(CamelModel):
     """Mirrors `ck_run_input_text` (migration 0112) and MAX_INPUT_CHARS."""
 

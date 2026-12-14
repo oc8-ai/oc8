@@ -774,12 +774,13 @@ async def _dispatch(
     skips it. The agents' preconditions are judged at once until `deadline`
     (loop time; else `OC8_DECISION_PUSH_BUDGET_S` from now), after which the
     rest fire unscreened. Returns how many runs it started."""
-    from oc8.events.sources import _deadline, _event_label, _fire, _routes, _survey
+    from oc8.agents.pause import note_paused_skip, paused_agent_ids
+    from oc8.events.sources import Fired, _deadline, _event_label, _fire, _routes, _survey
 
     spec = verified.spec
     target = LoginTarget("credential", verified.credential_id)
     async with tenant_session(tenant_id) as db:
-        rows = (
+        found = (
             await db.execute(
                 select(m.Trigger.id, m.Trigger.agent_id)
                 .where(
@@ -792,7 +793,16 @@ async def _dispatch(
                 .order_by(m.Trigger.created_at, m.Trigger.id)
             )
         ).all()
+        rows = [(trigger_id, agent_id) for trigger_id, agent_id in found]
         label = await _event_label(db, spec, target) if rows else ""
+        # A paused agent's triggers are left out before anything is judged:
+        # the event is dropped for it, not kept for after the resume.
+        paused = await paused_agent_ids(db, [agent_id for _t, agent_id in rows])
+        if paused:
+            for trigger_id, agent_id in rows:
+                if agent_id in paused and (held := await db.get(m.Trigger, trigger_id)):
+                    note_paused_skip(held)
+            rows = [(t, a) for t, a in rows if a not in paused]
     by_agent: dict[uuid.UUID, list[uuid.UUID]] = {}
     for trigger_id, agent_id in rows:
         by_agent.setdefault(agent_id, []).append(trigger_id)
@@ -821,7 +831,7 @@ async def _dispatch(
             await _record_skips(tenant_id, route.skipped, key)
         if route.chosen is None:
             continue
-        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is not None:
+        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is Fired.STARTED:
             started += 1
     return started
 

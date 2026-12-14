@@ -16,7 +16,13 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.components import COMPONENT_CATALOG, PROPS_SHAPE
+from oc8.agent.components import (
+    COMPONENT_CATALOG,
+    PROPS_SHAPE,
+    USE_FOR,
+    ComponentPropsError,
+    validate_props,
+)
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     RENDER_COMPONENT,
@@ -1738,6 +1744,26 @@ _MINIMAL_PROPS: dict[str, dict[str, Any]] = {
     "data_table": {"title": "x", "columns": [{"key": "a", "label": "A"}], "rows": [{"a": "1"}]},
     "bar_chart": {"title": "x", "labels": ["a"], "series": [{"name": "s", "values": [1.0]}]},
     "line_chart": {"title": "x", "labels": ["a"], "series": [{"name": "s", "values": [1.0]}]},
+    "document": {"title": "x", "body": "# a"},
+    "status_cards": {"cards": [{"tone": "ok", "title": "x"}]},
+    "progress_bars": {"rows": [{"label": "a", "value": 1}]},
+    "steps_flow": {"steps": [{"title": "a"}]},
+    "callout": {"body": "x"},
+    "key_value": {"items": [{"label": "a", "value": "1"}]},
+    "stat_tiles": {"tiles": [{"label": "a", "value": "1"}]},
+    "checklist": {"items": ["a"]},
+    "timeline": {"events": [{"date": "1.1.", "title": "a"}]},
+    "comparison": {"options": [{"name": "a"}, {"name": "b"}]},
+    "cards_grid": {"cards": [{"title": "a"}]},
+    "tabs": {"sections": [{"title": "a", "body": "x"}]},
+    "accordion": {"sections": [{"title": "a", "body": "x"}]},
+    "code": {"code": "x = 1"},
+    "diff": {"before": "a", "after": "b"},
+    "pie_chart": {"labels": ["a"], "values": [1]},
+    "quote": {"text": "x"},
+    "divider": {},
+    "image": {"url": "https://example.com/a.png"},
+    "tree": {"root": {"title": "a", "children": [{"title": "b"}]}},
 }
 
 
@@ -1756,22 +1782,22 @@ def test_render_component_names_every_catalogue_component_to_the_model() -> None
         assert key in RENDER_COMPONENT.description
 
 
-def test_render_component_declares_the_props_it_takes() -> None:
-    """The schema said only "an object", so models guessed the field names and
-    half the calls were refused. Every real field is declared, and no schema
-    feature an adapter or a small model handles badly is used to do it."""
+def test_render_component_names_each_layout_and_leaves_shapes_to_the_refusal() -> None:
+    """The tool goes with every step of every agent, so it carries a one-line
+    catalogue (key: use for), not each layout's fields: a call with the wrong
+    props is refused with the exact shape (`PROPS_SHAPE`), and the model fixes
+    it in the next step. No schema feature an adapter handles badly."""
     props = RENDER_COMPONENT.parameters["properties"]["props"]
-    declared = set(props["properties"])
-    real = {name for model in COMPONENT_CATALOG.values() for name in model.model_fields}
-    assert declared == real
-    assert props["properties"]["fields"]["items"]["required"] == ["label", "value"]
-    assert props["properties"]["series"]["items"]["required"] == ["name", "values"]
+    assert props == {"type": "object"}
+    for key, use in USE_FOR.items():
+        assert f"{key}: {use}" in RENDER_COMPONENT.description
+    assert set(USE_FOR) == set(COMPONENT_CATALOG) == set(PROPS_SHAPE)
     dumped = json.dumps(RENDER_COMPONENT.parameters)
     for unsupported in ("oneOf", "anyOf", "allOf", "$ref", "$defs"):
         assert unsupported not in dumped
-    # The description says which fields belong to which layout.
-    for key, shape in PROPS_SHAPE.items():
-        assert f"{key}: {shape}" in RENDER_COMPONENT.description
+    with pytest.raises(ComponentPropsError) as refused:
+        validate_props("stat_tiles", {"tiles": "nope"})
+    assert PROPS_SHAPE["stat_tiles"] in str(refused.value)
 
 
 def test_render_component_is_not_asked_for_a_single_figure() -> None:
@@ -1788,7 +1814,8 @@ def test_render_component_is_not_asked_for_a_single_figure() -> None:
 
 
 def test_render_component_stays_small() -> None:
-    """Sent with every request of every agent."""
+    """Sent with every step of every agent: a one-line catalogue and an
+    untyped `props`, even with 24 layouts (agent-control spec §7)."""
     size = len(RENDER_COMPONENT.description) + len(json.dumps(RENDER_COMPONENT.parameters))
     assert size < 2000, size
 
@@ -1926,9 +1953,14 @@ async def test_render_component_takes_the_shapes_models_send(app_session: Any) -
     assert table.rendered_component is not None
     assert table.rendered_component["props"] == {
         "title": "",
-        "columns": [{"key": "Agent", "label": "Agent"}, {"key": "Runs", "label": "Runs"}],
+        "columns": [
+            {"key": "Agent", "label": "Agent", "align": "left", "format": "text"},
+            {"key": "Runs", "label": "Runs", "align": "left", "format": "text"},
+        ],
         "rows": [{"Agent": "Sales", "Runs": "3"}, {"Agent": "Ops", "Runs": "5"}],
         "caption": None,
+        "sortable": True,
+        "row_tones": [],
     }
     assert table.output == "Rendered the 'data_table' card for the human."
 
@@ -3150,3 +3182,194 @@ def test_propose_agent_asks_for_a_full_mission_and_a_run_text() -> None:
     assert "Not a copy of the mission" in step["taskText"]["description"]
     assert "Pass taskText with it" in props["schedule"]["description"]
     assert "Pass taskText with it" in props["eventType"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_an_image_shows_only_a_file_of_its_own_task(app_session: Any) -> None:
+    """`image.file_id` must name a file a run of THIS task wrote: another
+    task's output, or an id that names nothing, is refused like bad props."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task = await _dept_agent_task(db, tenant)
+        other_task = m.Task(
+            tenant_id=tenant,
+            department_id=task.department_id,
+            assigned_agent_id=agent.id,
+            title="Anderes",
+            state="in_progress",
+        )
+        db.add(other_task)
+        await db.flush()
+        mine = m.AgentRun(tenant_id=tenant, agent_id=agent.id, task_id=task.id, context={})
+        theirs = m.AgentRun(tenant_id=tenant, agent_id=agent.id, task_id=other_task.id, context={})
+        db.add_all([mine, theirs])
+        await db.flush()
+
+        def attachment(owner: m.AgentRun) -> m.FileAttachment:
+            return m.FileAttachment(
+                tenant_id=tenant,
+                owner_type="agent_run",
+                owner_id=owner.id,
+                bucket_key=f"k/{uuid.uuid4()}",
+                filename="chart.png",
+                content_type="image/png",
+                size_bytes=3,
+                is_image=True,
+            )
+
+        own_file, foreign_file = attachment(mine), attachment(theirs)
+        db.add_all([own_file, foreign_file])
+        await db.flush()
+
+        async def render(file_id: str) -> ControlOutcome:
+            outcome = await execute_control_tool(
+                db,
+                tenant_id=tenant,
+                agent=agent,
+                task=task,
+                tc=ToolCall(
+                    id="c1",
+                    name="render_component",
+                    arguments={"component_key": "image", "props": {"file_id": file_id}},
+                ),
+                decision=Decision(Effect.ALLOW),
+                assigned_skills=[],
+                active_skills=[],
+                mcp_conn=None,
+                originating_operator=None,
+            )
+            assert outcome is not None
+            return outcome
+
+        ok = await render(str(own_file.id))
+        assert ok.rendered_component is not None
+        for refused in (str(foreign_file.id), str(uuid.uuid4())):
+            outcome = await render(refused)
+            assert outcome.output.startswith("ERROR"), outcome.output
+            assert outcome.rendered_component is None
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_schedule_says_the_agents_webhook_stays_active(
+    app_session: Any,
+) -> None:
+    """Two kinds of start for one agent are never silent: proposing a
+    schedule for an agent whose webhook is on says that the webhook stays on,
+    and asks whether to switch it off."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        worker = m.Agent(tenant_id=tenant, department_id=assistant.department_id, name="Rep")
+        db.add(worker)
+        await db.flush()
+        db.add(
+            m.Trigger(
+                tenant_id=tenant, agent_id=worker.id, kind="webhook", task_text="t",
+                webhook_token=uuid.uuid4().hex, enabled=True,
+            )
+        )  # fmt: skip
+        await db.flush()
+        operation = {
+            "operation_type": "trigger.create",
+            "payload": {
+                "agentId": str(worker.id),
+                "kind": "cron",
+                "taskText": "Jeden Morgen",
+                "cronExpression": "0 8 * * *",
+            },
+        }
+        outcome = await _propose(db, tenant, assistant, task, operation)
+        assert outcome.output.startswith("Proposal created"), outcome.output
+        assert "alsoActive: webhook" in outcome.output
+        assert "Achtung: der Webhook bleibt aktiv \u2013 soll ich ihn abschalten?" in outcome.output
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_schedule_says_nothing_of_a_switched_off_webhook(
+    app_session: Any,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        worker = m.Agent(tenant_id=tenant, department_id=assistant.department_id, name="Rep")
+        db.add(worker)
+        await db.flush()
+        db.add(
+            m.Trigger(
+                tenant_id=tenant, agent_id=worker.id, kind="webhook", task_text="t",
+                webhook_token=uuid.uuid4().hex, enabled=False,
+            )
+        )  # fmt: skip
+        await db.flush()
+        operation = {
+            "operation_type": "trigger.create",
+            "payload": {
+                "agentId": str(worker.id),
+                "kind": "cron",
+                "taskText": "Jeden Morgen",
+                "cronExpression": "0 8 * * *",
+            },
+        }
+        outcome = await _propose(db, tenant, assistant, task, operation)
+        assert outcome.output.startswith("Proposal created"), outcome.output
+        assert "alsoActive" not in outcome.output
+
+
+@pytest.mark.asyncio
+async def test_an_image_shows_a_file_attached_in_its_own_tasks_chat_only(
+    app_session: Any,
+) -> None:
+    """A chat attachment (`owner_type="chat_message"`, owned by the session or
+    by one of its messages) is shown when the session is this task's; the same
+    kind of file in another task's chat is refused."""
+    from oc8.agent.control_tools import _task_owns_file
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task = await _dept_agent_task(db, tenant)
+        other_task = m.Task(
+            tenant_id=tenant, department_id=task.department_id,
+            assigned_agent_id=agent.id, title="Anderes", state="in_progress",
+        )  # fmt: skip
+        db.add(other_task)
+        await db.flush()
+        member = uuid.uuid4()
+        mine = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=member, task_id=task.id)
+        theirs = m.ChatSession(
+            tenant_id=tenant, agent_id=agent.id, member_id=member, task_id=other_task.id
+        )
+        db.add_all([mine, theirs])
+        await db.flush()
+        my_message = m.ChatMessage(tenant_id=tenant, session_id=mine.id, role="user", content="x")
+        their_message = m.ChatMessage(
+            tenant_id=tenant, session_id=theirs.id, role="user", content="x"
+        )
+        db.add_all([my_message, their_message])
+        await db.flush()
+
+        def attachment(owner_id: uuid.UUID) -> m.FileAttachment:
+            return m.FileAttachment(
+                tenant_id=tenant, owner_type="chat_message", owner_id=owner_id,
+                bucket_key=f"k/{uuid.uuid4()}", filename="foto.png",
+                content_type="image/png", size_bytes=3, is_image=True,
+            )  # fmt: skip
+
+        files = {
+            "own session": attachment(mine.id),
+            "own message": attachment(my_message.id),
+            "other session": attachment(theirs.id),
+            "other message": attachment(their_message.id),
+        }
+        db.add_all(files.values())
+        await db.flush()
+
+        owned = {
+            name: await _task_owns_file(db, tenant_id=tenant, task=task, file_id=str(row.id))
+            for name, row in files.items()
+        }
+        assert owned == {
+            "own session": True,
+            "own message": True,
+            "other session": False,
+            "other message": False,
+        }

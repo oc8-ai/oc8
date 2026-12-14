@@ -651,3 +651,69 @@ async def test_title_searches_take_wildcards_literally(app_session: AppSessionFa
         assert [c.id for c in chats] == [literal.id]
         found = await RESOLVERS["responsibility"].search(db, w.emp, "l_a", 5)
         assert [r.id for r in found] == [snake.id]
+
+
+# --- skills and flows, for the composer's @ (agent-control spec §7)
+
+
+async def _skill_and_flow(db: AsyncSession, tenant: uuid.UUID) -> tuple[m.Skill, m.Flow]:
+    skill = m.Skill(
+        tenant_id=tenant, name="Ticket triage", category="Support", description="Sort tickets"
+    )
+    flow = m.Flow(tenant_id=tenant, name="Onboarding flow")
+    db.add_all([skill, flow])
+    await db.flush()
+    version = m.FlowVersion(
+        tenant_id=tenant,
+        flow_id=flow.id,
+        semver="1.0.0",
+        spec={"id": "onboarding", "stages": [{"id": "kickoff"}, {"id": "contract"}]},
+        artifact_hash=b"x",
+    )
+    db.add(version)
+    await db.flush()
+    flow.current_version_id = version.id
+    await db.flush()
+    return skill, flow
+
+
+async def test_skill_and_flow_refs_need_the_tenant_wide_view(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        skill, flow = await _skill_and_flow(db, tenant)
+        assert {"skill", "flow"} <= set(RESOLVERS)
+        # An operator holds skill:view and flow:view tenant-wide.
+        assert await _ids(db, w.ops, "skill", str(skill.id)) == [str(skill.id)]
+        assert await _ids(db, w.ops, "flow", str(flow.id)) == [str(flow.id)]
+        assert "Sort tickets" in await _summary(db, w.ops, "skill", str(skill.id))
+        flow_text = await _summary(db, w.ops, "flow", str(flow.id))
+        assert "kickoff" in flow_text and "contract" in flow_text
+        assert [s.id for s in await RESOLVERS["skill"].search(db, w.ops, "triage", 5)] == [skill.id]
+        assert [f.id for f in await RESOLVERS["flow"].search(db, w.ops, "onboard", 5)] == [flow.id]
+        # A plain member holds neither: refused before any load, never searched.
+        for kind, ref_id in (("skill", skill.id), ("flow", flow.id)):
+            with patch.object(RESOLVERS[kind], "load", side_effect=AssertionError("loaded")):
+                assert await resolve_ref(db, viewer=w.sam, kind=kind, ref_id=str(ref_id)) is None
+            assert await RESOLVERS[kind].search(db, w.sam, "", 5) == []
+
+
+async def test_archived_and_foreign_skills_and_flows_are_dropped(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, foreign = uuid.uuid4(), uuid.uuid4()
+    async with app_session(foreign) as db:
+        other_skill, other_flow = await _skill_and_flow(db, foreign)
+        await db.commit()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        skill, flow = await _skill_and_flow(db, tenant)
+        skill.deleted_at = datetime.now(UTC)
+        flow.archived_at = datetime.now(UTC)
+        await db.flush()
+        assert await _ids(db, w.admin, "skill", str(skill.id), str(other_skill.id), "nope") == []
+        assert await _ids(db, w.admin, "flow", str(flow.id), str(other_flow.id)) == []
+        assert await RESOLVERS["skill"].search(db, w.admin, "", 5) == []
+        assert await RESOLVERS["flow"].search(db, w.admin, "", 5) == []

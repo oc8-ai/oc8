@@ -251,7 +251,7 @@ export function KbContentView({ kbId }: { kbId: string }) {
                     onClick={() => setSimilarChunkId(chunk.id)}
                     // `text-primary` (Electric Blue, identical in both themes),
                     // NOT `text-accent`: in this design system `--accent` is a
-                    // SURFACE token (#eef1f6 light / #141827 dark), so
+                    // SURFACE token (#edf1f8 light / #2e3440 dark), so
                     // `text-accent` painted this control near-black on the dark
                     // panel -- invisible on the live stack until it was measured.
                     className="mt-2 text-xs text-primary hover:underline"

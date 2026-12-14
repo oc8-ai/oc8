@@ -1,6 +1,7 @@
 // iOS Safari zooms into a focused field whose font-size is below 16px. Every
 // raw field a phone user types into carries `text-base md:text-sm` (the
-// ui/input convention): 16px on phones, unchanged on desktop. Reading the
+// ui/input convention): 16px on phones, unchanged on desktop -- or, the chat
+// composer, the chat's reading size `text-chat`. Reading the
 // source keeps this cheap; these components are heavy to render.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -25,9 +26,12 @@ describe("fields stay at 16px on phones", () => {
     const className = source.slice(start).match(/className=(?:\{cn\(\s*)?"([^"]*)"/);
     expect(className, "no className after the field").not.toBeNull();
     const classes = className![1].split(/\s+/);
+    expect(classes).not.toContain("text-sm");
+    // The chat composer types at the chat's reading size (`text-chat`, never
+    // under 14.5px; the global phone rule below lifts it to 16px there).
+    if (classes.includes("text-chat")) return;
     expect(classes).toContain("text-base");
     expect(classes).toContain("md:text-sm");
-    expect(classes).not.toContain("text-sm");
   });
 });
 

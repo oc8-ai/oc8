@@ -36,6 +36,7 @@ from oc8.notifications.service import prune_read_notifications
 from oc8.records.registry import prune_expired_links
 from oc8.runtime.reconcile import (
     close_abandoned_runs,
+    close_force_stopped_runs,
     recover_stranded_runs,
     release_stale_running_agents,
     wake_cancelled_parked_runs,
@@ -75,7 +76,8 @@ async def run_worker_startup() -> None:
 async def run_worker_housekeeping() -> None:
     """One tick of the run worker's timer. Order matters:
 
-    1. close runs whose executor stopped beating, freeing their agents;
+    1. close runs whose executor stopped beating, freeing their agents; then
+       force-stopped runs whose owner fell silent, sooner (`Stopp erzwingen`);
     2. free agents shown "running" whose run's process died before its commit;
     3. republish queued runs nothing will start -- after 1, so a run whose
        agent this tick freed is already a candidate;
@@ -121,6 +123,7 @@ async def run_worker_housekeeping() -> None:
     /workspace/output while the leg runs, so there is no output sweep here.
     """
     await _run("close_abandoned_runs", close_abandoned_runs)
+    await _run("close_force_stopped_runs", close_force_stopped_runs)
     await _run("release_stale_running_agents", release_stale_running_agents)
     await _run("recover_stranded_runs", recover_stranded_runs)
     await _run("wake_cancelled_parked_runs", wake_cancelled_parked_runs)

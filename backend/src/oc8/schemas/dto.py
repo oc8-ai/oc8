@@ -24,6 +24,12 @@ class AgentDTO(CamelModel):
     #: Hired while the tenant requires hire approval, and not yet decided:
     #: nothing may be published on top of what the approver sees.
     awaiting_hire_approval: bool = False
+    #: Nothing starts the agent automatically (`oc8.agents.pause.is_paused`).
+    #: Not the same as `status == "paused"`: a new agent's "stopped" reads as
+    #: paused there without being one.
+    paused: bool = False
+    #: Why: "manual" (a person paused it) or "budget" (only the budget lifts it).
+    pause_reason: str | None = None
     tools: list[str]
     last_action: str
     last_run: str
@@ -1783,6 +1789,19 @@ class RunDTO(CamelModel):
     #: departmentId, agentId}` (oc8.connections.tool_denied). The chat and the
     #: run history say which tool and where an admin allows it.
     tool_denied: dict[str, Any] | None = None
+    #: A stop asked of the run while it is still going (`Wird gestoppt …`):
+    #: when (the run_cancellation row), and whether it was forced. None once
+    #: the run has ended, and for a run nobody stopped.
+    stop_requested_at: str | None = None
+    force_requested: bool = False
+
+
+class StoppedRunDTO(RunDTO):
+    """What `POST /runs/{id}/cancel` answers: the run as it is now, and whether
+    it is still on its way to its end (`Wird gestoppt …`) -- false once it has
+    ended, as a stop of a parked or ownerless run may do at once."""
+
+    stopping: bool
 
 
 class RunSummaryDTO(CamelModel):
@@ -1817,6 +1836,9 @@ class ActiveRunDTO(CamelModel):
     run_id: str
     reply_to_id: str | None = None
     state: str
+    #: A stop asked of it (`Wird gestoppt …`), as on `RunDTO`.
+    stop_requested_at: str | None = None
+    force_requested: bool = False
 
 
 class ContextRefViewDTO(CamelModel):
@@ -2962,6 +2984,10 @@ class LiveRunDTO(CamelModel):
     #: The cards the run rendered (`context["rendered_components"]`), so they
     #: outlive the live socket. Always empty for a `redacted` run.
     rendered_components: list[RenderedComponentDTO] = []
+    #: A stop asked of the run while it is still going (`Wird gestoppt …`),
+    #: as on `RunDTO`.
+    stop_requested_at: str | None = None
+    force_requested: bool = False
 
 
 class LiveItemDTO(CamelModel):
@@ -3151,7 +3177,7 @@ class AgentBatchDTO(CamelModel):
 
 class AgentBatchesDTO(CamelModel):
     available: bool
-    unavailable_reason: Literal["runtime", "unpublished"] | None = None
+    unavailable_reason: Literal["runtime", "unpublished", "paused"] | None = None
     may_start: bool
     batches: list[AgentBatchDTO]
 

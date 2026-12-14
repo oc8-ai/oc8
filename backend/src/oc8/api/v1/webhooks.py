@@ -18,6 +18,8 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from oc8 import models as m
+from oc8.agents.pause import AGENT_PAUSED, is_paused
 from oc8.api.deps import unguarded
 from oc8.db.session import tenant_session
 from oc8.tenants.activity import TenantInactive, tenant_may_run
@@ -73,6 +75,11 @@ async def ingest_webhook(token: str, request: Request) -> dict[str, str]:
                 ) from None
             if fired:
                 return {"status": "accepted"}
+            agent = await db.get(m.Agent, trigger.agent_id)
+            if trigger.enabled and agent is not None and is_paused(agent):
+                # Its agent is paused: received, and deliberately not run. A
+                # 2xx, so the caller does not retry it into a backlog.
+                return {"status": "skipped", "reason": AGENT_PAUSED}
         # Its agent is archived or gone, and fire_trigger disabled the trigger.
         # Leaving the session cleanly commits that before the 404 below; raising
         # inside it would roll it back and leave the webhook live.

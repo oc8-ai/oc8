@@ -1,5 +1,5 @@
 import { Check, Pencil, X } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -15,12 +15,15 @@ export function InlineRename({
   disabled,
   label,
   headingClassName,
+  editHint,
 }: {
   value: string;
   onSave: (name: string) => Promise<unknown>;
   disabled?: boolean;
   label: string;
   headingClassName?: string;
+  /** Shown beside the field while editing, e.g. when the new name applies. */
+  editHint?: ReactNode;
 }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
@@ -94,6 +97,7 @@ export function InlineRename({
         >
           <X className="h-4 w-4" />
         </button>
+        {editHint}
       </div>
     );
   }

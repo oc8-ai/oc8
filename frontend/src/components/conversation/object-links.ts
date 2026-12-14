@@ -9,6 +9,8 @@ export const OBJECT_KINDS = [
   "knowledge_base",
   "data_source",
   "file",
+  "skill",
+  "flow",
 ] as const;
 
 export function objectHref(kind: string, id: string): string | null {
@@ -27,6 +29,10 @@ export function objectHref(kind: string, id: string): string | null {
       return `/activity?run=${safe}`;
     case "chat_session":
       return `/copilot?session=${safe}`;
+    case "skill":
+      return "/skills";
+    case "flow":
+      return "/flows";
     default:
       return null;
   }

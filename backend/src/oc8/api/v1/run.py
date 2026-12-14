@@ -29,14 +29,20 @@ from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
 from oc8.departments.repo import is_private_to
-from oc8.runtime.cancellation import record_operator_cancel
+from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
 from oc8.runtime.intake import enqueue_run, publish_run
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import step_timing_dto
-from oc8.schemas.dto import RunDTO, RunSummaryDTO, WorkspaceFileDTO, WorkspaceFilesDTO
+from oc8.schemas.dto import (
+    RunDTO,
+    RunSummaryDTO,
+    StoppedRunDTO,
+    WorkspaceFileDTO,
+    WorkspaceFilesDTO,
+)
 from oc8.schemas.paging import Page
-from oc8.schemas.requests import RunAgentRequest
+from oc8.schemas.requests import RunAgentRequest, StopRunRequest
 
 router = APIRouter()
 _SPILL_BASENAME = re.compile(r"^step-\d+-.*\.txt$")
@@ -464,7 +470,12 @@ async def list_workspace_files(
 async def get_run(run_id: uuid.UUID, request: Request, db: DbSession, actor: _RunViewer) -> RunDTO:
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
     run_row = await _reachable_run(db, reach, actor, run_id)
-    return run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
+    dto = run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
+    if RunState(run_row.state) in TERMINAL:
+        return dto
+    # A stop on its way survives a reload and shows to every viewer.
+    stops = await stop_requests(db, [run_row.id])
+    return dto.model_copy(update=stop_fields(stops.get(run_row.id)))
 
 
 @router.post("/runs/{run_id}/answer", response_model=RunDTO)
@@ -566,13 +577,14 @@ async def message_run(
     return {"status": "queued"}
 
 
-@router.post("/runs/{run_id}/cancel", response_model=RunDTO)
+@router.post("/runs/{run_id}/cancel", response_model=StoppedRunDTO)
 async def cancel_run(
     run_id: uuid.UUID,
     request: Request,
     db: DbSession,
     actor: _RunController,
-) -> RunDTO:
+    body: StopRunRequest | None = None,
+) -> StoppedRunDTO:
     """Cancel a run cooperatively (§7.2, Paperclip A5). Records the operator's
     intent as a run_cancellation row; the executor (the sole agent_run.state
     mutator) applies it. This is deliberately NOT synchronous, so the returned
@@ -582,13 +594,17 @@ async def cancel_run(
     - running -> stopped at the next step boundary, before the next LLM call.
     - waiting_for_approval -> the cards it waits on are expired and the run is
       re-queued, so it is skipped before start like a queued one.
-    - waiting_for_input -> a suspended run is not looping, so the cancel is
-      recorded and honored only when the run is next resumed (via /answer),
-      which re-queues it into the before-start check. Until then the run stays
-      suspended and its agent stays occupied.
+    - waiting_for_input -> the same: its open questions are closed (nobody
+      will answer them now) and the run is re-queued, so the before-start
+      check ends it and frees its agent.
 
-    Callers must therefore inspect the returned `state` (and poll) rather than
-    assume a 200 means the run has already stopped.
+    `force` (optional body, `Stopp erzwingen`; the same permission): the
+    executor that owns the run aborts the model or tool call in flight within
+    about a second instead of waiting for the next step boundary; a run
+    nothing owns any more (its heartbeat silent) is closed here at once.
+
+    Callers must therefore inspect the returned `state` and `stopping` (and
+    poll) rather than assume a 200 means the run has already stopped.
 
     409 if the run is already terminal; 404 if missing, cross-tenant (RLS), or
     a run of an agent the caller may not see.
@@ -611,13 +627,25 @@ async def cancel_run(
 
     # The same unlocked run_cancellation row the chat's Stop writes; see
     # oc8.runtime.cancellation.
-    await record_operator_cancel(db, run=run_row, principal=principal, actor_id=actor.member.id)
-    # A parked run was re-queued by the cancel: report that state, read back
-    # while the tenant binding of this transaction still holds.
+    await record_operator_cancel(
+        db,
+        run=run_row,
+        principal=principal,
+        actor_id=actor.member.id,
+        force=body is not None and body.force,
+    )
+    # A parked run was re-queued by the cancel, an ownerless forced one ended:
+    # report that state, read back while the tenant binding of this
+    # transaction still holds.
     await db.refresh(run_row)
     dto = _stopped_dto(run_row) if private else run_to_dto(run_row)
+    stopping = RunState(run_row.state) not in TERMINAL
+    if stopping:
+        stops = await stop_requests(db, [run_row.id])
+        dto = dto.model_copy(update=stop_fields(stops.get(run_row.id)))
+    stopped = StoppedRunDTO(**dto.model_dump(), stopping=stopping)
     await db.commit()
-    return dto
+    return stopped
 
 
 def _stopped_dto(run: m.AgentRun) -> RunDTO:

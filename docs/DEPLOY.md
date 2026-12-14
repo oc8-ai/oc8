@@ -1058,13 +1058,35 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.69.1:** fixes only. **No migration**, no new environment
+- **Upgrading to 0.70.1:** fixes only. **No migration**, no new environment
   variables. Deciding a flow's approval card in My work no longer warns that an
   agent run could not be resumed (`resumed` is now `null` on a decision that
   parks no run), and a failed agent stage says why its run ended (the new
   `failure` and `lastAttemptFailure` fields on a run's stages). The Helm
-  `appVersion` changes to 0.69.1 (chart otherwise unchanged). The flow editor
+  `appVersion` changes to 0.70.1 (chart otherwise unchanged). The flow editor
   no longer asks for a trigger event: flows start by hand or through the API.
+- **Upgrading to 0.70.0:** a person controls an agent: pause it, stop a
+  run for good and switch its schedule or webhook on and off from its page.
+  **Migration 0175** adds `run_cancellation.force` (boolean, default false;
+  catalogue-only, no table rewrite); it follows 0.69.0's migration 0174 and
+  runs through the `migrate` service on the next `up`. A paused agent
+  (`agent.pause_reason = 'manual'`) is not started by a schedule (it moves on
+  without firing, `last_skip_reason = 'agent_paused'`, nothing caught up on
+  resume), a webhook, an event, a Copilot follow-up, a batch or a flow stage;
+  a person may still chat with it or run it by hand. A sub-task that finishes
+  while the lead that delegated it is paused leaves a reference to itself on
+  the lead's task (`task.payload.pending_wakeups`, the sub-run id only, at
+  most 50 per task); the lead's resume reads the result off the sub-run and
+  hands it over once. A forced stop has the
+  owning executor abort the call in flight (it waits up to about 5 s for a
+  statement in flight to finish) and closes a run nothing owns any more at
+  once; each executor polls its running runs for a forced stop every 2 s.
+  **No new environment variables.** The Helm chart becomes 0.23.0,
+  `appVersion` 0.70.0; its values are unchanged.
+  - **Rollback to 0.69.0 or earlier** needs no data repair: run
+    `alembic downgrade 0174` first (drops the column and keeps 0.69.0's
+    rule-suggestion tables). Earlier releases do not honour a person's pause:
+    schedules, webhooks and events start a paused agent again.
 - **Upgrading to 0.69.0:** oc8 suggests rules learned from approvals. When
   people keep approving the same held call of an agent, its editors see a
   suggestion ("Vorschlag aus deinen Freigaben") on the agent page, on the

@@ -29,6 +29,7 @@ import {
   useSetChatMode,
   useSetPins,
   useStopRun,
+  type StopRunAnswer,
   useTurnRun,
   runSteeringKey,
   withRunInput,
@@ -59,6 +60,7 @@ import { useWebChoice, useWebSearchAvailable } from "@/lib/web-search";
 import { useAgentAccessHint } from "@/lib/knowledge-connector-hooks";
 import { templateCandidates } from "@/lib/hooks-agent-templates";
 import { SourceAccessHintNotice } from "@/components/knowledge/source-access";
+import { StoppingNotice, useStopping } from "@/components/run-stop";
 import { cn } from "@/lib/utils";
 
 import { SidePanelProvider } from "@/edition/slots";
@@ -520,6 +522,17 @@ function ConversationBody(props: ConversationProps) {
     ? ([...conv.liveRunIds].reverse().find((id) => id !== pending?.runId) ?? null)
     : null;
   const { data: replySteering } = useRunSteering(replyRunId);
+  // After Stop: "Wird gestoppt …" until the answer has ended, then a forced
+  // stop once it takes too long. The newest running answer -- the reader's
+  // own, or for a read-only reader any -- and the server's record of a stop
+  // asked of it, so a reload keeps the notice.
+  const stopTarget = busy
+    ? (replyRunId ?? [...conv.liveRunIds].reverse().find((id) => id !== pending?.runId) ?? null)
+    : null;
+  const stopping = useStopping(
+    stopTarget,
+    conv.session?.activeRuns?.find((r) => r.runId === stopTarget)?.stopRequestedAt,
+  );
   const sendReplyInput = useSendRunInput(replyRunId);
   // Ruling R10: while a question is open the composer answers it, even when
   // another answer of the chat runs -- no steering, no queueing then.
@@ -1061,9 +1074,17 @@ function ConversationBody(props: ConversationProps) {
       props.onStopOverride();
       return;
     }
+    await stopAll(false);
+  }
+
+  async function stopAll(force: boolean) {
+    let onItsWay = false;
+    let targetAnswer: StopRunAnswer | undefined;
     for (const runId of conv.liveRunIds) {
       try {
-        await stopRun.mutateAsync(runId);
+        const answer = await stopRun.mutateAsync(force ? { runId, force } : runId);
+        if (!answer || answer.stopping !== false) onItsWay = true;
+        if (runId === stopTarget && answer) targetAnswer = answer;
       } catch (error) {
         // 409: it had already finished, which is what Stop wanted.
         if (error instanceof ApiError && error.status === 409) continue;
@@ -1074,6 +1095,9 @@ function ConversationBody(props: ConversationProps) {
           ),
         });
       }
+    }
+    if (onItsWay && stopTarget) {
+      stopping.stopped(stopTarget, targetAnswer ? { ...targetAnswer, stopping: true } : undefined);
     }
   }
 
@@ -1310,9 +1334,11 @@ function ConversationBody(props: ConversationProps) {
         data-testid="conversation-scroller"
         className={cn("min-h-0 flex-1 overflow-y-auto", full ? "px-4 py-6 md:px-6" : "px-3 py-4")}
       >
+        {/* The readable column: 50rem is ~720 px at the desktop's 90 % root
+            (spec §6), the composer below keeps the same width. */}
         <div
           ref={contentRef}
-          className={cn("mx-auto w-full max-w-[47.5rem]", full ? "space-y-6" : "space-y-4")}
+          className={cn("mx-auto w-full max-w-[50rem]", full ? "space-y-6" : "space-y-4")}
         >
           {hasOlder && onLoadOlder && !conv.isLoading && (
             <div className="flex justify-center">
@@ -1401,7 +1427,7 @@ function ConversationBody(props: ConversationProps) {
       <div
         ref={composerArea}
         className={cn(
-          "relative mx-auto w-full max-w-[47.5rem]",
+          "relative mx-auto w-full max-w-[50rem]",
           // Clear of the home indicator and, on iOS, the keyboard. With a phone's
           // keyboard open the shell zeroes --composer-pad (lib/mobile-shell.ts).
           full
@@ -1483,6 +1509,13 @@ function ConversationBody(props: ConversationProps) {
           agentItems={props.agentItems}
           onAddressAgent={props.onAddressAgent}
           target={
+            (stopping.stopping ? (
+              <StoppingNotice
+                forceable={stopping.forceable && !readOnly}
+                forcing={stopRun.isPending}
+                onForce={() => void stopAll(true)}
+              />
+            ) : undefined) ??
             props.composerTarget ??
             (steerReply && !queueReply ? (
               <span className="inline-flex items-center gap-1">

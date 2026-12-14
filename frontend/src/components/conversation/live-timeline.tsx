@@ -2,8 +2,9 @@
 // agent, with the agent's autonomous runs as turns and a composer that writes
 // to the run that is running right now.
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Bot, CalendarClock, Send, Square, User, Webhook, Zap } from "lucide-react";
+import { Bot, CalendarClock, PauseCircle, Send, Square, User, Webhook, Zap } from "lucide-react";
 
+import { StoppingNotice, useStopping, type StopAnswer } from "@/components/run-stop";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
@@ -167,7 +168,7 @@ function AppLink({ href, children }: { href: string; children: ReactNode }) {
 
 function LiveSkeleton() {
   return (
-    <div className="mx-auto w-full max-w-[47.5rem] space-y-6 p-6" aria-busy="true">
+    <div className="mx-auto w-full max-w-[50rem] space-y-6 p-6" aria-busy="true">
       {[0, 1, 2].map((i) => (
         <div key={i} className="space-y-2">
           <Skeleton className="h-3 w-1/4 rounded-md" />
@@ -182,10 +183,13 @@ export function LiveTimeline({
   agentId,
   departmentId,
   promptStarters,
+  paused = false,
 }: {
   agentId: string;
   departmentId: string | null;
   promptStarters: string[];
+  /** Paused: nothing starts the agent automatically, a person still may. */
+  paused?: boolean;
 }) {
   const t = useT();
   const frame = useFitViewport();
@@ -202,6 +206,7 @@ export function LiveTimeline({
   const { data: steering } = useRunSteering(running?.id ?? null);
   const sendInput = useSendRunInput(running?.id ?? null);
   const stopRun = useStopRun();
+  const stopping = useStopping(running?.id ?? null, running?.stopRequestedAt);
   const { target, route } = steeringTarget(running ? steering : undefined, t);
   const refused = error instanceof ApiError && error.status === 403;
 
@@ -273,37 +278,63 @@ export function LiveTimeline({
     );
   }
 
+  const stopFailed = (e: unknown) =>
+    setInputError(
+      e instanceof ApiError && e.status === 409
+        ? t("The run has already finished.", "Der Lauf ist schon fertig.")
+        : t(
+            "The run was not stopped. Try again.",
+            "Der Lauf wurde nicht gestoppt. Versuch es noch einmal.",
+          ),
+    );
+
   // Its own labelled Stop: the composer's icon Stop may be showing too,
-  // for one of the reader's chat runs.
+  // for one of the reader's chat runs. Once asked it says "Wird gestoppt …"
+  // (to every reader: the server keeps the request), and offers whoever may
+  // stop it to force the stop if the run is still going after a while.
   const stop =
-    running && steering?.mayWrite ? (
-      <button
-        type="button"
-        disabled={stopRun.isPending}
-        title={t(
-          "Stop the agent's running run at its next step",
-          "Den laufenden Lauf des Agenten beim nächsten Schritt stoppen",
-        )}
-        onClick={() => {
-          setInputError(null);
-          stopRun.mutate(running.id, {
-            onError: (e) =>
-              setInputError(
-                e instanceof ApiError && e.status === 409
-                  ? t("The run has already finished.", "Der Lauf ist schon fertig.")
-                  : t(
-                      "The run was not stopped. Try again.",
-                      "Der Lauf wurde nicht gestoppt. Versuch es noch einmal.",
-                    ),
-              ),
-          });
-        }}
-        className="inline-flex h-11 items-center gap-1.5 rounded-md border sm:h-9 border-border px-2.5 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        <Square className="size-3" aria-hidden />
-        {t("Stop run", "Lauf stoppen")}
-      </button>
+    running && (steering?.mayWrite || stopping.stopping) ? (
+      stopping.stopping ? (
+        <StoppingNotice
+          forceable={stopping.forceable && !!steering?.mayWrite}
+          forcing={stopRun.isPending}
+          onForce={() => {
+            setInputError(null);
+            stopRun.mutate({ runId: running.id, force: true }, { onError: stopFailed });
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          disabled={stopRun.isPending}
+          title={t(
+            "Stop the agent's running run at its next step",
+            "Den laufenden Lauf des Agenten beim nächsten Schritt stoppen",
+          )}
+          onClick={() => {
+            setInputError(null);
+            stopRun.mutate(running.id, {
+              onSuccess: (answer: StopAnswer | void) => stopping.stopped(running.id, answer),
+              onError: stopFailed,
+            });
+          }}
+          className="inline-flex h-11 items-center gap-1.5 rounded-md border sm:h-9 border-border px-2.5 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Square className="size-3" aria-hidden />
+          {t("Stop run", "Lauf stoppen")}
+        </button>
+      )
     ) : null;
+
+  const pausedHint = paused ? (
+    <p className="flex items-center gap-1.5 px-1 pb-1 text-xs text-muted-foreground">
+      <PauseCircle className="size-3.5 shrink-0" aria-hidden />
+      {t(
+        "Agent is paused — automatic starts are off",
+        "Agent ist pausiert — automatische Starts sind aus",
+      )}
+    </p>
+  ) : null;
 
   return (
     <div ref={frame.ref} style={frame.style} data-testid="live-frame" className={LIVE_FRAME}>
@@ -331,6 +362,7 @@ export function LiveTimeline({
           )
         }
         composerTrailing={stop}
+        composerAbove={pausedHint}
         sendWhileBusy={!!running && route}
         steeringRunId={running?.id ?? null}
         onSendOverride={(submit) => {

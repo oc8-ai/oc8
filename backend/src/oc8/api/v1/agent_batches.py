@@ -311,7 +311,9 @@ async def _one_dto(
     return dto
 
 
-async def _availability(db: DbSession, agent: m.Agent) -> Literal["runtime", "unpublished"] | None:
+async def _availability(
+    db: DbSession, agent: m.Agent
+) -> Literal["runtime", "unpublished", "paused"] | None:
     try:
         await driver._check_available(db, agent)
     except driver.BatchUnavailable as exc:

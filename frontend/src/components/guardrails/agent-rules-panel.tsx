@@ -7,6 +7,7 @@
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { ApplyBadge } from "@/components/apply-badge";
 import {
   RuleSuggestionBanner,
   type SuggestionOutcome,
@@ -141,6 +142,9 @@ export function AgentRulesPanel({ agentId, mayManage }: { agentId: string; mayMa
 
   return (
     <div className="space-y-3">
+      <div className="flex justify-end">
+        <ApplyBadge when="publish" />
+      </div>
       <WasDarfErSection
         value={value}
         onChange={setDraft}

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { ApplyBadge } from "@/components/apply-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -502,6 +503,7 @@ export function AgentTestsTab({ agentId, mayManage }: { agentId: string; mayMana
                 : t("Block publishing", "Veröffentlichen sperren")}
             </label>
           ))}
+          <ApplyBadge when="now" />
         </fieldset>
 
         {latestSuite && (

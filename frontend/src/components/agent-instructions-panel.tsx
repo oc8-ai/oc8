@@ -4,6 +4,7 @@ import { Paperclip, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { mostRecentSession } from "@/lib/chat-sessions";
 import { Panel } from "@/components/app-shell";
+import { ApplyBadge } from "@/components/apply-badge";
 import { describeSchedule } from "@/lib/describe-cron";
 import { useConfirm } from "@/hooks/use-confirm";
 import { api, MAX_ATTACHMENT_BYTES } from "@/lib/api";
@@ -440,6 +441,7 @@ export function AgentInstructionsPanel({
               {t("standing system prompt", "dauerhafter System-Prompt")}
             </div>
             <h3 className="mt-0.5 font-serif text-lg">{t("Instructions", "Anweisungen")}</h3>
+            <ApplyBadge when="publish" className="mt-1" />
           </div>
           {mayManage && (
             <div className="flex shrink-0 items-center gap-2">
@@ -538,7 +540,10 @@ export function AgentInstructionsPanel({
 
         <div className="mt-6 border-t border-border pt-4">
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-sm font-medium">{t("Attached files", "Angehängte Dateien")}</h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-sm font-medium">{t("Attached files", "Angehängte Dateien")}</h4>
+              <ApplyBadge when="now" />
+            </div>
             {mayManage && (
               <>
                 <input

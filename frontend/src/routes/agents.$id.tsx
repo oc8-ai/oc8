@@ -58,6 +58,7 @@ import {
   useDeleteAgentMemory,
   useUpdateAgentMemory,
   useDeleteAgentTrigger,
+  useUpdateAgentTrigger,
   isTerminalRunState,
   useKnowledgeBases,
   useRenameAgent,
@@ -125,7 +126,10 @@ import {
   type Supervisor,
 } from "@/lib/mock-data";
 import { type Skill } from "@/lib/skills";
+import { AgentPauseButton } from "@/components/agent-pause-button";
 import { AgentPublishBar } from "@/components/agent-publish-bar";
+import { ApplyBadge, type ApplyWhen } from "@/components/apply-badge";
+import { StoppingNotice, useStopping } from "@/components/run-stop";
 import { AgentVersionsTab } from "@/components/agent-versions-tab";
 import { AgentBatchTab } from "@/components/agent-batch-tab";
 import { AgentTestsTab } from "@/components/agent-tests-tab";
@@ -153,6 +157,8 @@ import {
   polledEventTabLabels,
 } from "@/components/polled-event-trigger";
 import { ScheduleEditor } from "@/components/schedule-editor";
+import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
+import { cronWords } from "@/components/conversation/cron-words";
 import { RunStateBadge } from "@/components/run-state-badge";
 import { StatCard } from "@/components/stat-card";
 import { formatMs } from "@/lib/format";
@@ -440,6 +446,7 @@ function AgentDetail() {
                   disabled={!mayManage}
                   label={t("Rename agent", "Agent umbenennen")}
                   headingClassName="truncate font-serif text-3xl"
+                  editHint={<ApplyBadge when="now" />}
                   onSave={(name) =>
                     renameAgent.mutateAsync(
                       { agentId: agent.id, name },
@@ -487,6 +494,7 @@ function AgentDetail() {
             ) : (
               <HeaderStatusPill agentId={agent.id} status={status} runId={runId} />
             )}
+            <AgentPauseButton agent={agent} mayManage={mayManage} />
             <DeleteAgentButton agent={agent} mayManage={mayManage} />
             <AgentStartActions
               agent={agent}
@@ -598,6 +606,7 @@ function AgentDetail() {
           agentId={agent.id}
           departmentId={agent.departmentId ?? null}
           promptStarters={agent.promptStarters ?? []}
+          paused={!!agent.paused}
         />
       )}
 
@@ -612,6 +621,7 @@ function AgentDetail() {
             <ConfigSectionHeader
               hint={t("agent identity", "Agenten-Identität")}
               title={t("Role", "Rolle")}
+              applies="publish"
             />
             <input
               defaultValue={agent.role}
@@ -630,7 +640,7 @@ function AgentDetail() {
             runtimeRef={agent.runtimeRef}
             mayManage={mayManage}
           />
-          <AgentTriggerPanel agent={agent} />
+          <AgentTriggerPanel agent={agent} mayManage={mayManage} />
           <div className="md:col-span-2">
             <AgentKnowledgeSection
               agentId={agent.id}
@@ -740,18 +750,30 @@ export function PrivateContentNotice({ inline = false }: { inline?: boolean }) {
 /** The Config tab's schedule / trigger panel. A personal agent's triggers
  *  (their task text) belong to its owner: anybody else gets the notice, never
  *  an editor that would save into a 404. */
-export function AgentTriggerPanel({ agent }: { agent: AgentDetailData }) {
+export function AgentTriggerPanel({
+  agent,
+  mayManage = true,
+}: {
+  agent: AgentDetailData;
+  mayManage?: boolean;
+}) {
   const t = useT();
   return (
     <Panel className="p-5">
       <ConfigSectionHeader
         hint={t("when this agent runs", "wann dieser Agent läuft")}
         title={t("Schedule / trigger", "Zeitplan / Auslöser")}
+        applies="now"
       />
       {agent.contentHidden ? (
         <PrivateContentNotice inline />
       ) : (
-        <TriggerEditor initial={agent.schedule} agentName={agent.name} agentId={agent.id} />
+        <TriggerEditor
+          initial={agent.schedule}
+          agentName={agent.name}
+          agentId={agent.id}
+          mayManage={mayManage}
+        />
       )}
     </Panel>
   );
@@ -992,7 +1014,8 @@ function AgentKnowledgeSection({
 
   return (
     <div className="space-y-3">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ApplyBadge when="recorded" />
         <button
           type="button"
           onClick={() => {
@@ -1285,6 +1308,7 @@ export function AgentSkillsTab({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h3 className="font-serif text-lg">{t("Assigned skills", "Zugewiesene Skills")}</h3>
+            <ApplyBadge when="recorded" className="mt-1" />
             <p className="mt-1 text-sm text-muted-foreground">
               {t(
                 `${agentName} is composed of a role plus the skills below. Each skill brings its own tools, knowledge and guardrails.`,
@@ -1621,6 +1645,7 @@ export function AssignedModelPanel({
       <ConfigSectionHeader
         hint={t("reasoning engine", "Denkmaschine")}
         title={t("Assigned LLM", "Zugewiesenes LLM")}
+        applies="publish"
       />
       {/* Third of the three surfaces the design's Global Constraints name for
           this badge (provider tile, models table row, agent detail). It sits
@@ -1892,6 +1917,7 @@ export function AgentConnectionsPanel({
         <ConfigSectionHeader
           hint={t("which systems it uses", "welche Systeme er nutzt")}
           title={heading}
+          applies="publish"
         />
         <p className="mt-1 text-sm text-muted-foreground">
           {t(
@@ -2104,6 +2130,8 @@ function SupervisorPanel({ agent }: { agent: AgentDetailData }) {
               {t("Who watches the thinking of", "Wer überwacht das Denken von")}{" "}
               <span style={{ color: agent.avatarColor }}>{agent.name}</span>?
             </h3>
+            {/* Not part of a version: the supervisor is its own setting. */}
+            <ApplyBadge when="now" className="mt-1" />
             <p className="mt-1 max-w-xl text-xs text-muted-foreground">
               {t(
                 "The team lead observes reasoning traces and daily behavior to prevent role drift — separate from human-in-the-loop approvals, which stay off-agent.",
@@ -2281,11 +2309,21 @@ function InterventionRow({
   );
 }
 
-function ConfigSectionHeader({ hint, title }: { hint: string; title: string }) {
+function ConfigSectionHeader({
+  hint,
+  title,
+  applies,
+}: {
+  hint: string;
+  title: string;
+  /** When a change here takes effect (agent control design §4). */
+  applies?: ApplyWhen;
+}) {
   return (
     <div>
       <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{hint}</div>
       <h3 className="mt-0.5 font-serif text-lg">{title}</h3>
+      {applies && <ApplyBadge when={applies} className="mt-1" />}
     </div>
   );
 }
@@ -2306,10 +2344,12 @@ export function TriggerEditor({
   initial,
   agentName,
   agentId,
+  mayManage = true,
 }: {
   initial: string;
   agentName: string;
   agentId: string;
+  mayManage?: boolean;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -2328,11 +2368,20 @@ export function TriggerEditor({
       tr.kind === "event" &&
       polledEvents.some((event) => event.source === tr.eventSource && event.type === tr.eventType),
   );
-  const [tab, setTab] = useState<string>(webhookTrigger ? "webhook" : "cron");
-
+  const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
+  const cronOn = !!cronTrigger?.enabled;
+  const webhookOn = !!webhookTrigger?.enabled;
+  // Opens on the first kind that is on, so an enabled schedule is never hidden
+  // behind the webhook tab; picked again once, when the triggers have loaded.
+  const firstTab = () =>
+    cronOn ? "cron" : webhookOn ? "webhook" : !cronTrigger && webhookTrigger ? "webhook" : "cron";
+  const [tab, setTab] = useState<string>(firstTab);
+  const opened = useRef(triggers !== undefined);
   useEffect(() => {
-    if (webhookTrigger) setTab("webhook");
-  }, [webhookTrigger?.id]);
+    if (opened.current || triggers === undefined) return;
+    opened.current = true;
+    setTab(firstTab());
+  }, [triggers]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (polledTrigger) setTab(eventTab(polledTrigger.eventSource, polledTrigger.eventType));
   }, [polledTrigger?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2355,8 +2404,25 @@ export function TriggerEditor({
         (!!row.credentialId || !!row.oauthConnectionId),
     );
 
+  const activeLine =
+    cronOn && webhookOn
+      ? t("Active: schedule + webhook", "Aktiv: Zeitplan + Webhook")
+      : cronOn
+        ? t("Active: schedule", "Aktiv: Zeitplan")
+        : webhookOn
+          ? t("Active: webhook", "Aktiv: Webhook")
+          : t("No automatic start", "Kein automatischer Start");
+  const dot = (
+    <span
+      data-testid="tab-dot"
+      aria-hidden
+      className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-primary align-middle"
+    />
+  );
+
   return (
     <div className="space-y-3">
+      <div className="text-xs text-muted-foreground">{activeLine}</div>
       <div className="flex flex-wrap gap-1.5">
         <button
           type="button"
@@ -2366,6 +2432,7 @@ export function TriggerEditor({
         >
           <Clock className="mr-1 inline h-3 w-3" />
           {t("Schedule", "Zeitplan")}
+          {cronOn && dot}
         </button>
         <button
           type="button"
@@ -2375,6 +2442,7 @@ export function TriggerEditor({
         >
           <Webhook className="mr-1 inline h-3 w-3" />
           {t("Webhook", "Webhook")}
+          {webhookOn && dot}
         </button>
       </div>
       {polledEvents.length > 0 && (
@@ -2432,9 +2500,19 @@ export function TriggerEditor({
           triggers={triggersOf(openEvent)}
         />
       ) : tab === "webhook" ? (
-        <WebhookTriggerPanel agentId={agentId} agentName={agentName} trigger={webhookTrigger} />
+        <WebhookTriggerPanel
+          agentId={agentId}
+          agentName={agentName}
+          trigger={webhookTrigger}
+          mayManage={mayManage}
+        />
       ) : (
-        <ScheduleEditor initial={initial} agentName={agentName} agentId={agentId} />
+        <ScheduleEditor
+          initial={initial}
+          agentName={agentName}
+          agentId={agentId}
+          mayManage={mayManage}
+        />
       )}
     </div>
   );
@@ -2449,17 +2527,100 @@ function WebhookTriggerPanel({
   agentId,
   agentName,
   trigger,
+  mayManage = true,
 }: {
   agentId: string;
   agentName: string;
   trigger: TriggerDTO | undefined;
+  mayManage?: boolean;
 }) {
   const t = useT();
+  const { data: triggers } = useAgentTriggers(agentId);
   const createTrigger = useCreateAgentTrigger();
+  const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
   const [copied, setCopied] = useState(false);
+  const [ask, setAsk] = useState<"create" | "enable" | null>(null);
+  const cron = triggers?.find((tr) => tr.kind === "cron");
 
-  function create() {
+  // A schedule that is on keeps firing unseen next to a new webhook: ask first.
+  function requestCreate() {
+    if (!mayManage) return;
+    if (cron?.enabled) setAsk("create");
+    else create();
+  }
+
+  function enableWebhook() {
+    if (!trigger) return;
+    updateTrigger.mutate(
+      { agentId, triggerId: trigger.id, enabled: true },
+      {
+        onError: (error: unknown) =>
+          toast.error(
+            t("Couldn't switch the webhook on", "Webhook konnte nicht eingeschaltet werden"),
+            { description: error instanceof Error ? error.message : String(error) },
+          ),
+      },
+    );
+  }
+
+  // Switching the webhook on next to a schedule that is on asks the same question.
+  function switchWebhook(enabled: boolean) {
+    if (!mayManage) return;
+    if (enabled && cron?.enabled) setAsk("enable");
+    else if (trigger) updateTrigger.mutate({ agentId, triggerId: trigger.id, enabled });
+  }
+
+  function answer(disableSchedule: boolean) {
+    const what = ask;
+    setAsk(null);
+    if (!mayManage || !what) return;
+    if (what === "create") {
+      create(disableSchedule ? cron?.id : undefined);
+    } else if (disableSchedule && cron) {
+      updateTrigger.mutate(
+        { agentId, triggerId: cron.id, enabled: false },
+        {
+          onSuccess: enableWebhook,
+          onError: () =>
+            toast.error(
+              t("Couldn't switch the schedule off", "Zeitplan konnte nicht abgeschaltet werden"),
+            ),
+        },
+      );
+    } else {
+      enableWebhook();
+    }
+  }
+
+  const askDialog = (
+    <TriggerAlsoRunsDialog
+      open={ask !== null}
+      message={t(
+        "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?",
+        "Dieser Agent läuft auch nach Zeitplan ({schedule}). Zeitplan behalten oder abschalten?",
+      ).replace("{schedule}", cronWords(cron?.cronExpression ?? "", t))}
+      disableLabel={t("Switch schedule off", "Zeitplan abschalten")}
+      onDisable={() => answer(true)}
+      onKeep={() => answer(false)}
+      onDismiss={() => setAsk(null)}
+    />
+  );
+
+  function create(disableCron?: string) {
+    if (disableCron) {
+      updateTrigger.mutate(
+        { agentId, triggerId: disableCron, enabled: false },
+        {
+          onSuccess: () => create(),
+          onError: () =>
+            toast.error(
+              t("Couldn't switch the schedule off", "Zeitplan konnte nicht abgeschaltet werden"),
+            ),
+        },
+      );
+      return;
+    }
     createTrigger.mutate(
       {
         agentId,
@@ -2478,7 +2639,7 @@ function WebhookTriggerPanel({
   }
 
   function remove() {
-    if (!trigger) return;
+    if (!trigger || !mayManage) return;
     deleteTrigger.mutate(
       { agentId, triggerId: trigger.id },
       {
@@ -2507,8 +2668,8 @@ function WebhookTriggerPanel({
         </p>
         <button
           type="button"
-          onClick={create}
-          disabled={createTrigger.isPending}
+          onClick={requestCreate}
+          disabled={createTrigger.isPending || !mayManage}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Webhook className="h-3.5 w-3.5" />
@@ -2516,6 +2677,7 @@ function WebhookTriggerPanel({
             ? t("Creating…", "Wird erstellt…")
             : t("Create webhook URL", "Webhook-URL erstellen")}
         </button>
+        {askDialog}
       </div>
     );
   }
@@ -2539,15 +2701,29 @@ function WebhookTriggerPanel({
           "Trage diese URL in die Webhook-/Automatisierungs-Konfiguration des externen Systems ein — z. B. Odoos Automation Rules → Send Webhook Notification.",
         )}
       </p>
-      <button
-        type="button"
-        onClick={remove}
-        disabled={deleteTrigger.isPending}
-        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
-      >
-        <Trash2 className="h-3 w-3" />
-        {t("Remove webhook", "Webhook entfernen")}
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
+          <Switch
+            checked={trigger.enabled}
+            disabled={updateTrigger.isPending || !mayManage}
+            aria-label={t("Webhook active", "Webhook aktiv")}
+            onCheckedChange={switchWebhook}
+          />
+          {trigger.enabled
+            ? t("Webhook is on", "Webhook ist an")
+            : t("Webhook is off", "Webhook ist aus")}
+        </label>
+        <button
+          type="button"
+          onClick={remove}
+          disabled={deleteTrigger.isPending || !mayManage}
+          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+        >
+          <Trash2 className="h-3 w-3" />
+          {t("Remove webhook", "Webhook entfernen")}
+        </button>
+      </div>
+      {askDialog}
       <TriggerOwner agentId={agentId} trigger={trigger} />
     </div>
   );
@@ -2869,12 +3045,11 @@ export function LiveLog({
   const cancelRun = useCancelRun(runId ?? "");
   // Cancel is cooperative (§7.2): a successful call doesn't flip `run.state`
   // itself, it only records intent -- the run stops at its next step
-  // boundary and `state` eventually reads "interrupted" on its own. Track
-  // "already asked" locally, keyed to THIS run, so the button disables
-  // right away instead of inviting a second click while waiting; a run
-  // change (new runId) clears it naturally since the comparison fails.
-  const [cancelledRunId, setCancelledRunId] = useState<string | null>(null);
-  const alreadyRequestedCancel = !!runId && cancelledRunId === runId;
+  // boundary and `state` eventually reads "interrupted" on its own. So the
+  // answer's `stopping` is kept, keyed to THIS run: the button gives way to
+  // "Wird gestoppt …" at once instead of inviting a second click, and to a
+  // forced stop once the run is still going a while later.
+  const stopping = useStopping(live ? runId : null, run.data?.stopRequestedAt);
 
   // Ticks the dot's color in step with StalenessNotice's own text below --
   // both read the same threshold, but each keeps its own clock so this
@@ -2918,13 +3093,30 @@ export function LiveLog({
             {stale && run.data && <StalenessNotice updatedAt={run.data.updatedAt} />}
           </div>
           <div className="flex items-center gap-2">
-            {live && (
+            {live && stopping.stopping && (
+              <StoppingNotice
+                forceable={stopping.forceable}
+                forcing={cancelRun.isPending}
+                onForce={() =>
+                  cancelRun.mutate(
+                    { force: true },
+                    {
+                      onError: () =>
+                        toast.error(
+                          t("Couldn't force the stop", "Stopp konnte nicht erzwungen werden"),
+                        ),
+                    },
+                  )
+                }
+              />
+            )}
+            {live && !stopping.stopping && (
               <button
                 type="button"
                 onClick={() =>
                   cancelRun.mutate(undefined, {
-                    onSuccess: () => {
-                      setCancelledRunId(runId);
+                    onSuccess: (answer) => {
+                      if (runId) stopping.stopped(runId, answer);
                       toast.success(t("Cancel requested", "Abbruch angefordert"), {
                         description: t(
                           "The run will stop at its next step boundary.",
@@ -2936,14 +3128,12 @@ export function LiveLog({
                       toast.error(t("Couldn't cancel run", "Lauf konnte nicht abgebrochen werden")),
                   })
                 }
-                disabled={cancelRun.isPending || alreadyRequestedCancel}
+                disabled={cancelRun.isPending}
                 title={t("Stop this run", "Diesen Lauf abbrechen")}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[color:var(--status-error)]/40 px-2.5 py-1.5 text-xs font-medium text-[color:var(--status-error)] transition hover:bg-[color:var(--status-error)]/10 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <StopCircle className="h-3.5 w-3.5" />
-                {alreadyRequestedCancel
-                  ? t("Cancelling…", "Wird abgebrochen…")
-                  : t("Stop", "Stoppen")}
+                {t("Stop", "Stoppen")}
               </button>
             )}
             <RunPinnedVersion

@@ -17,6 +17,7 @@ from oc8.chat.context.base import Viewer, viewer_for_member
 from oc8.chat.projects import pinned_refs_for_viewer
 from oc8.chat.service import active_runs_for_session, get_session, parked_session_question
 from oc8.modelrouter.levels import as_level
+from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
 from oc8.schemas.dto import ActiveRunDTO, ChatSessionDTO, ContextRefViewDTO, PendingQuestionDTO
 
 
@@ -26,6 +27,7 @@ def session_dto(
     active_runs: Sequence[m.AgentRun] = (),
     read_only: bool = False,
     pending_question: PendingQuestionDTO | None = None,
+    stops: Mapping[uuid.UUID, StopRequest] | None = None,
 ) -> ChatSessionDTO:
     return ChatSessionDTO(
         id=str(session.id),
@@ -40,6 +42,7 @@ def session_dto(
                 run_id=str(run.id),
                 reply_to_id=(run.context or {}).get("reply_to_message_id"),
                 state=run.state,
+                **stop_fields((stops or {}).get(run.id)),
             )
             for run in active_runs
         ],
@@ -103,6 +106,8 @@ async def session_detail(
         active_runs=runs,
         read_only=read_only,
         pending_question=None if read_only else await pending_question(db, runs),
+        # A stop on its way (`Wird gestoppt …`) survives a reload.
+        stops=await stop_requests(db, [r.id for r in runs]),
     )
     pins = await ref_views(db, viewer, list(session.pinned_refs or []))
     if read_only:

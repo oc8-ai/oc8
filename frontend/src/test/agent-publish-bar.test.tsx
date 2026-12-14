@@ -25,6 +25,7 @@ vi.mock("@/lib/governance-hooks", () => ({
 }));
 
 import { AgentPublishBar } from "@/components/agent-publish-bar";
+import { LanguageProvider } from "@/lib/i18n";
 
 function renderBar(ui: ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -76,6 +77,48 @@ describe("AgentPublishBar", () => {
     });
     renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
     expect(await screen.findByText(/2 unpublished changes/i)).toBeTruthy();
+  });
+
+  it("lists what changed, by name and each name once", async () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    try {
+      getMock.mockResolvedValue({
+        dirty: true,
+        changedFields: [
+          "definition.model_params",
+          "definition.web_search",
+          "guardrails",
+          "mission",
+          "narrowing.odoo",
+          "narrowing.email",
+          "model_config_id",
+          "runtime_ref",
+        ],
+        currentVersionNo: 3,
+      });
+      renderBar(
+        <LanguageProvider>
+          <AgentPublishBar agentId="ag-1" mayManage={true} />
+        </LanguageProvider>,
+      );
+      expect(
+        await screen.findByText(
+          "Geändert: Anweisungen, Modell, Modelleinstellungen, Websuche, Tools, Laufzeitumgebung, Regeln",
+        ),
+      ).toBeTruthy();
+    } finally {
+      window.localStorage.removeItem("oc8-lang");
+    }
+  });
+
+  it("names a field it has no label for by its key", async () => {
+    getMock.mockResolvedValue({
+      dirty: true,
+      changedFields: ["definition.something_new"],
+      currentVersionNo: 3,
+    });
+    renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+    expect(await screen.findByText("Changed: something_new")).toBeTruthy();
   });
 
   it("says one change in the singular", async () => {

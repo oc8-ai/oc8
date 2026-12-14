@@ -43,18 +43,21 @@ describe("RecordCard", () => {
 });
 
 describe("RunComponents", () => {
-  it("renders known components and nothing for unknown or prototype keys", () => {
+  it("renders known components and unknown or prototype keys as plain text", () => {
     const { container } = render(
       <RunComponents
         components={[
           { componentKey: "record_card", props: { title: "Known card" } },
-          { componentKey: "nope", props: {} },
+          { componentKey: "nope", props: { title: "From a newer server" } },
           { componentKey: "toString", props: {} },
         ]}
       />,
     );
     expect(screen.getByText("Known card")).toBeInTheDocument();
-    expect(container.firstElementChild?.children).toHaveLength(1);
+    expect(container.firstElementChild?.children).toHaveLength(3);
+    const fallbacks = container.querySelectorAll('[data-component="fallback"]');
+    expect([...fallbacks].map((f) => f.getAttribute("data-key"))).toEqual(["nope", "toString"]);
+    expect(screen.getByText("From a newer server")).toBeInTheDocument();
   });
 
   it("renders nothing for no components", () => {
