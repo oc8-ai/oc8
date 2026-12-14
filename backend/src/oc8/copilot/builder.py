@@ -19,8 +19,8 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Callable, Iterator
-from dataclasses import replace
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from sqlalchemy import Text, cast, func, literal, select
@@ -1050,6 +1050,119 @@ async def _lock_agent_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str)
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 
 
+@dataclass(frozen=True)
+class AppliedAgent:
+    """What one builder step list created: the agent, its board (when a step
+    made or handed it one), and the fixed notice codes for the person."""
+
+    agent_id: uuid.UUID
+    board_id: uuid.UUID | None
+    notices: list[str]
+
+
+class StepFailed(Exception):
+    """A step of `apply_agent_steps` refused; `step` is its stored index (the
+    create step for the publish), `__cause__` the refusal."""
+
+    def __init__(self, step: int) -> None:
+        super().__init__(f"builder step {step} failed")
+        self.step = step
+
+
+async def apply_agent_steps(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    steps: list[BuilderStep],
+    bases: Mapping[int, str | None],
+    applied_by_member: uuid.UUID | None,
+) -> AppliedAgent:
+    """Create one agent and apply its steps in `_apply_order`, with the ref
+    mapped to the created id, and publish it once as the person's own version.
+    The CALLER holds the savepoint and has decided the applier may; a refusal
+    raises `StepFailed` naming the step to blame."""
+    agent_ref = steps[_create_index(steps)].ref
+    assert agent_ref is not None  # `parse_builder_operations` requires it
+    refs: dict[str, uuid.UUID] = {}
+    board_id: uuid.UUID | None = None
+    failed_at = 0
+    published = False
+    notices: list[str] = []
+    order = _apply_order(steps)
+    # `agent.create`'s own rules land once the agent has its systems: after
+    # its last tool-access step, or right after it when it has none.
+    setup = [i for i, s in order if isinstance(s.operation, AgentCreate | AgentNarrowingSet)]
+    rules_after = setup[-1]
+    create_rules: RulesInput | None = None
+    try:
+        for index, step in order:
+            if isinstance(step.operation, TriggerCreate) and not published:
+                # The agent's first version, with everything but its
+                # triggers (`_apply_order` puts them last), before them.
+                failed_at = _create_index(steps)
+                await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
+                published = True
+            failed_at = index
+            await _check_board_base(db, step.operation, bases.get(index))
+            data, ref = resolve_step(builder_operation_data(step), refs)
+            if isinstance(step.operation, TriggerCreate):
+                try:
+                    async with db.begin_nested():
+                        await apply_operation(
+                            db,
+                            tenant_id=tenant_id,
+                            data=data,
+                            actor_member_id=applied_by_member,
+                            publish=False,
+                        )
+                except InvalidOperation as exc:
+                    if exc.reason != TRIGGER_NEEDS_LOGIN:
+                        raise
+                    # A brand-new agent has no fixed login yet, so a
+                    # trigger on a polled event cannot listen on one: the
+                    # agent is created without it, and the card tells the
+                    # person to pick the login and add the trigger.
+                    if TRIGGER_NEEDS_LOGIN not in notices:
+                        notices.append(TRIGGER_NEEDS_LOGIN)
+                continue
+            if isinstance(step.operation, AgentCreate):
+                create_rules = step.operation.guardrails
+                data.pop("guardrails", None)
+            created = await apply_operation(
+                db,
+                tenant_id=tenant_id,
+                data=data,
+                actor_member_id=applied_by_member,
+                publish=False,
+            )
+            if ref is not None:
+                if created is None:
+                    raise InvalidOperation()
+                refs[ref] = created
+            if index == rules_after and create_rules is not None:
+                failed_at = _create_index(steps)
+                new_agent = await db.get(m.Agent, refs[agent_ref])
+                if new_agent is None:
+                    raise InvalidOperation()
+                await add_new_agent_rules(
+                    db, new_agent, create_rules, actor_member_id=applied_by_member
+                )
+            if isinstance(step.operation, BoardCreate):
+                board_id = created
+            elif isinstance(step.operation, BoardUpdate):
+                board_id = step.operation.boardId
+        if not published:
+            failed_at = _create_index(steps)
+            await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
+    except (InvalidOperation, ValueError, SQLAlchemyError) as exc:
+        # ValueError covers BuilderInvalid from resolve_step and any service
+        # refusal that is not yet an InvalidOperation; SQLAlchemyError a step
+        # the database refused. The caller's savepoint is gone either way.
+        raise StepFailed(failed_at) from exc
+    # `load_steps` admits one agent ref, defined by the create step.
+    return AppliedAgent(agent_id=refs[agent_ref], board_id=board_id, notices=notices)
+
+
 async def apply_builder_proposal(
     db: AsyncSession,
     *,
@@ -1109,93 +1222,29 @@ async def apply_builder_proposal(
         await _check_board_specs(proposal.tenant_id, steps, board_only=False)
     except BuilderInvalid as refused:
         raise await _remember(db, proposal, refused) from None
-    agent_ref = steps[_create_index(steps)].ref
-    assert agent_ref is not None  # `parse_builder_operations` requires it
     # The applier owns any trigger a step creates, as on a plain Copilot
     # proposal (`apply_proposal` passes its actor the same way).
     applied_by_member = await _member_id(db, tenant_id=proposal.tenant_id, subject=applied_by)
     bases = await _board_bases(db, proposal)
-    refs: dict[str, uuid.UUID] = {}
-    board_id: uuid.UUID | None = None
-    failed_at = 0
-    published = False
-    notices: list[str] = []
-    order = _apply_order(steps)
-    # `agent.create`'s own rules land once the agent has its systems: after
-    # its last tool-access step, or right after it when it has none.
-    setup = [i for i, s in order if isinstance(s.operation, AgentCreate | AgentNarrowingSet)]
-    rules_after = setup[-1]
-    create_rules: RulesInput | None = None
     try:
         async with db.begin_nested():
-            for index, step in order:
-                if isinstance(step.operation, TriggerCreate) and not published:
-                    # The agent's first version, with everything but its
-                    # triggers (`_apply_order` puts them last), before them.
-                    failed_at = _create_index(steps)
-                    await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
-                    published = True
-                failed_at = index
-                await _check_board_base(db, step.operation, bases.get(index))
-                data, ref = resolve_step(builder_operation_data(step), refs)
-                if isinstance(step.operation, TriggerCreate):
-                    try:
-                        async with db.begin_nested():
-                            await apply_operation(
-                                db,
-                                tenant_id=proposal.tenant_id,
-                                data=data,
-                                actor_member_id=applied_by_member,
-                                publish=False,
-                            )
-                    except InvalidOperation as exc:
-                        if exc.reason != TRIGGER_NEEDS_LOGIN:
-                            raise
-                        # A brand-new agent has no fixed login yet, so a
-                        # trigger on a polled event cannot listen on one: the
-                        # agent is created without it, and the card tells the
-                        # person to pick the login and add the trigger.
-                        if TRIGGER_NEEDS_LOGIN not in notices:
-                            notices.append(TRIGGER_NEEDS_LOGIN)
-                    continue
-                if isinstance(step.operation, AgentCreate):
-                    create_rules = step.operation.guardrails
-                    data.pop("guardrails", None)
-                created = await apply_operation(
-                    db,
-                    tenant_id=proposal.tenant_id,
-                    data=data,
-                    actor_member_id=applied_by_member,
-                    publish=False,
-                )
-                if ref is not None:
-                    if created is None:
-                        raise InvalidOperation()
-                    refs[ref] = created
-                if index == rules_after and create_rules is not None:
-                    failed_at = _create_index(steps)
-                    new_agent = await db.get(m.Agent, refs[agent_ref])
-                    if new_agent is None:
-                        raise InvalidOperation()
-                    await add_new_agent_rules(
-                        db, new_agent, create_rules, actor_member_id=applied_by_member
-                    )
-                if isinstance(step.operation, BoardCreate):
-                    board_id = created
-                elif isinstance(step.operation, BoardUpdate):
-                    board_id = step.operation.boardId
-            if not published:
-                failed_at = _create_index(steps)
-                await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
-    except (InvalidOperation, ValueError, SQLAlchemyError) as exc:
-        # ValueError covers BuilderInvalid from resolve_step and any service
-        # refusal that is not yet an InvalidOperation; SQLAlchemyError a step
-        # the database refused. The savepoint is gone either way.
-        reason = exc.reason if isinstance(exc, InvalidOperation) else None
-        failed = await _remember(db, proposal, BuilderInvalid("step_failed", failed_at), reason)
+            applied = await apply_agent_steps(
+                db,
+                tenant_id=proposal.tenant_id,
+                steps=steps,
+                bases=bases,
+                applied_by_member=applied_by_member,
+            )
+    except StepFailed as exc:
+        cause = exc.__cause__
+        reason = cause.reason if isinstance(cause, InvalidOperation) else None
+        failed = await _remember(db, proposal, BuilderInvalid("step_failed", exc.step), reason)
+        raise failed from cause
+    except SQLAlchemyError as exc:
+        # The savepoint itself refused on release: the publish to blame.
+        failed = await _remember(db, proposal, BuilderInvalid("step_failed", _create_index(steps)))
         raise failed from exc
-    # `load_steps` admits one agent ref, defined by the create step.
-    agent_id = refs[agent_ref]
+    agent_id, board_id, notices = applied.agent_id, applied.board_id, applied.notices
     agent = await db.get(m.Agent, agent_id)
     if agent is not None and agent.status == "pending_approval":
         # The tenant's hire gate held the new agent (`apply_operation` read the

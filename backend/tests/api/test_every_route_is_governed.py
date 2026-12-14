@@ -303,6 +303,11 @@ _CHAT_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/copilot/builder/{}"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/apply"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/request"): "agent:view",
+    # A Copilot solution's card and the flow draft it leaves for the editor:
+    # owner-only in the route; the draft also needs the right to edit flows.
+    ("GET", "/api/v1/copilot/solutions/{}"): "copilot:use",
+    ("POST", "/api/v1/copilot/solutions/{}/apply"): "copilot:use",
+    ("GET", "/api/v1/copilot/flow-drafts/{}"): "flow:manage",
     # A member decides, restores and edits their own Copilot notes (owner-
     # only in the route: another member's note is 404).
     ("POST", "/api/v1/copilot/notes/{}/accept"): "agent:view",

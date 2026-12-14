@@ -1,0 +1,262 @@
+"""`/copilot/solutions/*` and `/copilot/flow-drafts/*` -- the solution card's
+routes and the flow draft the editor opens (`oc8.copilot.solutions`).
+
+All of it is the chat owner's alone: for anybody else a solution does not
+exist (404). Apply is the person's own decision, part by part, as far as their
+own permissions reach; the flow draft is never published here -- the editor
+loads it (`flow:manage`) and the person publishes it there. Everything expires
+with the proposal, seven days after it was made."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from typing import Annotated, Final
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.api.deps import DbSession, require_departmental, require_permission
+from oc8.authz.authority import authority_for_principal
+from oc8.authz.permissions import AGENT, COPILOT_USE, FLOW, MANAGE, VIEW, perm
+from oc8.authz.scope import HumanActor
+from oc8.copilot.builder import expire_if_due
+from oc8.copilot.models import CopilotProposal
+from oc8.copilot.solutions import (
+    FLOW_PART,
+    SOLUTION_KIND,
+    STATE_REFUSALS,
+    Solution,
+    SolutionInvalid,
+    Verdict,
+    apply_solution,
+    flow_draft,
+    load_solution,
+    owned_by,
+    solution_verdicts,
+)
+from oc8.schemas.base import CamelModel
+from oc8.schemas.dto import (
+    FlowDraftDTO,
+    SolutionCreatedDTO,
+    SolutionDTO,
+    SolutionIssueDTO,
+    SolutionPartDTO,
+    SolutionSkippedDTO,
+)
+
+router = APIRouter()
+
+_Actor = Annotated[
+    HumanActor, Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=COPILOT_USE))
+]
+_NOT_FOUND: Final = "solution not found"
+_DRAFT_NOT_FOUND: Final = "flow draft not found"
+
+
+class ApplySolutionIn(CamelModel):
+    #: The part keys to apply; every part when left out.
+    include: list[str] | None = Field(default=None, max_length=64)
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(tz=dt.UTC)
+
+
+def _refused(exc: SolutionInvalid) -> HTTPException:
+    if exc.code == "not_found":
+        return HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
+    code = (
+        status.HTTP_409_CONFLICT
+        if exc.code in STATE_REFUSALS
+        else status.HTTP_422_UNPROCESSABLE_CONTENT
+    )
+    return HTTPException(
+        code,
+        {"error": f"solution:{exc.code}", "issues": [issue.as_json() for issue in exc.issues]},
+    )
+
+
+async def _owned(db: AsyncSession, actor: HumanActor, proposal_id: uuid.UUID) -> CopilotProposal:
+    """The caller's own solution, expired first when it is due; 404 for
+    anybody else's, another tenant's, or another kind of proposal."""
+    proposal = await db.get(CopilotProposal, proposal_id)
+    if (
+        proposal is None
+        or proposal.kind != SOLUTION_KIND
+        or proposal.tenant_id != actor.principal.tenant_id
+        or not await owned_by(db, proposal, actor.member)
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
+    if expire_if_due(proposal, now=_now()):
+        await db.flush()
+    return proposal
+
+
+async def _parts(
+    db: AsyncSession, solution: Solution, verdicts: dict[str, Verdict]
+) -> list[SolutionPartDTO]:
+    parts: list[SolutionPartDTO] = []
+
+    def part(key: str, title: str, detail: str, **extra: str | None) -> SolutionPartDTO:
+        verdict = verdicts[key]
+        return SolutionPartDTO(
+            key=key,
+            kind=verdict.kind,
+            title=title,
+            detail=detail,
+            department_id=str(verdict.department_id) if verdict.department_id else None,
+            department_name=verdict.department_name,
+            allowed=verdict.allowed,
+            needs=verdict.needs,
+            message=verdict.message,
+            depends_on=verdict.depends_on,
+            blocked_by=verdict.blocked_by,
+            **extra,
+        )
+
+    for department in solution.departments:
+        parts.append(part(department.key, department.operation.name, department.operation.goal))
+    for agent in solution.agents:
+        create = agent.create
+        parts.append(
+            part(agent.key, create.name, create.roleTitle, new_department=agent.new_department)
+        )
+    for change in solution.changes:
+        target = await db.get(m.Agent, change.agent_id)
+        parts.append(
+            part(change.key, target.name if target is not None else "", change.operation.type)
+        )
+    if solution.flow is not None:
+        spec = solution.flow.spec
+        stages = spec.get("stages")
+        parts.append(
+            part(
+                FLOW_PART,
+                str(spec.get("id") or ""),
+                f"{len(stages) if isinstance(stages, list) else 0} stages",
+            )
+        )
+    return parts
+
+
+async def _dto(
+    request: Request, db: AsyncSession, actor: HumanActor, proposal: CopilotProposal
+) -> SolutionDTO:
+    try:
+        solution = await load_solution(db, proposal)
+    except SolutionInvalid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND) from None
+    authority = await authority_for_principal(request, db, actor.principal)
+    verdicts = await solution_verdicts(db, solution, authority=authority, scope=actor.scope)
+    result = proposal.result or {}
+    applied = result.get("applied") if isinstance(result.get("applied"), dict) else None
+    stored_issues = result.get("issues")
+    issues = stored_issues if isinstance(stored_issues, list) else []
+    refusal = result.get("refusal")
+    failed_part = result.get("failedPart")
+    failed_step = result.get("failedStep")
+    failed_reason = result.get("failedReason")
+    return SolutionDTO(
+        id=str(proposal.id),
+        status=proposal.status,
+        session_id=str(proposal.session_id) if proposal.session_id else None,
+        summary=solution.summary,
+        rationale=solution.rationale,
+        expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
+        parts=await _parts(db, solution, verdicts),
+        may_apply=proposal.status == "draft" and any(v.allowed for v in verdicts.values()),
+        created=SolutionCreatedDTO(**applied["created"]) if applied else None,
+        skipped=[SolutionSkippedDTO(**entry) for entry in applied["skipped"]] if applied else [],
+        flow_draft_id=applied.get("flowDraftId") if applied else None,
+        refusal=refusal if isinstance(refusal, str) else None,
+        failed_part=failed_part if isinstance(failed_part, str) else None,
+        failed_step=failed_step if isinstance(failed_step, int) else None,
+        failed_reason=failed_reason if isinstance(failed_reason, str) else None,
+        issues=[SolutionIssueDTO(**issue) for issue in issues if isinstance(issue, dict)],
+    )
+
+
+@router.get(
+    "/copilot/solutions/{proposal_id}",
+    response_model=SolutionDTO,
+    dependencies=[Depends(require_permission(COPILOT_USE))],
+)
+async def get_solution(
+    request: Request, proposal_id: uuid.UUID, db: DbSession, actor: _Actor
+) -> SolutionDTO:
+    proposal = await _owned(db, actor, proposal_id)
+    dto = await _dto(request, db, actor, proposal)
+    await db.commit()  # keep a lazy expiry
+    return dto
+
+
+@router.post(
+    "/copilot/solutions/{proposal_id}/apply",
+    response_model=SolutionDTO,
+    dependencies=[Depends(require_permission(COPILOT_USE))],
+)
+async def apply_solution_route(
+    request: Request,
+    proposal_id: uuid.UUID,
+    db: DbSession,
+    actor: _Actor,
+    body: ApplySolutionIn | None = None,
+) -> SolutionDTO:
+    """Apply every included part the caller may apply; the rest is reported
+    as skipped. A refusal (and the part to blame) stays on the proposal."""
+    proposal = await _owned(db, actor, proposal_id)
+    try:
+        await apply_solution(
+            db,
+            principal=actor.principal,
+            member=actor.member,
+            proposal_id=proposal.id,
+            include=body.include if body is not None else None,
+            now=_now(),
+        )
+    except SolutionInvalid as exc:
+        await db.commit()
+        raise _refused(exc) from None
+    dto = await _dto(request, db, actor, proposal)
+    await db.commit()
+    return dto
+
+
+@router.get(
+    "/copilot/flow-drafts/{proposal_id}",
+    response_model=FlowDraftDTO,
+    dependencies=[
+        Depends(require_permission(COPILOT_USE)),
+        Depends(require_permission(perm(FLOW, MANAGE))),
+    ],
+)
+async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -> FlowDraftDTO:
+    """The applied solution's flow draft, with the created agents' real ids,
+    for the editor to open (`?draft=`). Gone with its solution."""
+    proposal = await db.get(CopilotProposal, proposal_id)
+    if (
+        proposal is None
+        or proposal.kind != SOLUTION_KIND
+        or proposal.tenant_id != actor.principal.tenant_id
+        or not await owned_by(db, proposal, actor.member)
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _DRAFT_NOT_FOUND)
+    draft = flow_draft(proposal)
+    if draft is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _DRAFT_NOT_FOUND)
+    if proposal.expires_at is not None and proposal.expires_at <= _now():
+        raise HTTPException(status.HTTP_410_GONE, "flow draft expired")
+    layout = draft.get("layout")
+    flow_id = draft.get("flowId")
+    base = draft.get("baseSemver")
+    return FlowDraftDTO(
+        id=str(proposal.id),
+        spec=draft["spec"],
+        layout=layout if isinstance(layout, dict) else None,
+        flow_id=flow_id if isinstance(flow_id, str) else None,
+        base_semver=base if isinstance(base, str) else None,
+        expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
+    )

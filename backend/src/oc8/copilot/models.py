@@ -34,6 +34,8 @@ class CopilotProposal(Base, PkMixin, TenantMixin, TimestampMixin):
     #: "operations": a reviewed list of changes (the admin proposal API).
     #: "agent_builder": one new agent with its settings, proposed in a chat
     #: (`oc8.copilot.builder`), whose later operations name the agent by `agentRef`.
+    #: "solution": new departments, agents, changes to existing agents and a
+    #: flow draft, proposed together in a chat (`oc8.copilot.solutions`).
     kind: Mapped[str] = mapped_column(
         Text, nullable=False, default="operations", server_default="operations"
     )
@@ -53,7 +55,9 @@ class CopilotProposal(Base, PkMixin, TenantMixin, TimestampMixin):
             "status IN ('draft','applied','expired','rejected','awaiting_approval','superseded')",
             name="ck_copilot_proposal_status",
         ),
-        CheckConstraint("kind IN ('operations','agent_builder')", name="ck_copilot_proposal_kind"),
+        CheckConstraint(
+            "kind IN ('operations','agent_builder','solution')", name="ck_copilot_proposal_kind"
+        ),
         UniqueConstraint("tenant_id", "idempotency_key", name="uq_copilot_proposal_idempotency"),
         Index("ix_copilot_proposal_session_status", "session_id", "status"),
         Index(

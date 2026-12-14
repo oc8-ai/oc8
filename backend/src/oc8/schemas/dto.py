@@ -3056,6 +3056,90 @@ class NotificationSettingDTO(CamelModel):
     messenger_enabled: bool = True
 
 
+class SolutionPartDTO(CamelModel):
+    """One part of a Copilot solution card, with the reader's verdict: may
+    they apply it, and if not, what it needs."""
+
+    key: str
+    #: department | agent | change | flow
+    kind: str
+    #: The department's or agent's name, the changed agent's, the flow's id.
+    title: str = ""
+    #: The goal, the role title, the change's operation, the stage count.
+    detail: str = ""
+    department_id: str | None = None
+    department_name: str | None = None
+    #: The department part an agent goes into, when the solution creates it.
+    new_department: str | None = None
+    allowed: bool = False
+    needs: str | None = None
+    message: str | None = None
+    depends_on: list[str] = []
+    blocked_by: list[str] = []
+
+
+class SolutionIssueDTO(CamelModel):
+    code: str
+    message: str
+    part: str | None = None
+    step: int | None = None
+    stage_id: str | None = None
+
+
+class SolutionSkippedDTO(CamelModel):
+    """A part apply left out, and why."""
+
+    part: str
+    kind: str
+    needs: str | None = None
+    department_id: str | None = None
+    department_name: str | None = None
+    blocked_by: list[str] = []
+    message: str | None = None
+
+
+class SolutionCreatedDTO(CamelModel):
+    departments: dict[str, str] = {}
+    agents: dict[str, str] = {}
+    changes: list[str] = []
+
+
+class SolutionDTO(CamelModel):
+    """One Copilot solution card: its parts, what applying them did, and why
+    the last apply was refused."""
+
+    id: str
+    status: str
+    session_id: str | None = None
+    summary: str = ""
+    rationale: str = ""
+    expires_at: str | None = None
+    parts: list[SolutionPartDTO] = []
+    #: The reader may apply at least one part now.
+    may_apply: bool = False
+    created: SolutionCreatedDTO | None = None
+    skipped: list[SolutionSkippedDTO] = []
+    #: The stored flow draft (`GET /copilot/flow-drafts/{id}`), once applied.
+    flow_draft_id: str | None = None
+    refusal: str | None = None
+    failed_part: str | None = None
+    failed_step: int | None = None
+    failed_reason: str | None = None
+    issues: list[SolutionIssueDTO] = []
+
+
+class FlowDraftDTO(CamelModel):
+    """A solution's flow draft for the editor: resolved real agent ids, never
+    a placeholder. Not published -- the person publishes it from the editor."""
+
+    id: str
+    spec: dict[str, Any]
+    layout: dict[str, Any] | None = None
+    flow_id: str | None = None
+    base_semver: str | None = None
+    expires_at: str | None = None
+
+
 class AgentIdeaDTO(CamelModel):
     """One agent idea for the empty Copilot chat. Both languages travel: the
     texts are catalogue data, not UI strings the frontend's t() knows."""
