@@ -344,14 +344,16 @@ export function isValidLink(
   return !("refusal" in link(draft, source, sourceHandle, target));
 }
 
-const SPOT_GAP_X = 48;
 const SPOT_GAP_Y = 72;
 const SPOT_MARGIN = 24;
-const SPOT_COLUMNS = 4;
 
-/** The first place, row by row from the top left, where a new node covers
- *  none of the nodes at `taken` (their top-left corners). */
-export function freeSpot(taken: Point[]): Point {
+/** Where a new node goes: centred under `anchor` (default: the lowest of the
+ *  nodes at `taken`, their top-left corners), one row down at the auto-layout
+ *  spacing, and further down while a node covers that spot. Edges run top to
+ *  bottom, so a stage that follows the anchor lands where its edge is short. */
+export function freeSpot(taken: Point[], anchor?: Point): Point {
+  const from = anchor ?? taken.reduce<Point | null>((a, p) => (!a || p.y > a.y ? p : a), null);
+  if (!from) return { x: SPOT_MARGIN, y: SPOT_MARGIN };
   const clear = (x: number, y: number) =>
     taken.every(
       (p) =>
@@ -360,13 +362,9 @@ export function freeSpot(taken: Point[]): Point {
         y >= p.y + NODE_HEIGHT + SPOT_MARGIN ||
         p.y >= y + NODE_HEIGHT + SPOT_MARGIN,
     );
-  for (let row = 0; ; row++) {
-    for (let col = 0; col < SPOT_COLUMNS; col++) {
-      const x = SPOT_MARGIN + col * (NODE_WIDTH + SPOT_GAP_X);
-      const y = SPOT_MARGIN + row * (NODE_HEIGHT + SPOT_GAP_Y);
-      if (clear(x, y)) return { x, y };
-    }
-  }
+  let y = from.y + NODE_HEIGHT + SPOT_GAP_Y;
+  while (!clear(from.x, y)) y += NODE_HEIGHT + SPOT_GAP_Y;
+  return { x: from.x, y };
 }
 
 /** The keys of the stages whose repeat rule goes back to a stage they wait

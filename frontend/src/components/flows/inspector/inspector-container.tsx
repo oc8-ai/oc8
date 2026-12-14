@@ -40,6 +40,7 @@ export function InspectorContainer({
   actions,
   canvas,
   onOutsidePress,
+  top = 0,
   children,
 }: {
   layout: EditorLayout;
@@ -64,6 +65,9 @@ export function InspectorContainer({
   /** A press outside the drawer or sheet, at screen point (x, y): true when
    *  it was handled (a stage picked), which keeps it open. */
   onOutsidePress?: (x: number, y: number) => boolean;
+  /** Screen px from the top where the drawer starts: below the editor's
+   *  toolbar, so Publish and the problems stay in reach. */
+  top?: number;
   children: ReactNode;
 }) {
   const t = useT();
@@ -132,7 +136,11 @@ export function InspectorContainer({
   return (
     <>
       {canvas}
-      <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
+      {/* The drawer is not modal: it stops under the toolbar, which a modal
+          would block (pointer events off, focus held). Escape, and a press
+          or focus outside, still close it. The sheet covers the toolbar
+          too, so it stays modal. */}
+      <Sheet modal={layout !== "drawer"} open={open} onOpenChange={(next) => !next && onClose()}>
         <SheetContent
           side={layout === "drawer" ? "right" : "bottom"}
           hideClose
@@ -142,13 +150,20 @@ export function InspectorContainer({
             const target = event.target as Element | null;
             if (target?.closest?.("[data-own-escape]")) event.preventDefault();
           }}
+          // Not modal, so focus may sit outside (the toolbar, the add menu's
+          // trigger) without closing it; only a press outside does.
+          onFocusOutside={(event) => event.preventDefault()}
           onPointerDownOutside={(event) => {
             const { clientX, clientY } = event.detail.originalEvent;
             if (onOutsidePress?.(clientX, clientY)) event.preventDefault();
           }}
           style={
             layout === "drawer"
-              ? { width: `min(${DRAWER_WIDTH_REM}rem, ${DRAWER_MAX_VW}vw)` }
+              ? {
+                  width: `min(${DRAWER_WIDTH_REM}rem, ${DRAWER_MAX_VW}vw)`,
+                  top,
+                  height: `calc(100dvh - ${top}px)`,
+                }
               : { height: `${SHEET_HEIGHT_DVH}dvh` }
           }
           data-testid="flow-inspector-container"

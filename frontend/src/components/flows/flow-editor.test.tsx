@@ -459,4 +459,30 @@ describe("useFlowEditor", () => {
     act(() => editor.current.undo());
     expect(editor.current.draft.layout.deliver).not.toEqual({ x: 5, y: 7 });
   });
+
+  it("lands a second added stage below the first, and one added with a stage selected below that stage", () => {
+    const editor = open();
+    let first = "";
+    let second = "";
+    act(() => {
+      first = editor.current.addStage("agent");
+    });
+    act(() => {
+      second = editor.current.addStage("approval");
+    });
+    const at = (key: string) =>
+      editor.current.draft.layout[editor.current.draft.stages.find((s) => s.key === key)!.id];
+    expect(at(second).x).toBe(at(first).x);
+    expect(at(second).y).toBeGreaterThan(at(first).y + 96);
+
+    const anchor = keyOf(editor.current.draft, "draft");
+    const anchorAt = editor.current.draft.layout.draft;
+    act(() => editor.current.select({ stage: anchor }));
+    let third = "";
+    act(() => {
+      third = editor.current.addStage("agent");
+    });
+    expect(at(third).x).toBe(anchorAt.x);
+    expect(at(third).y).toBeGreaterThan(anchorAt.y + 96);
+  });
 });

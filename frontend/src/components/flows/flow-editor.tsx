@@ -200,6 +200,24 @@ export function FlowEditor({
   const { draft, selection, selectedStage, select, undo, redo, removeSelection } = editor;
   const [focus, setFocus] = useState<{ key: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const toolbarEl = useRef<HTMLDivElement>(null);
+  // Where the toolbar ends on screen: the drawer starts there.
+  const [drawerTop, setDrawerTop] = useState(0);
+  useEffect(() => {
+    const el = toolbarEl.current;
+    if (!el) return;
+    const measure = () => setDrawerTop(Math.max(0, Math.ceil(el.getBoundingClientRect().bottom)));
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, true);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+      observer?.disconnect();
+    };
+  }, []);
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
   const departments = useMemo(() => departmentsPage?.items ?? [], [departmentsPage]);
   const { data: flows } = useFlows();
@@ -404,24 +422,26 @@ export function FlowEditor({
 
   return (
     <div ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-      <FlowEditorToolbar
-        undo={undo}
-        redo={redo}
-        canUndo={editor.canUndo}
-        canRedo={editor.canRedo}
-        autoArrange={editor.autoArrange}
-        canArrange={draft.stages.length > 0}
-        remove={removeSelection}
-        canRemove={!!selection}
-        onFlowSettings={() => focusField(null)}
-        problems={problems}
-        onProblem={(p) => focusField(p.stageKey, p.fieldKey)}
-        publish={() => void pub.publish()}
-        publishing={pub.publishing}
-        version={pub.version}
-      >
-        <Notices pub={pub} />
-      </FlowEditorToolbar>
+      <div ref={toolbarEl} className="shrink-0">
+        <FlowEditorToolbar
+          undo={undo}
+          redo={redo}
+          canUndo={editor.canUndo}
+          canRedo={editor.canRedo}
+          autoArrange={editor.autoArrange}
+          canArrange={draft.stages.length > 0}
+          remove={removeSelection}
+          canRemove={!!selection}
+          onFlowSettings={() => focusField(null)}
+          problems={problems}
+          onProblem={(p) => focusField(p.stageKey, p.fieldKey)}
+          publish={() => void pub.publish()}
+          publishing={pub.publishing}
+          version={pub.version}
+        >
+          <Notices pub={pub} />
+        </FlowEditorToolbar>
+      </div>
 
       <div className="flex min-h-[28rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border">
         {layout === "panel" && <PaletteRail onAdd={addStage} />}
@@ -467,6 +487,7 @@ export function FlowEditor({
             ) : undefined
           }
           canvas={canvas}
+          top={drawerTop}
           onOutsidePress={(x, y) => {
             const key = stageAt(root.current, x, y);
             if (key) pick({ stage: key });

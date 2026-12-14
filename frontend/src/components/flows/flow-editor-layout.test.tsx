@@ -451,9 +451,12 @@ describe("The canvas beside an open drawer or sheet", () => {
       const draftKey = (await node("draft")).closest<HTMLElement>(".react-flow__node")!.dataset.id!;
       fireEvent.click(await node("finance"));
       const container = await screen.findByTestId("flow-inspector-container");
-      // The canvas stays in sight: the overlay does not dim it.
-      const overlay = container.previousElementSibling as HTMLElement;
-      expect(overlay.className).toContain("bg-transparent");
+      // The canvas stays in sight: the sheet's overlay does not dim it; the
+      // drawer is not modal and has none (it stops under the toolbar).
+      const sibling = container.previousElementSibling as HTMLElement | null;
+      const overlay = width === 1100 ? document.body : sibling!;
+      if (width === 1100) expect(sibling?.className ?? "").not.toContain("fixed inset-0");
+      else expect(overlay.className).toContain("bg-transparent");
       expect(inspectedId()).toBe("finance");
 
       placeNodes({ [draftKey]: { left: 100, top: 100 } });

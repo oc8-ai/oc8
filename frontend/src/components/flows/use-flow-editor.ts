@@ -160,18 +160,19 @@ export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) 
     return byId;
   }, [problems, draft.stages]);
 
-  /** Add a stage of `kind` at `at`, or at the first free spot; select it.
+  /** Add a stage of `kind` at `at`, or below the selected (else the lowest) stage; select it.
    *  Returns the new stage's key. */
   const addStageAt = useCallback(
     (kind: FlowStageKind, at?: Point): string => {
       const added = addStage(draft, kind);
       const stage = added.draft.stages.find((s) => s.key === added.key)!;
-      const position = at ?? freeSpot(Object.values(draft.layout));
+      const anchor = selectedStage ? draft.layout[selectedStage.id] : undefined;
+      const position = at ?? freeSpot(Object.values(draft.layout), anchor);
       change({ ...added.draft, layout: { ...draft.layout, [stage.id]: position } });
       setPicked({ stage: added.key });
       return added.key;
     },
-    [draft, change],
+    [draft, change, selectedStage],
   );
 
   const connect = useCallback(

@@ -257,6 +257,30 @@ for (const width of [1100, 900]) {
   });
 }
 
+test("at 1200 px the open drawer leaves the toolbar's Publish button in reach", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  await page.getByRole("button", { name: "Add stage", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Approval" }).click();
+  const container = page.getByTestId("flow-inspector-container");
+  await expect(container).toHaveAttribute("data-form", "drawer");
+  const publish = page.getByRole("button", { name: /^Publish/ });
+  await expect(publish).toBeVisible();
+  // Nothing covers it: the topmost element at its centre is the button.
+  const box = (await publish.boundingBox())!;
+  const drawer = (await container.boundingBox())!;
+  expect(drawer.y).toBeGreaterThanOrEqual(box.y + box.height);
+  const hit = await publish.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !!top && el.contains(top);
+  });
+  expect(hit).toBe(true);
+});
+
 test("at 1280 px the widest kept inspector beside the open sidebar leaves the canvas room", async ({
   page,
 }) => {
@@ -316,7 +340,7 @@ test("beside the open drawer a press on another stage opens it; on the empty can
   };
   await settledBox("graph-stage-stage-2");
   // The new stage came into view left of the drawer.
-  const drawer = (await container.boundingBox())!;
+  const drawer = await settledBox("flow-inspector-container");
   const second = await settledBox("graph-stage-stage-2");
   expect(second.x + second.width).toBeLessThanOrEqual(drawer.x);
 
@@ -328,11 +352,14 @@ test("beside the open drawer a press on another stage opens it; on the empty can
   await page.keyboard.press("Escape");
   await expect(container).toHaveCount(0);
   await page.locator(".react-flow__controls-fitview").click();
+  // The stages stack in one column, centred: zoomed out far enough, the
+  // column fits left of the drawer that opens next.
+  for (let i = 0; i < 8; i++) await page.locator(".react-flow__controls-zoomout").click();
   await settledBox("graph-stage-stage-1");
   await page.getByTestId("graph-stage-stage-2").click();
   await expect(container.getByLabel("Stage id")).toHaveValue("stage-2");
   const first = await settledBox("graph-stage-stage-1");
-  const open = (await container.boundingBox())!;
+  const open = await settledBox("flow-inspector-container");
   expect(first.x).toBeGreaterThanOrEqual(pane.x);
   expect(first.x + first.width).toBeLessThanOrEqual(open.x);
   // A press on stage-1 beside the drawer opens it there.
