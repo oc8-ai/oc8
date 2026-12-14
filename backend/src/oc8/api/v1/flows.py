@@ -32,7 +32,6 @@ from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_member, authority_for_principal
 from oc8.authz.permissions import FLOW, MANAGE, RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
-from oc8.collab.flow_agent_stage import check_start_reach
 from oc8.collab.flow_context import (
     HISTORY_KEY,
     REPEAT_KEY,
@@ -50,7 +49,17 @@ from oc8.collab.flow_spec import (
     parse_flow_spec,
     repeat_rule_of,
 )
-from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.collab.flow_validation import (
+    AGENT_NOT_STARTABLE,
+    DEPARTMENT_UNUSABLE,
+    INVALID_SPEC,
+    UNKNOWN_HANDOFF_TYPE,
+    UNKNOWN_NEW_AGENT,
+    FlowIssue,
+    agent_issues,
+    department_issues,
+    validate_flow_spec,
+)
 from oc8.runtime.registry import rehearsal_runtime_clause
 from oc8.schemas.base import CamelModel
 
@@ -303,71 +312,51 @@ async def _caller_member(db: DbSession, principal: Principal) -> m.OrgMember | N
     return member
 
 
-async def _refuse_unreachable_agents(
-    db: DbSession, spec: FlowSpec, member: m.OrgMember | None, principal: Principal
-) -> None:
-    """403 listing every agent of the spec's agent and for-each stages that
-    `member` may not start, each with the reason. Checked as such a stage is
-    when it fires, with the caller's own live token role: fails closed."""
-    agent_ids = list(
-        dict.fromkeys(body.agent_id for s in spec.stages if (body := s.agent or s.for_each))
-    )
-    if not agent_ids:
-        return
-    refused: list[dict[str, str]] = []
-    for agent_id in agent_ids:
-        if member is None:
-            reasons = ["Only a member may run agents in a flow"]
-        else:
-            reasons = await check_start_reach(
-                db, member_id=member.id, agent_ids=[agent_id], token_role=principal.role
-            )
-        if reasons:
-            refused.append({"agentId": str(agent_id), "reason": reasons[0]})
-    if refused:
-        raise HTTPException(
+def _refusal_for(issues: list[FlowIssue]) -> HTTPException | None:
+    """The HTTP refusal for a dry run's issues (`validate_flow_spec`), in the
+    order publishing has always checked: the spec itself, its approval
+    departments, its agents, its handoff types. None when there are none."""
+    for code in (INVALID_SPEC, UNKNOWN_NEW_AGENT):
+        for issue in issues:
+            if issue.code == code:
+                return HTTPException(status.HTTP_400_BAD_REQUEST, issue.message)
+    departments = [i for i in issues if i.code == DEPARTMENT_UNUSABLE]
+    if departments:
+        return HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            {
+                "error": "approval_department_unusable",
+                "message": "; ".join(f"stage '{i.stage_id}': {i.message}" for i in departments),
+                "stages": [{"stageId": i.stage_id, "reason": i.message} for i in departments],
+            },
+        )
+    agents = [i for i in issues if i.code == AGENT_NOT_STARTABLE]
+    if agents:
+        return HTTPException(
             status.HTTP_403_FORBIDDEN,
             {
                 "error": "agents_not_startable",
                 "message": "You may not start every agent this flow runs",
-                "agents": refused,
+                "agents": [{"agentId": i.ref, "reason": i.message} for i in agents],
             },
         )
-
-
-async def _refuse_unusable_departments(db: DbSession, spec: FlowSpec, tenant_id: uuid.UUID) -> None:
-    """400 when an approval stage asks a department that does not exist, was
-    archived, or is somebody's personal department."""
-    refused: list[dict[str, str]] = []
-    for stage in spec.stages:
-        if stage.approval is None:
-            continue
-        dept_id = stage.approval.department_id
-        department = (
-            await db.execute(
-                select(m.Department).where(
-                    m.Department.id == dept_id, m.Department.tenant_id == tenant_id
-                )
-            )
-        ).scalar_one_or_none()
-        if department is None:
-            reason = f"The department {dept_id} does not exist"
-        elif department.deleted_at is not None:
-            reason = f"The department '{department.name}' was archived"
-        elif department.kind == DEPARTMENT_KIND_PERSONAL:
-            reason = f"The department '{department.name}' is a personal department"
-        else:
-            continue
-        refused.append({"stageId": stage.id, "reason": reason})
-    if refused:
-        raise HTTPException(
+    handoffs = [i for i in issues if i.code == UNKNOWN_HANDOFF_TYPE]
+    if handoffs:
+        return HTTPException(
             status.HTTP_400_BAD_REQUEST,
             {
-                "error": "approval_department_unusable",
-                "message": "; ".join(f"stage '{r['stageId']}': {r['reason']}" for r in refused),
-                "stages": refused,
+                "error": "unknown_handoff_type",
+                "message": "; ".join(i.message for i in handoffs),
+                "stages": [{"stageId": i.stage_id, "type": i.ref} for i in handoffs],
             },
         )
+    return None
+
+
+def _refuse(issues: list[FlowIssue]) -> None:
+    refusal = _refusal_for(issues)
+    if refusal is not None:
+        raise refusal
 
 
 async def _flow_to_republish(db: DbSession, flow_id: uuid.UUID, tenant_id: uuid.UUID) -> m.Flow:
@@ -386,37 +375,6 @@ async def _flow_to_republish(db: DbSession, flow_id: uuid.UUID, tenant_id: uuid.
     return flow
 
 
-async def _refuse_unknown_handoff_types(db: DbSession, spec: FlowSpec) -> None:
-    """400 when a handoff stage names a type the tenant has not registered.
-    The engine looks the type up by name when the stage fires and fails the
-    run without it; types are the tenant's own rows, and one a live flow names
-    cannot be deleted, so what passes here still exists when the run starts."""
-    names = {s.handoff.type for s in spec.stages if s.handoff is not None}
-    if not names:
-        return
-    known = set(
-        (
-            await db.execute(select(m.HandoffType.name).where(m.HandoffType.name.in_(names)))
-        ).scalars()
-    )
-    refused = [
-        {"stageId": s.id, "type": s.handoff.type}
-        for s in spec.stages
-        if s.handoff is not None and s.handoff.type not in known
-    ]
-    if refused:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            {
-                "error": "unknown_handoff_type",
-                "message": "; ".join(
-                    f"stage '{r['stageId']}': unknown handoff type '{r['type']}'" for r in refused
-                ),
-                "stages": refused,
-            },
-        )
-
-
 def _hash(spec: dict[str, Any]) -> bytes:
     canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).digest()
@@ -431,13 +389,12 @@ def _hash(spec: dict[str, Any]) -> bytes:
 async def publish(
     body: PublishFlowRequest, db: DbSession, principal: CurrentPrincipal
 ) -> FlowVersionDTO:
-    try:
-        spec = parse_flow_spec(body.spec, publishing=True)
-    except FlowSpecError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    await _refuse_unusable_departments(db, spec, principal.tenant_id)
-    await _refuse_unreachable_agents(db, spec, await _caller_member(db, principal), principal)
-    await _refuse_unknown_handoff_types(db, spec)
+    _refuse(
+        await validate_flow_spec(
+            db, body.spec, principal=principal, member=await _caller_member(db, principal)
+        )
+    )
+    spec = parse_flow_spec(body.spec, publishing=True)
 
     named = (
         await db.execute(
@@ -516,9 +473,13 @@ async def start(
             status.HTTP_409_CONFLICT, "this flow is archived; publish it again to start it"
         )
     spec = parse_flow_spec(version.spec)
-    await _refuse_unusable_departments(db, spec, principal.tenant_id)
     member = await _caller_member(db, principal)
-    await _refuse_unreachable_agents(db, spec, member, principal)
+    _refuse(
+        [
+            *await department_issues(db, spec, principal.tenant_id),
+            *await agent_issues(db, spec, principal=principal, member=member),
+        ]
+    )
     context = _start_data(body.context)
     if member is not None:
         # The starter's own live token role, never the caller's say-so:
@@ -698,7 +659,7 @@ async def startable_agents(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[StartableAgentDTO]:
     """The agents the caller may put in an agent stage: what publishing a
-    flow with them would admit (`_refuse_unreachable_agents`). Published, on
+    flow with them would admit (`flow_validation.agent_issues`). Published, on
     a built-in runtime, and inside the caller's own start reach, computed
     once from their live token role. Only flow authors need it.
 
