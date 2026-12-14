@@ -212,6 +212,22 @@ export function codeWords(code: string, t: T): string | null {
   return words ? words(t) : null;
 }
 
+/** A setup refusal in words (`guardrails-api.setupError`): `codeWords`,
+ *  naming the wait of a `too_many_reads` when the server said how long. */
+export function refusalWords(
+  refusal: { code: string; retryAfter?: number } | null | undefined,
+  t: T,
+): string | null {
+  if (!refusal) return null;
+  if (refusal.code === "too_many_reads" && refusal.retryAfter !== undefined) {
+    return t(
+      "Too many reads, try again in {n} seconds",
+      "Zu viele Leseversuche, bitte in {n} Sekunden erneut",
+    ).replace("{n}", String(refusal.retryAfter));
+  }
+  return codeWords(refusal.code, t);
+}
+
 /** A test's failure in words (`TEST_FAILURE_WORDS`), or null. */
 export function failureWords(failure: unknown, t: T): string | null {
   const words = typeof failure === "string" ? TEST_FAILURE_WORDS[failure] : undefined;

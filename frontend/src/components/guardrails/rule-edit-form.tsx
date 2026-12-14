@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useLang, useT } from "@/lib/i18n";
-import { codeWords, reasonWords } from "@/lib/guardrail-words";
+import { reasonWords, refusalWords } from "@/lib/guardrail-words";
 import { setupError, useRetestRule } from "@/lib/guardrails-api";
 import {
   fieldKey,
@@ -648,7 +648,7 @@ function Retest({
   const retest = useRetestRule(agentId);
   const [example, setExample] = useState("");
   const [entity, setEntity] = useState("");
-  const code = retest.isError ? setupError(retest.error)?.code : undefined;
+  const refusal = retest.isError ? setupError(retest.error) : null;
   const run = () => {
     const text = example.trim();
     const exampleId = /^-?\d{1,15}$/.test(text) ? Number(text) : text || undefined;
@@ -689,7 +689,7 @@ function Retest({
       )}
       {retest.isError && (
         <span role="status" aria-live="polite" style={{ color: "var(--status-warning)" }}>
-          {(code ? codeWords(code, t) : null) ??
+          {refusalWords(refusal, t) ??
             t("That did not work. Please try again.", "Das hat nicht geklappt. Bitte noch einmal.")}
         </span>
       )}

@@ -348,6 +348,21 @@ describe("RuleEditForm, record conditions", () => {
     });
   });
 
+  it("names the wait of a refused retest", async () => {
+    const err = new ApiError("x", 429, { detail: { error: "too_many_reads" } });
+    err.retryAfter = 41;
+    retestPost.mockRejectedValue(err);
+    renderWithAgent(
+      RECORD_RULE,
+      { check: "uncheckable", detail: { reason: "test_failed", failure: "missing" } },
+      "ag-1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Erneut testen/ }));
+    expect(
+      await screen.findByText("Zu viele Leseversuche, bitte in 41 Sekunden erneut"),
+    ).toBeInTheDocument();
+  });
+
   it("words a refused entity", async () => {
     retestPost.mockRejectedValue(new ApiError("x", 422, { detail: { error: "invalid_entity" } }));
     renderWithAgent(

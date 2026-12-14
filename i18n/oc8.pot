@@ -9422,6 +9422,9 @@ msgstr ""
 msgid "Too many reads just now; please try again in a minute"
 msgstr ""
 
+msgid "Too many reads, try again in {n} seconds"
+msgstr ""
+
 msgid "Tool"
 msgstr ""
 

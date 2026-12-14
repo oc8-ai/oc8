@@ -253,6 +253,9 @@ describe("guardrails-api, stage 2", () => {
       code: "too_many_reads",
     });
     expect(setupError(new ApiError("x", 429, undefined))).toEqual({ code: "too_many_reads" });
+    const waited = new ApiError("x", 429, { detail: { error: "too_many_reads" } });
+    waited.retryAfter = 23;
+    expect(setupError(waited)).toEqual({ code: "too_many_reads", retryAfter: 23 });
     expect(setupError(new Error("x"))).toBeNull();
   });
 });

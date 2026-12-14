@@ -1632,3 +1632,18 @@ async def test_a_retest_entity_on_a_fixed_entity_is_not_kept(
         "reason": "test_pending",
         "example_id": 412,
     }
+
+
+async def test_the_browser_may_read_retry_after_across_origins(
+    app_session: AppSessionFactory,
+) -> None:
+    """The rule editor runs on another origin than the API in development
+    (8080 -> 8099): a refusal's `Retry-After` reaches it only when CORS
+    exposes it, so the 429 can name the wait."""
+    from oc8.config import get_settings
+
+    origin = get_settings().cors_origin_list[0]
+    async with _http() as c:
+        r = await c.get("/health", headers={"Origin": origin})
+    exposed = r.headers.get("access-control-expose-headers", "").lower()
+    assert "retry-after" in [h.strip() for h in exposed.split(",")]

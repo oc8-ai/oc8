@@ -213,4 +213,21 @@ describe("RecordFieldPicker", () => {
       await screen.findByText("Gerade wurde zu oft gelesen; bitte in einer Minute noch einmal"),
     ).toBeInTheDocument();
   });
+
+  it("names the wait when the server says how long", async () => {
+    serve({
+      "record-fields": () => [],
+      "record-check-path": () => BASE,
+      "record-sample": () => {
+        const err = new ApiError("x", 429, { detail: { error: "too_many_reads" } });
+        err.retryAfter = 23;
+        throw err;
+      },
+    });
+    renderPicker();
+    await readExample();
+    expect(
+      await screen.findByText("Zu viele Leseversuche, bitte in 23 Sekunden erneut"),
+    ).toBeInTheDocument();
+  });
 });

@@ -17,7 +17,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { StateWord } from "@/components/guardrails/state-meta";
 import { STATES } from "@/components/guardrails/state-words";
 import { useLang, useT } from "@/lib/i18n";
-import { codeWords, reasonWords } from "@/lib/guardrail-words";
+import { reasonWords, refusalWords } from "@/lib/guardrail-words";
 import { setupError, useResolveOwnAction, type OwnActionDraft } from "@/lib/guardrails-api";
 import type { ConnectionActions, OwnAction, State } from "@/lib/guardrail-rules";
 
@@ -66,9 +66,8 @@ export function OwnActionDialog({
       {
         onSuccess: setDraft,
         onError: (e) => {
-          const code = setupError(e)?.code;
           setError(
-            (code ? codeWords(code, t) : null) ??
+            refusalWords(setupError(e), t) ??
               t(
                 "That did not work. Please try again.",
                 "Das hat nicht geklappt. Bitte noch einmal.",
