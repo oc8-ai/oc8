@@ -235,6 +235,9 @@ msgstr ""
 msgid "💡 Suggestion from your approvals"
 msgstr "Åbne godkendelser"
 
+msgid "0 to 3"
+msgstr ""
+
 #, fuzzy
 #| msgid "Last action"
 msgid "1 action"
@@ -265,6 +268,9 @@ msgstr ""
 #| msgid "Could not save."
 msgid "1 rule was not saved"
 msgstr "Kunne ikke gemme."
+
+msgid "1 to 10; later stages can read them"
+msgstr ""
 
 msgid "1 unpublished change"
 msgstr ""
@@ -367,6 +373,9 @@ msgstr ""
 msgid "A handoff stage names a handoff type that is not registered"
 msgstr ""
 
+msgid "A JSON list in the start data"
+msgstr ""
+
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr ""
 
@@ -374,6 +383,9 @@ msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] o
 msgstr ""
 
 msgid "A list result field of an earlier agent stage; let this stage wait for it."
+msgstr ""
+
+msgid "A list result of an earlier agent stage"
 msgstr ""
 
 msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
@@ -401,6 +413,9 @@ msgid "A repeat goes back on an outcome the stage ends with, never on skipped."
 msgstr ""
 
 msgid "A reset email was sent to them"
+msgstr ""
+
+msgid "a result field name may not contain '.', '{' or '}'."
 msgstr ""
 
 msgid "A role is a name and a set of rights — nothing else. It applies company-wide: WHERE somebody works is decided by their seat in a department, not by their role. A change here takes effect on every holder’s next request, with the token they are already carrying."
@@ -459,6 +474,9 @@ msgid "A trigger is switched off until its settings are complete"
 msgstr ""
 
 msgid "A unique webhook URL is generated once the agent is hired. You'll land on the agent's page to copy it — Odoo's Automation Rules or any other tool that can send a POST request works."
+msgstr ""
+
+msgid "A value with both ' and \" fits no quote: edit it here."
 msgstr ""
 
 msgid "A virtual router that picks among your connected models by task complexity."
@@ -581,11 +599,6 @@ msgstr "Tilføj en modelkonfiguration"
 msgid "Add a passkey"
 msgstr "Adgang"
 
-#, fuzzy
-#| msgid "Add seat"
-msgid "Add a stage"
-msgstr "Tilføj plads"
-
 msgid "Add a test case first."
 msgstr ""
 
@@ -653,6 +666,11 @@ msgstr "Tilføj model"
 msgid "Add seat"
 msgstr "Tilføj plads"
 
+#, fuzzy
+#| msgid "Add seat"
+msgid "Add stage"
+msgstr "Tilføj plads"
+
 msgid "Add the {app} tools in the Tools step to use this trigger."
 msgstr ""
 
@@ -697,6 +715,9 @@ msgid "Administrators"
 msgstr "Administrator"
 
 msgid "Administrators must set one up within the grace period."
+msgstr ""
+
+msgid "Advanced"
 msgstr ""
 
 msgid "Advanced: exact role override"
@@ -979,6 +1000,11 @@ msgstr "Kræv også godkendelse for et bestemt tool (valgfrit)"
 
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
+
+#, fuzzy
+#| msgid "Connection"
+msgid "Always (no condition)"
+msgstr "Forbindelse"
 
 #, fuzzy
 #| msgid "Only for me"
@@ -1520,6 +1546,11 @@ msgid "Available"
 msgstr "Tilgængelig"
 
 #, fuzzy
+#| msgid "Available"
+msgid "Available data"
+msgstr "Tilgængelig"
+
+#, fuzzy
 #| msgid "Available in:"
 msgid "Available in chat"
 msgstr "Tilgængelig i:"
@@ -1899,6 +1930,11 @@ msgstr "Skift nøgle"
 msgid "Change key"
 msgstr "Skift nøgle"
 
+#, fuzzy
+#| msgid "Change"
+msgid "Change kind"
+msgstr "Ændr"
+
 msgid "Change language"
 msgstr "Skift sprog"
 
@@ -2174,6 +2210,11 @@ msgstr "Spørgsmål"
 msgid "Close run"
 msgstr "Luk"
 
+#, fuzzy
+#| msgid "Could not send the answer"
+msgid "Close the inspector"
+msgstr "Kunne ikke sende svaret"
+
 msgid "Cloud"
 msgstr "Cloud"
 
@@ -2259,8 +2300,13 @@ msgstr "Forbindelse"
 
 #, fuzzy
 #| msgid "Effort (optional)"
-msgid "Condition (optional)"
+msgid "Condition comparison"
 msgstr "Effort (valgfrit)"
+
+#, fuzzy
+#| msgid "Connection"
+msgid "Condition field"
+msgstr "Forbindelse"
 
 #, fuzzy
 #| msgid "Choose a department."
@@ -2271,6 +2317,11 @@ msgstr "Vælg en afdeling."
 #| msgid "Choose a department."
 msgid "Condition start data field"
 msgstr "Vælg en afdeling."
+
+#, fuzzy
+#| msgid "Connection"
+msgid "Condition value"
+msgstr "Forbindelse"
 
 #, fuzzy
 #| msgid "Connection"
@@ -3932,6 +3983,11 @@ msgstr ""
 msgid "e.g. \"Handles first-level IT support tickets, replies to users, escalates hardware issues.\""
 msgstr "f.eks. \"Håndterer first-level-it-supporttickets, svarer brugere, eskalerer hardwareproblemer.\""
 
+#, fuzzy
+#| msgid "e.g. delete_record"
+msgid "e.g. budget_eur"
+msgstr "f.eks. delete_record"
+
 msgid "e.g. Claude Desktop"
 msgstr "f.eks. Claude Desktop"
 
@@ -4011,6 +4067,11 @@ msgstr "Redigér model"
 #| msgid "Edit credential"
 msgid "Edit and resend"
 msgstr "Redigér adgangsoplysninger"
+
+#, fuzzy
+#| msgid "Your access"
+msgid "Edit as text"
+msgstr "Deres adgang"
 
 #, fuzzy
 #| msgid "Edit data source"
@@ -4471,6 +4532,9 @@ msgstr "f.eks. delete_record"
 msgid "Field of the record …"
 msgstr "f.eks. delete_record"
 
+msgid "field, e.g. budget_eur"
+msgstr ""
+
 #, fuzzy
 #| msgid "Provider and model tag are required"
 msgid "Fields marked * are required."
@@ -4592,6 +4656,11 @@ msgstr ""
 msgid "Flow run started"
 msgstr "Synkronisering startet"
 
+#, fuzzy
+#| msgid "Model tag"
+msgid "Flow settings"
+msgstr "Model-tag"
+
 msgid "Flows"
 msgstr "Flows"
 
@@ -4604,6 +4673,9 @@ msgid "Follow default"
 msgstr "Standard"
 
 msgid "Follow source permissions"
+msgstr ""
+
+msgid "Follows the title until you change it here"
 msgstr ""
 
 #, fuzzy
@@ -5131,12 +5203,12 @@ msgstr "Input-tokens"
 msgid "Insert"
 msgstr ""
 
-#, fuzzy
-#| msgid "Insert into editor"
-msgid "Insert into condition"
+msgid "Insert into editor"
 msgstr "Indsæt i editoren"
 
-msgid "Insert into editor"
+#, fuzzy
+#| msgid "Insert into editor"
+msgid "Insert into payload"
 msgstr "Indsæt i editoren"
 
 msgid "Install"
@@ -5299,9 +5371,6 @@ msgstr "nøgle"
 #| msgid "Rename"
 msgid "Key name"
 msgstr "Omdøb"
-
-msgid "Kind"
-msgstr ""
 
 #, fuzzy
 #| msgid "Open my work"
@@ -5907,6 +5976,11 @@ msgstr "Månedlig"
 msgid "More"
 msgstr "Mere info"
 
+#, fuzzy
+#| msgid "Last action"
+msgid "More actions"
+msgstr "Sidste handling"
+
 msgid "More entries exist – search more specifically"
 msgstr ""
 
@@ -5986,7 +6060,10 @@ msgstr ""
 msgid "name + rights"
 msgstr "navn + rettigheder"
 
-msgid "Name the flow and pick its department and trigger event."
+msgid "name every result field and give a choice its options."
+msgstr ""
+
+msgid "Name the flow and pick its department."
 msgstr ""
 
 msgid "Name this passkey"
@@ -6247,6 +6324,11 @@ msgstr "Endnu ingen aktivitet for denne agent."
 msgid "No agent matches your search."
 msgstr "Ingen tools matcher din søgning."
 
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "No agent you may start matches."
+msgstr "Ingen tools matcher din søgning."
+
 msgid "No agents match your filters."
 msgstr "Ingen agenter matcher dine filtre."
 
@@ -6379,6 +6461,11 @@ msgstr "Ingen afdeling"
 
 msgid "No department (strict default)"
 msgstr "Ingen afdeling (streng standard)"
+
+#, fuzzy
+#| msgid "No departments match your filters."
+msgid "No department matches."
+msgstr "Ingen afdelinger matcher dine filtre."
 
 msgid "No department seats yet."
 msgstr "Endnu ingen afdelingspladser."
@@ -6951,6 +7038,9 @@ msgstr ""
 msgid "Number"
 msgstr ""
 
+msgid "number or text"
+msgstr ""
+
 #, fuzzy
 #| msgid "Active credential"
 msgid "OAuth2 client credentials"
@@ -7052,6 +7142,9 @@ msgstr "Færdig"
 msgid "On"
 msgstr "Åbn"
 
+msgid "On average; empty for 400,000"
+msgstr ""
+
 msgid "On demand"
 msgstr ""
 
@@ -7085,6 +7178,9 @@ msgid "One specific action with its own state, e.g. confirming quotations."
 msgstr ""
 
 msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
+msgid "only a for-each stage's instruction can read the current item ({{item}})."
 msgstr ""
 
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
@@ -7520,6 +7616,11 @@ msgid "Payload"
 msgstr ""
 
 #, fuzzy
+#| msgid "Choose a department."
+msgid "Payload start data field"
+msgstr "Vælg en afdeling."
+
+#, fuzzy
 #| msgid "Sending…"
 msgid "Pending"
 msgstr "Sender…"
@@ -7538,6 +7639,11 @@ msgstr ""
 msgid "Per"
 msgstr "Cirkel"
 
+#, fuzzy
+#| msgid "Employee"
+msgid "Per attempt"
+msgstr "Medarbejder"
+
 msgid "per day"
 msgstr ""
 
@@ -7548,6 +7654,11 @@ msgstr "Medarbejder"
 
 msgid "per hour"
 msgstr ""
+
+#, fuzzy
+#| msgid "Employee"
+msgid "Per item"
+msgstr "Medarbejder"
 
 msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
 msgstr ""
@@ -7614,6 +7725,11 @@ msgstr ""
 msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr "Vælg et preset eller definér en præcis tidsplan / cron-udtryk."
 
+#, fuzzy
+#| msgid "Create agent"
+msgid "pick an agent."
+msgstr "Opret agent"
+
 msgid "Pick any already-connected sources to sync into this base once it's created. You can add or remove sources later too."
 msgstr "Vælg eventuelle allerede forbundne kilder, der skal synkroniseres ind i denne base, når den er oprettet. Du kan også tilføje eller fjerne kilder senere."
 
@@ -7627,6 +7743,16 @@ msgstr "Vælg mindst én model"
 
 msgid "Pick at least one tier model (fast, balanced, or strong)"
 msgstr ""
+
+#, fuzzy
+#| msgid "Could not delete the key."
+msgid "pick the department and the handoff type."
+msgstr "Kunne ikke slette nøglen."
+
+#, fuzzy
+#| msgid "use the department's"
+msgid "pick the department and write a title."
+msgstr "brug afdelingens"
 
 #, fuzzy
 #| msgid "Organization"
@@ -7856,7 +7982,13 @@ msgstr ""
 msgid "Published"
 msgstr ""
 
+msgid "Published agents you may start"
+msgstr ""
+
 msgid "Published configuration · newest first"
+msgstr ""
+
+msgid "Published: it stays when the title changes"
 msgstr ""
 
 msgid "Publishes what you see as a new flow at version 1.0.0; this flow stays as it is."
@@ -8315,6 +8447,9 @@ msgstr ""
 msgid "Rendering took too long."
 msgstr ""
 
+msgid "Repeat"
+msgstr ""
+
 msgid "Repeat your password"
 msgstr "Gentag Deres adgangskode"
 
@@ -8382,6 +8517,9 @@ msgstr "Preset gemt"
 msgid "Resetting…"
 msgstr "Nulstiller…"
 
+msgid "Resize the inspector"
+msgstr ""
+
 msgid "Response time"
 msgstr "Svartid"
 
@@ -8420,6 +8558,16 @@ msgstr "Gendanner…"
 #| msgid "Restore"
 msgid "Restricted"
 msgstr "Gendan"
+
+#, fuzzy
+#| msgid "No results"
+msgid "Result"
+msgstr "Ingen resultater"
+
+#, fuzzy
+#| msgid "No results"
+msgid "Result fields"
+msgstr "Ingen resultater"
 
 #, fuzzy
 #| msgid "No results"
@@ -8607,6 +8755,9 @@ msgstr "Kørsler"
 msgid "Runs on this server, no API key needed."
 msgstr ""
 
+msgid "Runs once per item, one at a time"
+msgstr ""
+
 msgid "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start."
 msgstr ""
 
@@ -8709,9 +8860,6 @@ msgstr ""
 
 msgid "Saving…"
 msgstr "Gemmer…"
-
-msgid "Say where this field's value comes from."
-msgstr ""
 
 msgid "Scan with your authenticator app"
 msgstr "Scan med Deres authenticator-app"
@@ -8819,6 +8967,11 @@ msgstr "Søg efter tools…"
 
 msgid "Search data sources…"
 msgstr "Søg efter datakilder…"
+
+#, fuzzy
+#| msgid "Search departments…"
+msgid "Search departments"
+msgstr "Søg efter afdelinger…"
 
 msgid "Search departments, agents, skills…"
 msgstr "Søg efter afdelinger, agenter, skills…"
@@ -9514,8 +9667,18 @@ msgid "staff"
 msgstr "medarbejdere"
 
 #, fuzzy
+#| msgid "Actions"
+msgid "Stage actions"
+msgstr "Handlinger"
+
+#, fuzzy
 #| msgid "Page "
 msgid "Stage id"
+msgstr "Side "
+
+#, fuzzy
+#| msgid "Page "
+msgid "Stage title"
 msgstr "Side "
 
 #, fuzzy
@@ -9553,9 +9716,6 @@ msgstr "Skabelon"
 #| msgid "Start from"
 msgid "Start data field"
 msgstr "Skabelon"
-
-msgid "start data field, e.g. budget_eur"
-msgstr ""
 
 msgid "Start from"
 msgstr "Skabelon"
@@ -10177,6 +10337,9 @@ msgstr ""
 msgid "The API refused the login. Check the login."
 msgstr ""
 
+msgid "the approval expires after 1 to 720 hours."
+msgstr ""
+
 msgid "The arguments must be a JSON object."
 msgstr ""
 
@@ -10192,6 +10355,9 @@ msgid "The base URL contains a login. Logins belong in the login fields, not in 
 msgstr ""
 
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
+msgstr ""
+
+msgid "The builder can take it once it reads $.<field> <comparison> <value>."
 msgstr ""
 
 #, fuzzy
@@ -10391,6 +10557,9 @@ msgstr "Rollelisten kunne ikke indlæses."
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
 msgstr "Den guidede opsætning konfigurerer den tenant, du er logget ind på. Nye tenants klargøres bevidst via administrator-CLIen, så applikationsrollen aldrig får skriverettigheder på tværs af tenants."
 
+msgid "the id may only use letters, digits, '_' and '-'."
+msgstr ""
+
 msgid "The instruction uses columns the file does not have."
 msgstr ""
 
@@ -10398,6 +10567,9 @@ msgstr ""
 #| msgid "The user list could not be loaded."
 msgid "The integrations could not be loaded. Please try again later."
 msgstr "Brugerlisten kunne ikke indlæses."
+
+msgid "the item"
+msgstr ""
 
 msgid "The kind of record does not fit: a technical name such as account.move"
 msgstr ""
@@ -11753,6 +11925,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Add model"
+msgid "Use builder"
+msgstr "Tilføj model"
+
+#, fuzzy
+#| msgid "Add model"
 msgid "Use field"
 msgstr "Tilføj model"
 
@@ -12255,6 +12432,9 @@ msgstr ""
 msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
 msgstr ""
 
+msgid "When it is false the stage is skipped"
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -12309,6 +12489,11 @@ msgstr ""
 
 msgid "which systems it uses"
 msgstr ""
+
+#, fuzzy
+#| msgid "Webhook"
+msgid "Who"
+msgstr "Webhook"
 
 #, fuzzy
 #| msgid "Could not restore the agent."
@@ -12413,6 +12598,11 @@ msgstr "Kunne ikke sende svaret"
 #| msgid "Could not connect tool"
 msgid "would need a connected account"
 msgstr "Kunne ikke forbinde tool"
+
+#, fuzzy
+#| msgid "Couldn't save instructions"
+msgid "write the instruction."
+msgstr "Kunne ikke gemme instruktioner"
 
 msgid "Write the steps your Copilot should follow."
 msgstr ""

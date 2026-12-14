@@ -232,6 +232,9 @@ msgstr ""
 msgid "💡 Suggestion from your approvals"
 msgstr "Soumettre pour approbation"
 
+msgid "0 to 3"
+msgstr ""
+
 #, fuzzy
 msgid "1 action"
 msgstr "Dernière action"
@@ -258,6 +261,9 @@ msgstr ""
 #, fuzzy
 msgid "1 rule was not saved"
 msgstr "Impossible d'enregistrer."
+
+msgid "1 to 10; later stages can read them"
+msgstr ""
 
 #, fuzzy
 msgid "1 unpublished change"
@@ -370,6 +376,9 @@ msgstr ""
 msgid "A handoff stage names a handoff type that is not registered"
 msgstr ""
 
+msgid "A JSON list in the start data"
+msgstr ""
+
 #, fuzzy
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr "Une base de connaissances ne peut pas être interrogée avec ce modèle – il faut un modèle d'embedding local."
@@ -378,6 +387,9 @@ msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] o
 msgstr ""
 
 msgid "A list result field of an earlier agent stage; let this stage wait for it."
+msgstr ""
+
+msgid "A list result of an earlier agent stage"
 msgstr ""
 
 msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
@@ -409,6 +421,9 @@ msgstr ""
 #, fuzzy
 msgid "A reset email was sent to them"
 msgstr "Un e-mail de réinitialisation lui a été envoyé"
+
+msgid "a result field name may not contain '.', '{' or '}'."
+msgstr ""
 
 #, fuzzy
 msgid "A role is a name and a set of rights — nothing else. It applies company-wide: WHERE somebody works is decided by their seat in a department, not by their role. A change here takes effect on every holder’s next request, with the token they are already carrying."
@@ -474,6 +489,9 @@ msgid "A trigger is switched off until its settings are complete"
 msgstr ""
 
 msgid "A unique webhook URL is generated once the agent is hired. You'll land on the agent's page to copy it — Odoo's Automation Rules or any other tool that can send a POST request works."
+msgstr ""
+
+msgid "A value with both ' and \" fits no quote: edit it here."
 msgstr ""
 
 #, fuzzy
@@ -605,10 +623,6 @@ msgstr "Ajouter une configuration de modèle"
 msgid "Add a passkey"
 msgstr "Ajouter un accès"
 
-#, fuzzy
-msgid "Add a stage"
-msgstr "Ajouter un poste"
-
 msgid "Add a test case first."
 msgstr ""
 
@@ -683,6 +697,10 @@ msgstr "Ajouter un modèle"
 msgid "Add seat"
 msgstr "Ajouter un poste"
 
+#, fuzzy
+msgid "Add stage"
+msgstr "Ajouter un poste"
+
 msgid "Add the {app} tools in the Tools step to use this trigger."
 msgstr ""
 
@@ -732,6 +750,10 @@ msgstr "Administrateur"
 
 msgid "Administrators must set one up within the grace period."
 msgstr ""
+
+#, fuzzy
+msgid "Advanced"
+msgstr "Équilibré"
 
 #, fuzzy
 msgid "Advanced: exact role override"
@@ -1019,6 +1041,10 @@ msgstr "Exiger aussi une approbation pour un outil précis (facultatif)"
 
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
+
+#, fuzzy
+msgid "Always (no condition)"
+msgstr "Connexions"
 
 #, fuzzy
 msgid "Always allow"
@@ -1602,6 +1628,10 @@ msgid "Available"
 msgstr "Disponible"
 
 #, fuzzy
+msgid "Available data"
+msgstr "Disponible"
+
+#, fuzzy
 msgid "Available in chat"
 msgstr "Disponible dans le chat"
 
@@ -2001,6 +2031,10 @@ msgid "Change key"
 msgstr "Modifier la clé"
 
 #, fuzzy
+msgid "Change kind"
+msgstr "Modifier"
+
+#, fuzzy
 msgid "Change language"
 msgstr "Changer de langue"
 
@@ -2281,6 +2315,10 @@ msgid "Close run"
 msgstr "Clôturer l'exécution"
 
 #, fuzzy
+msgid "Close the inspector"
+msgstr "Impossible d'envoyer la réponse"
+
+#, fuzzy
 msgid "Cloud"
 msgstr "Cloud"
 
@@ -2370,8 +2408,12 @@ msgid "Condition"
 msgstr "Connexions"
 
 #, fuzzy
-msgid "Condition (optional)"
+msgid "Condition comparison"
 msgstr "Note (facultatif)"
+
+#, fuzzy
+msgid "Condition field"
+msgstr "Connexions"
 
 #, fuzzy
 msgid "Condition not met"
@@ -2380,6 +2422,10 @@ msgstr "Choisis un département"
 #, fuzzy
 msgid "Condition start data field"
 msgstr "Choisis un département"
+
+#, fuzzy
+msgid "Condition value"
+msgstr "Connexions"
 
 #, fuzzy
 msgid "Conditions"
@@ -4118,6 +4164,10 @@ msgid "e.g. \"Handles first-level IT support tickets, replies to users, escalate
 msgstr "p. ex. « Traite les tickets de support informatique de premier niveau, répond aux utilisateurs, escalade les problèmes matériels. »"
 
 #, fuzzy
+msgid "e.g. budget_eur"
+msgstr "p. ex. delete_record"
+
+#, fuzzy
 msgid "e.g. Claude Desktop"
 msgstr "p. ex. Claude Desktop"
 
@@ -4206,6 +4256,10 @@ msgstr "Modifier le modèle"
 #, fuzzy
 msgid "Edit and resend"
 msgstr "Modifier et renvoyer"
+
+#, fuzzy
+msgid "Edit as text"
+msgstr "Votre message"
 
 #, fuzzy
 msgid "Edit Auto router"
@@ -4705,6 +4759,9 @@ msgstr "Ouvrir l'enregistrement"
 msgid "Field of the record …"
 msgstr "Ouvrir l'enregistrement"
 
+msgid "field, e.g. budget_eur"
+msgstr ""
+
 #, fuzzy
 msgid "Fields marked * are required."
 msgstr "Fournisseur et tag du modèle requis"
@@ -4829,6 +4886,10 @@ msgid "Flow run started"
 msgstr "Exécution du flux annulée"
 
 #, fuzzy
+msgid "Flow settings"
+msgstr "Tag du modèle"
+
+#, fuzzy
 msgid "Flows"
 msgstr "Flux"
 
@@ -4843,6 +4904,9 @@ msgstr "par défaut"
 #, fuzzy
 msgid "Follow source permissions"
 msgstr "Nécessite ton autorisation"
+
+msgid "Follows the title until you change it here"
+msgstr ""
 
 #, fuzzy
 msgid "For each item"
@@ -5408,11 +5472,11 @@ msgid "Insert"
 msgstr ""
 
 #, fuzzy
-msgid "Insert into condition"
+msgid "Insert into editor"
 msgstr "Insérer dans l'éditeur"
 
 #, fuzzy
-msgid "Insert into editor"
+msgid "Insert into payload"
 msgstr "Insérer dans l'éditeur"
 
 #, fuzzy
@@ -5588,9 +5652,6 @@ msgstr "clé"
 #, fuzzy
 msgid "Key name"
 msgstr "Nom de la clé"
-
-msgid "Kind"
-msgstr ""
 
 #, fuzzy
 msgid "Kind of record"
@@ -6266,6 +6327,10 @@ msgid "More"
 msgstr "Plus d'infos"
 
 #, fuzzy
+msgid "More actions"
+msgstr "Dernière action"
+
+#, fuzzy
 msgid "More entries exist – search more specifically"
 msgstr "D'autres entrées existent : affinez votre recherche"
 
@@ -6354,7 +6419,10 @@ msgstr ""
 msgid "name + rights"
 msgstr "nom + droits"
 
-msgid "Name the flow and pick its department and trigger event."
+msgid "name every result field and give a choice its options."
+msgstr ""
+
+msgid "Name the flow and pick its department."
 msgstr ""
 
 msgid "Name this passkey"
@@ -6617,6 +6685,10 @@ msgid "No agent matches your search."
 msgstr "Aucun outil ne correspond à votre recherche."
 
 #, fuzzy
+msgid "No agent you may start matches."
+msgstr "Aucun outil ne correspond à votre recherche."
+
+#, fuzzy
 msgid "No agents match your filters."
 msgstr "Aucun agent ne correspond à vos filtres."
 
@@ -6752,6 +6824,10 @@ msgstr "Aucun département"
 #, fuzzy
 msgid "No department (strict default)"
 msgstr "Aucun département (valeur par défaut stricte)"
+
+#, fuzzy
+msgid "No department matches."
+msgstr "Aucun département ne correspond aux filtres."
 
 #, fuzzy
 msgid "No department seats yet."
@@ -7347,6 +7423,9 @@ msgstr ""
 msgid "Number"
 msgstr ""
 
+msgid "number or text"
+msgstr ""
+
 #, fuzzy
 msgid "OAuth2 client credentials"
 msgstr "Identifiants client OAuth2"
@@ -7446,6 +7525,9 @@ msgstr "terminé"
 msgid "On"
 msgstr "Une fois"
 
+msgid "On average; empty for 400,000"
+msgstr ""
+
 #, fuzzy
 msgid "On demand"
 msgstr "À la demande"
@@ -7484,6 +7566,9 @@ msgid "One specific action with its own state, e.g. confirming quotations."
 msgstr ""
 
 msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
+msgid "only a for-each stage's instruction can read the current item ({{item}})."
 msgstr ""
 
 #, fuzzy
@@ -7920,6 +8005,10 @@ msgid "Payload"
 msgstr ""
 
 #, fuzzy
+msgid "Payload start data field"
+msgstr "Choisis un département"
+
+#, fuzzy
 msgid "Pending"
 msgstr "Envoi…"
 
@@ -7937,6 +8026,10 @@ msgstr ""
 msgid "Per"
 msgstr "Secteurs"
 
+#, fuzzy
+msgid "Per attempt"
+msgstr "Employé"
+
 msgid "per day"
 msgstr ""
 
@@ -7947,6 +8040,10 @@ msgstr "Employé"
 #, fuzzy
 msgid "per hour"
 msgstr "Toutes les heures"
+
+#, fuzzy
+msgid "Per item"
+msgstr "Employé"
 
 msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
 msgstr ""
@@ -8020,6 +8117,10 @@ msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr "Choisissez un préréglage ou définissez une planification / expression cron précise."
 
 #, fuzzy
+msgid "pick an agent."
+msgstr "Créer un nouvel agent"
+
+#, fuzzy
 msgid "Pick any already-connected sources to sync into this base once it's created. You can add or remove sources later too."
 msgstr "Choisissez des sources déjà connectées à synchroniser dans cette base une fois créée. Vous pourrez aussi en ajouter ou en retirer plus tard."
 
@@ -8034,6 +8135,14 @@ msgstr "Choisissez au moins un modèle"
 #, fuzzy
 msgid "Pick at least one tier model (fast, balanced, or strong)"
 msgstr "Choisissez au moins un modèle de niveau (rapide, équilibré ou puissant)"
+
+#, fuzzy
+msgid "pick the department and the handoff type."
+msgstr "Impossible de supprimer le type de transfert"
+
+#, fuzzy
+msgid "pick the department and write a title."
+msgstr "utiliser celui du département"
 
 #, fuzzy
 msgid "Pick what to connect for the organisation."
@@ -8283,9 +8392,15 @@ msgstr ""
 msgid "Published"
 msgstr "Publié"
 
+msgid "Published agents you may start"
+msgstr ""
+
 #, fuzzy
 msgid "Published configuration · newest first"
 msgstr "Configuration publiée · du plus récent au plus ancien"
+
+msgid "Published: it stays when the title changes"
+msgstr ""
 
 msgid "Publishes what you see as a new flow at version 1.0.0; this flow stays as it is."
 msgstr ""
@@ -8754,6 +8869,9 @@ msgstr "Renommer ce chat…"
 msgid "Rendering took too long."
 msgstr ""
 
+msgid "Repeat"
+msgstr ""
+
 #, fuzzy
 msgid "Repeat your password"
 msgstr "Répétez votre mot de passe"
@@ -8823,6 +8941,9 @@ msgstr "Préréglage enregistré"
 msgid "Resetting…"
 msgstr "Réinitialisation…"
 
+msgid "Resize the inspector"
+msgstr ""
+
 #, fuzzy
 msgid "Response time"
 msgstr "Temps de réponse"
@@ -8866,6 +8987,14 @@ msgstr "Restauration…"
 #, fuzzy
 msgid "Restricted"
 msgstr "Restaurer"
+
+#, fuzzy
+msgid "Result"
+msgstr "Résultats"
+
+#, fuzzy
+msgid "Result fields"
+msgstr "Résultats"
 
 #, fuzzy
 msgid "Results"
@@ -9066,6 +9195,9 @@ msgstr "Exécutions"
 msgid "Runs on this server, no API key needed."
 msgstr ""
 
+msgid "Runs once per item, one at a time"
+msgstr ""
+
 msgid "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start."
 msgstr ""
 
@@ -9183,9 +9315,6 @@ msgstr ""
 msgid "Saving…"
 msgstr "Enregistrement…"
 
-msgid "Say where this field's value comes from."
-msgstr ""
-
 #, fuzzy
 msgid "Scan with your authenticator app"
 msgstr "Scannez avec l'application d'authentification"
@@ -9291,6 +9420,10 @@ msgstr "Rechercher des outils…"
 #, fuzzy
 msgid "Search data sources…"
 msgstr "Rechercher des sources de données…"
+
+#, fuzzy
+msgid "Search departments"
+msgstr "Rechercher des départements…"
 
 #, fuzzy
 msgid "Search departments, agents, skills…"
@@ -10029,8 +10162,16 @@ msgid "staff"
 msgstr "personnel"
 
 #, fuzzy
+msgid "Stage actions"
+msgstr "Actions"
+
+#, fuzzy
 msgid "Stage id"
 msgstr "Page "
+
+#, fuzzy
+msgid "Stage title"
+msgstr "Enregistrer le titre"
 
 #, fuzzy
 msgid "Stages"
@@ -10063,9 +10204,6 @@ msgstr "Partir de"
 #, fuzzy
 msgid "Start data field"
 msgstr "Partir de"
-
-msgid "start data field, e.g. budget_eur"
-msgstr ""
 
 #, fuzzy
 msgid "Start from"
@@ -10703,6 +10841,9 @@ msgstr "L'API a besoin d'une URL de base commençant par http:// ou https://."
 msgid "The API refused the login. Check the login."
 msgstr "L'API a refusé la connexion. Vérifie la connexion."
 
+msgid "the approval expires after 1 to 720 hours."
+msgstr ""
+
 #, fuzzy
 msgid "The arguments must be a JSON object."
 msgstr "Les arguments doivent être un objet JSON."
@@ -10720,6 +10861,9 @@ msgid "The base URL contains a login. Logins belong in the login fields, not in 
 msgstr "L'URL de base contient un identifiant. Les identifiants vont dans les champs de connexion, pas dans l'adresse."
 
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
+msgstr ""
+
+msgid "The builder can take it once it reads $.<field> <comparison> <value>."
 msgstr ""
 
 #, fuzzy
@@ -10920,12 +11064,18 @@ msgstr "Le dossier n'a pas pu être chargé. Réessayez."
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
 msgstr "La configuration guidée configure l'organisation à laquelle vous êtes connecté. Les nouvelles organisations sont volontairement provisionnées par la CLI d'administration, afin que le rôle applicatif ne reçoive jamais de droit d'écriture inter-organisations."
 
+msgid "the id may only use letters, digits, '_' and '-'."
+msgstr ""
+
 msgid "The instruction uses columns the file does not have."
 msgstr ""
 
 #, fuzzy
 msgid "The integrations could not be loaded. Please try again later."
 msgstr "Les intégrations n'ont pas pu être chargées. Veuillez réessayer plus tard."
+
+msgid "the item"
+msgstr ""
 
 msgid "The kind of record does not fit: a technical name such as account.move"
 msgstr ""
@@ -12340,6 +12490,10 @@ msgid "Use as test case"
 msgstr ""
 
 #, fuzzy
+msgid "Use builder"
+msgstr "Ajouter un modèle"
+
+#, fuzzy
 msgid "Use field"
 msgstr "Ajouter un modèle"
 
@@ -12853,6 +13007,9 @@ msgstr ""
 msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
 msgstr ""
 
+msgid "When it is false the stage is skipped"
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -12907,6 +13064,10 @@ msgstr ""
 
 msgid "which systems it uses"
 msgstr ""
+
+#, fuzzy
+msgid "Who"
+msgstr "Webhook"
 
 #, fuzzy
 msgid "who can start from this agent"
@@ -13012,6 +13173,10 @@ msgstr "Impossible d'envoyer la réponse"
 #, fuzzy
 msgid "would need a connected account"
 msgstr "Aucun membre n'a encore connecté de compte."
+
+#, fuzzy
+msgid "write the instruction."
+msgstr "A lu ses instructions"
 
 msgid "Write the steps your Copilot should follow."
 msgstr ""

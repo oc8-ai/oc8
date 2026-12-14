@@ -221,6 +221,9 @@ msgstr "+ tel ook…"
 msgid "💡 Suggestion from your approvals"
 msgstr "Ter goedkeuring versturen"
 
+msgid "0 to 3"
+msgstr ""
+
 #, fuzzy
 #| msgid "Last action"
 msgid "1 action"
@@ -247,6 +250,9 @@ msgstr ""
 #| msgid "Could not save."
 msgid "1 rule was not saved"
 msgstr "Opslaan mislukt."
+
+msgid "1 to 10; later stages can read them"
+msgstr ""
 
 msgid "1 unpublished change"
 msgstr "1 niet-gepubliceerde wijziging"
@@ -353,6 +359,9 @@ msgstr ""
 msgid "A handoff stage names a handoff type that is not registered"
 msgstr ""
 
+msgid "A JSON list in the start data"
+msgstr ""
+
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr "Een kennisbank kan niet met dit model worden doorzocht – er is een lokaal embeddingmodel nodig."
 
@@ -360,6 +369,9 @@ msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] o
 msgstr ""
 
 msgid "A list result field of an earlier agent stage; let this stage wait for it."
+msgstr ""
+
+msgid "A list result of an earlier agent stage"
 msgstr ""
 
 msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
@@ -388,6 +400,9 @@ msgstr ""
 
 msgid "A reset email was sent to them"
 msgstr "Er is een resetmail naar hen gestuurd"
+
+msgid "a result field name may not contain '.', '{' or '}'."
+msgstr ""
 
 msgid "A role is a name and a set of rights — nothing else. It applies company-wide: WHERE somebody works is decided by their seat in a department, not by their role. A change here takes effect on every holder’s next request, with the token they are already carrying."
 msgstr "Een rol is een naam en een set rechten — meer niet. De rol geldt voor het hele bedrijf: WAAR iemand werkt, bepaalt de plek (seat) in een afdeling, niet de rol. Een wijziging hier gaat in bij het eerstvolgende verzoek van elke houder, met het token dat ze al hebben."
@@ -444,6 +459,9 @@ msgstr "Een trigger staat uit totdat de instellingen compleet zijn"
 
 msgid "A unique webhook URL is generated once the agent is hired. You'll land on the agent's page to copy it — Odoo's Automation Rules or any other tool that can send a POST request works."
 msgstr "Zodra je de agent aanneemt, wordt er een unieke webhook-URL gegenereerd. Je kunt die kopiëren op de pagina van de agent en gebruiken in een automatiseringsregel in Odoo of in een ander hulpmiddel dat een POST-verzoek kan sturen."
+
+msgid "A value with both ' and \" fits no quote: edit it here."
+msgstr ""
 
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr "Een virtuele router die op basis van taakcomplexiteit kiest uit je gekoppelde modellen."
@@ -555,11 +573,6 @@ msgstr "Modelconfiguratie toevoegen"
 msgid "Add a passkey"
 msgstr "Passkey toevoegen"
 
-#, fuzzy
-#| msgid "Add seat"
-msgid "Add a stage"
-msgstr "Seat toevoegen"
-
 msgid "Add a test case first."
 msgstr "Voeg eerst een testgeval toe."
 
@@ -621,6 +634,11 @@ msgstr "Model toevoegen"
 msgid "Add seat"
 msgstr "Seat toevoegen"
 
+#, fuzzy
+#| msgid "Add seat"
+msgid "Add stage"
+msgstr "Seat toevoegen"
+
 msgid "Add the {app} tools in the Tools step to use this trigger."
 msgstr "Voeg de {app}-hulpmiddelen toe in de stap Hulpmiddelen om deze trigger te gebruiken."
 
@@ -664,6 +682,11 @@ msgstr "Beheerders"
 
 msgid "Administrators must set one up within the grace period."
 msgstr "Beheerders moeten er binnen de respijtperiode een opzetten."
+
+#, fuzzy
+#| msgid "Balanced"
+msgid "Advanced"
+msgstr "Gebalanceerd"
 
 msgid "Advanced: exact role override"
 msgstr "Geavanceerd: exacte rol overschrijven"
@@ -905,6 +928,11 @@ msgstr "Vereis ook goedkeuring voor een specifiek hulpmiddel (optioneel)"
 
 msgid "Also update the {count} agents that use this skill"
 msgstr "Werk ook de {count} agents bij die deze skill gebruiken"
+
+#, fuzzy
+#| msgid "Trigger settings"
+msgid "Always (no condition)"
+msgstr "Triggerinstellingen"
 
 #, fuzzy
 #| msgid "Always allow for me"
@@ -1409,6 +1437,11 @@ msgstr "Automatische detectie is niet beschikbaar voor deze provider — voer de
 msgid "Available"
 msgstr "Beschikbaar"
 
+#, fuzzy
+#| msgid "Available"
+msgid "Available data"
+msgstr "Beschikbaar"
+
 msgid "Available in chat"
 msgstr "Beschikbaar in chat"
 
@@ -1757,6 +1790,11 @@ msgstr "Indextype wijzigen"
 msgid "Change key"
 msgstr "Sleutel wijzigen"
 
+#, fuzzy
+#| msgid "Changed"
+msgid "Change kind"
+msgstr "Gewijzigd"
+
 msgid "Change language"
 msgstr "Taal wijzigen"
 
@@ -1980,6 +2018,11 @@ msgstr "Afsluitvragen"
 msgid "Close run"
 msgstr "Run afsluiten"
 
+#, fuzzy
+#| msgid "Could not send the answer"
+msgid "Close the inspector"
+msgstr "Antwoord versturen mislukt"
+
 msgid "Cloud"
 msgstr "Cloud"
 
@@ -2057,8 +2100,13 @@ msgstr "Voorwaarden"
 
 #, fuzzy
 #| msgid "Note (optional)"
-msgid "Condition (optional)"
+msgid "Condition comparison"
 msgstr "Notitie (optioneel)"
+
+#, fuzzy
+#| msgid "Conditions"
+msgid "Condition field"
+msgstr "Voorwaarden"
 
 #, fuzzy
 #| msgid "Conditions (department)"
@@ -2069,6 +2117,11 @@ msgstr "Voorwaarden (afdeling)"
 #| msgid "Conditions (department)"
 msgid "Condition start data field"
 msgstr "Voorwaarden (afdeling)"
+
+#, fuzzy
+#| msgid "Conditions"
+msgid "Condition value"
+msgstr "Voorwaarden"
 
 msgid "Conditions"
 msgstr "Voorwaarden"
@@ -3480,6 +3533,11 @@ msgstr "E-mail, agenda en bestanden"
 msgid "e.g. \"Handles first-level IT support tickets, replies to users, escalates hardware issues.\""
 msgstr "bijv. \"Behandelt eerstelijns IT-supporttickets, beantwoordt gebruikers, escaleert hardwareproblemen.\""
 
+#, fuzzy
+#| msgid "e.g. delete_record"
+msgid "e.g. budget_eur"
+msgstr "bijv. delete_record"
+
 msgid "e.g. Claude Desktop"
 msgstr "bijv. Claude Desktop"
 
@@ -3555,6 +3613,11 @@ msgstr "Bewerk {name}"
 
 msgid "Edit and resend"
 msgstr "Bewerken en opnieuw versturen"
+
+#, fuzzy
+#| msgid "Edit test case"
+msgid "Edit as text"
+msgstr "Bewerk testgeval"
 
 msgid "Edit Auto router"
 msgstr "Auto-router bewerken"
@@ -3981,6 +4044,9 @@ msgstr "Het record openen"
 msgid "Field of the record …"
 msgstr "Het record openen"
 
+msgid "field, e.g. budget_eur"
+msgstr ""
+
 msgid "Fields marked * are required."
 msgstr "Velden gemarkeerd met * zijn verplicht."
 
@@ -4090,6 +4156,11 @@ msgstr "Flow-run geannuleerd"
 msgid "Flow run started"
 msgstr "Flow-run geannuleerd"
 
+#, fuzzy
+#| msgid "Model tag"
+msgid "Flow settings"
+msgstr "Modellabel"
+
 msgid "Flows"
 msgstr "Flows"
 
@@ -4101,6 +4172,9 @@ msgstr "Standaardinstelling volgen"
 
 msgid "Follow source permissions"
 msgstr "Machtigingen van de bron volgen"
+
+msgid "Follows the title until you change it here"
+msgstr ""
 
 #, fuzzy
 #| msgid "For the whole team"
@@ -4581,12 +4655,12 @@ msgstr "Invoertokens"
 msgid "Insert"
 msgstr ""
 
-#, fuzzy
-#| msgid "Insert into editor"
-msgid "Insert into condition"
+msgid "Insert into editor"
 msgstr "In editor invoegen"
 
-msgid "Insert into editor"
+#, fuzzy
+#| msgid "Insert into editor"
+msgid "Insert into payload"
 msgstr "In editor invoegen"
 
 msgid "Install"
@@ -4745,9 +4819,6 @@ msgstr "sleutel"
 
 msgid "Key name"
 msgstr "Naam van de sleutel"
-
-msgid "Kind"
-msgstr ""
 
 #, fuzzy
 #| msgid "Open record"
@@ -5313,6 +5384,11 @@ msgstr "Maandelijks"
 msgid "More"
 msgstr "Meer info"
 
+#, fuzzy
+#| msgid "Last action"
+msgid "More actions"
+msgstr "Laatste actie"
+
 msgid "More entries exist – search more specifically"
 msgstr "Er zijn meer items — zoek specifieker"
 
@@ -5384,7 +5460,10 @@ msgstr "Naam en rol"
 msgid "name + rights"
 msgstr "naam + rechten"
 
-msgid "Name the flow and pick its department and trigger event."
+msgid "name every result field and give a choice its options."
+msgstr ""
+
+msgid "Name the flow and pick its department."
 msgstr ""
 
 msgid "Name this passkey"
@@ -5601,6 +5680,11 @@ msgstr "Nog geen activiteit voor deze agent."
 msgid "No agent matches your search."
 msgstr "Geen sjabloon komt overeen met je zoekopdracht."
 
+#, fuzzy
+#| msgid "No template matches your search."
+msgid "No agent you may start matches."
+msgstr "Geen sjabloon komt overeen met je zoekopdracht."
+
 msgid "No agents match your filters."
 msgstr "Geen agents komen overeen met je filters."
 
@@ -5717,6 +5801,11 @@ msgstr "Geen afdeling"
 
 msgid "No department (strict default)"
 msgstr "Geen afdeling (strikte standaard)"
+
+#, fuzzy
+#| msgid "No departments match your filters."
+msgid "No department matches."
+msgstr "Geen afdelingen komen overeen met de filters."
 
 msgid "No department seats yet."
 msgstr "Nog geen afdelingsseats."
@@ -6205,6 +6294,9 @@ msgstr ""
 msgid "Number"
 msgstr ""
 
+msgid "number or text"
+msgstr ""
+
 msgid "OAuth2 client credentials"
 msgstr "OAuth2 client credentials"
 
@@ -6296,6 +6388,9 @@ msgstr "aan"
 msgid "On"
 msgstr "Aan"
 
+msgid "On average; empty for 400,000"
+msgstr ""
+
 msgid "On demand"
 msgstr "Op verzoek"
 
@@ -6329,6 +6424,9 @@ msgid "One specific action with its own state, e.g. confirming quotations."
 msgstr ""
 
 msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
+msgid "only a for-each stage's instruction can read the current item ({{item}})."
 msgstr ""
 
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
@@ -6720,6 +6818,11 @@ msgid "Payload"
 msgstr ""
 
 #, fuzzy
+#| msgid "Conditions (department)"
+msgid "Payload start data field"
+msgstr "Voorwaarden (afdeling)"
+
+#, fuzzy
 #| msgid "Sending…"
 msgid "Pending"
 msgstr "Versturen…"
@@ -6736,6 +6839,11 @@ msgstr "Mensen schrijven deze voor hun eigen Copilot. Je ziet de naam en van wie
 msgid "Per"
 msgstr "Per"
 
+#, fuzzy
+#| msgid "Per employee"
+msgid "Per attempt"
+msgstr "Per medewerker"
+
 msgid "per day"
 msgstr "per dag"
 
@@ -6744,6 +6852,11 @@ msgstr "Per medewerker"
 
 msgid "per hour"
 msgstr "per uur"
+
+#, fuzzy
+#| msgid "Per employee"
+msgid "Per item"
+msgstr "Per medewerker"
 
 #, fuzzy
 #| msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
@@ -6806,6 +6919,11 @@ msgstr "Kies in de stap Hulpmiddelen een set inloggegevens voor {app} om deze tr
 msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr "Kies een preset of definieer een exact schema / cron-expressie."
 
+#, fuzzy
+#| msgid "Hire a new agent"
+msgid "pick an agent."
+msgstr "Een nieuwe agent aannemen"
+
 msgid "Pick any already-connected sources to sync into this base once it's created. You can add or remove sources later too."
 msgstr "Kies al gekoppelde bronnen om met deze kennisbank te synchroniseren zodra hij is aangemaakt. Je kunt later ook bronnen toevoegen of verwijderen."
 
@@ -6817,6 +6935,16 @@ msgstr "Kies minstens één model"
 
 msgid "Pick at least one tier model (fast, balanced, or strong)"
 msgstr "Kies minstens één niveaumodel (snel, gebalanceerd of sterk)"
+
+#, fuzzy
+#| msgid "Could not delete the handoff type"
+msgid "pick the department and the handoff type."
+msgstr "Overdrachtstype verwijderen mislukt"
+
+#, fuzzy
+#| msgid "Uses the department's earlier setup"
+msgid "pick the department and write a title."
+msgstr "Gebruikt de eerdere instellingen van de afdeling"
 
 msgid "Pick what to connect for the organisation."
 msgstr "Kies wat je voor de organisatie wilt koppelen."
@@ -7018,8 +7146,14 @@ msgstr ""
 msgid "Published"
 msgstr "Gepubliceerd"
 
+msgid "Published agents you may start"
+msgstr ""
+
 msgid "Published configuration · newest first"
 msgstr "Gepubliceerde configuratie · nieuwste eerst"
+
+msgid "Published: it stays when the title changes"
+msgstr ""
 
 msgid "Publishes what you see as a new flow at version 1.0.0; this flow stays as it is."
 msgstr ""
@@ -7415,6 +7549,9 @@ msgstr "Deze chat hernoemen…"
 msgid "Rendering took too long."
 msgstr "Het weergeven duurde te lang."
 
+msgid "Repeat"
+msgstr ""
+
 msgid "Repeat your password"
 msgstr "Herhaal je wachtwoord"
 
@@ -7476,6 +7613,9 @@ msgstr "wordt teruggezet om"
 msgid "Resetting…"
 msgstr "Resetten…"
 
+msgid "Resize the inspector"
+msgstr ""
+
 msgid "Response time"
 msgstr "Reactietijd"
 
@@ -7510,6 +7650,16 @@ msgstr "Herstellen…"
 
 msgid "Restricted"
 msgstr "Beperkt"
+
+#, fuzzy
+#| msgid "Results"
+msgid "Result"
+msgstr "Resultaten"
+
+#, fuzzy
+#| msgid "Results"
+msgid "Result fields"
+msgstr "Resultaten"
 
 msgid "Results"
 msgstr "Resultaten"
@@ -7675,6 +7825,9 @@ msgstr "Runs"
 msgid "Runs on this server, no API key needed."
 msgstr ""
 
+msgid "Runs once per item, one at a time"
+msgstr ""
+
 msgid "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start."
 msgstr ""
 
@@ -7770,9 +7923,6 @@ msgstr "Bij het opslaan wordt meteen een machtigingscontrole gestart."
 msgid "Saving…"
 msgstr "Opslaan…"
 
-msgid "Say where this field's value comes from."
-msgstr ""
-
 msgid "Scan with your authenticator app"
 msgstr "Scannen met je authenticator-app"
 
@@ -7863,6 +8013,11 @@ msgstr "Verbindingen zoeken …"
 
 msgid "Search data sources…"
 msgstr "Zoek databronnen…"
+
+#, fuzzy
+#| msgid "Search departments…"
+msgid "Search departments"
+msgstr "Zoek afdelingen…"
 
 msgid "Search departments, agents, skills…"
 msgstr "Zoek afdelingen, agents, skills…"
@@ -8462,9 +8617,19 @@ msgid "staff"
 msgstr "medewerkers"
 
 #, fuzzy
+#| msgid "Actions"
+msgid "Stage actions"
+msgstr "Acties"
+
+#, fuzzy
 #| msgid "Page "
 msgid "Stage id"
 msgstr "Pagina "
+
+#, fuzzy
+#| msgid "Save title"
+msgid "Stage title"
+msgstr "Titel opslaan"
 
 #, fuzzy
 #| msgid "Pages"
@@ -8499,9 +8664,6 @@ msgstr "Beginnen vanuit"
 #| msgid "Start from"
 msgid "Start data field"
 msgstr "Beginnen vanuit"
-
-msgid "start data field, e.g. budget_eur"
-msgstr ""
 
 msgid "Start from"
 msgstr "Beginnen vanuit"
@@ -9069,6 +9231,9 @@ msgstr "De API heeft een basis-URL nodig die met http:// of https:// begint."
 msgid "The API refused the login. Check the login."
 msgstr "De API weigerde de inloggegevens. Controleer de inloggegevens."
 
+msgid "the approval expires after 1 to 720 hours."
+msgstr ""
+
 msgid "The arguments must be a JSON object."
 msgstr "De argumenten moeten een JSON-object zijn."
 
@@ -9082,6 +9247,9 @@ msgid "The base URL contains a login. Logins belong in the login fields, not in 
 msgstr "De basis-URL bevat inloggegevens. Inloggegevens horen in de velden voor inloggegevens, niet in het adres."
 
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
+msgstr ""
+
+msgid "The builder can take it once it reads $.<field> <comparison> <value>."
 msgstr ""
 
 #, fuzzy
@@ -9265,11 +9433,17 @@ msgstr "De map kon niet worden geladen. Probeer het opnieuw."
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
 msgstr "De begeleide setup configureert de tenant waarop je bent ingelogd. Nieuwe tenants worden bewust door de beheerder-CLI ingericht, zodat de applicatierol nooit schrijfrechten over tenants heen krijgt."
 
+msgid "the id may only use letters, digits, '_' and '-'."
+msgstr ""
+
 msgid "The instruction uses columns the file does not have."
 msgstr ""
 
 msgid "The integrations could not be loaded. Please try again later."
 msgstr "De integraties konden niet worden geladen. Probeer het later opnieuw."
+
+msgid "the item"
+msgstr ""
 
 msgid "The kind of record does not fit: a technical name such as account.move"
 msgstr ""
@@ -10481,6 +10655,11 @@ msgstr "Gebruik als testgeval"
 
 #, fuzzy
 #| msgid "Add model"
+msgid "Use builder"
+msgstr "Model toevoegen"
+
+#, fuzzy
+#| msgid "Add model"
 msgid "Use field"
 msgstr "Model toevoegen"
 
@@ -10915,6 +11094,9 @@ msgstr ""
 msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
 msgstr ""
 
+msgid "When it is false the stage is skipped"
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -10961,6 +11143,11 @@ msgstr "Welk model moet de agent gebruiken?"
 
 msgid "which systems it uses"
 msgstr ""
+
+#, fuzzy
+#| msgid "Webhook"
+msgid "Who"
+msgstr "Webhook"
 
 #, fuzzy
 #| msgid "You may not write to this agent."
@@ -11055,6 +11242,11 @@ msgstr "zou de gebruiker iets vragen"
 
 msgid "would need a connected account"
 msgstr "zou een gekoppeld account nodig hebben"
+
+#, fuzzy
+#| msgid "Read its instructions"
+msgid "write the instruction."
+msgstr "Instructies gelezen"
 
 msgid "Write the steps your Copilot should follow."
 msgstr "Schrijf de stappen op die je Copilot moet volgen."
