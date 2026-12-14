@@ -467,9 +467,11 @@ describe("The draft kept in this browser", () => {
     writeFlowDraft(KEY, { ...opened(), fromDepartmentId: "d-ops" }, "1.0.2");
     edit();
     expect(await screen.findByText("Restore unsaved changes?")).toBeTruthy();
-    expect(
-      screen.getByText(/made on version 1\.0\.2; the flow is now at version 1\.0\.4/),
-    ).toBeTruthy();
+    const warning = screen.getByText(
+      "They were made on version 1.0.2; the flow is now at version 1.0.4. Publishing them replaces what changed since.",
+    );
+    // The whole warning shows: the strip wraps, nothing is cut off.
+    expect(warning.closest(".truncate")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
     expect(localStorage.getItem(KEY)).toBeNull();

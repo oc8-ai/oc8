@@ -252,3 +252,76 @@ for (const width of [1100, 900]) {
     await expect(nodes).toHaveCount(0);
   });
 }
+
+test("at 1280 px the widest kept inspector beside the open sidebar leaves the canvas room", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("oc8.flowInspectorWidth", "40");
+    window.localStorage.setItem("oc8-sidebar-collapsed", "0");
+  });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const canvas = page.getByTestId("flow-editor-canvas");
+  await expect(canvas.locator(".react-flow")).toBeVisible();
+  await expect(page.getByRole("navigation").first()).toBeVisible();
+  await expect(page.getByTestId("flow-inspector-container")).toHaveAttribute("data-width", "40");
+  expect(await overflows(page)).toBe(false);
+  expect((await canvas.boundingBox())!.width).toBeGreaterThanOrEqual(20 * 16);
+});
+
+test("on a short screen (1280 x 720) the canvas still takes most of the height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const canvas = page.getByTestId("flow-editor-canvas");
+  await expect(canvas.locator(".react-flow")).toBeVisible();
+  expect((await canvas.boundingBox())!.height).toBeGreaterThanOrEqual(720 * 0.6);
+  expect(await overflows(page)).toBe(false);
+});
+
+test("beside the open drawer a press on another stage opens it; on the empty canvas closes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const add = async (kind: string) => {
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: kind }).click();
+  };
+  const container = page.getByTestId("flow-inspector-container");
+  await add("Agent");
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-1");
+  await page.keyboard.press("Escape");
+  await add("Approval");
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-2");
+  // The view glides to the new stage: measure once it has settled.
+  const settledBox = async (testId: string) => {
+    let last = "";
+    for (;;) {
+      const box = (await page.getByTestId(testId).boundingBox())!;
+      const now = JSON.stringify(box);
+      if (now === last) return box;
+      last = now;
+      await page.waitForTimeout(150);
+    }
+  };
+  await settledBox("graph-stage-stage-2");
+  // The new stage came into view left of the drawer.
+  const drawer = (await container.boundingBox())!;
+  const second = await settledBox("graph-stage-stage-2");
+  expect(second.x + second.width).toBeLessThanOrEqual(drawer.x);
+
+  const first = await settledBox("graph-stage-stage-1");
+  if (first.x + first.width > drawer.x) throw new Error("stage-1 is under the drawer");
+  await page.mouse.click(first.x + 30, first.y + 20);
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-1");
+
+  const canvas = (await page.getByTestId("flow-editor-canvas").boundingBox())!;
+  await page.mouse.click(canvas.x + 40, canvas.y + canvas.height - 200);
+  await expect(container).toHaveCount(0);
+});

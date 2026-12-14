@@ -3,7 +3,9 @@
 // rem, kept in this browser), a drawer over the canvas from the right, or a
 // sheet from the bottom. Drawer and sheet are modal: they hold the focus,
 // and Escape closes them (before it deselects anything, as the editor's own
-// Escape only gets keys from outside a dialog).
+// Escape only gets keys from outside a dialog). Their overlay is clear, so
+// the canvas stays in sight; a press on a stage there picks that stage and
+// keeps them open, a press anywhere else closes them.
 
 import { X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
@@ -14,7 +16,12 @@ import {
   readInspectorWidth,
   saveInspectorWidth,
 } from "@/components/flows/inspector/inspector-width";
-import type { EditorLayout } from "@/components/flows/use-editor-layout";
+import {
+  DRAWER_MAX_VW,
+  DRAWER_WIDTH_REM,
+  SHEET_HEIGHT_DVH,
+  type EditorLayout,
+} from "@/components/flows/use-editor-layout";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useT } from "@/lib/i18n";
@@ -29,6 +36,7 @@ export function InspectorContainer({
   title,
   detail,
   canvas,
+  onOutsidePress,
   children,
 }: {
   layout: EditorLayout;
@@ -45,12 +53,12 @@ export function InspectorContainer({
   /** Beside the title: the stage's kind. */
   detail?: string;
   canvas: ReactNode;
+  /** A press outside the drawer or sheet, at screen point (x, y): true when
+   *  it was handled (a stage picked), which keeps it open. */
+  onOutsidePress?: (x: number, y: number) => boolean;
   children: ReactNode;
 }) {
   const t = useT();
-  // Read once: a drag afterwards moves the panel, not this.
-  const [width] = useState(readInspectorWidth);
-  const dragged = useRef(0);
   const modal = layout !== "panel";
 
   const header = (
@@ -82,40 +90,10 @@ export function InspectorContainer({
 
   if (!modal) {
     return (
-      <ResizablePanelGroup
-        orientation="horizontal"
-        className="min-w-0 flex-1"
-        onLayoutChanged={() => saveInspectorWidth(dragged.current)}
-      >
-        <ResizablePanel id="canvas" minSize="20rem" className="h-full min-w-0">
-          {canvas}
-        </ResizablePanel>
-        <ResizableHandle
-          withHandle
-          aria-label={t("Resize the inspector", "Breite des Inspektors ändern")}
-        />
-        <ResizablePanel
-          id="inspector"
-          defaultSize={`${width}rem`}
-          minSize={`${INSPECTOR_MIN_REM}rem`}
-          maxSize={`${INSPECTOR_MAX_REM}rem`}
-          groupResizeBehavior="preserve-pixel-size"
-          onResize={(size) => {
-            dragged.current = size.inPixels;
-          }}
-          className="h-full"
-        >
-          <aside
-            data-testid="flow-inspector-container"
-            data-form="panel"
-            data-flow-inspector=""
-            className="flex h-full min-w-0 flex-col bg-panel"
-          >
-            {header}
-            {body}
-          </aside>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+      <InspectorPanel canvas={canvas}>
+        {header}
+        {body}
+      </InspectorPanel>
     );
   }
 
@@ -127,14 +105,22 @@ export function InspectorContainer({
           side={layout === "drawer" ? "right" : "bottom"}
           hideClose
           aria-describedby={undefined}
+          overlayClassName="bg-transparent"
+          onPointerDownOutside={(event) => {
+            const { clientX, clientY } = event.detail.originalEvent;
+            if (onOutsidePress?.(clientX, clientY)) event.preventDefault();
+          }}
+          style={
+            layout === "drawer"
+              ? { width: `min(${DRAWER_WIDTH_REM}rem, ${DRAWER_MAX_VW}vw)` }
+              : { height: `${SHEET_HEIGHT_DVH}dvh` }
+          }
           data-testid="flow-inspector-container"
           data-form={layout}
           data-flow-inspector=""
           className={cn(
-            "flex flex-col gap-0 bg-panel p-0",
-            layout === "drawer"
-              ? "w-[min(26rem,90vw)] sm:max-w-none"
-              : "max-h-[75dvh] min-h-[40dvh]",
+            "flex flex-col gap-0 bg-panel p-0 shadow-xl",
+            layout === "drawer" && "sm:max-w-none",
           )}
         >
           {header}
@@ -142,5 +128,51 @@ export function InspectorContainer({
         </SheetContent>
       </Sheet>
     </>
+  );
+}
+
+/** The panel beside the canvas. Its own component, so that it reads the kept
+ *  width each time it appears (the screen grew back to the panel's width,
+ *  maybe after another tab kept a new width). */
+function InspectorPanel({ canvas, children }: { canvas: ReactNode; children: ReactNode }) {
+  const t = useT();
+  // Read once per appearance: a drag afterwards moves the panel, not this.
+  const [width] = useState(readInspectorWidth);
+  const dragged = useRef(0);
+  return (
+    <ResizablePanelGroup
+      orientation="horizontal"
+      className="min-w-0 flex-1"
+      onLayoutChanged={() => saveInspectorWidth(dragged.current)}
+    >
+      <ResizablePanel id="canvas" minSize="20rem" className="h-full min-w-0">
+        {canvas}
+      </ResizablePanel>
+      <ResizableHandle
+        withHandle
+        aria-label={t("Resize the inspector", "Breite des Inspektors ändern")}
+      />
+      <ResizablePanel
+        id="inspector"
+        defaultSize={`${width}rem`}
+        minSize={`${INSPECTOR_MIN_REM}rem`}
+        maxSize={`${INSPECTOR_MAX_REM}rem`}
+        groupResizeBehavior="preserve-pixel-size"
+        onResize={(size) => {
+          dragged.current = size.inPixels;
+        }}
+        className="h-full"
+      >
+        <aside
+          data-testid="flow-inspector-container"
+          data-form="panel"
+          data-width={width}
+          data-flow-inspector=""
+          className="flex h-full min-w-0 flex-col bg-panel"
+        >
+          {children}
+        </aside>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   );
 }

@@ -14,7 +14,8 @@ const clampRem = (rem: number) => Math.min(INSPECTOR_MAX_REM, Math.max(INSPECTOR
 export function readInspectorWidth(): number {
   try {
     const raw = window.localStorage.getItem(INSPECTOR_WIDTH_KEY);
-    const rem = raw === null ? NaN : Number(raw);
+    // Number("") is 0: an empty value is unset, not the narrowest width.
+    const rem = raw === null || raw.trim() === "" ? NaN : Number(raw);
     return Number.isFinite(rem) ? clampRem(rem) : INSPECTOR_DEFAULT_REM;
   } catch {
     return INSPECTOR_DEFAULT_REM;

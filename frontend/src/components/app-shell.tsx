@@ -1317,7 +1317,9 @@ export function AppShell() {
                 fillsHeight ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
                 // Room to scroll the last rows and table columns out from under
                 // the floating Copilot button (56 px at 20 px from the bottom).
+                // Not the flow editor's: its canvas pans under the button.
                 showsDock &&
+                  !isFlowEditorPath(pathname) &&
                   "pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(7rem+env(safe-area-inset-bottom,0px))]",
               )}
             >

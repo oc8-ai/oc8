@@ -118,6 +118,17 @@ function isEditorKey(event: KeyboardEvent, root: HTMLElement | null): boolean {
   return !(el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 }
 
+/** The stage (key) whose node is under screen point (x, y) on the editor's
+ *  canvas; null over empty canvas or anything else. */
+function stageAt(root: HTMLElement | null, x: number, y: number): string | null {
+  if (!root) return null;
+  for (const el of root.querySelectorAll<HTMLElement>(".react-flow__node")) {
+    const r = el.getBoundingClientRect();
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el.dataset.id ?? null;
+  }
+  return null;
+}
+
 /** A key for the change funnel while someone types into a field of `scope`:
  *  their keystrokes there make one undo step. Undefined for a click (a
  *  select, a checkbox, a button): each of those is a step of its own. */
@@ -375,6 +386,7 @@ export function FlowEditor({
             onMoveStage={editor.moveStage}
             onSetJoin={editor.setJoin}
             onDropStage={addStage}
+            coveredBy={layout === "panel" ? null : layout}
           />
         </Suspense>
       </ClientOnly>
@@ -420,6 +432,11 @@ export function FlowEditor({
           }
           detail={selectedStage ? kindLabel(selectedStage.kind, t) : undefined}
           canvas={canvas}
+          onOutsidePress={(x, y) => {
+            const key = stageAt(root.current, x, y);
+            if (key) pick({ stage: key });
+            return key !== null;
+          }}
         >
           <section
             ref={inspectorRef}
@@ -471,7 +488,9 @@ export function FlowEditor({
 function Notices({ pub }: { pub: ReturnType<typeof useFlowPublish> }) {
   const t = useT();
   if (!pub.offer && !pub.collision && !pub.refusal) return null;
-  const STRIP = "flex min-w-0 items-center gap-2 rounded-md border px-2.5 py-1 text-xs";
+  // They wrap rather than cut off: a warning must be read whole.
+  const STRIP =
+    "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1 text-xs";
   const offerDetail = pub.offer
     ? pub.offer.baseSemver !== pub.base.semver && pub.offer.baseSemver !== null
       ? t(
@@ -490,7 +509,7 @@ function Notices({ pub }: { pub: ReturnType<typeof useFlowPublish> }) {
           aria-label={t("Unsaved changes", "Ungespeicherte Änderungen")}
           className={cn(STRIP, "border-border bg-panel")}
         >
-          <p className="min-w-0 flex-1 truncate" title={offerDetail}>
+          <p className="min-w-0 flex-1">
             <span className="font-medium">
               {t("Restore unsaved changes?", "Ungespeicherte Änderungen wiederherstellen?")}
             </span>{" "}
@@ -514,7 +533,7 @@ function Notices({ pub }: { pub: ReturnType<typeof useFlowPublish> }) {
       )}
       {pub.collision && (
         <div role="alert" className={cn(STRIP, "border-[color:var(--status-error)]/40")}>
-          <p className="min-w-0 flex-1 truncate">
+          <p className="min-w-0 flex-1">
             {t(
               "This flow was changed by someone else — reload to see the new version",
               "Dieser Flow wurde von jemand anderem geändert – lade neu, um die neue Version zu sehen",

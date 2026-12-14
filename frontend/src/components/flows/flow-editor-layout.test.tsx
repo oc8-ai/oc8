@@ -2,7 +2,7 @@
 // a sheet, the palette as a rail or the "+" menu, the problems popover, and
 // which keys reach the editor while the inspector holds the focus.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,7 +14,7 @@ import {
   readInspectorWidth,
   saveInspectorWidth,
 } from "@/components/flows/inspector/inspector-width";
-import { editorLayoutFor } from "@/components/flows/use-editor-layout";
+import { coveredInset, editorLayoutFor } from "@/components/flows/use-editor-layout";
 import { editorDraftFromSpec, emptyEditorDraft } from "@/components/flows/use-flow-editor";
 
 vi.mock("sonner", () => ({
@@ -273,6 +273,11 @@ describe("The inspector width", () => {
     expect(readInspectorWidth()).toBe(40);
     window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "wide");
     expect(readInspectorWidth()).toBe(26);
+    // Empty is unset, not 0 (which would read as the narrowest).
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "");
+    expect(readInspectorWidth()).toBe(26);
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "  ");
+    expect(readInspectorWidth()).toBe(26);
   });
 
   it("keeps a dragged width in rem, and none that was never laid out", () => {
@@ -304,5 +309,115 @@ describe("revealViewport", () => {
     const next = revealViewport({ x: 0, y: 0, zoom: 1.2 }, size, { ...box, x: 2000 })!;
     expect(next.zoom).toBe(1.2);
     expect(next.x + (2000 + box.width / 2) * 1.2).toBeCloseTo(size.width / 2);
+  });
+});
+
+describe("revealViewport beside the drawer or under the sheet", () => {
+  const size = { width: 1000, height: 600 };
+  const box = { x: 100, y: 100, width: 240, height: 96 };
+
+  it("centres the stage left of a drawer covering the right", () => {
+    const inset = { right: 400, bottom: 0 };
+    // In view without the drawer, under it with: it moves.
+    const under = { ...box, x: 700 };
+    expect(revealViewport({ x: 0, y: 0, zoom: 1 }, size, under)).toBeNull();
+    const next = revealViewport({ x: 0, y: 0, zoom: 1 }, size, under, inset)!;
+    expect(next.x + (under.x + under.width / 2) * next.zoom).toBeCloseTo((1000 - 400) / 2);
+    expect(next.y + (under.y + under.height / 2) * next.zoom).toBeCloseTo(600 / 2);
+    // Clear of it: nothing moves.
+    expect(revealViewport({ x: 0, y: 0, zoom: 1 }, size, box, inset)).toBeNull();
+  });
+
+  it("centres the stage above a sheet covering the bottom", () => {
+    const inset = { right: 0, bottom: 300 };
+    const under = { ...box, y: 400 };
+    const next = revealViewport({ x: 0, y: 0, zoom: 1 }, size, under, inset)!;
+    expect(next.x + (under.x + under.width / 2) * next.zoom).toBeCloseTo(1000 / 2);
+    expect(next.y + (under.y + under.height / 2) * next.zoom).toBeCloseTo((600 - 300) / 2);
+  });
+});
+
+describe("coveredInset", () => {
+  const view = { width: 1100, height: 900 };
+  it("is the part of the pane the drawer covers on the right", () => {
+    // The drawer is 26rem (416 px) wide; the pane ends 20 px from the right.
+    expect(coveredInset("drawer", { right: 1080, bottom: 880 }, view, 16)).toEqual({
+      right: 1080 - (1100 - 416),
+      bottom: 0,
+    });
+  });
+  it("is the part of the pane the sheet covers at the bottom", () => {
+    // The sheet is half the height (450 px).
+    expect(coveredInset("sheet", { right: 1080, bottom: 880 }, view, 16)).toEqual({
+      right: 0,
+      bottom: 880 - 450,
+    });
+  });
+  it("is nothing for the panel, which covers no canvas", () => {
+    expect(coveredInset("panel", { right: 1080, bottom: 880 }, view, 16)).toEqual({
+      right: 0,
+      bottom: 0,
+    });
+  });
+});
+
+/** Put each stage's node at a place on the screen (jsdom lays out nothing). */
+function placeNodes(rects: Record<string, { left: number; top: number }>) {
+  for (const el of document.querySelectorAll<HTMLElement>(".react-flow__node")) {
+    const at = rects[el.dataset.id ?? ""] ?? { left: -1000, top: -1000 };
+    el.getBoundingClientRect = () =>
+      ({
+        ...at,
+        x: at.left,
+        y: at.top,
+        right: at.left + 240,
+        bottom: at.top + 96,
+        width: 240,
+        height: 96,
+        toJSON() {},
+      }) as DOMRect;
+  }
+}
+
+describe("The canvas beside an open drawer or sheet", () => {
+  it.each([1100, 900])(
+    "at %i a press on another stage opens that one; on the empty canvas closes",
+    async (width) => {
+      atWidth(width);
+      render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+      const draftKey = (await node("draft")).closest<HTMLElement>(".react-flow__node")!.dataset.id!;
+      fireEvent.click(await node("finance"));
+      const container = await screen.findByTestId("flow-inspector-container");
+      // The canvas stays in sight: the overlay does not dim it.
+      const overlay = container.previousElementSibling as HTMLElement;
+      expect(overlay.className).toContain("bg-transparent");
+      expect(inspectedId()).toBe("finance");
+
+      placeNodes({ [draftKey]: { left: 100, top: 100 } });
+      fireEvent.pointerDown(overlay, { clientX: 150, clientY: 120, button: 0 });
+      await waitFor(() => expect(inspectedId()).toBe("draft"));
+      expect(screen.getByTestId("flow-inspector-container")).toBe(container);
+
+      fireEvent.pointerDown(overlay, { clientX: 600, clientY: 500, button: 0 });
+      await waitFor(() => expect(screen.queryByTestId("flow-inspector-container")).toBeNull());
+    },
+  );
+});
+
+describe("The panel's width when the screen widens", () => {
+  it("reads the kept width again each time the panel comes back", async () => {
+    atWidth(1440);
+    const { rerender } = render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, {
+      wrapper,
+    });
+    expect(screen.getByTestId("flow-inspector-container").dataset.width).toBe("26");
+    atWidth(1100);
+    rerender(<FlowEditor initial={editorDraftFromSpec(spec, null)} />);
+    await waitFor(() => expect(screen.queryByTestId("flow-inspector-container")).toBeNull());
+    // Another tab (or an earlier drag) kept a new width meanwhile.
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "34");
+    atWidth(1440);
+    act(() => rerender(<FlowEditor initial={editorDraftFromSpec(spec, null)} />));
+    expect(screen.getByTestId("flow-inspector-container").dataset.width).toBe("34");
   });
 });

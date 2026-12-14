@@ -81,7 +81,9 @@ export function FlowEditorFrame({
     );
   }
   return (
-    <div className="space-y-4 md:px-4 md:py-3">
+    // The shell gives this page no padding beside a phone (it fills the
+    // height for the editor): the usual page padding, then.
+    <div className="space-y-4 md:px-8 md:py-8">
       <header className="flex flex-wrap items-center gap-3">
         {back}
         <h3 className="font-serif text-lg">{title}</h3>

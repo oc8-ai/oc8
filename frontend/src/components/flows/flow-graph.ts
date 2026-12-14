@@ -88,13 +88,20 @@ export interface Viewport {
 }
 
 /** The view that shows `box` (a stage, in flow coordinates) readably in a
- *  pane of `size`: centred on it, at `MIN_READABLE_ZOOM` or closer. Null
- *  when the current view does that already, so nothing jumps. */
+ *  pane of `size`: centred on it, at `MIN_READABLE_ZOOM` or closer. `inset`
+ *  is what covers the pane from the right and the bottom (an open drawer or
+ *  sheet): the stage is centred in what stays uncovered. Null when the
+ *  current view does all that already, so nothing jumps. */
 export function revealViewport(
   view: Viewport,
-  size: { width: number; height: number },
+  pane: { width: number; height: number },
   box: { x: number; y: number; width: number; height: number },
+  inset: { right: number; bottom: number } = { right: 0, bottom: 0 },
 ): Viewport | null {
+  const size = {
+    width: Math.max(0, pane.width - inset.right),
+    height: Math.max(0, pane.height - inset.bottom),
+  };
   const left = view.x + box.x * view.zoom;
   const top = view.y + box.y * view.zoom;
   const inView =

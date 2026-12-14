@@ -53,6 +53,7 @@ import {
 } from "@/components/flows/flow-graph";
 import type { StageDraft } from "@/components/flows/flow-draft";
 import type { FlowStageKind } from "@/lib/hooks";
+import { coveredInset, type EditorLayout } from "@/components/flows/use-editor-layout";
 import { fitDuration, usePrefersReducedMotion } from "@/components/flows/use-reduced-motion";
 import { useT } from "@/lib/i18n";
 
@@ -86,6 +87,9 @@ export interface FlowEditorCanvasProps {
   onSetJoin: (key: string, all: boolean) => void;
   /** A palette entry was dropped: add a stage of `kind` at `position`. */
   onDropStage: (kind: FlowStageKind, position: Point) => void;
+  /** What lies over the canvas while a stage is shown (the inspector as a
+   *  drawer or sheet): a stage brought into view goes beside or above it. */
+  coveredBy?: EditorLayout | null;
 }
 
 function FlowEditorCanvas({
@@ -102,6 +106,7 @@ function FlowEditorCanvas({
   onMoveStage,
   onSetJoin,
   onDropStage,
+  coveredBy = null,
 }: FlowEditorCanvasProps) {
   const t = useT();
   const reducedMotion = usePrefersReducedMotion();
@@ -185,10 +190,21 @@ function FlowEditorCanvas({
     const stage = draft.stages.find((s) => s.key === focus.key);
     const at = stage ? layout[stage.id] : undefined;
     if (!at) return;
+    const rect = pane.current.getBoundingClientRect();
+    const remPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const inset = coveredBy
+      ? coveredInset(
+          coveredBy,
+          rect,
+          { width: window.innerWidth, height: window.innerHeight },
+          remPx,
+        )
+      : undefined;
     const next = revealViewport(
       instance.current.getViewport(),
       { width: pane.current.clientWidth, height: pane.current.clientHeight },
       { ...at, width: NODE_WIDTH, height: NODE_HEIGHT },
+      inset,
     );
     if (next) void instance.current.setViewport(next, { duration: fitDuration(reducedMotion) });
     // Only a new request moves the view, not a change of the setting.

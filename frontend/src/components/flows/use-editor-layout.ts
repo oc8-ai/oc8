@@ -39,3 +39,29 @@ function read(): EditorLayout {
 export function useEditorLayout(): EditorLayout {
   return useSyncExternalStore(subscribe, read, () => "panel");
 }
+
+/** The drawer's width: 26rem, at most 90% of the screen. */
+export const DRAWER_WIDTH_REM = 26;
+export const DRAWER_MAX_VW = 90;
+/** The sheet's height, in % of the screen's: the canvas keeps the top half. */
+export const SHEET_HEIGHT_DVH = 50;
+
+/** How much of the canvas pane (its right and bottom edges, in screen px)
+ *  the open drawer or sheet covers, from the right and from the bottom: a
+ *  stage brought into view goes in the rest. */
+export function coveredInset(
+  layout: EditorLayout,
+  pane: { right: number; bottom: number },
+  view: { width: number; height: number },
+  remPx: number,
+): { right: number; bottom: number } {
+  if (layout === "drawer") {
+    const width = Math.min(DRAWER_WIDTH_REM * remPx, (view.width * DRAWER_MAX_VW) / 100);
+    return { right: Math.max(0, pane.right - (view.width - width)), bottom: 0 };
+  }
+  if (layout === "sheet") {
+    const height = (view.height * SHEET_HEIGHT_DVH) / 100;
+    return { right: 0, bottom: Math.max(0, pane.bottom - (view.height - height)) };
+  }
+  return { right: 0, bottom: 0 };
+}
