@@ -1164,7 +1164,8 @@ connections themselves.
     against usage limits on that read tool and are audited as
     `agent.guardrail.lookup`. Setup reads are audited as
     `agent.guardrail_setup_read` (never values) and limited to 20 per
-    minute per agent per API process.
+    minute per agent, shared by every API process through Redis (per
+    process only while Redis is unavailable).
   - **Residual risk (TOCTOU).** oc8 reads the record once, immediately before
     the call, and checks that the response is the requested record. It does
     not read again right before dispatching, so the far system can still

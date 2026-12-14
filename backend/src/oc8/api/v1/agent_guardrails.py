@@ -71,7 +71,8 @@ a text of 1 to 64 characters, 422 `not_understood` / 503
 `interpreter_unavailable` for words the interpreter cannot read. The reads
 (and `retest`, which schedules one) share a per-agent budget,
 `SETUP_READS_PER_WINDOW` per `SETUP_READ_WINDOW_S` with the Copilot's
-(429 with `Retry-After`), kept per process; the budget and the audit are
+(429 with `Retry-After`), shared by every API process (in-process when
+Redis fails); the budget and the audit are
 `guardrails.setup_audit`'s.
 """
 
@@ -780,10 +781,10 @@ async def guardrail_interpret(
 # -- setting up a record rule or an own action ------------------------------------
 
 
-def _take_setup_read(agent_id: uuid.UUID) -> None:
+async def _take_setup_read(agent: m.Agent) -> None:
     """Count one setup read for the agent; 429 with `Retry-After` when its
     budget for the window is used up."""
-    wait = take_setup_read(agent_id)
+    wait = await take_setup_read(tenant_id=agent.tenant_id, agent_id=agent.id)
     if wait is not None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -901,7 +902,7 @@ async def guardrail_record_fields(
     )
     async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
         await _assigned(db, agent, body.connection)
-        _take_setup_read(agent.id)
+        await _take_setup_read(agent)
         found = await field_options_read(
             db, agent, connection=body.connection, tool=body.tool, entity=body.entity
         )
@@ -972,7 +973,7 @@ async def guardrail_record_sample(
         cp = _check_path(raw)
         audit["read_tool"] = cp.read_tool
         audit["entity"] = await _read_entity(db, agent, body.connection, cp)
-        _take_setup_read(agent.id)
+        await _take_setup_read(agent)
         try:
             found = await sample_fields(
                 db, agent, connection=body.connection, check_path=cp, example_id=body.example_id
@@ -1013,7 +1014,7 @@ async def guardrail_record_value(
         audit["read_tool"] = cp.read_tool
         audit["field"] = cp.field
         audit["entity"] = await _read_entity(db, agent, body.connection, cp)
-        _take_setup_read(agent.id)
+        await _take_setup_read(agent)
         try:
             found = await record_value(
                 db,
@@ -1065,7 +1066,7 @@ async def guardrail_retest(
         "example_id": _audited_id(example_id),
     }
     async with _audited(actor, agent, RETESTED_AUDIT, resource, ok_db=db):
-        _take_setup_read(agent.id)
+        await _take_setup_read(agent)
         try:
             await retest(db, agent, rule_id, example_id=example_id)
         except LookupError as exc:

@@ -65,7 +65,10 @@ def _odoo(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_budget() -> Iterator[None]:
+def _fresh_budget(redis_url: str) -> Iterator[None]:
+    # The budget is kept in Redis (`setup_audit.take_setup_read`): request
+    # `redis_url` so it is this session's container, not the compose Redis.
+    # Every test seeds its own organisation and agent, so their keys differ.
     from oc8.guardrails import setup_audit
 
     setup_audit._setup_reads.clear()

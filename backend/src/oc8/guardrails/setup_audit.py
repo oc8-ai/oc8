@@ -5,8 +5,11 @@ rule editor (`api.v1.agent_guardrails`) or the Copilot
 (`copilot.guardrail_rules.record_fields_text`), through this one module.
 
 Budget. The reads of one agent share `SETUP_READS_PER_WINDOW` per
-`SETUP_READ_WINDOW_S`, whoever starts them, kept per process
-(`take_setup_read`).
+`SETUP_READ_WINDOW_S`, whoever starts them (`take_setup_read`): one sliding
+window in Redis (`oc8:setup_reads:{tenant_id}:{agent_id}`), shared by every
+API process. When Redis cannot be reached or fails, each process falls back
+to a window of its own in memory (`_take_locally`) -- still limited, never
+open.
 
 Audit. Each setup step is audited once, whatever happens in it
 (`audited`): `SETUP_READ_AUDIT` for a read, `RETESTED_AUDIT` for a retest.
@@ -39,13 +42,36 @@ from oc8.auth import Principal
 
 logger = logging.getLogger(__name__)
 
-#: How many setup reads one agent may start per `SETUP_READ_WINDOW_S`, per
-#: process: each reaches the far system with the agent's own login.
+#: How many setup reads one agent may start per `SETUP_READ_WINDOW_S`, across
+#: every process: each reaches the far system with the agent's own login.
 SETUP_READS_PER_WINDOW: Final = 20
 SETUP_READ_WINDOW_S: Final = 60.0
-#: Above this many tracked agents, those without a recent read are dropped.
+#: The in-process fallback (`_take_locally`): above this many tracked
+#: agents, those without a recent read are dropped.
 _MAX_TRACKED: Final = 4096
 _setup_reads: dict[uuid.UUID, deque[float]] = {}
+
+#: The Redis sorted set of one agent's reads in the window (scores in ms).
+SETUP_READS_KEY: Final = "oc8:setup_reads:{tenant_id}:{agent_id}"
+#: One atomic step on the agent's set, timed by the Redis server's clock so
+#: processes agree: drop the reads out of the window, count the rest, and
+#: either add this read (and keep the set for one window) or return the ms
+#: until the oldest leaves the window. 0 means the read is counted.
+#: KEYS[1] the set; ARGV window ms, limit, a unique member.
+_TAKE_SCRIPT: Final = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local window = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then
+  local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+  local first = oldest[2] and tonumber(oldest[2]) or now
+  return math.max(1, first + window - now)
+end
+redis.call('ZADD', KEYS[1], now, ARGV[3])
+redis.call('PEXPIRE', KEYS[1], window)
+return 0
+"""
 
 #: The audit event of each setup read, and of each retest. Their `outcome`
 #: is one of: `ok`; a refusal before any read -- `too_many_reads`,
@@ -62,9 +88,44 @@ SETUP_READ_AUDIT: Final = "agent.guardrail_setup_read"
 RETESTED_AUDIT: Final = "agent.guardrail_rule.retested"
 
 
-def take_setup_read(agent_id: uuid.UUID) -> int | None:
+async def take_setup_read(*, tenant_id: uuid.UUID, agent_id: uuid.UUID) -> int | None:
     """Count one setup read for the agent; when its budget for the window
-    is used up, count nothing and return how many seconds to wait."""
+    is used up, count nothing and return how many seconds to wait (at least
+    1). Shared by every process through Redis; without Redis, this
+    process's own window decides (`_take_locally`)."""
+    from oc8.runtime.job_record import redis_client
+
+    window_ms = max(1, math.ceil(SETUP_READ_WINDOW_S * 1000))
+    key = SETUP_READS_KEY.format(tenant_id=tenant_id, agent_id=agent_id)
+    try:
+        client = redis_client()
+        try:
+            wait_ms = int(
+                await client.eval(
+                    _TAKE_SCRIPT,
+                    1,
+                    key,
+                    window_ms,
+                    SETUP_READS_PER_WINDOW,
+                    uuid.uuid4().hex,
+                )
+            )
+        finally:
+            await client.aclose()
+    except Exception:
+        logger.warning(
+            "setup-read budget: Redis unavailable; counting in this process only",
+            exc_info=True,
+        )
+        return _take_locally(agent_id)
+    if wait_ms <= 0:
+        return None
+    return max(1, math.ceil(wait_ms / 1000))
+
+
+def _take_locally(agent_id: uuid.UUID) -> int | None:
+    """`take_setup_read` in this process's memory alone: the fallback when
+    Redis fails."""
     now = time.monotonic()
     if len(_setup_reads) > _MAX_TRACKED:
         for key in [

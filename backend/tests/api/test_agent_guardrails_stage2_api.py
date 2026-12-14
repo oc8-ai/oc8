@@ -162,12 +162,27 @@ def _odoo(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_budget() -> Iterator[None]:
+def _fresh_budget(redis_url: str) -> Iterator[None]:
+    # The budget is kept in Redis (`setup_audit.take_setup_read`): request
+    # `redis_url` so it is this session's container, not the compose Redis.
+    # Every test seeds its own organisation and agent, so their keys differ.
     from oc8.guardrails import setup_audit
 
     setup_audit._setup_reads.clear()
     yield
     setup_audit._setup_reads.clear()
+
+
+async def _budget_keys(tenant: uuid.UUID) -> list[str]:
+    import redis.asyncio as redis
+
+    from oc8.config import get_settings
+
+    client = redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        return [k async for k in client.scan_iter(match=f"oc8:setup_reads:{tenant}:*")]
+    finally:
+        await client.aclose()
 
 
 @pytest.fixture
@@ -1342,6 +1357,7 @@ async def test_record_check_path_is_for_editors_and_audited_without_values(
     assert editor.status_code == 200, editor.text
     # Nothing was read, so nothing was counted against the read budget.
     assert not setup_audit._setup_reads.get(agent_id)
+    assert not await _budget_keys(tenant)
     events = await _audits(app_session, tenant, "agent.guardrail_setup_read")
     got = events[-1].resource
     assert set(got) == SETUP_READ_KEYS

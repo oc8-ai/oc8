@@ -1210,7 +1210,7 @@ async def record_fields_text(
                 "tested on a real record after the person confirms it):\n"
                 + fence(body, tag="record_fields")
             )
-        if take_setup_read(agent.id) is not None:
+        if await take_setup_read(tenant_id=agent.tenant_id, agent_id=agent.id) is not None:
             audit["outcome"] = "too_many_reads"
             return "ERROR: too many reads of this system for now; try again in a minute"
         found = await record_source.field_options_read(

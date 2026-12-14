@@ -342,7 +342,8 @@ async def _delete_in_batches(db: AsyncSession, table: str, tenant_id: uuid.UUID)
 async def _clear_redis(tenant_id: uuid.UUID) -> None:
     """Best effort. Nothing here outlives the organisation for long: cache
     entries expire on their own and are keyed by an id no longer in use, and
-    the event channel is pub/sub, holding nothing once its subscribers are gone.
+    the event channel is pub/sub, holding nothing once its subscribers are gone;
+    the agents' setup-read budgets expire with their window.
     """
     try:
         await department_cache.purge_tenant(tenant_id)
@@ -353,5 +354,13 @@ async def _clear_redis(tenant_id: uuid.UUID) -> None:
         await client.delete(channel_for(tenant_id))
     except Exception:
         logger.warning("could not clear the event channel of %s", tenant_id, exc_info=True)
+    try:
+        # The agents' setup-read budgets (`guardrails.setup_audit`).
+        pattern = f"oc8:setup_reads:{tenant_id}:*"
+        stale = [key async for key in client.scan_iter(match=pattern, count=500)]
+        if stale:
+            await client.delete(*stale)
+    except Exception:
+        logger.warning("could not clear the setup-read budgets of %s", tenant_id, exc_info=True)
     finally:
         await client.aclose()

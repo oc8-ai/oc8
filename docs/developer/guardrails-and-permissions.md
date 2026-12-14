@@ -142,7 +142,9 @@ a new test. No model runs at run time.
   who, connection, tool, entity, field, example id; never values), and a
   retest as `agent.guardrail_rule.retested`. Setup reads are rate-limited
   per agent: `SETUP_READS_PER_WINDOW` = 20 per `SETUP_READ_WINDOW_S` = 60 s,
-  per API process.
+  one budget shared by every API process (a Redis sliding window,
+  `oc8:setup_reads:{tenant_id}:{agent_id}`); when Redis fails, each process
+  falls back to a window of its own, still limited.
 - **Testing.** A record rule waits in `test_pending` until a real record
   proves the path (`agent.guardrail_rule.tested`). A check path whose record
   type comes from each call ("entity from call") cannot be tested yet
