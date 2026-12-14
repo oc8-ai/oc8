@@ -1,56 +1,64 @@
-// The selected stage's fields, beside the canvas. A stage hands work to a
-// department, runs an agent (once, or once per item of a list), or asks a
-// department yes or no; it may wait for earlier stages' outcomes and read an
-// earlier agent stage's result in its text.
+// The selected stage's fields, beside the canvas, in four sections: who does
+// the work (a department, or an agent), the task (what it is told, from the
+// data it may read, and what it waits for), the result, and the rest under
+// "Advanced" (retries, time limit, condition, repeat, the stage id, tokens).
+// A stage hands work to a department, runs an agent (once, or once per item
+// of a list), or asks a department yes or no. Each field shows its own
+// problems; the title and the kind sit in the inspector's header.
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import {
+  buildFlowSpec,
   DEFAULT_TOKENS_PER_ITEM,
+  displayName,
   MAX_EXPIRY_HOURS,
   MAX_TOKENS_PER_ITEM,
   MIN_EXPIRY_HOURS,
   MIN_TOKENS_PER_ITEM,
-  inRoundSet,
-  itemPlaceholders,
-  kindLabel,
   listSources,
   newRepeatDraft,
   outcomeOptions,
-  REPEAT_PLACEHOLDERS,
   repeatBackToOptions,
-  repeatRuleProblems,
-  resultPlaceholders,
+  type FlowProblem,
   type StageDraft,
 } from "@/components/flows/flow-draft";
 import { refusalMessage, type RenameRefusal } from "@/components/flows/flow-graph";
 import { AgentPicker } from "@/components/flows/inspector/agent-picker";
+import { AvailableData } from "@/components/flows/inspector/available-data";
+import { availableData } from "@/components/flows/inspector/data-groups";
+import { ConditionBuilder } from "@/components/flows/inspector/condition-builder";
 import {
-  DepartmentSelect,
+  DepartmentCards,
   FIELD,
   HandoffTypeSelect,
-  HINT,
   type Option,
 } from "@/components/flows/inspector/fields";
 import { PayloadMapEditor } from "@/components/flows/inspector/payload-map-editor";
-import { Placeholders } from "@/components/flows/inspector/placeholders";
 import { RepeatInputs } from "@/components/flows/inspector/repeat-inputs";
 import { RetryInputs } from "@/components/flows/inspector/retry-inputs";
+import { Field, FieldProblems, InspectorSection } from "@/components/flows/inspector/section";
 import { ResultFieldsEditor } from "@/components/result-fields-editor";
-import type { FlowStageKind } from "@/lib/hooks";
+import { startDataKeys } from "@/lib/flows";
 import { useT } from "@/lib/i18n";
 
 /** The items picker's choice for "a start data field". */
 const FROM_START = "__start__";
 
+/** The fields under "Advanced", whose problems its heading counts. */
+const ADVANCED = new Set(["retries", "timeout", "maxTokens", "condition", "repeat", "id"]);
+
 /** `onChange` takes the stage as edited; `onRename` gives it a new id (and
- *  every reference to it the same), or says why not. */
+ *  every reference to it the same), or says why not. `problems` are the
+ *  stage's own (`flowProblemList`), each shown at its field. */
 export function StageInspector({
   stage,
   index,
   stages,
   departments,
   handoffTypes = null,
+  problems = [],
+  published = false,
   onChange,
   onRename,
 }: {
@@ -61,25 +69,27 @@ export function StageInspector({
   /** The registered handoff types' names; null while not loaded (or not
    *  readable), when the type is typed in. */
   handoffTypes?: string[] | null;
+  problems?: FlowProblem[];
+  /** Whether the flow's current version has this stage (by id): its id then
+   *  stays when the title changes. */
+  published?: boolean;
   onChange: (next: StageDraft) => void;
   onRename: (id: string) => RenameRefusal | null;
 }) {
   const t = useT();
-  const outcomes = outcomeOptions(stages, index);
   const set = <K extends "handoff" | "agent" | "forEach" | "approval">(
     key: K,
     over: Partial<StageDraft[K]>,
   ) => onChange({ ...stage, [key]: { ...stage[key], ...over } });
+  const of = (key: string) => problems.filter((p) => p.fieldKey === key);
 
   // Where a placeholder goes: an agent's or a for-each stage's instruction,
-  // an approval's title or detail (whichever had the focus last), or the
-  // condition.
+  // or an approval's title or detail (whichever had the focus last).
   const instructionRef = useRef<HTMLTextAreaElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const detailRef = useRef<HTMLTextAreaElement>(null);
-  const conditionRef = useRef<HTMLInputElement>(null);
   const [approvalTarget, setApprovalTarget] = useState<"title" | "detail">("detail");
-  type Target = "instruction" | "title" | "detail" | "condition";
+  type Target = "instruction" | "title" | "detail";
   const targets: Record<
     Target,
     {
@@ -110,11 +120,6 @@ export function StageInspector({
       value: stage.approval.detail,
       write: (v) => set("approval", { detail: v }),
     },
-    condition: {
-      ref: conditionRef,
-      value: stage.condition,
-      write: (v) => onChange({ ...stage, condition: v }),
-    },
   };
   function insertInto(target: Target, token: string) {
     const { ref, value, write } = targets[target];
@@ -132,108 +137,233 @@ export function StageInspector({
       stage.kind === "agent" || stage.kind === "for_each" ? "instruction" : approvalTarget,
       `{{${path}}}`,
     );
-  const insertCondition = (path: string) => insertInto("condition", `$.${path}`);
-  // Inside a repeat's round set a text may also read the repeat.
-  const paths = [
-    ...(inRoundSet(stages, index) ? REPEAT_PLACEHOLDERS : []),
-    ...resultPlaceholders(stages, index),
-  ];
-  const conditionPaths = resultPlaceholders(stages, index, { condition: true });
-  const sources = listSources(stages, index);
+
+  // The start data fields the flow reads so far, offered with the results.
+  const startKeys = useMemo(
+    () =>
+      startDataKeys(buildFlowSpec({ id: "", event: "", fromDepartmentId: "", stages }, "0.0.0")),
+    [stages],
+  );
+  const textData = availableData(stages, index, t, { startKeys });
+  const conditionData = availableData(stages, index, t, { condition: true, startKeys });
   const startField = t("Start data field", "Startdaten-Feld");
   const insert = t("Insert", "Einfügen");
+  const available = (
+    <AvailableData
+      groups={textData}
+      format={(p) => `{{${p}}}`}
+      onInsert={insertText}
+      fieldLabel={startField}
+      insertLabel={insert}
+    />
+  );
+  const sources = listSources(stages, index);
+  const outcomes = outcomeOptions(stages, index);
+  const loose = problems.filter((p) => !p.fieldKey || p.fieldKey === "title");
+  const advancedCount = problems.filter((p) => p.fieldKey && ADVANCED.has(p.fieldKey)).length;
+
+  const agentPicker = (body: "agent" | "forEach") => (
+    <Field
+      fieldKey="agent"
+      label={t("Agent", "Agent")}
+      hint={
+        body === "agent"
+          ? t("Published agents you may start", "Veröffentlichte Agenten, die du starten darfst")
+          : t(
+              "Runs once per item, one at a time",
+              "Läuft einmal pro Eintrag, einer nach dem anderen",
+            )
+      }
+      info={
+        body === "agent"
+          ? t(
+              "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search.",
+              "Nur veröffentlichte Agenten mit eingebauter Laufzeit, die du starten darfst. Die ersten 50 nach Name; tippe, um zu suchen.",
+            )
+          : t(
+              "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start.",
+              "Läuft einmal pro Eintrag, einer nach dem anderen. Nur veröffentlichte Agenten mit eingebauter Laufzeit, die du starten darfst.",
+            )
+      }
+      problems={of("agent")}
+    >
+      <AgentPicker
+        agentId={stage[body].agentId}
+        agentName={stage[body].name}
+        departments={departments}
+        onChange={(agentId, name) => set(body, { agentId, name })}
+      />
+    </Field>
+  );
+
+  const startsAfter = outcomes.length > 0 && (
+    <Field
+      fieldKey="after"
+      label={t("Starts after", "Startet nach")}
+      hint={t(
+        "Nothing ticked: the stage starts with the run.",
+        "Nichts angehakt: Die Stufe startet mit dem Run.",
+      )}
+      problems={of("after")}
+    >
+      <div className="flex flex-wrap gap-x-3 gap-y-1">
+        {outcomes.map((o) => (
+          <label key={o} className="inline-flex items-center gap-1.5 font-mono text-xs">
+            <input
+              type="checkbox"
+              aria-label={o}
+              checked={stage.after.includes(o)}
+              onChange={(e) =>
+                onChange({
+                  ...stage,
+                  after: e.target.checked
+                    ? [...stage.after, o]
+                    : stage.after.filter((x) => x !== o),
+                })
+              }
+            />
+            {o}
+          </label>
+        ))}
+      </div>
+      <div className="flex gap-3 text-xs" role="radiogroup">
+        {([false, true] as const).map((all) => (
+          <label key={String(all)} className="inline-flex items-center gap-1.5">
+            <input
+              type="radio"
+              name={`stage-${stage.key}-join`}
+              checked={stage.joinAll === all}
+              onChange={() => onChange({ ...stage, joinAll: all })}
+            />
+            {all ? t("All of them", "Alle davon") : t("Any of them", "Eines davon")}
+          </label>
+        ))}
+      </div>
+    </Field>
+  );
+
+  const resultFields = (body: "agent" | "forEach") => (
+    <Field
+      fieldKey="fields"
+      label={t("Result fields", "Ergebnisfelder")}
+      hint={t("1 to 10; later stages can read them", "1 bis 10; spätere Stufen können sie lesen")}
+      info={
+        body === "agent"
+          ? t(
+              "What the agent hands back: 1 to 10 result fields. Later stages can read them.",
+              "Was der Agent zurückgibt: 1 bis 10 Ergebnisfelder. Spätere Stufen können sie lesen.",
+            )
+          : t(
+              "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts.",
+              "Was der Agent pro Eintrag zurückgibt: 1 bis 10 Ergebnisfelder, die Spalten der Tabelle der Stufe. Spätere Stufen lesen die Tabelle und ihre Zahlen done, failed und total.",
+            )
+      }
+      problems={of("fields")}
+    >
+      <ResultFieldsEditor
+        noun="field"
+        allowList={body === "agent"}
+        value={stage[body].fields}
+        onChange={(fields) => set(body, { fields })}
+      />
+    </Field>
+  );
 
   return (
     <div data-testid="stage-inspector" className="grid gap-3 text-sm">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-        <StageIdInput stage={stage} onRename={onRename} />
-        <label className="grid gap-1.5">
-          <span>{t("Kind", "Art")}</span>
-          <select
-            aria-label={t("Kind", "Art")}
-            value={stage.kind}
-            onChange={(e) => onChange({ ...stage, kind: e.target.value as FlowStageKind })}
-            className={FIELD}
-          >
-            {(["handoff", "agent", "for_each", "approval"] as const).map((k) => (
-              <option key={k} value={k}>
-                {kindLabel(k, t)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      {stage.kind === "handoff" && (
-        <>
-          <label className="grid gap-1.5">
-            <span>{t("To department", "An Abteilung")}</span>
-            <DepartmentSelect
-              label={t("To department", "An Abteilung")}
-              value={stage.handoff.toDepartmentId}
-              onChange={(id) => set("handoff", { toDepartmentId: id })}
-              departments={departments}
-            />
-          </label>
-          <label className="grid gap-1.5">
-            <span>{t("Handoff type", "Übergabetyp")}</span>
-            {handoffTypes ? (
-              <HandoffTypeSelect
-                label={t("Handoff type", "Übergabetyp")}
-                value={stage.handoff.type}
-                onChange={(type) => set("handoff", { type })}
-                types={handoffTypes}
-              />
-            ) : (
-              <input
-                aria-label={t("Handoff type", "Übergabetyp")}
-                value={stage.handoff.type}
-                onChange={(e) => set("handoff", { type: e.target.value })}
-                className={FIELD}
-              />
-            )}
-          </label>
-          <label className="grid gap-1.5">
-            <span>{t("Gate", "Gate")}</span>
-            <select
-              aria-label={t("Gate", "Gate")}
-              value={stage.handoff.gate}
-              onChange={(e) => set("handoff", { gate: e.target.value })}
-              className={FIELD}
-            >
-              <option value="auto">{t("Automatic", "Automatisch")}</option>
-              <option value="approval">{t("Requires approval", "Erfordert Freigabe")}</option>
-            </select>
-          </label>
-          <PayloadMapEditor
-            value={stage.handoff.payloadMap}
-            onChange={(payloadMap) => set("handoff", { payloadMap })}
-          />
-        </>
+      {loose.length > 0 && (
+        <div className="rounded-md border border-[color:var(--status-error)]/40 px-2 py-1.5">
+          <FieldProblems problems={loose} />
+        </div>
       )}
 
-      {stage.kind === "agent" && (
-        <>
-          <div className="grid gap-1.5">
-            <span>{t("Agent", "Agent")}</span>
-            <AgentPicker
-              agentId={stage.agent.agentId}
-              agentName={stage.agent.name}
-              onChange={(agentId, name) => set("agent", { agentId, name })}
-            />
-            <span className={HINT}>
-              {t(
-                "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search.",
-                "Nur veröffentlichte Agenten mit eingebauter Laufzeit, die du starten darfst. Die ersten 50 nach Name; tippe, um zu suchen.",
+      <InspectorSection name="who" title={t("Who", "Wer")}>
+        {stage.kind === "handoff" && (
+          <>
+            <Field
+              fieldKey="toDepartment"
+              label={t("To department", "An Abteilung")}
+              problems={of("toDepartment")}
+            >
+              <DepartmentCards
+                label={t("To department", "An Abteilung")}
+                value={stage.handoff.toDepartmentId}
+                onChange={(id) => set("handoff", { toDepartmentId: id })}
+                departments={departments}
+              />
+            </Field>
+            <Field
+              fieldKey="handoffType"
+              label={t("Handoff type", "Übergabetyp")}
+              problems={of("handoffType")}
+            >
+              {handoffTypes ? (
+                <HandoffTypeSelect
+                  label={t("Handoff type", "Übergabetyp")}
+                  value={stage.handoff.type}
+                  onChange={(type) => set("handoff", { type })}
+                  types={handoffTypes}
+                />
+              ) : (
+                <input
+                  aria-label={t("Handoff type", "Übergabetyp")}
+                  value={stage.handoff.type}
+                  onChange={(e) => set("handoff", { type: e.target.value })}
+                  className={FIELD}
+                />
               )}
-            </span>
-          </div>
-          <label className="grid gap-1.5">
-            <span>{t("Instruction", "Anweisung")}</span>
+            </Field>
+            <Field fieldKey="gate" label={t("Gate", "Gate")}>
+              <select
+                aria-label={t("Gate", "Gate")}
+                value={stage.handoff.gate}
+                onChange={(e) => set("handoff", { gate: e.target.value })}
+                className={FIELD}
+              >
+                <option value="auto">{t("Automatic", "Automatisch")}</option>
+                <option value="approval">{t("Requires approval", "Erfordert Freigabe")}</option>
+              </select>
+            </Field>
+          </>
+        )}
+        {stage.kind === "agent" && agentPicker("agent")}
+        {stage.kind === "for_each" && agentPicker("forEach")}
+        {stage.kind === "approval" && (
+          <Field
+            fieldKey="department"
+            label={t("Department that decides", "Entscheidende Abteilung")}
+            problems={of("department")}
+          >
+            <DepartmentCards
+              label={t("Department", "Abteilung")}
+              value={stage.approval.departmentId}
+              onChange={(id) => set("approval", { departmentId: id })}
+              departments={departments}
+            />
+          </Field>
+        )}
+      </InspectorSection>
+
+      <InspectorSection name="task" title={t("Task", "Aufgabe")}>
+        {stage.kind === "handoff" && (
+          <Field fieldKey="payload" problems={of("payload")}>
+            <PayloadMapEditor
+              value={stage.handoff.payloadMap}
+              onChange={(payloadMap) => set("handoff", { payloadMap })}
+              groups={textData.filter((g) => g.key === "start" || g.key.startsWith("stage:"))}
+            />
+          </Field>
+        )}
+        {stage.kind === "agent" && (
+          <Field
+            fieldKey="instruction"
+            label={t("Instruction", "Anweisung")}
+            problems={of("instruction")}
+          >
             <textarea
               ref={instructionRef}
               aria-label={t("Instruction", "Anweisung")}
-              rows={4}
+              rows={5}
               value={stage.agent.instruction}
               placeholder={t(
                 "Rate the lead {{company}} for a budget of {{budget_eur}} EUR.",
@@ -242,171 +372,162 @@ export function StageInspector({
               onChange={(e) => set("agent", { instruction: e.target.value })}
               className={FIELD}
             />
-          </label>
-          <Placeholders
-            paths={paths}
-            format={(p) => `{{${p}}}`}
-            fieldLabel={startField}
-            insertLabel={insert}
-            onInsert={insertText}
-          />
-          <p className="text-xs text-muted-foreground">
-            {t(
-              "What the agent hands back: 1 to 10 result fields. Later stages can read them.",
-              "Was der Agent zurückgibt: 1 bis 10 Ergebnisfelder. Spätere Stufen können sie lesen.",
-            )}
-          </p>
-          <ResultFieldsEditor
-            noun="field"
-            allowList
-            value={stage.agent.fields}
-            onChange={(fields) => set("agent", { fields })}
-          />
-          <RetryInputs per="attempt" value={stage.agent} onChange={(over) => set("agent", over)} />
-        </>
-      )}
-
-      {stage.kind === "for_each" && (
-        <>
-          <div className="grid gap-1.5">
-            <span>{t("Agent", "Agent")}</span>
-            <AgentPicker
-              agentId={stage.forEach.agentId}
-              agentName={stage.forEach.name}
-              onChange={(agentId, name) => set("forEach", { agentId, name })}
-            />
-            <span className={HINT}>
-              {t(
-                "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start.",
-                "Läuft einmal pro Eintrag, einer nach dem anderen. Nur veröffentlichte Agenten mit eingebauter Laufzeit, die du starten darfst.",
-              )}
-            </span>
-          </div>
-          <div className="grid gap-1.5">
-            <span>{t("Items", "Einträge")}</span>
-            <select
-              aria-label={t("Items", "Einträge")}
-              value={stage.forEach.itemsFromStart ? FROM_START : stage.forEach.items}
-              onChange={(e) =>
-                set(
-                  "forEach",
-                  e.target.value === FROM_START
-                    ? { itemsFromStart: true, items: "" }
-                    : { itemsFromStart: false, items: e.target.value },
-                )
+            {available}
+          </Field>
+        )}
+        {stage.kind === "for_each" && (
+          <>
+            <Field
+              fieldKey="items"
+              label={t("Items", "Einträge")}
+              hint={
+                stage.forEach.itemsFromStart
+                  ? t("A JSON list in the start data", "Eine JSON-Liste in den Startdaten")
+                  : t(
+                      "A list result of an earlier agent stage",
+                      "Ein Listen-Ergebnis einer früheren Agenten-Stufe",
+                    )
               }
-              className={`${FIELD} font-mono text-xs`}
+              info={
+                stage.forEach.itemsFromStart
+                  ? t(
+                      'The start value is a JSON list: ["a", "b"] or [{"name": "a"}]. 1 to 1000 items.',
+                      'Der Startwert ist eine JSON-Liste: ["a", "b"] oder [{"name": "a"}]. 1 bis 1000 Einträge.',
+                    )
+                  : t(
+                      "A list result field of an earlier agent stage; let this stage wait for it.",
+                      "Ein Listen-Ergebnisfeld einer früheren Agenten-Stufe; lass diese Stufe darauf warten.",
+                    )
+              }
+              problems={of("items")}
             >
-              <option value="">{t("Select…", "Auswählen…")}</option>
-              {sources.map((src) => (
-                <option key={src.path} value={src.path}>
-                  {src.path}
-                </option>
-              ))}
-              {!stage.forEach.itemsFromStart &&
-                stage.forEach.items &&
-                !sources.some((src) => src.path === stage.forEach.items) && (
-                  // A source since renamed or removed: shown, not offered.
-                  <option value={stage.forEach.items} disabled>
-                    {t(
-                      `${stage.forEach.items} (no longer a list)`,
-                      `${stage.forEach.items} (keine Liste mehr)`,
-                    )}
-                  </option>
-                )}
-              <option value={FROM_START}>{t("A start data field…", "Ein Startdaten-Feld…")}</option>
-            </select>
-            {stage.forEach.itemsFromStart && (
-              <input
-                aria-label={t("Items start data field", "Einträge Startdaten-Feld")}
-                value={stage.forEach.items}
-                placeholder={t("e.g. lines", "z. B. positionen")}
-                onChange={(e) => set("forEach", { items: e.target.value })}
-                className={`${FIELD} font-mono text-xs`}
-              />
-            )}
-            <span className={HINT}>
-              {stage.forEach.itemsFromStart
-                ? t(
-                    'The start value is a JSON list: ["a", "b"] or [{"name": "a"}]. 1 to 1000 items.',
-                    'Der Startwert ist eine JSON-Liste: ["a", "b"] oder [{"name": "a"}]. 1 bis 1000 Einträge.',
+              <select
+                aria-label={t("Items", "Einträge")}
+                value={stage.forEach.itemsFromStart ? FROM_START : stage.forEach.items}
+                onChange={(e) =>
+                  set(
+                    "forEach",
+                    e.target.value === FROM_START
+                      ? { itemsFromStart: true, items: "" }
+                      : { itemsFromStart: false, items: e.target.value },
                   )
-                : t(
-                    "A list result field of an earlier agent stage; let this stage wait for it.",
-                    "Ein Listen-Ergebnisfeld einer früheren Agenten-Stufe; lass diese Stufe darauf warten.",
+                }
+                className={`${FIELD} text-xs`}
+              >
+                <option value="">{t("Select…", "Auswählen…")}</option>
+                {sources.map((src) => {
+                  const from = stages.find((s) => s.id === src.stageId);
+                  const field = src.path.split(".").pop();
+                  return (
+                    <option key={src.path} value={src.path}>
+                      {`${from ? displayName(from) : src.stageId} › ${field}`}
+                    </option>
+                  );
+                })}
+                {!stage.forEach.itemsFromStart &&
+                  stage.forEach.items &&
+                  !sources.some((src) => src.path === stage.forEach.items) && (
+                    // A source since renamed or removed: shown, not offered.
+                    <option value={stage.forEach.items} disabled>
+                      {t(
+                        `${stage.forEach.items} (no longer a list)`,
+                        `${stage.forEach.items} (keine Liste mehr)`,
+                      )}
+                    </option>
                   )}
-            </span>
-          </div>
-          <label className="grid gap-1.5">
-            <span>{t("Instruction per item", "Anweisung pro Eintrag")}</span>
-            <textarea
-              ref={instructionRef}
-              aria-label={t("Instruction", "Anweisung")}
-              rows={4}
-              value={stage.forEach.instruction}
-              placeholder={t(
-                "Find a price for {{item.article}}.",
-                "Finde einen Preis für {{item.article}}.",
+                <option value={FROM_START}>
+                  {t("A start data field…", "Ein Startdaten-Feld…")}
+                </option>
+              </select>
+              {stage.forEach.itemsFromStart && (
+                <input
+                  aria-label={t("Items start data field", "Einträge Startdaten-Feld")}
+                  value={stage.forEach.items}
+                  placeholder={t("e.g. lines", "z. B. positionen")}
+                  onChange={(e) => set("forEach", { items: e.target.value })}
+                  className={`${FIELD} font-mono text-xs`}
+                />
               )}
-              onChange={(e) => set("forEach", { instruction: e.target.value })}
-              className={FIELD}
-            />
-          </label>
-          <Placeholders
-            paths={[...itemPlaceholders(stages, index), ...paths]}
-            format={(p) => `{{${p}}}`}
-            fieldLabel={startField}
-            insertLabel={insert}
-            onInsert={insertText}
-          />
-          <p className="text-xs text-muted-foreground">
-            {t(
-              "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts.",
-              "Was der Agent pro Eintrag zurückgibt: 1 bis 10 Ergebnisfelder, die Spalten der Tabelle der Stufe. Spätere Stufen lesen die Tabelle und ihre Zahlen done, failed und total.",
-            )}
-          </p>
-          <ResultFieldsEditor
-            noun="field"
-            value={stage.forEach.fields}
-            onChange={(fields) => set("forEach", { fields })}
-          />
-          <RetryInputs per="item" value={stage.forEach} onChange={(over) => set("forEach", over)} />
-          <label className="grid gap-1.5">
-            <span>{t("Max tokens per item", "Höchstens Tokens pro Eintrag")}</span>
-            <input
-              type="number"
-              aria-label={t("Max tokens per item", "Höchstens Tokens pro Eintrag")}
-              min={MIN_TOKENS_PER_ITEM}
-              max={MAX_TOKENS_PER_ITEM}
-              step={10_000}
-              value={stage.forEach.maxTokensPerItem}
-              placeholder={String(DEFAULT_TOKENS_PER_ITEM)}
-              onChange={(e) => set("forEach", { maxTokensPerItem: e.target.value })}
-              className={FIELD}
-            />
-            <span className={HINT}>
-              {t(
-                "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over.",
-                "Die Stufe stoppt, sobald ihre Einträge im Schnitt so viele Tokens verbraucht haben (Standard 400.000, von 10.000 bis 2.000.000); der gerade laufende Eintrag kann darüber gehen.",
-              )}
-            </span>
-          </label>
-        </>
-      )}
+            </Field>
+            <Field
+              fieldKey="instruction"
+              label={t("Instruction per item", "Anweisung pro Eintrag")}
+              problems={of("instruction")}
+            >
+              <textarea
+                ref={instructionRef}
+                aria-label={t("Instruction", "Anweisung")}
+                rows={5}
+                value={stage.forEach.instruction}
+                placeholder={t(
+                  "Find a price for {{item.article}}.",
+                  "Finde einen Preis für {{item.article}}.",
+                )}
+                onChange={(e) => set("forEach", { instruction: e.target.value })}
+                className={FIELD}
+              />
+              {available}
+            </Field>
+          </>
+        )}
+        {stage.kind === "approval" && (
+          <>
+            <Field
+              fieldKey="approvalTitle"
+              label={t("Title", "Titel")}
+              problems={of("approvalTitle")}
+            >
+              <input
+                ref={titleRef}
+                aria-label={t("Title", "Titel")}
+                onFocus={() => setApprovalTarget("title")}
+                value={stage.approval.title}
+                onChange={(e) => set("approval", { title: e.target.value })}
+                className={FIELD}
+              />
+            </Field>
+            <Field
+              fieldKey="approvalDetail"
+              label={t("Detail", "Details")}
+              problems={of("approvalDetail")}
+            >
+              <textarea
+                ref={detailRef}
+                aria-label={t("Detail", "Details")}
+                onFocus={() => setApprovalTarget("detail")}
+                rows={3}
+                value={stage.approval.detail}
+                onChange={(e) => set("approval", { detail: e.target.value })}
+                className={FIELD}
+              />
+            </Field>
+            {available}
+          </>
+        )}
+        {startsAfter}
+      </InspectorSection>
 
+      {stage.kind === "agent" && (
+        <InspectorSection name="result" title={t("Result", "Ergebnis")}>
+          {resultFields("agent")}
+        </InspectorSection>
+      )}
+      {stage.kind === "for_each" && (
+        <InspectorSection name="result" title={t("Result", "Ergebnis")}>
+          {resultFields("forEach")}
+        </InspectorSection>
+      )}
       {stage.kind === "approval" && (
-        <>
-          <label className="grid gap-1.5">
-            <span>{t("Department that decides", "Entscheidende Abteilung")}</span>
-            <DepartmentSelect
-              label={t("Department", "Abteilung")}
-              value={stage.approval.departmentId}
-              onChange={(id) => set("approval", { departmentId: id })}
-              departments={departments}
-            />
-          </label>
-          <label className="grid gap-1.5">
-            <span>{t("Expires after (hours)", "Läuft ab nach (Stunden)")}</span>
+        <InspectorSection name="result" title={t("Result", "Ergebnis")}>
+          <Field
+            fieldKey="expires"
+            label={t("Expires after (hours)", "Läuft ab nach (Stunden)")}
+            hint={t(
+              "If nobody decides in time, the approval counts as rejected.",
+              "Entscheidet niemand rechtzeitig, gilt die Freigabe als abgelehnt.",
+            )}
+            problems={of("expires")}
+          >
             <input
               type="number"
               aria-label={t("Expires after (hours)", "Läuft ab nach (Stunden)")}
@@ -416,129 +537,107 @@ export function StageInspector({
               onChange={(e) => set("approval", { expiresAfterHours: Number(e.target.value) })}
               className={FIELD}
             />
-          </label>
-          <label className="grid gap-1.5">
-            <span>{t("Title", "Titel")}</span>
-            <input
-              ref={titleRef}
-              aria-label={t("Title", "Titel")}
-              onFocus={() => setApprovalTarget("title")}
-              value={stage.approval.title}
-              onChange={(e) => set("approval", { title: e.target.value })}
-              className={FIELD}
-            />
-          </label>
-          <label className="grid gap-1.5">
-            <span>{t("Detail", "Details")}</span>
-            <textarea
-              ref={detailRef}
-              aria-label={t("Detail", "Details")}
-              onFocus={() => setApprovalTarget("detail")}
-              rows={3}
-              value={stage.approval.detail}
-              onChange={(e) => set("approval", { detail: e.target.value })}
-              className={FIELD}
-            />
-          </label>
-          <Placeholders
-            paths={paths}
-            format={(p) => `{{${p}}}`}
-            fieldLabel={startField}
-            insertLabel={insert}
-            onInsert={insertText}
-          />
-          <p className={HINT}>
-            {t(
-              "If nobody decides in time, the approval counts as rejected.",
-              "Entscheidet niemand rechtzeitig, gilt die Freigabe als abgelehnt.",
-            )}
-          </p>
-        </>
+          </Field>
+        </InspectorSection>
       )}
 
-      <div className="grid gap-1.5">
-        <label className="grid gap-1.5">
-          <span>{t("Condition (optional)", "Bedingung (optional)")}</span>
-          <input
-            ref={conditionRef}
-            aria-label={t("Condition", "Bedingung")}
-            value={stage.condition}
-            placeholder="$.budget_eur > 1000"
-            onChange={(e) => onChange({ ...stage, condition: e.target.value })}
-            className={`${FIELD} font-mono text-xs`}
+      <InspectorSection
+        name="advanced"
+        title={t("Advanced", "Erweitert")}
+        defaultOpen={false}
+        problemCount={advancedCount}
+      >
+        {stage.kind === "agent" && (
+          <RetryInputs
+            per="attempt"
+            value={stage.agent}
+            problems={problems}
+            onChange={(over) => set("agent", over)}
           />
-        </label>
-        <Placeholders
-          paths={conditionPaths}
-          format={(p) => `$.${p}`}
-          fieldLabel={t("Condition start data field", "Bedingung Startdaten-Feld")}
-          insertLabel={t("Insert into condition", "In Bedingung einfügen")}
-          onInsert={insertCondition}
-        />
-        <span className={HINT}>
-          {t(
+        )}
+        {stage.kind === "for_each" && (
+          <>
+            <RetryInputs
+              per="item"
+              value={stage.forEach}
+              problems={problems}
+              onChange={(over) => set("forEach", over)}
+            />
+            <Field
+              fieldKey="maxTokens"
+              label={t("Max tokens per item", "Höchstens Tokens pro Eintrag")}
+              hint={t("On average; empty for 400,000", "Im Schnitt; leer für 400.000")}
+              info={t(
+                "The stage stops once its items used this many tokens each on average (default 400,000, from 10,000 to 2,000,000); the item running then may go over.",
+                "Die Stufe stoppt, sobald ihre Einträge im Schnitt so viele Tokens verbraucht haben (Standard 400.000, von 10.000 bis 2.000.000); der gerade laufende Eintrag kann darüber gehen.",
+              )}
+              problems={of("maxTokens")}
+            >
+              <input
+                type="number"
+                aria-label={t("Max tokens per item", "Höchstens Tokens pro Eintrag")}
+                min={MIN_TOKENS_PER_ITEM}
+                max={MAX_TOKENS_PER_ITEM}
+                step={10_000}
+                value={stage.forEach.maxTokensPerItem}
+                placeholder={String(DEFAULT_TOKENS_PER_ITEM)}
+                onChange={(e) => set("forEach", { maxTokensPerItem: e.target.value })}
+                className={FIELD}
+              />
+            </Field>
+          </>
+        )}
+        <Field
+          fieldKey="condition"
+          label={t("Condition", "Bedingung")}
+          hint={t(
+            "When it is false the stage is skipped",
+            "Ist sie falsch, wird die Stufe übersprungen",
+          )}
+          info={t(
             "When it is false the stage is skipped, and so is what waits only for it.",
             "Ist sie falsch, wird die Stufe übersprungen und mit ihr, was nur auf sie wartet.",
           )}
-        </span>
-      </div>
-
-      {outcomes.length > 0 && (
-        <div className="grid gap-1.5">
-          <span>{t("Starts after", "Startet nach")}</span>
-          <div className="flex flex-wrap gap-x-3 gap-y-1">
-            {outcomes.map((o) => (
-              <label key={o} className="inline-flex items-center gap-1.5 font-mono text-xs">
-                <input
-                  type="checkbox"
-                  aria-label={o}
-                  checked={stage.after.includes(o)}
-                  onChange={(e) =>
-                    onChange({
-                      ...stage,
-                      after: e.target.checked
-                        ? [...stage.after, o]
-                        : stage.after.filter((x) => x !== o),
-                    })
-                  }
-                />
-                {o}
-              </label>
-            ))}
-          </div>
-          <div className="flex gap-3 text-xs" role="radiogroup">
-            {([false, true] as const).map((all) => (
-              <label key={String(all)} className="inline-flex items-center gap-1.5">
-                <input
-                  type="radio"
-                  name={`stage-${stage.key}-join`}
-                  checked={stage.joinAll === all}
-                  onChange={() => onChange({ ...stage, joinAll: all })}
-                />
-                {all ? t("All of them", "Alle davon") : t("Any of them", "Eines davon")}
-              </label>
-            ))}
-          </div>
-          <span className={HINT}>
-            {t(
-              "Nothing ticked: the stage starts with the run.",
-              "Nichts angehakt: Die Stufe startet mit dem Run.",
-            )}
-          </span>
-        </div>
-      )}
-
-      <RepeatInputs
-        stage={stage}
-        backTo={repeatBackToOptions(stages, index)}
-        problems={repeatRuleProblems(stages, index, t)}
-        onChange={(repeat) =>
-          onChange({
-            ...stage,
-            repeat: repeat === true ? newRepeatDraft(stages, index) : repeat,
-          })
-        }
-      />
+          problems={of("condition")}
+        >
+          <ConditionBuilder
+            condition={stage.condition}
+            groups={conditionData}
+            onChange={(condition) => onChange({ ...stage, condition })}
+          />
+        </Field>
+        <Field fieldKey="repeat" problems={[]}>
+          <RepeatInputs
+            stage={stage}
+            backTo={repeatBackToOptions(stages, index)}
+            problems={of("repeat").map((p) => p.inline ?? p.message)}
+            onChange={(repeat) =>
+              onChange({
+                ...stage,
+                repeat: repeat === true ? newRepeatDraft(stages, index) : repeat,
+              })
+            }
+          />
+        </Field>
+        <Field
+          fieldKey="id"
+          label={t("Stage id", "Stufen-ID")}
+          hint={
+            published
+              ? t(
+                  "Published: it stays when the title changes",
+                  "Veröffentlicht: Sie bleibt, wenn sich der Titel ändert",
+                )
+              : t(
+                  "Follows the title until you change it here",
+                  "Folgt dem Titel, bis du sie hier änderst",
+                )
+          }
+          problems={of("id")}
+        >
+          <StageIdInput stage={stage} onRename={onRename} />
+        </Field>
+      </InspectorSection>
     </div>
   );
 }
@@ -564,8 +663,7 @@ function StageIdInput({
     setRefusal(onRename(typed));
   };
   return (
-    <label className="grid gap-1.5">
-      <span>{t("Stage id", "Stufen-ID")}</span>
+    <>
       <input
         aria-label={t("Stage id", "Stufen-ID")}
         aria-invalid={refusal !== null}
@@ -591,6 +689,6 @@ function StageIdInput({
           {refusalMessage(refusal, t)}
         </span>
       )}
-    </label>
+    </>
   );
 }

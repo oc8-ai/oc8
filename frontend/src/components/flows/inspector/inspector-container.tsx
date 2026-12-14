@@ -34,7 +34,9 @@ export function InspectorContainer({
   closable,
   icon,
   title,
+  heading,
   detail,
+  actions,
   canvas,
   onOutsidePress,
   children,
@@ -50,8 +52,13 @@ export function InspectorContainer({
   icon?: ReactNode;
   /** What the inspector shows: the stage's name, or the flow. */
   title: string;
+  /** Shown in the title's place (a stage's title to edit); the title then
+   *  still names the panel, drawer or sheet for assistive technology. */
+  heading?: ReactNode;
   /** Beside the title: the stage's kind. */
   detail?: string;
+  /** Before ✕: a menu of what else can be done (a stage's kind). */
+  actions?: ReactNode;
   canvas: ReactNode;
   /** A press outside the drawer or sheet, at screen point (x, y): true when
    *  it was handled (a stage picked), which keeps it open. */
@@ -65,25 +72,37 @@ export function InspectorContainer({
     <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 py-2">
       {icon}
       {modal ? (
-        <SheetTitle className="min-w-0 truncate text-sm font-medium">{title}</SheetTitle>
+        <SheetTitle
+          className={cn("min-w-0 truncate text-sm font-medium", heading !== undefined && "sr-only")}
+        >
+          {title}
+        </SheetTitle>
       ) : (
-        <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
+        <h2
+          className={cn("min-w-0 truncate text-sm font-medium", heading !== undefined && "sr-only")}
+        >
+          {title}
+        </h2>
       )}
+      {heading}
       {detail && (
         <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
           {detail}
         </span>
       )}
-      {(modal || closable) && (
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t("Close the inspector", "Inspektor schließen")}
-          className="ml-auto shrink-0 rounded-md p-1 text-muted-foreground transition hover:bg-muted/40 hover:text-foreground"
-        >
-          <X className="h-4 w-4" aria-hidden />
-        </button>
-      )}
+      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        {actions}
+        {(modal || closable) && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("Close the inspector", "Inspektor schließen")}
+            className="shrink-0 rounded-md p-1 text-muted-foreground transition hover:bg-muted/40 hover:text-foreground"
+          >
+            <X className="h-4 w-4" aria-hidden />
+          </button>
+        )}
+      </div>
     </div>
   );
   const body = (

@@ -21,6 +21,7 @@ import { KIND_ICON, type GraphNames } from "@/components/flows/flow-graph-model"
 import { FlowGraphView } from "@/components/flows/flow-graph-view";
 import { FlowPanel } from "@/components/flows/inspector/flow-panel";
 import { InspectorContainer } from "@/components/flows/inspector/inspector-container";
+import { StageActions, StageTitleInput } from "@/components/flows/inspector/stage-header";
 import { StageInspector } from "@/components/flows/inspector/stage-inspector";
 import { RefusalAlert } from "@/components/flows/refusal-alert";
 import { useEditorLayout } from "@/components/flows/use-editor-layout";
@@ -366,6 +367,8 @@ export function FlowEditor({
     </div>
   );
   const stageIndex = selectedStage ? draft.stages.indexOf(selectedStage) : -1;
+  // A stage the flow's current version has keeps its id when retitled.
+  const published = !!selectedStage && pub.base.ids.includes(selectedStage.id);
   const edgeSelected = !!selection && "edge" in selection;
   const KindIcon = selectedStage ? KIND_ICON[selectedStage.kind] : null;
 
@@ -434,7 +437,34 @@ export function FlowEditor({
                 ? t("Connection", "Verbindung")
                 : t("The flow", "Der Flow")
           }
+          heading={
+            selectedStage ? (
+              <StageTitleInput
+                key={selectedStage.key}
+                stage={selectedStage}
+                onChange={(title) =>
+                  editor.retitle(
+                    selectedStage.key,
+                    title,
+                    { keepId: published },
+                    typingKey(selectedStage.key),
+                  )
+                }
+              />
+            ) : undefined
+          }
           detail={selectedStage ? kindLabel(selectedStage.kind, t) : undefined}
+          actions={
+            selectedStage ? (
+              <StageActions
+                kind={selectedStage.kind}
+                onKind={(kind) =>
+                  kind !== selectedStage.kind &&
+                  editor.updateStage(selectedStage.key, { ...selectedStage, kind })
+                }
+              />
+            ) : undefined
+          }
           canvas={canvas}
           onOutsidePress={(x, y) => {
             const key = stageAt(root.current, x, y);
@@ -460,6 +490,8 @@ export function FlowEditor({
                 stages={draft.stages}
                 departments={departments}
                 handoffTypes={handoffTypes}
+                problems={problems.filter((p) => p.stageKey === selectedStage.key)}
+                published={published}
                 onChange={(next) =>
                   editor.updateStage(selectedStage.key, next, typingKey(selectedStage.key))
                 }

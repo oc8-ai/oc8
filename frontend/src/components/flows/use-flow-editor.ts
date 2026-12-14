@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import {
   flowProblemList,
+  slugifyStageId,
   specToDraft,
   type Extra,
   type FlowProblem,
@@ -96,6 +97,15 @@ const samePoint = (a: Point | undefined, b: Point) => !!a && a.x === b.x && a.y 
 function sameLayout(a: Layout, b: Layout): boolean {
   const ids = Object.keys(b);
   return ids.length === Object.keys(a).length && ids.every((id) => samePoint(a[id], b[id]));
+}
+
+/** The draft with the position of stage `old` moved to its new id `id`; a
+ *  stage still sharing the old id keeps its place too. */
+function withPositionMoved(draft: EditorDraft, old: string, id: string): EditorDraft {
+  if (old === id || !draft.layout[old]) return draft;
+  const layout = { ...draft.layout, [id]: draft.layout[old] };
+  if (!draft.stages.some((s) => s.id === old)) delete layout[old];
+  return { ...draft, layout };
 }
 
 export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) {
@@ -229,6 +239,10 @@ export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) 
     [change],
   );
 
+  // The stages (by key) whose id the person typed in themselves: a new title
+  // no longer renames those.
+  const [typedIds, setTypedIds] = useState<ReadonlySet<string>>(() => new Set());
+
   /** Give a stage a new id: its references follow (`renameStage`), and so
    *  does its position. Says why not when another stage has the id. */
   const rename = useCallback(
@@ -236,16 +250,33 @@ export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) 
       const result = renameStage(draft, key, id);
       if ("refusal" in result) return result.refusal;
       const old = draft.stages.find((s) => s.key === key)?.id;
-      const layout = { ...result.draft.layout };
-      if (old !== undefined && old !== id && layout[old]) {
-        layout[id] = layout[old];
-        // A stage sharing the old id keeps its place too.
-        if (!result.draft.stages.some((s) => s.id === old)) delete layout[old];
-      }
-      change({ ...result.draft, layout });
+      change(old === undefined ? result.draft : withPositionMoved(result.draft, old, id));
+      setTypedIds((keys) => (keys.has(key) ? keys : new Set(keys).add(key)));
       return null;
     },
     [draft, change],
+  );
+
+  /** A stage's new title. A stage not published yet whose id nobody typed
+   *  takes its id from the title (`slugifyStageId`), references and position
+   *  following; `keepId` (a published stage) keeps it. */
+  const retitle = useCallback(
+    (key: string, title: string, { keepId }: { keepId: boolean }, merge?: string) =>
+      change((d) => {
+        const stage = d.stages.find((s) => s.key === key);
+        if (!stage || stage.title === title) return d;
+        const titled = {
+          ...d,
+          stages: d.stages.map((s) => (s.key === key ? { ...s, title } : s)),
+        };
+        if (keepId || typedIds.has(key) || !title.trim()) return titled;
+        const others = d.stages.filter((s) => s.key !== key).map((s) => s.id);
+        const id = slugifyStageId(title, others);
+        if (id === stage.id) return titled;
+        const result = renameStage(titled, key, id);
+        return "refusal" in result ? titled : withPositionMoved(result.draft, stage.id, id);
+      }, merge),
+    [change, typedIds],
   );
 
   /** The flow's own fields: its id (and name), department and event. */
@@ -271,6 +302,7 @@ export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) 
     reset: history.reset,
     updateStage,
     rename,
+    retitle,
     updateFlow,
     selection,
     selectedStage,

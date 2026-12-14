@@ -203,6 +203,9 @@ msgstr ""
 msgid "💡 Suggestion from your approvals"
 msgstr ""
 
+msgid "0 to 3"
+msgstr ""
+
 msgid "1 action"
 msgstr ""
 
@@ -222,6 +225,9 @@ msgid "1 rule"
 msgstr ""
 
 msgid "1 rule was not saved"
+msgstr ""
+
+msgid "1 to 10; later stages can read them"
 msgstr ""
 
 msgid "1 unpublished change"
@@ -323,6 +329,9 @@ msgstr ""
 msgid "A handoff stage names a handoff type that is not registered"
 msgstr ""
 
+msgid "A JSON list in the start data"
+msgstr ""
+
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr ""
 
@@ -330,6 +339,9 @@ msgid "A list for a \"for each item\" stage is entered as JSON: [\"a\", \"b\"] o
 msgstr ""
 
 msgid "A list result field of an earlier agent stage; let this stage wait for it."
+msgstr ""
+
+msgid "A list result of an earlier agent stage"
 msgstr ""
 
 msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
@@ -357,6 +369,9 @@ msgid "A repeat goes back on an outcome the stage ends with, never on skipped."
 msgstr ""
 
 msgid "A reset email was sent to them"
+msgstr ""
+
+msgid "a result field name may not contain '.', '{' or '}'."
 msgstr ""
 
 msgid "A role is a name and a set of rights — nothing else. It applies company-wide: WHERE somebody works is decided by their seat in a department, not by their role. A change here takes effect on every holder’s next request, with the token they are already carrying."
@@ -617,6 +632,9 @@ msgstr ""
 msgid "Administrators must set one up within the grace period."
 msgstr ""
 
+msgid "Advanced"
+msgstr ""
+
 msgid "Advanced: exact role override"
 msgstr ""
 
@@ -840,6 +858,9 @@ msgid "Also require approval for a specific tool (optional)"
 msgstr ""
 
 msgid "Also update the {count} agents that use this skill"
+msgstr ""
+
+msgid "Always (no condition)"
 msgstr ""
 
 msgid "Always allow"
@@ -1301,6 +1322,9 @@ msgstr ""
 msgid "Available"
 msgstr ""
 
+msgid "Available data"
+msgstr ""
+
 msgid "Available in chat"
 msgstr ""
 
@@ -1607,6 +1631,9 @@ msgstr ""
 msgid "Change key"
 msgstr ""
 
+msgid "Change kind"
+msgstr ""
+
 msgid "Change language"
 msgstr ""
 
@@ -1898,13 +1925,19 @@ msgstr ""
 msgid "Condition"
 msgstr ""
 
-msgid "Condition (optional)"
+msgid "Condition comparison"
+msgstr ""
+
+msgid "Condition field"
 msgstr ""
 
 msgid "Condition not met"
 msgstr ""
 
 msgid "Condition start data field"
+msgstr ""
+
+msgid "Condition value"
 msgstr ""
 
 msgid "Conditions"
@@ -3233,6 +3266,9 @@ msgstr ""
 msgid "e.g. \"Handles first-level IT support tickets, replies to users, escalates hardware issues.\""
 msgstr ""
 
+msgid "e.g. budget_eur"
+msgstr ""
+
 msgid "e.g. Claude Desktop"
 msgstr ""
 
@@ -3303,6 +3339,9 @@ msgid "Edit {name}"
 msgstr ""
 
 msgid "Edit and resend"
+msgstr ""
+
+msgid "Edit as text"
 msgstr ""
 
 msgid "Edit Auto router"
@@ -3692,6 +3731,9 @@ msgstr ""
 msgid "Field of the record …"
 msgstr ""
 
+msgid "field, e.g. budget_eur"
+msgstr ""
+
 msgid "Fields marked * are required."
 msgstr ""
 
@@ -3798,6 +3840,9 @@ msgid "Follow default"
 msgstr ""
 
 msgid "Follow source permissions"
+msgstr ""
+
+msgid "Follows the title until you change it here"
 msgstr ""
 
 msgid "For each item"
@@ -4247,10 +4292,10 @@ msgstr ""
 msgid "Insert"
 msgstr ""
 
-msgid "Insert into condition"
+msgid "Insert into editor"
 msgstr ""
 
-msgid "Insert into editor"
+msgid "Insert into payload"
 msgstr ""
 
 msgid "Install"
@@ -4392,9 +4437,6 @@ msgid "key"
 msgstr ""
 
 msgid "Key name"
-msgstr ""
-
-msgid "Kind"
 msgstr ""
 
 msgid "Kind of record"
@@ -4997,6 +5039,9 @@ msgstr ""
 msgid "name + rights"
 msgstr ""
 
+msgid "name every result field and give a choice its options."
+msgstr ""
+
 msgid "Name the flow and pick its department."
 msgstr ""
 
@@ -5198,6 +5243,9 @@ msgstr ""
 msgid "No agent matches your search."
 msgstr ""
 
+msgid "No agent you may start matches."
+msgstr ""
+
 msgid "No agents match your filters."
 msgstr ""
 
@@ -5301,6 +5349,9 @@ msgid "No department"
 msgstr ""
 
 msgid "No department (strict default)"
+msgstr ""
+
+msgid "No department matches."
 msgstr ""
 
 msgid "No department seats yet."
@@ -5768,6 +5819,9 @@ msgstr ""
 msgid "Number"
 msgstr ""
 
+msgid "number or text"
+msgstr ""
+
 msgid "OAuth2 client credentials"
 msgstr ""
 
@@ -5849,6 +5903,9 @@ msgstr ""
 msgid "On"
 msgstr ""
 
+msgid "On average; empty for 400,000"
+msgstr ""
+
 msgid "On demand"
 msgstr ""
 
@@ -5880,6 +5937,9 @@ msgid "One specific action with its own state, e.g. confirming quotations."
 msgstr ""
 
 msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
+msgid "only a for-each stage's instruction can read the current item ({{item}})."
 msgstr ""
 
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
@@ -6236,6 +6296,9 @@ msgstr ""
 msgid "Payload"
 msgstr ""
 
+msgid "Payload start data field"
+msgstr ""
+
 msgid "Pending"
 msgstr ""
 
@@ -6251,6 +6314,9 @@ msgstr ""
 msgid "Per"
 msgstr ""
 
+msgid "Per attempt"
+msgstr ""
+
 msgid "per day"
 msgstr ""
 
@@ -6258,6 +6324,9 @@ msgid "Per employee"
 msgstr ""
 
 msgid "per hour"
+msgstr ""
+
+msgid "Per item"
 msgstr ""
 
 msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
@@ -6317,6 +6386,9 @@ msgstr ""
 msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr ""
 
+msgid "pick an agent."
+msgstr ""
+
 msgid "Pick any already-connected sources to sync into this base once it's created. You can add or remove sources later too."
 msgstr ""
 
@@ -6327,6 +6399,12 @@ msgid "Pick at least one model"
 msgstr ""
 
 msgid "Pick at least one tier model (fast, balanced, or strong)"
+msgstr ""
+
+msgid "pick the department and the handoff type."
+msgstr ""
+
+msgid "pick the department and write a title."
 msgstr ""
 
 msgid "Pick what to connect for the organisation."
@@ -6521,7 +6599,13 @@ msgstr ""
 msgid "Published"
 msgstr ""
 
+msgid "Published agents you may start"
+msgstr ""
+
 msgid "Published configuration · newest first"
+msgstr ""
+
+msgid "Published: it stays when the title changes"
 msgstr ""
 
 msgid "Publishes what you see as a new flow at version 1.0.0; this flow stays as it is."
@@ -6890,6 +6974,9 @@ msgstr ""
 msgid "Rendering took too long."
 msgstr ""
 
+msgid "Repeat"
+msgstr ""
+
 msgid "Repeat your password"
 msgstr ""
 
@@ -6981,6 +7068,12 @@ msgid "Restoring…"
 msgstr ""
 
 msgid "Restricted"
+msgstr ""
+
+msgid "Result"
+msgstr ""
+
+msgid "Result fields"
 msgstr ""
 
 msgid "Results"
@@ -7137,6 +7230,9 @@ msgid "Runs"
 msgstr ""
 
 msgid "Runs on this server, no API key needed."
+msgstr ""
+
+msgid "Runs once per item, one at a time"
 msgstr ""
 
 msgid "Runs once per item, one item at a time. Only published agents on a built-in runtime that you may start."
@@ -7314,6 +7410,9 @@ msgid "Search connections …"
 msgstr ""
 
 msgid "Search data sources…"
+msgstr ""
+
+msgid "Search departments"
 msgstr ""
 
 msgid "Search departments, agents, skills…"
@@ -7889,7 +7988,13 @@ msgstr ""
 msgid "staff"
 msgstr ""
 
+msgid "Stage actions"
+msgstr ""
+
 msgid "Stage id"
+msgstr ""
+
+msgid "Stage title"
 msgstr ""
 
 msgid "Stages"
@@ -7914,9 +8019,6 @@ msgid "Start after any of them"
 msgstr ""
 
 msgid "Start data field"
-msgstr ""
-
-msgid "start data field, e.g. budget_eur"
 msgstr ""
 
 msgid "Start from"
@@ -8429,6 +8531,9 @@ msgstr ""
 msgid "The API refused the login. Check the login."
 msgstr ""
 
+msgid "the approval expires after 1 to 720 hours."
+msgstr ""
+
 msgid "The arguments must be a JSON object."
 msgstr ""
 
@@ -8442,6 +8547,9 @@ msgid "The base URL contains a login. Logins belong in the login fields, not in 
 msgstr ""
 
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
+msgstr ""
+
+msgid "The builder can take it once it reads $.<field> <comparison> <value>."
 msgstr ""
 
 msgid "The call"
@@ -8603,10 +8711,16 @@ msgstr ""
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
 msgstr ""
 
+msgid "the id may only use letters, digits, '_' and '-'."
+msgstr ""
+
 msgid "The instruction uses columns the file does not have."
 msgstr ""
 
 msgid "The integrations could not be loaded. Please try again later."
+msgstr ""
+
+msgid "the item"
 msgstr ""
 
 msgid "the ladder"
@@ -9728,6 +9842,9 @@ msgstr ""
 msgid "Use as test case"
 msgstr ""
 
+msgid "Use builder"
+msgstr ""
+
 msgid "Use field"
 msgstr ""
 
@@ -10142,6 +10259,9 @@ msgstr ""
 msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
 msgstr ""
 
+msgid "When it is false the stage is skipped"
+msgstr ""
+
 msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
@@ -10188,6 +10308,9 @@ msgid "which record is read is only known from each call, so there is no example
 msgstr ""
 
 msgid "which systems it uses"
+msgstr ""
+
+msgid "Who"
 msgstr ""
 
 msgid "who can start from this agent"
@@ -10272,6 +10395,9 @@ msgid "would ask the user"
 msgstr ""
 
 msgid "would need a connected account"
+msgstr ""
+
+msgid "write the instruction."
 msgstr ""
 
 msgid "Write the steps your Copilot should follow."

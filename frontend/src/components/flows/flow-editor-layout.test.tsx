@@ -268,6 +268,21 @@ describe("focusFieldIn", () => {
     focusFieldIn(root, undefined);
     expect(document.activeElement).toBe(root);
   });
+
+  it("finds a field in the inspector's header, its control before an ⓘ", () => {
+    document.body.innerHTML = `
+      <aside data-flow-inspector="">
+        <div data-field-key="title"><input aria-label="Stage title" /></div>
+        <section id="root" tabindex="-1">
+          <div data-field-key="retries"><button>ⓘ</button><input aria-label="Retries" /></div>
+        </section>
+      </aside>`;
+    const root = document.getElementById("root")!;
+    focusFieldIn(root, "title");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Stage title");
+    focusFieldIn(root, "retries");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Retries");
+  });
 });
 
 describe("The inspector width", () => {

@@ -51,7 +51,7 @@ export function FlowPanel({
   const t = useT();
   return (
     <div data-testid="flow-panel" className="grid gap-3 text-sm">
-      <label className="grid gap-1.5">
+      <label data-field-key="flowId" className="grid gap-1.5">
         <span>{t("Flow id", "Flow-ID")}</span>
         <input
           aria-label={t("Flow id", "Flow-ID")}
@@ -84,7 +84,7 @@ export function FlowPanel({
           </span>
         )}
       </label>
-      <label className="grid gap-1.5">
+      <label data-field-key="fromDepartment" className="grid gap-1.5">
         <span>{t("From department", "Von Abteilung")}</span>
         <DepartmentSelect
           label={t("From department", "Von Abteilung")}

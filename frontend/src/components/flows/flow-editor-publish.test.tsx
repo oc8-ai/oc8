@@ -128,6 +128,19 @@ const pickDepartment = async (id: string, root?: HTMLElement) => {
   fireEvent.change(field("From department", root), { target: { value: id } });
 };
 const node = (id: string) => screen.findByTestId(`graph-stage-${id}`);
+/** A handoff's "To department" card. */
+const departmentCard = (name: string) =>
+  waitFor(() =>
+    within(within(inspector()).getByRole("radiogroup", { name: "To department" })).getByRole(
+      "radio",
+      { name },
+    ),
+  );
+/** Unfold the inspector's "Advanced" section. */
+const openAdvanced = () => {
+  const toggle = within(inspector()).getByRole("button", { name: "Advanced" });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+};
 const posted = (call = 0) =>
   vi.mocked(api.post).mock.calls[call][1] as {
     spec: Record<string, unknown> & { stages: Record<string, unknown>[] };
@@ -566,10 +579,10 @@ describe("Inspector edits", () => {
     for (const value of ["o", "or", "ord"]) fireEvent.change(type, { target: { value } });
     act(() => type.blur());
     fireEvent.change(field("Gate"), { target: { value: "auto" } });
-    fireEvent.change(field("To department"), { target: { value: "d-sales" } });
+    fireEvent.click(await departmentCard("Sales"));
     const undo = screen.getByRole("button", { name: "Undo" });
     fireEvent.click(undo);
-    expect(field("To department").value).toBe("d-ops");
+    expect((await departmentCard("Operations")).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(undo);
     expect(field("Gate").value).toBe("approval");
     expect(field("Handoff type").value).toBe("ord");
@@ -587,6 +600,7 @@ describe("Inspector edits", () => {
     });
     edit();
     fireEvent.click(await node("intake"));
+    openAdvanced();
     const id = field("Stage id");
     fireEvent.change(id, { target: { value: "order" } });
     fireEvent.blur(id);
@@ -656,5 +670,72 @@ describe("Inspector edits", () => {
     fireEvent.click(publishButton());
     await waitFor(() => expect(api.post).toHaveBeenCalled());
     expect(posted().spec).toEqual({ ...spec, version: "1.0.5" });
+  });
+});
+
+describe("Stage titles", () => {
+  beforeEach(() =>
+    vi
+      .mocked(api.post)
+      .mockResolvedValue({ id: "v6", flowId: "f1", name: "offer", semver: "1.0.5" }),
+  );
+  const title = () => screen.getByLabelText("Stage title") as HTMLInputElement;
+  const retitle = (value: string) => {
+    act(() => title().focus());
+    fireEvent.change(title(), { target: { value } });
+  };
+
+  it("opens an untitled flow by its ids and republishes it unchanged", async () => {
+    edit();
+    fireEvent.click(await node("intake"));
+    expect(title().value).toBe("");
+    expect(title().placeholder).toBe("intake");
+    expect(screen.getByRole("heading", { name: "intake" })).toBeTruthy();
+    expect((await node("order")).textContent).toContain("order");
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(posted().spec).toStrictEqual({ ...spec, version: "1.0.5" });
+    expect(posted().layout).toEqual(saved);
+  });
+
+  it("keeps a published stage's id when its title changes", async () => {
+    edit();
+    fireEvent.click(await node("intake"));
+    retitle("Lead intake");
+    expect((await node("intake")).textContent).toContain("Lead intake");
+    expect(field("Stage id").value).toBe("intake");
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = posted();
+    expect(body.spec.stages.map((s) => s.id)).toEqual(["intake", "order"]);
+    expect(body.spec.stages[0]).toMatchObject({ id: "intake", title: "Lead intake" });
+    expect(body.spec.stages[1].after).toBe("intake.completed");
+    expect(body.layout).toEqual(saved);
+  });
+
+  it("takes a new stage's id from its title, until the id is typed in", async () => {
+    edit();
+    await node("order");
+    fireEvent.click(screen.getByRole("button", { name: "Add stage: Agent" }));
+    await node("stage-3");
+    for (const value of ["A", "An", "Anfrage prüfen"]) retitle(value);
+    expect(await node("anfrage-pruefen")).toBeTruthy();
+    expect(field("Stage id").value).toBe("anfrage-pruefen");
+    // A taken slug is numbered.
+    retitle("Order");
+    expect(await node("order-2")).toBeTruthy();
+    // The typing was one step: one undo puts the id and the title back.
+    act(() => title().blur());
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await node("stage-3")).toBeTruthy();
+    expect(title().value).toBe("");
+
+    // Once the id is typed in, the title leaves it alone.
+    fireEvent.change(field("Stage id"), { target: { value: "check" } });
+    fireEvent.keyDown(field("Stage id"), { key: "Enter" });
+    expect(await node("check")).toBeTruthy();
+    retitle("Check the order");
+    expect(await node("check")).toBeTruthy();
+    expect(field("Stage id").value).toBe("check");
   });
 });

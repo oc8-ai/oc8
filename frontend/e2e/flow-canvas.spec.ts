@@ -88,7 +88,10 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   await expect(agent).toBeVisible();
   // The new stage is open in the inspector: pick its agent.
   const inspector = page.getByTestId("flow-inspector");
-  await inspector.getByLabel("Agent", { exact: true }).selectOption({ label: AGENT.name });
+  await inspector
+    .getByRole("radiogroup", { name: "Agent" })
+    .getByRole("radio", { name: AGENT.name })
+    .click();
   await inspector.getByLabel("Instruction").fill("Check the invoice");
   await inspector.getByLabel("Result field 1 name").fill("verdict");
 
@@ -101,8 +104,9 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   const approval = page.getByTestId("graph-stage-stage-2");
   await expect(approval).toBeVisible();
   await inspector
-    .getByLabel("Department", { exact: true })
-    .selectOption({ label: DEPARTMENT.name });
+    .getByRole("radiogroup", { name: "Department" })
+    .getByRole("radio", { name: DEPARTMENT.name })
+    .click();
   await inspector.getByLabel("Title", { exact: true }).fill("Release the invoice?");
 
   // Connect the agent's `completed` outcome to the approval by dragging

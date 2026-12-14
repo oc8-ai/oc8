@@ -185,9 +185,9 @@ describe("flow editor routes", () => {
     const { NewFlowPage } = await import("./flows.new");
     render(<NewFlowPage />, { wrapper });
     fireEvent.click(await screen.findByRole("button", { name: "Add stage: Handoff" }));
-    fireEvent.change(await screen.findByLabelText("To department"), {
-      target: { value: "d-finance" },
-    });
+    // The department cards, once the departments have loaded.
+    const to = await screen.findByRole("radiogroup", { name: "To department" });
+    fireEvent.click(await within(to).findByRole("radio", { name: "Finance" }));
     fireEvent.click(document.querySelector(".react-flow__pane")!);
     fireEvent.change(await screen.findByLabelText("Flow id"), { target: { value: "intake" } });
     fireEvent.change(screen.getByLabelText("From department"), { target: { value: "d-sales" } });

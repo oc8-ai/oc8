@@ -1,6 +1,10 @@
 // What the inspector's fields share: the input look, the translate function's
 // type, and the department and handoff type pickers.
 
+import { Building2 } from "lucide-react";
+import { useState } from "react";
+
+import { CardPicker } from "@/components/flows/inspector/card-picker";
 import { useT } from "@/lib/i18n";
 
 export type Tr = (en: string, de: string) => string;
@@ -40,6 +44,54 @@ export function DepartmentSelect({
         </option>
       ))}
     </select>
+  );
+}
+
+/** From this many departments on, the cards get a search box. */
+const SEARCH_FROM = 7;
+
+/** A department as cards, the way a stage's agent is picked. A loaded
+ *  flow's department this list does not name (yet) stays shown. */
+export function DepartmentCards({
+  value,
+  onChange,
+  departments,
+  label,
+}: {
+  value: string;
+  onChange: (id: string) => void;
+  departments: Option[];
+  label: string;
+}) {
+  const t = useT();
+  const [search, setSearch] = useState("");
+  const typed = search.trim().toLowerCase();
+  const known = !value || departments.some((d) => d.id === value);
+  const shown = [
+    ...(known ? [] : [{ id: value, name: value, stale: true }]),
+    ...departments.filter((d) => !typed || d.id === value || d.name.toLowerCase().includes(typed)),
+  ];
+  const icon = <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />;
+  return (
+    <div className="grid gap-1.5">
+      {departments.length >= SEARCH_FROM && (
+        <input
+          type="search"
+          aria-label={t(`${label} search`, `${label} suchen`)}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={t("Search departments", "Abteilungen suchen")}
+          className={FIELD}
+        />
+      )}
+      <CardPicker
+        label={label}
+        value={value}
+        onChange={(id) => onChange(id)}
+        empty={t("No department matches.", "Keine Abteilung passt.")}
+        options={shown.map((d) => ({ ...d, icon }))}
+      />
+    </div>
   );
 }
 

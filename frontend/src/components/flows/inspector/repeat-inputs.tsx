@@ -8,7 +8,8 @@ import {
   type RepeatDraft,
   type StageDraft,
 } from "@/components/flows/flow-draft";
-import { FIELD, HINT } from "@/components/flows/inspector/fields";
+import { FIELD } from "@/components/flows/inspector/fields";
+import { InfoTip } from "@/components/flows/inspector/section";
 import { useT } from "@/lib/i18n";
 
 /** Offered once something runs before the stage; kept in view while a rule
@@ -31,15 +32,24 @@ export function RepeatInputs({
   const set = (over: Partial<RepeatDraft>) => rule && onChange({ ...rule, ...over });
   return (
     <div className="grid gap-1.5">
-      <label className="inline-flex items-center gap-1.5">
-        <input
-          type="checkbox"
-          aria-label={t("Go back", "Zurück")}
-          checked={rule !== null}
-          onChange={(e) => onChange(e.target.checked ? true : null)}
+      <div className="inline-flex items-center gap-1.5">
+        <label className="inline-flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            aria-label={t("Go back", "Zurück")}
+            checked={rule !== null}
+            onChange={(e) => onChange(e.target.checked ? true : null)}
+          />
+          <span>{t("Go back on…", "Zurück bei…")}</span>
+        </label>
+        <InfoTip
+          about={t("Go back", "Zurück")}
+          text={t(
+            "The stage it goes back to and everything after it run again as a new round; after the last round the outcome counts as usual. Inside that round {{repeat.reason}}, {{repeat.round}} and {{repeat.previous}} say why, which round, and what the stage handed back last time.",
+            "Die Stufe, zu der es zurückgeht, und alles danach laufen als neue Runde erneut; nach der letzten Runde gilt das Ergebnis wie sonst. In dieser Runde sagen {{repeat.reason}}, {{repeat.round}} und {{repeat.previous}}, warum, welche Runde und was die Stufe beim letzten Mal zurückgegeben hat.",
+          )}
         />
-        <span>{t("Go back on…", "Zurück bei…")}</span>
-      </label>
+      </div>
       {rule && (
         <>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -97,12 +107,6 @@ export function RepeatInputs({
               {p.charAt(0).toUpperCase() + p.slice(1)}
             </p>
           ))}
-          <span className={HINT}>
-            {t(
-              "The stage it goes back to and everything after it run again as a new round; after the last round the outcome counts as usual. Inside that round {{repeat.reason}}, {{repeat.round}} and {{repeat.previous}} say why, which round, and what the stage handed back last time.",
-              "Die Stufe, zu der es zurückgeht, und alles danach laufen als neue Runde erneut; nach der letzten Runde gilt das Ergebnis wie sonst. In dieser Runde sagen {{repeat.reason}}, {{repeat.round}} und {{repeat.previous}}, warum, welche Runde und was die Stufe beim letzten Mal zurückgegeben hat.",
-            )}
-          </span>
         </>
       )}
     </div>

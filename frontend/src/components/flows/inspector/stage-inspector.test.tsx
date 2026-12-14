@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FlowEditor } from "@/components/flows/flow-editor";
-import { emptyEditorDraft } from "@/components/flows/use-flow-editor";
+import { editorDraftFromSpec, emptyEditorDraft } from "@/components/flows/use-flow-editor";
 import { api, ApiError } from "@/lib/api";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
@@ -86,6 +86,7 @@ async function add(kind: "Handoff" | "Agent" | "Approval" | "For each item", id?
 }
 
 function rename(id: string) {
+  openAdvanced();
   const input = field("Stage id");
   fireEvent.change(input, { target: { value: id } });
   fireEvent.blur(input);
@@ -96,11 +97,36 @@ async function select(id: string) {
   await waitFor(() => expect((field("Stage id") as HTMLInputElement).value).toBe(id));
 }
 
-function setKind(kind: "Handoff" | "Agent" | "Approval" | "For each item") {
-  const select = field("Kind");
-  const option = within(select).getByRole("option", { name: kind }) as HTMLOptionElement;
-  fireEvent.change(select, { target: { value: option.value } });
+/** Change the selected stage's kind from the header's menu. */
+async function setKind(kind: "Handoff" | "Agent" | "Approval" | "For each item") {
+  fireEvent.keyDown(screen.getByRole("button", { name: "Stage actions" }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: kind }));
 }
+
+/** The cards of a picker, by name. */
+const cards = (label: string) =>
+  within(within(inspector()).getByRole("radiogroup", { name: label }))
+    .getAllByRole("radio")
+    .map((r) => r.getAttribute("aria-label"));
+
+/** Pick a department card ("Department", "To department"). */
+async function pickDepartment(label: string, name: string) {
+  const card = await waitFor(() =>
+    within(within(inspector()).getByRole("radiogroup", { name: label })).getByRole("radio", {
+      name,
+    }),
+  );
+  fireEvent.click(card);
+}
+
+/** Unfold the "Advanced" section. */
+function openAdvanced() {
+  const toggle = within(inspector()).getByRole("button", { name: /^Advanced/ });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+}
+
+/** An available-data chip: "<group> › <field>". */
+const chipFor = (name: string) => within(inspector()).queryByRole("button", { name });
 
 /** The flow's own fields: shown with no stage selected. */
 async function fillBasics() {
@@ -112,9 +138,12 @@ async function fillBasics() {
 }
 
 async function pickAgent(name = "Researcher") {
-  const picker = field("Agent");
-  const option = await waitFor(() => within(picker).getByRole("option", { name }));
-  fireEvent.change(picker, { target: { value: (option as HTMLOptionElement).value } });
+  const card = await waitFor(() =>
+    within(within(inspector()).getByRole("radiogroup", { name: "Agent" })).getByRole("radio", {
+      name,
+    }),
+  );
+  fireEvent.click(card);
 }
 
 const publishButton = () => screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
@@ -144,13 +173,7 @@ describe("Stage inspector: agent and approval stages", () => {
     // Not asked before there is an agent stage.
     expect(startableQueries()).toEqual([]);
     await add("Agent");
-    const picker = field("Agent");
-    await waitFor(() => expect(within(picker).getByRole("option", { name: "Researcher" })));
-    expect(
-      within(picker)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["Select…", "Researcher", "Writer"]);
+    await waitFor(() => expect(cards("Agent")).toEqual(["Researcher", "Writer"]));
     // The first page only, searched on the server.
     expect(startableQueries()).toEqual([{ q: "", limit: "50" }]);
     expect(vi.mocked(api.get).mock.calls.every(([p]) => !String(p).includes("/batches"))).toBe(
@@ -163,17 +186,10 @@ describe("Stage inspector: agent and approval stages", () => {
   it("searches the agents on the server as one types, debounced", async () => {
     await openEditor();
     await add("Agent");
-    const picker = field("Agent");
-    await waitFor(() => within(picker).getByRole("option", { name: "Writer" }));
+    await waitFor(() => expect(cards("Agent")).toContain("Writer"));
     typeInto("Agent search", "w");
     typeInto("Agent search", "wri");
-    await waitFor(() =>
-      expect(
-        within(picker)
-          .getAllByRole("option")
-          .map((o) => o.textContent),
-      ).toEqual(["Select…", "Writer"]),
-    );
+    await waitFor(() => expect(cards("Agent")).toEqual(["Writer"]));
     // Only the settled text reached the server, never each keystroke.
     expect(startableQueries()).toEqual([
       { q: "", limit: "50" },
@@ -186,20 +202,15 @@ describe("Stage inspector: agent and approval stages", () => {
     await add("Agent");
     await pickAgent("Researcher");
     typeInto("Agent search", "wri");
-    const picker = field("Agent") as HTMLSelectElement;
-    await waitFor(() => within(picker).getByRole("option", { name: "Writer" }));
-    expect(picker.value).toBe("a-ready");
-    expect(
-      within(picker)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["Select…", "Researcher", "Writer"]);
+    await waitFor(() => expect(cards("Agent")).toEqual(["Researcher", "Writer"]));
+    const chosen = within(inspector()).getByRole("radio", { checked: true });
+    expect(chosen.getAttribute("aria-label")).toBe("Researcher");
   });
 
   it("asks an approval stage for department, title, detail and expiry", async () => {
     await openEditor();
     await add("Approval");
-    expect(field("Department")).toBeTruthy();
+    await waitFor(() => expect(cards("Department")).toEqual(["Sales", "Finance"]));
     expect(field("Title")).toBeTruthy();
     expect(field("Detail")).toBeTruthy();
     expect((field("Expires after (hours)") as HTMLInputElement).value).toBe("72");
@@ -210,13 +221,9 @@ describe("Stage inspector: agent and approval stages", () => {
     await add("Agent", "research");
     typeInto("Result field 1 name", "score");
     // A stage cannot read its own result.
-    expect(
-      within(inspector()).queryByRole("button", { name: "{{stages.research.result.score}}" }),
-    ).toBeNull();
+    expect(chipFor("research › score")).toBeNull();
     await add("Agent");
-    fireEvent.click(
-      within(inspector()).getByRole("button", { name: "{{stages.research.result.score}}" }),
-    );
+    fireEvent.click(chipFor("research › score")!);
     const instruction = field("Instruction") as HTMLTextAreaElement;
     expect(instruction.value).toBe("{{stages.research.result.score}}");
     typeInto("Start data field", "budget_eur");
@@ -238,7 +245,7 @@ describe("Stage inspector: agent and approval stages", () => {
     typeInto("Result field 1 name", "score");
 
     await add("Approval", "ok");
-    typeInto("Department", "d-finance");
+    await pickDepartment("Department", "Finance");
     typeInto("Title", "Go?");
     const outcomes = within(inspector())
       .getAllByRole("checkbox")
@@ -319,9 +326,9 @@ describe("Stage inspector: agent and approval stages", () => {
     vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "x", semver: "1.0.0" });
     await openEditor();
     await add("Handoff", "handoff");
-    typeInto("To department", "d-finance");
+    await pickDepartment("To department", "Finance");
     await add("Approval");
-    typeInto("Department", "d-finance");
+    await pickDepartment("Department", "Finance");
     typeInto("Title", "Go?");
     fireEvent.click(within(inspector()).getByRole("checkbox", { name: "handoff.completed" }));
     await fillBasics();
@@ -340,7 +347,7 @@ describe("Stage inspector: agent and approval stages", () => {
     expect((field("Detail") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("writes a condition from start data and earlier results and publishes it", async () => {
+  it("builds a condition from an earlier result and publishes it", async () => {
     vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "x", semver: "1.0.0" });
     await openEditor();
     await add("Agent", "research");
@@ -348,21 +355,19 @@ describe("Stage inspector: agent and approval stages", () => {
     typeInto("Instruction", "Rate");
     typeInto("Result field 1 name", "score");
     await add("Approval");
-    typeInto("Department", "d-finance");
+    await pickDepartment("Department", "Finance");
     typeInto("Title", "Go?");
 
-    fireEvent.click(
-      within(inspector()).getByRole("button", { name: "$.stages.research.result.score" }),
-    );
-    expect((field("Condition") as HTMLInputElement).value).toBe("$.stages.research.result.score");
-    typeInto("Condition", "$.stages.research.result.score > ");
-    typeInto("Condition start data field", "budget_eur");
-    fireEvent.click(within(inspector()).getByRole("button", { name: "Insert into condition" }));
-    expect((field("Condition") as HTMLInputElement).value).toBe(
-      "$.stages.research.result.score > $.budget_eur",
-    );
-    // The server compares with a literal, never another path.
-    typeInto("Condition", "$.stages.research.result.score > 3");
+    openAdvanced();
+    // The field from the data the stage may read: no path typed.
+    const fieldOptions = within(field("Condition field"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(fieldOptions).toContain("research › score");
+    typeInto("Condition field", "stages.research.result.score");
+    expect(field("Condition comparison")).toBeTruthy();
+    typeInto("Condition comparison", ">");
+    typeInto("Condition value", "3");
     await fillBasics();
 
     const body = await publish();
@@ -405,7 +410,7 @@ describe("Stage inspector: agent and approval stages", () => {
     );
     await openEditor();
     await add("Approval", "approval");
-    typeInto("Department", "d-finance");
+    await pickDepartment("Department", "Finance");
     typeInto("Title", "Go?");
     await fillBasics();
     await publish();
@@ -443,7 +448,7 @@ describe("Stage inspector: for-each stages", () => {
     typeInto("Items", "stages.assess.result.positions");
 
     // The item chips follow the chosen source.
-    fireEvent.click(within(inspector()).getByRole("button", { name: "{{item.article}}" }));
+    fireEvent.click(chipFor("Item › article")!);
     expect((field("Instruction") as HTMLTextAreaElement).value).toBe("{{item.article}}");
     // The list type is not offered for a for-each stage's own fields.
     expect(
@@ -501,7 +506,7 @@ describe("Stage inspector: for-each stages", () => {
     }) as HTMLOptionElement;
     expect(stale.disabled).toBe(true);
     expect(items.value).toBe("stages.check.result.positions");
-    expect(within(items).getByRole("option", { name: "stages.check.result.lines" }));
+    expect(within(items).getByRole("option", { name: "check › lines" }));
   });
 
   it("runs over a start data field and offers {{item}}", async () => {
@@ -509,9 +514,9 @@ describe("Stage inspector: for-each stages", () => {
     await add("For each item");
     typeInto("Items", "__start__");
     typeInto("Items start data field", "lines");
-    fireEvent.click(within(inspector()).getByRole("button", { name: "{{item}}" }));
+    fireEvent.click(chipFor("Item › the item")!);
     expect((field("Instruction") as HTMLTextAreaElement).value).toBe("{{item}}");
-    expect(within(inspector()).queryByRole("button", { name: /\{\{item\./ })).toBeNull();
+    expect(within(inspector()).queryAllByRole("button", { name: /^Item › / })).toHaveLength(1);
   });
 
   it("offers a for-each stage's counts to later conditions and texts", async () => {
@@ -519,12 +524,17 @@ describe("Stage inspector: for-each stages", () => {
     await add("For each item", "fe");
     await add("Agent");
     for (const f of ["done", "failed", "total", "rows"]) {
-      expect(within(inspector()).getByRole("button", { name: `{{stages.fe.result.${f}}}` }));
+      expect(chipFor(`fe › ${f}`)).toBeTruthy();
     }
-    expect(within(inspector()).getByRole("button", { name: "$.stages.fe.result.failed" }));
-    expect(
-      within(inspector()).queryByRole("button", { name: "$.stages.fe.result.rows" }),
-    ).toBeNull();
+    fireEvent.click(chipFor("fe › rows")!);
+    expect((field("Instruction") as HTMLTextAreaElement).value).toBe("{{stages.fe.result.rows}}");
+    // A condition compares the counts, not the table.
+    openAdvanced();
+    const conditionFields = within(field("Condition field"))
+      .getAllByRole("option")
+      .map((o) => (o as HTMLOptionElement).value);
+    expect(conditionFields).toContain("stages.fe.result.failed");
+    expect(conditionFields).not.toContain("stages.fe.result.rows");
   });
 });
 
@@ -538,11 +548,14 @@ describe("Stage inspector: repeats", () => {
     fireEvent.click(within(inspector()).getByRole("checkbox", { name: "draft.completed" }));
     await add("Agent", "audit");
   }
-  const options = (label: string) =>
-    within(field(label))
+  const options = (label: string) => {
+    openAdvanced();
+    return within(field(label))
       .getAllByRole("option")
       .map((o) => (o as HTMLOptionElement).value);
-  const chip = (path: string) => within(inspector()).queryByRole("button", { name: `{{${path}}}` });
+  };
+  /** A `{{repeat.*}}` chip, by its path. */
+  const chip = (path: string) => chipFor(`Repeat › ${path.slice("repeat.".length)}`);
 
   it("offers going back only where an earlier stage runs before, on its outcomes", async () => {
     await threeStages();
@@ -592,7 +605,7 @@ describe("Stage inspector: repeats", () => {
       typeInto("Result field 1 name", "text");
     }
     await select("finance");
-    typeInto("Department", "d-finance");
+    await pickDepartment("Department", "Finance");
     typeInto("Title", "Go?");
     fireEvent.click(field("Go back"));
     typeInto("Go back at most (times)", "2");
@@ -613,7 +626,7 @@ describe("Stage inspector: repeats", () => {
     expect(chip("repeat.reason")).toBeTruthy();
     // draft.completed stays ticked, but an approval never ends completed.
     await select("draft");
-    setKind("Approval");
+    await setKind("Approval");
     await select("finance");
     const message =
       "Go back only to a stage this one waits for (Starts after), directly or through others.";
@@ -653,7 +666,7 @@ describe("Stage inspector: handoff types", () => {
     vi.mocked(api.post).mockResolvedValue({ id: "v1", flowId: "f1", name: "x", semver: "1.0.0" });
     await openEditor();
     await add("Handoff", "handover");
-    typeInto("To department", "d-finance");
+    await pickDepartment("To department", "Finance");
     const picker = field("Handoff type");
     await waitFor(() => within(picker).getByRole("option", { name: "it.access" }));
     expect(picker.tagName).toBe("SELECT");
@@ -668,7 +681,7 @@ describe("Stage inspector: handoff types", () => {
     await openEditor();
     // A new handoff stage starts at `work_item`, which this tenant lacks.
     await add("Handoff", "handover");
-    typeInto("To department", "d-finance");
+    await pickDepartment("To department", "Finance");
     await fillBasics();
     await waitFor(() =>
       expect(problems().textContent).toContain(
@@ -706,12 +719,322 @@ describe("Stage inspector: handoff types", () => {
     );
     await openEditor();
     await add("Handoff", "handover");
-    typeInto("To department", "d-finance");
+    await pickDepartment("To department", "Finance");
     typeInto("Handoff type", "gone");
     await fillBasics();
     await publish();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("not registered");
     expect(alert.textContent).toContain("Stage 'handover': gone");
+  });
+});
+
+describe("Stage inspector: sections", () => {
+  /** The sections' headings, and whether each is open. */
+  const sections = () =>
+    Array.from(inspector().querySelectorAll<HTMLElement>("[data-section] h3 button")).map((b) => [
+      b.textContent,
+      b.getAttribute("aria-expanded"),
+    ]);
+  /** The section a field (by label) is in. */
+  const sectionOf = (label: string) =>
+    field(label).closest<HTMLElement>("[data-section]")?.dataset.section;
+
+  it("groups each kind's fields into who, task, result and a folded advanced", async () => {
+    await openEditor();
+    await add("Agent");
+    expect(sections()).toEqual([
+      ["Who", "true"],
+      ["Task", "true"],
+      ["Result", "true"],
+      ["Advanced", "false"],
+    ]);
+    expect(sectionOf("Agent search")).toBe("who");
+    expect(sectionOf("Instruction")).toBe("task");
+    expect(sectionOf("Result field 1 name")).toBe("result");
+    for (const label of ["Retries", "Time limit (minutes)", "Stage id"]) {
+      expect(sectionOf(label)).toBe("advanced");
+      expect(field(label).closest("[hidden]")).toBeTruthy();
+    }
+    rename("research");
+    expect(field("Stage id").closest("[hidden]")).toBeNull();
+    expect(within(inspector()).getByRole("combobox", { name: "Condition field" })).toBeTruthy();
+
+    await add("For each item");
+    expect(sections().map(([name]) => name)).toEqual(["Who", "Task", "Result", "Advanced"]);
+    expect(sectionOf("Items")).toBe("task");
+    expect(sectionOf("Max tokens per item")).toBe("advanced");
+
+    await add("Approval");
+    expect(sections().map(([name]) => name)).toEqual(["Who", "Task", "Result", "Advanced"]);
+    expect(sectionOf("Title")).toBe("task");
+    expect(sectionOf("Expires after (hours)")).toBe("result");
+    // Waiting for earlier stages is part of the task.
+    expect(
+      within(inspector())
+        .getByRole("checkbox", { name: "research.completed" })
+        .closest("[data-section]"),
+    ).toHaveProperty("dataset.section", "task");
+
+    await add("Handoff");
+    // A handoff hands back nothing of its own.
+    expect(sections().map(([name]) => name)).toEqual(["Who", "Task", "Advanced"]);
+    expect(sectionOf("Handoff type")).toBe("who");
+    expect(
+      screen.getByTestId("payload-map").closest<HTMLElement>("[data-section]")?.dataset.section,
+    ).toBe("task");
+  });
+
+  it("has no kind picker; the header's menu changes the kind", async () => {
+    await openEditor();
+    await add("Agent");
+    expect(within(inspector()).queryByLabelText("Kind")).toBeNull();
+    const title = screen.getByLabelText("Stage title") as HTMLInputElement;
+    expect(title.maxLength).toBe(80);
+    await setKind("Approval");
+    await waitFor(() => expect(within(inspector()).queryByLabelText("Detail")).toBeTruthy());
+  });
+});
+
+describe("Stage inspector: available data", () => {
+  /** Put the cursor of the field `label` at `at`. */
+  function cursorAt(label: string, at: number) {
+    const el = field(label) as HTMLInputElement | HTMLTextAreaElement;
+    el.focus();
+    el.setSelectionRange(at, at);
+  }
+
+  it("inserts at the cursor of the instruction, grouped by where the data comes from", async () => {
+    await openEditor();
+    await add("Agent", "research");
+    typeInto("Result field 1 name", "score");
+    await add("Agent", "write");
+    await waitFor(() =>
+      expect(within(inspector()).getByRole("group", { name: "Available data" })).toBeTruthy(),
+    );
+    // research has no title: it is named by its id.
+    expect(chipFor("research › score")?.getAttribute("title")).toBe(
+      "{{stages.research.result.score}}",
+    );
+    typeInto("Instruction", "Rate  now");
+    cursorAt("Instruction", 5);
+    fireEvent.click(chipFor("research › score")!);
+    expect((field("Instruction") as HTMLTextAreaElement).value).toBe(
+      "Rate {{stages.research.result.score}} now",
+    );
+    // What the flow already reads of the start data is offered too.
+    typeInto("Instruction", "For {{customer}}: ");
+    cursorAt("Instruction", 18);
+    fireEvent.click(chipFor("Start › customer")!);
+    expect((field("Instruction") as HTMLTextAreaElement).value).toBe(
+      "For {{customer}}: {{customer}}",
+    );
+    // A titled stage's group is named by its title.
+    await select("research");
+    fireEvent.change(screen.getByLabelText("Stage title"), { target: { value: "Research" } });
+    await select("write");
+    expect(chipFor("Research › score")).toBeTruthy();
+  });
+
+  it("inserts into an approval's title or detail, whichever was written in last", async () => {
+    await openEditor();
+    await add("Approval");
+    typeInto("Detail", "Check  please");
+    cursorAt("Detail", 6);
+    fireEvent.focus(field("Detail"));
+    typeInto("Start data field", "customer");
+    fireEvent.click(within(inspector()).getByRole("button", { name: "Insert" }));
+    expect((field("Detail") as HTMLTextAreaElement).value).toBe("Check {{customer}} please");
+    fireEvent.focus(field("Title"));
+    fireEvent.click(chipFor("Start › customer")!);
+    expect((field("Title") as HTMLInputElement).value).toBe("{{customer}}");
+  });
+
+  it("inserts $. paths into a handoff's payload source", async () => {
+    await openEditor();
+    await add("Agent", "rate");
+    typeInto("Result field 1 name", "amount");
+    await add("Handoff");
+    const map = within(screen.getByTestId("payload-map"));
+    // No source yet: a new row named after the field.
+    fireEvent.click(map.getByRole("button", { name: "rate › amount" }));
+    expect((map.getByLabelText("Payload field 1") as HTMLInputElement).value).toBe("amount");
+    expect((map.getByLabelText("Payload field 1 source") as HTMLInputElement).value).toBe(
+      "$.stages.rate.result.amount",
+    );
+    const source = map.getByLabelText("Payload field 1 source") as HTMLInputElement;
+    fireEvent.change(source, { target: { value: "" } });
+    fireEvent.focus(source);
+    fireEvent.change(map.getByLabelText("Payload start data field"), {
+      target: { value: "customer" },
+    });
+    fireEvent.click(map.getByRole("button", { name: "Insert into payload" }));
+    expect((map.getByLabelText("Payload field 1 source") as HTMLInputElement).value).toBe(
+      "$.customer",
+    );
+  });
+});
+
+describe("Stage inspector: condition builder", () => {
+  /** A flow whose second stage has `condition`, opened in the editor. */
+  function openWith(condition: string) {
+    const spec = {
+      id: "offer",
+      version: "1.0.0",
+      trigger: { from_department_id: "d-sales", event: "work.requested" },
+      stages: [
+        {
+          id: "rate",
+          kind: "agent",
+          agent: {
+            agent_id: "a-ready",
+            instruction: "Rate {{region}}",
+            result_fields: [{ name: "amount", description: "", type: "number" }],
+          },
+        },
+        {
+          id: "ok",
+          kind: "approval",
+          after: "rate.completed",
+          condition,
+          approval: { department_id: "d-finance", title: "Go?" },
+        },
+      ],
+    };
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v2",
+      flowId: "f1",
+      name: "offer",
+      semver: "1.0.1",
+    });
+    render(
+      <FlowEditor
+        initial={editorDraftFromSpec(spec, null)}
+        flowId="f1"
+        semver="1.0.0"
+        versionCount={1}
+        publishedIds={["rate", "ok"]}
+      />,
+      { wrapper },
+    );
+    return spec;
+  }
+  const value = (label: string) => (field(label) as HTMLInputElement | HTMLSelectElement).value;
+  const republished = async () => {
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    return (vi.mocked(api.post).mock.calls[0][1] as { spec: { stages: { condition?: string }[] } })
+      .spec.stages[1].condition;
+  };
+
+  it.each([
+    ["$.stages.rate.result.amount > 5000", "stages.rate.result.amount", ">", "5000"],
+    ['$.region == "EU"', "region", "==", "EU"],
+    ["$.region != 'two words'", "region", "!=", "two words"],
+    ["$.stages.rate.result.amount <= -1.5", "stages.rate.result.amount", "<=", "-1.5"],
+    ["$.region == open", "region", "==", "open"],
+  ])("shows %s in the builder and republishes it unchanged", async (condition, path, op, v) => {
+    openWith(condition);
+    await select("ok");
+    openAdvanced();
+    expect(within(inspector()).queryByLabelText("Condition")).toBeNull();
+    expect(value("Condition field")).toBe(path);
+    expect(value("Condition comparison")).toBe(op);
+    expect(value("Condition value")).toBe(v);
+    expect(await republished()).toBe(condition);
+  });
+
+  it("writes a typed number bare and a text quoted", async () => {
+    openWith('$.region == "EU"');
+    await select("ok");
+    openAdvanced();
+    typeInto("Condition value", "two words");
+    typeInto("Condition comparison", "!=");
+    expect(await republished()).toBe('$.region != "two words"');
+  });
+
+  it("leaves a condition the builder would rewrite as text, until asked", async () => {
+    openWith("$.region  ==  EU");
+    await select("ok");
+    openAdvanced();
+    expect(value("Condition")).toBe("$.region  ==  EU");
+    const use = within(inspector()).getByRole("button", {
+      name: "Use builder",
+    }) as HTMLButtonElement;
+    expect(use.disabled).toBe(false);
+    fireEvent.click(use);
+    expect(value("Condition value")).toBe("EU");
+    expect(await republished()).toBe("$.region == EU");
+  });
+
+  it("keeps a condition it cannot read as text, unchanged", async () => {
+    openWith("$.region == two words");
+    await select("ok");
+    openAdvanced();
+    expect(value("Condition")).toBe("$.region == two words");
+    const use = within(inspector()).getByRole("button", {
+      name: "Use builder",
+    }) as HTMLButtonElement;
+    expect(use.disabled).toBe(true);
+    // Its problem is said at the field.
+    const at = field("Condition").closest<HTMLElement>("[data-field-key=condition]")!;
+    expect(at.textContent).toContain("the value must be a number");
+    typeInto("Condition", "$.region == 'two words'");
+    expect(use.disabled).toBe(false);
+    expect(await republished()).toBe("$.region == 'two words'");
+  });
+});
+
+describe("Stage inspector: problems at their fields", () => {
+  it("shows each problem under its field and jumps to it from the list", async () => {
+    await openEditor();
+    await add("Agent");
+    const agentField = inspector().querySelector<HTMLElement>("[data-field-key=agent]")!;
+    expect(agentField.textContent).toContain("Pick an agent.");
+    const instruction = inspector().querySelector<HTMLElement>("[data-field-key=instruction]")!;
+    expect(instruction.textContent).toContain("Write the instruction.");
+
+    fireEvent.click(document.getElementById("flow-problems")!);
+    fireEvent.click(
+      within(screen.getByTestId("flow-problems")).getByRole("button", {
+        name: "stage-1: write the instruction.",
+      }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(field("Instruction")));
+  });
+
+  it("counts the problems of a folded advanced section and opens it to show one", async () => {
+    await openEditor();
+    await add("Agent");
+    openAdvanced();
+    typeInto("Retries", "9");
+    // Folded again: its heading says there is something to fix.
+    fireEvent.click(within(inspector()).getByRole("button", { name: "Advanced" }));
+    const advanced = within(inspector()).getByRole("button", { name: /^Advanced/ });
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    expect(advanced.textContent).toContain("1 to fix");
+    fireEvent.click(document.getElementById("flow-problems")!);
+    fireEvent.click(
+      within(screen.getByTestId("flow-problems")).getByRole("button", {
+        name: "stage-1: retries are 0 to 3.",
+      }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(field("Retries")));
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    expect(inspector().querySelector("[data-field-key=retries]")?.textContent).toContain(
+      "Retries are 0 to 3.",
+    );
+  });
+
+  it("shows a stage's problems by its title", async () => {
+    await openEditor();
+    await add("Agent");
+    fireEvent.change(screen.getByLabelText("Stage title"), { target: { value: "Rate the lead" } });
+    fireEvent.click(document.getElementById("flow-problems")!);
+    expect(
+      within(screen.getByTestId("flow-problems")).getByRole("button", {
+        name: "Rate the lead: pick an agent.",
+      }),
+    ).toBeTruthy();
   });
 });
