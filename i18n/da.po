@@ -210,6 +210,9 @@ msgstr ""
 msgid "/summarise this conversation"
 msgstr ""
 
+msgid "→ chat with it directly"
+msgstr ""
+
 msgid "→ From now on on its own up to {v}, above that with approval?"
 msgstr ""
 
@@ -461,6 +464,9 @@ msgstr ""
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr ""
 
+msgid "Abort the call in flight and end the run now"
+msgstr ""
+
 msgid "Accept"
 msgstr "Acceptér"
 
@@ -531,6 +537,19 @@ msgstr "Aktive agenter"
 
 msgid "Active credential"
 msgstr "Aktive adgangsoplysninger"
+
+#, fuzzy
+#| msgid "Schedule"
+msgid "Active: schedule"
+msgstr "Tidsplan"
+
+msgid "Active: schedule + webhook"
+msgstr ""
+
+#, fuzzy
+#| msgid "Remove webhook"
+msgid "Active: webhook"
+msgstr "Fjern webhook"
 
 msgid "Activity"
 msgstr "Aktivitet"
@@ -764,6 +783,9 @@ msgstr ""
 
 msgid "agent identity"
 msgstr "agentidentitet"
+
+msgid "Agent is paused — automatic starts are off"
+msgstr ""
 
 msgid "Agent not found, or you don't have access."
 msgstr "Agent ikke fundet, eller du har ikke adgang."
@@ -1048,6 +1070,9 @@ msgstr "Ændr"
 #| msgid "Cost per agent"
 msgid "another agent"
 msgstr "Omkostninger pr. agent"
+
+msgid "Another automatic start"
+msgstr ""
 
 #, fuzzy
 #| msgid "Connection"
@@ -1685,6 +1710,11 @@ msgstr "Blokér — hårdt stop"
 msgid "Block publishing"
 msgstr ""
 
+#, fuzzy
+#| msgid "Block"
+msgid "blocked"
+msgstr "Blokér"
+
 msgid "Browse content →"
 msgstr "Gennemse indhold →"
 
@@ -1788,9 +1818,6 @@ msgstr "Annullér"
 #| msgid "Cancel"
 msgid "Cancelled"
 msgstr "Annullér"
-
-msgid "Cancelling…"
-msgstr "Annullerer…"
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "Kan ikke ændres senere og kan ikke være navnet på en indbygget rolle."
@@ -1924,6 +1951,9 @@ msgstr "Ny chat"
 
 msgid "Chat"
 msgstr "Chat"
+
+msgid "Chat directly"
+msgstr ""
 
 msgid "Chat files the code can read (read-only, in its working folder)"
 msgstr ""
@@ -2214,6 +2244,11 @@ msgstr "Komponenter"
 msgid "Complexity router — picks among the tier models you configure (fast / balanced / strong)."
 msgstr ""
 
+#, fuzzy
+#| msgid "Done"
+msgid "Con"
+msgstr "Færdig"
+
 msgid "Condense this conversation into a decision record."
 msgstr ""
 
@@ -2442,6 +2477,11 @@ msgid "Continue to export"
 msgstr "Fortsæt til eksport"
 
 #, fuzzy
+#| msgid "Continue"
+msgid "Continuous"
+msgstr "Fortsæt"
+
+#, fuzzy
 #| msgid "Binding revoked"
 msgid "Contract binding removed"
 msgstr "Knytning fjernet"
@@ -2477,6 +2517,11 @@ msgstr "Dit svar"
 #| msgid "QR code"
 msgid "Copy code"
 msgstr "QR-kode"
+
+#, fuzzy
+#| msgid "No documents yet."
+msgid "Copy document"
+msgstr "Endnu ingen dokumenter."
 
 #, fuzzy
 #| msgid "Copy"
@@ -2974,6 +3019,11 @@ msgid "Couldn't discard the lesson"
 msgstr "Kunne ikke køre testen"
 
 #, fuzzy
+#| msgid "Could not run the test"
+msgid "Couldn't force the stop"
+msgstr "Kunne ikke køre testen"
+
+#, fuzzy
 #| msgid "Couldn't create a link code"
 msgid "Couldn't grant access"
 msgstr "Kunne ikke oprette en linkkode"
@@ -3000,6 +3050,11 @@ msgid "Couldn't mark the notification as read"
 msgstr "Kunne ikke gemme instruktioner"
 
 #, fuzzy
+#| msgid "Couldn't rename the agent"
+msgid "Couldn't pause the agent"
+msgstr "Kunne ikke omdøbe agenten"
+
+#, fuzzy
 #| msgid "Couldn't update runtime"
 msgid "Couldn't publish"
 msgstr "Kunne ikke opdatere runtime"
@@ -3011,6 +3066,11 @@ msgstr "Kunne ikke nå copiloten"
 #| msgid "Could not refresh"
 msgid "Couldn't refresh"
 msgstr "Kunne ikke opdatere"
+
+#, fuzzy
+#| msgid "Couldn't remove skill"
+msgid "Couldn't remove schedule"
+msgstr "Kunne ikke fjerne skill"
 
 msgid "Couldn't remove skill"
 msgstr "Kunne ikke fjerne skill"
@@ -3036,6 +3096,11 @@ msgstr "Kunne ikke nulstille runtime"
 #| msgid "Couldn't delete memory"
 msgid "Couldn't restore memory"
 msgstr "Kunne ikke slette minde"
+
+#, fuzzy
+#| msgid "Couldn't rename the agent"
+msgid "Couldn't resume the agent"
+msgstr "Kunne ikke omdøbe agenten"
 
 msgid "Couldn't revoke"
 msgstr "Kunne ikke fjerne"
@@ -3096,6 +3161,26 @@ msgstr "Kunne ikke starte kørsel"
 #| msgid "Could not run the test"
 msgid "Couldn't start the tests"
 msgstr "Kunne ikke køre testen"
+
+#, fuzzy
+#| msgid "Couldn't update schedule"
+msgid "Couldn't switch the schedule off"
+msgstr "Kunne ikke opdatere tidsplan"
+
+#, fuzzy
+#| msgid "Couldn't update schedule"
+msgid "Couldn't switch the schedule on"
+msgstr "Kunne ikke opdatere tidsplan"
+
+#, fuzzy
+#| msgid "Couldn't create webhook"
+msgid "Couldn't switch the webhook off"
+msgstr "Kunne ikke oprette webhook"
+
+#, fuzzy
+#| msgid "Couldn't create webhook"
+msgid "Couldn't switch the webhook on"
+msgstr "Kunne ikke oprette webhook"
 
 #, fuzzy
 #| msgid "Could not restore the skill."
@@ -3763,6 +3848,11 @@ msgstr "Vist navn (valgfrit)"
 
 msgid "Do a first test run and tell me briefly what you did."
 msgstr ""
+
+#, fuzzy
+#| msgid "Documents"
+msgid "Document"
+msgstr "Dokumenter"
 
 msgid "Documents"
 msgstr "Dokumenter"
@@ -4544,6 +4634,11 @@ msgstr "Organisation"
 msgid "For the whole team"
 msgstr "For hele teamet"
 
+#, fuzzy
+#| msgid "From store"
+msgid "Force stop"
+msgstr "Fra store"
+
 msgid "Forgot password?"
 msgstr "Glemt adgangskode?"
 
@@ -4950,6 +5045,11 @@ msgstr "Hvis dette arkiv blev oprettet på en anden oc8-instans, erstatter genda
 msgid "Image"
 msgstr ""
 
+#, fuzzy
+#| msgid "Not available: "
+msgid "Image not available."
+msgstr "Ikke tilgængelig: "
+
 msgid "Import"
 msgstr "Importér"
 
@@ -5181,6 +5281,9 @@ msgstr "Kør nu"
 msgid "Keep an eye on something for me"
 msgstr ""
 
+msgid "Keep both"
+msgstr ""
+
 msgid "Keep it"
 msgstr ""
 
@@ -5338,6 +5441,9 @@ msgid "Lessons about approvals, checks or limits only take effect once you accep
 msgstr ""
 
 msgid "Let members have a personal department"
+msgstr ""
+
+msgid "Let schedules and triggers start it again"
 msgstr ""
 
 msgid "Let the copilot draft this from a rough description"
@@ -5756,6 +5862,11 @@ msgstr "Modelpris tilføjet"
 msgid "Model pricing"
 msgstr "Modelpriser"
 
+#, fuzzy
+#| msgid "Model tag"
+msgid "Model settings"
+msgstr "Model-tag"
+
 msgid "Model tag"
 msgstr "Model-tag"
 
@@ -6153,6 +6264,9 @@ msgstr "Endnu ingen godkendelseskanal-capa installeret og aktiveret."
 
 msgid "No audit events for this filter."
 msgstr "Ingen revisionshændelser for dette filter."
+
+msgid "No automatic start"
+msgstr ""
 
 #, fuzzy
 #| msgid "No departments yet."
@@ -6791,6 +6905,9 @@ msgstr "Intet nyt på disken. Læg en mappe med en plugin.toml i plugin-mappen, 
 msgid "Nothing on either side."
 msgstr "Intet på nogen af siderne."
 
+msgid "Nothing starts it automatically now. You can still chat with it."
+msgstr ""
+
 msgid "Nothing ticked: the stage starts with the run."
 msgstr ""
 
@@ -7060,6 +7177,9 @@ msgstr "Kun:"
 msgid "Only: {tools}"
 msgstr "Kun for mig"
 
+msgid "open"
+msgstr ""
+
 msgid "Open"
 msgstr "Åbn"
 
@@ -7070,6 +7190,11 @@ msgstr "Åbne godkendelser"
 #| msgid "New chat"
 msgid "Open batch"
 msgstr "Ny chat"
+
+#, fuzzy
+#| msgid "Create agent"
+msgid "Open full view"
+msgstr "Opret agent"
 
 #, fuzzy
 #| msgid "New guardrail"
@@ -7236,6 +7361,9 @@ msgid "Outbound mail — password reset, email confirmation — is sent through 
 msgstr "Udgående mail — nulstilling af adgangskode, e-mail-bekræftelse — sendes via disse adgangsoplysninger."
 
 msgid "Outcome"
+msgstr ""
+
+msgid "Outcomes"
 msgstr ""
 
 msgid "Output"
@@ -7440,6 +7568,11 @@ msgid "Permission"
 msgstr "Tilladelse"
 
 #, fuzzy
+#| msgid "Permission"
+msgid "Permissions"
+msgstr "Tilladelse"
+
+#, fuzzy
 #| msgid "Enable"
 msgid "permissions unreadable"
 msgstr "Aktivér"
@@ -7554,6 +7687,9 @@ msgstr ""
 msgid "Plugin setup failed."
 msgstr "Plugin-opsætning mislykkedes."
 
+msgid "Point at"
+msgstr ""
+
 msgid "Preference router"
 msgstr ""
 
@@ -7634,6 +7770,11 @@ msgstr "Forrige side"
 
 msgid "Price updated"
 msgstr "Pris opdateret"
+
+#, fuzzy
+#| msgid "Pie"
+msgid "Pro"
+msgstr "Cirkel"
 
 msgid "Problems"
 msgstr ""
@@ -8111,6 +8252,11 @@ msgstr "Fjern udbyder"
 msgid "Remove provider?"
 msgstr "Fjern udbyder?"
 
+#, fuzzy
+#| msgid "Schedule"
+msgid "Remove schedule"
+msgstr "Tidsplan"
+
 msgid "Remove seat"
 msgstr "Fjern plads"
 
@@ -8580,6 +8726,26 @@ msgstr "Tidsplan"
 
 msgid "Schedule / trigger"
 msgstr "Tidsplan / trigger"
+
+#, fuzzy
+#| msgid "Schedule updated"
+msgid "Schedule active"
+msgstr "Tidsplan opdateret"
+
+#, fuzzy
+#| msgid "Schedule"
+msgid "Schedule is off"
+msgstr "Tidsplan"
+
+#, fuzzy
+#| msgid "Schedule"
+msgid "Schedule is on"
+msgstr "Tidsplan"
+
+#, fuzzy
+#| msgid "Source removed"
+msgid "Schedule removed"
+msgstr "Kilde fjernet"
 
 #, fuzzy
 #| msgid "Schedule"
@@ -9180,6 +9346,11 @@ msgstr "Siden oprettelse"
 msgid "site user without directory id"
 msgstr ""
 
+#, fuzzy
+#| msgid "Skills"
+msgid "Skill"
+msgstr "Skills"
+
 msgid "Skill assigned"
 msgstr "Skill tildelt"
 
@@ -9484,6 +9655,9 @@ msgstr "Indlæs i editoren"
 msgid "Stop and send"
 msgstr "Redigér adgangsoplysninger"
 
+msgid "Stop automatic starts"
+msgstr ""
+
 #, fuzzy
 #| msgid "Stop this run"
 msgid "Stop counting"
@@ -9517,6 +9691,11 @@ msgstr "Stop"
 
 msgid "Stopped. Nothing more was done in this turn."
 msgstr ""
+
+#, fuzzy
+#| msgid "Uploading…"
+msgid "Stopping …"
+msgstr "Uploader…"
 
 msgid "Stopping work does not undo actions already taken."
 msgstr ""
@@ -9591,11 +9770,21 @@ msgstr "Skift layout"
 msgid "Switch layout?"
 msgstr "Skift layout?"
 
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch schedule off"
+msgstr "Skift layout"
+
 msgid "Switch to dark mode"
 msgstr "Skift til mørk tilstand"
 
 msgid "Switch to light mode"
 msgstr "Skift til lys tilstand"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch webhook off"
+msgstr "Skift layout"
 
 #, fuzzy
 #| msgid "Switch layout"
@@ -9628,6 +9817,21 @@ msgstr ""
 
 msgid "Take care of what just arrived."
 msgstr ""
+
+#, fuzzy
+#| msgid "Test"
+msgid "Takes effect now"
+msgstr "Test"
+
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "Takes effect now · recorded with the next version"
+msgstr "Denne agent har endnu ikke produceret nogen filer."
+
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "Takes effect when published"
+msgstr "Denne agent har endnu ikke produceret nogen filer."
 
 #, fuzzy
 #| msgid "This agent has not produced any files yet."
@@ -9878,6 +10082,12 @@ msgstr ""
 #| msgid "Delete connection?"
 msgid "The agent does not have this connection"
 msgstr "Slet forbindelse?"
+
+msgid "The agent is paused because of its budget — raise the budget to resume it."
+msgstr ""
+
+msgid "The agent is paused. Resume it to run a batch."
+msgstr ""
 
 msgid "The agent is waiting for your input."
 msgstr "Agenten venter på dit input."
@@ -10532,6 +10742,12 @@ msgstr "Denne handling er blokeret af en OC8-sikkerhedspolitik."
 msgid "This address is not allowed."
 msgstr ""
 
+msgid "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?"
+msgstr ""
+
+msgid "This agent also starts by webhook. Keep the webhook or switch it off?"
+msgstr ""
+
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
@@ -11043,6 +11259,11 @@ msgstr "Tid"
 #| msgid "Hard limit exceeded"
 msgid "Time limit (minutes)"
 msgstr "Hård limit overskredet"
+
+#, fuzzy
+#| msgid "Schedule"
+msgid "Time scheduled"
+msgstr "Tidsplan"
 
 #, fuzzy
 #| msgid "Time"
@@ -11876,8 +12097,23 @@ msgstr "Webhook"
 msgid "Webhook"
 msgstr "Webhook"
 
+#, fuzzy
+#| msgid "Webhook created"
+msgid "Webhook active"
+msgstr "Webhook oprettet"
+
 msgid "Webhook created"
 msgstr "Webhook oprettet"
+
+#, fuzzy
+#| msgid "Webhook"
+msgid "Webhook is off"
+msgstr "Webhook"
+
+#, fuzzy
+#| msgid "Webhook"
+msgid "Webhook is on"
+msgstr "Webhook"
 
 msgid "Webhook removed"
 msgstr "Webhook fjernet"

@@ -209,6 +209,9 @@ msgstr "/do exécuter le plan ci-dessus"
 msgid "/summarise this conversation"
 msgstr "/summarise résumer cette conversation"
 
+msgid "→ chat with it directly"
+msgstr ""
+
 msgid "→ From now on on its own up to {v}, above that with approval?"
 msgstr ""
 
@@ -477,6 +480,9 @@ msgstr ""
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr "Un routeur virtuel qui choisit parmi vos modèles connectés selon la complexité de la tâche."
 
+msgid "Abort the call in flight and end the run now"
+msgstr ""
+
 #, fuzzy
 msgid "Accept"
 msgstr "Accepter"
@@ -555,6 +561,17 @@ msgstr "Agents actifs"
 #, fuzzy
 msgid "Active credential"
 msgstr "Identifiants actifs"
+
+#, fuzzy
+msgid "Active: schedule"
+msgstr "planification"
+
+msgid "Active: schedule + webhook"
+msgstr ""
+
+#, fuzzy
+msgid "Active: webhook"
+msgstr "Supprimer le webhook"
 
 #, fuzzy
 msgid "Activity"
@@ -804,6 +821,9 @@ msgstr ""
 #, fuzzy
 msgid "agent identity"
 msgstr "identité de l'agent"
+
+msgid "Agent is paused — automatic starts are off"
+msgstr ""
 
 #, fuzzy
 msgid "Agent not found, or you don't have access."
@@ -1086,6 +1106,9 @@ msgstr "Modifier"
 #, fuzzy
 msgid "another agent"
 msgstr "un autre agent"
+
+msgid "Another automatic start"
+msgstr ""
 
 #, fuzzy
 msgid "another condition"
@@ -1777,6 +1800,10 @@ msgid "Block publishing"
 msgstr "Après la publication"
 
 #, fuzzy
+msgid "blocked"
+msgstr "Bloquer"
+
+#, fuzzy
 msgid "Browse content →"
 msgstr "Parcourir le contenu →"
 
@@ -1886,10 +1913,6 @@ msgstr "annulé"
 #, fuzzy
 msgid "Cancelled"
 msgstr "Annulé"
-
-#, fuzzy
-msgid "Cancelling…"
-msgstr "Annulation…"
 
 #, fuzzy
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
@@ -2027,6 +2050,10 @@ msgstr "chat"
 #, fuzzy
 msgid "Chat"
 msgstr "Chat"
+
+#, fuzzy
+msgid "Chat directly"
+msgstr "Titre du chat"
 
 msgid "Chat files the code can read (read-only, in its working folder)"
 msgstr ""
@@ -2331,6 +2358,10 @@ msgid "Complexity router — picks among the tier models you configure (fast / b
 msgstr "Routeur de complexité : choisit parmi les modèles de niveaux que vous configurez (rapide / équilibré / puissant)."
 
 #, fuzzy
+msgid "Con"
+msgstr "terminé"
+
+#, fuzzy
 msgid "Condense this conversation into a decision record."
 msgstr "Condenser la conversation en un compte rendu de décision."
 
@@ -2559,6 +2590,10 @@ msgid "Continue to export"
 msgstr "Poursuivre l'export"
 
 #, fuzzy
+msgid "Continuous"
+msgstr "Continuer"
+
+#, fuzzy
 msgid "Contract binding removed"
 msgstr "Liaison de contrat supprimée"
 
@@ -2592,6 +2627,10 @@ msgstr "Copier la réponse"
 #, fuzzy
 msgid "Copy code"
 msgstr "Copier le code"
+
+#, fuzzy
+msgid "Copy document"
+msgstr "Aucun document pour l'instant."
 
 #, fuzzy
 msgid "Copy link"
@@ -3124,6 +3163,10 @@ msgid "Couldn't discard the lesson"
 msgstr "Impossible de démarrer le test"
 
 #, fuzzy
+msgid "Couldn't force the stop"
+msgstr "Impossible de démarrer le test"
+
+#, fuzzy
 msgid "Couldn't grant access"
 msgstr "Impossible de créer un code de liaison"
 
@@ -3148,6 +3191,10 @@ msgid "Couldn't mark the notification as read"
 msgstr "Impossible d'enregistrer les instructions"
 
 #, fuzzy
+msgid "Couldn't pause the agent"
+msgstr "Impossible de renommer l'agent"
+
+#, fuzzy
 msgid "Couldn't publish"
 msgstr "Impossible de publier"
 
@@ -3158,6 +3205,10 @@ msgstr "Impossible de joindre Copilot"
 #, fuzzy
 msgid "Couldn't refresh"
 msgstr "Impossible d'actualiser"
+
+#, fuzzy
+msgid "Couldn't remove schedule"
+msgstr "Impossible de retirer la compétence"
 
 #, fuzzy
 msgid "Couldn't remove skill"
@@ -3186,6 +3237,10 @@ msgstr "Impossible de réinitialiser le runtime"
 #, fuzzy
 msgid "Couldn't restore memory"
 msgstr "Impossible de supprimer la mémoire"
+
+#, fuzzy
+msgid "Couldn't resume the agent"
+msgstr "Impossible de renommer l'agent"
 
 #, fuzzy
 msgid "Couldn't revoke"
@@ -3242,6 +3297,22 @@ msgstr "Impossible de lancer l'exécution"
 #, fuzzy
 msgid "Couldn't start the tests"
 msgstr "Impossible de démarrer le test"
+
+#, fuzzy
+msgid "Couldn't switch the schedule off"
+msgstr "Impossible de mettre à jour la planification"
+
+#, fuzzy
+msgid "Couldn't switch the schedule on"
+msgstr "Impossible de mettre à jour la planification"
+
+#, fuzzy
+msgid "Couldn't switch the webhook off"
+msgstr "Impossible de créer le webhook"
+
+#, fuzzy
+msgid "Couldn't switch the webhook on"
+msgstr "Impossible de créer le webhook"
 
 #, fuzzy
 msgid "Couldn't turn the skill off"
@@ -3956,6 +4027,10 @@ msgstr "Nom affiché (facultatif)"
 #, fuzzy
 msgid "Do a first test run and tell me briefly what you did."
 msgstr "Effectuez un premier test d'exécution et dites-moi brièvement ce que vous avez fait."
+
+#, fuzzy
+msgid "Document"
+msgstr "Documents"
 
 #, fuzzy
 msgid "Documents"
@@ -4800,6 +4875,10 @@ msgid "For the whole team"
 msgstr "Pour toute l'équipe"
 
 #, fuzzy
+msgid "Force stop"
+msgstr "Depuis le catalogue"
+
+#, fuzzy
 msgid "Forgot password?"
 msgstr "Mot de passe oublié ?"
 
@@ -5232,6 +5311,10 @@ msgid "Image"
 msgstr ""
 
 #, fuzzy
+msgid "Image not available."
+msgstr "Non disponible."
+
+#, fuzzy
 msgid "Import"
 msgstr "Importer"
 
@@ -5487,6 +5570,10 @@ msgid "Keep an eye on something for me"
 msgstr "Surveiller quelque chose pour moi"
 
 #, fuzzy
+msgid "Keep both"
+msgstr "Conserver"
+
+#, fuzzy
 msgid "Keep it"
 msgstr "Conserver"
 
@@ -5656,6 +5743,9 @@ msgid "Lessons about approvals, checks or limits only take effect once you accep
 msgstr ""
 
 msgid "Let members have a personal department"
+msgstr ""
+
+msgid "Let schedules and triggers start it again"
 msgstr ""
 
 #, fuzzy
@@ -6124,6 +6214,10 @@ msgid "Model pricing"
 msgstr "Tarification des modèles"
 
 #, fuzzy
+msgid "Model settings"
+msgstr "Tag du modèle"
+
+#, fuzzy
 msgid "Model tag"
 msgstr "Tag du modèle"
 
@@ -6544,6 +6638,9 @@ msgstr "Aucune Capa de canal d'approbation n'est encore installée et activée."
 #, fuzzy
 msgid "No audit events for this filter."
 msgstr "Aucun événement d'audit pour ce filtre."
+
+msgid "No automatic start"
+msgstr ""
 
 #, fuzzy
 msgid "No batch runs yet."
@@ -7199,6 +7296,9 @@ msgstr "Rien de nouveau sur le disque. Déposez le dossier contenant plugin.toml
 msgid "Nothing on either side."
 msgstr "Rien d'un côté comme de l'autre."
 
+msgid "Nothing starts it automatically now. You can still chat with it."
+msgstr ""
+
 msgid "Nothing ticked: the stage starts with the run."
 msgstr ""
 
@@ -7477,6 +7577,9 @@ msgstr "Uniquement :"
 msgid "Only: {tools}"
 msgstr "Pour moi uniquement"
 
+msgid "open"
+msgstr ""
+
 #, fuzzy
 msgid "Open"
 msgstr "Ouvrir"
@@ -7488,6 +7591,10 @@ msgstr "Ouvrir les approbations"
 #, fuzzy
 msgid "Open batch"
 msgstr "Nouveau chat"
+
+#, fuzzy
+msgid "Open full view"
+msgstr "Ouvrir l'agent"
 
 #, fuzzy
 msgid "Open guardrails →"
@@ -7644,6 +7751,9 @@ msgid "Outbound mail — password reset, email confirmation — is sent through 
 msgstr "E-mails sortants (réinitialisation de mot de passe, confirmation d'e-mail) envoyés via ces identifiants."
 
 msgid "Outcome"
+msgstr ""
+
+msgid "Outcomes"
 msgstr ""
 
 #, fuzzy
@@ -7861,6 +7971,10 @@ msgid "Permission"
 msgstr "Autorisation"
 
 #, fuzzy
+msgid "Permissions"
+msgstr "Autorisation"
+
+#, fuzzy
 msgid "permissions unreadable"
 msgstr "illisible"
 
@@ -7986,6 +8100,9 @@ msgstr ""
 msgid "Plugin setup failed."
 msgstr "Échec de la configuration du plugin."
 
+msgid "Point at"
+msgstr ""
+
 #, fuzzy
 msgid "Preference router"
 msgstr "Routeur de préférences"
@@ -8068,6 +8185,10 @@ msgstr "Question précédente"
 #, fuzzy
 msgid "Price updated"
 msgstr "Prix mis à jour"
+
+#, fuzzy
+msgid "Pro"
+msgstr "Secteurs"
 
 msgid "Problems"
 msgstr ""
@@ -8566,6 +8687,10 @@ msgstr "Retirer le fournisseur"
 #, fuzzy
 msgid "Remove provider?"
 msgstr "Retirer le fournisseur ?"
+
+#, fuzzy
+msgid "Remove schedule"
+msgstr "planification"
 
 #, fuzzy
 msgid "Remove seat"
@@ -9076,6 +9201,22 @@ msgstr "Planification"
 #, fuzzy
 msgid "Schedule / trigger"
 msgstr "Planification / déclencheur"
+
+#, fuzzy
+msgid "Schedule active"
+msgstr "Planification mise à jour"
+
+#, fuzzy
+msgid "Schedule is off"
+msgstr "Planification"
+
+#, fuzzy
+msgid "Schedule is on"
+msgstr "Planification"
+
+#, fuzzy
+msgid "Schedule removed"
+msgstr "Source retirée"
 
 #, fuzzy
 msgid "Schedule set"
@@ -9705,6 +9846,10 @@ msgid "site user without directory id"
 msgstr ""
 
 #, fuzzy
+msgid "Skill"
+msgstr "Compétences"
+
+#, fuzzy
 msgid "Skill assigned"
 msgstr "Compétence attribuée"
 
@@ -10013,6 +10158,9 @@ msgstr "Charger dans l'éditeur"
 msgid "Stop and send"
 msgstr "Modifier et renvoyer"
 
+msgid "Stop automatic starts"
+msgstr ""
+
 #, fuzzy
 msgid "Stop counting"
 msgstr "Arrêter l'exécution"
@@ -10043,6 +10191,10 @@ msgstr "Arrêter"
 
 msgid "Stopped. Nothing more was done in this turn."
 msgstr ""
+
+#, fuzzy
+msgid "Stopping …"
+msgstr "Téléversement …"
 
 #, fuzzy
 msgid "Stopping work does not undo actions already taken."
@@ -10127,12 +10279,20 @@ msgid "Switch layout?"
 msgstr "Changer de disposition ?"
 
 #, fuzzy
+msgid "Switch schedule off"
+msgstr "Changer de disposition"
+
+#, fuzzy
 msgid "Switch to dark mode"
 msgstr "Passer en mode sombre"
 
 #, fuzzy
 msgid "Switch to light mode"
 msgstr "Passer en mode clair"
+
+#, fuzzy
+msgid "Switch webhook off"
+msgstr "Changer de disposition"
 
 #, fuzzy
 msgid "Switched off"
@@ -10171,6 +10331,18 @@ msgstr ""
 
 msgid "Take care of what just arrived."
 msgstr ""
+
+#, fuzzy
+msgid "Takes effect now"
+msgstr "Tester maintenant"
+
+#, fuzzy
+msgid "Takes effect now · recorded with the next version"
+msgstr "Cet agent n'a pas encore de version publiée."
+
+#, fuzzy
+msgid "Takes effect when published"
+msgstr "Cet agent n'a pas encore de version publiée."
 
 #, fuzzy
 msgid "Takes effect when you publish this version."
@@ -10433,6 +10605,12 @@ msgstr "L'agent a changé depuis la confirmation de l'accès. Les exécutions qu
 #, fuzzy
 msgid "The agent does not have this connection"
 msgstr "Révoquer cette connexion ?"
+
+msgid "The agent is paused because of its budget — raise the budget to resume it."
+msgstr ""
+
+msgid "The agent is paused. Resume it to run a batch."
+msgstr ""
 
 #, fuzzy
 msgid "The agent is waiting for your input."
@@ -11125,6 +11303,12 @@ msgstr "Cette action est bloquée par la politique de sécurité d'oc8."
 msgid "This address is not allowed."
 msgstr "Cette adresse n'est pas autorisée."
 
+msgid "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?"
+msgstr ""
+
+msgid "This agent also starts by webhook. Keep the webhook or switch it off?"
+msgstr ""
+
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
@@ -11650,6 +11834,10 @@ msgstr "Heure"
 #, fuzzy
 msgid "Time limit (minutes)"
 msgstr "Limite stricte dépassée"
+
+#, fuzzy
+msgid "Time scheduled"
+msgstr "planification"
 
 #, fuzzy
 msgid "Times in"
@@ -12496,8 +12684,20 @@ msgid "Webhook"
 msgstr "Webhook"
 
 #, fuzzy
+msgid "Webhook active"
+msgstr "Webhook créé"
+
+#, fuzzy
 msgid "Webhook created"
 msgstr "Webhook créé"
+
+#, fuzzy
+msgid "Webhook is off"
+msgstr "Webhook"
+
+#, fuzzy
+msgid "Webhook is on"
+msgstr "Webhook"
 
 #, fuzzy
 msgid "Webhook removed"

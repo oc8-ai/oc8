@@ -198,6 +198,9 @@ msgstr "/do voer het plan hierboven uit"
 msgid "/summarise this conversation"
 msgstr "/summarise deze conversatie"
 
+msgid "→ chat with it directly"
+msgstr ""
+
 msgid "→ From now on on its own up to {v}, above that with approval?"
 msgstr ""
 
@@ -445,6 +448,9 @@ msgstr "Zodra je de agent aanneemt, wordt er een unieke webhook-URL gegenereerd.
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr "Een virtuele router die op basis van taakcomplexiteit kiest uit je gekoppelde modellen."
 
+msgid "Abort the call in flight and end the run now"
+msgstr ""
+
 msgid "Accept"
 msgstr "Accepteren"
 
@@ -509,6 +515,19 @@ msgstr "Actieve agents"
 
 msgid "Active credential"
 msgstr "Actieve inloggegevens"
+
+#, fuzzy
+#| msgid "schedule"
+msgid "Active: schedule"
+msgstr "schema"
+
+msgid "Active: schedule + webhook"
+msgstr ""
+
+#, fuzzy
+#| msgid "Remove webhook"
+msgid "Active: webhook"
+msgstr "Webhook verwijderen"
 
 msgid "Activity"
 msgstr "Activiteit"
@@ -720,6 +739,9 @@ msgstr "Agent aangenomen, maar de webhook kon niet worden aangemaakt"
 
 msgid "agent identity"
 msgstr "agentidentiteit"
+
+msgid "Agent is paused — automatic starts are off"
+msgstr ""
 
 msgid "Agent not found, or you don't have access."
 msgstr "Agent niet gevonden, of je hebt geen toegang."
@@ -962,6 +984,9 @@ msgstr "gewijzigd"
 
 msgid "another agent"
 msgstr "een andere agent"
+
+msgid "Another automatic start"
+msgstr ""
 
 #, fuzzy
 #| msgid "Trigger settings"
@@ -1563,6 +1588,11 @@ msgstr "Blokkeren — harde stop"
 msgid "Block publishing"
 msgstr "Publiceren blokkeren"
 
+#, fuzzy
+#| msgid "1 block"
+msgid "blocked"
+msgstr "1 geblokkeerd"
+
 msgid "Browse content →"
 msgstr "Inhoud bekijken →"
 
@@ -1654,9 +1684,6 @@ msgstr "geannuleerd"
 
 msgid "Cancelled"
 msgstr "Geannuleerd"
-
-msgid "Cancelling…"
-msgstr "Annuleren…"
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr "Kan later niet worden gewijzigd en mag niet de naam van een ingebouwde rol zijn."
@@ -1770,6 +1797,11 @@ msgstr "chat"
 
 msgid "Chat"
 msgstr "Chat"
+
+#, fuzzy
+#| msgid "Chat title"
+msgid "Chat directly"
+msgstr "Chattitel"
 
 msgid "Chat files the code can read (read-only, in its working folder)"
 msgstr "Chatbestanden die de code kan lezen (alleen-lezen, in de werkmap)"
@@ -2010,6 +2042,11 @@ msgstr "Voltooid"
 msgid "Complexity router — picks among the tier models you configure (fast / balanced / strong)."
 msgstr "Complexiteitsrouter — kiest uit de niveaumodellen die je configureert (snel / gebalanceerd / sterk)."
 
+#, fuzzy
+#| msgid "on"
+msgid "Con"
+msgstr "aan"
+
 msgid "Condense this conversation into a decision record."
 msgstr "Vat het gesprek samen in een beslissingsverslag."
 
@@ -2203,6 +2240,11 @@ msgstr "Ga verder met het configureren van de geselecteerde index."
 msgid "Continue to export"
 msgstr "Ga verder met export"
 
+#, fuzzy
+#| msgid "Continue"
+msgid "Continuous"
+msgstr "Doorgaan"
+
 msgid "Contract binding removed"
 msgstr "Contractkoppeling verwijderd"
 
@@ -2229,6 +2271,11 @@ msgstr "Antwoord kopiëren"
 
 msgid "Copy code"
 msgstr "Code kopiëren"
+
+#, fuzzy
+#| msgid "No documents yet."
+msgid "Copy document"
+msgstr "Nog geen documenten."
 
 msgid "Copy link"
 msgstr "Link kopiëren"
@@ -2647,6 +2694,11 @@ msgstr "Bestand verwijderen mislukt"
 msgid "Couldn't discard the lesson"
 msgstr "Kon de tests niet starten"
 
+#, fuzzy
+#| msgid "Couldn't start the tests"
+msgid "Couldn't force the stop"
+msgstr "Kon de tests niet starten"
+
 msgid "Couldn't grant access"
 msgstr "Toegang verlenen mislukt"
 
@@ -2665,6 +2717,11 @@ msgstr "Runtimegeschiedenis laden mislukt."
 msgid "Couldn't mark the notification as read"
 msgstr "Ik kon de melding niet als gelezen markeren"
 
+#, fuzzy
+#| msgid "Couldn't rename the agent"
+msgid "Couldn't pause the agent"
+msgstr "Agent hernoemen mislukt"
+
 msgid "Couldn't publish"
 msgstr "Publiceren mislukt"
 
@@ -2673,6 +2730,11 @@ msgstr "Copilot niet bereikbaar"
 
 msgid "Couldn't refresh"
 msgstr "Vernieuwen mislukt"
+
+#, fuzzy
+#| msgid "Couldn't remove skill"
+msgid "Couldn't remove schedule"
+msgstr "Skill verwijderen mislukt"
 
 msgid "Couldn't remove skill"
 msgstr "Skill verwijderen mislukt"
@@ -2696,6 +2758,11 @@ msgstr "Runtime resetten mislukt"
 #| msgid "Couldn't delete memory"
 msgid "Couldn't restore memory"
 msgstr "Geheugen verwijderen mislukt"
+
+#, fuzzy
+#| msgid "Couldn't rename the agent"
+msgid "Couldn't resume the agent"
+msgstr "Agent hernoemen mislukt"
 
 msgid "Couldn't revoke"
 msgstr "Intrekken mislukt"
@@ -2744,6 +2811,26 @@ msgstr "Run starten mislukt"
 
 msgid "Couldn't start the tests"
 msgstr "Kon de tests niet starten"
+
+#, fuzzy
+#| msgid "Couldn't update schedule"
+msgid "Couldn't switch the schedule off"
+msgstr "Schema bijwerken mislukt"
+
+#, fuzzy
+#| msgid "Couldn't update schedule"
+msgid "Couldn't switch the schedule on"
+msgstr "Schema bijwerken mislukt"
+
+#, fuzzy
+#| msgid "Couldn't create webhook"
+msgid "Couldn't switch the webhook off"
+msgstr "Webhook aanmaken mislukt"
+
+#, fuzzy
+#| msgid "Couldn't create webhook"
+msgid "Couldn't switch the webhook on"
+msgstr "Webhook aanmaken mislukt"
 
 msgid "Couldn't turn the skill off"
 msgstr "Kon de skill niet uitschakelen"
@@ -3317,6 +3404,11 @@ msgstr "Weergavenaam (optioneel)"
 
 msgid "Do a first test run and tell me briefly what you did."
 msgstr "Doe een eerste testrun en vertel me kort wat je hebt gedaan."
+
+#, fuzzy
+#| msgid "Documents"
+msgid "Document"
+msgstr "Documenten"
 
 msgid "Documents"
 msgstr "Documenten"
@@ -4036,6 +4128,11 @@ msgstr "Voor de organisatie"
 msgid "For the whole team"
 msgstr "Voor het hele team"
 
+#, fuzzy
+#| msgid "From store"
+msgid "Force stop"
+msgstr "Uit de store"
+
 msgid "Forgot password?"
 msgstr "Wachtwoord vergeten?"
 
@@ -4402,6 +4499,11 @@ msgstr "Als het archief op een andere oc8-instantie is gemaakt, vervangt herstel
 msgid "Image"
 msgstr "Afbeelding"
 
+#, fuzzy
+#| msgid "Not available."
+msgid "Image not available."
+msgstr "Niet beschikbaar."
+
 msgid "Import"
 msgstr "Importeren"
 
@@ -4627,6 +4729,11 @@ msgstr "zojuist"
 msgid "Keep an eye on something for me"
 msgstr "Houd iets voor me in de gaten"
 
+#, fuzzy
+#| msgid "Keep it"
+msgid "Keep both"
+msgstr "Behouden"
+
 msgid "Keep it"
 msgstr "Behouden"
 
@@ -4773,6 +4880,9 @@ msgstr ""
 
 msgid "Let members have a personal department"
 msgstr "Leden toestaan een persoonlijke afdeling te hebben"
+
+msgid "Let schedules and triggers start it again"
+msgstr ""
 
 msgid "Let the copilot draft this from a rough description"
 msgstr "Laat Copilot een ruwe beschrijving opstellen"
@@ -5158,6 +5268,11 @@ msgstr "Modelprijs toegevoegd"
 msgid "Model pricing"
 msgstr "Modelprijzen"
 
+#, fuzzy
+#| msgid "Model tag"
+msgid "Model settings"
+msgstr "Modellabel"
+
 msgid "Model tag"
 msgstr "Modellabel"
 
@@ -5503,6 +5618,9 @@ msgstr "Nog geen goedkeuringskanaal-Capa geïnstalleerd en ingeschakeld."
 
 msgid "No audit events for this filter."
 msgstr "Geen auditgebeurtenissen voor dit filter."
+
+msgid "No automatic start"
+msgstr ""
 
 #, fuzzy
 #| msgid "No matches"
@@ -6043,6 +6161,9 @@ msgstr "Niets nieuws op schijf. Zet een map met een plugin.toml in de pluginmap 
 msgid "Nothing on either side."
 msgstr "Niets aan beide kanten."
 
+msgid "Nothing starts it automatically now. You can still chat with it."
+msgstr ""
+
 msgid "Nothing ticked: the stage starts with the run."
 msgstr ""
 
@@ -6294,6 +6415,9 @@ msgstr "Alleen:"
 msgid "Only: {tools}"
 msgstr "Alleen voor mij"
 
+msgid "open"
+msgstr ""
+
 msgid "Open"
 msgstr "Openen"
 
@@ -6304,6 +6428,11 @@ msgstr "Open goedkeuringen"
 #| msgid "New chat"
 msgid "Open batch"
 msgstr "Nieuwe chat"
+
+#, fuzzy
+#| msgid "Open the full page"
+msgid "Open full view"
+msgstr "Open de volledige pagina"
 
 msgid "Open guardrails →"
 msgstr "Vangrails openen →"
@@ -6440,6 +6569,11 @@ msgid "Outbound mail — password reset, email confirmation — is sent through 
 msgstr "Uitgaande mail — wachtwoordreset, e-mailbevestiging — wordt via deze inloggegevens verstuurd."
 
 msgid "Outcome"
+msgstr "Resultaat"
+
+#, fuzzy
+#| msgid "Outcome"
+msgid "Outcomes"
 msgstr "Resultaat"
 
 msgid "Output"
@@ -6631,6 +6765,11 @@ msgstr "Verwijder deze afdeling en elke agent erin definitief."
 msgid "Permission"
 msgstr "Machtiging"
 
+#, fuzzy
+#| msgid "Permission"
+msgid "Permissions"
+msgstr "Machtiging"
+
 msgid "permissions unreadable"
 msgstr "machtigingen onleesbaar"
 
@@ -6730,6 +6869,9 @@ msgstr ""
 msgid "Plugin setup failed."
 msgstr "Pluginsetup mislukt."
 
+msgid "Point at"
+msgstr ""
+
 msgid "Preference router"
 msgstr "Voorkeursrouter"
 
@@ -6792,6 +6934,11 @@ msgstr "Vorige versie"
 
 msgid "Price updated"
 msgstr "Prijs bijgewerkt"
+
+#, fuzzy
+#| msgid "Per"
+msgid "Pro"
+msgstr "Per"
 
 msgid "Problems"
 msgstr ""
@@ -7213,6 +7360,11 @@ msgstr "Provider verwijderen"
 msgid "Remove provider?"
 msgstr "Provider verwijderen?"
 
+#, fuzzy
+#| msgid "schedule"
+msgid "Remove schedule"
+msgstr "schema"
+
 msgid "Remove seat"
 msgstr "Seat verwijderen"
 
@@ -7632,6 +7784,26 @@ msgstr "Schema"
 
 msgid "Schedule / trigger"
 msgstr "Schema / trigger"
+
+#, fuzzy
+#| msgid "Schedule updated"
+msgid "Schedule active"
+msgstr "Schema bijgewerkt"
+
+#, fuzzy
+#| msgid "Schedule set"
+msgid "Schedule is off"
+msgstr "Schema ingesteld"
+
+#, fuzzy
+#| msgid "Schedule set"
+msgid "Schedule is on"
+msgstr "Schema ingesteld"
+
+#, fuzzy
+#| msgid "Source removed"
+msgid "Schedule removed"
+msgstr "Bron verwijderd"
 
 msgid "Schedule set"
 msgstr "Schema ingesteld"
@@ -8142,6 +8314,11 @@ msgstr "Sinds aanmaak"
 msgid "site user without directory id"
 msgstr "sitegebruiker zonder directory-ID"
 
+#, fuzzy
+#| msgid "Skills"
+msgid "Skill"
+msgstr "Skills"
+
 msgid "Skill assigned"
 msgstr "Skill toegewezen"
 
@@ -8418,6 +8595,9 @@ msgstr "In editor laden"
 msgid "Stop and send"
 msgstr "Bewerken en opnieuw versturen"
 
+msgid "Stop automatic starts"
+msgstr ""
+
 msgid "Stop counting"
 msgstr "Stoppen met tellen"
 
@@ -8441,6 +8621,11 @@ msgstr "Gestopt."
 
 msgid "Stopped. Nothing more was done in this turn."
 msgstr "Gestopt. Er zijn in deze beurt geen verdere acties uitgevoerd."
+
+#, fuzzy
+#| msgid "Uploading …"
+msgid "Stopping …"
+msgstr "Uploaden …"
 
 msgid "Stopping work does not undo actions already taken."
 msgstr "Het werk stoppen maakt al uitgevoerde acties niet ongedaan."
@@ -8507,11 +8692,21 @@ msgstr "Indeling wisselen"
 msgid "Switch layout?"
 msgstr "Indeling wisselen?"
 
+#, fuzzy
+#| msgid "Switch all off"
+msgid "Switch schedule off"
+msgstr "Schakel alles uit"
+
 msgid "Switch to dark mode"
 msgstr "Overschakelen naar donkere modus"
 
 msgid "Switch to light mode"
 msgstr "Overschakelen naar lichte modus"
+
+#, fuzzy
+#| msgid "Switch all off"
+msgid "Switch webhook off"
+msgstr "Schakel alles uit"
 
 #, fuzzy
 #| msgid "Switch all off"
@@ -8544,6 +8739,21 @@ msgstr ""
 
 msgid "Take care of what just arrived."
 msgstr "Zorg voor wat er net is binnengekomen."
+
+#, fuzzy
+#| msgid "Test now"
+msgid "Takes effect now"
+msgstr "Nu testen"
+
+#, fuzzy
+#| msgid "Takes effect when you publish this version."
+msgid "Takes effect now · recorded with the next version"
+msgstr "Gaat in zodra je deze versie publiceert."
+
+#, fuzzy
+#| msgid "Takes effect when you publish this version."
+msgid "Takes effect when published"
+msgstr "Gaat in zodra je deze versie publiceert."
 
 msgid "Takes effect when you publish this version."
 msgstr "Gaat in zodra je deze versie publiceert."
@@ -8768,6 +8978,12 @@ msgstr "De agent is gewijzigd sinds de toegang is bevestigd. Runs die dit nodig 
 #| msgid "Wants to change something in {connection}"
 msgid "The agent does not have this connection"
 msgstr "Wil iets wijzigen in {connection}"
+
+msgid "The agent is paused because of its budget — raise the budget to resume it."
+msgstr ""
+
+msgid "The agent is paused. Resume it to run a batch."
+msgstr ""
 
 msgid "The agent is waiting for your input."
 msgstr "De agent wacht op je invoer."
@@ -9372,6 +9588,12 @@ msgstr "Deze actie is geblokkeerd door een oc8-beveiligingsbeleid."
 msgid "This address is not allowed."
 msgstr "Dit adres is niet toegestaan."
 
+msgid "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?"
+msgstr ""
+
+msgid "This agent also starts by webhook. Keep the webhook or switch it off?"
+msgstr ""
+
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr "Deze agent hoort bij de persoonlijke afdeling van een lid. Alleen dat lid kan de runs, bestanden, het geheugen en de activiteit van de agent zien. Jij ziet de status en de kosten."
 
@@ -9823,6 +10045,11 @@ msgstr "Tijd"
 #| msgid "Hard limit (tokens)"
 msgid "Time limit (minutes)"
 msgstr "Harde limiet (tokens)"
+
+#, fuzzy
+#| msgid "schedule"
+msgid "Time scheduled"
+msgstr "schema"
 
 msgid "Times in"
 msgstr "Tijden in"
@@ -10534,8 +10761,23 @@ msgstr "webhook"
 msgid "Webhook"
 msgstr "Webhook"
 
+#, fuzzy
+#| msgid "Webhook created"
+msgid "Webhook active"
+msgstr "Webhook aangemaakt"
+
 msgid "Webhook created"
 msgstr "Webhook aangemaakt"
+
+#, fuzzy
+#| msgid "Webhook"
+msgid "Webhook is off"
+msgstr "Webhook"
+
+#, fuzzy
+#| msgid "Webhook"
+msgid "Webhook is on"
+msgstr "Webhook"
 
 msgid "Webhook removed"
 msgstr "Webhook verwijderd"
