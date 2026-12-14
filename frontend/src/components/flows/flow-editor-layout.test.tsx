@@ -173,6 +173,14 @@ describe("Keys while the inspector has the focus", () => {
     await waitFor(() => expect(screen.queryByTestId("graph-stage-finance")).toBeNull());
   });
 
+  it("at 1440: the panel's body keeps its last field clear of the Copilot button", async () => {
+    atWidth(1440);
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    expect(screen.getByTestId("flow-inspector-body").className).toContain(
+      "pb-[calc(5rem+env(safe-area-inset-bottom,0px))]",
+    );
+  });
+
   it("at 1440: the panel's close button deselects", async () => {
     atWidth(1440);
     render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
@@ -361,8 +369,22 @@ describe("coveredInset", () => {
   });
 });
 
-/** Put each stage's node at a place on the screen (jsdom lays out nothing). */
+/** Put each stage's node at a place on the screen (jsdom lays out nothing),
+ *  and the canvas pane at 0..1000 x 100..900. */
 function placeNodes(rects: Record<string, { left: number; top: number }>) {
+  const pane = document.querySelector<HTMLElement>(".react-flow__pane")!;
+  pane.getBoundingClientRect = () =>
+    ({
+      left: 0,
+      top: 100,
+      right: 1000,
+      bottom: 900,
+      x: 0,
+      y: 100,
+      width: 1000,
+      height: 800,
+      toJSON() {},
+    }) as DOMRect;
   for (const el of document.querySelectorAll<HTMLElement>(".react-flow__node")) {
     const at = rects[el.dataset.id ?? ""] ?? { left: -1000, top: -1000 };
     el.getBoundingClientRect = () =>
@@ -378,6 +400,10 @@ function placeNodes(rects: Record<string, { left: number; top: number }>) {
       }) as DOMRect;
   }
 }
+
+/** The overlay of the drawer or sheet open now. */
+const overlay2 = () =>
+  screen.getByTestId("flow-inspector-container").previousElementSibling as HTMLElement;
 
 describe("The canvas beside an open drawer or sheet", () => {
   it.each([1100, 900])(
@@ -398,7 +424,18 @@ describe("The canvas beside an open drawer or sheet", () => {
       await waitFor(() => expect(inspectedId()).toBe("draft"));
       expect(screen.getByTestId("flow-inspector-container")).toBe(container);
 
-      fireEvent.pointerDown(overlay, { clientX: 600, clientY: 500, button: 0 });
+      // A node panned up under the toolbar, out of the pane: a press there
+      // (on the toolbar) picks nothing and closes.
+      placeNodes({ [draftKey]: { left: 100, top: 20 } });
+      fireEvent.pointerDown(overlay, { clientX: 150, clientY: 40, button: 0 });
+      await waitFor(() => expect(screen.queryByTestId("flow-inspector-container")).toBeNull());
+      expect(deleteTool().disabled).toBe(false);
+      expect(screen.getByRole("button", { name: "Flow settings" })).toBeTruthy();
+      fireEvent.click(await node("draft"));
+      await screen.findByTestId("flow-inspector-container");
+      expect(inspectedId()).toBe("draft");
+
+      fireEvent.pointerDown(overlay2(), { clientX: 600, clientY: 500, button: 0 });
       await waitFor(() => expect(screen.queryByTestId("flow-inspector-container")).toBeNull());
     },
   );

@@ -86,7 +86,19 @@ export function InspectorContainer({
       )}
     </div>
   );
-  const body = <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>;
+  const body = (
+    <div
+      data-testid="flow-inspector-body"
+      className={cn(
+        "min-h-0 flex-1 overflow-y-auto",
+        // The panel reaches the screen's bottom right, where the Copilot dock
+        // button floats: its last field scrolls clear of the button.
+        !modal && "pb-[calc(5rem+env(safe-area-inset-bottom,0px))]",
+      )}
+    >
+      {children}
+    </div>
+  );
 
   if (!modal) {
     return (

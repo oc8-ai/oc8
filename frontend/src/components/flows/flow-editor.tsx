@@ -119,9 +119,13 @@ function isEditorKey(event: KeyboardEvent, root: HTMLElement | null): boolean {
 }
 
 /** The stage (key) whose node is under screen point (x, y) on the editor's
- *  canvas; null over empty canvas or anything else. */
+ *  canvas; null over empty canvas, outside the canvas, or anything else. */
 function stageAt(root: HTMLElement | null, x: number, y: number): string | null {
   if (!root) return null;
+  // Only where the canvas shows: a node panned under the toolbar (or out of
+  // the pane any other way) is not what a press there means.
+  const pane = root.querySelector(".react-flow__pane")?.getBoundingClientRect();
+  if (!pane || x < pane.left || x > pane.right || y < pane.top || y > pane.bottom) return null;
   for (const el of root.querySelectorAll<HTMLElement>(".react-flow__node")) {
     const r = el.getBoundingClientRect();
     if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el.dataset.id ?? null;

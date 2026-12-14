@@ -316,8 +316,22 @@ test("beside the open drawer a press on another stage opens it; on the empty can
   const second = await settledBox("graph-stage-stage-2");
   expect(second.x + second.width).toBeLessThanOrEqual(drawer.x);
 
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  expect(second.x).toBeGreaterThanOrEqual(pane.x);
+
+  // Both stages in view (the drawer closed, the view fitted), stage-2 picked
+  // by a click: the drawer opens without moving the view.
+  await page.keyboard.press("Escape");
+  await expect(container).toHaveCount(0);
+  await page.locator(".react-flow__controls-fitview").click();
+  await settledBox("graph-stage-stage-1");
+  await page.getByTestId("graph-stage-stage-2").click();
+  await expect(container.getByLabel("Stage id")).toHaveValue("stage-2");
   const first = await settledBox("graph-stage-stage-1");
-  if (first.x + first.width > drawer.x) throw new Error("stage-1 is under the drawer");
+  const open = (await container.boundingBox())!;
+  expect(first.x).toBeGreaterThanOrEqual(pane.x);
+  expect(first.x + first.width).toBeLessThanOrEqual(open.x);
+  // A press on stage-1 beside the drawer opens it there.
   await page.mouse.click(first.x + 30, first.y + 20);
   await expect(container.getByLabel("Stage id")).toHaveValue("stage-1");
 
