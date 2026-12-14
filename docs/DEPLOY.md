@@ -1058,6 +1058,11 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.71.0:** a reworked flow editor. **No migration**, no new
+  environment variables. A flow stage may carry an optional `title` (1 to 80
+  characters, trimmed), shown instead of its id in the editor and the run view;
+  specs without one load and run exactly as before. `GET /flows/startable-agents`
+  also returns each agent's `departmentId`.
 - **Upgrading to 0.70.1:** fixes only. **No migration**, no new environment
   variables. Deciding a flow's approval card in My work no longer warns that an
   agent run could not be resumed (`resumed` is now `null` on a decision that
