@@ -11,6 +11,7 @@ import {
   itemPlaceholders,
   inRoundSet,
   listSources,
+  MAX_SLUG_LENGTH,
   newRepeatDraft,
   newStageDraft,
   nextVersion,
@@ -224,6 +225,16 @@ describe("for-each validation", () => {
     expect(conditions).not.toContain("stages.assess.result.positions");
   });
 
+  it("offers no condition chip the server would split at a space", () => {
+    const assess = assessStage();
+    assess.agent.fields = [...assess.agent.fields, field("due date")];
+    const stages = [assess, newStageDraft("after")];
+    expect(resultPlaceholders(stages, 1)).toContain("stages.assess.result.due date");
+    const conditions = resultPlaceholders(stages, 1, { condition: true });
+    expect(conditions).toContain("stages.assess.result.summary");
+    expect(conditions).not.toContain("stages.assess.result.due date");
+  });
+
   it("publishes tokens per item only when set, and refuses them out of range", () => {
     const set = forEachStage({ maxTokensPerItem: "250000" });
     const spec = buildFlowSpec({ id: "quote", ...form([assessStage(), set]) }, "1.0.0");
@@ -372,6 +383,12 @@ describe("repeat authoring", () => {
     stages[2].repeat = { backTo: "finance", when: "failed", max: 1 };
     expect(flowProblems(form(stages), t)).toEqual([
       "Stages 'finance' and 'notify': their repeats overlap (both would run 'finance' again); repeats must not share stages.",
+    ]);
+    // Stages with a title go by it.
+    stages[1].title = "Finance check";
+    stages[2].title = "Notify the customer";
+    expect(flowProblems(form(stages), t)).toEqual([
+      "Stages 'Finance check' and 'Notify the customer': their repeats overlap (both would run 'Finance check' again); repeats must not share stages.",
     ]);
     // A rule over a separate part of the flow is fine.
     const separate = offerStages();
@@ -644,6 +661,19 @@ describe("slugifyStageId", () => {
   it("numbers a taken id", () => {
     expect(slugifyStageId("Review", ["review"])).toBe("review-2");
     expect(slugifyStageId("Review", new Set(["review", "review-2"]))).toBe("review-3");
+  });
+
+  it("caps a long title's id at 48 characters, suffix included", () => {
+    const long = "Check every incoming request against the open contracts first";
+    const id = slugifyStageId(long, []);
+    expect(id).toBe("check-every-incoming-request-against-the-open-co");
+    expect(id.length).toBeLessThanOrEqual(MAX_SLUG_LENGTH);
+    // Cut right after a word: no dash is left at the end.
+    expect(slugifyStageId(`${"a".repeat(47)} b`, [])).toBe("a".repeat(47));
+    const numbered = slugifyStageId(long, [id]);
+    expect(numbered.length).toBeLessThanOrEqual(MAX_SLUG_LENGTH);
+    expect(numbered).toMatch(/[^-]-2$/);
+    expect(numbered).not.toBe(id);
   });
 
   it("falls back to stage for an empty result", () => {

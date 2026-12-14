@@ -357,6 +357,11 @@ describe("Publishing from the editor", () => {
     expect(within(inspector()).getByRole("alert").textContent).toBe(
       "A flow with this id already exists.",
     );
+    // The problem leads to the id field.
+    fireEvent.click(screen.getByRole("button", { name: /to fix before publishing$/ }));
+    const problems = await screen.findByTestId("flow-problems");
+    fireEvent.click(within(problems).getByRole("button", { name: /already exists/ }));
+    await waitFor(() => expect(document.activeElement).toBe(field("Flow id")));
   });
 });
 
@@ -644,8 +649,10 @@ describe("Inspector edits", () => {
     fireEvent.click(map.getByRole("button", { name: "Remove payload field 2" }));
     fireEvent.click(map.getByRole("button", { name: "Add payload field" }));
     fireEvent.change(map.getByLabelText("Payload field 2"), { target: { value: "budget" } });
-    // A field without a source is said there, and holds the publish.
-    expect(map.getByText("Say where this field's value comes from.")).toBeTruthy();
+    // A field without a source is said once, below the map, and holds the publish.
+    expect(within(inspector()).getAllByText(/has no source/)).toHaveLength(1);
+    expect(within(inspector()).getByText("Payload field 'budget' has no source.")).toBeTruthy();
+    expect(map.queryByText("Say where this field's value comes from.")).toBeNull();
     expect(publishButton().disabled).toBe(true);
     fireEvent.change(map.getByLabelText("Payload field 2 source"), {
       target: { value: "$.budget_eur" },
@@ -763,6 +770,22 @@ describe("Stage titles", () => {
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(await node("stage-3")).toBeTruthy();
     expect(title().value).toBe("");
+
+    // A cleared title gives the id a default back, its references and
+    // position following; a new title is followed again.
+    retitle("Anfrage prüfen");
+    const slugged = await node("anfrage-pruefen");
+    const at = slugged.closest(".react-flow__node")?.getAttribute("style");
+    retitle("");
+    expect(await node("stage-3")).toBeTruthy();
+    expect(screen.queryByTestId("graph-stage-anfrage-pruefen")).toBeNull();
+    expect(field("Stage id").value).toBe("stage-3");
+    expect((await node("stage-3")).closest(".react-flow__node")?.getAttribute("style")).toBe(at);
+    retitle("Review");
+    expect(await node("review")).toBeTruthy();
+    act(() => title().blur());
+    retitle("");
+    act(() => title().blur());
 
     // Once the id is typed in, the title leaves it alone.
     fireEvent.change(field("Stage id"), { target: { value: "check" } });

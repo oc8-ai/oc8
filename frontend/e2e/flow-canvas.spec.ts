@@ -343,3 +343,32 @@ test("beside the open drawer a press on another stage opens it; on the empty can
   await page.mouse.click(canvas.x + 40, canvas.y + canvas.height - 200);
   await expect(container).toHaveCount(0);
 });
+
+test("at 1100 px a long title and its id leave the inspector without a sideways scroll", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await openWithMockApi(page);
+  await page.goto("/flows/new");
+  const container = page.getByTestId("flow-inspector-container");
+  const add = async (kind: string) => {
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: kind }).click();
+  };
+  await add("Agent");
+  // One long word: no dash for the outcome label to wrap at.
+  const long = "Auftragsbestätigungsprüfungsverfahrensdokumentationsablage";
+  await container.getByLabel("Stage title").fill(long);
+  const id = "auftragsbestaetigungspruefungsverfahrensdokument";
+  await expect(container.getByLabel("Stage id")).toHaveValue(id);
+  await page.keyboard.press("Escape");
+  await add("Approval");
+  // The second stage may start after the first: its long outcome is listed.
+  await expect(container.getByLabel(`${id}.completed`)).toBeVisible();
+  await container.getByRole("button", { name: "Advanced" }).click();
+  await expect(container.getByLabel("Stage id")).toBeVisible();
+  const body = page.getByTestId("flow-inspector-body");
+  const sizes = await body.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+  expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
+  expect(await overflows(page)).toBe(false);
+});

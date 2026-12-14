@@ -5,7 +5,8 @@
 // and Escape closes them (before it deselects anything, as the editor's own
 // Escape only gets keys from outside a dialog). Their overlay is clear, so
 // the canvas stays in sight; a press on a stage there picks that stage and
-// keeps them open, a press anywhere else closes them.
+// keeps them open, a press anywhere else closes them. A field whose own
+// Escape undoes the typing (`data-own-escape`) keeps it: the drawer stays.
 
 import { X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
@@ -137,6 +138,10 @@ export function InspectorContainer({
           hideClose
           aria-describedby={undefined}
           overlayClassName="bg-transparent"
+          onEscapeKeyDown={(event) => {
+            const target = event.target as Element | null;
+            if (target?.closest?.("[data-own-escape]")) event.preventDefault();
+          }}
           onPointerDownOutside={(event) => {
             const { clientX, clientY } = event.detail.originalEvent;
             if (onOutsidePress?.(clientX, clientY)) event.preventDefault();

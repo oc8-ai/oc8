@@ -111,6 +111,15 @@ function withPositionMoved(draft: EditorDraft, old: string, id: string): EditorD
 /** A new stage's id (`nextStageId`), which no title chose yet. */
 const DEFAULT_ID = /^stage-\d+$/;
 
+/** A default id for one of `stages` (`stage-N`, counted as `nextStageId`
+ *  counted it when the stage was added) none of `taken` uses. */
+function defaultStageId(stages: readonly StageDraft[], taken: readonly string[]): string {
+  const used = new Set(taken);
+  let n = stages.length;
+  while (used.has(`stage-${n}`)) n++;
+  return `stage-${n}`;
+}
+
 /** Whether the stage's id still comes from its title: the default id, or the
  *  slug of its title. An id typed in by hand is neither, and stays: read from
  *  the draft itself, so it holds after a reload or a restored draft. */
@@ -265,7 +274,8 @@ export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) 
 
   /** A stage's new title. A stage not published yet whose id still follows
    *  its title (`followsTitle`) takes its id from the new one, references and
-   *  position following; `keepId` (a published stage) keeps it. `taken` are
+   *  position following, and a cleared title gives it a default id back;
+   *  `keepId` (a published stage) keeps it. `taken` are
    *  ids a slug must not take besides the stages' own (the published ones). */
   const retitle = useCallback(
     (
@@ -285,9 +295,11 @@ export function useFlowEditor(initial: EditorDraft, known: ProblemContext = {}) 
           ...d.stages.filter((s) => s.key !== key).map((s) => s.id),
           ...taken.filter((id) => id !== stage.id),
         ];
-        if (keepId || !title.trim() || !followsTitle(stage, others)) return titled;
-        const id = slugifyStageId(title, others);
-        if (id === stage.id) return titled;
+        if (keepId || !followsTitle(stage, others)) return titled;
+        // A cleared title leaves no slug: back to a default id, which the
+        // next title follows again.
+        const id = title.trim() ? slugifyStageId(title, others) : defaultStageId(d.stages, others);
+        if (id === stage.id || (!title.trim() && DEFAULT_ID.test(stage.id))) return titled;
         const result = renameStage(titled, key, id);
         return "refusal" in result ? titled : withPositionMoved(result.draft, stage.id, id);
       }, merge),

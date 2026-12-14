@@ -3,6 +3,7 @@
 // earlier stage's result fields (`AvailableData` lists them).
 
 import {
+  conditionPath,
   displayName,
   inRoundSet,
   itemPlaceholders,
@@ -28,7 +29,8 @@ export interface DataGroup {
 
 /** What the stage at `index` may read: in its texts, or (`condition`) in a
  *  condition, which compares scalars only (a for-each stage's counts, no
- *  list). `startKeys` are the start data fields the flow reads so far. */
+ *  list, no path with whitespace: the server would refuse it). `startKeys`
+ *  are the start data fields the flow reads so far. */
 export function availableData(
   stages: StageDraft[],
   index: number,
@@ -39,7 +41,9 @@ export function availableData(
     {
       key: "start",
       name: t("Start", "Start"),
-      fields: startKeys.map((k) => ({ path: k, field: k })),
+      fields: startKeys
+        .filter((k) => !condition || conditionPath(k))
+        .map((k) => ({ path: k, field: k })),
     },
   ];
   if (!condition && stages[index]?.kind === "for_each") {

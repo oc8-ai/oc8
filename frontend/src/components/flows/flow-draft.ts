@@ -192,26 +192,34 @@ export const MAX_TITLE_LENGTH = 80;
 
 const SPELLED_OUT: Record<string, string> = { ä: "ae", ö: "oe", ü: "ue", ß: "ss" };
 
+/** The longest id `slugifyStageId` makes, collision suffix included. */
+export const MAX_SLUG_LENGTH = 48;
+
+/** `slug` cut to `max` characters, without a dash left at its end. */
+const cutSlug = (slug: string, max: number) => slug.slice(0, max).replace(/-+$/, "");
+
 /** A stage id made from `title` that none of `taken` uses: lowercase, umlauts
  *  spelled out, other accents dropped, anything outside `[a-z0-9_-]` a single dash, `-2`, `-3`, ...
- *  on a collision, and `stage` when nothing is left. */
+ *  on a collision, and `stage` when nothing is left. It is at most
+ *  `MAX_SLUG_LENGTH` long: a long title would only make a long id. */
 export function slugifyStageId(title: string, taken: Iterable<string>): string {
-  const base =
-    title
-      .normalize("NFC")
-      .toLowerCase()
-      .replace(/[äöüß]/g, (c) => SPELLED_OUT[c])
-      // Other accents go: "é" is "e" plus a combining mark.
-      .normalize("NFD")
-      .replace(/\p{M}/gu, "")
-      .replace(/[^a-z0-9_-]/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "") || "stage";
+  const slug = title
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[äöüß]/g, (c) => SPELLED_OUT[c])
+    // Other accents go: "é" is "e" plus a combining mark.
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  const base = cutSlug(slug, MAX_SLUG_LENGTH) || "stage";
   const used = new Set(taken);
   if (!used.has(base)) return base;
   let n = 2;
-  while (used.has(`${base}-${n}`)) n++;
-  return `${base}-${n}`;
+  const numbered = () => `${cutSlug(base, MAX_SLUG_LENGTH - `-${n}`.length)}-${n}`;
+  while (used.has(numbered())) n++;
+  return numbered();
 }
 
 /** An id no stage uses yet. */
@@ -232,10 +240,15 @@ export function outcomeOptions(stages: StageDraft[], index: number): string[] {
 
 const usableName = (name: string) => name !== "" && !/[.{}]/.test(name);
 
+/** Whether a condition can name `path`: the server splits a condition at
+ *  whitespace, so a path with a space in it is no path there. */
+export const conditionPath = (path: string) => !/\s/.test(path);
+
 /** `stages.<id>.result.<field>` for every named result field of an agent
  *  stage before `index`, and a for-each stage's table and counts: what a
  *  template there may read. A condition compares scalars only: a for-each
- *  stage's counts, not its table, and no list result field. */
+ *  stage's counts, not its table, and no list result field; nor a field
+ *  with whitespace in its name (`conditionPath`). */
 export function resultPlaceholders(
   stages: StageDraft[],
   index: number,
@@ -250,7 +263,7 @@ export function resultPlaceholders(
           ? toResultFields(s.agent.fields)
               .filter((f) => !(condition && f.type === "list"))
               .map((f) => f.name)
-              .filter(usableName)
+              .filter((name) => usableName(name) && (!condition || conditionPath(name)))
           : s.kind === "for_each"
             ? condition
               ? FOR_EACH_COUNTS
@@ -508,7 +521,12 @@ export function repeatRuleProblems(stages: StageDraft[], index: number, t: Tr): 
  *  may share a stage (`_check_repeats`). */
 function repeatProblemList(stages: StageDraft[], t: Tr): FlowProblem[] {
   const problems: FlowProblem[] = [];
-  const owner = new Map<string, string>();
+  const owner = new Map<string, StageDraft>();
+  // Named by title, as everywhere on screen.
+  const nameOf = (id: string) => {
+    const stage = stages.find((x) => x.id === id);
+    return stage ? displayName(stage) : id;
+  };
   stages.forEach((s, i) => {
     if (!s.repeat) return;
     repeatRuleProblems(stages, i, t).forEach((text) =>
@@ -518,14 +536,15 @@ function repeatProblemList(stages: StageDraft[], t: Tr): FlowProblem[] {
     for (const member of [...roundSet(stages, i)].sort()) {
       const other = owner.get(member);
       if (other !== undefined) {
+        const [a, b, m] = [displayName(other), displayName(s), nameOf(member)];
         const text = t(
-          `Stages '${other}' and '${s.id}': their repeats overlap (both would run '${member}' again); repeats must not share stages.`,
-          `Stufen '${other}' und '${s.id}': Ihre Wiederholungen überschneiden sich (beide würden '${member}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
+          `Stages '${a}' and '${b}': their repeats overlap (both would run '${m}' again); repeats must not share stages.`,
+          `Stufen '${a}' und '${b}': Ihre Wiederholungen überschneiden sich (beide würden '${m}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
         );
         problems.push({ stageKey: s.key, fieldKey: "repeat", message: text, inline: text });
         return;
       }
-      owner.set(member, s.id);
+      owner.set(member, s);
     }
   });
   return problems;

@@ -7331,9 +7331,6 @@ msgstr ""
 msgid "Saving…"
 msgstr ""
 
-msgid "Say where this field's value comes from."
-msgstr ""
-
 msgid "Scan with your authenticator app"
 msgstr ""
 

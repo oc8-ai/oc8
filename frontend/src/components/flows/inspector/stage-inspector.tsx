@@ -215,9 +215,13 @@ export function StageInspector({
     >
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         {outcomes.map((o) => (
-          <label key={o} className="inline-flex items-center gap-1.5 font-mono text-xs">
+          <label
+            key={o}
+            className="inline-flex min-w-0 max-w-full items-start gap-1.5 font-mono text-xs"
+          >
             <input
               type="checkbox"
+              className="mt-0.5 shrink-0"
               aria-label={o}
               checked={stage.after.includes(o)}
               onChange={(e) =>
@@ -229,7 +233,7 @@ export function StageInspector({
                 })
               }
             />
-            {o}
+            <span className="min-w-0 break-all">{o}</span>
           </label>
         ))}
       </div>
@@ -674,6 +678,9 @@ function StageIdInput({
       <input
         aria-label={t("Stage id", "Stufen-ID")}
         aria-invalid={refusal !== null}
+        // Escape here undoes the typing only: not the drawer's, nor the
+        // editor's (which would let go of the stage).
+        data-own-escape=""
         value={value}
         onChange={(e) => {
           setTyped(e.target.value);
@@ -685,6 +692,7 @@ function StageIdInput({
             e.preventDefault();
             commit();
           } else if (e.key === "Escape") {
+            e.stopPropagation();
             setTyped(null);
             setRefusal(null);
           }

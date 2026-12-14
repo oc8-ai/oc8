@@ -529,7 +529,7 @@ export function renameStage<D extends Draft>(
 }
 
 /** A run's own stages as a draft to draw (`draftToGraph`): each stage's id,
- *  kind, what it waits for (all of `afterAll`, else any of `after`), its
+ *  title, kind, what it waits for (all of `afterAll`, else any of `after`), its
  *  repeat rule and its agent, sorted like a loaded spec. A run keeps the
  *  stages of the version it ran, which need not be the flow's current ones. */
 export function runToDraft(stages: FlowStageDTO[]): StageDraft[] {
@@ -540,6 +540,7 @@ export function runToDraft(stages: FlowStageDTO[]): StageDraft[] {
       // run is polled.
       draft.key = `run-stage:${s.id}`;
       draft.kind = s.kind;
+      draft.title = s.title ?? "";
       const all = s.afterAll ?? [];
       draft.joinAll = all.length > 0;
       draft.after = draft.joinAll

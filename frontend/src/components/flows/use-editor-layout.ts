@@ -17,12 +17,14 @@ export function editorLayoutFor(width: number): EditorLayout {
   return width >= DRAWER_MIN_WIDTH ? "drawer" : "sheet";
 }
 
-const PANEL_QUERY = `(min-width: ${PANEL_MIN_WIDTH}px)`;
-const DRAWER_QUERY = `(min-width: ${DRAWER_MIN_WIDTH}px)`;
+/** One media query per breakpoint, widest first. */
+const QUERIES = [PANEL_MIN_WIDTH, DRAWER_MIN_WIDTH].map(
+  (min) => [min, `(min-width: ${min}px)`] as const,
+);
 
 function subscribe(onChange: () => void) {
   if (typeof window.matchMedia !== "function") return () => {};
-  const queries = [window.matchMedia(PANEL_QUERY), window.matchMedia(DRAWER_QUERY)];
+  const queries = QUERIES.map(([, query]) => window.matchMedia(query));
   for (const q of queries) q.addEventListener("change", onChange);
   return () => {
     for (const q of queries) q.removeEventListener("change", onChange);
@@ -32,8 +34,9 @@ function subscribe(onChange: () => void) {
 function read(): EditorLayout {
   // No matchMedia (jsdom, very old browsers): the wide layout.
   if (typeof window.matchMedia !== "function") return "panel";
-  if (window.matchMedia(PANEL_QUERY).matches) return "panel";
-  return window.matchMedia(DRAWER_QUERY).matches ? "drawer" : "sheet";
+  // The widest breakpoint the screen reaches decides, as `editorLayoutFor` says.
+  const reached = QUERIES.find(([, query]) => window.matchMedia(query).matches);
+  return editorLayoutFor(reached?.[0] ?? 0);
 }
 
 export function useEditorLayout(): EditorLayout {

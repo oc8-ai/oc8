@@ -239,6 +239,7 @@ export function FlowEditor({
         ? [
             {
               stageKey: null,
+              fieldKey: "flowId",
               message: t(
                 "A flow with this id already exists. Choose another id.",
                 "Einen Flow mit dieser ID gibt es schon. Wähle eine andere ID.",

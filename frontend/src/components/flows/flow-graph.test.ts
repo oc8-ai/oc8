@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFlowSpec,
+  displayName,
   newStageDraft,
   specToDraft,
   type StageDraft,
@@ -780,6 +781,17 @@ describe("runToDraft", () => {
       ["after", "completed"],
       ["repeat", "rejected"],
     ]);
+  });
+
+  it("keeps a stage's title, so a run node shows it", () => {
+    const [titled, untitled] = runToDraft([
+      runStage({ id: "draft", title: "Write the draft" }),
+      runStage({ id: "check", after: "draft.completed" }),
+    ]);
+    expect(titled.title).toBe("Write the draft");
+    expect(displayName(titled)).toBe("Write the draft");
+    expect(untitled.title).toBe("");
+    expect(displayName(untitled)).toBe("check");
   });
 
   it("keys a stage by its id, so a polled run keeps its nodes", () => {

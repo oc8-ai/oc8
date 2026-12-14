@@ -160,6 +160,26 @@ describe("Keys while the inspector has the focus", () => {
     },
   );
 
+  it.each([1100, 900])(
+    "at %i: Escape in the stage id undoes the typing and keeps the drawer open",
+    async (width) => {
+      atWidth(width);
+      render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+      fireEvent.click(await node("finance"));
+      const container = await screen.findByTestId("flow-inspector-container");
+      fireEvent.click(within(container).getByRole("button", { name: "Advanced" }));
+      const id = within(container).getByLabelText("Stage id") as HTMLInputElement;
+      act(() => id.focus());
+      fireEvent.change(id, { target: { value: "finance-typed" } });
+      fireEvent.keyDown(id, { key: "Escape" });
+      expect(id.value).toBe("finance");
+      // The drawer or sheet stays, on the same stage.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.getByTestId("flow-inspector-container")).toBe(container);
+      expect(inspectedId()).toBe("finance");
+    },
+  );
+
   it("at 1440: Delete in the inspector panel keeps the stage, on the canvas removes it", async () => {
     atWidth(1440);
     render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
@@ -235,9 +255,11 @@ describe("The problems popover", () => {
       expect(within(problems).getByText(/Name the flow/)).toBeTruthy();
       fireEvent.click(within(problems).getByRole("button", { name: "stage-1: pick an agent." }));
       await waitFor(() => expect(inspectedId()).toBe("stage-1"));
+      // On the field the problem is about: the agent's.
       await waitFor(() =>
-        expect(screen.getByTestId("flow-inspector").contains(document.activeElement)).toBe(true),
+        expect(document.activeElement?.closest('[data-field-key="agent"]')).toBeTruthy(),
       );
+      expect(screen.getByTestId("flow-inspector").contains(document.activeElement)).toBe(true);
     },
   );
 
