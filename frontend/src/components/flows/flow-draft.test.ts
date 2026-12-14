@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFlowSpec,
+  displayName,
   flowProblemList,
   itemPlaceholders,
   inRoundSet,
@@ -14,7 +15,9 @@ import {
   repeatWhenOptions,
   roundSet,
   resultPlaceholders,
+  slugifyStageId,
   specToDraft,
+  STAGE_ID,
   type StageDraft,
 } from "@/components/flows/flow-draft";
 import { emptyResultField, type ResultFieldDraft } from "@/lib/result-fields";
@@ -571,6 +574,33 @@ describe("specToDraft", () => {
     expect(republish(spec)).toStrictEqual(spec);
   });
 
+  it("round-trips a stage title and leaves an untitled stage without one", () => {
+    const [first, ...others] = EVERY_FIELD.stages as Spec[];
+    const titled: Spec = {
+      ...EVERY_FIELD,
+      stages: [{ ...first, title: "Anfrage prüfen" }, ...others],
+    };
+    expect(republish(titled)).toStrictEqual(titled);
+    const draft = specToDraft(titled);
+    expect(draft.stages[0].title).toBe("Anfrage prüfen");
+    expect(draft.stages[0].extra).not.toHaveProperty("title");
+    expect(draft.stages[1].title).toBe("");
+    for (const stage of republish(EVERY_FIELD).stages as Spec[]) {
+      expect(stage).not.toHaveProperty("title");
+    }
+  });
+
+  it("publishes a trimmed title and leaves a blank one out", () => {
+    const s = newStageDraft("hand");
+    s.handoff = { ...s.handoff, toDepartmentId: DEPT_OPS };
+    s.title = "  Hand over  ";
+    const titled = buildFlowSpec({ id: "f", ...form([s]) }, "1.0.0");
+    expect((titled.stages as Spec[])[0].title).toBe("Hand over");
+    s.title = "   ";
+    const blank = buildFlowSpec({ id: "f", ...form([s]) }, "1.0.0");
+    expect((blank.stages as Spec[])[0]).not.toHaveProperty("title");
+  });
+
   it("publishes the version it is given", () => {
     expect(republish({ ...EVERY_FIELD, version: "2.0.7" }).version).toBe("2.0.7");
   });
@@ -583,7 +613,59 @@ describe("specToDraft", () => {
   });
 });
 
+describe("displayName", () => {
+  it("shows the title, or the id without one", () => {
+    const s = newStageDraft("check-request");
+    expect(displayName(s)).toBe("check-request");
+    s.title = "Anfrage prüfen";
+    expect(displayName(s)).toBe("Anfrage prüfen");
+    s.title = "   ";
+    expect(displayName(s)).toBe("check-request");
+  });
+});
+
+describe("slugifyStageId", () => {
+  it("lowercases and turns everything else into single dashes", () => {
+    expect(slugifyStageId("Check the Request!", [])).toBe("check-the-request");
+    expect(slugifyStageId("  --Send  offer_v2--  ", [])).toBe("send-offer_v2");
+    expect(slugifyStageId("A / B & C", [])).toBe("a-b-c");
+  });
+
+  it("spells out umlauts and ß", () => {
+    expect(slugifyStageId("Anfrage prüfen", [])).toBe("anfrage-pruefen");
+    expect(slugifyStageId("Größe ändern", [])).toBe("groesse-aendern");
+    expect(slugifyStageId("ÄÖÜ öffnen", [])).toBe("aeoeue-oeffnen");
+  });
+
+  it("numbers a taken id", () => {
+    expect(slugifyStageId("Review", ["review"])).toBe("review-2");
+    expect(slugifyStageId("Review", new Set(["review", "review-2"]))).toBe("review-3");
+  });
+
+  it("falls back to stage for an empty result", () => {
+    expect(slugifyStageId("", [])).toBe("stage");
+    expect(slugifyStageId("!!! ???", [])).toBe("stage");
+    expect(slugifyStageId("", ["stage"])).toBe("stage-2");
+  });
+
+  it("always gives an id the server accepts", () => {
+    for (const title of ["Été à Paris", "日本", "a.b.c", "x".repeat(3)]) {
+      expect(slugifyStageId(title, [])).toMatch(STAGE_ID);
+    }
+  });
+});
+
 describe("flowProblemList", () => {
+  it("asks for the flow's name and department", () => {
+    const list = flowProblemList({ ...form([assessStage()]), name: "" }, t);
+    expect(list[0]).toMatchObject({
+      stageKey: null,
+      message: "Name the flow and pick its department.",
+    });
+    const de = flowProblemList({ ...form([assessStage()]), name: "" }, (_en, de) => de);
+    expect(de[0].message).toBe("Gib dem Flow einen Namen und wähle seine Abteilung.");
+  });
+
   it("names the stage each problem belongs to", () => {
     const ok = assessStage();
     const noAgent = newStageDraft("route");

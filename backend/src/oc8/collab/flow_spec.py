@@ -9,12 +9,13 @@ import operator
 import re
 import uuid
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationError,
     ValidationInfo,
     model_validator,
@@ -148,10 +149,16 @@ class StageRepeat(BaseModel):
     max: int = Field(default=DEFAULT_REPEAT_MAX, ge=1, le=MAX_REPEAT_MAX)
 
 
+StageTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
 class Stage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
+    #: A readable name for the stage ("Anfrage prüfen"); the UI shows the id
+    #: without one. Display only: references keep using the id.
+    title: StageTitle | None = None
     kind: Literal["handoff", "agent", "approval", "for_each"] = "handoff"
     handoff: StageHandoff | None = None
     agent: StageAgent | None = None

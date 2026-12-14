@@ -158,6 +158,8 @@ class FlowStageDTO(CamelModel):
     id: str
     kind: str
     status: str
+    #: The stage's readable name from the spec; the UI shows the id without one.
+    title: str | None = None
     #: An agent stage's agent (from the spec), so a run's row links to its log.
     agent_id: str | None = None
     #: A handoff stage's gate (`auto` or `approval`): a gated one waits in My work.
@@ -1144,6 +1146,7 @@ def _stage_dtos(
                 s.kind,
                 view,
                 decisions,
+                title=s.title,
                 agent_id=str(body.agent_id) if (body := s.agent or s.for_each) else None,
                 gate=s.handoff.gate if s.handoff is not None else None,
                 after=s.after,

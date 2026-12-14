@@ -4988,7 +4988,7 @@ msgstr ""
 msgid "name + rights"
 msgstr ""
 
-msgid "Name the flow and pick its department and trigger event."
+msgid "Name the flow and pick its department."
 msgstr ""
 
 msgid "Name this passkey"

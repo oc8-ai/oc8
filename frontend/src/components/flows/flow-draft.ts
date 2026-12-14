@@ -81,6 +81,8 @@ export interface StageDraft {
   /** The card's React key: stays put while the id is retyped or a card goes. */
   key: string;
   id: string;
+  /** A readable name ("Anfrage prüfen"); empty for none, then the id shows. */
+  title: string;
   kind: FlowStageKind;
   /** `<stage>.<outcome>` entries of earlier stages this one waits for. */
   after: string[];
@@ -141,6 +143,7 @@ function blankStage(key: string, id: string): StageDraft {
   return {
     key,
     id,
+    title: "",
     kind: "handoff",
     after: [],
     joinAll: false,
@@ -177,6 +180,31 @@ function blankStage(key: string, id: string): StageDraft {
     repeat: null,
     extra: {},
   };
+}
+
+/** What the stage is called on screen: its title, or its id without one. */
+export function displayName(stage: StageDraft): string {
+  return stage.title.trim() || stage.id;
+}
+
+const SPELLED_OUT: Record<string, string> = { ä: "ae", ö: "oe", ü: "ue", ß: "ss" };
+
+/** A stage id made from `title` that none of `taken` uses: lowercase, umlauts
+ *  spelled out, anything outside `[a-z0-9_-]` a single dash, `-2`, `-3`, ...
+ *  on a collision, and `stage` when nothing is left. */
+export function slugifyStageId(title: string, taken: Iterable<string>): string {
+  const base =
+    title
+      .toLowerCase()
+      .replace(/[äöüß]/g, (c) => SPELLED_OUT[c])
+      .replace(/[^a-z0-9_-]/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "") || "stage";
+  const used = new Set(taken);
+  if (!used.has(base)) return base;
+  let n = 2;
+  while (used.has(`${base}-${n}`)) n++;
+  return `${base}-${n}`;
 }
 
 /** An id no stage uses yet. */
@@ -814,8 +842,8 @@ export function flowProblemList(
   if (!form.name.trim() || !form.fromDepartmentId || !form.event.trim()) {
     problems.push(
       t(
-        "Name the flow and pick its department and trigger event.",
-        "Gib dem Flow einen Namen und wähle seine Abteilung und sein Auslöser-Ereignis.",
+        "Name the flow and pick its department.",
+        "Gib dem Flow einen Namen und wähle seine Abteilung.",
       ),
     );
   }
@@ -973,6 +1001,7 @@ const SPEC_KEYS = ["id", "version", "trigger", "stages"];
 const TRIGGER_KEYS = ["event", "from_department_id"];
 const STAGE_KEYS = [
   "id",
+  "title",
   "kind",
   "after",
   "after_all",
@@ -1008,6 +1037,8 @@ function toSpecStage(stage: StageDraft, after: string[]): Record<string, unknown
   const out: Record<string, unknown> = {
     ...rest(stage.extra, STAGE_KEYS),
     id: stage.id,
+    // Only a titled stage carries one, so untitled specs publish as before.
+    ...(stage.title.trim() ? { title: stage.title.trim() } : {}),
     kind: stage.kind,
   };
   if (after.length > 0) {
@@ -1118,6 +1149,7 @@ function stageFromSpec(raw: Raw, index: number): StageDraft {
   const id = text(raw.id);
   // Stable for the same spec and apart from `newStageDraft`'s keys.
   const stage = blankStage(`loaded-${index}-${id}`, id);
+  stage.title = text(raw.title);
   stage.kind = (text(raw.kind) || "handoff") as FlowStageKind;
   stage.joinAll = raw.after_all != null;
   stage.after = strings(stage.joinAll ? raw.after_all : raw.after);

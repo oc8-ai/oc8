@@ -99,7 +99,12 @@ export function readFlowDraft(
     return {
       draft: {
         ...stored.draft,
-        stages: stored.draft.stages.map((s) => ({ ...s, key: newStageDraft(s.id).key })),
+        stages: stored.draft.stages.map((s) => ({
+          ...s,
+          // Kept before stages had titles: such a stage has none.
+          title: typeof s.title === "string" ? s.title : "",
+          key: newStageDraft(s.id).key,
+        })),
         layout: stored.layout,
       },
       baseSemver: stored.baseSemver,

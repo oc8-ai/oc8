@@ -74,6 +74,21 @@ describe("the kept draft", () => {
     expect(localStorage.getItem(key)).toBeNull();
   });
 
+  it("restores a draft kept before stages had titles, untitled", () => {
+    writeFlowDraft(key, draft, "1.4.2");
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    for (const stage of stored.draft.stages) delete stage.title;
+    localStorage.setItem(key, JSON.stringify(stored));
+    const kept = readFlowDraft(key)!;
+    expect(kept.draft.stages.map((s) => s.title)).toEqual(draft.stages.map(() => ""));
+  });
+
+  it("keeps a stage's title", () => {
+    const titled = { ...draft, stages: draft.stages.map((s) => ({ ...s, title: `On ${s.id}` })) };
+    writeFlowDraft(key, titled, null);
+    expect(readFlowDraft(key)!.draft.stages[0].title).toBe(`On ${draft.stages[0].id}`);
+  });
+
   it("is dropped when it is no JSON", () => {
     localStorage.setItem(key, "{not json");
     expect(readFlowDraft(key)).toBeNull();

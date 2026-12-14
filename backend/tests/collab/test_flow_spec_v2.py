@@ -275,3 +275,21 @@ def test_list_result_items_must_be_scalar_and_referenceable() -> None:
         parse_flow_spec(
             _spec({**_agent("a"), "agent": {**_agent("a")["agent"], "result_fields": [dotted]}})
         )
+
+
+def test_stage_title_is_optional_and_stripped() -> None:
+    spec = parse_flow_spec(_spec(_handoff("a", title="  Anfrage prüfen  "), _handoff("b")))
+    assert spec.stages[0].title == "Anfrage prüfen"
+    # A stage without a title keeps none: old flows read as before.
+    assert spec.stages[1].title is None
+
+
+@pytest.mark.parametrize("title", ["x" * 81, "", "   "])
+def test_stage_title_must_be_1_to_80_characters(title: str) -> None:
+    with pytest.raises(FlowSpecError, match="title"):
+        parse_flow_spec(_spec(_handoff("a", title=title)))
+
+
+def test_stage_title_of_80_characters_is_accepted() -> None:
+    spec = parse_flow_spec(_spec(_handoff("a", title="x" * 80)))
+    assert spec.stages[0].title == "x" * 80
