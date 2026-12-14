@@ -21,6 +21,7 @@ from pydantic import (
 
 from oc8.capas.manifest import SCOPE_OPTION_KEY_PATTERN
 from oc8.chat.context.manifest import MAX_MESSAGE_REFS, MAX_PINNED_REFS
+from oc8.guardrails.model import ENTITY_PATTERN
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import WidgetInstanceDTO
@@ -1501,7 +1502,7 @@ class GuardrailRecordCheckPathRequest(CamelModel):
 
     connection: str = Field(min_length=1, max_length=200)
     tool: str = Field(min_length=1, max_length=200)
-    entity: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")
+    entity: str | None = Field(default=None, pattern=ENTITY_PATTERN.pattern)
     field: str | None = Field(default=None, min_length=1, max_length=500)
 
 

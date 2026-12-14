@@ -86,6 +86,8 @@ class Case:
     slow_read: bool = False
     #: The annotations the server lists, by tool.
     annotations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The status detail of a rule, by rule id (its tested entities).
+    details: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 VALUE_RULE = _rule(
@@ -315,6 +317,90 @@ CASES += [
     ),
 ]
 
+#: A check path whose entity is each call's (`model`), and the rules on it:
+#: one that tightens (over 2000 needs approval), one that loosens (up to
+#: 5000 runs). Both were tested on `account.move` only.
+FROM_CALL_PATH: dict[str, Any] = {
+    **CHECK_PATH,
+    "from_call": {"record_id": "record_id", "model": "model"},
+}
+FROM_CALL_TIGHTEN = _rule(
+    "ft1",
+    {"connection": "mail", "tool": "mail_send"},
+    "auto",
+    conditions=[
+        {
+            "field": {"source": "record", "check_path": FROM_CALL_PATH},
+            "type": "number",
+            "op": "gt",
+            "value": 2000,
+            "then": "approval",
+        }
+    ],
+)
+FROM_CALL_LOOSEN = _rule(
+    "fl1",
+    {"connection": "mail", "tool": "mail_send"},
+    "approval",
+    conditions=[
+        {
+            "field": {"source": "record", "check_path": FROM_CALL_PATH},
+            "type": "number",
+            "op": "lte",
+            "value": 5000,
+            "then": "auto",
+        }
+    ],
+)
+TESTED_MOVE = {"tested_entities": ["account.move"]}
+ON_MOVE = ("mail_send", {"record_id": 1, "model": "account.move"})
+ON_PAYSLIP = ("mail_send", {"record_id": 1, "model": "hr.payslip"})
+SMALL = {1: {"id": 1, "amount": 120}}
+
+CASES += [
+    Case(
+        "from_call_tighten_tested",
+        [FROM_CALL_TIGHTEN],
+        ON_MOVE,
+        "run",
+        offered=True,
+        basic="selbststaendig",
+        records=SMALL,
+        details={"ft1": TESTED_MOVE},
+    ),
+    Case(
+        # Another entity than the tested one: the field is doubt, so the
+        # tightening condition holds.
+        "from_call_tighten_untested",
+        [FROM_CALL_TIGHTEN],
+        ON_PAYSLIP,
+        "park",
+        offered=True,
+        basic="selbststaendig",
+        records=SMALL,
+        details={"ft1": TESTED_MOVE},
+    ),
+    Case(
+        "from_call_loosen_tested",
+        [FROM_CALL_LOOSEN],
+        ON_MOVE,
+        "run",
+        offered=True,
+        records=SMALL,
+        details={"fl1": TESTED_MOVE},
+    ),
+    Case(
+        # Doubt never loosens: the call stays held.
+        "from_call_loosen_untested",
+        [FROM_CALL_LOOSEN],
+        ON_PAYSLIP,
+        "park",
+        offered=True,
+        records=SMALL,
+        details={"fl1": TESTED_MOVE},
+    ),
+]
+
 PERSONAL = Case(
     "personal_admin_floor",
     [_rule("a1", {"connection": "mail", "tool": "mail_send"}, "auto")],
@@ -382,6 +468,7 @@ async def _seed(db: Any, tenant: uuid.UUID, case: Case) -> tuple[m.Agent, m.McpC
                 rule_id=raw["id"],
                 rule_hash=rule_hash(GuardrailRule.model_validate(raw)),
                 check="checkable",
+                detail=case.details.get(raw["id"], {}),
             )
         )
     conn = m.McpConnection(
@@ -1011,6 +1098,10 @@ GATEWAY_CASES = [
         "own_action_auto",
         "own_action_approval",
         "own_action_generic_never",
+        "from_call_tighten_tested",
+        "from_call_tighten_untested",
+        "from_call_loosen_tested",
+        "from_call_loosen_untested",
     }
 ]
 
@@ -1059,6 +1150,21 @@ async def test_lookup_runs_before_the_call_in_every_runtime(
     assert _Server.calls == ["mail_get", "mail_get"]
     assert await _gateway(app_session, case) == "park"
     assert _Server.calls == ["mail_get"]
+
+
+async def test_an_untested_entity_is_not_read_in_any_runtime(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call on an entity the rule was not tested on costs no read: its
+    record field is doubt, unread, in the engine, `/tool`, the held re-run
+    and the gateway."""
+    case = next(c for c in CASES if c.id == "from_call_loosen_untested")
+    assert (await _engine(app_session, monkeypatch, case))[0] == "park"
+    assert "mail_get" not in _Server.calls
+    assert (await _isolated(app_session, case))[0] == "park"
+    assert "mail_get" not in _Server.calls
+    assert await _gateway(app_session, case) == "park"
+    assert "mail_get" not in _Server.calls
 
 
 async def test_no_lookup_without_a_record_rule(

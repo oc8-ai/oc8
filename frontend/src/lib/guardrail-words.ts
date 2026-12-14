@@ -116,8 +116,8 @@ export const MATCH_PROBLEM_WORDS: Readonly<Record<string, Words>> = {
 export const TEST_FAILURE_WORDS: Readonly<Record<string, Words>> = {
   entity_from_call: (t) =>
     t(
-      "which record is read is only known from each call, so there is no example",
-      "welcher Datensatz gelesen wird, steht erst im Aufruf, also gibt es kein Beispiel",
+      "the kind of record read is only known from each call: name one when you test again, e.g. account.move",
+      "welche Datensatz-Art gelesen wird, steht erst im Aufruf: gib beim erneuten Testen eine an, z. B. account.move",
     ),
   incomplete: (t) =>
     t("the test did not cover every condition", "der Test hat nicht jede Bedingung geprüft"),

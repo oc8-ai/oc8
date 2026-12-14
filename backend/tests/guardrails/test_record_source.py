@@ -693,7 +693,8 @@ async def test_probe_check_path_uses_the_seams_example_by_id_only(
         {"model": "account.move", "limit": 1, "fields": ["id"]},
     )
     [item] = test.evidence
-    assert set(item) == {"index", "read_tool", "example_id", "value", "tested_at"}
+    assert set(item) == {"index", "read_tool", "example_id", "entity", "value", "tested_at"}
+    assert item["entity"] == "account.move"
     assert (item["index"], item["read_tool"], item["example_id"], item["value"]) == (
         1,
         "get_record",

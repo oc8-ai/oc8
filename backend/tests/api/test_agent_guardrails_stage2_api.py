@@ -401,6 +401,7 @@ async def test_get_carries_the_test_evidence_typed_for_editors(
             "index": 0,
             "readTool": "get_record",
             "exampleId": 412,
+            "entity": None,
             "value": 3240.0,
             "testedAt": "2026-12-11T10:00:00+00:00",
         }
@@ -1527,3 +1528,107 @@ async def test_viewers_do_not_see_the_retest_entity(
     assert viewer.json()["rules"][0]["status"]["detail"] == {"reason": "test_pending"}
     assert "hr.payslip" not in viewer.text
     assert editor.json()["rules"][0]["status"]["detail"]["entity"] == "hr.payslip"
+
+
+async def test_the_tested_entities_scope_the_how_for_editors_only(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    from oc8.authz.permissions import SEAT_VIEWER
+    from oc8.guardrails.model import GuardrailRule, rule_hash
+
+    rule = _from_call_rule()
+    stored = _stored(own_actions=False)
+    stored["rules"] = [rule]
+    tenant, dept_id, agent_id = await _seed(app_session, guardrails=stored)
+    async with app_session(tenant) as db:
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                rule_id="rec",
+                rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
+                check="checkable",
+                detail={
+                    "how": "Feld 'amount_total' aus dem Datensatz",
+                    "how_en": "Field 'amount_total' of the record",
+                    "tested_entities": ["account.move", "hr.payslip"],
+                },
+                check_path={
+                    "conditions": [
+                        {
+                            "index": 0,
+                            "read_tool": "get_record",
+                            "example_id": 412,
+                            "entity": "hr.payslip",
+                            "value": 1.0,
+                        }
+                    ]
+                },
+            )
+        )
+        member = m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic"))
+        db.add(member)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=member.id,
+                department_id=dept_id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=False,
+            )
+        )
+    async with _http() as c:
+        viewer = await c.get(_base(agent_id), headers=_h(tenant, "vic", "member"))
+        editor = await c.get(_base(agent_id), headers=_h(tenant))
+    assert "hr.payslip" not in viewer.text
+    assert "tested_entities" not in viewer.json()["rules"][0]["status"]["detail"]
+    got = editor.json()["rules"][0]["status"]
+    assert got["detail"]["tested_entities"] == ["account.move", "hr.payslip"]
+    assert got["detail"]["how"] == (
+        "Feld 'amount_total' aus dem Datensatz; gilt nur für die getesteten "
+        "Datensatz-Arten: account.move, hr.payslip"
+    )
+    assert got["detail"]["how_en"] == (
+        "Field 'amount_total' of the record; applies only to the kinds of record "
+        "tested: account.move, hr.payslip"
+    )
+    assert got["checkPath"][0]["entity"] == "hr.payslip"
+
+
+async def test_entity_from_call_follows_the_seams_entity_argument(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    """Only the seam's entity argument makes a check path take its entity
+    from the call: any other extra argument (which the seam would refuse)
+    gives no field that could not work."""
+    rule = _from_call_rule()
+    rule["conditions"][0]["field"]["check_path"]["from_call"] = {
+        "record_id": "record_id",
+        "other": "other",
+    }
+    stored = _stored(own_actions=False)
+    stored["rules"] = [rule]
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=stored)
+    async with _http() as c:
+        got = await c.get(_base(agent_id), headers=_h(tenant))
+    assert got.json()["rules"][0]["status"]["entityFromCall"] is False
+
+
+async def test_a_retest_entity_on_a_fixed_entity_is_not_kept(
+    app_session: AppSessionFactory, _odoo: None, _spawned: list[Any]
+) -> None:
+    rule = _snake(_record_rule())
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    async with _http() as c:
+        r = await c.post(
+            f"{_base(agent_id)}/rules/rec/retest",
+            json={"exampleId": 412, "entity": "sale.order"},
+            headers=_h(tenant),
+        )
+        got = await c.get(_base(agent_id), headers=_h(tenant))
+    assert r.status_code == 204, r.text
+    assert got.json()["rules"][0]["status"]["detail"] == {
+        "reason": "test_pending",
+        "example_id": 412,
+    }

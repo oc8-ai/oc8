@@ -107,8 +107,10 @@ MATCH_PROBLEM_WORDS: Final[dict[str, tuple[str, str]]] = {
 #: pending and is tested again -- so it has no words here.
 TEST_FAILURE_WORDS: Final[dict[str, tuple[str, str]]] = {
     "entity_from_call": (
-        "welcher Datensatz gelesen wird, steht erst im Aufruf, also gibt es kein Beispiel",
-        "which record is read is only known from each call, so there is no example",
+        "welche Datensatz-Art gelesen wird, steht erst im Aufruf: "
+        "gib beim erneuten Testen eine an, z. B. account.move",
+        "the kind of record read is only known from each call: "
+        "name one when you test again, e.g. account.move",
     ),
     "incomplete": (
         "der Test hat nicht jede Bedingung geprüft",

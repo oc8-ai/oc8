@@ -89,6 +89,8 @@ export interface RecordTestEvidence {
   index: number;
   readTool: string;
   exampleId?: string | number | null;
+  /** The kind of record the example was read as. */
+  entity?: string | null;
   value?: string | number | boolean | null;
   testedAt?: string | null;
 }

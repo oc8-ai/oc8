@@ -149,9 +149,20 @@ a new test. No model runs at run time.
   proves the path (`agent.guardrail_rule.tested`). A check path whose record
   type comes from each call ("entity from call") is tested on the record
   type the person names with the retest ("Datensatz-Art", `entity`, kept on
-  the status row beside the example id, editors only). The entity only picks
-  the test example; at run time each call's own entity is read. Without one
-  the test fails as `entity_from_call` and the rule stays out of effect.
+  the status row beside the example id, editors only). Each passed test adds
+  its entity to the row's `tested_entities` (evidence items carry `entity`);
+  a rule edit (a new hash) starts over. Without one the test fails as
+  `entity_from_call` and the rule stays out of effect. The "how" shown to
+  editors ends with "gilt nur für die getesteten Datensatz-Arten: ...".
+- **Tested-entity scope** (`lookup.planned`, every runtime alike: engine,
+  isolated `/tool`, held re-run, gateway). A check path that takes its
+  entity from the call is read only on a call whose entity is one of the
+  rule's `tested_entities`; when rules share the check path, each of them
+  must have tested it. On any other entity (or none) nothing is read and
+  the field is doubt: a loosening condition does not match, a tightening
+  one holds. Residual risk: a field of the same name may mean something
+  else on another tested entity too; when that matters, pin the entity
+  (`fixed` plus `call_guard`).
 - **Run time** (`lookup.py`). Per call, one read per distinct request,
   before `authorize`, on the agent's own connection and only for rules in
   effect: `LOOKUP_TIMEOUT_S` = 4 s per read, `LOOKUP_BUDGET_S` = 8 s per call,

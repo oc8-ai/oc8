@@ -3264,6 +3264,9 @@ class RuleEvidenceDTO(CamelModel):
     index: int
     read_tool: str
     example_id: str | int | None = None
+    #: The entity the example was read as (the person's for a check path
+    #: that takes it from the call), at most 64 characters.
+    entity: str | None = None
     value: str | int | float | bool | None = None
     tested_at: str | None = None
 

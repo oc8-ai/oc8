@@ -50,6 +50,7 @@ from oc8.guardrails.catalog import ConnectionActions, FieldOption
 from oc8.guardrails.facts import dig
 from oc8.guardrails.lookup import ReadRequest, read_request, read_value
 from oc8.guardrails.model import (
+    ENTITY_PATTERN,
     UI_OPS_BY_TYPE,
     CheckPath,
     FieldRef,
@@ -328,10 +329,6 @@ def _put(target: dict[str, Any], path: str, value: Any) -> None:
             child = node[part] = {}
         node = child
     node[last] = value
-
-
-#: An entity a person names (the picker's, a retest's): a technical name.
-ENTITY_PATTERN: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")
 
 
 def usable_entity(value: Any) -> bool:
@@ -775,6 +772,10 @@ async def probe_check_path(
                     "index": index,
                     "read_tool": cp.read_tool,
                     "example_id": example,
+                    # The entity the example was read as: the chosen one for
+                    # a check path that takes it from the call, else the
+                    # fixed one (`status` records the tested entities).
+                    "entity": fixed_entity(cp, spec) or chosen,
                     "value": found.value,
                     "tested_at": dt.datetime.now(dt.UTC).isoformat(),
                 }

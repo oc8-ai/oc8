@@ -125,6 +125,7 @@ from oc8.guardrails.catalog import (
 )
 from oc8.guardrails.evaluate import in_effect, kinds_of, rule_applies, static_state, stricter
 from oc8.guardrails.instant import parse_instant
+from oc8.guardrails.lookup import TESTED_ENTITIES
 from oc8.guardrails.model import (
     STATE_RANK,
     CheckPath,
@@ -402,10 +403,14 @@ def _rule_dto(
     published: set[tuple[str, str]],
     locked: bool,
     may_edit: bool,
+    catalog: Sequence[ConnectionActions] = (),
 ) -> RuleDTO:
-    """The rule and its status; the test evidence only for a caller who may
+    """The rule and its status; the test evidence, the person's example and
+    entity and the entities the rule was tested on only for a caller who may
     edit the agent (`may_edit`, the predicate `authorize_agent_write`
-    enforces): its compared value is the record's."""
+    enforces): its compared value is the record's. For an editor, the
+    "how" names the tested entities a check path that takes its entity from
+    the call is limited to."""
     digest = rule_hash(rule)
     status_ = (
         RuleStatus(rule_hash=row.rule_hash, check=row.check, detail=dict(row.detail or {}))  # type: ignore[arg-type]
@@ -418,6 +423,9 @@ def _rule_dto(
         # record: an editor's to see.
         detail.pop("example_id", None)
         detail.pop("entity", None)
+        detail.pop(TESTED_ENTITIES, None)
+    else:
+        _scope_how(detail)
     info = RuleStatusInfoDTO(
         check=row.check if row is not None else "pending",
         detail=detail,
@@ -425,22 +433,40 @@ def _rule_dto(
         in_effect=in_effect(rule, status_) and (rule.id, digest) in published,
         needs_reconfirm=needs_reconfirm(rule),
         check_path=_evidence(row.check_path) if row is not None and may_edit else None,
-        entity_from_call=_entity_from_call(rule),
+        entity_from_call=_entity_from_call(rule, catalog),
     )
     return RuleDTO.model_validate(
         {**rule.model_dump(mode="json"), "status": info.model_dump(), "locked": locked}
     )
 
 
-def _entity_from_call(rule: GuardrailRule) -> bool:
-    """Whether a record condition's check path takes more than the record id
-    from the call: only the seam's entity argument may be
-    (`record_source.seam_problem`), so its entity is each call's."""
+def _entity_from_call(rule: GuardrailRule, catalog: Sequence[ConnectionActions]) -> bool:
+    """Whether a record condition's check path takes its entity from the
+    call: it takes the argument the rule's connection's seam names the
+    entity with (`record_lookup.entity_arg`) from the call. False on a
+    connection without a seam, where a person's entity could not be used."""
+    conn = next((c for c in catalog if c.connection == rule.scope.connection), None)
+    spec = conn.record_lookup if conn is not None else None
+    if spec is None or spec.entity_arg is None:
+        return False
     return any(
-        set(c.field.check_path.from_call) - {c.field.check_path.id_arg}
+        spec.entity_arg in c.field.check_path.from_call
         for c in rule.conditions
         if c.field.check_path is not None
     )
+
+
+def _scope_how(detail: dict[str, Any]) -> None:
+    """Add to a checkable rule's "how" the entities its check paths that
+    take the entity from the call were tested on: it applies to those only."""
+    tested = detail.get(TESTED_ENTITIES)
+    if not isinstance(tested, list) or not tested:
+        return
+    names = ", ".join(str(e) for e in tested)
+    if isinstance(detail.get("how"), str):
+        detail["how"] += f"; gilt nur für die getesteten Datensatz-Arten: {names}"
+    if isinstance(detail.get("how_en"), str):
+        detail["how_en"] += f"; applies only to the kinds of record tested: {names}"
 
 
 def _evidence(raw: Any) -> list[RuleEvidenceDTO] | None:
@@ -535,6 +561,7 @@ async def guardrails_dto(db: DbSession, agent: m.Agent, *, may_edit: bool) -> Ag
                 published=published,
                 locked=r.id in locked,
                 may_edit=may_edit,
+                catalog=catalog,
             )
             for r in gs.rules
         ],
