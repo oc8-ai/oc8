@@ -342,8 +342,9 @@ async def _delete_in_batches(db: AsyncSession, table: str, tenant_id: uuid.UUID)
 async def _clear_redis(tenant_id: uuid.UUID) -> None:
     """Best effort. Nothing here outlives the organisation for long: cache
     entries expire on their own and are keyed by an id no longer in use, and
-    the event channel is pub/sub, holding nothing once its subscribers are gone;
-    the agents' setup-read budgets expire with their window.
+    the event channel is pub/sub, holding nothing once its subscribers are gone.
+    The agents' setup-read budgets (`oc8:setup_reads:{tenant_id}:*`) are
+    deleted here; they would expire after their window anyway.
     """
     try:
         await department_cache.purge_tenant(tenant_id)

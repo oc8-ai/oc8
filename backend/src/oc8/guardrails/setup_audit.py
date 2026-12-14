@@ -34,11 +34,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 
+import redis.asyncio as redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth import Principal
+from oc8.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,21 @@ redis.call('ZADD', KEYS[1], now, ARGV[3])
 redis.call('PEXPIRE', KEYS[1], window)
 return 0
 """
+#: How long the budget waits on Redis before its fallback decides: much
+#: shorter than the shared client's, as a setup read waits on it.
+_BUDGET_REDIS_TIMEOUT_S: Final = 0.5
+
+
+def _budget_client() -> redis.Redis:
+    """The budget's own Redis client: `job_record.redis_client` with a short
+    timeout."""
+    return redis.from_url(
+        get_settings().redis_url,
+        decode_responses=True,
+        socket_timeout=_BUDGET_REDIS_TIMEOUT_S,
+        socket_connect_timeout=_BUDGET_REDIS_TIMEOUT_S,
+    )
+
 
 #: The audit event of each setup read, and of each retest. Their `outcome`
 #: is one of: `ok`; a refusal before any read -- `too_many_reads`,
@@ -93,22 +110,15 @@ async def take_setup_read(*, tenant_id: uuid.UUID, agent_id: uuid.UUID) -> int |
     is used up, count nothing and return how many seconds to wait (at least
     1). Shared by every process through Redis; without Redis, this
     process's own window decides (`_take_locally`)."""
-    from oc8.runtime.job_record import redis_client
-
     window_ms = max(1, math.ceil(SETUP_READ_WINDOW_S * 1000))
     key = SETUP_READS_KEY.format(tenant_id=tenant_id, agent_id=agent_id)
     try:
-        client = redis_client()
+        client = _budget_client()
         try:
+            # EVALSHA, loading the script on a NOSCRIPT reply.
+            take = client.register_script(_TAKE_SCRIPT)
             wait_ms = int(
-                await client.eval(
-                    _TAKE_SCRIPT,
-                    1,
-                    key,
-                    window_ms,
-                    SETUP_READS_PER_WINDOW,
-                    uuid.uuid4().hex,
-                )
+                await take(keys=[key], args=[window_ms, SETUP_READS_PER_WINDOW, uuid.uuid4().hex])
             )
         finally:
             await client.aclose()

@@ -114,7 +114,7 @@ async def test_without_redis_the_local_window_still_limits(
             "redis://127.0.0.1:1/0", socket_timeout=0.5, socket_connect_timeout=0.5
         )
 
-    monkeypatch.setattr("oc8.runtime.job_record.redis_client", _broken)
+    monkeypatch.setattr(setup_audit, "_budget_client", _broken)
     monkeypatch.setattr(setup_audit, "SETUP_READS_PER_WINDOW", 2)
     tenant, agent = uuid.uuid4(), uuid.uuid4()
     with caplog.at_level("WARNING", logger=setup_audit.__name__):
@@ -128,13 +128,16 @@ async def test_a_redis_error_falls_back_to_the_local_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _Failing:
-        async def eval(self, *_a: object, **_k: object) -> object:
-            raise redis.ResponseError("boom")
+        def register_script(self, _script: str) -> object:
+            async def _run(**_k: object) -> object:
+                raise redis.ResponseError("boom")
+
+            return _run
 
         async def aclose(self) -> None:
             pass
 
-    monkeypatch.setattr("oc8.runtime.job_record.redis_client", _Failing)
+    monkeypatch.setattr(setup_audit, "_budget_client", _Failing)
     monkeypatch.setattr(setup_audit, "SETUP_READS_PER_WINDOW", 1)
     tenant, agent = uuid.uuid4(), uuid.uuid4()
     assert await take_setup_read(tenant_id=tenant, agent_id=agent) is None
@@ -154,3 +157,22 @@ async def test_removing_an_organisation_clears_its_budgets(redis_url: str) -> No
 
     assert await _keys(redis_url, doomed) == []
     assert len(await _keys(redis_url, kept)) == 1
+
+
+async def test_the_budget_gives_up_on_redis_quickly(redis_url: str) -> None:
+    # A hanging Redis must not hold a setup read for the shared client's 5 s:
+    # the budget's own client waits half a second, then the fallback decides.
+    client = setup_audit._budget_client()
+    try:
+        kwargs = client.connection_pool.connection_kwargs
+        assert kwargs["socket_timeout"] == 0.5
+        assert kwargs["socket_connect_timeout"] == 0.5
+    finally:
+        await client.aclose()
+    from oc8.runtime.job_record import _REDIS_TIMEOUT_S, redis_client
+
+    shared = redis_client()
+    try:
+        assert shared.connection_pool.connection_kwargs["socket_timeout"] == _REDIS_TIMEOUT_S
+    finally:
+        await shared.aclose()
