@@ -1,7 +1,9 @@
 // The flow editor in a real browser: a stage dragged from the palette onto the
 // canvas, two outcomes joined by dragging between handles, the fields set,
 // the flow published (the request is checked) and the editor reopened on the
-// published flow. A phone sees the same flow view-only. Served and signed in
+// published flow. At each width from 768 the editor fills the height, nothing
+// scrolls sideways, and the inspector is a panel, drawer or sheet whose keys
+// stay its own. A phone sees the same flow view-only. Served and signed in
 // by e2e/mobile-harness.ts with a mocked API, like the mobile specs.
 import { API_URL, defaultFixtures, expect, signedInWithMockApi, test } from "./mobile-harness";
 
@@ -117,14 +119,13 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   await expect(page.getByTestId("graph-edge-label")).toHaveText("completed");
 
   // The flow's own fields: nothing is selected once the pane is clicked.
-  await canvas.locator(".react-flow__pane").click({ position: { x: 40, y: 40 } });
+  await canvas.locator(".react-flow__pane").click({ position: { x: 40, y: 140 } });
   const panel = page.getByTestId("flow-panel");
   await panel.getByLabel("Flow id").fill(FLOW_ID);
   await panel.getByLabel("From department").selectOption({ label: DEPARTMENT.name });
   await expect(panel).toContainText("Starts by hand or through the API");
 
-  const problems = page.getByTestId("flow-problems");
-  await expect(problems).toContainText("Nothing to fix");
+  await expect(page.getByRole("button", { name: "Nothing to fix" })).toBeVisible();
 
   await page.getByRole("button", { name: /^Publish 1\.0\.0$/ }).click();
   await expect(page).toHaveURL(new RegExp(`/flows/${FLOW_ID}/edit$`));
@@ -179,3 +180,75 @@ test("a phone sees the flow view-only, with a hint", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^Add stage/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
 });
+
+/** Whether the page itself can be scrolled sideways. */
+const overflows = (page: import("@playwright/test").Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+
+for (const [width, form] of [
+  [768, "sheet"],
+  [1024, "drawer"],
+  [1280, "panel"],
+  [1440, "panel"],
+] as const) {
+  test(`at ${width} px the canvas fills the height and the inspector is a ${form}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openWithMockApi(page);
+    await page.goto("/flows/new");
+    const canvas = page.getByTestId("flow-editor-canvas");
+    await expect(canvas.locator(".react-flow")).toBeVisible();
+    expect(await overflows(page)).toBe(false);
+    const box = (await canvas.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(900 * 0.6);
+
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Approval" }).click();
+    const container = page.getByTestId("flow-inspector-container");
+    await expect(container).toHaveAttribute("data-form", form);
+    await expect(container.getByLabel("Stage id")).toHaveValue("stage-1");
+    expect(await overflows(page)).toBe(false);
+    // The rail only where the inspector is a panel.
+    await expect(page.getByRole("region", { name: "Stages to add" })).toHaveCount(
+      form === "panel" ? 1 : 0,
+    );
+  });
+}
+
+for (const width of [1100, 900]) {
+  test(`at ${width} px keys in the inspector stay there; Escape closes it, then deselects`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openWithMockApi(page);
+    await page.goto("/flows/new");
+    await page.getByRole("button", { name: "Add stage", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Approval" }).click();
+    const container = page.getByTestId("flow-inspector-container");
+    const nodes = page.locator(".react-flow__node");
+    await expect(container).toBeVisible();
+
+    // Delete on a control of the inspector is not the stage's.
+    await container.getByRole("button", { name: "Close the inspector" }).focus();
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Backspace");
+    await expect(nodes).toHaveCount(1);
+
+    // Escape closes the inspector first; the stage stays selected ...
+    await page.keyboard.press("Escape");
+    await expect(container).toHaveCount(0);
+    // ... and the next Escape lets go of it, so Delete removes nothing.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Delete");
+    await expect(nodes).toHaveCount(1);
+
+    // Picked again and closed, the stage is still selected: Delete removes it.
+    await nodes.first().click();
+    await expect(container).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(container).toHaveCount(0);
+    await page.keyboard.press("Delete");
+    await expect(nodes).toHaveCount(0);
+  });
+}

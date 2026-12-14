@@ -515,9 +515,6 @@ msgstr ""
 msgid "Add a passkey"
 msgstr ""
 
-msgid "Add a stage"
-msgstr ""
-
 msgid "Add a test case first."
 msgstr ""
 
@@ -573,6 +570,9 @@ msgid "Add payload field"
 msgstr ""
 
 msgid "Add seat"
+msgstr ""
+
+msgid "Add stage"
 msgstr ""
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -1824,6 +1824,9 @@ msgid "Close questions"
 msgstr ""
 
 msgid "Close run"
+msgstr ""
+
+msgid "Close the inspector"
 msgstr ""
 
 msgid "Cloud"
@@ -3782,6 +3785,9 @@ msgstr ""
 msgid "Flow run started"
 msgstr ""
 
+msgid "Flow settings"
+msgstr ""
+
 msgid "Flows"
 msgstr ""
 
@@ -4917,6 +4923,9 @@ msgid "Monthly"
 msgstr ""
 
 msgid "More"
+msgstr ""
+
+msgid "More actions"
 msgstr ""
 
 msgid "More entries exist – search more specifically"
@@ -6936,6 +6945,9 @@ msgid "resets at"
 msgstr ""
 
 msgid "Resetting…"
+msgstr ""
+
+msgid "Resize the inspector"
 msgstr ""
 
 msgid "Response time"

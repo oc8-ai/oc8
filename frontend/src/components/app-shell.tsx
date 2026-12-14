@@ -449,6 +449,10 @@ function NavItemSection({
   );
 }
 
+/** The flow editor's routes: /flows/new and /flows/$flowId/edit. */
+const isFlowEditorPath = (pathname: string) =>
+  pathname === "/flows/new" || /^\/flows\/[^/]+\/edit\/?$/.test(pathname);
+
 /** Everything the sidebar lists: the edition's header slot, the navigation and
  *  the edition's footer slot. The desktop `<aside>` and the phone drawer both
  *  render this one component, so the two can never list different entries. */
@@ -956,8 +960,13 @@ export function AppShell() {
   const showsDock =
     !showsTabBar && pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
   // Pages that fill the height under the header and scroll inside themselves:
-  // the chat, and the approvals page, whose decision bar stays in view.
-  const fillsHeight = pathname === "/copilot" || pathname === "/approvals";
+  // the chat, the approvals page, whose decision bar stays in view, and the
+  // flow editor beside a phone (where it is view-only), whose canvas takes
+  // the whole height.
+  const fillsHeight =
+    pathname === "/copilot" ||
+    pathname === "/approvals" ||
+    (!isMobile && isFlowEditorPath(pathname));
 
   const [notifOpen, setNotifOpen] = useState(false);
   const { data: unreadNotifications = 0 } = useUnreadCount();

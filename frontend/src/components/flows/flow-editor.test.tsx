@@ -178,6 +178,7 @@ describe("FlowEditor", () => {
   it("lists the problems, marks their stages and focuses one on click", async () => {
     render(<FlowEditor initial={emptyEditorDraft()} />, { wrapper });
     fireEvent.click(await screen.findByRole("button", { name: "Add stage: Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: /to fix before publishing$/ }));
     const problems = screen.getByTestId("flow-problems");
     // The flow's own fields, and the new stage's.
     expect(within(problems).getByText(/Name the flow/)).toBeTruthy();

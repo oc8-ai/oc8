@@ -2879,6 +2879,8 @@ export interface FlowStageDTO {
   id: string;
   kind: FlowStageKind;
   status: FlowStageStatus;
+  /** The stage's readable name from the spec; the id is shown without one. */
+  title?: string | null;
   /** An agent stage's agent: its run's live log lives under it. */
   agentId: string | null;
   /** A handoff stage's gate: `approval` holds it for a decision in My work. */

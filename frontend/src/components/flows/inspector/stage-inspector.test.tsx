@@ -118,7 +118,14 @@ async function pickAgent(name = "Researcher") {
 }
 
 const publishButton = () => screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
-const problemsText = () => screen.getByTestId("flow-problems").textContent ?? "";
+/** The problems list: the count beside Publish opens it. */
+function problemsList(): HTMLElement {
+  const open = screen.queryByTestId("flow-problems");
+  if (open) return open;
+  fireEvent.click(document.getElementById("flow-problems")!);
+  return screen.getByTestId("flow-problems");
+}
+const problemsText = () => problemsList().textContent ?? "";
 
 async function publish(): Promise<{
   spec: { stages: Record<string, unknown>[] } & Record<string, unknown>;

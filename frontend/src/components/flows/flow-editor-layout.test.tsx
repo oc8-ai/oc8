@@ -1,0 +1,308 @@
+// The editor's shell per screen width: the inspector as a panel, a drawer or
+// a sheet, the palette as a rail or the "+" menu, the problems popover, and
+// which keys reach the editor while the inspector holds the focus.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { focusFieldIn } from "@/components/flows/field-focus";
+import { FlowEditor } from "@/components/flows/flow-editor";
+import { revealViewport, MIN_READABLE_ZOOM } from "@/components/flows/flow-graph";
+import {
+  INSPECTOR_WIDTH_KEY,
+  readInspectorWidth,
+  saveInspectorWidth,
+} from "@/components/flows/inspector/inspector-width";
+import { editorLayoutFor } from "@/components/flows/use-editor-layout";
+import { editorDraftFromSpec, emptyEditorDraft } from "@/components/flows/use-flow-editor";
+
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+}));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  };
+});
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+
+function wrapper({ children }: { children: ReactNode }) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+}
+
+/** A screen `width` px wide: width queries answer for it, others do not match. */
+function atWidth(width: number) {
+  vi.stubGlobal("matchMedia", (query: string) => {
+    const min = /min-width:\s*(\d+)px/.exec(query);
+    const max = /max-width:\s*(\d+)px/.exec(query);
+    const matches =
+      (!!min || !!max) && (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    };
+  });
+}
+
+const spec = {
+  id: "offer",
+  version: "1.0.0",
+  trigger: { from_department_id: "d-sales", event: "work.requested" },
+  stages: [
+    { id: "draft", kind: "agent", agent: { agent_id: "a-1", instruction: "Write" } },
+    {
+      id: "finance",
+      kind: "approval",
+      title: "Check the offer",
+      after: "draft.completed",
+      approval: { department_id: "d-finance", title: "Check" },
+    },
+  ],
+};
+
+const node = (id: string) => screen.findByTestId(`graph-stage-${id}`);
+const inspectedId = () =>
+  (screen.queryByLabelText("Stage id") as HTMLInputElement | null)?.value ?? undefined;
+const deleteTool = () => screen.getAllByRole("button", { name: "Delete" })[0] as HTMLButtonElement;
+
+/** The "+ Add stage" menu, opened from the keyboard. (A pointer press in
+ *  jsdom, where nothing has a size, lands on the panel's resize handle.) */
+const openAddMenu = () =>
+  fireEvent.keyDown(screen.getByRole("button", { name: "Add stage" }), { key: "Enter" });
+
+beforeEach(() => window.localStorage.clear());
+afterEach(() => vi.unstubAllGlobals());
+
+describe("editorLayoutFor", () => {
+  it("puts the inspector in a panel, a drawer or a sheet by width", () => {
+    expect(editorLayoutFor(2560)).toBe("panel");
+    expect(editorLayoutFor(1280)).toBe("panel");
+    expect(editorLayoutFor(1279)).toBe("drawer");
+    expect(editorLayoutFor(1024)).toBe("drawer");
+    expect(editorLayoutFor(1023)).toBe("sheet");
+    expect(editorLayoutFor(768)).toBe("sheet");
+  });
+});
+
+describe("The editor at each width", () => {
+  it("shows the rail, the canvas and the inspector side by side from 1280", async () => {
+    atWidth(1440);
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    expect(screen.getByRole("region", { name: "Stages to add" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add stage" })).toBeTruthy();
+    const panel = screen.getByTestId("flow-inspector-container");
+    expect(panel.dataset.form).toBe("panel");
+    // With nothing selected it shows the flow.
+    expect(within(panel).getByTestId("flow-panel")).toBeTruthy();
+    expect(screen.getByRole("separator")).toBeTruthy();
+    fireEvent.click(await node("finance"));
+    expect(inspectedId()).toBe("finance");
+  });
+
+  it.each([
+    [1100, "drawer"],
+    [900, "sheet"],
+  ])("at %i opens the inspector as a %s on selection, without the rail", async (width, form) => {
+    atWidth(width);
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    expect(screen.queryByRole("region", { name: "Stages to add" })).toBeNull();
+    expect(screen.queryByTestId("flow-inspector-container")).toBeNull();
+    fireEvent.click(await node("finance"));
+    const container = await screen.findByTestId("flow-inspector-container");
+    expect(container.dataset.form).toBe(form);
+    expect(container.getAttribute("role")).toBe("dialog");
+    expect(inspectedId()).toBe("finance");
+    // The header names the stage by its title.
+    expect(within(container).getByRole("heading", { name: /Check the offer/ })).toBeTruthy();
+  });
+
+  it("opens the flow's own fields in the drawer from the toolbar", async () => {
+    atWidth(1100);
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    fireEvent.click(screen.getByRole("button", { name: "Flow settings" }));
+    const container = await screen.findByTestId("flow-inspector-container");
+    expect(within(container).getByTestId("flow-panel")).toBeTruthy();
+  });
+});
+
+describe("Keys while the inspector has the focus", () => {
+  it.each([1100, 900])(
+    "at %i: Delete in the inspector keeps the stage; Escape closes, then deselects",
+    async (width) => {
+      atWidth(width);
+      render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+      fireEvent.click(await node("finance"));
+      const container = await screen.findByTestId("flow-inspector-container");
+      const button = within(container).getAllByRole("button")[0];
+      button.focus();
+      fireEvent.keyDown(button, { key: "Delete" });
+      fireEvent.keyDown(button, { key: "Backspace" });
+      expect(screen.getByTestId("graph-stage-finance")).toBeTruthy();
+
+      // The first Escape closes the drawer or sheet; the stage stays selected.
+      fireEvent.keyDown(button, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByTestId("flow-inspector-container")).toBeNull());
+      expect(deleteTool().disabled).toBe(false);
+      // The next one deselects it.
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      await waitFor(() => expect(deleteTool().disabled).toBe(true));
+      expect(screen.getByTestId("graph-stage-finance")).toBeTruthy();
+    },
+  );
+
+  it("at 1440: Delete in the inspector panel keeps the stage, on the canvas removes it", async () => {
+    atWidth(1440);
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    fireEvent.click(await node("finance"));
+    const inspector = screen.getByTestId("flow-inspector");
+    const button = within(inspector).getAllByRole("button")[0];
+    button.focus();
+    fireEvent.keyDown(button, { key: "Delete" });
+    expect(screen.getByTestId("graph-stage-finance")).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    await waitFor(() => expect(screen.queryByTestId("graph-stage-finance")).toBeNull());
+  });
+
+  it("at 1440: the panel's close button deselects", async () => {
+    atWidth(1440);
+    render(<FlowEditor initial={editorDraftFromSpec(spec, null)} />, { wrapper });
+    fireEvent.click(await node("finance"));
+    fireEvent.click(screen.getByRole("button", { name: "Close the inspector" }));
+    await waitFor(() => expect(inspectedId()).toBeUndefined());
+    expect(screen.getByTestId("flow-panel")).toBeTruthy();
+  });
+});
+
+describe("Adding stages", () => {
+  it("adds from the rail and from the + menu", async () => {
+    atWidth(1440);
+    render(<FlowEditor initial={emptyEditorDraft()} />, { wrapper });
+    const rail = screen.getByRole("region", { name: "Stages to add" });
+    fireEvent.click(within(rail).getByRole("button", { name: "Add stage: Agent" }));
+    expect(await node("stage-1")).toBeTruthy();
+    openAddMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Approval" }));
+    expect(await node("stage-2")).toBeTruthy();
+    expect(inspectedId()).toBe("stage-2");
+  });
+
+  it("adds from the + menu where there is no rail, and opens the new stage", async () => {
+    atWidth(900);
+    render(<FlowEditor initial={emptyEditorDraft()} />, { wrapper });
+    openAddMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Handoff" }));
+    expect(await node("stage-1")).toBeTruthy();
+    const container = await screen.findByTestId("flow-inspector-container");
+    expect(container.dataset.form).toBe("sheet");
+    expect(inspectedId()).toBe("stage-1");
+  });
+});
+
+describe("The problems popover", () => {
+  it.each([1440, 1100])(
+    "at %i lists the problems; an entry selects its stage and moves the focus there",
+    async (width) => {
+      atWidth(width);
+      render(<FlowEditor initial={emptyEditorDraft()} />, { wrapper });
+      openAddMenu();
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Agent" }));
+      await node("stage-1");
+      // Away from the stage: the drawer closes, the pane deselects.
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      await waitFor(() => expect(inspectedId()).toBeUndefined());
+
+      fireEvent.click(screen.getByRole("button", { name: /to fix before publishing$/ }));
+      const problems = await screen.findByTestId("flow-problems");
+      expect(within(problems).getByText(/Name the flow/)).toBeTruthy();
+      fireEvent.click(within(problems).getByRole("button", { name: "Stage 1: pick an agent." }));
+      await waitFor(() => expect(inspectedId()).toBe("stage-1"));
+      await waitFor(() =>
+        expect(screen.getByTestId("flow-inspector").contains(document.activeElement)).toBe(true),
+      );
+    },
+  );
+
+  it("says when there is nothing to fix", async () => {
+    atWidth(1440);
+    const approvalOnly = { ...spec, stages: [{ ...spec.stages[1], after: undefined }] };
+    render(<FlowEditor initial={editorDraftFromSpec(approvalOnly, null)} />, { wrapper });
+    expect(screen.getByRole("button", { name: "Nothing to fix" })).toBeTruthy();
+  });
+});
+
+describe("focusFieldIn", () => {
+  it("focuses the field with the key, or the inspector itself", () => {
+    document.body.innerHTML = `
+      <section id="root" tabindex="-1">
+        <label data-field-key="agent">Agent <select aria-label="Agent"><option>a</option></select></label>
+        <input data-field-key="instruction" aria-label="Instruction" />
+      </section>`;
+    const root = document.getElementById("root")!;
+    focusFieldIn(root, "instruction");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Instruction");
+    // A wrapper with the key: its first control.
+    focusFieldIn(root, "agent");
+    expect(document.activeElement?.tagName).toBe("SELECT");
+    // A key nobody has yet, or none: the inspector.
+    focusFieldIn(root, "nope");
+    expect(document.activeElement).toBe(root);
+    focusFieldIn(root, undefined);
+    expect(document.activeElement).toBe(root);
+  });
+});
+
+describe("The inspector width", () => {
+  it("reads the kept width in rem within 22 to 40, else 26", () => {
+    expect(readInspectorWidth()).toBe(26);
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "30");
+    expect(readInspectorWidth()).toBe(30);
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "10");
+    expect(readInspectorWidth()).toBe(22);
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "99");
+    expect(readInspectorWidth()).toBe(40);
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, "wide");
+    expect(readInspectorWidth()).toBe(26);
+  });
+
+  it("keeps a dragged width in rem, and none that was never laid out", () => {
+    saveInspectorWidth(480);
+    expect(window.localStorage.getItem(INSPECTOR_WIDTH_KEY)).toBe("30");
+    saveInspectorWidth(0);
+    expect(window.localStorage.getItem(INSPECTOR_WIDTH_KEY)).toBe("30");
+  });
+});
+
+describe("revealViewport", () => {
+  const size = { width: 1000, height: 600 };
+  const box = { x: 100, y: 100, width: 240, height: 96 };
+
+  it("leaves a readable view that shows the stage alone", () => {
+    expect(revealViewport({ x: 0, y: 0, zoom: 1 }, size, box)).toBeNull();
+    expect(revealViewport({ x: 0, y: 0, zoom: 1.5 }, size, box)).toBeNull();
+  });
+
+  it("zooms in to a readable zoom around the stage", () => {
+    const next = revealViewport({ x: 0, y: 0, zoom: 0.5 }, size, box)!;
+    expect(next.zoom).toBe(MIN_READABLE_ZOOM);
+    // The stage's middle is the view's.
+    expect(next.x + (box.x + box.width / 2) * next.zoom).toBeCloseTo(size.width / 2);
+    expect(next.y + (box.y + box.height / 2) * next.zoom).toBeCloseTo(size.height / 2);
+  });
+
+  it("brings a stage out of view into it at the same zoom", () => {
+    const next = revealViewport({ x: 0, y: 0, zoom: 1.2 }, size, { ...box, x: 2000 })!;
+    expect(next.zoom).toBe(1.2);
+    expect(next.x + (2000 + box.width / 2) * 1.2).toBeCloseTo(size.width / 2);
+  });
+});

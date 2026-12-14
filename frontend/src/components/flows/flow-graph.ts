@@ -76,6 +76,41 @@ export type DisconnectNotice = "repeat_removed";
 export const NODE_WIDTH = 240;
 export const NODE_HEIGHT = 96;
 
+/** The zoom below which a stage's text is too small to read: a new stage,
+ *  a stage a problem points at and a flow opened that fits all show at
+ *  this zoom or closer. */
+export const MIN_READABLE_ZOOM = 0.9;
+
+export interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+/** The view that shows `box` (a stage, in flow coordinates) readably in a
+ *  pane of `size`: centred on it, at `MIN_READABLE_ZOOM` or closer. Null
+ *  when the current view does that already, so nothing jumps. */
+export function revealViewport(
+  view: Viewport,
+  size: { width: number; height: number },
+  box: { x: number; y: number; width: number; height: number },
+): Viewport | null {
+  const left = view.x + box.x * view.zoom;
+  const top = view.y + box.y * view.zoom;
+  const inView =
+    left >= 0 &&
+    top >= 0 &&
+    left + box.width * view.zoom <= size.width &&
+    top + box.height * view.zoom <= size.height;
+  if (view.zoom >= MIN_READABLE_ZOOM && inView) return null;
+  const zoom = Math.max(view.zoom, MIN_READABLE_ZOOM);
+  return {
+    x: size.width / 2 - (box.x + box.width / 2) * zoom,
+    y: size.height / 2 - (box.y + box.height / 2) * zoom,
+    zoom,
+  };
+}
+
 /** The one funnel every draft change goes through, the canvas's and the
  *  inspector's (a rename, a kind change, a join): it ends in `topoSort`, so
  *  `publishedAfter`'s earlier-stages rule keeps every edge by id. */

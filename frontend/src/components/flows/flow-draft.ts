@@ -183,8 +183,8 @@ function blankStage(key: string, id: string): StageDraft {
 }
 
 /** What the stage is called on screen: its title, or its id without one. */
-export function displayName(stage: StageDraft): string {
-  return stage.title.trim() || stage.id;
+export function displayName(stage: { id: string; title?: string | null }): string {
+  return stage.title?.trim() || stage.id;
 }
 
 const SPELLED_OUT: Record<string, string> = { ä: "ae", ö: "oe", ü: "ue", ß: "ss" };
@@ -676,6 +676,9 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
  *  belongs to, null for the flow's own fields. */
 export interface FlowProblem {
   stageKey: string | null;
+  /** The field of the stage (or of the flow) to fix, as the inspector marks
+   *  it with `data-field-key`; absent where the problem is the stage's. */
+  fieldKey?: string;
   message: string;
 }
 

@@ -1,0 +1,146 @@
+// Where the editor's inspector lives, by screen width (`useEditorLayout`):
+// a panel beside the canvas that the person can widen or narrow (22 to 40
+// rem, kept in this browser), a drawer over the canvas from the right, or a
+// sheet from the bottom. Drawer and sheet are modal: they hold the focus,
+// and Escape closes them (before it deselects anything, as the editor's own
+// Escape only gets keys from outside a dialog).
+
+import { X } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+
+import {
+  INSPECTOR_MAX_REM,
+  INSPECTOR_MIN_REM,
+  readInspectorWidth,
+  saveInspectorWidth,
+} from "@/components/flows/inspector/inspector-width";
+import type { EditorLayout } from "@/components/flows/use-editor-layout";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+export function InspectorContainer({
+  layout,
+  open,
+  onClose,
+  closable,
+  icon,
+  title,
+  detail,
+  canvas,
+  children,
+}: {
+  layout: EditorLayout;
+  /** Whether the drawer or sheet is open; the panel is always there. */
+  open: boolean;
+  /** ✕, Escape or a click outside: close the drawer or sheet, or (panel)
+   *  let go of the selection. */
+  onClose: () => void;
+  /** Whether the panel shows something to close (a selection). */
+  closable: boolean;
+  icon?: ReactNode;
+  /** What the inspector shows: the stage's name, or the flow. */
+  title: string;
+  /** Beside the title: the stage's kind. */
+  detail?: string;
+  canvas: ReactNode;
+  children: ReactNode;
+}) {
+  const t = useT();
+  // Read once: a drag afterwards moves the panel, not this.
+  const [width] = useState(readInspectorWidth);
+  const dragged = useRef(0);
+  const modal = layout !== "panel";
+
+  const header = (
+    <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+      {icon}
+      {modal ? (
+        <SheetTitle className="min-w-0 truncate text-sm font-medium">{title}</SheetTitle>
+      ) : (
+        <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
+      )}
+      {detail && (
+        <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+          {detail}
+        </span>
+      )}
+      {(modal || closable) && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("Close the inspector", "Inspektor schließen")}
+          className="ml-auto shrink-0 rounded-md p-1 text-muted-foreground transition hover:bg-muted/40 hover:text-foreground"
+        >
+          <X className="h-4 w-4" aria-hidden />
+        </button>
+      )}
+    </div>
+  );
+  const body = <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>;
+
+  if (!modal) {
+    return (
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="min-w-0 flex-1"
+        onLayoutChanged={() => saveInspectorWidth(dragged.current)}
+      >
+        <ResizablePanel id="canvas" minSize="20rem" className="h-full min-w-0">
+          {canvas}
+        </ResizablePanel>
+        <ResizableHandle
+          withHandle
+          aria-label={t("Resize the inspector", "Breite des Inspektors ändern")}
+        />
+        <ResizablePanel
+          id="inspector"
+          defaultSize={`${width}rem`}
+          minSize={`${INSPECTOR_MIN_REM}rem`}
+          maxSize={`${INSPECTOR_MAX_REM}rem`}
+          groupResizeBehavior="preserve-pixel-size"
+          onResize={(size) => {
+            dragged.current = size.inPixels;
+          }}
+          className="h-full"
+        >
+          <aside
+            data-testid="flow-inspector-container"
+            data-form="panel"
+            data-flow-inspector=""
+            className="flex h-full min-w-0 flex-col bg-panel"
+          >
+            {header}
+            {body}
+          </aside>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    );
+  }
+
+  return (
+    <>
+      {canvas}
+      <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
+        <SheetContent
+          side={layout === "drawer" ? "right" : "bottom"}
+          hideClose
+          aria-describedby={undefined}
+          data-testid="flow-inspector-container"
+          data-form={layout}
+          data-flow-inspector=""
+          className={cn(
+            "flex flex-col gap-0 bg-panel p-0",
+            layout === "drawer"
+              ? "w-[min(26rem,90vw)] sm:max-w-none"
+              : "max-h-[75dvh] min-h-[40dvh]",
+          )}
+        >
+          {header}
+          {body}
+        </SheetContent>
+      </Sheet>
+    </>
+  );
+}

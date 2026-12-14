@@ -110,6 +110,13 @@ function edit(props: Props = {}, initial: EditorDraft = opened()) {
 
 const publishButton = (root: HTMLElement = document.body) =>
   within(root).getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
+/** The problems list: the count beside Publish opens it. */
+function problemsList(): HTMLElement {
+  const open = screen.queryByTestId("flow-problems");
+  if (open) return open;
+  fireEvent.click(document.getElementById("flow-problems")!);
+  return screen.getByTestId("flow-problems");
+}
 const inspector = (root: HTMLElement = document.body) => within(root).getByTestId("flow-inspector");
 const field = (label: string, root?: HTMLElement) =>
   within(inspector(root)).getByLabelText(label) as HTMLInputElement;
@@ -170,8 +177,8 @@ describe("Publishing from the editor", () => {
     edit({}, initial);
     await node("order");
     expect(publishButton().disabled).toBe(true);
-    expect(publishButton().textContent).toContain("Publish (1 to fix)");
-    expect(within(screen.getByTestId("flow-problems")).getByText(/Stage 2/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "1 to fix before publishing" })).toBeTruthy();
+    expect(within(problemsList()).getByText(/Stage 2/)).toBeTruthy();
     fireEvent.click(publishButton());
     expect(api.post).not.toHaveBeenCalled();
   });
@@ -262,7 +269,7 @@ describe("Publishing from the editor", () => {
     fireEvent.keyDown(document.body, { key: "Delete" });
     await waitFor(() => expect(screen.queryByTestId("graph-stage-assess")).toBeNull());
     expect(
-      within(screen.getByTestId("flow-problems")).getByText(
+      within(problemsList()).getByText(
         /\{\{stages\.assess\.result\.risk\}\} reads stage 'assess', which does not exist/,
       ),
     ).toBeTruthy();

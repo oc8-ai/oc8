@@ -165,6 +165,22 @@ describe("FlowRunStages", () => {
     expect(within(screen.getByTestId("run-stage-done")).getByText("Approved")).toBeTruthy();
   });
 
+  it("names a stage by its title, and by its id without one", () => {
+    render(
+      <FlowRunStages
+        stages={[
+          stage({ id: "check", kind: "approval", status: "pending", title: "Check the offer" }),
+          stage({ id: "later", kind: "approval", status: "pending" }),
+        ]}
+        agentName={(id) => id}
+      />,
+      { wrapper },
+    );
+    expect(within(screen.getByTestId("run-stage-check")).getByText("Check the offer")).toBeTruthy();
+    expect(within(screen.getByTestId("run-stage-check")).queryByText("check")).toBeNull();
+    expect(within(screen.getByTestId("run-stage-later")).getByText("later")).toBeTruthy();
+  });
+
   it("shows one row per stage with its kind, status, result and error", () => {
     renderStages();
     const rows = screen.getAllByTestId(/^run-stage-/);
