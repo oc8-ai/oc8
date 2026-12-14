@@ -451,7 +451,7 @@ function AgentTile({ agent, isLead }: { agent: Agent; isLead: boolean }) {
           seed={agent.id}
           size={36}
           title={agent.name}
-          className="shadow-[inset_0_0_0_1px_oklch(1_0_0/25%)] transition group-hover:brightness-100 hover:brightness-110"
+          className="transition group-hover:brightness-100 hover:brightness-110"
         />
         {isLead && (
           <Crown

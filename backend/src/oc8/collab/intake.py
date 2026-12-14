@@ -23,15 +23,24 @@ from __future__ import annotations
 
 import logging
 import uuid
+from functools import partial
 
-from sqlalchemy import text
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.runtime.intake import enqueue_run
+from oc8.agents.pause import is_paused
+from oc8.realtime.emit import publish_after_commit, record_activity
+from oc8.runtime.intake import enqueue_run, publish_run
+from oc8.runtime.repository import RunRepository
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
+
+#: `Task.payload` key of a handoff task parked because its lead was paused:
+#: the lead's resume starts exactly these (`start_parked_handoffs`).
+PARKED_FOR_PAUSED_LEAD = "parked_for_paused_lead"
 
 
 def brief(handoff: m.Handoff, type_name: str) -> str:
@@ -93,6 +102,20 @@ async def route_to_team_lead(
     handoff.target_task_id = task.id
     await db.flush()
 
+    if is_paused(lead):
+        # The lead is paused: nothing starts it automatically. The task waits
+        # in the backlog, on the lead's desk: a person may work it, and the
+        # lead's resume starts it (`start_parked_handoffs`, under the same
+        # `handoff:<id>` key as below, so it starts once).
+        await park_for_paused_lead(db, task, lead)
+        logger.info(
+            "handoff %s routed to task %s, but no run started: team lead %s is paused",
+            handoff.id,
+            task.id,
+            lead.id,
+        )
+        return task.id
+
     # `handoff:<id>` rather than the task: a redelivery of the same acceptance
     # must not start the work twice, and the handoff is what was accepted once.
     #
@@ -137,3 +160,114 @@ async def route_to_team_lead(
         "handoff %s routed to team lead %s as task %s", handoff.id, lead.name, task.id
     )
     return task.id
+
+
+async def park_for_paused_lead(db: AsyncSession, task: m.Task, lead: m.Agent) -> None:
+    """Put a handoff's task back in the backlog for its paused lead, marked so
+    the resume starts it (`start_parked_handoffs`) and no other backlog task of
+    the lead's (one a person put back there on purpose). Used when the handoff
+    is routed to a paused lead, and when a pause ends the run it already had
+    (`oc8.runtime.executor`). Flushes only."""
+    task.state = "backlog"
+    task.payload = {**(task.payload or {}), PARKED_FOR_PAUSED_LEAD: True}
+    await db.flush()
+    await record_activity(
+        db,
+        tenant_id=task.tenant_id,
+        agent_id=lead.id,
+        status="info",
+        message=f"{lead.name}: {task.title} waits in the backlog -- the agent is paused",
+    )
+
+
+async def _handoff_run_key(db: AsyncSession, handoff_id: uuid.UUID) -> str:
+    """The idempotency key of the handoff's next run: `handoff:<id>` for its
+    first, `handoff:<id>:resume:<n>` once n runs of it exist (a pause ended
+    the earlier one). Two resumes at once derive the same key, so the unique
+    index lets only one of them start a run."""
+    base = f"handoff:{handoff_id}"
+    count = (
+        await db.execute(
+            select(func.count())
+            .select_from(m.AgentRun)
+            .where(
+                or_(
+                    m.AgentRun.idempotency_key == base,
+                    m.AgentRun.idempotency_key.like(f"{base}:resume:%"),
+                )
+            )
+        )
+    ).scalar_one()
+    return base if count == 0 else f"{base}:resume:{count}"
+
+
+async def start_parked_handoffs(
+    db: AsyncSession, lead: m.Agent, *, continued: set[uuid.UUID] | None = None
+) -> list[uuid.UUID]:
+    """Start the handoffs that waited on `lead`'s desk while it was paused:
+    the backlog tasks `route_to_team_lead` parked (`PARKED_FOR_PAUSED_LEAD`)
+    for an accepted handoff, while `lead` still leads the department. Called
+    on the lead's resume from a pause; the marker is cleared as each starts.
+
+    Runs under the `handoff:<id>` key the routing would have used -- or, when
+    a pause ended the run it had, the next `handoff:<id>:resume:<n>` -- so a
+    second or concurrent resume starts nothing new. A task in `continued`
+    already got a run of the lead on this resume (a kept sub-task result,
+    `runtime.parked_wakeups.resume_parked_work`): it is unparked and starts
+    nothing more. Flushes
+    only -- the caller's transaction is the lifecycle change's -- and publishes
+    each run once that commits. Returns the started runs' ids."""
+    from oc8.tenants.activity import tenant_may_run
+
+    rows = (
+        await db.execute(
+            select(m.Handoff, m.Task)
+            .join(m.Task, m.Task.id == m.Handoff.target_task_id)
+            .join(m.Department, m.Department.id == m.Task.department_id)
+            .where(
+                m.Task.assigned_agent_id == lead.id,
+                m.Task.state == "backlog",
+                m.Task.payload.has_key(PARKED_FOR_PAUSED_LEAD),
+                m.Handoff.status == "accepted",
+                m.Handoff.target_department_id == m.Task.department_id,
+                m.Department.team_lead_agent_id == lead.id,
+            )
+            .order_by(m.Handoff.created_at)
+        )
+    ).all()
+    if not rows or not await tenant_may_run(lead.tenant_id):
+        return []
+    started: list[uuid.UUID] = []
+    repo = RunRepository(db)
+    for handoff, task in rows:
+        task.payload = {k: v for k, v in task.payload.items() if k != PARKED_FOR_PAUSED_LEAD}
+        if continued and task.id in continued:
+            task.state = "in_progress"
+            logger.info(
+                "handoff %s: task %s continues with a kept sub-task result; no second run",
+                handoff.id,
+                task.id,
+            )
+            continue
+        handoff_type = await db.get(m.HandoffType, handoff.handoff_type_id)
+        type_name = handoff_type.name if handoff_type is not None else "Handoff"
+        try:
+            async with db.begin_nested():
+                run = await repo.create(
+                    tenant_id=lead.tenant_id,
+                    agent_id=lead.id,
+                    context={"task": brief(handoff, type_name)},
+                    source="handoff",
+                    idempotency_key=await _handoff_run_key(db, handoff.id),
+                    task_id=task.id,
+                )
+        except IntegrityError:
+            # Already has its run: nothing to start twice.
+            continue
+        task.state = "in_progress"
+        run_id, tenant_id = run.id, run.tenant_id
+        publish_after_commit(db, partial(publish_run, run_id=run_id, tenant_id=tenant_id))
+        started.append(run_id)
+        logger.info("handoff %s started on the resume of team lead %s", handoff.id, lead.id)
+    await db.flush()
+    return started

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
@@ -2437,14 +2437,16 @@ async def test_parking_a_run_keeps_a_session_id_committed_mid_request(
         agent_id, run_id, _t = await _seed(db, tenant)
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        # Pre-cached routes, so the only run-row write this request makes is
-        # the park marker itself: `_remember_routes` would otherwise lock the
-        # row before the interleaved session could commit.
+        # Pre-cached routes (every key `_routes` requires, gate specs
+        # included), so the only run-row write this request makes is the park
+        # marker itself: `_remember_routes` would otherwise lock the row before
+        # the interleaved session could commit.
         run.context = {
             **run.context,
             "tool_routes": {"create_record": ["odoo", "create_record"]},
             "tool_file_arguments": {},
             "tool_file_connections": ["odoo"],
+            "tool_gate_specs": {},
         }
 
     interleaved = False
@@ -2456,6 +2458,11 @@ async def test_parking_a_run_keeps_a_session_id_committed_mid_request(
         if not interleaved:
             interleaved = True
             async with app_session(tenant) as plugin_db:
+                # If this request has already written the run row (a stale
+                # cached-routes fixture makes `_routes` list and remember them),
+                # this write waits on the request's own open transaction for
+                # ever. Fail instead of hanging the suite.
+                await plugin_db.execute(text("SET LOCAL lock_timeout = '5s'"))
                 plugin_run = await plugin_db.get(m.AgentRun, run_id)
                 assert plugin_run is not None
                 await set_session_id(plugin_db, plugin_run, "claude_code_runtime", "sess-live")
