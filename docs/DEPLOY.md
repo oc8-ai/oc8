@@ -1058,6 +1058,15 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.70.3:** guardrail follow-ups. **No migration**, no new
+  environment variables. The per-agent setup-read budget (20 reads a minute)
+  is now shared by every API process through Redis; if Redis is unreachable,
+  each process falls back to a budget of its own, still limited. A retest of
+  a record rule whose record type comes from each call ("Datensatz-Art") can
+  name the record type to test on, and such a rule then applies only to the
+  record types it was tested on: a call on any other type is held as doubt,
+  with no read. A 429 on a setup read names the real wait (`Retry-After`,
+  now exposed through CORS). The Helm chart is 0.23.1, `appVersion` 0.70.3.
 - **Upgrading to 0.70.1:** fixes only. **No migration**, no new environment
   variables. Deciding a flow's approval card in My work no longer warns that an
   agent run could not be resumed (`resumed` is now `null` on a decision that
