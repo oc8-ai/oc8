@@ -28,6 +28,22 @@ describe("AgentAvatar", () => {
     expect(img?.getAttribute("aria-hidden")).toBe("true");
     expect(img?.alt).toBe("");
   });
+
+  it("clips a circle avatar round so a ring or shadow follows the picture, not its square box", () => {
+    const { container } = render(
+      <AgentAvatar seed="agent-1" size={36} title="Nova" className="ring-2" />,
+    );
+    expect(container.querySelector("img")?.className).toContain("rounded-full");
+  });
+
+  it("clips a squircle avatar to its rounded square", () => {
+    const { container } = render(
+      <AgentAvatar seed="agent-1" size={36} title="Nova" background="squircle" />,
+    );
+    const cls = container.querySelector("img")?.className ?? "";
+    expect(cls).not.toContain("rounded-full");
+    expect(cls).toMatch(/rounded-\[/);
+  });
 });
 
 describe("hueFromOklch", () => {
