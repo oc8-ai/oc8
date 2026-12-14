@@ -201,3 +201,109 @@ async def test_publish_refuses_new_agent_refs(app_session: AppSessionFactory) ->
         refused = await client.post("/api/v1/flows", json={"spec": spec}, headers=_h(world, "root"))
     assert refused.status_code == 400, refused.text
     assert "new:rater" in refused.text
+
+
+async def test_a_new_agent_in_a_new_department_needs_department_manage(
+    app_session: AppSessionFactory,
+) -> None:
+    """A placeholder whose department the solution creates (`newdept:<key>`):
+    only who may create departments and agents outside any seat reaches it."""
+    world = await _world(app_session)
+    spec = _spec(world, _agent_stage("rate", "new:rater"))  # type: ignore[arg-type]
+    extra: dict[str, uuid.UUID | str] = {"rater": "newdept:ops"}
+    assert await _validate(app_session, world, spec, extra_agents=extra) == []
+    issues = await _validate(app_session, world, spec, subject="anna", extra_agents=extra)
+    assert [(i.code, i.stage_id, i.ref) for i in issues] == [
+        ("agent_not_startable", "rate", "new:rater")
+    ]
+
+
+async def test_a_malformed_placeholder_department_is_an_issue(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    spec = _spec(world, _agent_stage("rate", "new:rater"))  # type: ignore[arg-type]
+    issues = await _validate(app_session, world, spec, extra_agents={"rater": "ops"})
+    assert [(i.code, i.ref) for i in issues] == [("agent_not_startable", "new:rater")]
+
+
+@pytest.mark.parametrize("where", ["missing", "archived", "personal"])
+async def test_a_placeholder_in_an_unusable_department_is_an_issue(
+    app_session: AppSessionFactory, where: str
+) -> None:
+    """The department a new agent goes into is checked like an approval
+    stage's: it exists in the tenant, is live, and is nobody's personal one."""
+    world = await _world(app_session)
+    department: uuid.UUID
+    if where == "missing":
+        department = uuid.uuid4()
+    elif where == "personal":
+        department = world.personal
+    else:
+        async with app_session(world.tenant) as db:
+            gone = m.Department(tenant_id=world.tenant, name="Alt", frame={"tools": {}})
+            db.add(gone)
+            await db.flush()
+            from sqlalchemy import func
+
+            gone.deleted_at = func.now()
+            await db.flush()
+            department = gone.id
+    spec = _spec(world, _agent_stage("rate", "new:rater"))  # type: ignore[arg-type]
+    issues = await _validate(app_session, world, spec, extra_agents={"rater": department})
+    assert [(i.code, i.stage_id, i.ref) for i in issues] == [
+        ("agent_not_startable", "rate", "new:rater")
+    ]
+
+
+async def test_no_stand_in_ever_reaches_an_issue(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every stand-in the dry run mints stays inside it: no issue field holds
+    one, and a placeholder's issue names it by `new:<key>`."""
+    from oc8.collab import flow_validation
+
+    minted: list[uuid.UUID] = []
+    real = uuid.uuid4
+
+    def recording() -> uuid.UUID:
+        value = real()
+        minted.append(value)
+        return value
+
+    world = await _world(app_session)
+    monkeypatch.setattr(flow_validation.uuid, "uuid4", recording)
+    broken = _agent_stage("rate", "new:rater")  # type: ignore[arg-type]
+    broken["kind"] = "handoff"
+    cases = [
+        (_spec(world, broken), "operator"),
+        (_spec(world, _agent_stage("rate", "new:rater")), "anna"),  # type: ignore[arg-type]
+        (
+            _spec(
+                world,
+                _agent_stage("rate", "new:rater"),  # type: ignore[arg-type]
+                _agent_stage("again", "new:rater", after="rate.completed"),  # type: ignore[arg-type]
+                _agent_stage("gone", "new:ghost", after="again.completed"),  # type: ignore[arg-type]
+            ),
+            "anna",
+        ),
+    ]
+    seen: list[FlowIssue] = []
+    for spec, who in cases:
+        issues = await _validate(
+            app_session,
+            world,
+            spec,
+            subject="anna" if who == "anna" else "root",
+            extra_agents={"rater": world.department},
+        )
+        assert issues
+        seen += issues
+    assert minted, "the dry run minted no stand-in: the test proves nothing"
+    text = repr(seen)
+    for stand_in in minted:
+        assert str(stand_in) not in text
+        assert stand_in.hex not in text
+    refs = {i.ref for i in seen if i.code == "agent_not_startable"}
+    assert refs == {"new:rater"}
+    assert any(i.ref == "new:ghost" for i in seen)

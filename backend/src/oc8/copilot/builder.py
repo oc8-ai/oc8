@@ -37,8 +37,14 @@ from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz import pdp
 from oc8.authz.authority import Authority, granted_for_member
-from oc8.authz.permissions import AGENT, DEPARTMENT, MANAGE, perm
-from oc8.authz.scope import DecisionActor, DepartmentScope, HumanActor
+from oc8.authz.permissions import DEPARTMENT, MANAGE, perm
+from oc8.authz.scope import (
+    DecisionActor,
+    DepartmentScope,
+    HumanActor,
+    may_create_agent,
+    may_create_department,
+)
 from oc8.boards.lifecycle import lock_live_board
 from oc8.boards.spec import BoardSpecInvalid, parse_board_spec, uses_artifact
 from oc8.chat.model_choice import chat_enabled_model_ids
@@ -100,20 +106,6 @@ BUILDER_KIND: Final = "agent_builder"
 AGENT_BUILDER_ACTION: Final = "copilot.agent_builder"
 OPEN_STATUSES: Final = ("draft", "awaiting_approval")
 PROPOSAL_LIFETIME: Final = dt.timedelta(days=7)
-
-
-def may_create_agent(
-    authority: Authority, scope: DepartmentScope, department_id: uuid.UUID | None
-) -> bool:
-    """The existing agent-write rule (`api.deps.authorize_agent_write`) as a
-    question: tenant-wide `agent:manage`, or the seat's agent_manage toggle in
-    exactly this department. A test pins the two to the same answers."""
-    return perm(AGENT, MANAGE) in authority.tenant_wide or scope.may_manage_agents(department_id)
-
-
-def may_create_department(authority: Authority) -> bool:
-    """POST /departments' own rule: tenant-wide `department:manage`."""
-    return perm(DEPARTMENT, MANAGE) in authority.tenant_wide
 
 
 def may_create_in(authority: Authority, scope: DepartmentScope, steps: list[BuilderStep]) -> bool:

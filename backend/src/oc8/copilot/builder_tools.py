@@ -36,7 +36,7 @@ from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_member, tenant_wide_read
 from oc8.authz.permissions import AGENT as AGENT_RESOURCE
 from oc8.authz.permissions import DEPARTMENT, VIEW, perm
-from oc8.authz.scope import AgentActor
+from oc8.authz.scope import AgentActor, may_create_agent, may_create_department
 from oc8.boards.repo import visible_boards
 from oc8.chat.model_choice import chat_enabled_model_ids
 from oc8.chat.modes import (
@@ -47,11 +47,7 @@ from oc8.chat.modes import (
     mode_refusal,
 )
 from oc8.connections.usable import department_systems, system_tool_scopes
-from oc8.copilot.builder import (
-    create_builder_proposal,
-    may_create_agent,
-    may_create_department,
-)
+from oc8.copilot.builder import create_builder_proposal
 from oc8.copilot.builder_ops import (
     FLAT_FIELDS,
     BuilderInvalid,

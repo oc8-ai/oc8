@@ -14,8 +14,12 @@ agents it has yet to create: `agent_id: "new:<key>"`. `FlowSpec` keeps its
 UUID-typed `agent_id` (a published spec never holds a placeholder), so the dry
 run swaps each placeholder for a stand-in UUID before parsing and swaps it
 back in every message. A declared key (`extra_agents`) counts as reachable
-when the member may create agents in its department; an undeclared one is an
-issue. Publishing passes no `extra_agents`, so it refuses every placeholder.
+when its department is usable (it exists in the tenant, is live and nobody's
+personal one -- the approval stage's rule) and the member may create agents
+there; an undeclared one is an issue. The department may itself be one the
+solution creates (`newdept:<key>`): then only who may create departments and
+agents outside any seat reaches it (`copilot.builder.may_create_in`'s rule).
+Publishing passes no `extra_agents`, so it refuses every placeholder.
 """
 
 from __future__ import annotations
@@ -38,6 +42,8 @@ from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
 #: The prefix of a placeholder agent ref.
 NEW_AGENT_PREFIX = "new:"
+#: The prefix of a placeholder agent's department the solution creates.
+NEW_DEPARTMENT_PREFIX = "newdept:"
 
 INVALID_SPEC = "invalid_spec"
 UNKNOWN_NEW_AGENT = "unknown_new_agent"
@@ -46,6 +52,10 @@ AGENT_NOT_STARTABLE = "agent_not_startable"
 UNKNOWN_HANDOFF_TYPE = "unknown_handoff_type"
 
 _AGENT_BODIES = ("agent", "for_each")
+
+#: Where a placeholder agent will be created: an existing department's id, or
+#: `newdept:<key>` for a department the same solution creates.
+NewAgentDepartment = uuid.UUID | str
 
 
 @dataclass(frozen=True)
@@ -66,12 +76,13 @@ async def validate_flow_spec(
     *,
     principal: Principal,
     member: m.OrgMember | None,
-    extra_agents: Mapping[str, uuid.UUID] | None = None,
+    extra_agents: Mapping[str, NewAgentDepartment] | None = None,
 ) -> list[FlowIssue]:
     """Every reason `POST /flows` would refuse `spec` for `member` (the
     caller's live token in `principal`), before the name and version checks.
     `extra_agents` maps placeholder keys (`new:<key>`) to the department the
-    agent will be created in. Empty when publishing would accept it."""
+    agent will be created in: an existing one's id, or `newdept:<key>` for one
+    the same solution creates. Empty when publishing would accept it."""
     declared = dict(extra_agents or {})
     data, stand_ins, issues = _swap_placeholders(spec, declared)
     try:
@@ -94,7 +105,7 @@ async def validate_flow_spec(
 
 
 def _swap_placeholders(
-    spec: dict[str, Any], declared: Mapping[str, uuid.UUID]
+    spec: dict[str, Any], declared: Mapping[str, NewAgentDepartment]
 ) -> tuple[dict[str, Any], dict[uuid.UUID, str], list[FlowIssue]]:
     """A copy of `spec` with each `new:<key>` agent ref replaced by a stand-in
     UUID (one per key), the stand-ins by key, and an issue for each stage
@@ -154,23 +165,31 @@ async def department_issues(
         if stage.approval is None:
             continue
         dept_id = stage.approval.department_id
-        department = (
-            await db.execute(
-                select(m.Department).where(
-                    m.Department.id == dept_id, m.Department.tenant_id == tenant_id
-                )
-            )
-        ).scalar_one_or_none()
-        if department is None:
-            reason = f"The department {dept_id} does not exist"
-        elif department.deleted_at is not None:
-            reason = f"The department '{department.name}' was archived"
-        elif department.kind == DEPARTMENT_KIND_PERSONAL:
-            reason = f"The department '{department.name}' is a personal department"
-        else:
-            continue
-        issues.append(FlowIssue(DEPARTMENT_UNUSABLE, stage.id, reason, str(dept_id)))
+        reason = await _department_refusal(db, dept_id, tenant_id)
+        if reason is not None:
+            issues.append(FlowIssue(DEPARTMENT_UNUSABLE, stage.id, reason, str(dept_id)))
     return issues
+
+
+async def _department_refusal(
+    db: AsyncSession, dept_id: uuid.UUID, tenant_id: uuid.UUID
+) -> str | None:
+    """Why a flow cannot use the department `dept_id`: it does not exist in
+    the tenant, was archived, or is somebody's personal department."""
+    department = (
+        await db.execute(
+            select(m.Department).where(
+                m.Department.id == dept_id, m.Department.tenant_id == tenant_id
+            )
+        )
+    ).scalar_one_or_none()
+    if department is None:
+        return f"The department {dept_id} does not exist"
+    if department.deleted_at is not None:
+        return f"The department '{department.name}' was archived"
+    if department.kind == DEPARTMENT_KIND_PERSONAL:
+        return f"The department '{department.name}' is a personal department"
+    return None
 
 
 async def agent_issues(
@@ -179,7 +198,7 @@ async def agent_issues(
     *,
     principal: Principal,
     member: m.OrgMember | None,
-    new_agents: Mapping[uuid.UUID, tuple[str, uuid.UUID]] | None = None,
+    new_agents: Mapping[uuid.UUID, tuple[str, NewAgentDepartment]] | None = None,
     unknown: frozenset[uuid.UUID] = frozenset(),
 ) -> list[FlowIssue]:
     """One issue per agent of the spec's agent and for-each stages that
@@ -216,17 +235,33 @@ async def _new_agent_refusal(
     member: m.OrgMember,
     principal: Principal,
     ref: str,
-    department_id: uuid.UUID,
+    department: NewAgentDepartment,
 ) -> list[str]:
-    """Why `member` may not create the agent `ref` in `department_id`: the
-    builder's own agent-write rule, on the member's live token role."""
+    """Why `member` may not create the agent `ref` where it goes: a department
+    that is not usable, or the builder's own agent-write rule on the member's
+    live token role -- in a department the solution creates, the right to
+    create departments and agents outside any seat (`may_create_in`)."""
     from oc8.authz.authority import authority_for_member
-    from oc8.authz.scope import scope_for_member
-    from oc8.copilot.builder import may_create_agent
+    from oc8.authz.scope import may_create_agent, may_create_department, scope_for_member
 
+    department_id: uuid.UUID | None = None
+    if isinstance(department, uuid.UUID):
+        reason = await _department_refusal(db, department, principal.tenant_id)
+        if reason is not None:
+            return [f"The agent '{ref}' cannot be created there: {reason}"]
+        department_id = department
+    elif not (
+        department.startswith(NEW_DEPARTMENT_PREFIX)
+        and department.removeprefix(NEW_DEPARTMENT_PREFIX)
+    ):
+        return [f"The agent '{ref}' names no department it could be created in"]
     authority = await authority_for_member(db, member, token_role=principal.role)
     scope = await scope_for_member(db, member, token_role=principal.role)
-    if may_create_agent(authority, scope, department_id):
+    if department_id is None:
+        allowed = may_create_department(authority) and may_create_agent(authority, scope, None)
+    else:
+        allowed = may_create_agent(authority, scope, department_id)
+    if allowed:
         return []
     return [f"You may not create the agent '{ref}' in its department"]
 
