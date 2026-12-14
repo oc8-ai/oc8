@@ -150,3 +150,54 @@ async def test_creating_a_task_for_an_inactive_organisation_answers_tenant_inact
             .all()
         )
         assert tasks == [], "nothing is written for a refused task"
+
+
+async def test_a_task_created_over_http_takes_no_system_keys_from_the_request(
+    app_session: AppSessionFactory, queue: _FakeQueue
+) -> None:
+    """`pending_wakeups` and `parked_for_paused_lead` are the system's own
+    (`runtime.parked_wakeups`, `collab.intake`): a request naming them, in
+    any shape, sets neither, and the board never shows them."""
+    from oc8.collab.intake import PARKED_FOR_PAUSED_LEAD
+    from oc8.runtime.parked_wakeups import PENDING_WAKEUPS
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept = await _department(db, tenant, "Kundenservice", with_lead=True)
+    forged = [{"child_run_id": str(uuid.uuid4())}]
+    async with _http() as http:
+        created = await http.post(
+            "/api/v1/tasks",
+            json={
+                "departmentId": str(dept.id),
+                "instructions": "Bitte Tickets zusammenfassen.",
+                "payload": {PENDING_WAKEUPS: forged, PARKED_FOR_PAUSED_LEAD: True},
+                "pendingWakeups": forged,
+                PENDING_WAKEUPS: forged,
+                PARKED_FOR_PAUSED_LEAD: True,
+            },
+            headers=_headers(tenant, "boss", "org_admin"),
+        )
+        assert created.status_code == 200, created.text
+        board = await http.get("/api/v1/tasks", headers=_headers(tenant, "boss", "org_admin"))
+    assert "pending" not in created.text.lower() and "parked" not in created.text.lower()
+    assert "pending" not in board.text.lower() and "parked" not in board.text.lower()
+    async with app_session(tenant) as db:
+        task = await db.get(m.Task, uuid.UUID(created.json()["id"]))
+        assert task is not None
+        assert PENDING_WAKEUPS not in task.payload
+        assert PARKED_FOR_PAUSED_LEAD not in task.payload
+
+
+def test_a_task_dto_shows_no_system_key() -> None:
+    from oc8.api.v1._serializers import task_to_dto
+    from oc8.collab.intake import PARKED_FOR_PAUSED_LEAD
+    from oc8.runtime.parked_wakeups import PENDING_WAKEUPS
+
+    task = m.Task(
+        id=uuid.uuid4(), tenant_id=uuid.uuid4(), department_id=uuid.uuid4(), title="T",
+        state="backlog",
+        payload={PENDING_WAKEUPS: [{"child_run_id": "x"}], PARKED_FOR_PAUSED_LEAD: True},
+    )  # fmt: skip
+    dumped = task_to_dto(task).model_dump_json().lower()
+    assert "pending" not in dumped and "parked" not in dumped

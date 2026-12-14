@@ -25,6 +25,7 @@ from oc8.api.deps import DbSession, require_departmental
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.runtime.cancellation import stop_fields, stop_requests
 from oc8.runtime.run_inputs import (
     CANCELLED_STEP,
     ConsumedInput,
@@ -39,7 +40,7 @@ from oc8.runtime.run_inputs import (
 )
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.schemas.dto import RunInputDTO, RunSteeringDTO
-from oc8.schemas.requests import EditRunInputRequest, RunInputRequest
+from oc8.schemas.requests import EditRunInputRequest, RunInputRequest, StopRunRequest
 
 router = APIRouter()
 
@@ -78,7 +79,11 @@ async def _accepts(db: DbSession, run: m.AgentRun) -> bool:
 
 
 def _is_terminal(run: m.AgentRun) -> bool:
-    return RunState(run.state) in TERMINAL
+    return _is_terminal_state(run.state)
+
+
+def _is_terminal_state(state: str) -> bool:
+    return RunState(state) in TERMINAL
 
 
 def input_dto(row: m.RunInput, author_name: str) -> RunInputDTO:
@@ -199,14 +204,42 @@ async def cancel_input(
 
 @router.post("/runs/{run_id}/stop", status_code=status.HTTP_202_ACCEPTED)
 async def stop_run(
-    request: Request, run_id: uuid.UUID, db: DbSession, actor: _Actor
-) -> dict[str, str]:
+    request: Request,
+    run_id: uuid.UUID,
+    db: DbSession,
+    actor: _Actor,
+    body: StopRunRequest | None = None,
+) -> dict[str, str | bool | None]:
     """Cooperative, like the admin cancel: the run stops at its next step
-    boundary, so the answer is the run's CURRENT state, not `interrupted`."""
+    boundary, so the answer is the run's CURRENT state, not `interrupted`,
+    and `stopping` says it is still on its way there (`Wird gestoppt …`).
+    A run waiting for input is woken and ends on its next start.
+
+    `force` (`Stopp erzwingen`, the same permission as the stop): the call in
+    flight is aborted by whichever executor owns the run; a run nothing owns
+    any more ends here, at once (`stopping` false)."""
     run = await _steerable(request, run_id, db, actor)
     if _is_terminal(run):
         raise HTTPException(status.HTTP_409_CONFLICT, "run has already finished")
+    await request_stop(
+        db,
+        run=run,
+        actor_member_id=actor.member.id,
+        principal=actor.principal,
+        force=body is not None and body.force,
+    )
+    # Read back under this transaction's tenant binding: a parked run was
+    # re-queued, an ownerless forced one ended.
+    await db.refresh(run)
     state = run.state
-    await request_stop(db, run=run, actor_member_id=actor.member.id, principal=actor.principal)
+    stopping = not _is_terminal_state(state)
+    # When the stop was first asked: the force offer counts from then.
+    stop = (await stop_requests(db, [run.id])).get(run.id) if stopping else None
     await db.commit()
-    return {"state": state}
+    fields = stop_fields(stop)
+    return {
+        "state": state,
+        "stopping": stopping,
+        "stopRequestedAt": fields["stop_requested_at"],
+        "forceRequested": fields["force_requested"],
+    }

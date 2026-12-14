@@ -106,6 +106,11 @@ describe("AgentToolAccessPanel", () => {
     integrations.mockReturnValue({ data: [] });
   });
 
+  it("says a change of account takes effect at once (not part of a version)", () => {
+    renderPanel();
+    expect(screen.getByText("Wirkt sofort")).toBeInTheDocument();
+  });
+
   it("shows only the agent's enabled tools, with the schedule hint", async () => {
     renderPanel();
     expect(await screen.findByLabelText("Zugang für Microsoft 365")).toBeInTheDocument();

@@ -182,6 +182,9 @@ msgstr ""
 msgid "/summarise this conversation"
 msgstr ""
 
+msgid "→ chat with it directly"
+msgstr ""
+
 msgid "→ From now on on its own up to {v}, above that with approval?"
 msgstr ""
 
@@ -413,6 +416,9 @@ msgstr ""
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr ""
 
+msgid "Abort the call in flight and end the run now"
+msgstr ""
+
 msgid "Accept"
 msgstr ""
 
@@ -474,6 +480,15 @@ msgid "Active agents"
 msgstr ""
 
 msgid "Active credential"
+msgstr ""
+
+msgid "Active: schedule"
+msgstr ""
+
+msgid "Active: schedule + webhook"
+msgstr ""
+
+msgid "Active: webhook"
 msgstr ""
 
 msgid "Activity"
@@ -669,6 +684,9 @@ msgid "Agent hired, but the webhook could not be created"
 msgstr ""
 
 msgid "agent identity"
+msgstr ""
+
+msgid "Agent is paused — automatic starts are off"
 msgstr ""
 
 msgid "Agent not found, or you don't have access."
@@ -891,6 +909,9 @@ msgid "and"
 msgstr ""
 
 msgid "another agent"
+msgstr ""
+
+msgid "Another automatic start"
 msgstr ""
 
 msgid "another condition"
@@ -1433,6 +1454,9 @@ msgstr ""
 msgid "Block publishing"
 msgstr ""
 
+msgid "blocked"
+msgstr ""
+
 msgid "Browse content →"
 msgstr ""
 
@@ -1515,9 +1539,6 @@ msgid "cancelled"
 msgstr ""
 
 msgid "Cancelled"
-msgstr ""
-
-msgid "Cancelling…"
 msgstr ""
 
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
@@ -1623,6 +1644,9 @@ msgid "chat"
 msgstr ""
 
 msgid "Chat"
+msgstr ""
+
+msgid "Chat directly"
 msgstr ""
 
 msgid "Chat files the code can read (read-only, in its working folder)"
@@ -1862,6 +1886,9 @@ msgstr ""
 msgid "Complexity router — picks among the tier models you configure (fast / balanced / strong)."
 msgstr ""
 
+msgid "Con"
+msgstr ""
+
 msgid "Condense this conversation into a decision record."
 msgstr ""
 
@@ -2039,6 +2066,9 @@ msgstr ""
 msgid "Continue to export"
 msgstr ""
 
+msgid "Continuous"
+msgstr ""
+
 msgid "Contract binding removed"
 msgstr ""
 
@@ -2064,6 +2094,9 @@ msgid "Copy answer"
 msgstr ""
 
 msgid "Copy code"
+msgstr ""
+
+msgid "Copy document"
 msgstr ""
 
 msgid "Copy link"
@@ -2465,6 +2498,9 @@ msgstr ""
 msgid "Couldn't discard the lesson"
 msgstr ""
 
+msgid "Couldn't force the stop"
+msgstr ""
+
 msgid "Couldn't grant access"
 msgstr ""
 
@@ -2483,6 +2519,9 @@ msgstr ""
 msgid "Couldn't mark the notification as read"
 msgstr ""
 
+msgid "Couldn't pause the agent"
+msgstr ""
+
 msgid "Couldn't publish"
 msgstr ""
 
@@ -2490,6 +2529,9 @@ msgid "Couldn't reach the copilot"
 msgstr ""
 
 msgid "Couldn't refresh"
+msgstr ""
+
+msgid "Couldn't remove schedule"
 msgstr ""
 
 msgid "Couldn't remove skill"
@@ -2511,6 +2553,9 @@ msgid "Couldn't reset runtime"
 msgstr ""
 
 msgid "Couldn't restore memory"
+msgstr ""
+
+msgid "Couldn't resume the agent"
 msgstr ""
 
 msgid "Couldn't revoke"
@@ -2553,6 +2598,18 @@ msgid "Couldn't start run"
 msgstr ""
 
 msgid "Couldn't start the tests"
+msgstr ""
+
+msgid "Couldn't switch the schedule off"
+msgstr ""
+
+msgid "Couldn't switch the schedule on"
+msgstr ""
+
+msgid "Couldn't switch the webhook off"
+msgstr ""
+
+msgid "Couldn't switch the webhook on"
 msgstr ""
 
 msgid "Couldn't turn the skill off"
@@ -3102,6 +3159,9 @@ msgid "Display name (optional)"
 msgstr ""
 
 msgid "Do a first test run and tell me briefly what you did."
+msgstr ""
+
+msgid "Document"
 msgstr ""
 
 msgid "Documents"
@@ -3758,6 +3818,9 @@ msgstr ""
 msgid "For the whole team"
 msgstr ""
 
+msgid "Force stop"
+msgstr ""
+
 msgid "Forgot password?"
 msgstr ""
 
@@ -4100,6 +4163,9 @@ msgstr ""
 msgid "Image"
 msgstr ""
 
+msgid "Image not available."
+msgstr ""
+
 msgid "Import"
 msgstr ""
 
@@ -4307,6 +4373,9 @@ msgstr ""
 msgid "Keep an eye on something for me"
 msgstr ""
 
+msgid "Keep both"
+msgstr ""
+
 msgid "Keep it"
 msgstr ""
 
@@ -4446,6 +4515,9 @@ msgid "Lessons about approvals, checks or limits only take effect once you accep
 msgstr ""
 
 msgid "Let members have a personal department"
+msgstr ""
+
+msgid "Let schedules and triggers start it again"
 msgstr ""
 
 msgid "Let the copilot draft this from a rough description"
@@ -4808,6 +4880,9 @@ msgstr ""
 msgid "Model pricing"
 msgstr ""
 
+msgid "Model settings"
+msgstr ""
+
 msgid "Model tag"
 msgstr ""
 
@@ -5130,6 +5205,9 @@ msgid "No approval-channel capa is installed and enabled yet."
 msgstr ""
 
 msgid "No audit events for this filter."
+msgstr ""
+
+msgid "No automatic start"
 msgstr ""
 
 msgid "No batch runs yet."
@@ -5639,6 +5717,9 @@ msgstr ""
 msgid "Nothing on either side."
 msgstr ""
 
+msgid "Nothing starts it automatically now. You can still chat with it."
+msgstr ""
+
 msgid "Nothing ticked: the stage starts with the run."
 msgstr ""
 
@@ -5870,6 +5951,9 @@ msgstr ""
 msgid "Only: {tools}"
 msgstr ""
 
+msgid "open"
+msgstr ""
+
 msgid "Open"
 msgstr ""
 
@@ -5877,6 +5961,9 @@ msgid "Open approvals"
 msgstr ""
 
 msgid "Open batch"
+msgstr ""
+
+msgid "Open full view"
 msgstr ""
 
 msgid "Open guardrails →"
@@ -6000,6 +6087,9 @@ msgid "Outbound mail — password reset, email confirmation — is sent through 
 msgstr ""
 
 msgid "Outcome"
+msgstr ""
+
+msgid "Outcomes"
 msgstr ""
 
 msgid "Output"
@@ -6179,6 +6269,9 @@ msgstr ""
 msgid "Permission"
 msgstr ""
 
+msgid "Permissions"
+msgstr ""
+
 msgid "permissions unreadable"
 msgstr ""
 
@@ -6278,6 +6371,9 @@ msgstr ""
 msgid "Plugin setup failed."
 msgstr ""
 
+msgid "Point at"
+msgstr ""
+
 msgid "Preference router"
 msgstr ""
 
@@ -6339,6 +6435,9 @@ msgid "Previous version"
 msgstr ""
 
 msgid "Price updated"
+msgstr ""
+
+msgid "Pro"
 msgstr ""
 
 msgid "Problems"
@@ -6729,6 +6828,9 @@ msgid "Remove provider"
 msgstr ""
 
 msgid "Remove provider?"
+msgstr ""
+
+msgid "Remove schedule"
 msgstr ""
 
 msgid "Remove seat"
@@ -7131,6 +7233,18 @@ msgid "Schedule"
 msgstr ""
 
 msgid "Schedule / trigger"
+msgstr ""
+
+msgid "Schedule active"
+msgstr ""
+
+msgid "Schedule is off"
+msgstr ""
+
+msgid "Schedule is on"
+msgstr ""
+
+msgid "Schedule removed"
 msgstr ""
 
 msgid "Schedule set"
@@ -7622,6 +7736,9 @@ msgstr ""
 msgid "site user without directory id"
 msgstr ""
 
+msgid "Skill"
+msgstr ""
+
 msgid "Skill assigned"
 msgstr ""
 
@@ -7862,6 +7979,9 @@ msgstr ""
 msgid "Stop and send"
 msgstr ""
 
+msgid "Stop automatic starts"
+msgstr ""
+
 msgid "Stop counting"
 msgstr ""
 
@@ -7884,6 +8004,9 @@ msgid "Stopped."
 msgstr ""
 
 msgid "Stopped. Nothing more was done in this turn."
+msgstr ""
+
+msgid "Stopping …"
 msgstr ""
 
 msgid "Stopping work does not undo actions already taken."
@@ -7949,10 +8072,16 @@ msgstr ""
 msgid "Switch layout?"
 msgstr ""
 
+msgid "Switch schedule off"
+msgstr ""
+
 msgid "Switch to dark mode"
 msgstr ""
 
 msgid "Switch to light mode"
+msgstr ""
+
+msgid "Switch webhook off"
 msgstr ""
 
 msgid "Switched off"
@@ -7983,6 +8112,15 @@ msgid "Tabs"
 msgstr ""
 
 msgid "Take care of what just arrived."
+msgstr ""
+
+msgid "Takes effect now"
+msgstr ""
+
+msgid "Takes effect now · recorded with the next version"
+msgstr ""
+
+msgid "Takes effect when published"
 msgstr ""
 
 msgid "Takes effect when you publish this version."
@@ -8193,6 +8331,12 @@ msgid "The agent changed since this access was confirmed. Runs that need it fail
 msgstr ""
 
 msgid "The agent does not have this connection"
+msgstr ""
+
+msgid "The agent is paused because of its budget — raise the budget to resume it."
+msgstr ""
+
+msgid "The agent is paused. Resume it to run a batch."
 msgstr ""
 
 msgid "The agent is waiting for your input."
@@ -8750,6 +8894,12 @@ msgstr ""
 msgid "This address is not allowed."
 msgstr ""
 
+msgid "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?"
+msgstr ""
+
+msgid "This agent also starts by webhook. Keep the webhook or switch it off?"
+msgstr ""
+
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
@@ -9168,6 +9318,9 @@ msgid "Time"
 msgstr ""
 
 msgid "Time limit (minutes)"
+msgstr ""
+
+msgid "Time scheduled"
 msgstr ""
 
 msgid "Times in"
@@ -9842,7 +9995,16 @@ msgstr ""
 msgid "Webhook"
 msgstr ""
 
+msgid "Webhook active"
+msgstr ""
+
 msgid "Webhook created"
+msgstr ""
+
+msgid "Webhook is off"
+msgstr ""
+
+msgid "Webhook is on"
 msgstr ""
 
 msgid "Webhook removed"

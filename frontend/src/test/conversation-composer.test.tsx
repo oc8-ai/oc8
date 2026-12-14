@@ -185,13 +185,17 @@ describe("Composer", () => {
     expect(box.value).toBe("/plan ");
   });
 
-  it("addresses an agent with @", () => {
+  it("@ points at something instead of switching the chat (agent-control §7)", () => {
     const onAddressAgent = vi.fn();
     render(<Harness agentItems={[{ id: "a1", label: "Sales" }]} onAddressAgent={onAddressAgent} />);
     const box = screen.getByRole("textbox", { name: /Message/ });
     fireEvent.change(box, { target: { value: "@sa", selectionStart: 3 } });
+    // A knowledge base is `#`'s, not `@`'s (composer-mentions.test.tsx has more).
+    expect(screen.getByRole("listbox", { name: "Point at" })).toHaveTextContent(
+      "Nothing matches that.",
+    );
     fireEvent.keyDown(box, { key: "Enter" });
-    expect(onAddressAgent).toHaveBeenCalledWith("a1");
+    expect(onAddressAgent).not.toHaveBeenCalled();
   });
 
   it("does not stop on Escape when idle and does not edit with text typed", () => {
@@ -261,12 +265,11 @@ describe("Composer", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/text only/);
   });
 
-  it("offers no empty Agents list for @ where the surface has no agents", () => {
+  it("opens no @ picker inside an email address", () => {
     render(<Harness />);
     const box = screen.getByRole("textbox", { name: /Message/ });
-    fireEvent.change(box, { target: { value: "mail @ten", selectionStart: 9 } });
-    expect(screen.queryByText("Agents")).toBeNull();
-    expect(screen.queryByText("Nothing matches that.")).toBeNull();
+    fireEvent.change(box, { target: { value: "mail a@ten", selectionStart: 10 } });
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("gives Send and Stop a 44 px target on touch screens", () => {

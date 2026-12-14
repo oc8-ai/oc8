@@ -3,7 +3,7 @@
 // the OS scheme; once the app shell knows the theme the member picked, both
 // tags take that theme's colour.
 
-export const THEME_COLORS = { light: "#f6f8fa", dark: "#060b14" } as const;
+export const THEME_COLORS = { light: "#f5f7fb", dark: "#1b1f27" } as const;
 
 export function syncThemeColor(theme: keyof typeof THEME_COLORS): void {
   if (typeof document === "undefined") return;

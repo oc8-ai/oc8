@@ -85,7 +85,8 @@ export interface AgentBatch {
 
 export interface AgentBatches {
   available: boolean;
-  unavailableReason: "runtime" | "unpublished" | null;
+  /** "paused": the agent is paused, and a batch would start it automatically. */
+  unavailableReason: "runtime" | "unpublished" | "paused" | null;
   mayStart: boolean;
   batches: AgentBatch[];
 }

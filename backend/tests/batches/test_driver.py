@@ -447,11 +447,13 @@ async def test_cancel_ends_a_row_waiting_on_a_question(app_session: AppSessionFa
     assert [r.status for r in rows] == ["skipped", "skipped"]
 
 
-async def test_a_plain_cancel_leaves_a_question_wait_parked(
-    app_session: AppSessionFactory,
+async def test_a_plain_cancel_also_wakes_a_question_wait(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Outside a batch, cancelling a run waiting for input keeps its documented
-    behaviour: recorded, honoured when the run is next resumed via /answer."""
+    """Outside a batch too, a stop of a run waiting for input ends it: its
+    questions are closed and it is re-queued, so the before-start check ends
+    it (agent control, force stop: "runs waiting for input can be stopped")."""
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", lambda: _NoQueue())
     agent = await _make_agent(app_session, status="idle")
     async with app_session(agent.tenant_id) as db:
         run = m.AgentRun(
@@ -471,11 +473,16 @@ async def test_a_plain_cancel_leaves_a_question_wait_parked(
         await record_operator_cancel(db, run=run, principal=None, actor_id=None)
         run_id = run.id
     async with app_session(agent.tenant_id) as db:
-        parked = await db.get(m.AgentRun, run_id)
-        assert parked is not None
-        assert parked.state == "waiting_for_input"
+        woken = await db.get(m.AgentRun, run_id)
+        assert woken is not None
+        assert woken.state == "queued"
         clar = (await db.execute(select(m.Clarification))).scalar_one()
-        assert clar.status == "open"
+        assert clar.status == "answered"
+
+
+class _NoQueue:
+    async def enqueue(self, *, run_id: object, tenant_id: object) -> None:
+        return None
 
 
 async def test_retry_failed_respects_three_attempts(app_session: AppSessionFactory) -> None:

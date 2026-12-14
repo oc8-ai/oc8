@@ -237,8 +237,8 @@ describe("AppShell browser chrome colour", () => {
   beforeEach(() => {
     localStorage.clear();
     document.head.innerHTML =
-      '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8fa">' +
-      '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#060b14">';
+      '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f7fb">' +
+      '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1f27">';
   });
 
   const colours = () =>
@@ -249,10 +249,10 @@ describe("AppShell browser chrome colour", () => {
   it("follows the theme the member picked, not the OS scheme", () => {
     localStorage.setItem("bf-theme", "light");
     renderShell();
-    expect(colours()).toEqual(["#f6f8fa", "#f6f8fa"]);
+    expect(colours()).toEqual(["#f5f7fb", "#f5f7fb"]);
 
     fireEvent.click(screen.getByRole("button", { name: /switch to dark mode/i }));
-    expect(colours()).toEqual(["#060b14", "#060b14"]);
+    expect(colours()).toEqual(["#1b1f27", "#1b1f27"]);
   });
 });
 

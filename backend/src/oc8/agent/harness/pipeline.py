@@ -75,7 +75,8 @@ class FinishVerdict:
     #: When not ok: the continuation nudge to append as a user message.
     reminder: str | None = None
     #: When ok but todos are still open: appended to the run's output so a run
-    #: that gave up does not look like one that finished.
+    #: that gave up does not look like one that finished. The chat answer
+    #: drops it again (harness/internal_notes.py).
     exhausted_note: str | None = None
 
 

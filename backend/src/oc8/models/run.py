@@ -6,7 +6,18 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, Text, UniqueConstraint, Uuid
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    false,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -110,6 +121,19 @@ class RunCancellation(Base, PkMixin, TenantMixin):
     requested_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     cancellation_kind: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="operator_interrupted"
+    )
+    #: A forced stop (`Stopp erzwingen`): the executor that owns the run
+    #: aborts the call in flight instead of waiting for the next step boundary,
+    #: and a run nothing owns any more is closed at once
+    #: (`oc8.runtime.cancellation.close_ownerless_forced_run`). Only ever set
+    #: from false to true: a later plain stop does not take a force back.
+    force: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+
+    __table_args__ = (
+        # The force sweep reads forced rows only (migration 0175).
+        Index("ix_run_cancellation_forced", "run_id", postgresql_where=text("force")),
     )
 
 

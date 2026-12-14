@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.hire import create_hire_request, hire_is_gated, initial_status
+from oc8.agents.pause import BudgetPaused, set_lifecycle
 from oc8.agents.presentation import show_model
 from oc8.agents.publish_hooks import PublishHookFailed
 from oc8.agents.retire import delete_or_archive_agent
@@ -199,7 +200,8 @@ def _violation_body(violations: list[Any]) -> dict[str, Any]:
     }
 
 
-_LIFECYCLE = {"start": "running", "pause": "paused", "stop": "stopped"}
+#: Resume, pause, and stop (a pause for automatic starts) -- `oc8.agents.pause`.
+_LIFECYCLE = frozenset({"start", "pause", "stop"})
 
 
 async def _load_agent(db: DbSession, agent_id: uuid.UUID) -> m.Agent:
@@ -611,18 +613,25 @@ async def lifecycle(
     principal = actor.principal
     if agent.status == "pending_approval":
         raise HTTPException(status.HTTP_409_CONFLICT, "agent awaiting hire approval")
-    agent.status = _LIFECYCLE[body.action]
-    await db.flush()
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="admin",
-        action=f"agent.{body.action}",
-        resource={"agent_id": str(agent.id), "status": agent.status, "by": principal.subject},
-        principal=principal,
-    )
+    try:
+        await set_lifecycle(
+            db,
+            agent,
+            body.action,  # type: ignore[arg-type]  # checked above
+            tenant_id=principal.tenant_id,
+            actor_id=None,
+            category="admin",
+            by=principal.subject,
+            principal=principal,
+        )
+    except BudgetPaused as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {
+                "error": "budget_paused",
+                "message": "The agent is paused for its budget; raising the budget resumes it",
+            },
+        ) from exc
     return agent_to_dto(agent)
 
 

@@ -128,6 +128,7 @@ async def _agent_refusal(
     db: AsyncSession, agent: m.Agent | None, agent_id: uuid.UUID
 ) -> str | None:
     """Why `agent` cannot run a stage, or None. Cheap: no reach involved."""
+    from oc8.agents.pause import is_paused
     from oc8.runtime.registry import runtime_supports_rehearsal
 
     if agent is None:
@@ -140,6 +141,8 @@ async def _agent_refusal(
         return "The assistant cannot run as a flow stage"
     if agent.status == "pending_approval":
         return f"The agent '{agent.name}' is awaiting hire approval"
+    if is_paused(agent):
+        return f"The agent '{agent.name}' is paused"
     if agent.current_version_id is None:
         return f"The agent '{agent.name}' has no published version"
     if not await runtime_supports_rehearsal(db, agent):

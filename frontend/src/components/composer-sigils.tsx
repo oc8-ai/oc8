@@ -78,6 +78,12 @@ export interface SigilItem {
   blocked?: string;
   /** What kind of thing the row is (`#`: a knowledge base, an agent, ...). */
   icon?: LucideIcon;
+  /** The section the row is listed under (`@`: Agents, Skills, ...); a
+   *  heading is drawn where it changes. */
+  group?: string;
+  /** A second thing the row offers beside being chosen (the dock's `@`
+   *  agent: "Chat directly"). A button of its own, never the Enter key. */
+  action?: { label: string; onSelect: () => void };
 }
 
 export function SigilPopover({
@@ -99,7 +105,7 @@ export function SigilPopover({
     <div
       role="listbox"
       aria-label={title}
-      className="mb-2 max-h-56 overflow-y-auto rounded-lg border border-border bg-panel p-1 shadow-lg"
+      className="mb-2 max-h-72 overflow-y-auto rounded-xl border border-border bg-panel p-1 shadow-lg"
     >
       <div className="px-2 py-1 text-[10px] uppercase tracking-widest text-muted-foreground">
         {title}
@@ -107,34 +113,70 @@ export function SigilPopover({
       {items.length === 0 ? (
         <div className="px-2 py-2 text-xs text-muted-foreground">{emptyText}</div>
       ) : (
-        items.map((item, index) => (
-          <button
-            key={item.id}
-            type="button"
-            role="option"
-            aria-selected={index === activeIndex}
-            aria-disabled={!!item.blocked}
-            onMouseEnter={() => onHoverIndex(index)}
-            onClick={() => {
-              if (item.blocked) return;
-              onPick(item);
-            }}
-            className={cn(
-              "flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left",
-              index === activeIndex && "bg-accent/60",
-              item.blocked && "opacity-60",
-            )}
-          >
-            <span className="inline-flex items-center gap-1.5 text-sm">
-              {item.icon && (
-                <item.icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        items.map((item, index) => {
+          const heading = item.group && item.group !== items[index - 1]?.group;
+          const row = (
+            <button
+              type="button"
+              role="option"
+              id={`sigil-option-${index}`}
+              aria-selected={index === activeIndex}
+              aria-disabled={!!item.blocked}
+              onMouseEnter={() => onHoverIndex(index)}
+              onClick={() => {
+                if (item.blocked) return;
+                onPick(item);
+              }}
+              className={cn(
+                "flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left",
+                index === activeIndex && "bg-accent/70",
+                item.blocked && "opacity-60",
               )}
-              {item.label}
-            </span>
-            {item.hint && <span className="text-[11px] text-muted-foreground">{item.hint}</span>}
-            {item.blocked && <span className="text-[11px] text-amber-600">{item.blocked}</span>}
-          </button>
-        ))
+            >
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm">
+                {item.icon && (
+                  <item.icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                )}
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.hint && (
+                <span className="max-w-full text-[11px] text-muted-foreground">{item.hint}</span>
+              )}
+              {item.blocked && <span className="text-[11px] text-amber-600">{item.blocked}</span>}
+            </button>
+          );
+          return (
+            <div key={item.id}>
+              {heading && (
+                <div
+                  role="presentation"
+                  className="px-2 pb-0.5 pt-2 text-[10px] uppercase tracking-widest text-muted-foreground"
+                >
+                  {item.group}
+                </div>
+              )}
+              {item.action ? (
+                <div className="flex items-center gap-1">
+                  {row}
+                  <button
+                    type="button"
+                    onClick={item.action.onSelect}
+                    // → (or Shift+Enter) on the highlighted row does the same.
+                    aria-keyshortcuts="ArrowRight Shift+Enter"
+                    className="inline-flex min-h-8 min-w-8 shrink-0 items-center gap-1 rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {item.action.label}
+                    <kbd className="font-sans text-[10px] opacity-70" aria-hidden>
+                      →
+                    </kbd>
+                  </button>
+                </div>
+              ) : (
+                row
+              )}
+            </div>
+          );
+        })
       )}
     </div>
   );

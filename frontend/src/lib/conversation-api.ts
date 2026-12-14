@@ -28,6 +28,10 @@ export interface ActiveRunDTO {
   runId: string;
   replyToId: string | null;
   state: string;
+  /** A stop asked of it while it still runs ("Wird gestoppt …"): when, from
+   *  the server's record, so a reload or another viewer sees it too. */
+  stopRequestedAt?: string | null;
+  forceRequested?: boolean;
 }
 
 export interface ChatSessionDetailDTO extends ChatSessionDTO {
@@ -352,6 +356,8 @@ export interface ContextItem {
   hint?: string;
   /** False for a data source that is not connected ("Connect"). */
   connected?: boolean;
+  /** Picked with `@` (shown as a mention chip); sent like any other ref. */
+  mention?: boolean;
 }
 
 /** One `GET /chat/context/search` hit. */
@@ -571,6 +577,10 @@ export interface LiveRunDTO {
   redacted: boolean;
   /** The cards it rendered; always empty for a `redacted` run. */
   renderedComponents: RunComponentDTO[];
+  /** A stop asked of it while it still runs ("Wird gestoppt …"): when, from
+   *  the server's record, so a reload or another viewer sees it too. */
+  stopRequestedAt?: string | null;
+  forceRequested?: boolean;
 }
 
 export interface LiveItemDTO {
@@ -780,13 +790,35 @@ export function useCancelRunInput(runId: string | null) {
   });
 }
 
+/** What a stop answers: the run's current state, and `stopping` while it is
+ *  still on its way to ending ("Wird gestoppt …"). */
+export interface StopRunAnswer {
+  state: string;
+  stopping: boolean;
+  /** When the stop was first asked; the force offer counts from then. */
+  stopRequestedAt?: string | null;
+  forceRequested?: boolean;
+}
+
+/** A run id, or the run id with `force` ("Stopp erzwingen"). */
+export type StopRunVars = string | { runId: string; force?: boolean };
+
+const stopRunId = (vars: StopRunVars) => (typeof vars === "string" ? vars : vars.runId);
+
 /** Cooperative stop (202): the run ends at its next step boundary, and
- *  "run.status" reports it. 409 when it had already finished. */
+ *  "run.status" reports it. With `force` the call in flight is aborted by
+ *  whichever process owns the run. 409 when it had already finished. */
 export function useStopRun() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (runId: string) => api.post<void>(`/runs/${encodeURIComponent(runId)}/stop`),
-    onSettled: (_data, _error, runId) => qc.invalidateQueries({ queryKey: runSteeringKey(runId) }),
+    mutationFn: (vars: StopRunVars) => {
+      const path = `/runs/${encodeURIComponent(stopRunId(vars))}/stop`;
+      return typeof vars !== "string" && vars.force
+        ? api.post<StopRunAnswer>(path, { force: true })
+        : api.post<StopRunAnswer>(path);
+    },
+    onSettled: (_data, _error, vars) =>
+      qc.invalidateQueries({ queryKey: runSteeringKey(stopRunId(vars)) }),
   });
 }
 

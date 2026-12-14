@@ -1,8 +1,34 @@
-import type { ReactElement } from "react";
+import { Component, type ReactElement, type ReactNode } from "react";
 import type { RunComponentDTO } from "@/lib/hooks";
 import { DataTable } from "@/components/run-data-table";
 import { BarChart, LineChart } from "@/components/run-chart";
 import { FollowupCard, ResponsibilityCard } from "@/components/copilot-cards";
+import {
+  Accordion,
+  Callout,
+  CardsGrid,
+  Checklist,
+  CodeBlockComponent,
+  Comparison,
+  Diff,
+  Divider,
+  ImageComponent,
+  KeyValue,
+  NestedRenderer,
+  PieChart,
+  PlainFallback,
+  Quote,
+  StatTiles,
+  Tabs,
+  Timeline,
+  Tree,
+} from "@/components/run-toolkit";
+import {
+  DocumentBox,
+  ProgressBars,
+  StatusCards,
+  StepsFlow,
+} from "@/components/run-rich-components";
 
 interface RecordCardField {
   label: string;
@@ -73,13 +99,12 @@ export function RecordCard({ props }: { props: Record<string, unknown> }) {
 
 // A fixed, compiled mapping from componentKey to renderer -- never a dynamic
 // lookup into arbitrary code. A componentKey this registry does not know
-// renders nothing (see the RUN_COMPONENT_REGISTRY lookup in RunTranscript,
-// agents.$id.tsx), matching the backend's own COMPONENT_CATALOG
+// shows its text fields as text (PlainFallback), matching the backend's own COMPONENT_CATALOG
 // (oc8.agent.components): the catalogue on each side is the whole trust
 // boundary, and both are a short, compiled list.
 export const RUN_COMPONENT_REGISTRY: Record<
   string,
-  (props: { props: Record<string, unknown> }) => ReactElement
+  (props: { props: Record<string, unknown> }) => ReactElement | null
 > = {
   record_card: RecordCard,
   data_table: DataTable,
@@ -87,30 +112,87 @@ export const RUN_COMPONENT_REGISTRY: Record<
   line_chart: LineChart,
   responsibility_card: ResponsibilityCard,
   followup_card: FollowupCard,
+  document: DocumentBox,
+  status_cards: StatusCards,
+  progress_bars: ProgressBars,
+  steps_flow: StepsFlow,
+  callout: Callout,
+  key_value: KeyValue,
+  stat_tiles: StatTiles,
+  checklist: Checklist,
+  timeline: Timeline,
+  comparison: Comparison,
+  cards_grid: CardsGrid,
+  tabs: Tabs,
+  accordion: Accordion,
+  code: CodeBlockComponent,
+  diff: Diff,
+  pie_chart: PieChart,
+  quote: Quote,
+  divider: Divider,
+  image: ImageComponent,
+  tree: Tree,
 };
 
-/** The one way a run's rendered components reach the screen: each through
- *  RUN_COMPONENT_REGISTRY (an own key only -- never a prototype lookup), an
- *  unknown componentKey rendering nothing. Nothing at all for an empty list. */
+/** A renderer that throws on props it cannot read shows them as text
+ *  instead of taking the answer around it down. */
+class Contained extends Component<
+  { componentKey: string; props: Record<string, unknown>; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? (
+      <PlainFallback componentKey={this.props.componentKey} props={this.props.props} />
+    ) : (
+      this.props.children
+    );
+  }
+}
+
+/** One component through the registry (an own key only -- never a
+ *  prototype lookup). A key this build does not know (a newer server) is
+ *  shown as plain text, not dropped. */
+export function renderComponent(componentKey: string, props: Record<string, unknown>): ReactNode {
+  const safe = typeof props === "object" && props !== null ? props : {};
+  const Renderer = Object.prototype.hasOwnProperty.call(RUN_COMPONENT_REGISTRY, componentKey)
+    ? RUN_COMPONENT_REGISTRY[componentKey]
+    : undefined;
+  return (
+    <Contained componentKey={componentKey} props={safe}>
+      {Renderer ? (
+        <Renderer props={safe} />
+      ) : (
+        <PlainFallback componentKey={componentKey} props={safe} />
+      )}
+    </Contained>
+  );
+}
+
+/** The one way a run's rendered components reach the screen -- the chat,
+ *  the agent's Live tab and Live Log alike: each through
+ *  RUN_COMPONENT_REGISTRY, an unknown componentKey as plain text. Nothing at
+ *  all for an empty list. */
 export function RunComponents({
   components,
-  className = "space-y-2",
+  className = "space-y-3",
 }: {
   components: RunComponentDTO[] | null | undefined;
   className?: string;
 }) {
   if (!components || components.length === 0) return null;
   return (
-    <div className={className}>
-      {components.map((c, i) => {
-        const Renderer = Object.prototype.hasOwnProperty.call(
-          RUN_COMPONENT_REGISTRY,
-          c.componentKey,
-        )
-          ? RUN_COMPONENT_REGISTRY[c.componentKey]
-          : undefined;
-        return Renderer ? <Renderer key={i} props={c.props} /> : null;
-      })}
-    </div>
+    <NestedRenderer.Provider value={renderComponent}>
+      <div className={className}>
+        {components.map((c, i) => (
+          <div key={i} className="min-w-0">
+            {renderComponent(c.componentKey, c.props)}
+          </div>
+        ))}
+      </div>
+    </NestedRenderer.Provider>
   );
 }

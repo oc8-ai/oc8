@@ -1616,11 +1616,15 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
         )
     except Exception:
         logger.exception("work digest failed for run %s; the reply is recorded without it", run.id)
+    # The harness's note on how the run ended stays on the run (its output,
+    # the activity log), never in the answer a person reads.
+    from oc8.agent.harness.internal_notes import strip_internal_notes
+
     reply = m.ChatMessage(
         tenant_id=run.tenant_id,
         session_id=session.id,
         role="assistant",
-        content=output or "",
+        content=strip_internal_notes(output or ""),
         run_id=run.id,
         work_digest=work_digest,
         restricted=restricted,

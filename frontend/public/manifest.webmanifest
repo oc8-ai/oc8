@@ -6,8 +6,8 @@
   "start_url": "/copilot",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#060b14",
-  "theme_color": "#060b14",
+  "background_color": "#1b1f27",
+  "theme_color": "#1b1f27",
   "icons": [
     { "src": "/favicon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/favicon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

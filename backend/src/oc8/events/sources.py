@@ -1123,6 +1123,9 @@ class Fired(enum.Enum):
     STARTED = "started"
     #: Its precondition did not hold: record it (`record_condition_skip`).
     SKIPPED = "skipped"
+    #: Its agent is paused, archived or gone: nothing started, and the event
+    #: counts as handled -- it is not caught up later (`oc8.agents.pause`).
+    NOT_STARTED = "not_started"
 
 
 async def _screened_out(
@@ -1163,7 +1166,9 @@ async def _fire(
     screen: bool = True,
 ) -> Fired | None:
     """None, firing nothing, when the trigger is gone or was switched off
-    since the poll began. `Fired.SKIPPED` when its precondition does not
+    since the poll began. `Fired.NOT_STARTED` when its agent is paused (or
+    archived, and the trigger switched off): handled, nothing started.
+    `Fired.SKIPPED` when its precondition does not
     hold (`precondition_holds`): the event is handled, and the caller, which
     may hold the trigger's cursor row, records the skip. `screen=False`: the
     precondition was judged already (`_routes`), or ran out of time; fire."""
@@ -1174,7 +1179,7 @@ async def _fire(
         if trigger is None or not trigger.enabled:
             return None
         if not screen or not _screens(trigger, event):
-            await scheduler.fire_trigger(
+            started = await scheduler.fire_trigger(
                 db,
                 trigger,
                 tenant_id=tenant_id,
@@ -1182,17 +1187,17 @@ async def _fire(
                 event=event,
                 event_label=label,
             )
-            return Fired.STARTED
+            return Fired.STARTED if started else Fired.NOT_STARTED
     if await _screened_out(tenant_id, trigger_id, event, key):
         return Fired.SKIPPED
     async with tenant_session(tenant_id) as db:
         trigger = await db.get(m.Trigger, trigger_id)
         if trigger is None or not trigger.enabled:
             return None
-        await scheduler.fire_trigger(
+        started = await scheduler.fire_trigger(
             db, trigger, tenant_id=tenant_id, idempotency_key=key, event=event, event_label=label
         )
-        return Fired.STARTED
+        return Fired.STARTED if started else Fired.NOT_STARTED
 
 
 @dataclass
@@ -1427,6 +1432,30 @@ async def _agent_retired(db: AsyncSession, trigger: m.Trigger) -> bool:
     return True
 
 
+async def _agent_held(
+    db: AsyncSession,
+    triggers: list[m.Trigger],
+    rows: list[m.EventSourceCursor],
+    now: datetime,
+    interval: float,
+) -> bool:
+    """Whether the triggers' agent (one per poll) is paused: then nothing is
+    polled -- no login is used, no precondition judged -- and the position is
+    dropped, so the first poll after the resume takes a fresh baseline and
+    nothing that happened during the pause is caught up."""
+    from oc8.agents.pause import is_paused, note_paused_skip
+
+    agent = await db.get(m.Agent, triggers[0].agent_id)
+    if agent is None or not is_paused(agent):
+        return False
+    for trigger in triggers:
+        note_paused_skip(trigger)
+    for row in rows:
+        row.cursor = None
+        row.next_poll_at = now + timedelta(seconds=max(interval - 5, 0))
+    return True
+
+
 async def _ready(
     db: AsyncSession,
     trigger: m.Trigger,
@@ -1515,6 +1544,8 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
         if trigger is None or not trigger.enabled:
             return 0
         if await _agent_retired(db, trigger):
+            return 0
+        if await _agent_held(db, [trigger], [cursor_row], now, interval):
             return 0
         assert trigger.event_source is not None and trigger.event_type is not None
         spec = await polled_event_spec(db, trigger.event_source, trigger.event_type)
@@ -1678,6 +1709,8 @@ async def _poll_group(
         assert lead.event_source is not None and lead.event_type is not None
         retired = [await _agent_retired(db, member) for member in members]
         if any(retired):
+            return 0, ids
+        if await _agent_held(db, members, list(rows.values()), now, interval):
             return 0, ids
         spec = await polled_event_spec(db, lead.event_source, lead.event_type)
         if spec is None:

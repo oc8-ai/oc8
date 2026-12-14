@@ -683,9 +683,11 @@ async def request_stop(
     actor_member_id: uuid.UUID,
     principal: Principal | None,
     door: str = "chat",
+    force: bool = False,
 ) -> None:
     """The composer's Stop: the same run_cancellation row the admin cancel
-    writes, so the executor stops the run at its next step boundary. The
+    writes, so the executor stops the run at its next step boundary -- or,
+    with `force`, aborts the call in flight (`record_operator_cancel`). The
     caller has checked `may_steer_run` (or, on a messenger, that the run is
     the sender's own) and refused a terminal run. `principal` is None on a
     messenger, which carries no token; `door` names where the stop came from."""
@@ -697,4 +699,5 @@ async def request_stop(
         principal=principal,
         actor_id=actor_member_id,
         resource_extra={"door": door},
+        force=force,
     )

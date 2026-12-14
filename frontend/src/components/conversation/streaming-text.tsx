@@ -46,6 +46,7 @@ export function StreamingText({
         streaming={streaming}
         messageId={messageId}
         artifactsOf={artifactsOf}
+        reading
       />
     </div>
   );

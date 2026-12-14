@@ -36,14 +36,27 @@ const LiveSocketContext = createContext<LiveSocket | null>(null);
 export function useWatchRuns(runIds: readonly string[]): void {
   const socket = useContext(LiveSocketContext);
   const key = runIds.join(",");
+  // What this caller holds right now. A run joining the list (the Live tab's
+  // timeline picked up a run a webhook started) is watched on its own; the
+  // runs already held stay held, never let go and asked for again.
+  const held = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!socket) return;
-    const ids = key ? key.split(",") : [];
-    for (const id of ids) socket.watch(id);
-    return () => {
-      for (const id of ids) socket.unwatch(id);
-    };
+    const next = new Set(key ? key.split(",") : []);
+    for (const id of next) if (!held.current.has(id)) socket.watch(id);
+    for (const id of held.current) if (!next.has(id)) socket.unwatch(id);
+    held.current = next;
   }, [socket, key]);
+  useEffect(() => {
+    if (!socket) return;
+    // The ref object, not its Set: the cleanup must release what is held at
+    // unmount, which the effect above has swapped in since this one ran.
+    const mine = held;
+    return () => {
+      for (const id of mine.current) socket.unwatch(id);
+      mine.current = new Set();
+    };
+  }, [socket]);
 }
 
 export function LiveUpdatesProvider({ children }: { children: ReactNode }) {

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { ApplyBadge } from "@/components/apply-badge";
 import { PersonalConfirmationNotice } from "@/components/personal-confirmation-notice";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
@@ -67,6 +68,8 @@ export function AgentToolAccessPanel({
   return (
     <Panel className="mt-4 p-5">
       <h3 className="font-serif text-lg">{t("Access", "Zugang")}</h3>
+      {/* Its own table (agent_tool_access), not part of a version. */}
+      <ApplyBadge when="now" className="mt-1" />
       <p className="mt-1 text-sm text-muted-foreground">
         {t(
           "For scheduled runs the account of the person who created the schedule is used.",

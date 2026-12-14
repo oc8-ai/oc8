@@ -336,7 +336,7 @@ export function CopilotPage({
       }
     />
   ) : (
-    <div className="mx-auto w-full max-w-[47.5rem] space-y-3 p-6" aria-busy="true">
+    <div className="mx-auto w-full max-w-[50rem] space-y-3 p-6" aria-busy="true">
       <Skeleton className="h-4 w-1/2 rounded-md" />
       <Skeleton className="h-4 w-2/3 rounded-md" />
     </div>

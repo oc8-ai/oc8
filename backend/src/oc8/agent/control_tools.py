@@ -31,7 +31,7 @@ from oc8 import models as m
 from oc8.agent import view_images
 from oc8.agent.components import (
     COMPONENT_CATALOG,
-    PROPS_SHAPE,
+    USE_FOR,
     ComponentPropsError,
     left_out_note,
     validate_props,
@@ -40,6 +40,7 @@ from oc8.agent.harness.retrieval import ToolCard, rank_tools
 from oc8.agent.harness.stages.b_direct_access import OFFER_DIRECT_ACCESS_TOOL
 from oc8.agent.harness.state import HarnessState, ProcedureMark
 from oc8.agent.result_request import ResultRequest, result_request_of
+from oc8.agents.pause import is_paused
 from oc8.agents.repo import visible_agent, visible_agents
 from oc8.agents.versioning import pinned_model_config_id
 from oc8.approvals import (
@@ -940,17 +941,15 @@ _TEXT = {"type": "string"}
 RENDER_COMPONENT = NeutralTool(
     name="render_component",
     description=(
-        "Show the person a table, a chart or a record card in the chat. For "
-        "a table with several rows, a chart, or one record they will want to "
-        "look at (a deal, a ticket, an order) -- use it instead of a markdown "
-        "table. A single figure or a one-line fact is answered in plain text, "
-        "without this tool. `props` per component_key, optional ones in "
-        "brackets -- "
-        + "; ".join(f"{key}: {shape}" for key, shape in PROPS_SHAPE.items())
-        + ". Only use data you already obtained through a real tool call "
-        "earlier in this conversation -- never invent or reuse stale values, "
-        "and never claim you rendered a component or fetched fresh data "
-        "unless you actually did so this turn."
+        "Show structured content in the chat and the agent's Live view instead "
+        "of prose. Answer a single figure, a short fact or an explanation in "
+        "plain text; never repeat a component's content as text. Layouts "
+        "(key: use for) -- "
+        + "; ".join(f"{key}: {use}" for key, use in USE_FOR.items())
+        + ". `props` per layout: a call with wrong props is refused with the "
+        "exact shape to send. Common fields: title, caption; markdown in "
+        "body. Use only data from a real tool call or the conversation -- "
+        "never invent values or claim a component you did not render."
     ),
     parameters={
         "type": "object",
@@ -961,42 +960,10 @@ RENDER_COMPONENT = NeutralTool(
                 # the model is given the whole catalogue -- no grant to check.
                 "enum": list(COMPONENT_CATALOG),
             },
-            # Every layout's fields in one flat object, not a oneOf per
-            # layout (see _BUILDER_OPERATION for why); which belong to which
-            # is in the description. `oc8.agent.components` enforces it, and
-            # takes the near-misses models send.
-            "props": {
-                "type": "object",
-                "properties": {
-                    "title": _TEXT,
-                    "subtitle": _TEXT,
-                    "fields": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {"label": _TEXT, "value": _TEXT},
-                            "required": ["label", "value"],
-                        },
-                    },
-                    "link_label": _TEXT,
-                    "link_url": _TEXT,
-                    "columns": {"type": "array", "items": _TEXT},
-                    "rows": {"type": "array", "items": {"type": "object"}},
-                    "caption": _TEXT,
-                    "labels": {"type": "array", "items": _TEXT},
-                    "series": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": _TEXT,
-                                "values": {"type": "array", "items": {"type": "number"}},
-                            },
-                            "required": ["name", "values"],
-                        },
-                    },
-                },
-            },
+            # One object: each layout's fields are its own (PROPS_SHAPE),
+            # enforced by `oc8.agent.components`, whose refusal names the
+            # shape -- cheaper than declaring ~40 fields on every request.
+            "props": {"type": "object"},
         },
         "required": ["component_key", "props"],
     },
@@ -3307,6 +3274,9 @@ async def _delegate(
         ):
             return f"refused: the person may not run {target.name}", None
 
+    if is_paused(target):
+        # Nothing starts a paused agent automatically -- a delegation neither.
+        return f"ERROR: The agent '{target.name}' is paused.", None
     executing_run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     sub_run = await _create_delegation(
         db,
@@ -4375,6 +4345,45 @@ def _not_available(tool: str, req: ResultRequest) -> str:
     """Why a run that owes a result may not call a tool its offer leaves out."""
     where = "a batch run" if req.result_key == RESULT_KEY else "a run that owes a result"
     return f"ERROR: {tool} is not available in {where}"
+
+
+async def _task_owns_file(
+    db: AsyncSession, *, tenant_id: uuid.UUID, task: m.Task, file_id: str
+) -> bool:
+    """Whether an `image` component may show this file: one a run of this
+    task wrote, or one attached in the task's chat. Nothing else -- another
+    task's output, another member's upload, an agent's instruction file --
+    is shown, whatever id the model names."""
+    try:
+        wanted = uuid.UUID(file_id)
+    except ValueError:
+        return False
+    row = (
+        await db.execute(
+            select(m.FileAttachment).where(
+                m.FileAttachment.tenant_id == tenant_id, m.FileAttachment.id == wanted
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return False
+    if row.owner_type == "agent_run":
+        owner = await db.get(m.AgentRun, row.owner_id)
+        return owner is not None and owner.tenant_id == tenant_id and owner.task_id == task.id
+    if row.owner_type == "chat_message":
+        sessions = select(m.ChatSession.id).where(
+            m.ChatSession.tenant_id == tenant_id, m.ChatSession.task_id == task.id
+        )
+        if (await db.execute(sessions.where(m.ChatSession.id == row.owner_id))).first():
+            return True
+        message = await db.get(m.ChatMessage, row.owner_id)
+        return (
+            message is not None
+            and message.tenant_id == tenant_id
+            and (await db.execute(sessions.where(m.ChatSession.id == message.session_id))).first()
+            is not None
+        )
+    return False
 
 
 async def execute_control_tool(
@@ -5540,10 +5549,26 @@ async def execute_control_tool(
             return ControlOutcome(
                 output=f"ERROR: invalid {operation_type} payload -- check the required fields"
             )
+        hint = ""
+        if operation_type == "trigger.create":
+            # Another kind of trigger left on would start the agent as well:
+            # never silent (the trigger UI asks the same in its dialog).
+            from oc8.copilot.capabilities import also_active_hint, also_active_trigger_kinds
+
+            try:
+                target_agent = uuid.UUID(str(payload.get("agentId")))
+            except ValueError:
+                target_agent = None
+            if target_agent is not None:
+                hint = also_active_hint(
+                    await also_active_trigger_kinds(
+                        db, agent_id=target_agent, kind=str(payload.get("kind", ""))
+                    )
+                )
         return ControlOutcome(
             output=(
                 f"Proposal created ({proposal.id}). A person has to confirm it "
-                "in oc8 before it takes effect."
+                f"in oc8 before it takes effect.{hint}"
             )
         )
 
@@ -5919,6 +5944,16 @@ async def execute_control_tool(
             props, ignored = validate_props(component_key, tc.arguments.get("props"))
         except ComponentPropsError as exc:
             return ControlOutcome(output=f"ERROR: {exc}")
+        image_file = getattr(props, "file_id", None) if component_key == "image" else None
+        if image_file and not await _task_owns_file(
+            db, tenant_id=tenant_id, task=task, file_id=str(image_file)
+        ):
+            return ControlOutcome(
+                output=(
+                    "ERROR: invalid props for 'image': file_id must be a file of this "
+                    "task (one its runs wrote, or one attached in its chat)"
+                )
+            )
         await append_event(
             db,
             tenant_id=tenant_id,

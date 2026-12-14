@@ -513,6 +513,17 @@ const MarkdownBlock = memo(function MarkdownBlock({
   );
 });
 
+/** The app's dense scale, for answers shown outside the chat (activity logs). */
+const DENSE = cn(
+  "min-w-0 space-y-2 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] [&_code]:rounded-md [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_li]:ml-4 [&_ol]:list-decimal [&_ol]:space-y-0.5 [&_strong]:font-semibold [&_ul]:list-disc [&_ul]:space-y-0.5 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-medium [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1",
+  // A wide table scrolls sideways inside its box (`.chat-table`) instead
+  // of breaking every word of every cell.
+  "[&_.chat-table]:overflow-x-auto [&_.chat-table]:[overflow-wrap:normal]",
+);
+
+/** The chat's reading scale (styles.css `@utility chat-prose`). */
+const READING = "chat-prose min-w-0 [overflow-wrap:anywhere]";
+
 export function ChatMarkdown({
   text,
   className,
@@ -523,6 +534,7 @@ export function ChatMarkdown({
   messageId,
   memberAuthored = false,
   artifactsOf,
+  reading = false,
 }: {
   text: string;
   className?: string;
@@ -543,6 +555,10 @@ export function ChatMarkdown({
   /** Show the answer's artifacts as cards (inside a conversation): the id
    *  they are numbered under -- the saved message's, or the live run's. */
   artifactsOf?: string;
+  /** The chat's reading scale (`@utility chat-prose`: fluid 14.5-16 px,
+   *  line-height 1.7, Inter headings, calm tables). Without it the dense
+   *  app scale, for activity logs and other non-chat pages. */
+  reading?: boolean;
 }) {
   const t = useT();
   const plainLinks = !memberAuthored && (streaming || !messageId);
@@ -571,6 +587,12 @@ export function ChatMarkdown({
   const components = useMemo<Components>(
     () => ({
       pre: ({ node, children }) => <FencedBlock node={node}>{children}</FencedBlock>,
+      // Every table in a box of its own that scrolls sideways (`.chat-table`).
+      table: ({ node: _node, ...props }) => (
+        <div className="chat-table">
+          <table {...props} />
+        </div>
+      ),
       // The fresh span (rehypeStreamFresh) is keyed by where it starts, so
       // each reveal mounts a new one and its fade plays once.
       span: ({ node: _node, ...props }) => {
@@ -729,14 +751,7 @@ export function ChatMarkdown({
       <MessageOf.Provider value={artifactsOf}>
         <div
           data-testid={streaming ? "stream-tail" : undefined}
-          className={cn(
-            streaming && "stream-tail",
-            "min-w-0 space-y-2 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] [&_code]:rounded-md [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_li]:ml-4 [&_ol]:list-decimal [&_ol]:space-y-0.5 [&_strong]:font-semibold [&_ul]:list-disc [&_ul]:space-y-0.5 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:block [&_table]:w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-medium [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1",
-            // On a phone a wide table scrolls sideways inside itself instead
-            // of breaking every word of every cell.
-            "max-md:[&_table]:[overflow-wrap:normal]",
-            className,
-          )}
+          className={cn(streaming && "stream-tail", reading ? READING : DENSE, className)}
         >
           {blocks.map((block, i) =>
             i === last ? (

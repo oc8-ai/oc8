@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { ApplyBadge } from "@/components/apply-badge";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
 import { useSetAgentWebSearch, type AgentDetail } from "@/lib/hooks-agent-detail";
@@ -56,6 +57,7 @@ export function AgentWebSearchPanel({
         {t("what it may look up outside", "was er außerhalb nachschlagen darf")}
       </div>
       <h3 className="mt-0.5 font-serif text-lg">{t("Web search", "Websuche")}</h3>
+      <ApplyBadge when="publish" className="mt-1" />
       <div className="mt-3 flex items-center gap-3">
         <Switch
           aria-label={t("Web search", "Websuche")}

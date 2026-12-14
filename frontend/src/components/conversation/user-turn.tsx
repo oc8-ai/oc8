@@ -165,7 +165,7 @@ export function UserTurn({
           </div>
         </div>
       ) : (
-        <div className="min-w-0 max-w-[85%] space-y-2 rounded-lg bg-muted px-3 py-2 [overflow-wrap:anywhere]">
+        <div className="min-w-0 max-w-[85%] space-y-2 rounded-2xl bg-muted px-4 py-2.5 [overflow-wrap:anywhere] md:max-w-[75%]">
           {m.mode && (
             <span className="inline-block rounded-full border border-border px-2 font-mono text-xs text-muted-foreground">
               /{m.mode}
@@ -178,6 +178,7 @@ export function UserTurn({
               text={m.content}
               onObjectClick={openObject}
               memberAuthored={memberTyped}
+              reading
             />
           )}
           {m.attachments.length > 0 && (
