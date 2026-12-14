@@ -330,14 +330,40 @@ def _put(target: dict[str, Any], path: str, value: Any) -> None:
     node[last] = value
 
 
-def _example_request(cp: CheckPath, example_id: str | int) -> ReadRequest | None:
+#: An entity a person names (the picker's, a retest's): a technical name.
+ENTITY_PATTERN: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")
+
+
+def usable_entity(value: Any) -> bool:
+    """Whether `value` is an entity a person may name (`ENTITY_PATTERN`)."""
+    return isinstance(value, str) and ENTITY_PATTERN.fullmatch(value) is not None
+
+
+def _example_request(
+    cp: CheckPath,
+    example_id: str | int,
+    *,
+    entity: str | None = None,
+    spec: RecordLookupSpec | None = None,
+) -> ReadRequest | None:
     """The read `cp` makes for a call on record `example_id` of the entity
     the check path guards; None when a call cannot be made up from the check
-    path alone (its entity comes from each call)."""
+    path alone (its entity comes from each call) and no `entity` was chosen.
+    A chosen `entity` is put where the call carries it (the seam's
+    `entity_arg`, taken from the call), so the read is the one a call on that
+    entity makes; it only picks the example -- a run reads the call's own."""
     call: dict[str, Any] = {}
     for path, value in cp.call_guard.items():
         _put(call, path, value)
     _put(call, cp.from_call[cp.id_arg], example_id)
+    if (
+        entity is not None
+        and usable_entity(entity)
+        and spec is not None
+        and spec.entity_arg is not None
+        and spec.entity_arg in cp.from_call
+    ):
+        _put(call, cp.from_call[spec.entity_arg], entity)
     req = read_request(cp, call)
     return req if isinstance(req, ReadRequest) else None
 
@@ -678,11 +704,18 @@ async def _default_example(
 
 
 async def probe_check_path(
-    db: AsyncSession, agent: m.Agent, rule: GuardrailRule, *, example_id: Any = None
+    db: AsyncSession,
+    agent: m.Agent,
+    rule: GuardrailRule,
+    *,
+    example_id: Any = None,
+    entity: Any = None,
 ) -> RecordTest | None:
     """The real-example test of `rule`'s record conditions (`status`'s
     tester): per record condition the example (the person's `example_id`,
-    else the seam's first record of the entity the check path reads), one
+    else the seam's first record of the entity the check path reads -- for
+    a check path whose entity comes from each call, the person's `entity`;
+    without one it is `entity_from_call`), one
     `setup_read`, `read_value` and the type fit. A `status.RecordTest`: a
     pass with evidence for every record condition, or the first structural
     failure (`status.TEST_FAILURES`); None when it is worth trying again (a
@@ -699,12 +732,13 @@ async def probe_check_path(
         entry = await _connection_entry(db, agent, connection)
         if entry is None:
             return RecordTest(ok=False, reason="refused", evidence=[])
+        chosen = entity if usable_entity(entity) else None
         for _index, cond in records:
             cp = cond.field.check_path
             assert cp is not None  # a record field has one (model)
             if seam_problem(entry, cp) is not None:
                 return RecordTest(ok=False, reason="refused", evidence=[])
-            if _example_request(cp, 1) is None:
+            if _example_request(cp, 1, entity=chosen, spec=entry.record_lookup) is None:
                 # The entity comes from each call: no record to test on --
                 # known before any condition is read.
                 return RecordTest(ok=False, reason="entity_from_call", evidence=[])
@@ -714,15 +748,15 @@ async def probe_check_path(
             spec = entry.record_lookup
             example = example_id
             if example is None:
-                entity = fixed_entity(cp, spec)
-                if entity not in examples:
-                    examples[entity] = await _default_example(
-                        db, agent, connection=connection, spec=spec, entity=entity
+                reads = fixed_entity(cp, spec) or chosen
+                if reads not in examples:
+                    examples[reads] = await _default_example(
+                        db, agent, connection=connection, spec=spec, entity=reads
                     )
-                example = examples[entity]
+                example = examples[reads]
             if not _usable_id(example):
                 return RecordTest(ok=False, reason="no_example", evidence=[])
-            req = _example_request(cp, example)
+            req = _example_request(cp, example, entity=chosen, spec=spec)
             if req is None:
                 return RecordTest(ok=False, reason="entity_from_call", evidence=[])
             output = await setup_read(

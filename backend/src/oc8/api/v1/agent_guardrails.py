@@ -49,7 +49,8 @@ Setting up a record rule, on an agent the caller may edit
 - `POST .../guardrails/record-value` -- the value of the chosen field of
   the example record, and nothing else (`record_source.record_value`);
 - `POST .../guardrails/rules/{rule_id}/retest` -- test a record rule again,
-  optionally on the person's example (`status.retest`; 204);
+  optionally on the person's example and, for a check path that takes its
+  entity from each call, the person's entity (`status.retest`; 204);
 - `POST .../guardrails/own-action` -- a person's words read as an own
   action (`guardrail_interpret.interpret_own_action`): a draft, never saved.
 
@@ -59,7 +60,8 @@ read tool, the entity when the check path fixes it, the field for
 `record-value`, the example's id capped at 64 characters and the outcome
 code -- never a value of the record), on a session of its own so a refused
 or failed read is audited too; a retest as
-`agent.guardrail_rule.retested` (rule, read tools, example id, outcome).
+`agent.guardrail_rule.retested` (rule, read tools, example id, entity
+capped at 64 characters, outcome).
 They answer 404 for
 an agent the caller cannot edit; 422 `read_not_allowed` for a read the
 agent may not make on its own (`SetupReadRefused`; 422 `personal_login`
@@ -67,7 +69,8 @@ when the agent acts with each person's own login), 502 `read_failed` when
 the system did not answer, 422 `record_unusable` (`reason`) when it did not
 answer with that record (`record-value` as `record-sample`), 422
 `invalid_example_id` for a retest example that is neither an integer nor
-a text of 1 to 64 characters, 422 `not_understood` / 503
+a text of 1 to 64 characters, 422 `invalid_entity` for a retest entity
+that is not a technical name, 422 `not_understood` / 503
 `interpreter_unavailable` for words the interpreter cannot read. The reads
 (and `retest`, which schedules one) share a per-agent budget,
 `SETUP_READS_PER_WINDOW` per `SETUP_READ_WINDOW_S` with the Copilot's
@@ -157,6 +160,7 @@ from oc8.guardrails.setup_audit import (
 )
 from oc8.guardrails.setup_read import PERSONAL_LOGIN, SetupReadFailed, SetupReadRefused
 from oc8.guardrails.status import (
+    InvalidEntity,
     InvalidExampleId,
     agent_catalog,
     check_rule,
@@ -410,8 +414,10 @@ def _rule_dto(
     )
     detail = dict(row.detail or {}) if row is not None else {}
     if not may_edit:
-        # The person's example names a record: an editor's to see.
+        # The person's example names a record, and its entity the kind of
+        # record: an editor's to see.
         detail.pop("example_id", None)
+        detail.pop("entity", None)
     info = RuleStatusInfoDTO(
         check=row.check if row is not None else "pending",
         detail=detail,
@@ -419,9 +425,21 @@ def _rule_dto(
         in_effect=in_effect(rule, status_) and (rule.id, digest) in published,
         needs_reconfirm=needs_reconfirm(rule),
         check_path=_evidence(row.check_path) if row is not None and may_edit else None,
+        entity_from_call=_entity_from_call(rule),
     )
     return RuleDTO.model_validate(
         {**rule.model_dump(mode="json"), "status": info.model_dump(), "locked": locked}
+    )
+
+
+def _entity_from_call(rule: GuardrailRule) -> bool:
+    """Whether a record condition's check path takes more than the record id
+    from the call: only the seam's entity argument may be
+    (`record_source.seam_problem`), so its entity is each call's."""
+    return any(
+        set(c.field.check_path.from_call) - {c.field.check_path.id_arg}
+        for c in rule.conditions
+        if c.field.check_path is not None
     )
 
 
@@ -1042,14 +1060,17 @@ async def guardrail_retest(
     body: GuardrailRetestRequest | None = None,
 ) -> None:
     """Test the working copy's record rule `rule_id` again
-    (`status.retest`), on the person's `exampleId` when given: it is
+    (`status.retest`), on the person's `exampleId` and `entity` when given
+    (the entity of a check path that takes it from each call): it is
     `pending` until the test passes. 404 for a rule the working copy lacks,
     422 `invalid_example_id` for an example id that is neither an integer
-    nor a text of 1 to 64 characters, 422 `no_record_condition` for a rule
+    nor a text of 1 to 64 characters, 422 `invalid_entity` for an entity
+    that is not a technical name, 422 `no_record_condition` for a rule
     that reads no record. Audited (`agent.guardrail_rule.retested`) with its
     outcome; a success in the retest's own transaction."""
     agent = await _editable_agent(db, request, actor, agent_id)
     example_id = body.example_id if body is not None else None
+    entity = body.entity if body is not None else None
     working = parse_guardrails(agent.guardrails or None, strict=False)
     rule = next((r for r in working.rules if r.id == rule_id), None)
     resource: dict[str, Any] = {
@@ -1064,16 +1085,21 @@ async def guardrail_retest(
             }
         ),
         "example_id": _audited_id(example_id),
+        "entity": entity[:_ID_MAX] if isinstance(entity, str) else None,
     }
     async with _audited(actor, agent, RETESTED_AUDIT, resource, ok_db=db):
         await _take_setup_read(agent)
         try:
-            await retest(db, agent, rule_id, example_id=example_id)
+            await retest(db, agent, rule_id, example_id=example_id, entity=entity)
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "rule not found") from exc
         except InvalidExampleId as exc:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_example_id"}
+            ) from exc
+        except InvalidEntity as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "invalid_entity"}
             ) from exc
         except ValueError as exc:
             raise HTTPException(

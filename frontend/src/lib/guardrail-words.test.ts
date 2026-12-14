@@ -43,6 +43,7 @@ describe("guardrail words", () => {
     }
     for (const code of [
       "invalid_example_id",
+      "invalid_entity",
       "too_many_reads",
       "entity_required",
       "no_record_lookup",

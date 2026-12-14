@@ -165,6 +165,11 @@ export const BROWSER_WORDS: Readonly<Record<string, Words>> = {
       "The example number does not fit: a number or a text of 1 to 64 characters",
       "Die Beispiel-Nummer passt nicht: eine Zahl oder ein Text mit 1 bis 64 Zeichen",
     ),
+  invalid_entity: (t) =>
+    t(
+      "The kind of record does not fit: a technical name such as account.move",
+      "Die Datensatz-Art passt nicht: ein technischer Name wie account.move",
+    ),
   too_many_reads: (t) =>
     t(
       "Too many reads just now; please try again in a minute",

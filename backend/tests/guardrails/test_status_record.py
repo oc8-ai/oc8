@@ -398,11 +398,19 @@ class _Tester:
     def __init__(self, answer: RecordTest | None) -> None:
         self.answer = answer
         self.calls: list[tuple[str, Any]] = []
+        self.entities: list[Any] = []
 
     async def __call__(
-        self, db: Any, agent: m.Agent, rule: GuardrailRule, *, example_id: Any = None
+        self,
+        db: Any,
+        agent: m.Agent,
+        rule: GuardrailRule,
+        *,
+        example_id: Any = None,
+        entity: Any = None,
     ) -> RecordTest | None:
         self.calls.append((rule.id, example_id))
+        self.entities.append(entity)
         return self.answer
 
 
@@ -802,3 +810,62 @@ async def test_a_stored_stage_not_available_row_is_recomputed(
 
 async def _rows_in(db: Any) -> list[m.AgentGuardrailRuleStatus]:
     return list((await db.execute(select(m.AgentGuardrailRuleStatus))).scalars().all())
+
+
+@pytest.mark.asyncio
+async def test_retest_keeps_the_persons_entity_for_the_test(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For a check path whose entity comes from each call: the entity the
+    person chose is kept beside the example (not in the rule, so not in its
+    hash), reaches the test and survives the re-check."""
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: None)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await st.retest(db, agent, "rec", example_id=412, entity="account.move")
+    row = await _row(app_session, tenant, _raw())
+    assert row.detail == {
+        "reason": "test_pending",
+        "example_id": 412,
+        "entity": "account.move",
+    }
+    tester = _tester(monkeypatch, None)
+    await _refresh(app_session, tenant, agent_id)
+    assert tester.calls == [("rec", 412)]
+    assert tester.entities == ["account.move"]
+    row = await _row(app_session, tenant, _raw())
+    assert row.detail == {"reason": "test_pending", "example_id": 412, "entity": "account.move"}
+
+
+@pytest.mark.asyncio
+async def test_retest_without_an_entity_passes_none(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: None)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await st.retest(db, agent, "rec")
+    tester = _tester(monkeypatch, None)
+    await _refresh(app_session, tenant, agent_id)
+    assert tester.entities == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity", ["", "1move", "account move", "a" * 65, 7, True, ["x"]])
+async def test_retest_refuses_an_unusable_entity(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, entity: Any
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    scheduled: list[Any] = []
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: scheduled.append(a))
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        with pytest.raises(st.InvalidEntity):
+            await st.retest(db, agent, "rec", entity=entity)
+    assert scheduled == []
+    assert not issubclass(st.InvalidEntity, st.InvalidExampleId)

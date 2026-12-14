@@ -3282,6 +3282,9 @@ class RuleStatusInfoDTO(CamelModel):
     #: record condition; only for a caller who may edit the agent (the
     #: compared value is the record's); None until a test passed.
     check_path: list[RuleEvidenceDTO] | None = None
+    #: A record condition's check path takes its entity from each call (the
+    #: seam's entity argument): a test needs the person's entity (`retest`).
+    entity_from_call: bool = False
 
 
 class RuleDTO(CamelModel):

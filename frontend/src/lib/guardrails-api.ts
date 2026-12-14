@@ -325,10 +325,13 @@ export function useResolveOwnAction(agentId: string) {
 export function useRetestRule(agentId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { ruleId: string; exampleId?: string | number }) =>
+    mutationFn: (input: { ruleId: string; exampleId?: string | number; entity?: string }) =>
       api.post<void>(
         `/agents/${agentId}/guardrails/rules/${encodeURIComponent(input.ruleId)}/retest`,
-        input.exampleId === undefined ? {} : { exampleId: input.exampleId },
+        {
+          ...(input.exampleId === undefined ? {} : { exampleId: input.exampleId }),
+          ...(input.entity === undefined ? {} : { entity: input.entity }),
+        },
       ),
     onSuccess: () => void qc.invalidateQueries({ queryKey: guardrailKeys.agent(agentId) }),
   });

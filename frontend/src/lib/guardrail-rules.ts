@@ -150,6 +150,9 @@ export interface RuleStatus {
   interpretation?: Record<string, unknown> | null;
   inEffect?: boolean;
   needsReconfirm?: boolean;
+  /** A record condition's check path takes its entity from each call: a
+   *  retest asks for the kind of record ("Datensatz-Art") to test on. */
+  entityFromCall?: boolean;
   /** The real-example test's evidence per record condition; only for an
    *  editor (null for a viewer, and until a test passed). */
   checkPath?: RecordTestEvidence[] | null;

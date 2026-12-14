@@ -50,7 +50,8 @@ grant never reads it (`tightening`, ruling I2).
   a listed schema without readable `properties` declares none);
 - `test_failed`: its record conditions failed their real-example test
   (`detail.failure`: `no_example`, `entity_from_call` -- the check path
-  reads the entity each call names, so no example record can be chosen --,
+  reads the entity each call names and the person named none for the test
+  (`retest`'s `entity`), so no example record can be chosen --,
   `missing`, `type`, `ambiguous`,
   `id_mismatch`, `refused`, `personal_login` -- the agent acts with each
   person's own login, so there is no one login to test with --, or
@@ -150,7 +151,7 @@ from oc8.guardrails.model import (
     rule_hash,
 )
 from oc8.guardrails.own_actions import check as own_action_check
-from oc8.guardrails.record_source import probe_check_path, seam_problem
+from oc8.guardrails.record_source import probe_check_path, seam_problem, usable_entity
 
 if TYPE_CHECKING:
     from oc8.guardrails.instant import RuleDraft
@@ -745,7 +746,7 @@ Tester = Callable[..., Coroutine[Any, Any, "RecordTest | None"]]
 
 
 #: The real-example test (`record_source.probe_check_path`), called as
-#: `_tester(db, agent, rule, example_id=...)` on a session of its own; None
+#: `_tester(db, agent, rule, example_id=..., entity=...)` on a session of its own; None
 #: means "try again later". Swapped out in tests.
 _tester: Tester = probe_check_path
 
@@ -787,21 +788,22 @@ async def pending_probe(
         own = own_actions_of(working, published[2] if published else None)
         known = await stored_statuses(db, agent_id=agent.id)
         catalog = await agent_catalog(db, agent)
-        wanted: list[tuple[tuple[str, str], GuardrailRule, Any]] = []
+        wanted: list[tuple[tuple[str, str], GuardrailRule, Any, Any]] = []
         for key, rule in rules.items():
             row = known.get(key)
             if _wants_test(rule, row, catalog, own):
-                wanted.append((key, rule, (row.detail or {}).get("example_id") if row else None))
+                chosen = (row.detail or {}) if row else {}
+                wanted.append((key, rule, chosen.get("example_id"), chosen.get("entity")))
             if len(wanted) >= MAX_TESTED:
                 break
     out: dict[tuple[str, str], RecordTest | None] = {}
-    for key, rule, example_id in wanted:
+    for key, rule, example_id, entity in wanted:
         try:
             async with tenant_session(tenant_id) as db:
                 agent = await db.get(m.Agent, agent_id)
                 if agent is None:
                     return out
-                out[key] = await _tester(db, agent, rule, example_id=example_id)
+                out[key] = await _tester(db, agent, rule, example_id=example_id, entity=entity)
         except Exception as exc:
             logger.warning(
                 "guardrails: the real-example test of rule %s failed: %s",
@@ -981,10 +983,11 @@ async def refresh_statuses(
                 db, agent, rule, row, test, catalog=catalog, own_actions=own
             ):
                 continue
-            # The person's example stays for the next test (`retest`).
-            example_id = (row.detail or {}).get("example_id")
-            if example_id is not None:
-                detail["example_id"] = example_id
+            # The person's example and entity stay for the next test (`retest`).
+            for chosen in ("example_id", "entity"):
+                value = (row.detail or {}).get(chosen)
+                if value is not None:
+                    detail[chosen] = value
         if status.check != row.check or detail != dict(row.detail or {}):
             row.check = status.check
             row.detail = detail
@@ -1017,17 +1020,34 @@ class InvalidExampleId(ValueError):
     64 characters."""
 
 
-async def retest(db: AsyncSession, agent: m.Agent, rule_id: str, *, example_id: Any = None) -> None:
+class InvalidEntity(ValueError):
+    """An entity `retest` cannot use: not a technical name
+    (`record_source.ENTITY_PATTERN`)."""
+
+
+async def retest(
+    db: AsyncSession,
+    agent: m.Agent,
+    rule_id: str,
+    *,
+    example_id: Any = None,
+    entity: Any = None,
+) -> None:
     """Test the working copy's rule `rule_id` again: its row goes back to
     `pending` (`test_pending`, out of effect until it passes again), with
-    the person's `example_id` for the test when given (on the row, never in
-    the rule), and a refresh is scheduled for after the commit. Raises
-    `LookupError` for a rule the working copy lacks, `InvalidExampleId` (a
-    `ValueError`) for an `example_id` that is neither an int nor a text of 1
-    to 64 characters, and `ValueError` for a rule with no record
-    condition."""
+    the person's `example_id` and `entity` for the test when given (on the
+    row, never in the rule, so not in its hash). The entity only picks the
+    example of a check path whose entity comes from each call; a run still
+    reads the call's own. A refresh is scheduled for after the commit.
+    Raises `LookupError` for a rule the working copy lacks,
+    `InvalidExampleId` (a `ValueError`) for an `example_id` that is neither
+    an int nor a text of 1 to 64 characters, `InvalidEntity` (a
+    `ValueError`) for an `entity` that is not a technical name, and
+    `ValueError` for a rule with no record condition."""
     if example_id is not None and not _valid_example_id(example_id):
         raise InvalidExampleId("example_id must be an integer or a text of 1 to 64 characters")
+    if entity is not None and not usable_entity(entity):
+        raise InvalidEntity("entity must be a technical name such as account.move")
     working = parse_guardrails(agent.guardrails or None, strict=False)
     rule = next((r for r in working.rules if r.id == rule_id), None)
     if rule is None:
@@ -1037,6 +1057,8 @@ async def retest(db: AsyncSession, agent: m.Agent, rule_id: str, *, example_id: 
     detail: dict[str, Any] = {"reason": "test_pending"}
     if example_id is not None:
         detail["example_id"] = example_id
+    if entity is not None:
+        detail["entity"] = entity
     digest = rule_hash(rule)
     row = (await stored_statuses(db, agent_id=agent.id)).get((rule.id, digest))
     if row is None:

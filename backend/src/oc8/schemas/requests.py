@@ -1533,8 +1533,10 @@ class GuardrailOwnActionRequest(CamelModel):
 
 class GuardrailRetestRequest(CamelModel):
     """`POST /agents/{id}/guardrails/rules/{rule_id}/retest`: the example
-    the person chose, if any (kept on the status row, never in the rule).
+    and, for a check path whose entity comes from each call, the entity the
+    person chose, if any (kept on the status row, never in the rule).
     Checked by `status.retest`, which the route answers with 422
-    `invalid_example_id`."""
+    `invalid_example_id` / `invalid_entity`."""
 
     example_id: Any = None
+    entity: Any = None

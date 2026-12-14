@@ -970,8 +970,10 @@ async def test_retest_is_audited(
         "connection",
         "read_tools",
         "example_id",
+        "entity",
         "outcome",
     }
+    assert first["entity"] is None
     assert first["rule_id"] == "rec"
     assert first["connection"] == "odoo"
     assert first["read_tools"] == ["get_record"]
@@ -1376,3 +1378,152 @@ async def test_catalog_says_which_connection_a_capa_created(
         r = await c.get(_base(agent_id), headers=_h(tenant))
     assert r.status_code == 200, r.text
     assert [a["capa"] for a in r.json()["actions"]] == [True]
+
+
+# -- a retest on the person's entity (a check path whose entity is the call's) -------
+
+#: A check path whose entity comes from each call (`update_record`'s `model`).
+SNAKE_FROM_CALL: dict[str, Any] = {
+    **SNAKE_CHECK_PATH,
+    "from_call": {"record_id": "record_id", "model": "model"},
+    "fixed": {"fields": ["amount_total"]},
+    "call_guard": {},
+}
+
+
+def _from_call_rule() -> dict[str, Any]:
+    rule = _snake(_record_rule())
+    rule["conditions"][0]["field"]["check_path"] = dict(SNAKE_FROM_CALL)
+    return rule
+
+
+async def _from_call_agent(
+    app_session: AppSessionFactory,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    raw = _from_call_rule()
+    stored = _stored(own_actions=False)
+    stored["rules"] = [raw]
+    return await _seed(app_session, guardrails=stored)
+
+
+async def test_a_retest_on_the_persons_entity_tests_an_entity_from_the_call(
+    app_session: AppSessionFactory,
+    _odoo: None,
+    _spawned: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.guardrails import status as st
+
+    tenant, _dept, agent_id = await _from_call_agent(app_session)
+    url = f"{_base(agent_id)}/rules/rec/retest"
+    async with _http() as c:
+        before = await c.get(_base(agent_id), headers=_h(tenant))
+        r = await c.post(url, json={"exampleId": 412, "entity": "account.move"}, headers=_h(tenant))
+        assert r.status_code == 204, r.text
+        got = await c.get(_base(agent_id), headers=_h(tenant))
+    assert before.json()["rules"][0]["status"]["entityFromCall"] is True
+    assert got.json()["rules"][0]["status"]["detail"] == {
+        "reason": "test_pending",
+        "example_id": 412,
+        "entity": "account.move",
+    }
+    reads = _reads(monkeypatch)
+    tests = await st.pending_probe(tenant, agent_id)
+    [test] = tests.values()
+    assert test is not None and test.ok, test
+    assert reads.calls == [
+        ("get_record", {"fields": ["amount_total"], "record_id": 412, "model": "account.move"})
+    ]
+    [event] = await _audits(app_session, tenant, "agent.guardrail_rule.retested")
+    assert event.resource["entity"] == "account.move"
+    assert event.resource["outcome"] == "ok"
+
+
+async def test_a_retest_without_an_entity_stays_entity_from_call(
+    app_session: AppSessionFactory,
+    _odoo: None,
+    _spawned: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.guardrails import status as st
+
+    tenant, _dept, agent_id = await _from_call_agent(app_session)
+    async with _http() as c:
+        r = await c.post(
+            f"{_base(agent_id)}/rules/rec/retest", json={"exampleId": 412}, headers=_h(tenant)
+        )
+    assert r.status_code == 204, r.text
+    reads = _reads(monkeypatch)
+    [test] = (await st.pending_probe(tenant, agent_id)).values()
+    assert test is not None and (test.ok, test.reason) == (False, "entity_from_call")
+    assert reads.calls == []
+
+
+async def test_a_fixed_entity_is_not_entity_from_call(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    rule = _snake(_record_rule())
+    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    async with _http() as c:
+        got = await c.get(_base(agent_id), headers=_h(tenant))
+    assert got.json()["rules"][0]["status"]["entityFromCall"] is False
+
+
+async def test_a_retest_refuses_an_unusable_entity(
+    app_session: AppSessionFactory, _odoo: None, _spawned: list[Any]
+) -> None:
+    tenant, _dept, agent_id = await _from_call_agent(app_session)
+    url = f"{_base(agent_id)}/rules/rec/retest"
+    async with _http() as c:
+        bad = [
+            await c.post(url, json={"entity": e}, headers=_h(tenant))
+            for e in ("1move", "account move", "a" * 65, 7)
+        ]
+    for r in bad:
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"] == {"error": "invalid_entity"}
+    events = await _audits(app_session, tenant, "agent.guardrail_rule.retested")
+    assert [e.resource["outcome"] for e in events] == ["invalid_entity"] * 4
+    assert events[2].resource["entity"] == "a" * 64
+    assert events[3].resource["entity"] is None
+
+
+async def test_viewers_do_not_see_the_retest_entity(
+    app_session: AppSessionFactory, _odoo: None
+) -> None:
+    from oc8.authz.permissions import SEAT_VIEWER
+    from oc8.guardrails.model import GuardrailRule, rule_hash
+
+    rule = _from_call_rule()
+    stored = _stored(own_actions=False)
+    stored["rules"] = [rule]
+    tenant, dept_id, agent_id = await _seed(app_session, guardrails=stored)
+    async with app_session(tenant) as db:
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                rule_id="rec",
+                rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
+                check="pending",
+                detail={"reason": "test_pending", "example_id": 7, "entity": "hr.payslip"},
+            )
+        )
+        member = m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic"))
+        db.add(member)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=member.id,
+                department_id=dept_id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=False,
+            )
+        )
+    async with _http() as c:
+        viewer = await c.get(_base(agent_id), headers=_h(tenant, "vic", "member"))
+        editor = await c.get(_base(agent_id), headers=_h(tenant))
+    assert viewer.json()["rules"][0]["status"]["detail"] == {"reason": "test_pending"}
+    assert "hr.payslip" not in viewer.text
+    assert editor.json()["rules"][0]["status"]["detail"]["entity"] == "hr.payslip"

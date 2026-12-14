@@ -8597,6 +8597,9 @@ msgstr ""
 msgid "The integrations could not be loaded. Please try again later."
 msgstr ""
 
+msgid "The kind of record does not fit: a technical name such as account.move"
+msgstr ""
+
 msgid "the ladder"
 msgstr ""
 

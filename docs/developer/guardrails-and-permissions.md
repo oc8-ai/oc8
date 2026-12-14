@@ -147,8 +147,11 @@ a new test. No model runs at run time.
   falls back to a window of its own, still limited.
 - **Testing.** A record rule waits in `test_pending` until a real record
   proves the path (`agent.guardrail_rule.tested`). A check path whose record
-  type comes from each call ("entity from call") cannot be tested yet
-  (`entity_from_call`), so it stays out of effect.
+  type comes from each call ("entity from call") is tested on the record
+  type the person names with the retest ("Datensatz-Art", `entity`, kept on
+  the status row beside the example id, editors only). The entity only picks
+  the test example; at run time each call's own entity is read. Without one
+  the test fails as `entity_from_call` and the rule stays out of effect.
 - **Run time** (`lookup.py`). Per call, one read per distinct request,
   before `authorize`, on the agent's own connection and only for rules in
   effect: `LOOKUP_TIMEOUT_S` = 4 s per read, `LOOKUP_BUDGET_S` = 8 s per call,

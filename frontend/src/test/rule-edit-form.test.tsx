@@ -321,6 +321,47 @@ describe("RuleEditForm, record conditions", () => {
     expect(retestPost).toHaveBeenCalledWith("/agents/ag-1/guardrails/rules/rec/retest", {
       exampleId: 412,
     });
+    // The check path fixes its entity: no record type to name.
+    expect(screen.queryByLabelText("Datensatz-Art")).not.toBeInTheDocument();
+  });
+
+  it("asks for the Datensatz-Art when the check path takes it from the call", async () => {
+    retestPost.mockResolvedValue(undefined);
+    renderWithAgent(
+      RECORD_RULE,
+      {
+        check: "uncheckable",
+        detail: { reason: "test_failed", failure: "entity_from_call" },
+        entityFromCall: true,
+      },
+      "ag-1",
+    );
+    fireEvent.change(screen.getByLabelText("Datensatz-Art"), {
+      target: { value: " account.move " },
+    });
+    fireEvent.change(screen.getByLabelText("Beispiel-Nummer"), { target: { value: "412" } });
+    fireEvent.click(screen.getByRole("button", { name: /Erneut testen/ }));
+    expect(await screen.findByText("Wird getestet …")).toBeInTheDocument();
+    expect(retestPost).toHaveBeenCalledWith("/agents/ag-1/guardrails/rules/rec/retest", {
+      exampleId: 412,
+      entity: "account.move",
+    });
+  });
+
+  it("words a refused entity", async () => {
+    retestPost.mockRejectedValue(new ApiError("x", 422, { detail: { error: "invalid_entity" } }));
+    renderWithAgent(
+      RECORD_RULE,
+      {
+        check: "uncheckable",
+        detail: { reason: "test_failed", failure: "entity_from_call" },
+        entityFromCall: true,
+      },
+      "ag-1",
+    );
+    fireEvent.change(screen.getByLabelText("Datensatz-Art"), { target: { value: "1 x" } });
+    fireEvent.click(screen.getByRole("button", { name: /Erneut testen/ }));
+    expect(await screen.findByText(/Die Datensatz-Art passt nicht/)).toBeInTheDocument();
   });
 
   it("words a refused retest", async () => {

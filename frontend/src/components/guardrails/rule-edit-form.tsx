@@ -516,7 +516,13 @@ export function RuleEditForm({
               {notYet}
             </span>
           )}
-          {failed && agentId && <Retest agentId={agentId} ruleId={rule.id} />}
+          {failed && agentId && (
+            <Retest
+              agentId={agentId}
+              ruleId={rule.id}
+              entityFromCall={status?.entityFromCall === true}
+            />
+          )}
         </div>
       )}
       <div className="flex gap-2">
@@ -625,19 +631,41 @@ function ValueInput({
 }
 
 /** "Erneut testen": test the saved rule again, on an example the person
- *  names ("Beispiel-Nummer") or the system's own. */
-function Retest({ agentId, ruleId }: { agentId: string; ruleId: string }) {
+ *  names ("Beispiel-Nummer") or the system's own. When the check path takes
+ *  its entity from each call (`entityFromCall`), the person also names the
+ *  kind of record ("Datensatz-Art") the test reads; it only picks the
+ *  example, a run reads each call's own. */
+function Retest({
+  agentId,
+  ruleId,
+  entityFromCall,
+}: {
+  agentId: string;
+  ruleId: string;
+  entityFromCall: boolean;
+}) {
   const t = useT();
   const retest = useRetestRule(agentId);
   const [example, setExample] = useState("");
+  const [entity, setEntity] = useState("");
   const code = retest.isError ? setupError(retest.error)?.code : undefined;
   const run = () => {
     const text = example.trim();
     const exampleId = /^-?\d{1,15}$/.test(text) ? Number(text) : text || undefined;
-    retest.mutate({ ruleId, exampleId });
+    const kind = entityFromCall ? entity.trim() || undefined : undefined;
+    retest.mutate({ ruleId, exampleId, entity: kind });
   };
   return (
     <span className="flex basis-full flex-wrap items-center gap-2">
+      {entityFromCall && (
+        <input
+          aria-label={t("Kind of record", "Datensatz-Art")}
+          placeholder={t("Kind of record, e.g. account.move", "Datensatz-Art, z. B. account.move")}
+          value={entity}
+          onChange={(e) => setEntity(e.target.value)}
+          className={`${INPUT} w-48`}
+        />
+      )}
       <input
         aria-label={t("Example number", "Beispiel-Nummer")}
         placeholder={t("Example number (optional)", "Beispiel-Nummer (optional)")}
