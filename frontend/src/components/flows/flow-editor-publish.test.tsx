@@ -713,6 +713,40 @@ describe("Stage titles", () => {
     expect(body.layout).toEqual(saved);
   });
 
+  it("keeps an id typed in by hand after a restore, and follows a slug or a default id", async () => {
+    // A kept draft with two new stages: one whose id was typed in by hand
+    // (it is neither its title's slug nor a default id), one titled and
+    // slugged, and one still at its default id.
+    const kept = opened();
+    const [typed, slugged, fresh] = (["typed", "Lead check", ""] as const).map((title, i) => {
+      const s = { ...kept.stages[0], key: `kept-${i}`, after: [], repeat: null };
+      return {
+        ...s,
+        id: ["manual-id", "lead-check", "stage-7"][i],
+        title: title === "typed" ? "Typed" : title,
+      };
+    });
+    // `order` is published but removed in the draft: its id stays taken.
+    kept.stages = [kept.stages[0], typed, slugged, fresh];
+    writeFlowDraft(KEY, kept, "1.0.4");
+    edit();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+
+    fireEvent.click(await node("manual-id"));
+    retitle("Typed again");
+    expect(await node("manual-id")).toBeTruthy();
+    expect(field("Stage id").value).toBe("manual-id");
+
+    fireEvent.click(await node("lead-check"));
+    retitle("Lead review");
+    expect(await node("lead-review")).toBeTruthy();
+
+    fireEvent.click(await node("stage-7"));
+    // Not the id of a published stage, even one the draft removed.
+    retitle("Order");
+    expect(await node("order-2")).toBeTruthy();
+  });
+
   it("takes a new stage's id from its title, until the id is typed in", async () => {
     edit();
     await node("order");

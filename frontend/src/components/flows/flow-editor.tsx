@@ -446,7 +446,7 @@ export function FlowEditor({
                   editor.retitle(
                     selectedStage.key,
                     title,
-                    { keepId: published },
+                    { keepId: published, taken: pub.base.ids },
                     typingKey(selectedStage.key),
                   )
                 }
