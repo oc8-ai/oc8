@@ -45,7 +45,13 @@ export function AgentAvatar({
       // `size` is in design px; render it in rem so the picture keeps its
       // proportion to the text when the root density changes (styles.css).
       style={{ width: `${size / 16}rem`, height: `${size / 16}rem` }}
-      className={cn("shrink-0", className)}
+      // Clip the box to the picture's shape: a ring or shadow a call site
+      // adds then follows the circle instead of drawing a square frame.
+      className={cn(
+        "shrink-0",
+        background === "squircle" ? "rounded-[28%]" : "rounded-full",
+        className,
+      )}
     />
   );
 }
