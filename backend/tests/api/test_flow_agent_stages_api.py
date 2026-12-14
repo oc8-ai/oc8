@@ -578,7 +578,9 @@ async def test_startable_agents_lists_only_what_a_stage_may_run(
     assert got.status_code == 200, got.text
     # Not the draft (unpublished), the plugin runtime, the archived agent, nor
     # Pia: a personal agent of Anna's that root may not start.
-    assert got.json() == [{"id": str(world.agent), "name": "Rater"}]
+    assert got.json() == [
+        {"id": str(world.agent), "name": "Rater", "departmentId": str(world.department)}
+    ]
     # Only flow authors need the list.
     assert refused.status_code == 403, refused.text
 

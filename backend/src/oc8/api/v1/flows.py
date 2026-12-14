@@ -678,6 +678,8 @@ async def _layouts_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUI
 class StartableAgentDTO(CamelModel):
     id: str
     name: str
+    #: The agent's department, which the stage picker shows beside its name.
+    department_id: str
 
 
 def _escape_like(value: str) -> str:
@@ -714,7 +716,10 @@ async def startable_agents(
     rows = await startable_agent_rows(
         db, tenant_id=principal.tenant_id, reach=reach, q=q, limit=limit
     )
-    return [StartableAgentDTO(id=str(agent.id), name=agent.name) for agent in rows]
+    return [
+        StartableAgentDTO(id=str(agent.id), name=agent.name, department_id=str(agent.department_id))
+        for agent in rows
+    ]
 
 
 async def startable_agent_rows(
