@@ -61,6 +61,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
@@ -76,6 +77,10 @@ from pydantic import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: An entity a person names (the rule editor's picker, a retest's): a
+#: technical name such as `account.move` (`record_source.usable_entity`).
+ENTITY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")
 
 State = Literal["auto", "approval", "never"]
 BasicSetting = Literal["vorsichtig", "ausgewogen", "selbststaendig"]

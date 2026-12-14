@@ -227,20 +227,33 @@ export function useCheckRules() {
 // -- setting up a record rule or an own action ---------------------------------------
 
 /** A setup endpoint's refusal: its code (`too_many_reads`,
- *  `invalid_example_id`, `record_unusable`, ...) and, for `record_unusable`,
- *  the reason; null for anything that is no such refusal. */
-export function setupError(error: unknown): { code: string; reason?: string } | null {
+ *  `invalid_example_id`, `record_unusable`, ...), for `record_unusable` the
+ *  reason, and for `too_many_reads` the seconds to wait when the server
+ *  said (`Retry-After`); null for anything that is no such refusal. */
+export interface SetupRefusal {
+  code: string;
+  reason?: string;
+  retryAfter?: number;
+}
+
+export function setupError(error: unknown): SetupRefusal | null {
   if (!(error instanceof ApiError)) return null;
   const detail = (error.body as { detail?: unknown } | undefined)?.detail as
     | { error?: unknown; reason?: unknown }
     | undefined;
+  let found: SetupRefusal | null = null;
   if (detail && typeof detail.error === "string") {
-    return typeof detail.reason === "string"
-      ? { code: detail.error, reason: detail.reason }
-      : { code: detail.error };
+    found =
+      typeof detail.reason === "string"
+        ? { code: detail.error, reason: detail.reason }
+        : { code: detail.error };
+  } else if (error.status === 429) {
+    found = { code: "too_many_reads" };
   }
-  if (error.status === 429) return { code: "too_many_reads" };
-  return null;
+  if (found?.code === "too_many_reads" && error.retryAfter !== undefined) {
+    found.retryAfter = error.retryAfter;
+  }
+  return found;
 }
 
 /** The record fields a rule on `tool` can compare, each with the check path
@@ -325,10 +338,13 @@ export function useResolveOwnAction(agentId: string) {
 export function useRetestRule(agentId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { ruleId: string; exampleId?: string | number }) =>
+    mutationFn: (input: { ruleId: string; exampleId?: string | number; entity?: string }) =>
       api.post<void>(
         `/agents/${agentId}/guardrails/rules/${encodeURIComponent(input.ruleId)}/retest`,
-        input.exampleId === undefined ? {} : { exampleId: input.exampleId },
+        {
+          ...(input.exampleId === undefined ? {} : { exampleId: input.exampleId }),
+          ...(input.entity === undefined ? {} : { entity: input.entity }),
+        },
       ),
     onSuccess: () => void qc.invalidateQueries({ queryKey: guardrailKeys.agent(agentId) }),
   });

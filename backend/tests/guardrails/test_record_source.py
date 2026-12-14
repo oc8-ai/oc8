@@ -693,7 +693,8 @@ async def test_probe_check_path_uses_the_seams_example_by_id_only(
         {"model": "account.move", "limit": 1, "fields": ["id"]},
     )
     [item] = test.evidence
-    assert set(item) == {"index", "read_tool", "example_id", "value", "tested_at"}
+    assert set(item) == {"index", "read_tool", "example_id", "entity", "value", "tested_at"}
+    assert item["entity"] == "account.move"
     assert (item["index"], item["read_tool"], item["example_id"], item["value"]) == (
         1,
         "get_record",
@@ -926,3 +927,69 @@ def test_base_check_path_keeps_a_nested_field() -> None:
     )
     assert cp.field == "record.partner_id.0"
     assert cp.fixed == {"model": "account.move", "fields": ["partner_id"]}
+
+
+#: A check path whose entity comes from each call (Odoo `update_record`'s
+#: `model`).
+FROM_CALL: dict[str, Any] = {
+    "from_call": {"record_id": "record_id", "model": "model"},
+    "fixed": {"fields": ["amount_total"]},
+    "call_guard": {},
+}
+
+
+async def test_a_chosen_entity_tests_an_entity_from_the_call(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    """The person's entity picks the example: it goes into the read exactly
+    as the call would put it, and the seam still declares that read."""
+    reads = _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": 3240.0}})
+    cp = _cp(**FROM_CALL)
+    assert entry[0] is not None and seam_problem(entry[0], cp) is None
+    test = await probe_check_path(
+        DB, _agent(), _rule(_cond(cp)), example_id=412, entity="account.move"
+    )
+    assert test is not None and test.ok, test
+    assert reads.calls == [
+        ("get_record", {"fields": ["amount_total"], "record_id": 412, "model": "account.move"})
+    ]
+
+
+async def test_a_chosen_entity_without_an_example_reads_the_seams_example(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    reads = _reads(
+        monkeypatch,
+        search_records={"records": [{"id": 9}]},
+        get_record={"record": {"id": 9, "amount_total": 1.0}},
+    )
+    test = await probe_check_path(
+        DB, _agent(), _rule(_cond(_cp(**FROM_CALL))), example_id=None, entity="sale.order"
+    )
+    assert test is not None and test.ok, test
+    assert reads.calls[0] == (
+        "search_records",
+        {"model": "sale.order", "limit": 1, "fields": ["id"]},
+    )
+    assert reads.calls[1][1]["model"] == "sale.order"
+
+
+async def test_a_chosen_entity_does_not_change_a_fixed_entity(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
+) -> None:
+    reads = _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": 1.0}})
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, entity="sale.order")
+    assert test is not None and test.ok
+    assert reads.calls[0][1]["model"] == "account.move"
+
+
+@pytest.mark.parametrize("entity", [None, "", "1bad", "a b", 7])
+async def test_without_a_usable_entity_it_stays_entity_from_call(
+    monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None], entity: Any
+) -> None:
+    reads = _reads(monkeypatch, get_record=SECRET_RECORD)
+    test = await probe_check_path(
+        DB, _agent(), _rule(_cond(_cp(**FROM_CALL))), example_id=412, entity=entity
+    )
+    assert test is not None and (test.ok, test.reason) == (False, "entity_from_call")
+    assert reads.calls == []

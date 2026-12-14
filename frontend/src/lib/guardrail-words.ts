@@ -116,8 +116,8 @@ export const MATCH_PROBLEM_WORDS: Readonly<Record<string, Words>> = {
 export const TEST_FAILURE_WORDS: Readonly<Record<string, Words>> = {
   entity_from_call: (t) =>
     t(
-      "which record is read is only known from each call, so there is no example",
-      "welcher Datensatz gelesen wird, steht erst im Aufruf, also gibt es kein Beispiel",
+      "the kind of record read is only known from each call: name one when you test again, e.g. account.move",
+      "welche Datensatz-Art gelesen wird, steht erst im Aufruf: gib beim erneuten Testen eine an, z. B. account.move",
     ),
   incomplete: (t) =>
     t("the test did not cover every condition", "der Test hat nicht jede Bedingung geprüft"),
@@ -165,6 +165,11 @@ export const BROWSER_WORDS: Readonly<Record<string, Words>> = {
       "The example number does not fit: a number or a text of 1 to 64 characters",
       "Die Beispiel-Nummer passt nicht: eine Zahl oder ein Text mit 1 bis 64 Zeichen",
     ),
+  invalid_entity: (t) =>
+    t(
+      "The kind of record does not fit: a technical name such as account.move",
+      "Die Datensatz-Art passt nicht: ein technischer Name wie account.move",
+    ),
   too_many_reads: (t) =>
     t(
       "Too many reads just now; please try again in a minute",
@@ -205,6 +210,22 @@ export const BROWSER_WORDS: Readonly<Record<string, Words>> = {
 export function codeWords(code: string, t: T): string | null {
   const words = REASON_WORDS[code] ?? BROWSER_WORDS[code];
   return words ? words(t) : null;
+}
+
+/** A setup refusal in words (`guardrails-api.setupError`): `codeWords`,
+ *  naming the wait of a `too_many_reads` when the server said how long. */
+export function refusalWords(
+  refusal: { code: string; retryAfter?: number } | null | undefined,
+  t: T,
+): string | null {
+  if (!refusal) return null;
+  if (refusal.code === "too_many_reads" && refusal.retryAfter !== undefined) {
+    return t(
+      "Too many reads, try again in {n} seconds",
+      "Zu viele Leseversuche, bitte in {n} Sekunden erneut",
+    ).replace("{n}", String(refusal.retryAfter));
+  }
+  return codeWords(refusal.code, t);
 }
 
 /** A test's failure in words (`TEST_FAILURE_WORDS`), or null. */

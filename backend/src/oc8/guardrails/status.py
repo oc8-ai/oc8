@@ -50,7 +50,8 @@ grant never reads it (`tightening`, ruling I2).
   a listed schema without readable `properties` declares none);
 - `test_failed`: its record conditions failed their real-example test
   (`detail.failure`: `no_example`, `entity_from_call` -- the check path
-  reads the entity each call names, so no example record can be chosen --,
+  reads the entity each call names and the person named none for the test
+  (`retest`'s `entity`), so no example record can be chosen --,
   `missing`, `type`, `ambiguous`,
   `id_mismatch`, `refused`, `personal_login` -- the agent acts with each
   person's own login, so there is no one login to test with --, or
@@ -137,6 +138,7 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.guardrails.catalog import ActionEntry, ConnectionActions, FieldOption, scope_fields
 from oc8.guardrails.facts import VALUE_EUR, field_key
+from oc8.guardrails.lookup import TESTED_ENTITIES, entity_from_call
 from oc8.guardrails.model import (
     CheckPath,
     GuardrailRule,
@@ -150,7 +152,7 @@ from oc8.guardrails.model import (
     rule_hash,
 )
 from oc8.guardrails.own_actions import check as own_action_check
-from oc8.guardrails.record_source import probe_check_path, seam_problem
+from oc8.guardrails.record_source import probe_check_path, seam_problem, usable_entity
 
 if TYPE_CHECKING:
     from oc8.guardrails.instant import RuleDraft
@@ -738,14 +740,14 @@ TEST_FAILURES: frozenset[str] = frozenset(
 
 #: What a test result may store and show: the example's id (at most this
 #: long), the compared value, and nothing else of the record (D1).
-_EVIDENCE_KEYS = ("index", "read_tool", "example_id", "value", "tested_at")
+_EVIDENCE_KEYS = ("index", "read_tool", "example_id", "entity", "value", "tested_at")
 _EVIDENCE_TEXT_MAX = 64
 
 Tester = Callable[..., Coroutine[Any, Any, "RecordTest | None"]]
 
 
 #: The real-example test (`record_source.probe_check_path`), called as
-#: `_tester(db, agent, rule, example_id=...)` on a session of its own; None
+#: `_tester(db, agent, rule, example_id=..., entity=...)` on a session of its own; None
 #: means "try again later". Swapped out in tests.
 _tester: Tester = probe_check_path
 
@@ -787,21 +789,22 @@ async def pending_probe(
         own = own_actions_of(working, published[2] if published else None)
         known = await stored_statuses(db, agent_id=agent.id)
         catalog = await agent_catalog(db, agent)
-        wanted: list[tuple[tuple[str, str], GuardrailRule, Any]] = []
+        wanted: list[tuple[tuple[str, str], GuardrailRule, Any, Any]] = []
         for key, rule in rules.items():
             row = known.get(key)
             if _wants_test(rule, row, catalog, own):
-                wanted.append((key, rule, (row.detail or {}).get("example_id") if row else None))
+                chosen = (row.detail or {}) if row else {}
+                wanted.append((key, rule, chosen.get("example_id"), chosen.get("entity")))
             if len(wanted) >= MAX_TESTED:
                 break
     out: dict[tuple[str, str], RecordTest | None] = {}
-    for key, rule, example_id in wanted:
+    for key, rule, example_id, entity in wanted:
         try:
             async with tenant_session(tenant_id) as db:
                 agent = await db.get(m.Agent, agent_id)
                 if agent is None:
                     return out
-                out[key] = await _tester(db, agent, rule, example_id=example_id)
+                out[key] = await _tester(db, agent, rule, example_id=example_id, entity=entity)
         except Exception as exc:
             logger.warning(
                 "guardrails: the real-example test of rule %s failed: %s",
@@ -845,7 +848,8 @@ async def _audit_test(
     evidence: list[dict[str, Any]],
 ) -> None:
     """One audit event per test: whether it passed, and per condition the
-    read tool, the example's id and the compared value -- never the record."""
+    read tool, the example's id, the entity it was read as and the compared
+    value -- never the record."""
     await append_event(
         db,
         tenant_id=agent.tenant_id,
@@ -860,11 +864,43 @@ async def _audit_test(
             "ok": test.ok,
             "failure": None if test.ok else test.reason,
             "conditions": [
-                {k: item[k] for k in ("index", "read_tool", "example_id", "value")}
+                {k: item[k] for k in ("index", "read_tool", "example_id", "entity", "value")}
                 for item in evidence
             ],
         },
     )
+
+
+def _kept_tested(row: m.AgentGuardrailRuleStatus | None) -> dict[str, Any]:
+    """The row's tested entities as a detail fragment (kept across a retest
+    and a failed test of the same version), or nothing."""
+    tested = (row.detail or {}).get(TESTED_ENTITIES) if row is not None else None
+    if isinstance(tested, list) and tested:
+        return {TESTED_ENTITIES: list(tested)}
+    return {}
+
+
+def _tested_entities(
+    rule: GuardrailRule, evidence: Sequence[Mapping[str, Any]], prior: Mapping[str, Any]
+) -> list[str]:
+    """The entities the rule's check paths that take their entity from the
+    call were tested on: those of earlier passes of this version plus this
+    pass's (each evidence item of such a condition names its entity). A
+    run reads such a check path only on a call naming one of them
+    (`lookup.planned`). None for a rule whose check paths fix their
+    entity."""
+    from_call = {
+        i
+        for i, c in enumerate(rule.conditions)
+        if c.field.check_path is not None and entity_from_call(c.field.check_path)
+    }
+    if not from_call:
+        return []
+    found = {e for e in prior.get(TESTED_ENTITIES, []) if usable_entity(e)}
+    for item in evidence:
+        if item.get("index") in from_call and usable_entity(item.get("entity")):
+            found.add(item["entity"])
+    return sorted(found)
 
 
 def _covers(rule: GuardrailRule, test: RecordTest) -> bool:
@@ -895,6 +931,7 @@ async def _apply_test(
     if test.ok and not _covers(rule, test):
         # A pass must speak for exactly the rule's record conditions.
         test = RecordTest(ok=False, reason="incomplete", evidence=[])
+    prior = _kept_tested(row)
     if test.ok:
         status = _check(rule, catalog, own_actions, tested=True)
         if status.check != "checkable":
@@ -902,11 +939,14 @@ async def _apply_test(
         evidence = _evidence(test)
         row.check = "checkable"
         row.detail = dict(status.detail)
+        tested = _tested_entities(rule, evidence, prior)
+        if tested:
+            row.detail[TESTED_ENTITIES] = tested
         row.check_path = {"conditions": evidence}
     elif test.reason in TEST_FAILURES:
         evidence = []
         row.check = "uncheckable"
-        row.detail = {"reason": "test_failed", "failure": test.reason}
+        row.detail = {"reason": "test_failed", "failure": test.reason, **prior}
         row.check_path = None
     else:
         return False
@@ -981,10 +1021,12 @@ async def refresh_statuses(
                 db, agent, rule, row, test, catalog=catalog, own_actions=own
             ):
                 continue
-            # The person's example stays for the next test (`retest`).
-            example_id = (row.detail or {}).get("example_id")
-            if example_id is not None:
-                detail["example_id"] = example_id
+            # The person's example and entity, and the entities tested so
+            # far, stay for the next test (`retest`).
+            for chosen in ("example_id", "entity", TESTED_ENTITIES):
+                value = (row.detail or {}).get(chosen)
+                if value is not None:
+                    detail[chosen] = value
         if status.check != row.check or detail != dict(row.detail or {}):
             row.check = status.check
             row.detail = detail
@@ -1017,28 +1059,52 @@ class InvalidExampleId(ValueError):
     64 characters."""
 
 
-async def retest(db: AsyncSession, agent: m.Agent, rule_id: str, *, example_id: Any = None) -> None:
+class InvalidEntity(ValueError):
+    """An entity `retest` cannot use: not a technical name
+    (`model.ENTITY_PATTERN`)."""
+
+
+async def retest(
+    db: AsyncSession,
+    agent: m.Agent,
+    rule_id: str,
+    *,
+    example_id: Any = None,
+    entity: Any = None,
+) -> None:
     """Test the working copy's rule `rule_id` again: its row goes back to
     `pending` (`test_pending`, out of effect until it passes again), with
-    the person's `example_id` for the test when given (on the row, never in
-    the rule), and a refresh is scheduled for after the commit. Raises
-    `LookupError` for a rule the working copy lacks, `InvalidExampleId` (a
-    `ValueError`) for an `example_id` that is neither an int nor a text of 1
-    to 64 characters, and `ValueError` for a rule with no record
-    condition."""
+    the person's `example_id` and `entity` for the test when given (on the
+    row, never in the rule, so not in its hash). The entity only picks the
+    example of a check path whose entity comes from each call; a run still
+    reads the call's own. A refresh is scheduled for after the commit.
+    Raises `LookupError` for a rule the working copy lacks,
+    `InvalidExampleId` (a `ValueError`) for an `example_id` that is neither
+    an int nor a text of 1 to 64 characters, `InvalidEntity` (a
+    `ValueError`) for an `entity` that is not a technical name, and
+    `ValueError` for a rule with no record condition."""
     if example_id is not None and not _valid_example_id(example_id):
         raise InvalidExampleId("example_id must be an integer or a text of 1 to 64 characters")
+    if entity is not None and not usable_entity(entity):
+        raise InvalidEntity("entity must be a technical name such as account.move")
     working = parse_guardrails(agent.guardrails or None, strict=False)
     rule = next((r for r in working.rules if r.id == rule_id), None)
     if rule is None:
         raise LookupError(rule_id)
     if not _record_conditions(rule):
         raise ValueError(f"rule {rule_id} reads no record")
+    digest = rule_hash(rule)
+    row = (await stored_statuses(db, agent_id=agent.id)).get((rule.id, digest))
     detail: dict[str, Any] = {"reason": "test_pending"}
     if example_id is not None:
         detail["example_id"] = example_id
-    digest = rule_hash(rule)
-    row = (await stored_statuses(db, agent_id=agent.id)).get((rule.id, digest))
+    if entity is not None and any(
+        c.field.check_path is not None and entity_from_call(c.field.check_path)
+        for c in rule.conditions
+    ):
+        # Only a check path that takes its entity from the call uses one.
+        detail["entity"] = entity
+    detail.update(_kept_tested(row))
     if row is None:
         await _insert(db, agent, [(rule, RuleStatus(digest, "pending", detail))])
     else:

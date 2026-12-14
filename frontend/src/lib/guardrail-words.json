@@ -85,8 +85,8 @@
       "en": "the answer was not clear"
     },
     "entity_from_call": {
-      "de": "welcher Datensatz gelesen wird, steht erst im Aufruf, also gibt es kein Beispiel",
-      "en": "which record is read is only known from each call, so there is no example"
+      "de": "welche Datensatz-Art gelesen wird, steht erst im Aufruf: gib beim erneuten Testen eine an, z. B. account.move",
+      "en": "the kind of record read is only known from each call: name one when you test again, e.g. account.move"
     },
     "id_mismatch": {
       "de": "die Antwort war ein anderer Datensatz",

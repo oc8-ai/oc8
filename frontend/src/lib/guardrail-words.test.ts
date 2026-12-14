@@ -43,6 +43,7 @@ describe("guardrail words", () => {
     }
     for (const code of [
       "invalid_example_id",
+      "invalid_entity",
       "too_many_reads",
       "entity_required",
       "no_record_lookup",
@@ -55,7 +56,7 @@ describe("guardrail words", () => {
 
   it("adds a test's failure and an own action's problem, as reason_words does", () => {
     expect(reasonWords({ reason: "test_failed", failure: "entity_from_call" }, de)).toBe(
-      "Der Test an einem echten Datensatz hat nicht geklappt: welcher Datensatz gelesen wird, steht erst im Aufruf, also gibt es kein Beispiel",
+      "Der Test an einem echten Datensatz hat nicht geklappt: welche Datensatz-Art gelesen wird, steht erst im Aufruf: gib beim erneuten Testen eine an, z. B. account.move",
     );
     expect(
       reasonWords(

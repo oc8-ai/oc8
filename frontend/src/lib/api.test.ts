@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   API_URL,
+  ApiError,
   COMMUNITY_TOKEN_KEY,
   api,
   getToken,
@@ -335,6 +336,23 @@ describe("request() on a refusal", () => {
   it("keeps a string detail as it is", async () => {
     stubFetch(() => json(400, { detail: "This source can't be browsed." }));
     await expect(api.post("/x", {})).rejects.toThrow("This source can't be browsed.");
+  });
+
+  it("carries a Retry-After in seconds", async () => {
+    const refused = (retryAfter: string) => () =>
+      new Response(JSON.stringify({ detail: { error: "too_many_reads" } }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": retryAfter },
+      });
+    stubFetch(refused("23"));
+    const err = await api.post("/x", {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).retryAfter).toBe(23);
+    for (const garbage of ["Wed, 21 Oct 2015 07:28:00 GMT", "soon", "-3", "1.5", ""]) {
+      stubFetch(refused(garbage));
+      const other = await api.post("/x", {}).catch((e: unknown) => e);
+      expect((other as ApiError).retryAfter).toBeUndefined();
+    }
   });
 });
 

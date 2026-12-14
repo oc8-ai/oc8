@@ -398,11 +398,19 @@ class _Tester:
     def __init__(self, answer: RecordTest | None) -> None:
         self.answer = answer
         self.calls: list[tuple[str, Any]] = []
+        self.entities: list[Any] = []
 
     async def __call__(
-        self, db: Any, agent: m.Agent, rule: GuardrailRule, *, example_id: Any = None
+        self,
+        db: Any,
+        agent: m.Agent,
+        rule: GuardrailRule,
+        *,
+        example_id: Any = None,
+        entity: Any = None,
     ) -> RecordTest | None:
         self.calls.append((rule.id, example_id))
+        self.entities.append(entity)
         return self.answer
 
 
@@ -485,11 +493,17 @@ async def test_the_test_is_audited_with_the_compared_value_and_the_id_only(
     row = await _row(app_session, tenant, _raw())
     assert row.check_path is not None
     [kept] = row.check_path["conditions"]
-    assert set(kept) == {"index", "read_tool", "example_id", "value", "tested_at"}
+    assert set(kept) == {"index", "read_tool", "example_id", "entity", "value", "tested_at"}
     assert kept["example_id"] == "x" * 64
     [event] = await _events(app_session, tenant, st.TESTED)
     assert event.resource["conditions"] == [
-        {"index": 0, "read_tool": "get_record", "example_id": "x" * 64, "value": 3240.0}
+        {
+            "index": 0,
+            "read_tool": "get_record",
+            "example_id": "x" * 64,
+            "entity": None,
+            "value": 3240.0,
+        }
     ]
     assert event.resource["ok"] is True
     assert "leak" not in repr(event.resource)
@@ -802,3 +816,171 @@ async def test_a_stored_stage_not_available_row_is_recomputed(
 
 async def _rows_in(db: Any) -> list[m.AgentGuardrailRuleStatus]:
     return list((await db.execute(select(m.AgentGuardrailRuleStatus))).scalars().all())
+
+
+@pytest.mark.asyncio
+async def test_retest_keeps_the_persons_entity_for_the_test(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For a check path whose entity comes from each call: the entity the
+    person chose is kept beside the example (not in the rule, so not in its
+    hash), reaches the test and survives the re-check."""
+    tenant, agent_id = await _agent(app_session, [_raw(**FROM_CALL_CP)])
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: None)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await st.retest(db, agent, "rec", example_id=412, entity="account.move")
+    row = await _row(app_session, tenant, _raw(**FROM_CALL_CP))
+    assert row.detail == {
+        "reason": "test_pending",
+        "example_id": 412,
+        "entity": "account.move",
+    }
+    tester = _tester(monkeypatch, None)
+    await _refresh(app_session, tenant, agent_id)
+    assert tester.calls == [("rec", 412)]
+    assert tester.entities == ["account.move"]
+    row = await _row(app_session, tenant, _raw(**FROM_CALL_CP))
+    assert row.detail == {"reason": "test_pending", "example_id": 412, "entity": "account.move"}
+
+
+@pytest.mark.asyncio
+async def test_retest_without_an_entity_passes_none(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: None)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await st.retest(db, agent, "rec")
+    tester = _tester(monkeypatch, None)
+    await _refresh(app_session, tenant, agent_id)
+    assert tester.entities == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity", ["", "1move", "account move", "a" * 65, 7, True, ["x"]])
+async def test_retest_refuses_an_unusable_entity(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, entity: Any
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    scheduled: list[Any] = []
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: scheduled.append(a))
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        with pytest.raises(st.InvalidEntity):
+            await st.retest(db, agent, "rec", entity=entity)
+    assert scheduled == []
+    assert not issubclass(st.InvalidEntity, st.InvalidExampleId)
+
+
+#: A rule whose check path takes its entity from each call.
+FROM_CALL_CP: dict[str, Any] = {
+    "from_call": {"record_id": "record_id", "model": "model"},
+    "fixed": {},
+    "call_guard": {},
+}
+
+
+def _from_call_raw() -> dict[str, Any]:
+    return _raw(**FROM_CALL_CP)
+
+
+def _passed_on(entity: Any) -> RecordTest:
+    return RecordTest(ok=True, reason="ok", evidence=[{**EVIDENCE, "entity": entity}])
+
+
+async def _retest(
+    app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID, **kw: Any
+) -> None:
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await st.retest(db, agent, "rec", **kw)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_records_the_tested_entity_and_retests_add_to_it(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_from_call_raw()])
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: None)
+    _tester(monkeypatch, _passed_on("account.move"))
+    await _refresh(app_session, tenant, agent_id)
+    row = await _row(app_session, tenant, _from_call_raw())
+    assert row.check == "checkable"
+    assert row.detail["tested_entities"] == ["account.move"]
+    assert row.check_path is not None
+    assert row.check_path["conditions"][0]["entity"] == "account.move"
+    [event] = await _events(app_session, tenant, st.TESTED)
+    assert event.resource["conditions"][0]["entity"] == "account.move"
+
+    # A retest on another entity keeps what was tested while it is pending,
+    # and adds the new one when it passes.
+    await _retest(app_session, tenant, agent_id, example_id=7, entity="sale.order")
+    row = await _row(app_session, tenant, _from_call_raw())
+    assert row.check == "pending"
+    assert row.detail["tested_entities"] == ["account.move"]
+    _tester(monkeypatch, _passed_on("sale.order"))
+    await _refresh(app_session, tenant, agent_id)
+    row = await _row(app_session, tenant, _from_call_raw())
+    assert row.check == "checkable"
+    assert row.detail["tested_entities"] == ["account.move", "sale.order"]
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_entity_records_no_tested_entities(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    _tester(monkeypatch, _passed_on("account.move"))
+    await _refresh(app_session, tenant, agent_id)
+    row = await _row(app_session, tenant, _raw())
+    assert row.check == "checkable"
+    assert "tested_entities" not in row.detail
+
+
+@pytest.mark.asyncio
+async def test_an_edited_rule_starts_its_tested_entities_over(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_from_call_raw()])
+    _tester(monkeypatch, _passed_on("account.move"))
+    await _refresh(app_session, tenant, agent_id)
+    edited = _raw(value=9000, **FROM_CALL_CP)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        agent.guardrails = {**agent.guardrails, "rules": [edited]}
+    _tester(monkeypatch, None)
+    await _refresh(app_session, tenant, agent_id)
+    row = await _row(app_session, tenant, edited)
+    assert row.check == "pending"
+    assert "tested_entities" not in row.detail
+
+
+@pytest.mark.asyncio
+async def test_a_pass_without_an_entity_tests_no_entity(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail closed: a pass that names no usable entity adds none, so at run
+    time no call's entity counts as tested."""
+    tenant, agent_id = await _agent(app_session, [_from_call_raw()])
+    _tester(monkeypatch, _passed_on("1 bad"))
+    await _refresh(app_session, tenant, agent_id)
+    row = await _row(app_session, tenant, _from_call_raw())
+    assert row.detail.get("tested_entities", []) == []
+
+
+@pytest.mark.asyncio
+async def test_retest_stores_no_entity_for_a_fixed_entity(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id = await _agent(app_session, [_raw()])
+    monkeypatch.setattr(st, "schedule_refresh", lambda *a, **k: None)
+    await _retest(app_session, tenant, agent_id, example_id=412, entity="sale.order")
+    row = await _row(app_session, tenant, _raw())
+    assert row.detail == {"reason": "test_pending", "example_id": 412}

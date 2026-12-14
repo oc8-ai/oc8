@@ -18,7 +18,7 @@ COPY = Path(__file__).resolve().parents[3] / "frontend" / "src" / "lib" / "guard
 def test_words_json_covers_every_map() -> None:
     out = words_json()
     assert set(out) == {"reason", "match_problem", "test_failure"}
-    assert out["test_failure"]["entity_from_call"]["de"].startswith("welcher Datensatz")
+    assert out["test_failure"]["entity_from_call"]["de"].startswith("welche Datensatz-Art")
     assert out["reason"]["test_pending"]["en"].startswith("Being tested")
 
 
