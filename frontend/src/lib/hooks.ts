@@ -139,8 +139,9 @@ export interface Approval {
   // Only meaningful on a decision response: whether the suspended run was
   // actually resumed. False means the decision was recorded but the held action
   // never ran (no run left to resume), which the operator must be told rather
-  // than shown a bare "Approved".
-  resumed?: boolean;
+  // than shown a bare "Approved". Null when the decision had no run to resume
+  // (a flow's approval stage, a memory write, ...).
+  resumed?: boolean | null;
 
   // ---- department-scoped workspace (§5, additive) ----
   // `null` means TENANT-WIDE, which today is only the budget incident and is
@@ -2865,6 +2866,13 @@ export type FlowRunStatus =
   | "cancelled"
   | "suspended";
 
+/** Why a stage's run ended without a result (backend `failure_of`). */
+export interface FlowStageFailure {
+  code: string;
+  /** `answer_budget`: the answer budget the run had, in tokens. */
+  tokens?: number;
+}
+
 /** One stage of a run (backend `FlowStageDTO`): what the spec says of it and
  *  how far it got. */
 export interface FlowStageDTO {
@@ -2881,6 +2889,9 @@ export interface FlowStageDTO {
   approvalId: string | null;
   handoffId: string | null;
   error: string | null;
+  /** Why an agent stage's run ended without a result, as a code to word
+   *  (`stageFailureText`); absent when `error` is all there is to say. */
+  failure?: FlowStageFailure | null;
   after: string | string[] | null;
   afterAll: string[] | null;
   condition: string | null;
@@ -2901,6 +2912,7 @@ export interface FlowStageDTO {
   attempt?: number | null;
   /** Why the previous attempt failed, once a retry started. */
   lastAttemptError?: string | null;
+  lastAttemptFailure?: FlowStageFailure | null;
   /** A for-each stage's batch once created, and its counts: live while the
    *  stage runs, from its result once settled. */
   batchId?: string | null;

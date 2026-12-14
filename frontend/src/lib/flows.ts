@@ -4,7 +4,7 @@
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api";
-import type { FlowStageStatus } from "@/lib/hooks";
+import type { FlowStageFailure, FlowStageStatus } from "@/lib/hooks";
 
 type Tr = (en: string, de: string) => string;
 
@@ -247,6 +247,50 @@ export function pausedText(reason: string, t: Tr): string {
       return t("Paused: the budget is used up", "Pausiert: Das Budget ist aufgebraucht");
     default:
       return t(`Paused: ${reason}`, `Pausiert: ${reason}`);
+  }
+}
+
+/** Why a stage's run ended without a result, in the reader's language; null
+ *  for a code this client does not know (the caller then shows the stage's
+ *  own `error`). */
+export function stageFailureText(
+  failure: FlowStageFailure | null | undefined,
+  t: Tr,
+  lang: string,
+): string | null {
+  switch (failure?.code) {
+    case "answer_budget": {
+      if (typeof failure.tokens !== "number") {
+        return t(
+          "The run ran out of its token budget before it answered",
+          "Der Lauf hat sein Token-Budget aufgebraucht, bevor er geantwortet hat",
+        );
+      }
+      const n = new Intl.NumberFormat(lang).format(failure.tokens);
+      return t(
+        `The run ran out of its token budget (${n}) before it answered`,
+        `Der Lauf hat sein Token-Budget (${n}) aufgebraucht, bevor er geantwortet hat`,
+      );
+    }
+    case "token_limit":
+      return t(
+        "The run reached its token limit before it handed back a result",
+        "Der Lauf hat sein Token-Limit erreicht, bevor er ein Ergebnis geliefert hat",
+      );
+    case "step_limit":
+      return t(
+        "The run reached its step limit before it handed back a result",
+        "Der Lauf hat sein Schritt-Limit erreicht, bevor er ein Ergebnis geliefert hat",
+      );
+    case "no_progress":
+      return t(
+        "The run kept repeating the same call without progress",
+        "Der Lauf hat denselben Aufruf ohne Fortschritt wiederholt",
+      );
+    case "refused":
+      return t("The model declined the request", "Das Modell hat die Anfrage abgelehnt");
+    default:
+      return null;
   }
 }
 

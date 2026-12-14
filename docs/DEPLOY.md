@@ -1058,6 +1058,13 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.70.1:** fixes only. **No migration**, no new environment
+  variables. Deciding a flow's approval card in My work no longer warns that an
+  agent run could not be resumed (`resumed` is now `null` on a decision that
+  parks no run), and a failed agent stage says why its run ended (the new
+  `failure` and `lastAttemptFailure` fields on a run's stages). The Helm
+  `appVersion` changes to 0.70.1 (chart otherwise unchanged). The flow editor
+  no longer asks for a trigger event: flows start by hand or through the API.
 - **Upgrading to 0.70.0:** a person controls an agent: pause it, stop a
   run for good and switch its schedule or webhook on and off from its page.
   **Migration 0175** adds `run_cancellation.force` (boolean, default false;

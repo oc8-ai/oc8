@@ -167,6 +167,10 @@ class FlowStageDTO(CamelModel):
     approval_id: str | None = None
     handoff_id: str | None = None
     error: str | None = None
+    #: Why an agent stage's run ended without a result, as a code the UI
+    #: words in the reader's language (`{"code": "answer_budget", "tokens":
+    #: 8192}`); none when the run's end says nothing more than `error`.
+    failure: dict[str, Any] | None = None
     fired_at: str | None = None
     after: str | list[str] | None = None
     after_all: list[str] | None = None
@@ -188,6 +192,7 @@ class FlowStageDTO(CamelModel):
     attempt: int | None = None
     #: Why the previous attempt failed, once a retry started.
     last_attempt_error: str | None = None
+    last_attempt_failure: dict[str, Any] | None = None
     #: A for-each stage's batch once created, and its counts: live from the
     #: batch while the stage runs, from its result once it has settled.
     batch_id: str | None = None
@@ -860,6 +865,11 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
+def _failure(value: Any) -> dict[str, Any] | None:
+    """A recorded failure code, or None when there is none to word."""
+    return value if isinstance(value, dict) and isinstance(value.get("code"), str) else None
+
+
 def _uuid(value: Any) -> uuid.UUID | None:
     try:
         return uuid.UUID(str(value)) if value is not None else None
@@ -1069,7 +1079,9 @@ def _stage_dto(
         approval_id=_text(state.get("approval_id")),
         handoff_id=_text(state.get("handoff_id")),
         error=_text(state.get("error")),
+        failure=_failure(state.get("failure")),
         last_attempt_error=_text(state.get("last_attempt_error")),
+        last_attempt_failure=_failure(state.get("last_attempt_failure")),
         fired_at=_text(state.get("fired_at")),
         attempt=attempt_of(state) if kind == "agent" and state.get("fired_at") else None,
         batch_id=_text(state.get("batch_id")),

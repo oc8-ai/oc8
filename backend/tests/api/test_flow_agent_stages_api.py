@@ -361,6 +361,27 @@ async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFac
     assert got.json()["startedBy"] == str(world.root)
 
 
+async def test_run_dto_returns_why_an_agent_stage_failed(app_session: AppSessionFactory) -> None:
+    from oc8.modelrouter.sampling import budget_exhausted_message
+
+    world = await _world(app_session)
+    spec = _spec(world, _agent_stage("rate", world.agent))
+    async with _http() as client:
+        pub = await _publish(client, world, spec)
+        started = await _start(client, world, pub["id"])
+        run = await _flow_run(app_session, world, started.json()["id"])
+        agent_run = await _stage_run(app_session, run, "rate")
+        await _set_context(app_session, agent_run, output=budget_exhausted_message(8192))
+        await _transition(app_session, agent_run, RunState.RUNNING, RunState.FAILED)
+        got = await client.get(f"/api/v1/flow-runs/{run.id}", headers=_h(world, "root"))
+    assert got.status_code == 200, got.text
+    rate = {s["id"]: s for s in got.json()["stages"]}["rate"]
+    assert rate["status"] == "failed"
+    assert rate["failure"] == {"code": "answer_budget", "tokens": 8192}
+    assert "8,192" in rate["error"]
+    assert rate["lastAttemptFailure"] is None
+
+
 async def test_run_dto_shows_how_approval_stages_were_decided(
     app_session: AppSessionFactory,
 ) -> None:

@@ -70,6 +70,8 @@ from oc8.collab.flow_spec import (
     instruction_limit,
     parse_flow_spec,
 )
+from oc8.modelrouter.sampling import budget_exhausted_tokens, refusal_message
+from oc8.runtime.ended import NO_PROGRESS_OUTPUT, STEP_LIMIT_OUTPUT, TOKEN_LIMIT_OUTPUT
 from oc8.runtime.states import TERMINAL, RunState
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,20 @@ TIMED_OUT_KEY = "timed_out_run_id"
 #: Stage-state key holding why the previous attempt failed while a retry
 #: runs; `error` is only set once the stage itself fails.
 LAST_ATTEMPT_ERROR_KEY = "last_attempt_error"
+#: Its code (`failure_of`), beside it.
+LAST_ATTEMPT_FAILURE_KEY = "last_attempt_failure"
+
+#: Why a stage's run ended without a result, as a code the UI words in the
+#: reader's language, and the English line the stage's `error` keeps. Mapped
+#: from the run's own end only -- never its raw error, which may be a repr.
+_DONE_WITHOUT_RESULT = {
+    TOKEN_LIMIT_OUTPUT: ("token_limit", "The stage's run reached its token limit"),
+    STEP_LIMIT_OUTPUT: ("step_limit", "The stage's run reached its step limit"),
+    NO_PROGRESS_OUTPUT: (
+        "no_progress",
+        "The stage's run kept repeating the same call without progress",
+    ),
+}
 
 _TERMINAL_STATES = frozenset(state.value for state in TERMINAL)
 
@@ -483,17 +499,46 @@ async def _stamp(
 # ---------------------------------------------------------------- recording
 
 
-def _outcome_of(run: m.AgentRun) -> tuple[str, dict[str, Any] | None, str | None]:
+def failure_of(run: m.AgentRun) -> tuple[str, dict[str, Any]] | None:
+    """Why `run` ended without a result, when its end says so: an English
+    line and a code (`{"code": ..., ...}`) the UI words. None otherwise."""
+    output = (run.context or {}).get("output")
+    if run.state == RunState.DONE.value:
+        known = _DONE_WITHOUT_RESULT.get(output) if isinstance(output, str) else None
+        if known is None:
+            return None
+        code, line = known
+        return line, {"code": code}
+    if run.state != RunState.FAILED.value:
+        return None
+    tokens = budget_exhausted_tokens(output)
+    if tokens is not None:
+        return (
+            f"The stage's run ran out of its token budget ({tokens:,}) before it answered",
+            {"code": "answer_budget", "tokens": tokens},
+        )
+    if output == refusal_message():
+        return "The model declined the stage's request", {"code": "refused"}
+    return None
+
+
+def _outcome_of(
+    run: m.AgentRun,
+) -> tuple[str, dict[str, Any] | None, str | None, dict[str, Any] | None]:
     ctx = run.context or {}
     if run.state == RunState.DONE.value:
         result = ctx.get(RESULT_KEY)
         if isinstance(result, dict):
-            return "completed", result, None
-        return "failed", None, NO_RESULT
+            return "completed", result, None, None
+    known = failure_of(run)
+    if known is not None:
+        return "failed", None, known[0], known[1]
+    if run.state == RunState.DONE.value:
+        return "failed", None, NO_RESULT, None
     if run.state == RunState.FAILED.value:
         error = ctx.get("error")
-        return "failed", None, (str(error)[:500] if error else RUN_FAILED)
-    return "failed", None, RUN_STOPPED
+        return "failed", None, (str(error)[:500] if error else RUN_FAILED), None
+    return "failed", None, RUN_STOPPED, None
 
 
 async def _retries_of(db: AsyncSession, run: m.FlowRun, stage_id: str) -> int:
@@ -528,6 +573,7 @@ async def _settle_attempt(
     outcome: str,
     result: dict[str, Any] | None = None,
     error: str | None = None,
+    failure: dict[str, Any] | None = None,
     expected_run_id: str | None = None,
 ) -> None:
     """Record how the stage's current attempt ended. A failed attempt with
@@ -556,7 +602,7 @@ async def _settle_attempt(
             attempt=attempt + 1,
             run_id=None,
             fired_at=dt.datetime.now(dt.UTC).isoformat(),
-            **{LAST_ATTEMPT_ERROR_KEY: error},
+            **{LAST_ATTEMPT_ERROR_KEY: error, LAST_ATTEMPT_FAILURE_KEY: failure},
         )
         await db.flush()
         _after_commit_start(
@@ -570,6 +616,7 @@ async def _settle_attempt(
         outcome=outcome,
         result=result,
         error=error,
+        failure=failure,
         reason=error,
         reason_source="error",
     )
@@ -615,7 +662,7 @@ async def record_agent_run(db: AsyncSession, run: m.AgentRun) -> None:
             attempt_of(state),
         )
         return
-    outcome, result, error = _outcome_of(fresh)
+    outcome, result, error, failure = _outcome_of(fresh)
     await _settle_attempt(
         db,
         flow_run_id=ref.flow_run_id,
@@ -623,6 +670,7 @@ async def record_agent_run(db: AsyncSession, run: m.AgentRun) -> None:
         outcome=outcome,
         result=result,
         error=error,
+        failure=failure,
     )
     state = stage_state(flow_run, ref.stage_id)
     if (
@@ -898,6 +946,7 @@ async def sweep_all_flow_agent_stages() -> None:
 __all__ = [
     "FINISH_LINE",
     "LAST_ATTEMPT_ERROR_KEY",
+    "LAST_ATTEMPT_FAILURE_KEY",
     "NO_RESULT",
     "RESULT_KEY",
     "START_GRACE",

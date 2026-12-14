@@ -487,3 +487,38 @@ async def test_recording_listeners_are_removed_once_they_fired(
         await asyncio.sleep(0)
         assert _listeners(db) == before
     await flow_approval_stage.wait_idle()
+
+
+async def test_deciding_a_flow_card_through_the_api_reports_no_run_to_resume(
+    app_session: AppSessionFactory,
+) -> None:
+    """A flow's approval card parks no agent run. The decision endpoint used to
+    answer `resumed: false` for it, which the "My work" inbox reads as "the
+    run could not be resumed" and toasts a warning on every flow decision."""
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8.auth import get_identity_provider
+    from oc8.main import create_app
+
+    tenant, dept_id = await _department(app_session)
+    spec = _spec(dept_id, _approval_stage("ok", dept_id))
+    for decision, status in (("approve", "approved"), ("reject", "rejected")):
+        run = await _start(app_session, tenant, spec, name=f"Deals {decision}")
+        card = await _card(app_session, run, "ok")
+        token = get_identity_provider().mint(tenant_id=tenant, subject="admin", role="org_admin")
+        app = create_app()
+        async with LifespanManager(app):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                r = await c.post(
+                    f"/api/v1/approvals/{card.id}/decision",
+                    json={"decision": decision},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == status
+        assert body["resumed"] is None, "a flow card has no run to resume"
+        await flow_approval_stage.wait_idle()
+        run = await _reload(app_session, run)
+        assert stage_state(run, "ok")["status"] == status

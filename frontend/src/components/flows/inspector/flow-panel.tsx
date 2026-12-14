@@ -1,6 +1,6 @@
 // The flow's own fields, shown while no stage is selected: its id (fixed once
 // published; "Save as new flow" forks it under another), the department it
-// starts from and the event that starts it.
+// starts from; a flow starts by hand or through the API.
 
 import { CopyPlus } from "lucide-react";
 import { useState } from "react";
@@ -22,7 +22,6 @@ const trimmed = (id: string) => id.replace(/^-+|-+$/g, "");
 export function FlowPanel({
   id,
   fromDepartmentId,
-  event,
   isNew,
   departments,
   takenIds,
@@ -33,7 +32,6 @@ export function FlowPanel({
 }: {
   id: string;
   fromDepartmentId: string;
-  event: string;
   /** A flow not yet published: its id can still be chosen. */
   isNew: boolean;
   departments: Option[];
@@ -95,15 +93,9 @@ export function FlowPanel({
           departments={departments}
         />
       </label>
-      <label className="grid gap-1.5">
-        <span>{t("Trigger event", "Auslöser-Ereignis")}</span>
-        <input
-          aria-label={t("Trigger event", "Auslöser-Ereignis")}
-          value={event}
-          onChange={(e) => onChange({ event: e.target.value })}
-          className={`${FIELD} font-mono text-xs`}
-        />
-      </label>
+      <p className={HINT}>
+        {t("Starts by hand or through the API", "Startet von Hand oder per API")}
+      </p>
       {onSaveAsNew && (
         <SaveAsNew
           current={id}

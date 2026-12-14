@@ -113,6 +113,13 @@ const publishButton = (root: HTMLElement = document.body) =>
 const inspector = (root: HTMLElement = document.body) => within(root).getByTestId("flow-inspector");
 const field = (label: string, root?: HTMLElement) =>
   within(inspector(root)).getByLabelText(label) as HTMLInputElement;
+/** Choose the flow's "From department" once the departments have loaded. */
+const pickDepartment = async (id: string, root?: HTMLElement) => {
+  await waitFor(() =>
+    expect(field("From department", root).querySelector(`option[value="${id}"]`)).toBeTruthy(),
+  );
+  fireEvent.change(field("From department", root), { target: { value: id } });
+};
 const node = (id: string) => screen.findByTestId(`graph-stage-${id}`);
 const posted = (call = 0) =>
   vi.mocked(api.post).mock.calls[call][1] as {
@@ -179,7 +186,7 @@ describe("Publishing from the editor", () => {
     vi.mocked(api.post).mockRejectedValue(error);
     edit();
     await node("order");
-    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    await pickDepartment("d-finance");
     fireEvent.click(publishButton());
     expect(
       await screen.findByText(
@@ -188,8 +195,11 @@ describe("Publishing from the editor", () => {
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
     // Kept at once, and still in the editor.
-    expect(stored()).toMatchObject({ draft: { event: "lead.won" }, baseSemver: "1.0.4" });
-    expect(field("Trigger event").value).toBe("lead.won");
+    expect(stored()).toMatchObject({
+      draft: { fromDepartmentId: "d-finance" },
+      baseSemver: "1.0.4",
+    });
+    expect(field("From department").value).toBe("d-finance");
     expect(toast.success).not.toHaveBeenCalled();
   });
 
@@ -207,7 +217,7 @@ describe("Publishing from the editor", () => {
       .mockResolvedValueOnce({ id: "v8", flowId: "f1", name: "offer", semver: "1.0.7" });
     edit();
     await node("order");
-    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    await pickDepartment("d-finance");
     fireEvent.click(publishButton());
     await waitFor(() =>
       expect(toast.success).toHaveBeenCalledWith("Published version 1.0.7", expect.anything()),
@@ -228,13 +238,13 @@ describe("Publishing from the editor", () => {
     );
     edit();
     await node("order");
-    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    await pickDepartment("d-finance");
     fireEvent.click(publishButton());
     expect(await screen.findByText("flow version already exists")).toBeTruthy();
     expect(api.post).toHaveBeenCalledTimes(1 + FREE_VERSION_TRIES);
     expect(posted(FREE_VERSION_TRIES).spec.version).toBe("1.0.10");
     expect(screen.queryByText(/changed by someone else/)).toBeNull();
-    expect(stored()).toMatchObject({ draft: { event: "lead.won" } });
+    expect(stored()).toMatchObject({ draft: { fromDepartmentId: "d-finance" } });
   });
 
   it("holds publishing while a stage reads one that was deleted", async () => {
@@ -271,8 +281,8 @@ describe("Publishing from the editor", () => {
     const first = edit().container;
     const second = edit().container;
     await within(second).findByTestId("graph-stage-order");
-    fireEvent.change(field("Trigger event", first), { target: { value: "first.tab" } });
-    fireEvent.change(field("Trigger event", second), { target: { value: "second.tab" } });
+    await pickDepartment("d-finance", first);
+    await pickDepartment("d-ops", second);
     await waitForSave();
 
     fireEvent.click(publishButton(first));
@@ -290,8 +300,8 @@ describe("Publishing from the editor", () => {
     ).toBeTruthy();
     // ... and the second tab's edit is back in it, on the version it knew.
     expect(posted(1).spec.version).toBe("1.0.5");
-    expect(stored()).toMatchObject({ draft: { event: "second.tab" }, baseSemver: "1.0.4" });
-    expect(field("Trigger event", second).value).toBe("second.tab");
+    expect(stored()).toMatchObject({ draft: { fromDepartmentId: "d-ops" }, baseSemver: "1.0.4" });
+    expect(field("From department", second).value).toBe("d-ops");
     expect(within(first).queryByText(/changed by someone else/)).toBeNull();
   });
 
@@ -372,7 +382,7 @@ describe("Save as new flow", () => {
     await node("order");
     // A published flow keeps its id.
     expect(field("Flow id").readOnly).toBe(true);
-    fireEvent.change(field("Trigger event"), { target: { value: "b2b.won" } });
+    await pickDepartment("d-ops");
     await waitForSave();
     fireEvent.click(within(inspector()).getByRole("button", { name: "Save as new flow…" }));
     fireEvent.change(field("New flow id"), { target: { value: "offer" } });
@@ -387,7 +397,7 @@ describe("Save as new flow", () => {
     expect(posted().spec).toMatchObject({
       id: "offer-b2b",
       version: "1.0.0",
-      trigger: { event: "b2b.won" },
+      trigger: { from_department_id: "d-ops", event: "work.requested" },
     });
     expect(posted().layout).toEqual(saved);
     expect(posted()).not.toHaveProperty("flowId");
@@ -419,11 +429,11 @@ describe("The draft kept in this browser", () => {
   it("keeps an edit a moment after it was made, and forgets it once undone", async () => {
     edit();
     await node("order");
-    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    await pickDepartment("d-finance");
     expect(localStorage.getItem(KEY)).toBeNull();
     await waitForSave();
     expect(stored()).toMatchObject({
-      draft: { id: "offer", event: "lead.won" },
+      draft: { id: "offer", fromDepartmentId: "d-finance" },
       layout: saved,
       baseSemver: "1.0.4",
     });
@@ -433,21 +443,21 @@ describe("The draft kept in this browser", () => {
   });
 
   it("offers to restore a kept draft, and restores it", async () => {
-    writeFlowDraft(KEY, { ...opened(), event: "kept.event" }, "1.0.4");
+    writeFlowDraft(KEY, { ...opened(), fromDepartmentId: "d-ops" }, "1.0.4");
     edit();
     expect(await screen.findByText("Restore unsaved changes?")).toBeTruthy();
     expect(screen.getByText("This browser kept changes you had not published yet.")).toBeTruthy();
     // The offer holds the kept draft: the editor does not overwrite it.
     await waitForSave();
-    expect(stored().draft.event).toBe("kept.event");
+    expect(stored().draft.fromDepartmentId).toBe("d-ops");
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
-    await waitFor(() => expect(field("Trigger event").value).toBe("kept.event"));
+    await waitFor(() => expect(field("From department").value).toBe("d-ops"));
     expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
     expect(publishButton().textContent).toContain("Publish 1.0.5");
   });
 
   it("discards a kept draft, and says when it was made on an older version", async () => {
-    writeFlowDraft(KEY, { ...opened(), event: "kept.event" }, "1.0.2");
+    writeFlowDraft(KEY, { ...opened(), fromDepartmentId: "d-ops" }, "1.0.2");
     edit();
     expect(await screen.findByText("Restore unsaved changes?")).toBeTruthy();
     expect(
@@ -456,7 +466,7 @@ describe("The draft kept in this browser", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
     expect(localStorage.getItem(KEY)).toBeNull();
-    expect(field("Trigger event").value).toBe("work.requested");
+    expect(field("From department").value).toBe("d-sales");
   });
 
   it("offers nothing when the kept draft is what the flow already is", async () => {
@@ -478,11 +488,11 @@ describe("The draft kept in this browser", () => {
     };
     expect(unload()).toBe(false);
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    await pickDepartment("d-finance");
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
     expect(unload()).toBe(true);
     // Kept at once, without waiting for the autosave.
-    expect(stored().draft.event).toBe("lead.won");
+    expect(stored().draft.fromDepartmentId).toBe("d-finance");
   });
 });
 
@@ -524,7 +534,7 @@ describe("Signing out with the editor open", () => {
   it("writes no draft back and lets the page go", async () => {
     edit();
     await node("order");
-    fireEvent.change(field("Trigger event"), { target: { value: "lead.won" } });
+    await pickDepartment("d-finance");
     await waitForSave();
     expect(stored()).not.toBeNull();
     endLocalSession();
@@ -532,7 +542,7 @@ describe("Signing out with the editor open", () => {
     window.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);
     // Nor a later edit's autosave.
-    fireEvent.change(field("Trigger event"), { target: { value: "lead.lost" } });
+    await pickDepartment("d-ops");
     await waitForSave();
     expect(Object.keys(localStorage).filter((k) => k.startsWith("oc8-flow-draft-"))).toEqual([]);
   });

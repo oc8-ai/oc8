@@ -191,6 +191,7 @@ _EXPECTED_ORIGINS = {
     "copilot/builder.py": ["person"],
     "copilot/capabilities.py": ["person", "person"],
     "departments/frames.py": ["system"],
+    "guardrails/card_rule.py": ["person"],
 }
 
 

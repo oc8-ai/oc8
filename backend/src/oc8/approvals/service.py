@@ -311,6 +311,11 @@ class DecisionResult:
     #: A run the decision started (the agent a person chose on a
     #: direct-access offer). Published by the caller after it commits, too.
     started_run_id: uuid.UUID | None = None
+    #: Whether this decision was meant to wake a parked agent run at all. Only
+    #: then does a missing `resumed_run_id` mean "the held action never ran";
+    #: a memory write, a budget incident or a flow's approval stage applies
+    #: its effect directly and has no run to resume.
+    resumes_run: bool = False
 
 
 async def _run_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -> str | None:
@@ -1117,6 +1122,7 @@ async def decide_approval(
 
     resumed_run: m.AgentRun | None = None
     started_run_id: uuid.UUID | None = None
+    resumes_run = False
     if approval.action_type == "memory_write":
         from oc8.memory.router import resolve_memory_write_approval
 
@@ -1156,6 +1162,7 @@ async def decide_approval(
         # reject it moves past it. The run is re-queued and published by the caller.
         from oc8.runtime.approval_resume import resolve_tool_approval
 
+        resumes_run = True
         resumed_run = await resolve_tool_approval(
             db, approval=approval, decision=decision, edited_arguments=edited
         )
@@ -1178,6 +1185,7 @@ async def decide_approval(
     elif approval.action_type == "direct_access":
         from oc8.copilot.direct_access import resolve_direct_access_approval
 
+        resumes_run = True
         # The grant (on approve) or the agent the person chose instead, and
         # either way the parked run woken and told. Raises EffectRefused when
         # the conversation, the person's right or their run right is gone.
@@ -1240,4 +1248,5 @@ async def decide_approval(
         approval=approval,
         resumed_run_id=resumed_run.id if resumed_run else None,
         started_run_id=started_run_id,
+        resumes_run=resumes_run,
     )
