@@ -9271,6 +9271,12 @@ msgstr ""
 msgid "The integrations could not be loaded. Please try again later."
 msgstr "De integraties konden niet worden geladen. Probeer het later opnieuw."
 
+msgid "The kind of record does not fit: a technical name such as account.move"
+msgstr ""
+
+msgid "the kind of record read is only known from each call: name one when you test again, e.g. account.move"
+msgstr ""
+
 msgid "the ladder"
 msgstr "de ladder"
 
@@ -10150,6 +10156,9 @@ msgstr "Er wachten te veel berichten op de run. Wacht tot ze zijn gelezen."
 msgid "Too many reads just now; please try again in a minute"
 msgstr ""
 
+msgid "Too many reads, try again in {n} seconds"
+msgstr ""
+
 msgid "Tool"
 msgstr "Hulpmiddel"
 
@@ -10949,9 +10958,6 @@ msgstr "Laatste actie"
 
 msgid "Which model should think?"
 msgstr "Welk model moet de agent gebruiken?"
-
-msgid "which record is read is only known from each call, so there is no example"
-msgstr ""
 
 msgid "which systems it uses"
 msgstr ""
