@@ -187,16 +187,23 @@ export function displayName(stage: { id: string; title?: string | null }): strin
   return stage.title?.trim() || stage.id;
 }
 
+/** The longest title a stage may have (`StageTitle`). */
+export const MAX_TITLE_LENGTH = 80;
+
 const SPELLED_OUT: Record<string, string> = { ä: "ae", ö: "oe", ü: "ue", ß: "ss" };
 
 /** A stage id made from `title` that none of `taken` uses: lowercase, umlauts
- *  spelled out, anything outside `[a-z0-9_-]` a single dash, `-2`, `-3`, ...
+ *  spelled out, other accents dropped, anything outside `[a-z0-9_-]` a single dash, `-2`, `-3`, ...
  *  on a collision, and `stage` when nothing is left. */
 export function slugifyStageId(title: string, taken: Iterable<string>): string {
   const base =
     title
+      .normalize("NFC")
       .toLowerCase()
       .replace(/[äöüß]/g, (c) => SPELLED_OUT[c])
+      // Other accents go: "é" is "e" plus a combining mark.
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
       .replace(/[^a-z0-9_-]/g, "-")
       .replace(/-+/g, "-")
       .replace(/^-|-$/g, "") || "stage";
@@ -373,32 +380,35 @@ function runsBefore(stages: StageDraft[], index: number): Set<string> {
 /** A handoff's payload map: every field has a source, and a source reading a
  *  stage's result (`$.stages.<id>.…`) names a stage that has ended before
  *  this one fires, or the field would be empty when the work is handed off. */
-function payloadMapProblems(stages: StageDraft[], index: number, at: Tr): string[] {
-  const problems: string[] = [];
+function payloadMapProblems(stages: StageDraft[], index: number, at: Tr): Issue[] {
+  const problems: Issue[] = [];
   const before = runsBefore(stages, index);
   for (const [field, source] of Object.entries(stages[index].handoff.payloadMap)) {
     const m = /^\$\.stages\.([\w-]+)\./.exec(source.trim());
     if (!source.trim()) {
-      problems.push(
+      problems.push([
+        "payload",
         at(
           `payload field '${field}' has no source.`,
           `das Nutzdaten-Feld '${field}' hat keine Quelle.`,
         ),
-      );
+      ]);
     } else if (m && !stages.some((o) => o.id === m[1])) {
-      problems.push(
+      problems.push([
+        "payload",
         at(
           `payload field '${field}' reads stage '${m[1]}', which does not exist.`,
           `das Nutzdaten-Feld '${field}' liest die Stufe '${m[1]}', die es nicht gibt.`,
         ),
-      );
+      ]);
     } else if (m && !before.has(m[1])) {
-      problems.push(
+      problems.push([
+        "payload",
         at(
           `payload field '${field}' reads stage '${m[1]}'; let this stage wait for it (Starts after).`,
           `das Nutzdaten-Feld '${field}' liest die Stufe '${m[1]}'; lass diese Stufe darauf warten (Startet nach).`,
         ),
-      );
+      ]);
     }
   }
   return problems;
@@ -501,21 +511,18 @@ function repeatProblemList(stages: StageDraft[], t: Tr): FlowProblem[] {
   const owner = new Map<string, string>();
   stages.forEach((s, i) => {
     if (!s.repeat) return;
-    const n = i + 1;
-    const push = (message: string) => problems.push({ stageKey: s.key, message });
-    repeatRuleProblems(stages, i, (en, de) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`)).forEach(
-      push,
+    repeatRuleProblems(stages, i, t).forEach((text) =>
+      problems.push(stageProblem(s, "repeat", text)),
     );
     if (!repeatBackToOptions(stages, i).includes(s.repeat.backTo)) return;
     for (const member of [...roundSet(stages, i)].sort()) {
       const other = owner.get(member);
       if (other !== undefined) {
-        push(
-          t(
-            `Stages '${other}' and '${s.id}': their repeats overlap (both would run '${member}' again); repeats must not share stages.`,
-            `Stufen '${other}' und '${s.id}': Ihre Wiederholungen überschneiden sich (beide würden '${member}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
-          ),
+        const text = t(
+          `Stages '${other}' and '${s.id}': their repeats overlap (both would run '${member}' again); repeats must not share stages.`,
+          `Stufen '${other}' und '${s.id}': Ihre Wiederholungen überschneiden sich (beide würden '${member}' erneut ausführen); Wiederholungen dürfen keine Stufen teilen.`,
         );
+        problems.push({ stageKey: s.key, fieldKey: "repeat", message: text, inline: text });
         return;
       }
       owner.set(member, s.id);
@@ -529,10 +536,10 @@ function placeholderPaths(text: string): string[] {
 }
 
 /** Why a stage's retries or time limit cannot be published, if so. */
-function retryProblems(r: RetryDraft, per: "attempt" | "item", at: Tr): string[] {
-  const problems: string[] = [];
+function retryProblems(r: RetryDraft, per: "attempt" | "item", at: Tr): Issue[] {
+  const problems: Issue[] = [];
   if (!Number.isInteger(r.retries) || r.retries < 0 || r.retries > MAX_RETRIES) {
-    problems.push(at("retries are 0 to 3.", "Wiederholungen sind 0 bis 3."));
+    problems.push(["retries", at("retries are 0 to 3.", "Wiederholungen sind 0 bis 3.")]);
   }
   const raw = r.timeoutMinutes.trim();
   const minutes = Number(raw);
@@ -540,7 +547,8 @@ function retryProblems(r: RetryDraft, per: "attempt" | "item", at: Tr): string[]
     raw !== "" &&
     (!/^\d+$/.test(raw) || minutes < MIN_TIMEOUT_MINUTES || minutes > MAX_TIMEOUT_MINUTES)
   ) {
-    problems.push(
+    problems.push([
+      "timeout",
       per === "attempt"
         ? at(
             "the time limit is empty or 1 to 1440 minutes per attempt.",
@@ -550,7 +558,7 @@ function retryProblems(r: RetryDraft, per: "attempt" | "item", at: Tr): string[]
             "the time limit is empty or 1 to 1440 minutes per item.",
             "das Zeitlimit ist leer oder 1 bis 1440 Minuten pro Eintrag.",
           ),
-    );
+    ]);
   }
   return problems;
 }
@@ -558,16 +566,18 @@ function retryProblems(r: RetryDraft, per: "attempt" | "item", at: Tr): string[]
 /** A for-each stage's own problems: its items, item placeholders and result
  *  fields, as `_check_items`, `_check_item_path` and
  *  `_check_item_result_clash` in flow_spec.py see them. */
-function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] {
-  const problems: string[] = [];
+function forEachProblems(stages: StageDraft[], index: number, at: Tr): Issue[] {
+  const problems: Issue[] = [];
+  const add = (key: string, message: string) => problems.push([key, message]);
   const fe = stages[index].forEach;
-  if (!fe.agentId) problems.push(at("pick an agent.", "wähle einen Agenten."));
+  if (!fe.agentId) add("agent", at("pick an agent.", "wähle einen Agenten."));
   if (!fe.instruction.trim())
-    problems.push(at("write the instruction.", "schreibe die Anweisung."));
+    add("instruction", at("write the instruction.", "schreibe die Anweisung."));
   const items = fe.items.trim();
   if (fe.itemsFromStart) {
     if (!START_KEY.test(items) || items === "stages") {
-      problems.push(
+      add(
+        "items",
         at(
           "name the start data field that holds the list (letters, digits, '_' and '-').",
           "nenne das Startdaten-Feld mit der Liste (Buchstaben, Ziffern, '_' und '-').",
@@ -575,18 +585,20 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
       );
     }
   } else if (!items) {
-    problems.push(at("choose the items to run over.", "wähle die Einträge, über die sie läuft."));
+    add("items", at("choose the items to run over.", "wähle die Einträge, über die sie läuft."));
   } else {
     const source = listSources(stages, index).find((s) => s.path === items);
     if (!source) {
-      problems.push(
+      add(
+        "items",
         at(
           "the items must be a list result field of an earlier agent stage.",
           "die Einträge müssen ein Listen-Ergebnisfeld einer früheren Agenten-Stufe sein.",
         ),
       );
     } else if (!runsBefore(stages, index).has(source.stageId)) {
-      problems.push(
+      add(
+        "items",
         at(
           `let it wait for '${source.stageId}' (Starts after): its items come from there.`,
           `lass sie auf '${source.stageId}' warten (Startet nach): Ihre Einträge kommen von dort.`,
@@ -599,21 +611,24 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
     const parts = path.split(".");
     const shown = `{{${path}}}`;
     if (parts.length > 2 || parts[1] === "") {
-      problems.push(
+      add(
+        "instruction",
         at(
           `${shown} must look like {{item}} or {{item.<field>}}.`,
           `${shown} muss wie {{item}} oder {{item.<feld>}} aussehen.`,
         ),
       );
     } else if (itemFields && parts.length === 1) {
-      problems.push(
+      add(
+        "instruction",
         at(
           `${shown}: the items have fields; use {{item.<field>}}.`,
           `${shown}: Die Einträge haben Felder; nutze {{item.<feld>}}.`,
         ),
       );
     } else if (itemFields && !itemFields.includes(parts[1])) {
-      problems.push(
+      add(
+        "instruction",
         at(
           `${shown} names no field of the items (${itemFields.join(", ")}).`,
           `${shown} nennt kein Feld der Einträge (${itemFields.join(", ")}).`,
@@ -628,7 +643,8 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
       Number(tokens) < MIN_TOKENS_PER_ITEM ||
       Number(tokens) > MAX_TOKENS_PER_ITEM)
   ) {
-    problems.push(
+    add(
+      "maxTokens",
       at(
         "tokens per item are empty or 10,000 to 2,000,000.",
         "Tokens pro Eintrag sind leer oder 10.000 bis 2.000.000.",
@@ -637,14 +653,16 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
   }
   const fields = toResultFields(fe.fields);
   if (!resultFieldsValid(fields) || fields.some((f) => f.type === "list")) {
-    problems.push(
+    add(
+      "fields",
       at(
         "name every result field and give a choice its options.",
         "benenne jedes Ergebnisfeld und gib einer Auswahl ihre Optionen.",
       ),
     );
   } else if (fields.some((f) => /[.{}]/.test(f.name))) {
-    problems.push(
+    add(
+      "fields",
       at(
         "a result field name may not contain '.', '{' or '}'.",
         "ein Ergebnisfeld darf weder '.' noch '{' oder '}' enthalten.",
@@ -652,7 +670,8 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
     );
   }
   if (fields.some((f) => f.name.toLowerCase() === TASK_COLUMN)) {
-    problems.push(
+    add(
+      "fields",
       at(
         "the result field name 'task' is reserved (it holds each item's instruction); choose another.",
         "der Ergebnisfeld-Name 'task' ist reserviert (er hält die Anweisung je Eintrag); wähle einen anderen.",
@@ -661,7 +680,8 @@ function forEachProblems(stages: StageDraft[], index: number, at: Tr): string[] 
   }
   const taken = new Set((itemFields ?? []).map((f) => f.toLowerCase()));
   for (const f of fields.filter((f) => taken.has(f.name.toLowerCase()))) {
-    problems.push(
+    add(
+      "fields",
       at(
         `result field '${f.name}' is also a field of the items; choose another name.`,
         `das Ergebnisfeld '${f.name}' ist auch ein Feld der Einträge; wähle einen anderen Namen.`,
@@ -679,7 +699,25 @@ export interface FlowProblem {
   /** The field of the stage (or of the flow) to fix, as the inspector marks
    *  it with `data-field-key`; absent where the problem is the stage's. */
   fieldKey?: string;
+  /** What the problems list says: the stage by its name, then the problem. */
   message: string;
+  /** What the field itself says: the problem alone. */
+  inline?: string;
+}
+
+/** A problem of one field and what it says, lower-case (`_check_*`). */
+type Issue = [fieldKey: string, text: string];
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** A stage's problem, named by what the stage is called on screen. */
+function stageProblem(stage: StageDraft, fieldKey: string, text: string): FlowProblem {
+  return {
+    stageKey: stage.key,
+    fieldKey,
+    message: `${displayName(stage)}: ${text}`,
+    inline: sentence(text),
+  };
 }
 
 type ProblemForm = { name: string; fromDepartmentId: string; event: string; stages: StageDraft[] };
@@ -698,6 +736,67 @@ function isLiteral(raw: string): boolean {
     return !raw.slice(1, -1).includes(raw[0]);
   }
   return !raw.startsWith("$") && !/[ \t'"]/.test(raw);
+}
+
+/** The comparisons a condition may use, as the builder shows them. */
+export const CONDITION_OPERATORS: { op: string; sign: string }[] = [
+  { op: "==", sign: "=" },
+  { op: "!=", sign: "≠" },
+  { op: ">", sign: ">" },
+  { op: ">=", sign: "≥" },
+  { op: "<", sign: "<" },
+  { op: "<=", sign: "≤" },
+];
+
+/** A condition the builder can show: the path after `$.`, the operator, and
+ *  the value as compared, with the quote it is written in ("" for a number
+ *  or a bare word). */
+export interface ConditionParts {
+  path: string;
+  op: string;
+  value: string;
+  quote: "" | '"' | "'";
+}
+
+/** A condition read as `_check_condition` reads it (split on whitespace into
+ *  path, operator and value); null for anything it refuses. */
+export function parseCondition(condition: string): ConditionParts | null {
+  const m = /^\s*(\S+)\s+(\S+)\s+([\s\S]+?)\s*$/.exec(condition);
+  if (!m) return null;
+  const [, path, op, raw] = m;
+  if (!CONDITION_OPS.includes(op) || !path.startsWith("$.") || path.length === 2) return null;
+  if (!isLiteral(raw)) return null;
+  const q = raw[0];
+  if (raw.length >= 2 && (q === '"' || q === "'") && raw[raw.length - 1] === q) {
+    return { path: path.slice(2), op, value: raw.slice(1, -1), quote: q };
+  }
+  return { path: path.slice(2), op, value: raw, quote: "" };
+}
+
+export function serializeCondition({ path, op, value, quote }: ConditionParts): string {
+  return `$.${path} ${op} ${quote}${value}${quote}`;
+}
+
+/** The condition as the builder shows it: only one it would write back
+ *  exactly as it is; anything else stays text. */
+export function builderCondition(condition: string): ConditionParts | null {
+  const parts = parseCondition(condition);
+  return parts && serializeCondition(parts) === condition ? parts : null;
+}
+
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+/** The condition with `value` typed in: a number as it is (compared as a
+ *  number), anything else quoted (compared as text), in the quote it had
+ *  where the text allows; null when no quote can hold it. */
+export function conditionWithValue(parts: ConditionParts, value: string): string | null {
+  let quote: ConditionParts["quote"];
+  if (NUMBER.test(value)) quote = "";
+  else if (parts.quote && !value.includes(parts.quote)) quote = parts.quote;
+  else if (!value.includes('"')) quote = '"';
+  else if (!value.includes("'")) quote = "'";
+  else return null;
+  return serializeCondition({ ...parts, value, quote });
 }
 
 /** What later stages may read of each stage, by id (`fields` in
@@ -841,95 +940,125 @@ export function flowProblemList(
   known: ProblemContext = {},
 ): FlowProblem[] {
   const list: FlowProblem[] = [];
-  const problems: string[] = [];
   if (!form.name.trim() || !form.fromDepartmentId || !form.event.trim()) {
-    problems.push(
-      t(
+    list.push({
+      stageKey: null,
+      fieldKey: !form.name.trim()
+        ? "flowId"
+        : !form.fromDepartmentId
+          ? "fromDepartment"
+          : undefined,
+      message: t(
         "Name the flow and pick its department.",
         "Gib dem Flow einen Namen und wähle seine Abteilung.",
       ),
-    );
+    });
   }
   if (form.stages.length > MAX_CANVAS_STAGES) {
-    problems.push(
-      t(
+    list.push({
+      stageKey: null,
+      message: t(
         `A flow can have at most ${MAX_CANVAS_STAGES} stages on the canvas.`,
         `Ein Flow kann höchstens ${MAX_CANVAS_STAGES} Stufen auf der Arbeitsfläche haben.`,
       ),
-    );
+    });
   }
   const readable = readableFields(form.stages);
-  list.push(...problems.map((message) => ({ stageKey: null, message })));
   const seen = new Set<string>();
   form.stages.forEach((s, i) => {
-    problems.length = 0;
-    const n = i + 1;
-    const at = (en: string, de: string) => t(`Stage ${n}: ${en}`, `Stufe ${n}: ${de}`);
-    const texts =
+    const problems: Issue[] = [];
+    const add = (key: string, message: string) => problems.push([key, message]);
+    // Each text the stage writes, by the field it is in.
+    const texts: [string, string][] =
       s.kind === "agent"
-        ? [s.agent.instruction]
+        ? [["instruction", s.agent.instruction]]
         : s.kind === "approval"
-          ? [s.approval.title, s.approval.detail]
+          ? [
+              ["approvalTitle", s.approval.title],
+              ["approvalDetail", s.approval.detail],
+            ]
           : [];
     // Inside a round set `repeat.` is the stage's repeat (`_check_repeat_path`).
-    const ownTexts = s.kind === "for_each" ? [s.forEach.instruction] : texts;
+    const ownTexts: [string, string][] =
+      s.kind === "for_each" ? [["instruction", s.forEach.instruction]] : texts;
     const repeats = inRoundSet(form.stages, i);
+    if (s.title.trim().length > MAX_TITLE_LENGTH) {
+      add(
+        "title",
+        t(
+          `the title is longer than ${MAX_TITLE_LENGTH} characters.`,
+          `der Titel ist länger als ${MAX_TITLE_LENGTH} Zeichen.`,
+        ),
+      );
+    }
     if (repeats) {
-      const wrong = ownTexts
-        .flatMap(placeholderPaths)
-        .filter((p) => REPEAT_PATH.test(p) && !REPEAT_PLACEHOLDERS.includes(p));
-      for (const path of new Set(wrong)) {
-        problems.push(
-          at(
-            `{{${path}}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.`,
-            `{{${path}}} -- eine Stufe, die sich wiederholen kann, liest {{repeat.reason}}, {{repeat.round}} oder {{repeat.previous}}.`,
-          ),
+      for (const [key, text] of ownTexts) {
+        const wrong = placeholderPaths(text).filter(
+          (p) => REPEAT_PATH.test(p) && !REPEAT_PLACEHOLDERS.includes(p),
         );
+        for (const path of new Set(wrong)) {
+          add(
+            key,
+            t(
+              `{{${path}}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.`,
+              `{{${path}}} -- eine Stufe, die sich wiederholen kann, liest {{repeat.reason}}, {{repeat.round}} oder {{repeat.previous}}.`,
+            ),
+          );
+        }
       }
     }
-    if (texts.some((text) => placeholderPaths(text).some((p) => ITEM_PATH.test(p)))) {
-      problems.push(
-        at(
+    const itemIn = texts.find(([, text]) => placeholderPaths(text).some((p) => ITEM_PATH.test(p)));
+    if (itemIn) {
+      add(
+        itemIn[0],
+        t(
           "only a for-each stage's instruction can read the current item ({{item}}).",
           "nur die Anweisung einer Für-jeden-Eintrag-Stufe kann den aktuellen Eintrag ({{item}}) lesen.",
         ),
       );
     }
     if (!STAGE_ID.test(s.id)) {
-      problems.push(
-        at(
+      add(
+        "id",
+        t(
           "the id may only use letters, digits, '_' and '-'.",
           "die ID darf nur Buchstaben, Ziffern, '_' und '-' enthalten.",
         ),
       );
     } else if (seen.has(s.id)) {
-      problems.push(at(`the id '${s.id}' is used twice.`, `die ID '${s.id}' kommt zweimal vor.`));
+      add("id", t(`the id '${s.id}' is used twice.`, `die ID '${s.id}' kommt zweimal vor.`));
     }
     seen.add(s.id);
     // What the server reads of other stages: the stage's texts' `stages.`
     // placeholders (`_check_template_path`) and its condition.
-    const paths = ownTexts
-      .flatMap(placeholderPaths)
-      .filter((p) => !ITEM_PATH.test(p) && !(repeats && REPEAT_PATH.test(p)));
-    for (const path of new Set(paths)) {
-      const problem = stagePathProblem(
-        path,
-        { en: `{{${path}}}`, de: `{{${path}}}` },
-        "{{stages.<stage>.result.<field>}}",
-        readable,
-        at,
+    const reported = new Set<string>();
+    for (const [key, text] of ownTexts) {
+      const paths = placeholderPaths(text).filter(
+        (p) => !ITEM_PATH.test(p) && !(repeats && REPEAT_PATH.test(p)),
       );
-      if (problem) problems.push(problem);
+      for (const path of new Set(paths)) {
+        if (reported.has(path)) continue;
+        reported.add(path);
+        const problem = stagePathProblem(
+          path,
+          { en: `{{${path}}}`, de: `{{${path}}}` },
+          "{{stages.<stage>.result.<field>}}",
+          readable,
+          t,
+        );
+        if (problem) add(key, problem);
+      }
     }
     const condition = s.condition.trim();
     if (condition) {
-      const problem = conditionProblem(form.stages, condition, readable, at);
-      if (problem) problems.push(problem);
+      const problem = conditionProblem(form.stages, condition, readable, t);
+      if (problem) add("condition", problem);
     }
     if (s.kind === "handoff") {
       if (!s.handoff.toDepartmentId || !s.handoff.type.trim()) {
-        problems.push(
-          at(
+        add(
+          !s.handoff.toDepartmentId ? "toDepartment" : "handoffType",
+          t(
             "pick the department and the handoff type.",
             "wähle die Abteilung und den Übergabetyp.",
           ),
@@ -938,22 +1067,24 @@ export function flowProblemList(
         // The engine finds the type by name when the stage fires; without
         // it the run fails there (and publishing refuses it).
         const type = s.handoff.type.trim();
-        problems.push(
-          at(
+        add(
+          "handoffType",
+          t(
             `the handoff type '${type}' is not registered; pick one that is.`,
             `der Übergabetyp '${type}' ist nicht angelegt; wähle einen angelegten.`,
           ),
         );
       }
-      problems.push(...payloadMapProblems(form.stages, i, at));
+      problems.push(...payloadMapProblems(form.stages, i, t));
     } else if (s.kind === "agent") {
       const fields = toResultFields(s.agent.fields);
-      if (!s.agent.agentId) problems.push(at("pick an agent.", "wähle einen Agenten."));
+      if (!s.agent.agentId) add("agent", t("pick an agent.", "wähle einen Agenten."));
       if (!s.agent.instruction.trim())
-        problems.push(at("write the instruction.", "schreibe die Anweisung."));
+        add("instruction", t("write the instruction.", "schreibe die Anweisung."));
       if (!resultFieldsValid(fields)) {
-        problems.push(
-          at(
+        add(
+          "fields",
+          t(
             "name every result field and give a choice its options.",
             "benenne jedes Ergebnisfeld und gib einer Auswahl ihre Optionen.",
           ),
@@ -961,36 +1092,39 @@ export function flowProblemList(
       } else if (
         fields.some((f) => [f, ...(f.item_fields ?? [])].some((g) => /[.{}]/.test(g.name)))
       ) {
-        problems.push(
-          at(
+        add(
+          "fields",
+          t(
             "a result field name may not contain '.', '{' or '}'.",
             "ein Ergebnisfeld darf weder '.' noch '{' oder '}' enthalten.",
           ),
         );
       }
-      problems.push(...retryProblems(s.agent, "attempt", at));
+      problems.push(...retryProblems(s.agent, "attempt", t));
     } else if (s.kind === "for_each") {
-      problems.push(...forEachProblems(form.stages, i, at));
+      problems.push(...forEachProblems(form.stages, i, t));
     } else {
       const hours = s.approval.expiresAfterHours;
       if (!s.approval.departmentId || !s.approval.title.trim()) {
-        problems.push(
-          at(
+        add(
+          !s.approval.departmentId ? "department" : "approvalTitle",
+          t(
             "pick the department and write a title.",
             "wähle die Abteilung und schreibe einen Titel.",
           ),
         );
       }
       if (!Number.isInteger(hours) || hours < MIN_EXPIRY_HOURS || hours > MAX_EXPIRY_HOURS) {
-        problems.push(
-          at(
+        add(
+          "expires",
+          t(
             "the approval expires after 1 to 720 hours.",
             "die Freigabe läuft nach 1 bis 720 Stunden ab.",
           ),
         );
       }
     }
-    list.push(...problems.map((message) => ({ stageKey: s.key, message })));
+    list.push(...problems.map(([fieldKey, text]) => stageProblem(s, fieldKey, text)));
   });
   list.push(...repeatProblemList(form.stages, t));
   return list;

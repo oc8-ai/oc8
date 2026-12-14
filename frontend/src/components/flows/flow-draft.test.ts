@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFlowSpec,
+  builderCondition,
+  conditionWithValue,
+  parseCondition,
+  serializeCondition,
   displayName,
   flowProblemList,
   itemPlaceholders,
@@ -348,7 +352,7 @@ describe("repeat authoring", () => {
     const stages = offerStages();
     stages[1].repeat = { backTo: "audit", when: "rejected", max: 2 };
     expect(flowProblems(form(stages), t)).toEqual([
-      "Stage 2: go back only to a stage this one waits for (Starts after), directly or through others.",
+      "finance: go back only to a stage this one waits for (Starts after), directly or through others.",
     ]);
   });
 
@@ -356,8 +360,8 @@ describe("repeat authoring", () => {
     const stages = offerStages();
     stages[1].repeat = { backTo: "draft", when: "skipped", max: 6 };
     expect(flowProblems(form(stages), t)).toEqual([
-      "Stage 2: go back on one of its outcomes (approved, rejected).",
-      "Stage 2: go back 1 to 5 times.",
+      "finance: go back on one of its outcomes (approved, rejected).",
+      "finance: go back 1 to 5 times.",
     ]);
     stages[1].repeat = { backTo: "draft", when: "failed", max: 0 };
     expect(flowProblems(form(stages), t)).toHaveLength(2);
@@ -381,7 +385,7 @@ describe("repeat authoring", () => {
     stages[0].agent.instruction = "Revise: {{repeat.reason}} {{repeat.why}}";
     stages[3].agent.instruction = "Audit {{repeat.why}}"; // start data out here
     expect(flowProblems(form(stages), t)).toEqual([
-      "Stage 1: {{repeat.why}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.",
+      "draft: {{repeat.why}} -- a stage that can repeat reads {{repeat.reason}}, {{repeat.round}} or {{repeat.previous}}.",
     ]);
   });
 });
@@ -396,7 +400,7 @@ describe("repeats follow the published edges", () => {
     const spec = buildFlowSpec({ id: "offer", ...form(stages) }, "1.0.0");
     expect((spec.stages as Record<string, unknown>[])[1]).not.toHaveProperty("after");
     expect(flowProblems(form(stages), t)).toEqual([
-      "Stage 2: go back only to a stage this one waits for (Starts after), directly or through others.",
+      "finance: go back only to a stage this one waits for (Starts after), directly or through others.",
     ]);
     // Neither finance nor notify is downstream of draft any more.
     expect([...roundSet(stages, 1)]).toEqual(["draft"]);
@@ -681,10 +685,10 @@ describe("flowProblemList", () => {
     const keyed = (key: string) => list.filter((p) => p.stageKey === key).map((p) => p.message);
     expect(keyed(ok.key)).toEqual([]);
     expect(keyed(noAgent.key).slice(0, 2)).toEqual([
-      "Stage 2: pick an agent.",
-      "Stage 2: write the instruction.",
+      "route: pick an agent.",
+      "route: write the instruction.",
     ]);
-    expect(keyed(badRepeat.key)[0]).toMatch(/^Stage 3: go back only/);
+    expect(keyed(badRepeat.key)[0]).toMatch(/^check: go back only/);
   });
 });
 
@@ -721,8 +725,10 @@ describe("stage references", () => {
     expect(list).toEqual([
       {
         stageKey: c.key,
+        fieldKey: "approvalDetail",
         message:
-          "Stage 1: {{stages.assess.result.summary}} reads stage 'assess', which does not exist.",
+          "check: {{stages.assess.result.summary}} reads stage 'assess', which does not exist.",
+        inline: "{{stages.assess.result.summary}} reads stage 'assess', which does not exist.",
       },
     ]);
   });
@@ -733,8 +739,11 @@ describe("stage references", () => {
     expect(problems([a, check("{{stages.assess.result.summary}}")])).toEqual([
       {
         stageKey: expect.any(String),
+        fieldKey: "approvalDetail",
         message:
-          "Stage 2: {{stages.assess.result.summary}} reads stage 'assess', which has no result field 'summary'.",
+          "check: {{stages.assess.result.summary}} reads stage 'assess', which has no result field 'summary'.",
+        inline:
+          "{{stages.assess.result.summary}} reads stage 'assess', which has no result field 'summary'.",
       },
     ]);
   });
@@ -746,7 +755,7 @@ describe("stage references", () => {
     const c = check("Hello", "$.stages.assess.result.summary == done");
     c.after = ["assess.approved"];
     expect(problems([a, c]).map((p) => p.message)).toEqual([
-      "Stage 2: the condition '$.stages.assess.result.summary == done' reads stage 'assess', which is no agent or for-each stage.",
+      "check: the condition '$.stages.assess.result.summary == done' reads stage 'assess', which is no agent or for-each stage.",
     ]);
   });
 
@@ -758,8 +767,8 @@ describe("stage references", () => {
     later.agent.fields = [field("note")];
     const list = problems([assessStage(), fe, later]).map((p) => p.message);
     expect(list).toEqual([
-      "Stage 2: {{stages.assess.result.gone}} reads stage 'assess', which has no result field 'gone'.",
-      "Stage 3: {{stages.price.rows}} must look like {{stages.<stage>.result.<field>}}.",
+      "price: {{stages.assess.result.gone}} reads stage 'assess', which has no result field 'gone'.",
+      "later: {{stages.price.rows}} must look like {{stages.<stage>.result.<field>}}.",
     ]);
   });
 
@@ -767,7 +776,7 @@ describe("stage references", () => {
     const messages = (condition: string) =>
       problems([assessStage(), check("", condition)]).map((p) => p.message);
     expect(messages("$.stages.assess.result.summary")).toEqual([
-      "Stage 2: the condition '$.stages.assess.result.summary' must look like $.<path> <operator> <value>.",
+      "check: the condition '$.stages.assess.result.summary' must look like $.<path> <operator> <value>.",
     ]);
     expect(messages("$.amount => 3")[0]).toContain("unknown operator '=>'");
     expect(messages("amount > 3")[0]).toContain("the path must start with '$.'");
@@ -775,7 +784,7 @@ describe("stage references", () => {
     expect(messages("$.amount > $.limit")[0]).toContain("the value must be");
     expect(messages("$.region == 'two words'")).toEqual([]);
     expect(messages("$.stages.gone.result.x > 1")).toEqual([
-      "Stage 2: the condition '$.stages.gone.result.x > 1' reads stage 'gone', which does not exist.",
+      "check: the condition '$.stages.gone.result.x > 1' reads stage 'gone', which does not exist.",
     ]);
   });
 
@@ -817,12 +826,12 @@ describe("payload map problems", () => {
   });
 
   it("refuses an empty source, a stage that is not there, and one that does not run before", () => {
-    expect(send({ customer: " " })).toEqual(["Stage 2: payload field 'customer' has no source."]);
+    expect(send({ customer: " " })).toEqual(["send: payload field 'customer' has no source."]);
     expect(send({ sum: "$.stages.gone.result.x" })).toEqual([
-      "Stage 2: payload field 'sum' reads stage 'gone', which does not exist.",
+      "send: payload field 'sum' reads stage 'gone', which does not exist.",
     ]);
     expect(send({ sum: "$.stages.assess.result.summary" }, [])).toEqual([
-      "Stage 2: payload field 'sum' reads stage 'assess'; let this stage wait for it (Starts after).",
+      "send: payload field 'sum' reads stage 'assess'; let this stage wait for it (Starts after).",
     ]);
   });
 });
@@ -860,8 +869,10 @@ describe("handoff types", () => {
     expect(list).toEqual([
       {
         stageKey: expect.any(String),
+        fieldKey: "handoffType",
         message:
-          "Stage 1: the handoff type 'kunde.onboarding' is not registered; pick one that is.",
+          "handover: the handoff type 'kunde.onboarding' is not registered; pick one that is.",
+        inline: "The handoff type 'kunde.onboarding' is not registered; pick one that is.",
       },
     ]);
   });
@@ -877,7 +888,191 @@ describe("handoff types", () => {
 
   it("asks for a type before checking it", () => {
     expect(messages("", new Set(["it.access"]))).toEqual([
-      "Stage 1: pick the department and the handoff type.",
+      "handover: pick the department and the handoff type.",
     ]);
   });
+});
+
+describe("slugifyStageId accents", () => {
+  it("drops accents after spelling out umlauts", () => {
+    expect(slugifyStageId("Été à Paris", [])).toBe("ete-a-paris");
+    expect(slugifyStageId("Ärger über Façade", [])).toBe("aerger-ueber-facade");
+    // Decomposed umlauts are umlauts too.
+    expect(slugifyStageId("Ärger", [])).toBe("aerger");
+  });
+});
+
+describe("problems by field", () => {
+  const byField = (stages: StageDraft[], key: string) =>
+    flowProblemList(form(stages), t)
+      .filter((p) => p.stageKey === key)
+      .map((p) => [p.fieldKey, p.message]);
+
+  it("names the stage by its title, or its id without one", () => {
+    const s = newStageDraft("route");
+    s.kind = "agent";
+    expect(byField([s], s.key)[0]).toEqual(["agent", "route: pick an agent."]);
+    s.title = "Route the lead";
+    expect(byField([s], s.key)[0]).toEqual(["agent", "Route the lead: pick an agent."]);
+    expect(flowProblemList(form([s]), t)[0].inline).toBe("Pick an agent.");
+  });
+
+  it("keys each problem by the field to fix", () => {
+    const agent = newStageDraft("a");
+    agent.kind = "agent";
+    agent.agent = { ...agent.agent, retries: 7, timeoutMinutes: "0", fields: [field("")] };
+    agent.condition = "$.x >";
+    agent.title = "x".repeat(81);
+    expect(byField([agent], agent.key).map(([k]) => k)).toEqual([
+      "title",
+      "condition",
+      "agent",
+      "instruction",
+      "fields",
+      "retries",
+      "timeout",
+    ]);
+
+    const fe = forEachStage({ items: "", maxTokensPerItem: "5", agentId: "", instruction: "" });
+    fe.after = [];
+    expect(byField([fe], fe.key).map(([k]) => k)).toEqual([
+      "agent",
+      "instruction",
+      "items",
+      "maxTokens",
+    ]);
+
+    const approval = newStageDraft("ok");
+    approval.kind = "approval";
+    approval.approval = { ...approval.approval, departmentId: "d", expiresAfterHours: 0 };
+    approval.approval.detail = "{{item}}";
+    expect(byField([approval], approval.key).map(([k]) => k)).toEqual([
+      "approvalDetail",
+      "approvalTitle",
+      "expires",
+    ]);
+
+    const handoff = newStageDraft("h!");
+    handoff.handoff = { ...handoff.handoff, type: "", payloadMap: { sum: "" } };
+    expect(byField([handoff], handoff.key).map(([k]) => k)).toEqual([
+      "id",
+      "toDepartment",
+      "payload",
+    ]);
+
+    const stages = offerStages();
+    stages[1].repeat = { ...stages[1].repeat!, max: 9 };
+    expect(byField(stages, stages[1].key)).toEqual([["repeat", "finance: go back 1 to 5 times."]]);
+  });
+
+  it("keys the flow's own problem by its first missing field", () => {
+    const list = (over: object) =>
+      flowProblemList({ ...form([assessStage()]), ...over }, t).map((p) => p.fieldKey);
+    expect(list({ name: "" })).toEqual(["flowId"]);
+    expect(list({ fromDepartmentId: "" })).toEqual(["fromDepartment"]);
+  });
+});
+
+describe("the condition grammar", () => {
+  // Every form `_check_condition` and `_is_literal` take: each operator,
+  // numbers, bare words, double and single quoted texts (a quote of the
+  // other kind inside), and the empty text.
+  const accepted = [
+    "$.budget_eur > 5000",
+    "$.budget_eur < -2.5",
+    "$.budget_eur >= 1e3",
+    "$.budget_eur <= .5",
+    '$.region == "EU"',
+    "$.region != 'two words'",
+    '$.note == "it\'s"',
+    "$.note == 'say \"hi\"'",
+    '$.note == ""',
+    "$.status == done",
+    "$.stages.rate.result.amount > 5000",
+    "$.stages.fe.result.failed == 0",
+  ];
+
+  it("round-trips every form the server accepts", () => {
+    for (const c of accepted) {
+      const parts = parseCondition(c);
+      expect(parts, c).not.toBeNull();
+      expect(serializeCondition(parts!), c).toBe(c);
+      expect(builderCondition(c), c).toEqual(parts);
+    }
+    expect(parseCondition('$.region == "EU"')).toEqual({
+      path: "region",
+      op: "==",
+      value: "EU",
+      quote: '"',
+    });
+    expect(parseCondition("$.stages.rate.result.amount > 5000")).toEqual({
+      path: "stages.rate.result.amount",
+      op: ">",
+      value: "5000",
+      quote: "",
+    });
+  });
+
+  it("agrees with the problems on what is a condition", () => {
+    for (const c of accepted.filter((c) => !c.includes("stages."))) {
+      expect(
+        flowProblemList(form([check(c)]), t).filter((p) => p.fieldKey === "condition"),
+        c,
+      ).toEqual([]);
+    }
+  });
+
+  it("refuses what the server refuses", () => {
+    for (const c of [
+      "",
+      "$.a",
+      "$.a >",
+      "$.a => 3",
+      "$.a = 3",
+      "a > 3",
+      "$. > 3",
+      "$.a > two words",
+      "$.a > $.b",
+      "$.a > 'open",
+      "$.a > 'x'y'",
+      '$.a > "x"y"',
+      "$.a > it's",
+    ]) {
+      expect(parseCondition(c), c).toBeNull();
+      expect(builderCondition(c), c).toBeNull();
+    }
+  });
+
+  it("leaves a condition it would write differently to the text", () => {
+    for (const c of ["$.a  >  3", " $.a > 3", "$.a > 3 ", "$.a\t>\t3"]) {
+      expect(parseCondition(c), c).not.toBeNull();
+      expect(builderCondition(c), c).toBeNull();
+    }
+    expect(serializeCondition(parseCondition("$.a  >  3")!)).toBe("$.a > 3");
+  });
+
+  it("writes a value as a number, or as a quoted text", () => {
+    const at = { path: "x", op: "==" };
+    expect(conditionWithValue({ ...at, value: "", quote: '"' }, "5000")).toBe("$.x == 5000");
+    expect(conditionWithValue({ ...at, value: "", quote: '"' }, "-1.5")).toBe("$.x == -1.5");
+    expect(conditionWithValue({ ...at, value: "1", quote: "" }, "EU")).toBe('$.x == "EU"');
+    expect(conditionWithValue({ ...at, value: "a", quote: "'" }, "two words")).toBe(
+      "$.x == 'two words'",
+    );
+    expect(conditionWithValue({ ...at, value: "", quote: "'" }, "it's")).toBe('$.x == "it\'s"');
+    expect(conditionWithValue({ ...at, value: "", quote: '"' }, 'say "hi"')).toBe(
+      "$.x == 'say \"hi\"'",
+    );
+    // Both quotes: no literal holds it.
+    expect(conditionWithValue({ ...at, value: "", quote: '"' }, `it's "x"`)).toBeNull();
+  });
+
+  /** An approval waiting for nothing, with condition `c`. */
+  function check(c: string): StageDraft {
+    const s = newStageDraft("check");
+    s.kind = "approval";
+    s.condition = c;
+    s.approval = { ...s.approval, departmentId: "d-ops", title: "Check" };
+    return s;
+  }
 });

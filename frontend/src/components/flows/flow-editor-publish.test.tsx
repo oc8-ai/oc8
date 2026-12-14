@@ -178,7 +178,7 @@ describe("Publishing from the editor", () => {
     await node("order");
     expect(publishButton().disabled).toBe(true);
     expect(screen.getByRole("button", { name: "1 to fix before publishing" })).toBeTruthy();
-    expect(within(problemsList()).getByText(/Stage 2/)).toBeTruthy();
+    expect(within(problemsList()).getByText(/^order: /)).toBeTruthy();
     fireEvent.click(publishButton());
     expect(api.post).not.toHaveBeenCalled();
   });

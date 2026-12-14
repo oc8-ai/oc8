@@ -672,7 +672,7 @@ describe("Stage inspector: handoff types", () => {
     await fillBasics();
     await waitFor(() =>
       expect(problems().textContent).toContain(
-        "Stage 1: the handoff type 'work_item' is not registered; pick one that is.",
+        "handover: the handoff type 'work_item' is not registered; pick one that is.",
       ),
     );
     await select("handover");

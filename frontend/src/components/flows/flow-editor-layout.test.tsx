@@ -233,7 +233,7 @@ describe("The problems popover", () => {
       fireEvent.click(screen.getByRole("button", { name: /to fix before publishing$/ }));
       const problems = await screen.findByTestId("flow-problems");
       expect(within(problems).getByText(/Name the flow/)).toBeTruthy();
-      fireEvent.click(within(problems).getByRole("button", { name: "Stage 1: pick an agent." }));
+      fireEvent.click(within(problems).getByRole("button", { name: "stage-1: pick an agent." }));
       await waitFor(() => expect(inspectedId()).toBe("stage-1"));
       await waitFor(() =>
         expect(screen.getByTestId("flow-inspector").contains(document.activeElement)).toBe(true),

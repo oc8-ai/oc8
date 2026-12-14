@@ -182,7 +182,7 @@ describe("FlowEditor", () => {
     const problems = screen.getByTestId("flow-problems");
     // The flow's own fields, and the new stage's.
     expect(within(problems).getByText(/Name the flow/)).toBeTruthy();
-    const pick = within(problems).getByRole("button", { name: "Stage 1: pick an agent." });
+    const pick = within(problems).getByRole("button", { name: "stage-1: pick an agent." });
     expect(within(await node("stage-1")).getByTestId("graph-stage-problems").textContent).toBe("3");
     fireEvent.click(screen.getByTestId("graph-stage-stage-1").closest(".react-flow__pane")!);
     await waitFor(() => expect(inspectedId()).toBeUndefined());
