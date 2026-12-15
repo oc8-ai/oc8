@@ -17,11 +17,14 @@ Precedence, as the owner approved it:
    so the verdict never depends on the order of the rules.
 6. Doubt never loosens. A condition in doubt (its field has no readable
    value) that would loosen the rule counts as not matched; one that would
-   tighten it counts as matched with its `then`. A rule that is not in
-   effect (unaccepted, unchecked, uncheckable or stale) and could tighten
-   (a text-only rule could say anything, so it could) floors the result at
-   approval (or `never`) whatever its specificity; one that could only
-   loosen counts as approval at its own specificity.
+   tighten it counts as matched with its `then`. Every recipient of the
+   call (`recipients`, `all_in_domains`) is doubt when any recipient is
+   unclear, nested or missing, so a domain rule that says `auto` runs a
+   call only when every recipient's domain is one of its set. A rule that
+   is not in effect (unaccepted, unchecked, uncheckable or stale) and could
+   tighten (a text-only rule could say anything, so it could) floors the
+   result at approval (or `never`) whatever its specificity; one that
+   could only loosen counts as approval at its own specificity.
 
 Own actions. A rule on an own action of the set applies only to a call that
 is that own action (`CallFacts.own_actions`, an exact signature match), and

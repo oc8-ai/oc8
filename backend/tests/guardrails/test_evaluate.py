@@ -1219,3 +1219,125 @@ def test_a_dangling_own_action_rule_honours_a_never_condition() -> None:
     unknown = CallFacts("odoo", "call_method", "write", "modify", money(5))
     gs = own_set(rule("o", OWN, None, conditions=[value_cond("gt", 1000, "never")]))
     assert run(gs, unknown).state == "never"
+
+
+# --- a learned domain rule (every recipient in a set of domains) -------------
+
+LEARNED_SCOPE = {"connection": "mail", "tool": "mail_send", "kind": "outward"}
+
+
+def domains_cond(domains: list[str], then: State | None) -> dict[str, Any]:
+    return {
+        "field": {"source": "recipients"},
+        "type": "text",
+        "op": "all_in_domains",
+        "value": domains,
+        "then": then,
+    }
+
+
+LEARNED_DOMAINS = rule(
+    "learned",
+    LEARNED_SCOPE,
+    None,
+    conditions=[domains_cond(["partner.de"], "auto")],
+    origin="learned",
+    yields_to_conditions=True,
+)
+
+
+def mail_call(gs: GuardrailSet, arguments: dict[str, Any], tier: RiskTier = "outward") -> CallFacts:
+    """The real facts for a mail call, every field the set's rules name."""
+    return call_facts(
+        connection="mail",
+        tool="mail_send",
+        tier=tier,
+        right="modify",
+        arguments=arguments,
+        input_schema=None,
+        value_spec=None,
+        attribute_specs=(),
+        refs=[c.field for r in gs.rules for c in r.conditions],
+    )
+
+
+def run_mail(gs: GuardrailSet, arguments: dict[str, Any], tier: RiskTier = "outward") -> Verdict:
+    return run(gs, mail_call(gs, arguments, tier))
+
+
+def test_a_domain_rule_runs_calls_to_its_domains_only() -> None:
+    gs = gset(LEARNED_DOMAINS, basic="vorsichtig")
+    v = run_mail(gs, {"to": "a@partner.de", "cc": ["b@partner.de"]})
+    assert (v.state, v.source, v.rule_id) == ("auto", "condition", "learned")
+    v = run_mail(gs, {"to": "a@evil.de"})
+    assert (v.state, v.source) == ("approval", "basic")
+    v = run_mail(gs, {"to": "a@partner.de, b@evil.de"})
+    assert (v.state, v.source) == ("approval", "basic")
+    # A subdomain is another domain: it never loosens.
+    assert run_mail(gs, {"to": "a@mail.partner.de"}).state == "approval"
+
+
+def test_a_domain_rule_leaves_other_calls_to_the_other_rules() -> None:
+    internal = rule(
+        "internal", CONNECTION, None, conditions=[to_cond("ends_with", "@firma.de", "auto")]
+    )
+    gs = gset(LEARNED_DOMAINS, internal, basic="vorsichtig")
+    v = run_mail(gs, {"to": "kollege@firma.de"})
+    assert (v.state, v.rule_id) == ("auto", "internal")
+    assert run_mail(gs, {"to": "x@evil.de"}).state == "approval"
+
+
+def test_a_nested_recipient_holds_a_loosening_domain_rule() -> None:
+    gs = gset(LEARNED_DOMAINS, basic="vorsichtig")
+    args = {"to": "a@partner.de", "message": {"ccRecipients": ["a@partner.de"]}}
+    assert run_mail(gs, args).state == "approval"
+    for unclear in ("a+tag@partner.de", "a%b@partner.de", "", "Partner"):
+        assert run_mail(gs, {"to": unclear}).state == "approval", unclear
+    assert run_mail(gs, {"subject": "no recipient"}).state == "approval"
+
+
+def test_a_domain_rule_never_lifts_a_never() -> None:
+    gs = gset(LEARNED_DOMAINS, rule("n", CONNECTION, "never"), basic="selbststaendig")
+    v = run_mail(gs, {"to": "a@partner.de"})
+    assert (v.state, v.rule_id) == ("never", "n")
+
+
+def test_a_domain_rule_yields_to_another_rules_condition() -> None:
+    held = rule(
+        "held", CONNECTION, None, conditions=[to_cond("ends_with", "@partner.de", "approval")]
+    )
+    gs = gset(LEARNED_DOMAINS, held, basic="vorsichtig")
+    v = run_mail(gs, {"to": "a@partner.de"})
+    assert (v.state, v.rule_id) == ("approval", "held")
+
+
+def test_a_domain_rule_never_runs_an_irreversible_call() -> None:
+    gs = gset(LEARNED_DOMAINS, basic="selbststaendig")
+    v = run_mail(gs, {"to": "a@partner.de"}, tier="irreversible")
+    assert (v.state, v.source) == ("approval", "basic")
+
+
+def test_a_tool_wide_domain_rule_without_the_acknowledgement_never_runs_a_risky_call() -> None:
+    learned = rule(
+        "learned",
+        ACTION,
+        None,
+        conditions=[domains_cond(["partner.de"], "auto")],
+        yields_to_conditions=True,
+    )
+    v = run_mail(gset(learned), {"to": "a@partner.de"}, tier="irreversible")
+    assert v.state == "approval"
+    acked = learned.model_copy(update={"risk_acknowledged": True})
+    v = run_mail(gset(acked), {"to": "a@partner.de"}, tier="irreversible")
+    assert (v.state, v.rule_id) == ("auto", "learned")
+    assert run_mail(gset(acked), {"to": "a@evil.de"}, tier="irreversible").state == "approval"
+
+
+def test_a_tightening_domain_rule_holds_on_doubt() -> None:
+    gs = gset(
+        rule("t", ACTION, "auto", conditions=[domains_cond(["evil.de"], "never")]),
+        basic="selbststaendig",
+    )
+    assert run_mail(gs, {"to": "a+tag@partner.de"}).state == "never"
+    assert run_mail(gs, {"to": "a@mail.evil.de"}).state == "never"
+    assert run_mail(gs, {"to": "a@partner.de"}).state == "auto"
