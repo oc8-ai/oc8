@@ -112,7 +112,36 @@ export interface SolutionDTO {
 
 export const solutionKeys = {
   one: (proposalId: string) => ["copilot", "solution", proposalId] as const,
+  flowDraft: (draftId: string) => ["copilot", "flow-draft", draftId] as const,
 };
+
+/** An applied solution's flow draft, for the editor to open (`?draft=`):
+ *  the created agents' real ids, never a placeholder. Not published. */
+export interface FlowDraftDTO {
+  id: string;
+  spec: Record<string, unknown>;
+  layout: Record<string, { x: number; y: number }> | null;
+  /** The flow an edit changes; null for a new flow. */
+  flowId: string | null;
+  /** The flow's version the edit was made on. */
+  baseSemver: string | null;
+  expiresAt: string | null;
+}
+
+/** The flow draft `draftId` (404 once gone, 410 once expired, 403 without
+ *  copilot:use and flow:manage); nothing to read without an id. */
+export function useFlowDraft(draftId: string | undefined) {
+  return useQuery({
+    queryKey: solutionKeys.flowDraft(draftId ?? ""),
+    queryFn: () =>
+      api.get<FlowDraftDTO>(`/copilot/flow-drafts/${encodeURIComponent(draftId ?? "")}`),
+    enabled: !!draftId,
+    retry: retryUnlessRefused,
+    // Read once as the editor opens: a refetch must not reload it.
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+}
 
 export function useSolution(proposalId: string | null) {
   return useQuery({

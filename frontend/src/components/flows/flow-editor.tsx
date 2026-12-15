@@ -24,6 +24,7 @@ import { InspectorContainer } from "@/components/flows/inspector/inspector-conta
 import { StageActions, StageTitleInput } from "@/components/flows/inspector/stage-header";
 import { StageInspector } from "@/components/flows/inspector/stage-inspector";
 import { RefusalAlert } from "@/components/flows/refusal-alert";
+import type { IncomingDraft } from "@/components/flows/use-copilot-flow-draft";
 import { useEditorLayout } from "@/components/flows/use-editor-layout";
 import { useFlowEditor, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { useFlowPublish, type PublishedBase } from "@/components/flows/use-flow-publish";
@@ -157,6 +158,8 @@ export function FlowEditor({
   savedLayout = null,
   names,
   draftKey = null,
+  incoming = null,
+  notice = null,
   onPublished,
   onDirtyChange,
 }: {
@@ -175,6 +178,10 @@ export function FlowEditor({
   names?: GraphNames;
   /** Where unpublished edits are kept in this browser; null keeps none. */
   draftKey?: string | null;
+  /** A Copilot draft to open as unpublished changes over `initial`. */
+  incoming?: IncomingDraft | null;
+  /** Why a Copilot draft was not opened. */
+  notice?: string | null;
   /** A publish made a flow this editor is not on (new, or saved as new). */
   onPublished?: (flowId: string) => void;
   /** Whether there are unpublished changes, for the page's leave warning. */
@@ -244,6 +251,8 @@ export function FlowEditor({
     draftKey,
     agentName,
     restore: editor.reset,
+    incoming,
+    load: editor.change,
     onPublished,
   });
   useLayoutAutosave(flowId, pub.base.ids, pub.base.layout, draft);
@@ -439,7 +448,7 @@ export function FlowEditor({
           publishing={pub.publishing}
           version={pub.version}
         >
-          <Notices pub={pub} />
+          <Notices pub={pub} notice={notice} />
         </FlowEditorToolbar>
       </div>
 
@@ -541,11 +550,20 @@ export function FlowEditor({
   );
 }
 
-/** A kept draft to restore, a collision with someone else's publish, and a
- *  refusal: compact strips under the toolbar, above the canvas. */
-function Notices({ pub }: { pub: ReturnType<typeof useFlowPublish> }) {
+/** A kept draft to restore (or to open instead of a Copilot draft), a
+ *  Copilot draft not opened or made on an older version, a collision with
+ *  someone else's publish, and a refusal: compact strips under the toolbar,
+ *  above the canvas. */
+function Notices({
+  pub,
+  notice,
+}: {
+  pub: ReturnType<typeof useFlowPublish>;
+  notice: string | null;
+}) {
   const t = useT();
-  if (!pub.offer && !pub.collision && !pub.refusal) return null;
+  if (!pub.offer && !pub.choice && !pub.copilotStale && !notice && !pub.collision && !pub.refusal)
+    return null;
   // They wrap rather than cut off: a warning must be read whole.
   const STRIP =
     "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2.5 py-1 text-xs";
@@ -588,6 +606,57 @@ function Notices({ pub }: { pub: ReturnType<typeof useFlowPublish> }) {
             {t("Discard", "Verwerfen")}
           </button>
         </section>
+      )}
+      {pub.choice && (
+        <section
+          aria-label={t(
+            "Copilot draft or your unsaved changes?",
+            "Copilot-Entwurf oder deine ungespeicherten Änderungen?",
+          )}
+          className={cn(STRIP, "border-border bg-panel")}
+        >
+          <p className="min-w-0 flex-1">
+            <span className="font-medium">
+              {t(
+                "Copilot draft or your unsaved changes?",
+                "Copilot-Entwurf oder deine ungespeicherten Änderungen?",
+              )}
+            </span>{" "}
+            <span className="text-muted-foreground">
+              {t(
+                "This browser kept changes you had not published yet. Open which one?",
+                "Dieser Browser hat Änderungen behalten, die du noch nicht veröffentlicht hattest. Welche willst du öffnen?",
+              )}
+            </span>
+          </p>
+          <button
+            type="button"
+            onClick={pub.chooseCopilot}
+            className="shrink-0 rounded-md bg-primary px-2 py-0.5 font-medium text-primary-foreground"
+          >
+            {t("Copilot draft", "Copilot-Entwurf")}
+          </button>
+          <button
+            type="button"
+            onClick={pub.chooseKept}
+            className="shrink-0 rounded-md border border-border px-2 py-0.5"
+          >
+            {t("My unsaved changes", "Meine ungespeicherten Änderungen")}
+          </button>
+        </section>
+      )}
+      {pub.copilotStale && (
+        <p role="status" className={cn(STRIP, "border-[color:var(--status-warning)]/40")}>
+          {t(
+            `This Copilot draft was made on version ${pub.copilotStale.made}; the flow is now at version ${pub.copilotStale.now}. Publishing it replaces what changed since.`,
+            `Dieser Copilot-Entwurf wurde an Version ${pub.copilotStale.made} gemacht; der Flow ist jetzt bei Version ${pub.copilotStale.now}. Veröffentlichst du ihn, ersetzt er, was sich seitdem geändert hat.`,
+          )}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className={cn(STRIP, "border-border bg-panel text-muted-foreground")}>
+          {notice}
+        </p>
       )}
       {pub.collision && (
         <div role="alert" className={cn(STRIP, "border-[color:var(--status-error)]/40")}>
