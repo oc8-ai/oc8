@@ -28,7 +28,13 @@ from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.collab.flow_context import render, repeat_overlay, set_stage, stage_state
+from oc8.collab.flow_context import (
+    render,
+    repeat_overlay,
+    set_stage,
+    stage_state,
+    uses_outside,
+)
 from oc8.collab.flow_engine import FlowError, end_run_without_spec, record_outcome
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage
 
@@ -37,6 +43,11 @@ logger = logging.getLogger(__name__)
 #: The `action_type` of a flow stage's card.
 FLOW_APPROVAL = "flow_approval"
 CARD_GONE = "The stage's approval card no longer exists"
+#: Added to a card whose title or text carries data a trigger brought in.
+FROM_OUTSIDE_NOTE = (
+    "Note: part of this card comes from outside (the event that started the flow), "
+    "not from anyone in your organisation. Check it before deciding."
+)
 #: How a settled card's status maps to the stage's outcome.
 _OUTCOME = {"approved": "approved", "rejected": "rejected", "expired": "rejected"}
 
@@ -86,16 +97,21 @@ async def fire_approval_stage(
     if department.deleted_at is not None:
         raise FlowError(f"The department '{department.name}' was archived")
     overlay = repeat_overlay(run.context, spec, stage.id)
-    # People read the card, not an agent: no fences around event data.
+    # A person decides the card: its text stays readable, unfenced, and says
+    # plainly when part of it came from outside -- the Copilot and an
+    # agent's decision follow-up read it too.
     heading = render(body.title, run.context, overlay, fence=False)
     title = f"Flow '{await _flow_name(db, run, spec)}': {heading}"
+    detail = render(body.detail, run.context, overlay, fence=False)
+    if uses_outside(body.title, run.context) or uses_outside(body.detail, run.context):
+        detail = f"{detail}\n\n{FROM_OUTSIDE_NOTE}" if detail else FROM_OUTSIDE_NOTE
     approval = await raise_approval(
         db,
         tenant_id=run.tenant_id,
         agent_id=None,
         action_type=FLOW_APPROVAL,
         title=title,
-        detail=render(body.detail, run.context, overlay, fence=False),
+        detail=detail,
         payload={"flow_run_id": str(run.id), "stage_id": stage.id},
         expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=body.expires_after_hours),
         department_id=department.id,

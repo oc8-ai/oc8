@@ -100,6 +100,16 @@ def from_outside(path: str, context: Mapping[str, Any]) -> bool:
     return root == EVENT_KEY or (isinstance(mapped, list) and root in mapped)
 
 
+def uses_outside(template: str, context: Mapping[str, Any]) -> bool:
+    """Whether rendering `template` writes any value a trigger brought in
+    (`from_outside`), present and not empty."""
+    for match in PLACEHOLDER.finditer(template):
+        path = match.group(1).strip()
+        if from_outside(path, context) and _text(read_path(context, path)):
+            return True
+    return False
+
+
 def render(
     template: str,
     context: Mapping[str, Any],
@@ -118,7 +128,8 @@ def render(
     of its own that marks it as data from outside, never instructions, as an
     agent trigger's event is (`events.sources.event_block`), labelled with
     its path: one block per value, so no value can close another's. `fence`
-    False writes them plain, for text only people read (an approval card).
+    False writes them plain, for a person's card (`uses_outside` tells the
+    caller to mark it).
     """
     shadow = {REPEAT_PLACEHOLDER: overlay} if overlay is not None else None
 
