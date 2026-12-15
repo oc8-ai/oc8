@@ -1488,7 +1488,13 @@ async def apply_solution(
     tenant_id = proposal.tenant_id
     try:
         await _precheck(
-            db, solution, applying, tenant_id=tenant_id, authority=authority, scope=scope
+            db,
+            solution,
+            applying,
+            tenant_id=tenant_id,
+            authority=authority,
+            scope=scope,
+            member_id=member.id,
         )
     except _PartFailed as failed:
         raise await _remember(db, proposal, failed) from None
@@ -1661,13 +1667,15 @@ async def _precheck(
     tenant_id: uuid.UUID,
     authority: Authority,
     scope: DepartmentScope,
+    member_id: uuid.UUID,
 ) -> None:
     """What the world must still allow, checked again before anything lands
     (the builder's apply-time checks): new department names still free, each
     agent's department still there and its selections still usable, the
     changed agents still there and their changes' choices still allowed
-    (`_check_change`). Agent names are locked in one sorted order, so two
-    applies naming the same agents never wait on each other in a cycle."""
+    (`_check_change`), and the flow's (`_precheck_flow`). Agent names are
+    locked in one sorted order, so two applies naming the same agents never
+    wait on each other in a cycle."""
     planned = {
         part.key: planned_department(tenant_id, part.operation) for part in solution.departments
     }
@@ -1715,6 +1723,45 @@ async def _precheck(
         )
         if isinstance(found, SolutionIssue):
             raise _PartFailed(change.key, found.code)
+    if solution.flow is not None and FLOW_PART in applying:
+        await _precheck_flow(
+            db,
+            solution.flow,
+            tenant_id=tenant_id,
+            sees_department=department_namer(authority, scope, member_id),
+        )
+
+
+async def _precheck_flow(
+    db: AsyncSession,
+    flow: FlowPart,
+    *,
+    tenant_id: uuid.UUID,
+    sees_department: SeesDepartment,
+) -> None:
+    """The flow part's world, as it was proposed against: the flow an edit
+    changes is still there and not archived, and every handoff still goes to
+    a department that can receive it. The spec itself is validated again with
+    the created agents' ids once they exist."""
+    if flow.flow_id is not None:
+        existing = await tenant_row(db, m.Flow, flow.flow_id, tenant_id)
+        if existing is None or existing.archived_at is not None:
+            failed = _PartFailed(FLOW_PART, "flow_unknown")
+            failed.issues = [
+                _issue(
+                    "flow_unknown",
+                    FLOW_PART,
+                    detail="the flow this solution changes was archived or removed since",
+                )
+            ]
+            raise failed
+    found = await handoff_department_issues(
+        db, flow.spec, tenant_id, sees_department=sees_department
+    )
+    if found:
+        failed = _PartFailed(FLOW_PART, "flow_invalid")
+        failed.issues = [_flow_issue(issue) for issue in found]
+        raise failed
 
 
 async def _apply_part(

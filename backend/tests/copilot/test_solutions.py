@@ -977,3 +977,73 @@ async def test_a_refusal_names_no_department_the_proposer_may_not_see(
         assert "'Erika Mustermann' is a personal department" in " ".join(
             issue.message for issue in named.value.issues
         )
+
+
+async def test_a_handoff_department_archived_since_refuses_the_flow(
+    app_session: AppSessionFactory,
+) -> None:
+    """Apply checks again where the flow hands off: a department archived
+    since the proposal refuses the solution, naming the flow, and nothing
+    lands."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        type_name = f"deal.{uuid.uuid4().hex[:6]}"
+        db.add(m.HandoffType(tenant_id=tenant, name=type_name, payload_schema={}))
+        await db.flush()
+        stage = {
+            "id": "send",
+            "kind": "handoff",
+            "handoff": {"type": type_name, "to_department_id": str(office.other_department_id)},
+        }
+        payload = {
+            "summary": "Übergabe",
+            "agents": [_agent_part(office, "a", str(office.department_id), "Agent A")],
+            "flow": {"spec": _spec(office, _agent_stage("one", "new:a"), stage)},
+        }
+        proposal = await _propose(db, office, payload)
+        other = await db.get(m.Department, office.other_department_id)
+        assert other is not None
+        other.deleted_at = NOW
+        await db.flush()
+        with pytest.raises(SolutionInvalid) as caught:
+            await _apply(db, office, proposal.id)
+        assert caught.value.code == "flow_invalid"
+        issues = caught.value.issues
+        assert [(i.code, i.part, i.stage_id) for i in issues] == [
+            ("handoff_department_unusable", "flow", "send")
+        ]
+        assert "part 'flow', stage 'send'" in issues[0].message
+        assert "was archived" in issues[0].message
+        assert proposal.status == "draft"
+        assert proposal.result["failedPart"] == "flow"
+        assert await _agent_named(db, tenant, "Agent A") is None
+
+
+async def test_an_edited_flow_archived_since_refuses_the_flow(
+    app_session: AppSessionFactory,
+) -> None:
+    """An edit of a flow archived (or gone) since the proposal is refused on
+    apply with a readable issue on the flow part; nothing lands."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        flow = m.Flow(tenant_id=tenant, name="angebote")
+        db.add(flow)
+        await db.flush()
+        payload = {
+            "summary": "Freigabe ergänzen",
+            "agents": [_agent_part(office, "a", str(office.department_id), "Agent A")],
+            "flow": {"spec": _spec(office, _agent_stage("one", "new:a")), "flowId": str(flow.id)},
+        }
+        proposal = await _propose(db, office, payload)
+        flow.archived_at = NOW
+        await db.flush()
+        with pytest.raises(SolutionInvalid) as caught:
+            await _apply(db, office, proposal.id)
+        assert caught.value.code == "flow_unknown"
+        assert [(i.code, i.part) for i in caught.value.issues] == [("flow_unknown", "flow")]
+        assert "archived or removed since" in caught.value.issues[0].message
+        assert proposal.status == "draft"
+        assert proposal.result["failedPart"] == "flow"
+        assert await _agent_named(db, tenant, "Agent A") is None
