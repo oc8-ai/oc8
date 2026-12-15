@@ -1047,3 +1047,38 @@ def test_an_unchanged_domain_rule_keeps_the_grant() -> None:
 
     part = _rules_part(LEARNED_DOMAINS, basic="vorsichtig")
     assert rules_loosenings(part, part) == []
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "current"),
+    [
+        pytest.param(
+            _domains_rule(["konkurrenz.de"], "never", "auto"),
+            _domains_rule(["konkurrenz.de"], "auto", "auto"),
+            id="then-never-to-auto",
+        ),
+        pytest.param(
+            _domains_rule(["konkurrenz.de"], "never", "auto"),
+            _domains_rule(["b.de"], "never", "auto"),
+            id="holding-set-swapped",
+        ),
+        pytest.param(
+            _domains_rule(["partner.de", "kunde.de"]),
+            {**_domains_rule(["partner.de"]), "yields_to_conditions": False},
+            id="shrink-and-yields",
+        ),
+        pytest.param(
+            _domains_rule(["partner.de", "kunde.de"]),
+            {**_domains_rule(["partner.de"]), "risk_acknowledged": True},
+            id="shrink-and-risk",
+        ),
+    ],
+)
+def test_a_domain_set_change_with_anything_else_loosens(
+    confirmed: dict[str, Any], current: dict[str, Any]
+) -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    before = _rules_part(confirmed, basic="vorsichtig")
+    after = _rules_part(current, basic="vorsichtig")
+    assert rules_loosenings(before, after) == ["rules:mail"]

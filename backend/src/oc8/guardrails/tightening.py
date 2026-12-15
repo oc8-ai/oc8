@@ -191,6 +191,8 @@ def _domains_tightened(rule: GuardrailRule, was: Any, now: Any) -> bool:
     before, after = set(was.value), set(now.value)
     if condition_loosens(now, rule):
         return after <= before
+    # Unlike a threshold (one bound), a holding set matches any recipient in
+    # it, so a superset can only hold more calls; loosening ones return above.
     return now.then in ("approval", "never") and after >= before
 
 

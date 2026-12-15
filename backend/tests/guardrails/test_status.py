@@ -262,8 +262,12 @@ def test_a_text_only_rule_needs_its_text_and_hashes_it() -> None:
 # -- every recipient ("Empfänger (alle)") ------------------------------------------
 
 RECIPIENTS = {"source": "recipients"}
-MAIL_SCOPES = {"read": ["mail_read"], "modify": ["mail_send", "mail_draft", "mail_move"]}
-#: The capa's declared recipient paths: `mail_draft` is not declared.
+MAIL_SCOPES = {
+    "read": ["mail_read", "mail_search"],
+    "modify": ["mail_send", "mail_draft", "mail_move"],
+}
+#: The capa's declared recipient paths: `mail_draft` and `mail_search` are
+#: not declared.
 DECLARED = {"mail_send": ("to", "cc", "bcc"), "mail_read": (), "mail_move": ()}
 
 
@@ -307,8 +311,8 @@ def test_a_domain_rule_on_one_tool_is_checkable() -> None:
         in (found.detail["how_en"])
     )
     # Which fields are read, and that addresses in the text do not count (R1b).
-    assert "'to', 'cc', 'bcc'" in found.detail["how"]
-    assert "'to', 'cc', 'bcc'" in found.detail["how_en"]
+    assert "gelesen aus: to, cc, bcc." in found.detail["how"]
+    assert "read from: to, cc, bcc." in found.detail["how_en"]
     assert "Text oder Betreff" in found.detail["how"]
     assert "body or subject" in found.detail["how_en"]
 
@@ -816,3 +820,37 @@ def test_the_recipients_reasons_have_words(reason: str) -> None:
 
     said = reason_words({"reason": reason})
     assert said is not None and said["de"] and said["en"]
+
+
+def test_the_how_names_each_declared_field_once_in_plain_words() -> None:
+    """A nested path reads as its recipient-named segment; a list of
+    paths ending in the same field names it once."""
+    declared = {
+        "mail_send": (
+            "message.toRecipients.emailAddress.address",
+            "message.ccRecipients.emailAddress.address",
+            "attendees",
+            "attendees.email",
+        )
+    }
+    found = check_rule(_domain_rule({"connection": "mail", "tool": "mail_send"}), _mail(declared))
+    assert "gelesen aus: toRecipients, ccRecipients, attendees, email." in found.detail["how"]
+    assert "read from: toRecipients, ccRecipients, attendees, email." in found.detail["how_en"]
+
+
+@pytest.mark.parametrize(
+    ("declared", "tool"),
+    [
+        pytest.param(DECLARED, "mail_search", id="capa-read-undeclared"),
+        pytest.param(None, "mail_read", id="generic-read"),
+    ],
+)
+@pytest.mark.parametrize(("then", "state"), [("never", "auto"), ("auto", None)])
+def test_a_domain_rule_on_an_undeclared_read_is_not_offered(
+    declared: dict[str, tuple[str, ...]] | None, tool: str, then: str, state: str | None
+) -> None:
+    """An undeclared read never has a recipients condition apply (R1c): it
+    holds nothing, so "every call is held" would be false."""
+    rule = _domain_rule({"connection": "mail", "tool": tool}, then, state)
+    found = check_rule(rule, _mail(declared))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")

@@ -27,8 +27,9 @@ grant never reads it (`tightening`, ruling I2).
   connection (`ConnectionActions.recipient_fields`). Every call there is
   doubt, which never loosens, so the rule could never take effect (ruling
   R1). A tightening one is `checkable` there: doubt holds, as it says.
-  On a tool declared without recipients (`[]`) the field is not offered
-  (`field_not_offered`) either way;
+  On a tool declared without recipients (`[]`), and on an undeclared read
+  (which a recipients condition never applies to, ruling R1c), the field
+  is not offered (`field_not_offered`) either way;
 - `read_tool_not_offered`: a record condition's `check_path.read_tool` is
   not an action of the same connection with tier and right `read`;
 - `read_tool_not_declared`: on a connection a capa created, the read tool
@@ -169,6 +170,7 @@ from oc8.guardrails.model import (
     rule_hash,
 )
 from oc8.guardrails.own_actions import check as own_action_check
+from oc8.guardrails.recipients import is_recipient_name
 from oc8.guardrails.record_source import probe_check_path, seam_problem, usable_entity
 
 if TYPE_CHECKING:
@@ -219,18 +221,27 @@ def _how(option: FieldOption, paths: Sequence[str] = ()) -> tuple[str, str]:
     )
 
 
+def _field_word(path: str) -> str:
+    """A declared path as a person reads it: its last recipient-named
+    segment (`message.toRecipients.emailAddress.address` -> `toRecipients`),
+    else its last segment."""
+    segments = path.split(".")
+    named = [s for s in segments if is_recipient_name(s)]
+    return named[-1] if named else segments[-1]
+
+
 def _how_recipients(paths: Sequence[str]) -> tuple[str, str]:
     """Every recipient: which declared fields are read, and that addresses
     in free text are no recipients (ruling R1b), while one anywhere else
     makes the call unclear (`recipients.recipient_read`)."""
-    read = ", ".join(f"'{p}'" for p in paths)
+    read = ", ".join(dict.fromkeys(_field_word(p) for p in paths))
     return (
         "Jeder Empfänger aus dem Aufruf (An, Cc, Bcc), jede Adresse einzeln"
-        + (f", gelesen aus {read}" if read else "")
+        + (f", gelesen aus: {read}" if read else "")
         + ". Adressen in Text oder Betreff zählen nicht als Empfänger; eine Adresse in "
         "einem anderen Feld macht den Aufruf unklar",
         "Every recipient of the call (to, cc, bcc), each address on its own"
-        + (f", read from {read}" if read else "")
+        + (f", read from: {read}" if read else "")
         + ". Addresses in the body or subject don't count as recipients; an address in "
         "any other field makes the call unclear",
     )
@@ -295,11 +306,19 @@ def _recipients_check(
     declared = conn.recipient_fields
     paths = declared.get(scope.tool or "") if declared is not None else None
     if paths is None:
+        actions = scope_actions(scope, conn)
+        if not actions or all(a.right == "read" for a in actions):
+            # An undeclared read is never one a recipients condition applies
+            # to (R1c, `facts._recipients`): it holds nothing.
+            return _uncheckable(
+                digest,
+                "field_not_offered",
+                field=cond.field.model_dump(mode="json", exclude_none=True),
+            )
         if condition_loosens(cond, rule):
             return _uncheckable(digest, "recipients_undeclared", tool=scope.tool)
-        if scope_actions(scope, conn):
-            return _HOW_UNDECLARED
-    elif option is not None and option.type == cond.type:
+        return _HOW_UNDECLARED
+    if option is not None and option.type == cond.type:
         return _how(option, paths)
     return _uncheckable(
         digest, "field_not_offered", field=cond.field.model_dump(mode="json", exclude_none=True)
