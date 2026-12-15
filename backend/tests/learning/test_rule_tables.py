@@ -97,3 +97,27 @@ async def test_one_signal_per_card(app_session: AppSessionFactory) -> None:
         async with app_session(tenant) as db:
             db.add(_signal(tenant, agent, approval))
             await db.flush()
+
+
+async def test_a_domains_suggestion_is_stored(app_session: AppSessionFactory) -> None:
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    row = _suggestion(tenant, agent, tier="outward")
+    row.pattern = "domains"
+    row.bound = None
+    async with app_session(tenant) as db:
+        db.add(row)
+        await db.flush()
+    assert "domains" in m.learning.SUGGESTION_PATTERNS
+
+
+async def test_a_signal_keeps_its_recipient_domains(app_session: AppSessionFactory) -> None:
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    signal = _signal(tenant, agent, uuid.uuid4())
+    signal.recipient_domains = {"domains": ["partner.de"]}
+    async with app_session(tenant) as db:
+        db.add(signal)
+    async with app_session(tenant) as db:
+        got = (
+            await db.execute(select(m.RuleSignal).where(m.RuleSignal.agent_id == agent))
+        ).scalar_one()
+        assert got.recipient_domains == {"domains": ["partner.de"]}
