@@ -271,7 +271,8 @@ STAMP_MARGIN = 200
 OPTIONS_BUDGET = SPILL_THRESHOLD_CHARS - STAMP_MARGIN - 800
 #: Room the "+N more" line of a cut list takes.
 _MORE_ROOM = 110
-_MORE = "call builder_options with query (part of a name) to narrow the list"
+#: The cut list's last line; `{tag}` is the tool whose query narrows it.
+_MORE = "call {tag} with query (part of a name) to narrow the list"
 
 #: What the lists get at least before the mission guide gives way.
 _LIST_FLOOR = 1_500
@@ -305,7 +306,9 @@ def _matches(query: str, *texts: str | None) -> bool:
     return any(q in (t or "").casefold() for t in texts)
 
 
-def _fit(blocks: list[list[str]], budget: int, more: str = _MORE) -> list[list[str]]:
+def _fit(
+    blocks: list[list[str]], budget: int, more: str = _MORE.format(tag="builder_options")
+) -> list[list[str]]:
     """Cut each block of list lines to its share of `budget` -- max-min fair:
     every block gets an equal share and a block needing less leaves the rest
     to the others. A cut block ends with a line counting what it left out."""
@@ -489,7 +492,7 @@ def _render(
     if fixed_size(present, tail) > budget:
         present = [(h, lines, True) for h, lines, _ in present]
     fixed = fixed_size(present, tail)
-    more = _MORE.replace("builder_options", tag)
+    more = _MORE.format(tag=tag)
     fitted = iter(_fit([lines for _, lines, cut in present if cut], budget - fixed, more))
     out = list(head)
     for header, lines, cut in present:
