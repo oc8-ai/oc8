@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ApiError, retryUnlessRefused } from "@/lib/api";
 import { boardKeys } from "@/lib/boards-api";
+import { describeSchedule } from "@/lib/describe-cron";
 import type { Translate } from "@/lib/tool-labels";
 
 export type BuilderStatus =
@@ -143,6 +144,22 @@ export interface AgentBuilderDTO {
   board: BuilderBoardDTO | null;
   /** Fixed codes for what was left out on apply, e.g. "trigger_needs_login". */
   notices?: string[];
+}
+
+/** When a proposed trigger makes the agent work, in plain words. */
+export function builderTriggerWhenText(trigger: BuilderTriggerDTO, t: Translate): string {
+  if (trigger.kind === "cron" && trigger.cronExpression) {
+    // The zone the schedule will run in: the one proposed, else the
+    // organisation's (the server fills it in); none reads as UTC.
+    return describeSchedule(trigger.cronExpression, trigger.timezone, t);
+  }
+  if (trigger.kind === "event") {
+    return t(
+      `When ${trigger.eventSource ?? ""} reports ${trigger.eventType ?? ""}`,
+      `Wenn ${trigger.eventSource ?? ""} ${trigger.eventType ?? ""} meldet`,
+    );
+  }
+  return t("On demand", "Auf Abruf");
 }
 
 /** What a notice on an applied card asks of the person; null for an unknown code. */
@@ -308,7 +325,7 @@ function boardReasonText(code: string, t: Translate): string | null {
 }
 
 /** Why a step failed, from its `failedReason` code; null for an unknown one. */
-function stepReasonText(reason: string, t: Translate): string | null {
+export function builderStepReasonText(reason: string, t: Translate): string | null {
   const board = boardReasonText(reason, t);
   if (board) return board;
   switch (reason) {
@@ -409,7 +426,7 @@ export function builderRefusalText(
         "Inzwischen durch einen neueren Vorschlag ersetzt.",
       );
     case "step_failed": {
-      const why = reason ? stepReasonText(reason, t) : null;
+      const why = reason ? builderStepReasonText(reason, t) : null;
       const n = (step ?? 0) + 1;
       if (kind === "board") {
         return why
