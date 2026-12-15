@@ -226,10 +226,10 @@ async def usable_systems(
 
 
 def _rule_texts(rules: list[RuleInput]) -> list[str]:
-    return [text for rule in rules for text in _leaf_texts(rule.model_dump(mode="json"))]
+    return [text for rule in rules for text in leaf_texts(rule.model_dump(mode="json"))]
 
 
-def _texts(operation: Operation) -> list[str]:
+def operation_texts(operation: Operation) -> list[str]:
     """Free text a step stores as configuration -- what the secret gate reads."""
     if isinstance(operation, AgentCreate):
         rules = operation.guardrails.rules if operation.guardrails is not None else []
@@ -253,28 +253,28 @@ def _texts(operation: Operation) -> list[str]:
     if isinstance(operation, AgentGuardrailsSet):
         return _rule_texts(operation.upsert)
     if isinstance(operation, AgentNarrowingSet):
-        return list(_leaf_texts(operation.narrowing))
+        return list(leaf_texts(operation.narrowing))
     if isinstance(operation, BoardCreate | BoardUpdate):
         # Labels, titles and an artifact block's ref are free text in the spec.
         return [
             text
-            for text in (operation.title, operation.description, *_leaf_texts(operation.spec))
+            for text in (operation.title, operation.description, *leaf_texts(operation.spec))
             if text is not None
         ]
     return []
 
 
-def _leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
+def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
     """Every key and every leaf of a JSON-shaped value, and `key=value` for a
     keyed leaf -- so `{"password": "x"}` reads as `password=x` to the secret
     gate, at any depth (Ruling A20)."""
     if isinstance(value, dict):
         for k, v in value.items():
             yield str(k)
-            yield from _leaf_texts(v, str(k))
+            yield from leaf_texts(v, str(k))
     elif isinstance(value, list | tuple):
         for item in value:
-            yield from _leaf_texts(item, key)
+            yield from leaf_texts(item, key)
     elif value is not None:
         yield str(value)
         if key is not None:
@@ -452,7 +452,7 @@ async def _check_board_reach(
             raise BuilderInvalid("agent_unknown", index)
 
 
-async def _check_board_specs(
+async def check_board_specs(
     tenant_id: uuid.UUID, steps: list[BuilderStep], *, board_only: bool
 ) -> None:
     """No credential in a board-only proposal's text (an agent proposal's
@@ -463,7 +463,7 @@ async def _check_board_specs(
         operation = step.operation
         if not isinstance(operation, BoardCreate | BoardUpdate):
             continue
-        if board_only and any(carries_secret_value(text) for text in _texts(operation)):
+        if board_only and any(carries_secret_value(text) for text in operation_texts(operation)):
             raise BuilderInvalid("secret_value", index)
         if operation.spec is None:
             continue
@@ -478,7 +478,7 @@ async def _check_board_specs(
                 raise BuilderInvalid("artifact_not_available", index)
 
 
-def _planned_department(tenant_id: uuid.UUID, operation: DepartmentCreate) -> m.Department:
+def planned_department(tenant_id: uuid.UUID, operation: DepartmentCreate) -> m.Department:
     """The new department as the checks see it before it exists: its name and
     the frame it will get. Never added to the session."""
     return m.Department(
@@ -490,7 +490,7 @@ def _planned_department(tenant_id: uuid.UUID, operation: DepartmentCreate) -> m.
     )
 
 
-async def _check_new_department_name(
+async def check_new_department_name(
     db: AsyncSession, *, tenant_id: uuid.UUID, operation: DepartmentCreate
 ) -> None:
     """A department of that name exists: the agent belongs there."""
@@ -526,7 +526,7 @@ async def check_selections(
     again when it is applied -- the world may have moved."""
     create = create_step(steps)
     for index, step in enumerate(steps):
-        if any(carries_secret_value(text) for text in _texts(step.operation)):
+        if any(carries_secret_value(text) for text in operation_texts(step.operation)):
             raise BuilderInvalid("secret_value", index)
     taken = await db.scalar(
         select(func.count())
@@ -749,8 +749,8 @@ async def create_builder_proposal(
         if planned is not None:
             if not may_create_departments:
                 raise BuilderInvalid("department_create_not_allowed", 0)
-            await _check_new_department_name(db, tenant_id=tenant_id, operation=planned)
-            department = _planned_department(tenant_id, planned)
+            await check_new_department_name(db, tenant_id=tenant_id, operation=planned)
+            department = planned_department(tenant_id, planned)
         else:
             # Through the scoped repository, like builder_options lists them (A24):
             # a department outside the member's reach reads as unknown.
@@ -772,7 +772,7 @@ async def create_builder_proposal(
         tenant_wide=tenant_wide if boards_tenant_wide is None else boards_tenant_wide,
         steps=steps,
     )
-    await _check_board_specs(tenant_id, steps, board_only=board_only)
+    await check_board_specs(tenant_id, steps, board_only=board_only)
     in_session = (
         CopilotProposal.tenant_id == tenant_id,
         CopilotProposal.kind == BUILDER_KIND,
@@ -1043,7 +1043,7 @@ async def _member_id(db: AsyncSession, *, tenant_id: uuid.UUID, subject: str) ->
     )
 
 
-async def _lock_agent_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> None:
+async def lock_agent_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> None:
     """Serialise applies that would create the same agent name in a tenant
     until this transaction ends, so the name check cannot race."""
     key = cast(literal(str(tenant_id)), Text) + ":" + func.lower(literal(name.strip()))
@@ -1058,6 +1058,9 @@ class AppliedAgent:
     agent_id: uuid.UUID
     board_id: uuid.UUID | None
     notices: list[str]
+    #: The step that ran last: blamed when the caller's savepoint refuses on
+    #: release (a deferred constraint, say), as the builder always has.
+    last_step: int = 0
 
 
 class StepFailed(Exception):
@@ -1160,7 +1163,9 @@ async def apply_agent_steps(
         # the database refused. The caller's savepoint is gone either way.
         raise StepFailed(failed_at) from exc
     # `load_steps` admits one agent ref, defined by the create step.
-    return AppliedAgent(agent_id=refs[agent_ref], board_id=board_id, notices=notices)
+    return AppliedAgent(
+        agent_id=refs[agent_ref], board_id=board_id, notices=notices, last_step=failed_at
+    )
 
 
 async def apply_builder_proposal(
@@ -1209,23 +1214,24 @@ async def apply_builder_proposal(
     create = create_step(steps)
     planned = new_department(steps)
     if planned is not None:
-        department: m.Department | None = _planned_department(proposal.tenant_id, planned)
+        department: m.Department | None = planned_department(proposal.tenant_id, planned)
     else:
         department = await _live_department(db, create.departmentId)
     if department is None:
         raise await _remember(db, proposal, BuilderInvalid("department_unknown", 0))
-    await _lock_agent_name(db, tenant_id=proposal.tenant_id, name=create.name)
+    await lock_agent_name(db, tenant_id=proposal.tenant_id, name=create.name)
     try:
         if planned is not None:
-            await _check_new_department_name(db, tenant_id=proposal.tenant_id, operation=planned)
+            await check_new_department_name(db, tenant_id=proposal.tenant_id, operation=planned)
         await check_selections(db, tenant_id=proposal.tenant_id, department=department, steps=steps)
-        await _check_board_specs(proposal.tenant_id, steps, board_only=False)
+        await check_board_specs(proposal.tenant_id, steps, board_only=False)
     except BuilderInvalid as refused:
         raise await _remember(db, proposal, refused) from None
     # The applier owns any trigger a step creates, as on a plain Copilot
     # proposal (`apply_proposal` passes its actor the same way).
     applied_by_member = await _member_id(db, tenant_id=proposal.tenant_id, subject=applied_by)
     bases = await _board_bases(db, proposal)
+    applied: AppliedAgent | None = None
     try:
         async with db.begin_nested():
             applied = await apply_agent_steps(
@@ -1241,9 +1247,11 @@ async def apply_builder_proposal(
         failed = await _remember(db, proposal, BuilderInvalid("step_failed", exc.step), reason)
         raise failed from cause
     except SQLAlchemyError as exc:
-        # The savepoint itself refused on release: the publish to blame.
-        failed = await _remember(db, proposal, BuilderInvalid("step_failed", _create_index(steps)))
+        # The savepoint itself refused on release: the last step that ran.
+        blamed = applied.last_step if applied is not None else _create_index(steps)
+        failed = await _remember(db, proposal, BuilderInvalid("step_failed", blamed))
         raise failed from exc
+    assert applied is not None
     agent_id, board_id, notices = applied.agent_id, applied.board_id, applied.notices
     agent = await db.get(m.Agent, agent_id)
     if agent is not None and agent.status == "pending_approval":
@@ -1307,7 +1315,7 @@ async def _apply_board_only(
         department_id = await target_department(db, steps, lock=True)
         if decided_department is not None and department_id != decided_department:
             raise BuilderInvalid("department_changed", 0)
-        await _check_board_specs(proposal.tenant_id, steps, board_only=True)
+        await check_board_specs(proposal.tenant_id, steps, board_only=True)
     except BuilderInvalid as refused:
         raise await _remember(db, proposal, refused) from None
     step = steps[0]

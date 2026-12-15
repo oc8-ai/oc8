@@ -241,6 +241,7 @@ async def _new_agent_refusal(
     that is not usable, or the builder's own agent-write rule on the member's
     live token role -- in a department the solution creates, the right to
     create departments and agents outside any seat (`may_create_in`)."""
+    from oc8.agents.repo import start_reach
     from oc8.authz.authority import authority_for_member
     from oc8.authz.scope import may_create_agent, may_create_department, scope_for_member
 
@@ -261,9 +262,21 @@ async def _new_agent_refusal(
         allowed = may_create_department(authority) and may_create_agent(authority, scope, None)
     else:
         allowed = may_create_agent(authority, scope, department_id)
-    if allowed:
-        return []
-    return [f"You may not create the agent '{ref}' in its department"]
+    if not allowed:
+        return [f"You may not create the agent '{ref}' in its department"]
+    # Once created, the agent must also be one the member may START, or the
+    # same spec with the real id would be refused on apply and on publish
+    # (`check_start_reach`): their `run:start` reach, asked of its department.
+    reach = await start_reach(db, authority=authority, scope=scope)
+    if department_id is None:
+        startable = reach.every_agent
+    elif reach.personal_refused is not None and department_id in reach.personal_refused:
+        startable = False
+    else:
+        startable = reach.every_agent or department_id in reach.departments
+    if not startable:
+        return [f"You may not start the agent '{ref}' in its department"]
+    return []
 
 
 async def handoff_issues(db: AsyncSession, spec: FlowSpec) -> list[FlowIssue]:

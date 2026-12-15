@@ -36,6 +36,7 @@ from oc8.copilot.solutions import (
     load_solution,
     owned_by,
     solution_verdicts,
+    tenant_row,
 )
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
@@ -45,6 +46,7 @@ from oc8.schemas.dto import (
     SolutionIssueDTO,
     SolutionPartDTO,
     SolutionSkippedDTO,
+    SolutionUnpublishedDTO,
 )
 
 router = APIRouter()
@@ -82,11 +84,10 @@ def _refused(exc: SolutionInvalid) -> HTTPException:
 async def _owned(db: AsyncSession, actor: HumanActor, proposal_id: uuid.UUID) -> CopilotProposal:
     """The caller's own solution, expired first when it is due; 404 for
     anybody else's, another tenant's, or another kind of proposal."""
-    proposal = await db.get(CopilotProposal, proposal_id)
+    proposal = await tenant_row(db, CopilotProposal, proposal_id, actor.principal.tenant_id)
     if (
         proposal is None
         or proposal.kind != SOLUTION_KIND
-        or proposal.tenant_id != actor.principal.tenant_id
         or not await owned_by(db, proposal, actor.member)
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
@@ -96,7 +97,10 @@ async def _owned(db: AsyncSession, actor: HumanActor, proposal_id: uuid.UUID) ->
 
 
 async def _parts(
-    db: AsyncSession, solution: Solution, verdicts: dict[str, Verdict]
+    db: AsyncSession,
+    solution: Solution,
+    verdicts: dict[str, Verdict],
+    solution_tenant: uuid.UUID,
 ) -> list[SolutionPartDTO]:
     parts: list[SolutionPartDTO] = []
 
@@ -114,6 +118,7 @@ async def _parts(
             message=verdict.message,
             depends_on=verdict.depends_on,
             blocked_by=verdict.blocked_by,
+            unpublished=verdict.unpublished,
             **extra,
         )
 
@@ -125,7 +130,7 @@ async def _parts(
             part(agent.key, create.name, create.roleTitle, new_department=agent.new_department)
         )
     for change in solution.changes:
-        target = await db.get(m.Agent, change.agent_id)
+        target = await tenant_row(db, m.Agent, change.agent_id, solution_tenant)
         parts.append(
             part(change.key, target.name if target is not None else "", change.operation.type)
         )
@@ -150,7 +155,13 @@ async def _dto(
     except SolutionInvalid:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND) from None
     authority = await authority_for_principal(request, db, actor.principal)
-    verdicts = await solution_verdicts(db, solution, authority=authority, scope=actor.scope)
+    verdicts = await solution_verdicts(
+        db,
+        solution,
+        tenant_id=proposal.tenant_id,
+        authority=authority,
+        scope=actor.scope,
+    )
     result = proposal.result or {}
     applied = result.get("applied") if isinstance(result.get("applied"), dict) else None
     stored_issues = result.get("issues")
@@ -166,10 +177,13 @@ async def _dto(
         summary=solution.summary,
         rationale=solution.rationale,
         expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
-        parts=await _parts(db, solution, verdicts),
+        parts=await _parts(db, solution, verdicts, proposal.tenant_id),
         may_apply=proposal.status == "draft" and any(v.allowed for v in verdicts.values()),
         created=SolutionCreatedDTO(**applied["created"]) if applied else None,
         skipped=[SolutionSkippedDTO(**entry) for entry in applied["skipped"]] if applied else [],
+        unpublished=[SolutionUnpublishedDTO(**entry) for entry in applied.get("unpublished") or []]
+        if applied
+        else [],
         flow_draft_id=applied.get("flowDraftId") if applied else None,
         refusal=refusal if isinstance(refusal, str) else None,
         failed_part=failed_part if isinstance(failed_part, str) else None,
@@ -236,11 +250,10 @@ async def apply_solution_route(
 async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -> FlowDraftDTO:
     """The applied solution's flow draft, with the created agents' real ids,
     for the editor to open (`?draft=`). Gone with its solution."""
-    proposal = await db.get(CopilotProposal, proposal_id)
+    proposal = await tenant_row(db, CopilotProposal, proposal_id, actor.principal.tenant_id)
     if (
         proposal is None
         or proposal.kind != SOLUTION_KIND
-        or proposal.tenant_id != actor.principal.tenant_id
         or not await owned_by(db, proposal, actor.member)
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, _DRAFT_NOT_FOUND)

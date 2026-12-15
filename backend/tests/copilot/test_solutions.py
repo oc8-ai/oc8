@@ -17,7 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.versioning import publish_version
 from oc8.auth import Principal
-from oc8.authz.permissions import FLOW, MANAGE, SEAT_VIEWER, perm
+from oc8.authz.permissions import (
+    AGENT_VERSION_PUBLISH,
+    FLOW,
+    MANAGE,
+    RUN_START,
+    SEAT_VIEWER,
+    TRIGGER,
+    perm,
+)
 from oc8.collab.flow_validation import validate_flow_spec
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.solutions import (
@@ -93,6 +101,17 @@ def _spec(office: BuilderOffice, *stages: dict[str, Any]) -> dict[str, Any]:
         "trigger": {"event": "deal.opened", "from_department_id": str(office.department_id)},
         "stages": list(stages),
     }
+
+
+async def _grant(db: AsyncSession, office: BuilderOffice, seat: Seat, *permissions: str) -> None:
+    """Add permissions to the seat's assigned role."""
+    member = await _member(db, seat)
+    assert member.role_id is not None
+    for permission in permissions:
+        db.add(
+            m.RolePermission(tenant_id=office.tenant, role_id=member.role_id, permission=permission)
+        )
+    await db.flush()
 
 
 async def _existing_agent(db: AsyncSession, office: BuilderOffice, name: str) -> m.Agent:
@@ -230,6 +249,7 @@ async def test_a_flow_only_solution_stores_its_draft(app_session: AppSessionFact
         assert outcome == {
             "created": {"departments": {}, "agents": {}, "changes": []},
             "skipped": [],
+            "unpublished": [],
             "flowDraftId": str(proposal.id),
         }
         draft = flow_draft(proposal)
@@ -290,6 +310,7 @@ async def test_partial_permissions_apply_what_the_person_may(
         db.add(
             m.RolePermission(tenant_id=tenant, role_id=lead.role_id, permission=perm(FLOW, MANAGE))
         )
+        db.add(m.RolePermission(tenant_id=tenant, role_id=lead.role_id, permission=RUN_START))
         db.add(
             m.OrgMemberDepartment(
                 tenant_id=tenant,
@@ -341,6 +362,7 @@ async def test_without_flow_manage_the_flow_is_skipped(app_session: AppSessionFa
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
+        await _grant(db, office, office.lead, RUN_START)
         payload = {
             "summary": "Ein Agent mit Flow",
             "agents": [_agent_part(office, "a", str(office.department_id), "Agent A")],
@@ -672,3 +694,127 @@ async def test_a_changed_agent_archived_since_refuses_the_solution(
         assert caught.value.code == "agent_unknown"
         assert proposal.result["failedPart"] == "mission"
         assert await _agent_named(db, tenant, "Agent A") is None
+
+
+async def test_a_new_agent_the_member_may_not_start_refuses_the_flow(
+    app_session: AppSessionFactory,
+) -> None:
+    """A placeholder counts as reachable only if the member may create the
+    agent AND start it there (`run:start`), so propose agrees with apply and
+    publish. The lead may create agents in Buchhaltung but holds no run:start.
+    (flow:manage is not delegatable to a composed role, so the flow itself is
+    then skipped for the lead -- its spec is still checked when proposed.)"""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        payload = {
+            "summary": "Ein Agent mit Flow",
+            "agents": [_agent_part(office, "a", str(office.department_id), "Agent A")],
+            "flow": {"spec": _spec(office, _agent_stage("one", "new:a"))},
+        }
+        with pytest.raises(SolutionInvalid) as caught:
+            await _propose(db, office, payload, seat=office.lead, role="member")
+        assert [(i.code, i.part, i.stage_id) for i in caught.value.issues] == [
+            ("agent_not_startable", "flow", "one")
+        ]
+        assert "may not start" in caught.value.issues[0].message
+        await _grant(db, office, office.lead, RUN_START)
+        proposal = await _propose(db, office, payload, seat=office.lead, role="member")
+        outcome = await _apply(db, office, proposal.id, seat=office.lead, role="member")
+        assert set(outcome["created"]["agents"]) == {"a"}
+        assert [(s["part"], s["needs"]) for s in outcome["skipped"]] == [("flow", "flow:manage")]
+
+
+async def test_change_parts_need_the_rights_their_routes_ask(
+    app_session: AppSessionFactory,
+) -> None:
+    """The lead may edit agents in Buchhaltung (agent:manage) but holds neither
+    trigger:manage nor agent_version:publish: the trigger is skipped with the
+    right it needs, the mission lands in the working copy, unpublished."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        published = rater.current_version_id
+        payload = {
+            "summary": "Bewerter anpassen",
+            "agentChanges": [
+                {
+                    "key": "mission",
+                    "operation": {
+                        "type": "agent.mission.set",
+                        "agentId": str(rater.id),
+                        "mission": "Bewertet jede Anfrage.",
+                    },
+                },
+                {
+                    "key": "daily",
+                    "operation": {
+                        "type": "trigger.create",
+                        "agentId": str(rater.id),
+                        "kind": "cron",
+                        "taskText": "Bewerte die Anfragen.",
+                        "cronExpression": "0 7 * * 1-5",
+                    },
+                },
+            ],
+        }
+        proposal = await _propose(db, office, payload, seat=office.lead, role="member")
+        verdicts = {v["key"]: v for v in proposal.result["verdicts"]}
+        assert verdicts["daily"]["allowed"] is False
+        assert verdicts["daily"]["needs"] == perm(TRIGGER, MANAGE)
+        assert verdicts["mission"]["allowed"] is True
+        assert verdicts["mission"]["unpublished"] is True
+        assert verdicts["mission"]["message"] == "saved as draft, needs someone who may publish"
+
+        outcome = await _apply(db, office, proposal.id, seat=office.lead, role="member")
+        assert outcome["created"]["changes"] == ["mission"]
+        (skipped,) = outcome["skipped"]
+        assert skipped["part"] == "daily" and skipped["needs"] == perm(TRIGGER, MANAGE)
+        assert skipped["message"] == "needs someone with trigger:manage in Buchhaltung"
+        assert outcome["unpublished"] == [
+            {
+                "part": "mission",
+                "needs": AGENT_VERSION_PUBLISH,
+                "message": "saved as draft, needs someone who may publish",
+            }
+        ]
+        await db.refresh(rater)
+        assert rater.mission == "Bewertet jede Anfrage."
+        assert rater.current_version_id == published, "never published by the lead"
+        triggers = await db.scalar(
+            select(func.count()).select_from(m.Trigger).where(m.Trigger.agent_id == rater.id)
+        )
+        assert triggers == 0
+
+
+async def test_a_change_whose_model_was_disabled_since_refuses(
+    app_session: AppSessionFactory,
+) -> None:
+    """Apply runs a change's checks again: a model switched off since refuses."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        payload = {
+            "summary": "Modell wechseln",
+            "agentChanges": [
+                {
+                    "key": "model",
+                    "operation": {
+                        "type": "agent.model.switch",
+                        "agentId": str(rater.id),
+                        "modelConfigId": str(office.model_id),
+                    },
+                }
+            ],
+        }
+        proposal = await _propose(db, office, payload)
+        model = await db.get(m.ModelConfig, office.model_id)
+        assert model is not None
+        model.chat_enabled = False
+        await db.flush()
+        with pytest.raises(SolutionInvalid) as caught:
+            await _apply(db, office, proposal.id)
+        assert caught.value.code == "model_not_allowed"
+        assert proposal.result["failedPart"] == "model"

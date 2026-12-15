@@ -48,9 +48,20 @@ from oc8.agents.repo import visible_agent
 from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.authority import Authority, authority_for_member, tenant_wide_read
-from oc8.authz.permissions import AGENT, DEPARTMENT, FLOW, MANAGE, VIEW, perm
+from oc8.authz.permissions import (
+    AGENT,
+    AGENT_VERSION_PUBLISH,
+    DEPARTMENT,
+    FLOW,
+    MANAGE,
+    SKILL,
+    TRIGGER,
+    VIEW,
+    perm,
+)
 from oc8.authz.scope import (
     DepartmentScope,
+    holds_in_department,
     may_create_agent,
     may_create_department,
     scope_for_member,
@@ -67,17 +78,16 @@ from oc8.copilot.builder import (
     PROPOSAL_LIFETIME,
     AppliedAgent,
     StepFailed,
-    _check_board_specs,
-    _check_new_department_name,
-    _leaf_texts,
-    _live_department,
-    _lock_agent_name,
-    _planned_department,
-    _texts,
     apply_agent_steps,
+    check_board_specs,
+    check_new_department_name,
     check_selections,
     create_step,
     expire_if_due,
+    leaf_texts,
+    lock_agent_name,
+    operation_texts,
+    planned_department,
     read_rules,
     usable_systems,
 )
@@ -105,8 +115,11 @@ from oc8.copilot.capabilities import (
     parse_operations,
     refuse_personal_agent,
 )
+from oc8.copilot.guardrail_rules import RULE_REFUSALS
 from oc8.copilot.models import CopilotOperation, CopilotProposal
+from oc8.copilot.proposals import read_operation_rules
 from oc8.copilot.redaction import carries_secret_value
+from oc8.db.base import Base
 from oc8.departments.repo import visible_department
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
@@ -134,6 +147,13 @@ CHANGE_TYPES: Final = frozenset(
         "agent.narrowing.set",
     }
 )
+
+#: The changes that write an agent's versioned settings: published as the
+#: person's own version when they may publish, else left in the working copy.
+VERSIONED_CHANGE_TYPES: Final = frozenset(
+    {"agent.mission.set", "agent.model.switch", "agent.guardrails.set", "agent.narrowing.set"}
+)
+UNPUBLISHED_MESSAGE: Final = "saved as draft, needs someone who may publish"
 
 _KEY = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _FIELDS: Final = frozenset(
@@ -193,16 +213,30 @@ _HINTS: Final[dict[str, str]] = {
     "agent_not_startable": "the flow runs an agent the person may not start",
     "approval_department_unusable": "an approval stage asks a department that cannot decide",
     "unknown_handoff_type": "use a registered handoff type",
+    # The builder's own step codes (`parse_builder_operations`, `check_selections`).
+    "missing_create": "an agent part's first operation is agent.create",
+    "missing_ref": 'agent.create needs a ref such as "$new"',
+    "two_refs": "an agent part creates exactly one agent",
+    "unknown_ref": "every later step names its agent with agentRef, the ref of agent.create",
+    "ref_before_create": "agent.create comes before the steps that name it",
+    "agent_id_not_allowed": "steps of an agent part use agentRef, never an agentId",
+    "skill_needs_system": (
+        "a chosen skill needs a system the agent would not have; add the system or drop the skill"
+    ),
+    "board_spec_invalid": "the dashboard spec does not match the catalogue builder_options gives",
+    "artifact_not_available": "artifact blocks are not available here",
+    "rule_not_copilots": "a new agent has no rule of the Copilot's to remove",
+    "unknown_part": "no part has this key",
+    "nothing_to_apply": "no included part may be applied",
+    "step_failed": "applying this part failed; see failedReason",
+    "flow_invalid": "the flow, with the created agents' ids, is not valid any more",
+    # The rule refusals, worded once (`guardrail_rules.RULE_REFUSALS`).
+    **RULE_REFUSALS,
 }
 
 
 def _hint(code: str) -> str:
-    hint = _HINTS.get(code)
-    if hint is not None:
-        return hint
-    from oc8.copilot.builder_tools import _REFUSALS  # the builder's own wording
-
-    return _REFUSALS.get(code, "check this part")
+    return _HINTS.get(code, "check this part")
 
 
 @dataclass(frozen=True)
@@ -619,9 +653,8 @@ def _parse_flow(raw: object) -> tuple[FlowPart | None, list[SolutionIssue]]:
             flow_id = uuid.UUID(str(raw["flowId"]))
         except ValueError:
             issues.append(_issue("flow_unknown", FLOW_PART))
-    base = raw.get("baseSemver")
-    if base is not None and (not isinstance(base, str) or len(base) > 64):
-        issues.append(_issue("invalid", FLOW_PART, detail="'baseSemver' is a version text"))
+    # `baseSemver` is the server's: read from the flow when the proposal is
+    # made (`_check_flow`). Whatever the model sends is ignored.
     layout = raw.get("layout")
     if layout is not None and not isinstance(layout, dict):
         issues.append(_issue("invalid", FLOW_PART, detail="'layout' is an object"))
@@ -630,7 +663,6 @@ def _parse_flow(raw: object) -> tuple[FlowPart | None, list[SolutionIssue]]:
     return FlowPart(
         spec=copy.deepcopy(spec),
         flow_id=flow_id,
-        base_semver=base,
         layout=copy.deepcopy(layout) if isinstance(layout, dict) else None,
     ), []
 
@@ -652,9 +684,14 @@ class Verdict:
     department_name: str | None = None
     depends_on: list[str] = field(default_factory=list)
     blocked_by: list[str] = field(default_factory=list)
+    #: A change applied but not published: the person may change the agent
+    #: and not publish it (`agent_version:publish`), so it joins the working copy.
+    unpublished: bool = False
 
     @property
     def message(self) -> str | None:
+        if self.allowed and self.unpublished:
+            return UNPUBLISHED_MESSAGE
         if self.needs is not None:
             where = f" in {self.department_name}" if self.department_name else ""
             return f"needs someone with {self.needs}{where}"
@@ -673,24 +710,64 @@ class Verdict:
             "departmentName": self.department_name,
             "dependsOn": list(self.depends_on),
             "blockedBy": list(self.blocked_by),
+            "unpublished": self.unpublished,
             "message": self.message,
         }
 
     def skipped_json(self) -> dict[str, Any]:
         out = self.as_json()
         out["part"] = out.pop("key")
+        out.pop("unpublished", None)
         return out
 
 
-async def _department_name(db: AsyncSession, department_id: uuid.UUID) -> str | None:
-    department = await db.get(m.Department, department_id)
+async def tenant_row[Row: Base](
+    db: AsyncSession, model: type[Row], row_id: uuid.UUID, tenant_id: uuid.UUID
+) -> Row | None:
+    """One row of the tenant by id, freshly read -- never another tenant's."""
+    columns = model.__table__.c
+    row: Row | None = (
+        await db.execute(
+            select(model)
+            .where(columns.id == row_id, columns.tenant_id == tenant_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    return row
+
+
+async def _department_name(
+    db: AsyncSession, department_id: uuid.UUID, tenant_id: uuid.UUID
+) -> str | None:
+    department = await tenant_row(db, m.Department, department_id, tenant_id)
     return department.name if department is not None else None
+
+
+def change_permission(operation: Operation) -> str:
+    """The right a change needs in its agent's department, as its REST route
+    asks it: a trigger `trigger:manage`, a skill `skill:manage`, any other
+    agent setting `agent:manage` (the agent-write rule)."""
+    if operation.type == "trigger.create":
+        return perm(TRIGGER, MANAGE)
+    if operation.type == "agent.skill.assign":
+        return perm(SKILL, MANAGE)
+    return perm(AGENT, MANAGE)
+
+
+def may_change(
+    authority: Authority, scope: DepartmentScope, operation: Operation, department_id: uuid.UUID
+) -> bool:
+    needed = change_permission(operation)
+    if needed == perm(AGENT, MANAGE):
+        return may_create_agent(authority, scope, department_id)
+    return holds_in_department(authority, scope, needed, department_id)
 
 
 async def solution_verdicts(
     db: AsyncSession,
     solution: Solution,
     *,
+    tenant_id: uuid.UUID,
     authority: Authority,
     scope: DepartmentScope,
     include: Iterable[str] | None = None,
@@ -716,7 +793,7 @@ async def solution_verdicts(
                 allowed,
                 needs=None if allowed else perm(AGENT, MANAGE),
                 department_id=agent.department,
-                department_name=await _department_name(db, agent.department),
+                department_name=await _department_name(db, agent.department, tenant_id),
             )
         else:
             # Nobody has a seat in a department that does not exist yet.
@@ -729,17 +806,23 @@ async def solution_verdicts(
                 depends_on=[agent.new_department or ""],
             )
     for change in solution.changes:
-        live = await db.get(m.Agent, change.agent_id, populate_existing=True)
-        department_id = live.department_id if live is not None else None
-        # An agent gone since is not a permission: apply refuses it as unknown.
-        allowed = live is None or may_create_agent(authority, scope, department_id)
+        live = await tenant_row(db, m.Agent, change.agent_id, tenant_id)
+        if live is None or live.deleted_at is not None:
+            # An agent gone since is not a permission: apply refuses it as unknown.
+            own[change.key] = Verdict(change.key, "change", True)
+            continue
+        department_id = live.department_id
+        allowed = may_change(authority, scope, change.operation, department_id)
         own[change.key] = Verdict(
             change.key,
             "change",
             allowed,
-            needs=None if allowed else perm(AGENT, MANAGE),
+            needs=None if allowed else change_permission(change.operation),
             department_id=department_id,
-            department_name=await _department_name(db, department_id) if department_id else None,
+            department_name=await _department_name(db, department_id, tenant_id),
+            # Published as the person's own version only by who may publish.
+            unpublished=change.operation.type in VERSIONED_CHANGE_TYPES
+            and not holds_in_department(authority, scope, AGENT_VERSION_PUBLISH, department_id),
         )
     if solution.flow is not None:
         allowed = perm(FLOW, MANAGE) in authority.tenant_wide
@@ -785,10 +868,11 @@ async def check_solution(
     member: m.OrgMember,
     authority: Authority,
     scope: DepartmentScope,
-) -> tuple[list[SolutionIssue], dict[str, Any], dict[str, Verdict]]:
+) -> tuple[Solution, list[SolutionIssue], dict[str, Any], dict[str, Verdict]]:
     """Every issue of the parts against the tenant, as the builder and the
     flow dry run check them; the rule statuses the card shows (by part); and
-    each part's verdict. Reads only."""
+    each part's verdict. Reads only. Returns the solution as it is stored:
+    rules read, and the flow's `baseSemver` read from the flow it changes."""
     tenant_id = principal.tenant_id
     issues: list[SolutionIssue] = []
     rules: dict[str, Any] = {}
@@ -804,13 +888,13 @@ async def check_solution(
         if name in names:
             issues.append(_issue("department_exists", part.key, detail="two parts share the name"))
         names.add(name)
-        if any(carries_secret_value(t) for t in _texts(part.operation)):
+        if any(carries_secret_value(t) for t in operation_texts(part.operation)):
             issues.append(_issue("secret_value", part.key))
         try:
-            await _check_new_department_name(db, tenant_id=tenant_id, operation=part.operation)
+            await check_new_department_name(db, tenant_id=tenant_id, operation=part.operation)
         except BuilderInvalid as exc:
             issues.append(_issue(exc.code, part.key))
-        planned[part.key] = _planned_department(tenant_id, part.operation)
+        planned[part.key] = planned_department(tenant_id, part.operation)
     agent_names: set[str] = set()
     for index, agent in enumerate(solution.agents):
         name = agent.create.name.strip().lower()
@@ -833,7 +917,7 @@ async def check_solution(
             await check_selections(
                 db, tenant_id=tenant_id, department=department, steps=agent.steps
             )
-            await _check_board_specs(tenant_id, agent.steps, board_only=False)
+            await check_board_specs(tenant_id, agent.steps, board_only=False)
             read, rule_result = await read_rules(
                 db, tenant_id=tenant_id, department=department, steps=agent.steps
             )
@@ -855,12 +939,16 @@ async def check_solution(
         solution.changes[index] = ChangePart(change.key, operation)
         if rule_result:
             rules[change.key] = rule_result
-    verdicts = await solution_verdicts(db, solution, authority=authority, scope=scope)
+    verdicts = await solution_verdicts(
+        db, solution, tenant_id=tenant_id, authority=authority, scope=scope
+    )
     if solution.flow is not None:
-        issues += await _check_flow(
+        flow_issues, base = await _check_flow(
             db, solution, principal=principal, member=member, verdicts=verdicts
         )
-    return issues, rules, verdicts
+        issues += flow_issues
+        solution = replace(solution, flow=replace(solution.flow, base_semver=base))
+    return solution, issues, rules, verdicts
 
 
 async def _check_change(
@@ -870,13 +958,13 @@ async def _check_change(
     tenant_id: uuid.UUID,
     scope: DepartmentScope,
     sees_agents: bool,
+    read_guardrails: bool = True,
 ) -> SolutionIssue | tuple[Operation, dict[str, Any]]:
     """A change to an existing agent: one the member may see, not a personal
     one, choosing only what the builder lets them choose. Returns the change
     as it is stored (a guardrails change with its rules read, and their
-    statuses: `proposals._read_rules`), or the issue."""
-    from oc8.copilot.proposals import _read_rules
-
+    statuses: `proposals.read_operation_rules`), or the issue. Apply runs it
+    again without reading the rules a second time (`read_guardrails`)."""
     operation = change.operation
     agent = await visible_agent(db, scope=scope, tenant_wide=sees_agents, agent_id=change.agent_id)
     if agent is None:
@@ -885,7 +973,7 @@ async def _check_change(
         await refuse_personal_agent(db, operation)
     except InvalidOperation:
         return _issue("personal_agent", change.key)
-    if any(carries_secret_value(text) for text in _texts(operation)):
+    if any(carries_secret_value(text) for text in operation_texts(operation)):
         return _issue("secret_value", change.key)
     if isinstance(operation, AgentModelSwitch):
         if operation.modelConfigId not in await chat_enabled_model_ids(db, tenant_id=tenant_id):
@@ -903,7 +991,7 @@ async def _check_change(
         if not current:
             return _issue("skill_not_allowed", change.key)
     if isinstance(operation, AgentNarrowingSet):
-        department = await db.get(m.Department, agent.department_id)
+        department = await tenant_row(db, m.Department, agent.department_id, tenant_id)
         tools = operation.narrowing.get("tools", {})
         systems = (
             await usable_systems(db, tenant_id=tenant_id, department=department)
@@ -912,9 +1000,9 @@ async def _check_change(
         )
         if not isinstance(tools, dict) or any(name not in systems for name in tools):
             return _issue("connection_not_allowed", change.key)
-    if isinstance(operation, AgentGuardrailsSet):
+    if isinstance(operation, AgentGuardrailsSet) and read_guardrails:
         try:
-            (read,), result = await _read_rules(db, tenant_id, [operation])
+            (read,), result = await read_operation_rules(db, tenant_id, [operation])
         except InvalidOperation as exc:
             return _issue(exc.reason or "invalid", change.key)
         return read, result
@@ -928,23 +1016,28 @@ async def _check_flow(
     principal: Principal,
     member: m.OrgMember,
     verdicts: Mapping[str, Verdict],
-) -> list[SolutionIssue]:
+) -> tuple[list[SolutionIssue], str | None]:
     """The flow dry run (`validate_flow_spec`) with the agent parts as its
     placeholders, and the flow it changes. That the person may not create a
-    placeholder's agent is that part's verdict, not an issue of the flow."""
+    placeholder's agent is that part's verdict, not an issue of the flow.
+    Also returns the semver of the changed flow's current version: the base
+    the draft is an edit of, so the editor can tell when somebody published
+    since. The server's reading, never the model's."""
     flow = solution.flow
     assert flow is not None
     issues: list[SolutionIssue] = []
-    if any(carries_secret_value(text) for text in _leaf_texts(flow.spec)):
+    base: str | None = None
+    if any(carries_secret_value(text) for text in leaf_texts(flow.spec)):
         issues.append(_issue("secret_value", FLOW_PART))
     if flow.flow_id is not None:
-        existing = await db.get(m.Flow, flow.flow_id)
-        if (
-            existing is None
-            or existing.tenant_id != principal.tenant_id
-            or existing.archived_at is not None
-        ):
+        existing = await tenant_row(db, m.Flow, flow.flow_id, principal.tenant_id)
+        if existing is None or existing.archived_at is not None:
             issues.append(_issue("flow_unknown", FLOW_PART))
+        elif existing.current_version_id is not None:
+            current = await tenant_row(
+                db, m.FlowVersion, existing.current_version_id, principal.tenant_id
+            )
+            base = current.semver if current is not None else None
     found = await validate_flow_spec(
         db,
         flow.spec,
@@ -956,7 +1049,7 @@ async def _check_flow(
         if issue.code == AGENT_NOT_STARTABLE and _is_withheld(issue, verdicts):
             continue
         issues.append(_flow_issue(issue))
-    return issues
+    return issues, base
 
 
 def _is_withheld(issue: FlowIssue, verdicts: Mapping[str, Verdict]) -> bool:
@@ -1067,9 +1160,18 @@ async def load_solution(db: AsyncSession, proposal: CopilotProposal) -> Solution
         raise SolutionInvalid("invalid") from None
     if len(configs) != sum(len(p.get("ordinals") or []) for p in result.get("parts") or []):
         raise SolutionInvalid("invalid")
-    if isinstance(result.get("flow"), dict):
-        payload["flow"] = result["flow"]
-    return parse_solution(payload)
+    stored_flow = result.get("flow")
+    if isinstance(stored_flow, dict):
+        payload["flow"] = stored_flow
+    solution = parse_solution(payload)
+    if solution.flow is not None and isinstance(stored_flow, dict):
+        # The base the server read when the proposal was made (`_check_flow`).
+        base = stored_flow.get("baseSemver")
+        solution = replace(
+            solution,
+            flow=replace(solution.flow, base_semver=base if isinstance(base, str) else None),
+        )
+    return solution
 
 
 def flow_draft(proposal: CopilotProposal) -> dict[str, Any] | None:
@@ -1079,13 +1181,20 @@ def flow_draft(proposal: CopilotProposal) -> dict[str, Any] | None:
     return draft if isinstance(draft, dict) else None
 
 
-async def lock_solution(db: AsyncSession, proposal_id: uuid.UUID) -> CopilotProposal | None:
-    """The solution row, locked and freshly read: a second click waits here
-    and then sees the first one's outcome."""
+async def lock_solution(
+    db: AsyncSession, proposal_id: uuid.UUID, tenant_id: uuid.UUID
+) -> CopilotProposal | None:
+    """The tenant's solution row, locked and freshly read: a second click
+    waits here and then sees the first one's outcome. Another tenant's row is
+    never locked."""
     return (
         await db.execute(
             select(CopilotProposal)
-            .where(CopilotProposal.id == proposal_id, CopilotProposal.kind == SOLUTION_KIND)
+            .where(
+                CopilotProposal.id == proposal_id,
+                CopilotProposal.tenant_id == tenant_id,
+                CopilotProposal.kind == SOLUTION_KIND,
+            )
             .with_for_update()
             .execution_options(populate_existing=True)
         )
@@ -1096,7 +1205,11 @@ async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMem
     """The proposal's owner: whoever proposed it, in their own chat."""
     if proposal.tenant_id != member.tenant_id or proposal.created_by != member.subject:
         return False
-    session = await db.get(m.ChatSession, proposal.session_id) if proposal.session_id else None
+    session = (
+        await tenant_row(db, m.ChatSession, proposal.session_id, proposal.tenant_id)
+        if proposal.session_id
+        else None
+    )
     return session is not None and session.member_id == member.id
 
 
@@ -1114,7 +1227,7 @@ async def create_solution_proposal(
     `SolutionInvalid` and its issues before anything is written."""
     solution = parse_solution(payload)
     authority, scope = await _member_reach(db, member, principal)
-    issues, rules, verdicts = await check_solution(
+    solution, issues, rules, verdicts = await check_solution(
         db, solution, principal=principal, member=member, authority=authority, scope=scope
     )
     if issues:
@@ -1262,7 +1375,7 @@ async def apply_solution(
     savepoint. A part they may not apply, or one that needs a part that is
     not applied, is skipped and reported. Single-use. Returns
     `{created: {departments, agents, changes}, skipped: [...], flowDraftId}`."""
-    proposal = await lock_solution(db, proposal_id)
+    proposal = await lock_solution(db, proposal_id, member.tenant_id)
     if proposal is None or not await owned_by(db, proposal, member):
         raise SolutionInvalid("not_found")
     if expire_if_due(proposal, now=now):
@@ -1285,7 +1398,7 @@ async def apply_solution(
         )
     authority, scope = await _member_reach(db, member, principal)
     verdicts = await solution_verdicts(
-        db, solution, authority=authority, scope=scope, include=chosen
+        db, solution, tenant_id=proposal.tenant_id, authority=authority, scope=scope, include=chosen
     )
     applying = {key for key in chosen if verdicts[key].allowed}
     skipped = [
@@ -1298,13 +1411,16 @@ async def apply_solution(
         )
     tenant_id = proposal.tenant_id
     try:
-        await _precheck(db, solution, applying, tenant_id=tenant_id)
+        await _precheck(
+            db, solution, applying, tenant_id=tenant_id, authority=authority, scope=scope
+        )
     except _PartFailed as failed:
         raise await _remember(db, proposal, failed) from None
     db.info.pop(AWAITING_PUBLISH_KEY, None)
     created_departments: dict[str, uuid.UUID] = {}
     created_agents: dict[str, uuid.UUID] = {}
     changed: list[str] = []
+    unpublished: list[dict[str, Any]] = []
     notices: dict[str, list[str]] = {}
     draft: dict[str, Any] | None = None
     current = keys[0]
@@ -1344,22 +1460,33 @@ async def apply_solution(
                 if change.key not in applying:
                     continue
                 current = change.key
+                draft_only = verdicts[change.key].unpublished
                 await _apply_part(
                     db,
                     change.key,
                     tenant_id=tenant_id,
                     data=operation_data(change.operation),
                     member=member,
-                    publish=True,
+                    # Who may not publish leaves the change in the working
+                    # copy, for somebody who may to publish.
+                    publish=not draft_only,
                 )
                 changed.append(change.key)
+                if draft_only:
+                    unpublished.append(
+                        {
+                            "part": change.key,
+                            "needs": AGENT_VERSION_PUBLISH,
+                            "message": UNPUBLISHED_MESSAGE,
+                        }
+                    )
             if solution.flow is not None and FLOW_PART in applying:
                 current = FLOW_PART
                 spec = resolve_flow_spec(solution.flow.spec, created_agents)
                 found = await validate_flow_spec(
                     db, spec, principal=principal, member=member, extra_agents=None
                 )
-                held = await _awaiting_hire(db, found, created_agents.values())
+                held = await _awaiting_hire(db, found, created_agents.values(), tenant_id=tenant_id)
                 if held:
                     # The hire gate holds a new agent (Ruling A11): the flow
                     # cannot be published until it is approved, but a draft
@@ -1380,7 +1507,7 @@ async def apply_solution(
         raise await _remember(db, proposal, _PartFailed(current, "step_failed")) from None
     awaiting = [str(agent_id) for agent_id in db.info.pop(AWAITING_PUBLISH_KEY, None) or ()]
     for agent_id in created_agents.values():
-        hired = await db.get(m.Agent, agent_id)
+        hired = await tenant_row(db, m.Agent, agent_id, tenant_id)
         if hired is not None and hired.status == "pending_approval":
             # The tenant's hire gate held it, as in the builder (Ruling A11).
             await create_hire_request(db, agent=hired)
@@ -1391,6 +1518,7 @@ async def apply_solution(
             "changes": changed,
         },
         "skipped": skipped,
+        "unpublished": unpublished,
         "flowDraftId": str(proposal.id) if draft is not None else None,
     }
     kept = {k: v for k, v in (proposal.result or {}).items() if k not in _REFUSAL_KEYS}
@@ -1428,40 +1556,56 @@ async def apply_solution(
 
 
 async def _awaiting_hire(
-    db: AsyncSession, issues: list[FlowIssue], created: Iterable[uuid.UUID]
+    db: AsyncSession,
+    issues: list[FlowIssue],
+    created: Iterable[uuid.UUID],
+    *,
+    tenant_id: uuid.UUID,
 ) -> list[FlowIssue]:
     """The issues that only say a just-created agent awaits hire approval."""
     pending: set[str] = set()
     for agent_id in created:
-        agent = await db.get(m.Agent, agent_id)
+        agent = await tenant_row(db, m.Agent, agent_id, tenant_id)
         if agent is not None and agent.status == "pending_approval":
             pending.add(str(agent_id))
     return [issue for issue in issues if issue.code == AGENT_NOT_STARTABLE and issue.ref in pending]
 
 
 async def _precheck(
-    db: AsyncSession, solution: Solution, applying: set[str], *, tenant_id: uuid.UUID
+    db: AsyncSession,
+    solution: Solution,
+    applying: set[str],
+    *,
+    tenant_id: uuid.UUID,
+    authority: Authority,
+    scope: DepartmentScope,
 ) -> None:
     """What the world must still allow, checked again before anything lands
     (the builder's apply-time checks): new department names still free, each
     agent's department still there and its selections still usable, the
-    changed agents still there."""
+    changed agents still there and their changes' choices still allowed
+    (`_check_change`). Agent names are locked in one sorted order, so two
+    applies naming the same agents never wait on each other in a cycle."""
     planned = {
-        part.key: _planned_department(tenant_id, part.operation) for part in solution.departments
+        part.key: planned_department(tenant_id, part.operation) for part in solution.departments
     }
     for part in solution.departments:
         if part.key in applying:
             try:
-                await _check_new_department_name(db, tenant_id=tenant_id, operation=part.operation)
+                await check_new_department_name(db, tenant_id=tenant_id, operation=part.operation)
             except BuilderInvalid as exc:
                 raise _PartFailed(part.key, exc.code) from None
-    for agent in solution.agents:
-        if agent.key not in applying:
-            continue
-        await _lock_agent_name(db, tenant_id=tenant_id, name=agent.create.name)
+    agents = [agent for agent in solution.agents if agent.key in applying]
+    for name in sorted({agent.create.name.strip().lower() for agent in agents}):
+        await lock_agent_name(db, tenant_id=tenant_id, name=name)
+    for agent in agents:
         if isinstance(agent.department, uuid.UUID):
-            department = await _live_department(db, agent.department)
-            if department is None or department.kind == DEPARTMENT_KIND_PERSONAL:
+            department = await tenant_row(db, m.Department, agent.department, tenant_id)
+            if (
+                department is None
+                or department.deleted_at is not None
+                or department.kind == DEPARTMENT_KIND_PERSONAL
+            ):
                 raise _PartFailed(agent.key, "department_unknown")
         else:
             department = planned[agent.new_department or ""]
@@ -1469,15 +1613,26 @@ async def _precheck(
             await check_selections(
                 db, tenant_id=tenant_id, department=department, steps=agent.steps
             )
-            await _check_board_specs(tenant_id, agent.steps, board_only=False)
+            await check_board_specs(tenant_id, agent.steps, board_only=False)
         except BuilderInvalid as exc:
             raise _PartFailed(agent.key, exc.code, step=exc.step) from None
+    sees_agents = tenant_wide_read(authority, perm(AGENT, VIEW))
     for change in solution.changes:
         if change.key not in applying:
             continue
-        live = await db.get(m.Agent, change.agent_id, populate_existing=True)
+        live = await tenant_row(db, m.Agent, change.agent_id, tenant_id)
         if live is None or live.deleted_at is not None:
             raise _PartFailed(change.key, "agent_unknown")
+        found = await _check_change(
+            db,
+            change,
+            tenant_id=tenant_id,
+            scope=scope,
+            sees_agents=sees_agents,
+            read_guardrails=False,
+        )
+        if isinstance(found, SolutionIssue):
+            raise _PartFailed(change.key, found.code)
 
 
 async def _apply_part(

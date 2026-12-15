@@ -3076,6 +3076,9 @@ class SolutionPartDTO(CamelModel):
     message: str | None = None
     depends_on: list[str] = []
     blocked_by: list[str] = []
+    #: A change the reader may make but not publish: applied to the working
+    #: copy ("saved as draft, needs someone who may publish").
+    unpublished: bool = False
 
 
 class SolutionIssueDTO(CamelModel):
@@ -3096,6 +3099,14 @@ class SolutionSkippedDTO(CamelModel):
     department_name: str | None = None
     blocked_by: list[str] = []
     message: str | None = None
+
+
+class SolutionUnpublishedDTO(CamelModel):
+    """A change applied to the agent's working copy, not published."""
+
+    part: str
+    needs: str
+    message: str
 
 
 class SolutionCreatedDTO(CamelModel):
@@ -3119,6 +3130,7 @@ class SolutionDTO(CamelModel):
     may_apply: bool = False
     created: SolutionCreatedDTO | None = None
     skipped: list[SolutionSkippedDTO] = []
+    unpublished: list[SolutionUnpublishedDTO] = []
     #: The stored flow draft (`GET /copilot/flow-drafts/{id}`), once applied.
     flow_draft_id: str | None = None
     refusal: str | None = None
