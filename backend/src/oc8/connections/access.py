@@ -582,7 +582,10 @@ async def trigger_fingerprint(
 ) -> str | None:
     """What a trigger's creator saw of its agent when they last saved it (the
     binding fingerprint over every tool). `version_id`: the version a run
-    executes; default the agent's published one. None: the agent is gone."""
+    executes; default the agent's published one. None: the agent is gone, or
+    the trigger is a flow's schedule or webhook, which names none."""
+    if trigger.agent_id is None:
+        return None
     agent = await db.get(m.Agent, trigger.agent_id)
     if agent is None or agent.tenant_id != trigger.tenant_id:
         return None

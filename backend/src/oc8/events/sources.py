@@ -998,6 +998,10 @@ async def _already_fired(
         found = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
         if found is not None:
             return True
+        # A flow a trigger started under the key (`FlowRun.trigger_key`).
+        started = await db.scalar(select(m.FlowRun.id).where(m.FlowRun.trigger_key == key).limit(1))
+        if started is not None:
+            return True
         if trigger_id is None:
             return False
         skipped = await db.scalar(
@@ -1471,6 +1475,7 @@ async def _ready(
     assert spec.tool_key is not None
     target = LoginTarget.of_trigger(trigger)
     creator = listening_creator(trigger)
+    assert trigger.agent_id is not None  # ck_trigger_target: an event names its agent
     if (
         target is None
         or await fixed_login(db, trigger.agent_id, spec.tool_key, creator=creator) != target

@@ -696,6 +696,8 @@ async def update_agent_trigger(
     # tenant_session's rollback-on-exception, so a rejected enable is never
     # committed.
     if body.enabled is True:
+        # `get_trigger` serves agent triggers only (ck_trigger_target).
+        assert updated.agent_id is not None
         agent = await db.get(m.Agent, updated.agent_id)
         model_config_id = agent.model_config_id if agent is not None else None
         try:

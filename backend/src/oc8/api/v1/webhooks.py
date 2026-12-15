@@ -75,7 +75,9 @@ async def ingest_webhook(token: str, request: Request) -> dict[str, str]:
                 ) from None
             if fired:
                 return {"status": "accepted"}
-            agent = await db.get(m.Agent, trigger.agent_id)
+            agent = (
+                await db.get(m.Agent, trigger.agent_id) if trigger.agent_id is not None else None
+            )
             if trigger.enabled and agent is not None and is_paused(agent):
                 # Its agent is paused: received, and deliberately not run. A
                 # 2xx, so the caller does not retry it into a backlog.

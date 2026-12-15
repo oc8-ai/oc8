@@ -317,6 +317,24 @@ async def saved_settings(db: AsyncSession, trigger: Trigger) -> dict[str, Any]:
     return stored if refused is not None else config
 
 
+#: `event_config` key of a flow trigger's start-data mapping
+#: (`oc8.collab.flow_triggers.START_DATA_KEY`): the flow's, not a capa setting.
+_START_DATA_KEY = "startData"
+
+
+def _capa_settings(config: dict[str, Any] | None) -> dict[str, Any]:
+    """`config` without a flow trigger's start-data mapping: what the event's
+    declared settings are checked against."""
+    return {k: v for k, v in (config or {}).items() if k != _START_DATA_KEY}
+
+
+def _with_start_data(config: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
+    """`config` with the start-data mapping `stored` holds, if any, kept."""
+    if stored and _START_DATA_KEY in stored:
+        return {**config, _START_DATA_KEY: stored[_START_DATA_KEY]}
+    return config
+
+
 async def settings_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
     """Why the polled trigger's stored settings are not enough to listen
     with, as its event's declaration and its capa's `check` judge them now;
@@ -329,9 +347,14 @@ async def settings_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
     spec = await polled_event_spec(db, trigger.event_source, trigger.event_type)
     if spec is None:
         return None
+    assert trigger.agent_id is not None  # ck_trigger_target: an event names its agent
     try:
         await _event_config(
-            db, spec, agent_id=trigger.agent_id, target=target, given=trigger.event_config
+            db,
+            spec,
+            agent_id=trigger.agent_id,
+            target=target,
+            given=_capa_settings(trigger.event_config),
         )
     except InvalidTriggerConfig as exc:
         return str(exc)
@@ -579,10 +602,12 @@ async def create_trigger(
 
 
 async def get_trigger(db: AsyncSession, *, trigger_id: uuid.UUID) -> Trigger | None:
-    """None for a Copilot follow-up (chat_session_id set): those belong to one
-    member and are managed only through /copilot/followups."""
+    """An agent's trigger. None for a Copilot follow-up (chat_session_id set):
+    those belong to one member and are managed only through /copilot/followups;
+    and None for a flow's trigger (`flow_id` set), which the flow's own
+    routes manage."""
     trigger = await db.get(Trigger, trigger_id)
-    if trigger is None or trigger.chat_session_id is not None:
+    if trigger is None or trigger.chat_session_id is not None or trigger.flow_id is not None:
         return None
     return trigger
 
@@ -600,9 +625,14 @@ async def get_trigger_by_webhook_token(db: AsyncSession, *, token: str) -> Trigg
 
 
 async def list_triggers_for_agent(db: AsyncSession, *, agent_id: uuid.UUID) -> list[Trigger]:
-    # Copilot follow-ups are a member's own and never listed here (get_trigger).
+    # Copilot follow-ups are a member's own and never listed here (get_trigger),
+    # nor is a flow's trigger listening through the agent: it is the flow's.
     result = await db.execute(
-        select(Trigger).where(Trigger.agent_id == agent_id, Trigger.chat_session_id.is_(None))
+        select(Trigger).where(
+            Trigger.agent_id == agent_id,
+            Trigger.chat_session_id.is_(None),
+            Trigger.flow_id.is_(None),
+        )
     )
     return list(result.scalars().all())
 
@@ -660,6 +690,7 @@ async def update_trigger(
         and trigger.kind == "event"
         and trigger.event_source is not None
         and trigger.event_type is not None
+        and trigger.agent_id is not None
         and await _check_polled_target(
             db,
             agent_id=trigger.agent_id,
@@ -730,6 +761,7 @@ async def polled_settings(
             raise InvalidTriggerConfig("a polled event needs the login it listens on")
     new_target = target if target is not None else saved
     assert new_target is not None
+    assert trigger.agent_id is not None  # ck_trigger_target: an event names its agent
     spec = await _check_polled_target(
         db,
         agent_id=trigger.agent_id,
@@ -747,7 +779,9 @@ async def polled_settings(
             spec,
             agent_id=trigger.agent_id,
             target=new_target,
-            given=event_config if event_config is not None else trigger.event_config,
+            given=_capa_settings(
+                event_config if event_config is not None else trigger.event_config
+            ),
         )
     except IncompleteTriggerSettings as exc:
         # A trigger still waiting for its settings may get another login
@@ -771,12 +805,14 @@ async def _update_polled_settings(
     new_target, config = await polled_settings(
         db, trigger, event_config=event_config, target=target
     )
-    if new_target == _saved_target(trigger) and config == await saved_settings(db, trigger):
+    if new_target == _saved_target(trigger) and config == _capa_settings(
+        await saved_settings(db, trigger)
+    ):
         return
     if new_target != _saved_target(trigger) and trigger.last_skip_reason == EVENT_TARGET_CHANGED:
         trigger.last_skip_reason = None  # it listens on the agent's login again
     new_target.put_on(trigger)
-    trigger.event_config = config
+    trigger.event_config = _with_start_data(config, trigger.event_config)
     await reset_cursor(db, trigger)
 
 

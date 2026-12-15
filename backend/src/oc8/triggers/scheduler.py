@@ -119,7 +119,19 @@ async def fire_trigger(
     on to its next time.
     Deleting an agent retires its triggers (`oc8.agents.retire`); this catches
     the ones left behind before it did, and anything that got past it.
+
+    A flow's trigger (`flow_id`) never starts an agent run, not even its
+    listening agent's: a schedule moves on and nothing starts here (its flow
+    starts through `oc8.collab.flow_triggers`).
     """
+    if trigger.flow_id is not None:
+        if trigger.kind == "cron" and trigger.cron_expression is not None:
+            trigger.next_run_at = compute_next_run(
+                trigger.cron_expression, after=datetime.now(tz=UTC), timezone=trigger.timezone
+            )
+        logger.info("trigger %s starts a flow, not an agent run", trigger.id)
+        return False
+    assert trigger.agent_id is not None  # ck_trigger_target: no flow_id
     agent = await db.get(m.Agent, trigger.agent_id)
     if agent is None or agent.deleted_at is not None:
         trigger.enabled = False
