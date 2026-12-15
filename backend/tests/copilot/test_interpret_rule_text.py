@@ -511,6 +511,35 @@ async def test_a_loosening_set_never_adds_an_unnamed_internal_domain(
     assert draft.rule.conditions[0].value == ["firma.de"]
 
 
+async def test_an_approval_set_on_a_never_rule_loosens_and_needs_named_domains(
+    app_session: AppSessionFactory,
+) -> None:
+    """On a `never` rule a domain condition that says `approval` loosens it,
+    so an internal domain the text does not name is not taken either."""
+    answer = _every_recipient(["firma.de"])
+    answer["state"] = "never"
+    answer["conditions"][0]["then"] = "approval"
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session,
+            answer,
+            text="nie senden, an interne Leute nur mit Freigabe",
+            hint=SEND,
+            catalog=_declared_mail(),
+            members=("a@firma.de",),
+        )
+    draft, _ = await _interpret_with(
+        app_session,
+        answer,
+        text="nie senden, an firma.de nur mit Freigabe",
+        hint=SEND,
+        catalog=_declared_mail(),
+        members=("a@firma.de",),
+    )
+    [cond] = draft.rule.conditions
+    assert (draft.rule.state, cond.value, cond.then) == ("never", ["firma.de"], "approval")
+
+
 @pytest.mark.parametrize("then", ["never", "approval"])
 async def test_a_tightening_set_may_take_an_internal_domain(
     app_session: AppSessionFactory, then: str

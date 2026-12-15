@@ -27,10 +27,10 @@ That holds for an every-recipient condition too (`recipients` with
 `all_in_domains`): its domains are canonicalised (`recipients.
 canonical_domain`; anything else is not understood), sorted, at most
 `recipients.MAX_DOMAINS`, each named in the text -- or, when the condition
-tightens (`then` is not `auto`), internal; free mail only when named -- and
-the field is offered only on a tool whose capa declares its recipients, so
-anywhere else the rule is not understood. The instant parser never
-produces that condition.
+tightens (`evaluate.condition_loosens` is false), internal; free mail only
+when named -- and the field is offered only on a tool whose capa declares
+its recipients, so anywhere else the rule is not understood. The instant
+parser never produces that condition.
 Anything else raises `GuardrailNotUnderstood` and is dropped. The draft is
 never accepted, and "Verstanden als …" is worded from the validated rule
 (`instant.understood_as`), never from the model's prose, so the person
@@ -72,7 +72,7 @@ from oc8.config import get_settings
 from oc8.copilot.redaction import redact_text
 from oc8.guardrails.addresses import ascii_lower
 from oc8.guardrails.catalog import ActionEntry, ConnectionActions, internal_domains, scope_fields
-from oc8.guardrails.evaluate import kinds_of
+from oc8.guardrails.evaluate import condition_loosens, kinds_of
 from oc8.guardrails.instant import (
     MAX_AMOUNT,
     RuleDraft,
@@ -411,9 +411,10 @@ def _validated(
     for cond in rule.conditions:
         if any(not abs(n) <= MAX_AMOUNT for n in _numbers(cond.value)):
             raise GuardrailNotUnderstood()  # NaN and infinity included
-        # A loosening domain set widens auto-send only as far as the text
-        # says: an internal domain counts only when named there too.
-        named_only = cond.op == "all_in_domains" and cond.then == "auto"
+        # A loosening domain set (`auto`, or less strict than the rule's
+        # own state) widens only as far as the text says: an internal
+        # domain counts only when named there too.
+        named_only = cond.op == "all_in_domains" and condition_loosens(cond, rule)
         for domain in _domains(cond):
             if (named_only or domain not in internal) and not _names_domain(said, domain):
                 raise GuardrailNotUnderstood()  # a domain the model invented
