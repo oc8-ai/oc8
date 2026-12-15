@@ -281,6 +281,10 @@ msgstr ""
 msgid "1 rule was not saved"
 msgstr "Impossible d'enregistrer."
 
+#, fuzzy
+msgid "1 stage"
+msgstr "Ajouter un poste"
+
 msgid "1 to 10; later stages can read them"
 msgstr ""
 
@@ -424,6 +428,9 @@ msgstr "Un message adressé à la réponse en cours ne peut contenir que du text
 #, fuzzy
 msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
 msgstr "Un message adressé à la réponse en cours ne peut contenir que du texte. Supprimez les pièces jointes ou envoyez-les une fois la réponse terminée."
+
+msgid "A new agent of the flow still waits for its hiring approval; publish the flow once it is approved."
+msgstr ""
 
 msgid "A newer shipped version is available"
 msgstr ""
@@ -748,11 +755,23 @@ msgstr "Ajouter un widget"
 msgid "Add…"
 msgstr "Ajouter…"
 
+#, fuzzy
+msgid "Added stages"
+msgstr "Ajouter un poste"
+
 msgid "Additional trigger"
 msgstr ""
 
 msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
 msgstr ""
+
+#, fuzzy
+msgid "Adds a skill"
+msgstr "Attribuer une compétence"
+
+#, fuzzy
+msgid "Adds a trigger"
+msgstr "Ajouter un autre fournisseur"
 
 #, fuzzy
 msgid "Admin"
@@ -1113,6 +1132,9 @@ msgstr ""
 msgid "An agent is waiting for your decision."
 msgstr "Un agent attend votre décision."
 
+msgid "An agent was created without its email trigger: pick its mailbox in the agent's tool settings, then add the trigger on the agent's page."
+msgstr ""
+
 #, fuzzy
 msgid "An answer is sent as text only. Remove the attachments, or send them after answering."
 msgstr "Une réponse est envoyée sous forme de texte uniquement. Supprimez les pièces jointes ou envoyez-les après avoir répondu."
@@ -1164,6 +1186,10 @@ msgstr ""
 #, fuzzy
 msgid "another condition"
 msgstr "Connexions"
+
+#, fuzzy
+msgid "another department"
+msgstr "du département"
 
 msgid "Another rule now covers this action."
 msgstr ""
@@ -2072,6 +2098,10 @@ msgid "Change limit"
 msgstr "Créer la limite"
 
 #, fuzzy
+msgid "Change of a flow"
+msgstr "Changer la couleur"
+
+#, fuzzy
 msgid "Change password"
 msgstr "Modifier le mot de passe"
 
@@ -2088,11 +2118,27 @@ msgid "Changed"
 msgstr "Modifier"
 
 #, fuzzy
+msgid "Changed rules"
+msgstr "Changer de runtime"
+
+#, fuzzy
 msgid "Changed something in {connection}"
 msgstr "Révoquer cette connexion ?"
 
 #, fuzzy
+msgid "Changed stages"
+msgstr "Changer de langue"
+
+#, fuzzy
+msgid "Changed systems"
+msgstr "Systèmes connectés"
+
+#, fuzzy
 msgid "Changed: {what}"
+msgstr "Modifier"
+
+#, fuzzy
+msgid "Changes"
 msgstr "Modifier"
 
 msgid "Changes are waiting for your confirmation. Nothing below applies until you confirm it."
@@ -2686,6 +2732,14 @@ msgstr "Copié"
 #, fuzzy
 msgid "Copilot"
 msgstr "Copilot"
+
+#, fuzzy
+msgid "Copilot draft"
+msgstr "Copilot"
+
+#, fuzzy
+msgid "Copilot draft or your unsaved changes?"
+msgstr "Impossible d'enregistrer les modifications."
 
 msgid "Copilot on behalf of"
 msgstr ""
@@ -3483,6 +3537,10 @@ msgid "Create role"
 msgstr "Créer un rôle"
 
 #, fuzzy
+msgid "Create selected"
+msgstr "Créer un rôle"
+
+#, fuzzy
 msgid "Create task"
 msgstr "Créer une tâche"
 
@@ -3509,6 +3567,10 @@ msgstr "Créer l'URL du webhook"
 #, fuzzy
 msgid "Created"
 msgstr "Créé"
+
+#, fuzzy
+msgid "Created agents"
+msgstr "Créer l'agent"
 
 #, fuzzy
 msgid "Created record"
@@ -4947,6 +5009,10 @@ msgid "Follows the title until you change it here"
 msgstr ""
 
 #, fuzzy
+msgid "For each"
+msgstr "Pour toute l'équipe"
+
+#, fuzzy
 msgid "For each item"
 msgstr "Pour toute l'équipe"
 
@@ -5628,6 +5694,9 @@ msgid "Items start data field"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its email trigger needs a login first: the agent is created without it, then you pick its mailbox and add the trigger."
 msgstr ""
 
 msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
@@ -6439,6 +6508,10 @@ msgid "My personal department"
 msgstr "tous les départements"
 
 #, fuzzy
+msgid "My unsaved changes"
+msgstr "Enregistrer les modifications"
+
+#, fuzzy
 msgid "My work"
 msgstr "Mon travail"
 
@@ -6543,6 +6616,10 @@ msgstr "Nouvel agent"
 msgid "New agent schedules run in this timezone unless they name another."
 msgstr ""
 
+#, fuzzy
+msgid "New agents"
+msgstr "Nouvel agent"
+
 msgid "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them."
 msgstr ""
 
@@ -6583,6 +6660,10 @@ msgid "New department"
 msgstr "Nouveau département"
 
 #, fuzzy
+msgid "New departments"
+msgstr "Nouveau département"
+
+#, fuzzy
 msgid "New email"
 msgstr "Nouvel e-mail"
 
@@ -6609,6 +6690,10 @@ msgstr "Nouvelle clé"
 #, fuzzy
 msgid "New limit"
 msgstr "Nouvelle limite de coûts"
+
+#, fuzzy
+msgid "New mission"
+msgstr "Autorisation"
 
 #, fuzzy
 msgid "New model"
@@ -7244,6 +7329,9 @@ msgstr "Aucun (désactiver)"
 msgid "None of the logins this assistant needs is available in your organisation."
 msgstr "Cette fonctionnalité n'est pas disponible pour votre organisation."
 
+msgid "None of the selected parts can be created."
+msgstr ""
+
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
@@ -7723,6 +7811,10 @@ msgid "Open batch"
 msgstr "Nouveau chat"
 
 #, fuzzy
+msgid "Open flow in editor"
+msgstr "Ouvrir l'agent"
+
+#, fuzzy
 msgid "Open full view"
 msgstr "Ouvrir l'agent"
 
@@ -7864,6 +7956,10 @@ msgstr "autres"
 #, fuzzy
 msgid "Other answer"
 msgstr "Autre réponse"
+
+#, fuzzy
+msgid "Other model"
+msgstr "Modèles par niveau"
 
 #, fuzzy
 msgid "others"
@@ -8891,6 +8987,10 @@ msgstr "Retirer"
 msgid "Removed account, please choose again"
 msgstr "Compte supprimé, veuillez choisir à nouveau"
 
+#, fuzzy
+msgid "Removed stages"
+msgstr "Retirer le poste"
+
 msgid "Removing a grant is not yet supported"
 msgstr ""
 
@@ -9330,6 +9430,9 @@ msgstr "Enregistré"
 #, fuzzy
 msgid "Saved"
 msgstr "Enregistré"
+
+msgid "Saved as a draft: needs someone who may publish it"
+msgstr ""
 
 msgid "Saved as a personal approval – this action already has a rule"
 msgstr ""
@@ -10138,6 +10241,13 @@ msgid "Soft-delete this person. They leave the users list and cannot sign in."
 msgstr "Supprimer cette personne de façon réversible. Elle disparaît de la liste des utilisateurs et ne peut plus se connecter."
 
 #, fuzzy
+msgid "Solution"
+msgstr "Afficher les questions"
+
+msgid "Solution proposal"
+msgstr ""
+
+#, fuzzy
 msgid "Some tools are turned off for this department"
 msgstr "Un système est désactivé ou restreint pour ce service."
 
@@ -10155,6 +10265,9 @@ msgstr "Quelqu'un détient ce rôle. Choisissez d'abord où le transférer."
 #, fuzzy
 msgid "Someone else has decided already."
 msgstr "Quelqu'un a déjà tranché."
+
+msgid "Someone published a newer version of this flow since. Check the draft in the editor before you publish it."
+msgstr ""
 
 #, fuzzy
 msgid "something"
@@ -11001,6 +11114,10 @@ msgid "the connection refused the read"
 msgstr "Aucune connexion MCP pour l'instant."
 
 #, fuzzy
+msgid "The Copilot draft could not be opened."
+msgstr "L'appel n'a pas pu être effectué."
+
+#, fuzzy
 msgid "The copilot is still answering. Try again when it's done."
 msgstr "Une réponse est encore en cours de rédaction. Réessayez une fois qu'elle est terminée."
 
@@ -11100,6 +11217,9 @@ msgstr ""
 #, fuzzy
 msgid "The flow"
 msgstr "Archiver le flux ?"
+
+msgid "the flow would not pass publishing."
+msgstr ""
 
 msgid "The flow's stages as a diagram"
 msgstr ""
@@ -11357,6 +11477,10 @@ msgstr "Le paramètre n'a pas pu être enregistré. Veuillez réessayer."
 #, fuzzy
 msgid "The skill needs a system this agent does not have. Add the system or leave the skill out."
 msgstr "La compétence a besoin d'un système que cet agent n'a pas. Ajoute le système ou retire la compétence."
+
+#, fuzzy
+msgid "The solution was not created. Try again."
+msgstr "L'agent n'a pas été créé. Réessayez."
 
 #, fuzzy
 msgid "The source did not answer. Try again."
@@ -11652,6 +11776,10 @@ msgid "This browser kept changes you had not published yet."
 msgstr "Cet agent n'a pas encore de version publiée."
 
 #, fuzzy
+msgid "This browser kept changes you had not published yet. Open which one?"
+msgstr "Cet agent n'a pas encore de version publiée."
+
+#, fuzzy
 msgid "This call can change data in the API."
 msgstr "Cet appel peut modifier des données dans l'API."
 
@@ -11703,6 +11831,13 @@ msgstr "L'URL de base de cette connexion contient un identifiant. Supprimez cett
 #, fuzzy
 msgid "This connector can't be allowed from here."
 msgstr "Ce connecteur ne peut pas être autorisé ici."
+
+msgid "This Copilot draft is for another flow, so it was not opened."
+msgstr ""
+
+#, fuzzy
+msgid "This Copilot draft is gone or expired."
+msgstr "Cette proposition a expiré."
 
 #, fuzzy
 msgid "This could not be confirmed: {reason}"
@@ -11947,6 +12082,10 @@ msgstr "Cela envoie une vraie requête à l'API avec la connexion saisie."
 #, fuzzy
 msgid "This skill has no published version yet, so there is nothing to assign."
 msgstr "Cette compétence n'a pas encore de version publiée : il n'y a donc rien à attribuer."
+
+#, fuzzy
+msgid "This solution was already applied."
+msgstr "Cet agent est déjà créé."
 
 #, fuzzy
 msgid "This source can't be browsed — pin it as a whole."
@@ -12980,6 +13119,10 @@ msgstr ""
 msgid "What came back"
 msgstr "Ce qui est revenu"
 
+#, fuzzy
+msgid "What changes"
+msgstr "Enregistrer les modifications"
+
 msgid "What do you want to be notified about?"
 msgstr ""
 
@@ -13156,6 +13299,10 @@ msgstr "Pourquoi ce changement, pour qui lira l'historique"
 
 msgid "Why:"
 msgstr ""
+
+#, fuzzy
+msgid "Will wait for hiring approval before it can work."
+msgstr "En attente d'approbation de recrutement"
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
 msgstr ""
@@ -13366,6 +13513,10 @@ msgstr "Vous n'avez pas accès au chat Copilot."
 #, fuzzy
 msgid "You don't have permission to view this content."
 msgstr "Vous n'avez pas l'autorisation de voir ce contenu."
+
+#, fuzzy
+msgid "You have no access to this Copilot draft."
+msgstr "Vous n'avez pas accès au chat Copilot."
 
 #, fuzzy
 msgid "You have no access to this dashboard"

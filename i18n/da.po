@@ -289,6 +289,11 @@ msgstr ""
 msgid "1 rule was not saved"
 msgstr "Kunne ikke gemme."
 
+#, fuzzy
+#| msgid "Add seat"
+msgid "1 stage"
+msgstr "Tilføj plads"
+
 msgid "1 to 10; later stages can read them"
 msgstr ""
 
@@ -418,6 +423,9 @@ msgid "A message for after the answer is text only. Remove the attachments, or s
 msgstr ""
 
 msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
+msgstr ""
+
+msgid "A new agent of the flow still waits for its hiring approval; publish the flow once it is approved."
 msgstr ""
 
 msgid "A newer shipped version is available"
@@ -717,11 +725,26 @@ msgstr "Tilføj widget"
 msgid "Add…"
 msgstr "Tilføj…"
 
+#, fuzzy
+#| msgid "Add seat"
+msgid "Added stages"
+msgstr "Tilføj plads"
+
 msgid "Additional trigger"
 msgstr ""
 
 msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
 msgstr ""
+
+#, fuzzy
+#| msgid "Assign skill"
+msgid "Adds a skill"
+msgstr "Tildel skill"
+
+#, fuzzy
+#| msgid "Add another provider"
+msgid "Adds a trigger"
+msgstr "Tilføj endnu en udbyder"
 
 msgid "Admin"
 msgstr "Admin"
@@ -1079,6 +1102,9 @@ msgstr ""
 msgid "An agent is waiting for your decision."
 msgstr "Agenten venter på dit input."
 
+msgid "An agent was created without its email trigger: pick its mailbox in the agent's tool settings, then add the trigger on the agent's page."
+msgstr ""
+
 msgid "An answer is sent as text only. Remove the attachments, or send them after answering."
 msgstr ""
 
@@ -1130,6 +1156,11 @@ msgstr ""
 #| msgid "Connection"
 msgid "another condition"
 msgstr "Forbindelse"
+
+#, fuzzy
+#| msgid "from the department"
+msgid "another department"
+msgstr "fra afdelingen"
 
 msgid "Another rule now covers this action."
 msgstr ""
@@ -1974,6 +2005,11 @@ msgstr "Skift sprog"
 msgid "Change limit"
 msgstr "Opret limit"
 
+#, fuzzy
+#| msgid "Change color"
+msgid "Change of a flow"
+msgstr "Skift farve"
+
 msgid "Change password"
 msgstr "Skift adgangskode"
 
@@ -1991,13 +2027,33 @@ msgid "Changed"
 msgstr "Ændr"
 
 #, fuzzy
+#| msgid "Change runtime"
+msgid "Changed rules"
+msgstr "Skift runtime"
+
+#, fuzzy
 #| msgid "Delete connection?"
 msgid "Changed something in {connection}"
 msgstr "Slet forbindelse?"
 
 #, fuzzy
+#| msgid "Change language"
+msgid "Changed stages"
+msgstr "Skift sprog"
+
+#, fuzzy
+#| msgid "Connected LLMs"
+msgid "Changed systems"
+msgstr "Forbundne LLMer"
+
+#, fuzzy
 #| msgid "Change"
 msgid "Changed: {what}"
+msgstr "Ændr"
+
+#, fuzzy
+#| msgid "Change"
+msgid "Changes"
 msgstr "Ændr"
 
 msgid "Changes are waiting for your confirmation. Nothing below applies until you confirm it."
@@ -2581,6 +2637,16 @@ msgstr "Kopieret"
 #| msgid "Copied"
 msgid "Copilot"
 msgstr "Kopieret"
+
+#, fuzzy
+#| msgid "Copied"
+msgid "Copilot draft"
+msgstr "Kopieret"
+
+#, fuzzy
+#| msgid "Could not save changes."
+msgid "Copilot draft or your unsaved changes?"
+msgstr "Kunne ikke gemme ændringer."
 
 msgid "Copilot on behalf of"
 msgstr ""
@@ -3352,6 +3418,11 @@ msgstr "Opret rolle"
 msgid "Create role"
 msgstr "Opret rolle"
 
+#, fuzzy
+#| msgid "Create role"
+msgid "Create selected"
+msgstr "Opret rolle"
+
 msgid "Create task"
 msgstr "Opret opgave"
 
@@ -3378,6 +3449,11 @@ msgstr "Opret webhook-URL"
 #| msgid "Create"
 msgid "Created"
 msgstr "Opret"
+
+#, fuzzy
+#| msgid "Create agent"
+msgid "Created agents"
+msgstr "Opret agent"
 
 #, fuzzy
 #| msgid "Create role"
@@ -4720,6 +4796,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "For the whole team"
+msgid "For each"
+msgstr "For hele teamet"
+
+#, fuzzy
+#| msgid "For the whole team"
 msgid "For each item"
 msgstr "For hele teamet"
 
@@ -5354,6 +5435,9 @@ msgid "Items start data field"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its email trigger needs a login first: the agent is created without it, then you pick its mailbox and add the trigger."
 msgstr ""
 
 msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
@@ -6085,6 +6169,11 @@ msgstr ""
 msgid "My personal department"
 msgstr "alle afdelinger"
 
+#, fuzzy
+#| msgid "Save changes"
+msgid "My unsaved changes"
+msgstr "Gem ændringer"
+
 msgid "My work"
 msgstr "Mit arbejde"
 
@@ -6185,6 +6274,11 @@ msgstr "Ansæt agent"
 msgid "New agent schedules run in this timezone unless they name another."
 msgstr ""
 
+#, fuzzy
+#| msgid "Hire agent"
+msgid "New agents"
+msgstr "Ansæt agent"
+
 msgid "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them."
 msgstr ""
 
@@ -6225,6 +6319,11 @@ msgstr "Ny adgangskode"
 msgid "New department"
 msgstr "Ny afdeling"
 
+#, fuzzy
+#| msgid "New department"
+msgid "New departments"
+msgstr "Ny afdeling"
+
 msgid "New email"
 msgstr "Ny e-mail"
 
@@ -6255,6 +6354,11 @@ msgstr "Ny nøgle"
 #| msgid "New cost limit"
 msgid "New limit"
 msgstr "Ny omkostningsgrænse"
+
+#, fuzzy
+#| msgid "Permission"
+msgid "New mission"
+msgstr "Tilladelse"
 
 msgid "New model"
 msgstr "Ny model"
@@ -6865,6 +6969,9 @@ msgstr "Ingen (deaktivér)"
 msgid "None of the logins this assistant needs is available in your organisation."
 msgstr "Administrér brugerroller for Deres organisation."
 
+msgid "None of the selected parts can be created."
+msgstr ""
+
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
@@ -7337,6 +7444,11 @@ msgstr "Ny chat"
 
 #, fuzzy
 #| msgid "Create agent"
+msgid "Open flow in editor"
+msgstr "Opret agent"
+
+#, fuzzy
+#| msgid "Create agent"
 msgid "Open full view"
 msgstr "Opret agent"
 
@@ -7487,6 +7599,11 @@ msgstr ""
 #| msgid "Your answer"
 msgid "Other answer"
 msgstr "Dit svar"
+
+#, fuzzy
+#| msgid "models"
+msgid "Other model"
+msgstr "modeller"
 
 #, fuzzy
 #| msgid "Your answer"
@@ -8475,6 +8592,11 @@ msgstr "Fjern"
 msgid "Removed account, please choose again"
 msgstr ""
 
+#, fuzzy
+#| msgid "Remove seat"
+msgid "Removed stages"
+msgstr "Fjern plads"
+
 msgid "Removing a grant is not yet supported"
 msgstr ""
 
@@ -8880,6 +9002,9 @@ msgstr "Gemt"
 
 msgid "Saved"
 msgstr "Gemt"
+
+msgid "Saved as a draft: needs someone who may publish it"
+msgstr ""
 
 msgid "Saved as a personal approval – this action already has a rule"
 msgstr ""
@@ -9651,6 +9776,14 @@ msgid "Soft-delete this person. They leave the users list and cannot sign in."
 msgstr ""
 
 #, fuzzy
+#| msgid "Questions"
+msgid "Solution"
+msgstr "Spørgsmål"
+
+msgid "Solution proposal"
+msgstr ""
+
+#, fuzzy
 #| msgid "No usage metered yet for this tenant."
 msgid "Some tools are turned off for this department"
 msgstr "Endnu intet forbrug målt for denne tenant."
@@ -9665,6 +9798,9 @@ msgid "Somebody holds this role. Choose where they go first."
 msgstr "Denne rolle har indehavere. Vælg først, hvor de skal flyttes hen."
 
 msgid "Someone else has decided already."
+msgstr ""
+
+msgid "Someone published a newer version of this flow since. Check the draft in the editor before you publish it."
 msgstr ""
 
 #, fuzzy
@@ -10491,6 +10627,11 @@ msgstr ""
 msgid "the connection refused the read"
 msgstr "Endnu ingen MCP-forbindelser."
 
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "The Copilot draft could not be opened."
+msgstr "Rollelisten kunne ikke indlæses."
+
 msgid "The copilot is still answering. Try again when it's done."
 msgstr ""
 
@@ -10596,6 +10737,9 @@ msgstr ""
 #| msgid "Archive file"
 msgid "The flow"
 msgstr "Arkivfil"
+
+msgid "the flow would not pass publishing."
+msgstr ""
 
 msgid "The flow's stages as a diagram"
 msgstr ""
@@ -10831,6 +10975,11 @@ msgstr "Kunne ikke oprette bruger. Prøv igen."
 
 msgid "The skill needs a system this agent does not have. Add the system or leave the skill out."
 msgstr ""
+
+#, fuzzy
+#| msgid "Could not create user. Try again."
+msgid "The solution was not created. Try again."
+msgstr "Kunne ikke oprette bruger. Prøv igen."
 
 #, fuzzy
 #| msgid "Could not create user. Try again."
@@ -11125,6 +11274,11 @@ msgstr "Denne browser understøtter ikke push-notifikationer."
 msgid "This browser kept changes you had not published yet."
 msgstr "Denne agent har endnu ikke produceret nogen filer."
 
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "This browser kept changes you had not published yet. Open which one?"
+msgstr "Denne agent har endnu ikke produceret nogen filer."
+
 msgid "This call can change data in the API."
 msgstr ""
 
@@ -11172,6 +11326,14 @@ msgstr ""
 #| msgid "This runtime can't be used here:"
 msgid "This connector can't be allowed from here."
 msgstr "Denne runtime kan ikke bruges her:"
+
+msgid "This Copilot draft is for another flow, so it was not opened."
+msgstr ""
+
+#, fuzzy
+#| msgid "This link is invalid or has expired."
+msgid "This Copilot draft is gone or expired."
+msgstr "Dette link er ugyldigt eller udløbet."
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
@@ -11409,6 +11571,11 @@ msgstr ""
 
 msgid "This skill has no published version yet, so there is nothing to assign."
 msgstr "Denne skill har endnu ingen publiceret version, så der er intet at tildele."
+
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "This solution was already applied."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
 
 msgid "This source can't be browsed — pin it as a whole."
 msgstr ""
@@ -12414,6 +12581,11 @@ msgstr ""
 msgid "What came back"
 msgstr ""
 
+#, fuzzy
+#| msgid "Save changes"
+msgid "What changes"
+msgstr "Gem ændringer"
+
 msgid "What do you want to be notified about?"
 msgstr ""
 
@@ -12584,6 +12756,11 @@ msgstr ""
 
 msgid "Why:"
 msgstr ""
+
+#, fuzzy
+#| msgid "Awaiting Approval"
+msgid "Will wait for hiring approval before it can work."
+msgstr "Afventer godkendelse"
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
 msgstr ""
@@ -12788,6 +12965,11 @@ msgstr "Du har ikke adgang til Copilot-chat."
 
 msgid "You don't have permission to view this content."
 msgstr "De har ikke tilladelse til at se dette indhold."
+
+#, fuzzy
+#| msgid "You don't have access to Copilot chat."
+msgid "You have no access to this Copilot draft."
+msgstr "Du har ikke adgang til Copilot-chat."
 
 #, fuzzy
 #| msgid "You don't have access to Copilot chat."
