@@ -897,6 +897,9 @@ async def _due_trigger_ids(tenant_id: uuid.UUID) -> list[uuid.UUID]:
             .where(
                 m.Trigger.kind == "event",
                 m.Trigger.enabled.is_(True),
+                # Only a trigger with a listening agent is polled (a flow's
+                # core finished-event has none).
+                m.Trigger.agent_id.is_not(None),
                 # A polled trigger whose login row was deleted outright lost
                 # its target (ON DELETE SET NULL) but keeps its cursor: its
                 # next poll switches it off (`_poll_trigger`).
@@ -999,7 +1002,11 @@ async def _already_fired(
         if found is not None:
             return True
         # A flow a trigger started under the key (`FlowRun.trigger_key`).
-        started = await db.scalar(select(m.FlowRun.id).where(m.FlowRun.trigger_key == key).limit(1))
+        started = await db.scalar(
+            select(m.FlowRun.id)
+            .where(m.FlowRun.tenant_id == tenant_id, m.FlowRun.trigger_key == key)
+            .limit(1)
+        )
         if started is not None:
             return True
         if trigger_id is None:
@@ -1475,7 +1482,8 @@ async def _ready(
     assert spec.tool_key is not None
     target = LoginTarget.of_trigger(trigger)
     creator = listening_creator(trigger)
-    assert trigger.agent_id is not None  # ck_trigger_target: an event names its agent
+    if trigger.agent_id is None:
+        return None  # no listening agent (a flow's core event): never polled
     if (
         target is None
         or await fixed_login(db, trigger.agent_id, spec.tool_key, creator=creator) != target
@@ -1666,7 +1674,7 @@ async def _poll_group(
     locked for the poll; when another replica holds one, nothing is polled."""
     async with tenant_session(tenant_id) as db:
         lead = await db.get(m.Trigger, trigger_id)
-        if lead is None or not lead.enabled:
+        if lead is None or not lead.enabled or lead.agent_id is None:
             return 0, [trigger_id]
         members = list(
             (

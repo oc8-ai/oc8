@@ -35,6 +35,8 @@ async def handle_inbound_event(event: InboundEvent) -> None:
                         # poll (oc8.events.sources), never from a push.
                         m.Trigger.event_target_credential_id.is_(None),
                         m.Trigger.event_target_oauth_connection_id.is_(None),
+                        # A flow's core event has no agent to start here.
+                        m.Trigger.agent_id.is_not(None),
                         ~exists().where(m.EventSourceCursor.trigger_id == m.Trigger.id),
                     )
                 )

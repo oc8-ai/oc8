@@ -347,7 +347,8 @@ async def settings_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
     spec = await polled_event_spec(db, trigger.event_source, trigger.event_type)
     if spec is None:
         return None
-    assert trigger.agent_id is not None  # ck_trigger_target: an event names its agent
+    if trigger.agent_id is None:
+        return None  # a flow's core event: no capa settings to judge
     try:
         await _event_config(
             db,
@@ -761,7 +762,8 @@ async def polled_settings(
             raise InvalidTriggerConfig("a polled event needs the login it listens on")
     new_target = target if target is not None else saved
     assert new_target is not None
-    assert trigger.agent_id is not None  # ck_trigger_target: an event names its agent
+    if trigger.agent_id is None:
+        raise InvalidTriggerConfig("only a polled event listens on a login")
     spec = await _check_polled_target(
         db,
         agent_id=trigger.agent_id,

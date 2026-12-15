@@ -54,6 +54,8 @@ def _insert_trigger(
     agent_id: uuid.UUID | None,
     flow_id: uuid.UUID | None,
     task_text: str | None = None,
+    source: str = "github",
+    credential: uuid.UUID | None = None,
 ) -> uuid.UUID:
     trigger = uuid.uuid4()
     fields = {
@@ -63,9 +65,9 @@ def _insert_trigger(
     if kind == "event":
         conn.execute(
             "INSERT INTO trigger (id, tenant_id, agent_id, flow_id, kind, task_text, "
-            "event_source, event_type) VALUES (%s, %s, %s, %s, 'event', %s, 'core', "
-            "'flow_run.finished')",
-            (trigger, tenant, agent_id, flow_id, task_text),
+            "event_source, event_type, event_target_credential_id) "
+            "VALUES (%s, %s, %s, %s, 'event', %s, %s, 'flow_run.finished', %s)",
+            (trigger, tenant, agent_id, flow_id, task_text, source, credential),
         )
         return trigger
     column, value = fields[kind]
@@ -105,8 +107,9 @@ def test_0178_upgrade_downgrade(pg_url: str) -> None:
 
 
 def test_0178_target_check(pg_url: str) -> None:
-    """Exactly one target for a schedule or a webhook; an event trigger always
-    names its (listening) agent; an agent trigger keeps its task text."""
+    """Exactly one target for a schedule or a webhook; a capa event trigger
+    always names its (listening) agent, a flow's core finished-event names
+    none and no login; an agent trigger keeps its task text."""
     dsn = _dsn(pg_url)
     agent, flow = uuid.uuid4(), uuid.uuid4()
     with psycopg.connect(dsn) as conn:
@@ -117,14 +120,31 @@ def test_0178_target_check(pg_url: str) -> None:
         _insert_trigger(conn, tenant, kind="cron", agent_id=None, flow_id=flow)
         _insert_trigger(conn, tenant, kind="webhook", agent_id=None, flow_id=flow)
         _insert_trigger(conn, tenant, kind="event", agent_id=agent, flow_id=flow)
+        _insert_trigger(conn, tenant, kind="event", agent_id=None, flow_id=flow, source="core")
         conn.commit()
         refused = [
             # Neither target, or both, on a schedule / webhook.
             {"kind": "cron", "agent_id": None, "flow_id": None, "task_text": "t"},
             {"kind": "cron", "agent_id": agent, "flow_id": flow, "task_text": "t"},
             {"kind": "webhook", "agent_id": agent, "flow_id": flow, "task_text": "t"},
-            # An event trigger without its listening agent.
+            # A capa event trigger without its listening agent.
             {"kind": "event", "agent_id": None, "flow_id": flow},
+            # A core event without an agent never listens on a login, and an
+            # agent's own trigger always names its agent.
+            {
+                "kind": "event",
+                "agent_id": None,
+                "flow_id": flow,
+                "source": "core",
+                "credential": uuid.uuid4(),
+            },
+            {
+                "kind": "event",
+                "agent_id": None,
+                "flow_id": None,
+                "task_text": "t",
+                "source": "core",
+            },
             # An agent trigger without its task.
             {"kind": "cron", "agent_id": agent, "flow_id": None, "task_text": None},
         ]

@@ -789,6 +789,8 @@ async def _dispatch(
                     m.Trigger.event_source == spec.source,
                     m.Trigger.event_type == spec.event_type,
                     m.Trigger.event_target_credential_id == verified.credential_id,
+                    # Only a trigger with a listening agent is fired here.
+                    m.Trigger.agent_id.is_not(None),
                 )
                 .order_by(m.Trigger.created_at, m.Trigger.id)
             )

@@ -17,8 +17,10 @@ from oc8 import models as m
 from oc8.agents.retire import AGENT_MISSING, retire_agent
 from oc8.connections.access import trigger_fingerprint
 from oc8.copilot.capabilities import also_active_trigger_kinds
-from oc8.events.sources import PollResult, _already_fired
+from oc8.events.sources import PollResult, _already_fired, _due_trigger_ids
+from oc8.events.types import InboundEvent
 from oc8.runtime.cancellation import AGENT_ARCHIVED
+from oc8.triggers.handler import handle_inbound_event
 from oc8.triggers.scheduler import run_scheduler_tick
 from oc8.triggers.service import (
     create_trigger,
@@ -226,3 +228,42 @@ async def test_a_polled_flow_trigger_keeps_its_start_data_through_the_settings_c
         assert await settings_refusal(db, trigger) is None
         await update_trigger(db, trigger, event_config={"folder": "Archive"})
         assert trigger.event_config == {"folder": "Archive", "startData": START_DATA}
+
+
+# ------------------------------------------------------------------ core events
+
+
+async def test_a_core_event_flow_trigger_without_an_agent_is_never_polled_or_pushed(
+    app_session: AppSessionFactory,
+) -> None:
+    """A flow's finished-event trigger names no listening agent: the CHECK
+    admits it, the poller never lists it, a push of the same type starts
+    nothing, and the settings and confirmation checks pass it by."""
+    tenant = await _new_tenant_with_org(app_session)
+    flow_id = await _flow(app_session, tenant)
+    async with app_session(tenant) as db:
+        trigger = m.Trigger(
+            tenant_id=tenant,
+            flow_id=flow_id,
+            kind="event",
+            event_source="core",
+            event_type="flow_run.finished",
+            event_config={"source_flow_id": str(uuid.uuid4())},
+        )
+        db.add(trigger)
+        await db.flush()
+        # Even with a cursor row it is not polled.
+        db.add(m.EventSourceCursor(tenant_id=tenant, trigger_id=trigger.id))
+    assert trigger.id not in await _due_trigger_ids(tenant)
+    await handle_inbound_event(
+        InboundEvent(source="core", type="flow_run.finished", payload={}, delivery_id="d1")
+    )
+    async with app_session(tenant) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None and row.enabled is True and row.last_skip_reason is None
+        assert await settings_refusal(db, row) is None
+        assert await trigger_fingerprint(db, row) is None
+        runs = await db.scalar(
+            select(m.AgentRun.id).where(m.AgentRun.coalesce_key == f"trigger:{trigger.id}")
+        )
+        assert runs is None

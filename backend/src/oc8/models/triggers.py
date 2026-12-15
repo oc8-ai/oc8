@@ -29,8 +29,9 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
 
     #: The agent the trigger starts; for a flow target (`flow_id`) of kind
     #: 'event', the flow's agent that listens on the capa (its login, owner
-    #: confirmation and fingerprint), and NULL for a flow's schedule or
-    #: webhook. Enforced by ck_trigger_target below.
+    #: confirmation and fingerprint), and NULL for a flow's schedule, webhook
+    #: or core finished-event (`event_source = 'core'`). Enforced by
+    #: ck_trigger_target below.
     agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
     #: The flow the trigger starts (`oc8.collab.flow_triggers`) instead of an
     #: agent run. No foreign key, like `agent_id`: archiving a flow switches
@@ -127,7 +128,10 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
             "(flow_id IS NULL AND agent_id IS NOT NULL AND task_text IS NOT NULL) "
             "OR (flow_id IS NOT NULL AND chat_session_id IS NULL AND ("
             "(kind IN ('cron','webhook') AND agent_id IS NULL) "
-            "OR (kind = 'event' AND agent_id IS NOT NULL)))",
+            "OR (kind = 'event' AND agent_id IS NOT NULL) "
+            "OR (kind = 'event' AND event_source = 'core' AND agent_id IS NULL "
+            "AND event_target_credential_id IS NULL "
+            "AND event_target_oauth_connection_id IS NULL)))",
             name="ck_trigger_target",
         ),
         CheckConstraint(

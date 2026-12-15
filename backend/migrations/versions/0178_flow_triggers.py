@@ -4,10 +4,12 @@
 * `flow_id` -- the flow a trigger starts (`oc8.collab.flow_triggers`). No
   foreign key, like `agent_id`: archiving a flow switches its triggers off.
 * `agent_id` becomes nullable: a schedule or webhook names exactly one of
-  `agent_id` / `flow_id`. An event trigger always names an agent -- for a flow
-  target, the flow's agent that listens on the capa (its login, its owner
-  confirmation, its fingerprint) -- so pollers and push handlers keep working
-  on it unchanged. A follow-up (`chat_session_id`) never targets a flow.
+  `agent_id` / `flow_id`. A capa event trigger always names an agent -- for a
+  flow target, the flow's agent that listens on the capa (its login, its
+  owner confirmation, its fingerprint) -- so pollers and push handlers keep
+  working on it unchanged. A flow's core finished-event
+  (`event_source = 'core'`) has no listening agent and never a login. A
+  follow-up (`chat_session_id`) never targets a flow.
 * `task_text` becomes nullable: a flow target has start data instead. An
   agent target still needs one.
 * Partial indexes: the triggers of a flow, and the core finished-events
@@ -49,7 +51,9 @@ _TARGET_CHECK = (
     "(flow_id IS NULL AND agent_id IS NOT NULL AND task_text IS NOT NULL) "
     "OR (flow_id IS NOT NULL AND chat_session_id IS NULL AND ("
     "(kind IN ('cron','webhook') AND agent_id IS NULL) "
-    "OR (kind = 'event' AND agent_id IS NOT NULL)))"
+    "OR (kind = 'event' AND agent_id IS NOT NULL) "
+    "OR (kind = 'event' AND event_source = 'core' AND agent_id IS NULL "
+    "AND event_target_credential_id IS NULL AND event_target_oauth_connection_id IS NULL)))"
 )
 
 
