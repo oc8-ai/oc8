@@ -67,7 +67,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -523,7 +523,10 @@ def tiers_refuse_suggestion(tiers: frozenset[str], *, tier: str) -> bool:
     are empty (a cold or unknown listing). Outward ranks above destructive,
     so an outward call can hide a deleting tool (`destructiveHint`) that
     only a warm listing shows: fail closed. A write key keeps learning with
-    an empty set (kind-scoped only, `raise_targets` raises nothing)."""
+    an empty set (kind-scoped only, `raise_targets` raises nothing).
+
+    The gate of the `always` and `up_to` patterns, with `deletes_or_
+    irreversible`; `refuses_suggestion` combines them per pattern."""
     return bool(tiers & NO_SUGGESTION_TIERS) or (tier == "outward" and not tiers)
 
 
@@ -591,8 +594,9 @@ async def deletes_or_irreversible(
     `destructiveHint`. Independent of the tier ranking, under which outward
     hides a deleting tier. The config needs no warm listing; with a cold one
     only the config is read. No learned suggestion is ever made on such a
-    tool: the signal capture skips it (`learning.rule_signals`), and the
-    suggestion path (Task 7) must refuse it too."""
+    tool by the `always` and `up_to` patterns: `refuses_suggestion` refuses
+    them, and the suggestion path must too. `tool_harm` tells the classes
+    apart, for the `domains` pattern's exception (decision 4)."""
     from oc8.agent.mcp_pool import warm_tools
 
     row = await _manifest_row(db, tenant_id, connection)
@@ -609,6 +613,80 @@ async def deletes_or_irreversible(
             # Truthy, as `classify_tier` reads it.
             return isinstance(annotations, Mapping) and bool(annotations.get("destructiveHint"))
     return False
+
+
+#: What a tool can do that cannot be taken back (`tool_harm`).
+ToolHarm = Literal["none", "irreversible_send", "irreversible", "deletes"]
+#: The patterns a learned suggestion can have (`learning.rule_patterns`).
+SuggestionPattern = Literal["always", "up_to", "domains"]
+
+
+def _named(cfg: Mapping[str, Any], key: str, tool: str) -> bool:
+    named = cfg.get(key)
+    return isinstance(named, list | tuple) and tool in named
+
+
+async def tool_harm(
+    db: AsyncSession, *, tenant_id: uuid.UUID, connection: str, tool: str
+) -> ToolHarm:
+    """The connection's tool's harm class, from the same config and warm
+    listing `deletes_or_irreversible` reads (owner decision 4):
+
+    - `"deletes"`: the config's `destructive_tools` names it, or its listed
+      annotations say `destructiveHint` (truthy, as `classify_tier` reads
+      it; `classify_tier` reaches the destructive tier only so);
+    - `"irreversible_send"`: not deleting, and named in both
+      `irreversible_tools` and `outward_tools` -- it sends, and a sent
+      message cannot be taken back;
+    - `"irreversible"`: not deleting, in `irreversible_tools` only;
+    - `"none"`: anything else, and an unknown connection (as
+      `deletes_or_irreversible` treats it).
+
+    `harm != "none"` exactly when `deletes_or_irreversible` holds. A cold
+    listing leaves only the config: the hint is unknown then, which
+    `tiers_refuse_suggestion` covers for an outward key."""
+    from oc8.agent.mcp_pool import warm_tools
+
+    row = await _manifest_row(db, tenant_id, connection)
+    if row is None:
+        return "none"
+    cfg: Mapping[str, Any] = row.config if isinstance(row.config, dict) else {}
+    hinted = False
+    for listed in warm_tools(row.id) or ():
+        if str(_get(listed, "name")) == tool:
+            annotations = _get(listed, "annotations")
+            hinted = isinstance(annotations, Mapping) and bool(annotations.get("destructiveHint"))
+            break
+    if hinted or _named(cfg, "destructive_tools", tool):
+        return "deletes"
+    if _named(cfg, "irreversible_tools", tool):
+        return "irreversible_send" if _named(cfg, "outward_tools", tool) else "irreversible"
+    return "none"
+
+
+def refuses_suggestion(
+    tiers: frozenset[str], harm: ToolHarm, *, tier: str, pattern: SuggestionPattern
+) -> bool:
+    """Whether no suggestion of `pattern` may be made (or counted) on a tool
+    with `tool_tiers` `tiers` and `tool_harm` `harm`, for a key at `tier`.
+
+    `always` and `up_to` keep today's gate exactly: `tiers_refuse_suggestion`
+    or any harm, so never on a tool that deletes or cannot be undone.
+
+    `domains` is also allowed on an irreversible-send tool (decision 4): it
+    is refused when the tool deletes or is irreversible without sending,
+    when the tiers say destructive, when they say irreversible while the
+    harm is not an irreversible send (the tiers keep the gate closed should
+    they and `tool_harm` ever disagree), or on an outward key with no tiers
+    (a cold listing may hide a delete)."""
+    if pattern != "domains":
+        return tiers_refuse_suggestion(tiers, tier=tier) or harm != "none"
+    return (
+        harm in ("deletes", "irreversible")
+        or "destructive" in tiers
+        or ("irreversible" in tiers and harm != "irreversible_send")
+        or (tier == "outward" and not tiers)
+    )
 
 
 def admin_frame_of(dept: m.Department | None) -> Mapping[str, Any] | None:

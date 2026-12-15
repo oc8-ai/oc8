@@ -5,6 +5,7 @@ background, and only for what a suggestion may learn from."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 from collections.abc import Iterator
 from decimal import Decimal
@@ -19,6 +20,7 @@ from oc8.agents.versioning import publish_version
 from oc8.approvals import decide_approval
 from oc8.approvals.service import expire_approval
 from oc8.learning import calls, rule_signals
+from oc8.learning.rule_patterns import Signal
 from tests.conftest import AppSessionFactory
 from tests.learning.helpers import Jobs
 from tests.learning.rule_fixtures import (
@@ -734,7 +736,16 @@ async def test_the_prune_never_deletes_approval_cards(app_session: AppSessionFac
     ("config", "annotations", "warm"),
     [
         ({"outward_tools": ["mail_send"], "destructive_tools": ["mail_send"]}, None, True),
-        ({"outward_tools": ["mail_send"], "irreversible_tools": ["mail_send"]}, None, True),
+        # Sends and cannot be undone, but also deletes: still nothing.
+        (
+            {
+                "outward_tools": ["mail_send"],
+                "irreversible_tools": ["mail_send"],
+                "destructive_tools": ["mail_send"],
+            },
+            None,
+            True,
+        ),
         ({"outward_tools": ["mail_send"]}, {"destructiveHint": True}, True),
         # The config alone decides with a cold listing.
         ({"outward_tools": ["mail_send"], "destructive_tools": ["mail_send"]}, None, False),
@@ -745,7 +756,7 @@ async def test_the_prune_never_deletes_approval_cards(app_session: AppSessionFac
     ],
     ids=[
         "destructive_tools",
-        "irreversible_tools",
+        "irreversible_send_that_deletes",
         "destructive_hint",
         "cold_config",
         "cold_destructive_hint",
@@ -773,3 +784,237 @@ async def test_an_outward_tool_that_deletes_is_no_signal(
         row = await held_card(db, o, await held_run(db, o), tool="mail_send", tier="outward")
         await _decide(db, o, row)
     assert await _signals(app_session, tenant, _jobs) == []
+
+
+# -- recipient domains (pattern 3) ---------------------------------------------
+
+
+async def _recipient_decision(
+    app_session: AppSessionFactory,
+    jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    recipients: dict[str, Any] | None,
+    decision: str = "approve",
+    *,
+    config: dict[str, Any] | None = None,
+    annotations: dict[str, Any] | None = None,
+) -> tuple[Signal | None, list[m.RuleSignal]]:
+    """One decided outward `mail_send` card carrying `recipients`, on a warm
+    listing: the signal its card gives, and the rows recorded."""
+    warm_listing(monkeypatch, "mail_send", annotations=annotations)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        if config is not None:
+            o.connection.config = dict(config)
+            await db.flush()
+        row = await held_card(
+            db, o, await held_run(db, o), tool="mail_send", tier="outward", recipients=recipients
+        )
+        await _decide(db, o, row, decision)
+        found = rule_signals.signal_of(row, via="inbox")
+    return (found[2] if found else None), await _signals(app_session, tenant, jobs)
+
+
+async def test_a_clear_card_records_its_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal, [row] = await _recipient_decision(
+        app_session, _jobs, monkeypatch, {"domains": ["partner.de"]}
+    )
+    assert row.recipient_domains == {"domains": ["partner.de"]}
+    assert signal is not None and signal.domains == ("partner.de",) and not signal.unclear
+
+
+async def test_a_clear_rejection_records_its_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal, [row] = await _recipient_decision(
+        app_session, _jobs, monkeypatch, {"domains": ["kunde.de", "partner.de"]}, "reject"
+    )
+    assert row.decision == "rejected"
+    assert row.recipient_domains == {"domains": ["kunde.de", "partner.de"]}
+    assert signal is not None and signal.domains == ("kunde.de", "partner.de")
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_an_unclear_card_records_the_marker(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    decision: str,
+) -> None:
+    # Kept on an approval too: it marks the action as recipient-bearing,
+    # while it counts towards no domain (no domains are stored).
+    signal, [row] = await _recipient_decision(
+        app_session, _jobs, monkeypatch, {"unclear": True}, decision
+    )
+    assert row.recipient_domains == {"unclear": True}
+    assert signal is not None and signal.unclear and signal.domains is None
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        {"domains": ["A@x.de"]},
+        {"domains": ["Partner.de"]},
+        {"domains": ["partner.de."]},
+        {"domains": ["localhost"]},
+        {"domains": []},
+        {"domains": "partner.de"},
+        {"domains": [1]},
+        {"domains": ["partner.de", "partner.de"]},
+        {"domains": ["partner.de"], "unclear": True},
+        {"unclear": False},
+        {"other": ["partner.de"]},
+        {},
+        "partner.de",
+        ["partner.de"],
+    ],
+)
+def test_a_malformed_recipients_term_counts_as_unclear(term: Any) -> None:
+    assert rule_signals.recipients_of({"recipients": term}) == (None, True)
+
+
+def test_recipients_of_reads_a_clear_term_sorted() -> None:
+    term = {"domains": ["partner.de", "kunde.de"]}
+    assert rule_signals.recipients_of({"recipients": term}) == (("kunde.de", "partner.de"), False)
+    assert rule_signals.recipients_of({"recipients": {"unclear": True}}) == (None, True)
+    assert rule_signals.recipients_of({}) == (None, False)
+
+
+async def test_a_malformed_card_term_is_recorded_as_unclear(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal, [row] = await _recipient_decision(
+        app_session, _jobs, monkeypatch, {"domains": ["A@x.de"]}
+    )
+    assert row.recipient_domains == {"unclear": True}
+    assert signal is not None and signal.unclear and signal.domains is None
+
+
+async def test_a_card_without_recipients_records_none(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An undeclared tool's card carries no term (R1): no domain signal.
+    signal, [row] = await _recipient_decision(app_session, _jobs, monkeypatch, None)
+    assert row.recipient_domains is None
+    assert signal is not None and signal.domains is None and not signal.unclear
+
+
+@pytest.mark.parametrize(
+    "term", [{"domains": ["partner.de", "kunde.de"]}, {"unclear": True}, {"domains": ["a@x.de"]}]
+)
+async def test_the_signal_never_stores_an_address(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    term: dict[str, Any],
+) -> None:
+    _signal, [row] = await _recipient_decision(app_session, _jobs, monkeypatch, term)
+    assert "@" not in json.dumps(row.recipient_domains)
+
+
+async def test_an_irreversible_send_tool_records_its_signals(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Recorded for pattern 3 only (decision 4); the refresh keeps patterns
+    # 1 and 2 off it.
+    config = {"outward_tools": ["mail_send"], "irreversible_tools": ["mail_send"]}
+    _signal, [row] = await _recipient_decision(
+        app_session, _jobs, monkeypatch, {"domains": ["partner.de"]}, config=config
+    )
+    assert row.tool == "mail_send" and row.recipient_domains == {"domains": ["partner.de"]}
+
+
+@pytest.mark.parametrize(
+    ("config", "annotations"),
+    [
+        ({"outward_tools": ["mail_send"], "destructive_tools": ["mail_send"]}, None),
+        ({"outward_tools": ["mail_send"]}, {"destructiveHint": True}),
+        (
+            {
+                "outward_tools": ["mail_send"],
+                "irreversible_tools": ["mail_send"],
+                "destructive_tools": ["mail_send"],
+            },
+            None,
+        ),
+        (
+            {"outward_tools": ["mail_send"], "irreversible_tools": ["mail_send"]},
+            {"destructiveHint": True},
+        ),
+    ],
+    ids=["destructive_tools", "destructive_hint", "irreversible_send_listed", "irreversible_hint"],
+)
+async def test_a_deleting_tool_records_nothing(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    config: dict[str, Any],
+    annotations: dict[str, Any] | None,
+) -> None:
+    _signal, rows = await _recipient_decision(
+        app_session,
+        _jobs,
+        monkeypatch,
+        {"domains": ["partner.de"]},
+        config=config,
+        annotations=annotations,
+    )
+    assert rows == []
+
+
+async def test_an_irreversible_tool_that_does_not_send_records_nothing(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A write-tiered key (the config gives no outward tier) of a tool that
+    # cannot be undone: refused for every pattern.
+    warm_listing(monkeypatch, "mail_draft")
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        o.connection.config = {"irreversible_tools": ["mail_draft"]}
+        await db.flush()
+        row = await held_card(db, o, await held_run(db, o), recipients={"domains": ["partner.de"]})
+        await _decide(db, o, row)
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_an_irreversible_send_tool_with_a_cold_listing_records_nothing(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    # Outward hides a delete; only a warm listing can vouch for the tool.
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        o.connection.config = {"outward_tools": ["mail_send"], "irreversible_tools": ["mail_send"]}
+        await db.flush()
+        row = await held_card(
+            db,
+            o,
+            await held_run(db, o),
+            tool="mail_send",
+            tier="outward",
+            recipients={"domains": ["partner.de"]},
+        )
+        await _decide(db, o, row)
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
+async def test_a_copilot_decision_records_no_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm_listing(monkeypatch, "mail_send")
+    *_, rows = await _one_decision(
+        app_session,
+        _jobs,
+        via="copilot",
+        tool="mail_send",
+        tier="outward",
+        recipients={"domains": ["partner.de"]},
+    )
+    assert rows == []

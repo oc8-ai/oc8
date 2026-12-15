@@ -145,6 +145,7 @@ async def held_card(
     action_type: str = "tool_send",
     status: str = "pending",
     direct_access: dict[str, Any] | None = None,
+    recipients: dict[str, Any] | None = None,
 ) -> m.ApprovalRequest:
     """The card the run's held call of `tool` on `email` raised, as the
     runtimes store it (`card_guardrail`): compared on 1940 € unless told."""
@@ -160,6 +161,8 @@ async def held_card(
     }
     if own_actions is not None:
         guardrail["own_actions"] = own_actions
+    if recipients is not None:
+        guardrail["recipients"] = recipients
     payload: dict[str, Any] = {
         "tool": tool,
         "arguments": arguments if arguments is not None else {"to": "x@kunde.de"},

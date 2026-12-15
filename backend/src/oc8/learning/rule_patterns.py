@@ -48,6 +48,11 @@ class Signal:
     value: Decimal | None = None
     value_field: Mapping[str, Any] | None = None
     rule_id: str | None = None
+    #: The call's recipient domains, sorted, when its card read them clear;
+    #: never an address (D1).
+    domains: tuple[str, ...] | None = None
+    #: The card's recipients could not be read clear.
+    unclear: bool = False
 
 
 @dataclass(frozen=True)
