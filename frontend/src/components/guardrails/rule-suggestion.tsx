@@ -5,7 +5,7 @@
 // stronger acknowledgement instead). "Grenze ändern" (an "up to" only) takes
 // any positive number, above the suggested one too; "Domains ändern" (a
 // "domains" one only) may only remove proposed domains, never add one.
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import {
@@ -125,12 +125,16 @@ export function RuleSuggestionActions({
   compact = false,
   blocked,
   onOutcome,
+  onKeptDomains,
 }: {
   agentId: string;
   suggestion: RuleSuggestion;
   compact?: boolean;
   blocked?: string;
   onOutcome?: (outcome: SuggestionOutcome, suggestion: RuleSuggestion) => void;
+  /** The domains "Domains ändern" keeps while open and some were removed
+   *  (at least one left), else null: the caller words its proposal by them. */
+  onKeptDomains?: (domains: string[] | null) => void;
 }) {
   const t = useT();
   const accept = useAcceptRuleSuggestion(agentId);
@@ -160,12 +164,25 @@ export function RuleSuggestionActions({
   const mayChangeBound = suggestion.pattern === "up_to" && suggestion.bound !== null;
   const mayChangeDomains = suggestion.pattern === "domains" && suggestion.domains.length > 0;
   const bound = editing && mayChangeBound ? parseBound(boundText) : undefined;
-  // Sent only when one was removed; the order stays the proposal's.
+  // Only what the open list shows counts: closing it ticks every domain
+  // again. Sent only when one was removed; the order stays the proposal's.
   const domains =
-    mayChangeDomains && kept.length < suggestion.domains.length
+    editing && mayChangeDomains && kept.length < suggestion.domains.length
       ? suggestion.domains.filter((d) => kept.includes(d))
       : undefined;
-  const noDomainLeft = mayChangeDomains && kept.length === 0;
+  const noDomainLeft = editing && mayChangeDomains && kept.length === 0;
+  // Removing an accepted domain takes it out of the rule for good.
+  const droppedAccepted = (domains ?? []).length
+    ? suggestion.domains.filter((d) => suggestion.acceptedDomains.includes(d) && !kept.includes(d))
+    : [];
+  const reported = domains?.length ? domains.join(",") : "";
+  useEffect(() => {
+    onKeptDomains?.(reported ? reported.split(",") : null);
+  }, [reported, onKeptDomains]);
+  const toggleDomains = () => {
+    if (editing) setKept(suggestion.domains);
+    setEditing(!editing);
+  };
   const counts = new Map(suggestion.domainCounts.map((c) => [c.domain, c.approved]));
   const busy = accept.isPending || decline.isPending;
   const done = result?.done ?? false;
@@ -291,6 +308,14 @@ export function RuleSuggestionActions({
               </label>
             );
           })}
+          {droppedAccepted.map((domain) => (
+            <p key={domain} className="text-xs text-muted-foreground">
+              {t(
+                "{d} is taken out of the rule and won't be suggested again.",
+                "{d} wird aus der Regel genommen und nicht mehr vorgeschlagen.",
+              ).replace("{d}", `@${domain}`)}
+            </p>
+          ))}
           {noDomainLeft && (
             <p id={`${id}-domains-error`} className="text-xs text-destructive">
               {t(
@@ -349,7 +374,7 @@ export function RuleSuggestionActions({
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setEditing((v) => !v)}
+              onClick={toggleDomains}
               disabled={busy}
               aria-expanded={editing}
             >
@@ -381,6 +406,23 @@ export function RuleSuggestionActions({
   );
 }
 
+/** `suggestion` as its proposal should read: with the domains "Domains
+ *  ändern" keeps while open (for this suggestion only), else as proposed. */
+function useKeptDomains(
+  suggestion: RuleSuggestion,
+): [RuleSuggestion, (domains: string[] | null) => void] {
+  const [kept, setKept] = useState<{ id: string; domains: string[] } | null>(null);
+  const onKeptDomains = useCallback(
+    (domains: string[] | null) => setKept(domains === null ? null : { id: suggestion.id, domains }),
+    [suggestion.id],
+  );
+  const shown =
+    kept !== null && kept.id === suggestion.id
+      ? { ...suggestion, domains: kept.domains }
+      : suggestion;
+  return [shown, onKeptDomains];
+}
+
 /** The banner: what the approvals were, what the rule would do, who
  *  approved, and its actions. */
 export function RuleSuggestionBanner({
@@ -397,7 +439,8 @@ export function RuleSuggestionBanner({
   const t = useT();
   const { lang } = useLang();
   const headingId = useId();
-  const words = suggestionText(suggestion, t, lang === "de" ? "de" : "en");
+  const [shown, onKeptDomains] = useKeptDomains(suggestion);
+  const words = suggestionText(shown, t, lang === "de" ? "de" : "en");
   return (
     <section
       aria-labelledby={headingId}
@@ -418,6 +461,7 @@ export function RuleSuggestionBanner({
         suggestion={suggestion}
         blocked={blocked}
         onOutcome={onOutcome}
+        onKeptDomains={onKeptDomains}
       />
     </section>
   );
@@ -440,7 +484,8 @@ export function ApprovalRuleSuggestion({
 }) {
   const t = useT();
   const { lang } = useLang();
-  const words = suggestionText(suggestion, t, lang === "de" ? "de" : "en");
+  const [shown, onKeptDomains] = useKeptDomains(suggestion);
+  const words = suggestionText(shown, t, lang === "de" ? "de" : "en");
   // The heading names the group for screen readers only; what is seen is
   // what was approved, then the proposal.
   return (
@@ -461,6 +506,7 @@ export function ApprovalRuleSuggestion({
         agentId={agentId}
         suggestion={suggestion}
         compact
+        onKeptDomains={onKeptDomains}
       />
     </div>
   );

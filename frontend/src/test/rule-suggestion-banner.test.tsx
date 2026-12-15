@@ -430,6 +430,91 @@ describe("RuleSuggestionBanner: domains", () => {
     );
   });
 
+  it("forgets removed domains when the list closes", async () => {
+    acceptAnswers(true);
+    show();
+    await banner();
+    const change = screen.getByRole("button", { name: "Domains ändern" });
+    fireEvent.click(change);
+    fireEvent.click(screen.getByLabelText("@kunde.de (5×)"));
+    fireEvent.click(change);
+    expect(screen.queryByLabelText("@kunde.de (5×)")).toBeNull();
+    expect(
+      screen.getByText(
+        "→ Künftig an @kunde.de und @partner.de selbstständig, an alle anderen mit Freigabe?",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-d/accept`, { acknowledgeOutward: true }),
+    );
+  });
+
+  it("words the proposal by the domains kept while the list is open", async () => {
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    fireEvent.click(screen.getByLabelText("@kunde.de (5×)"));
+    expect(
+      screen.getByText("→ Künftig an @partner.de selbstständig, an alle anderen mit Freigabe?"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "→ Künftig an @kunde.de und @partner.de selbstständig, an alle anderen mit Freigabe?",
+      ),
+    ).toBeNull();
+  });
+
+  it("says what removing an already accepted domain costs", async () => {
+    suggestions = [
+      {
+        ...DOMAINS,
+        acceptedDomains: ["partner.de"],
+        domainCounts: [{ domain: "kunde.de", approved: 5 }],
+      },
+    ];
+    acceptAnswers(true);
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    const hint = "@partner.de wird aus der Regel genommen und nicht mehr vorgeschlagen.";
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.click(screen.getByLabelText("@partner.de (schon selbstständig)"));
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    // Removing a new domain costs nothing beyond this suggestion.
+    fireEvent.click(screen.getByLabelText("@partner.de (schon selbstständig)"));
+    fireEvent.click(screen.getByLabelText("@kunde.de (5×)"));
+    expect(screen.queryByText(/aus der Regel genommen/)).toBeNull();
+    fireEvent.click(screen.getByLabelText("@kunde.de (5×)"));
+    fireEvent.click(screen.getByLabelText("@partner.de (schon selbstständig)"));
+    fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-d/accept`, {
+        domains: ["kunde.de"],
+        acknowledgeOutward: true,
+      }),
+    );
+  });
+
+  it("sends the kept domains with the stronger acknowledgement", async () => {
+    suggestions = [{ ...DOMAINS, irreversibleSend: true }];
+    acceptAnswers(true);
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    fireEvent.click(screen.getByLabelText("@kunde.de (5×)"));
+    fireEvent.click(screen.getByLabelText(IRREVERSIBLE));
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-d/accept`, {
+        domains: ["partner.de"],
+        acknowledgeIrreversible: true,
+      }),
+    );
+  });
+
   it("disables accept with no domain left", async () => {
     show();
     await banner();

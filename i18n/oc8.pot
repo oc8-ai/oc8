@@ -104,6 +104,9 @@ msgstr ""
 msgid "{d} (already on its own)"
 msgstr ""
 
+msgid "{d} is taken out of the rule and won't be suggested again."
+msgstr ""
+
 msgid "{field} is required."
 msgstr ""
 

@@ -428,6 +428,15 @@ describe("HeldCallCard: the rule suggestion", () => {
     ).toBeInTheDocument();
   });
 
+  it("words the card's proposal by the domains kept", () => {
+    renderCard({ ...base, ruleSuggestion: DOMAINS_SUGGESTION });
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    fireEvent.click(screen.getByLabelText("@partner.de (7×)"));
+    expect(
+      screen.getByText("→ Künftig an @kunde.de selbstständig, an alle anderen mit Freigabe?"),
+    ).toBeInTheDocument();
+  });
+
   it("shows the stronger acknowledgement on the card for an irreversible send", async () => {
     api.post.mockResolvedValue({ ...DOMAINS_SUGGESTION, state: "accepted", published: true });
     renderCard({ ...base, ruleSuggestion: { ...DOMAINS_SUGGESTION, irreversibleSend: true } });
