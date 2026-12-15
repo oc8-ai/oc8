@@ -51,7 +51,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import event, select, text, tuple_
+from sqlalchemy import event, literal, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -240,8 +240,11 @@ def agent_run_finished(run: m.AgentRun) -> Finished | None:
     ctx = run.context or {}
     result = ctx.get("result")
     payload: dict[str, Any]
-    structured = isinstance(result, dict) and _encoded_size(result) <= RESULT_LIMIT
-    if outcome == "completed" and structured:
+    if (
+        outcome == "completed"
+        and isinstance(result, dict)
+        and _encoded_size(result) <= RESULT_LIMIT
+    ):
         payload = result
     else:
         answer = ctx.get("output") if outcome == "completed" else ctx.get("error")
@@ -550,7 +553,7 @@ async def _agent_endings(
         .where(
             t.to_state.in_(tuple(AGENT_OUTCOMES)),
             m.AgentRun.agent_id == agent_id,
-            tuple_(t.at, t.id) > tuple_(*after),
+            tuple_(t.at, t.id) > tuple_(literal(after[0]), literal(after[1])),
             t.at <= upto,
         )
         .order_by(t.at, t.id)
@@ -575,7 +578,7 @@ async def _flow_endings(
         .where(
             m.FlowVersion.flow_id == flow_id,
             r.status.in_(tuple(FLOW_STATUSES)),
-            tuple_(r.updated_at, r.id) > tuple_(*after),
+            tuple_(r.updated_at, r.id) > tuple_(literal(after[0]), literal(after[1])),
             r.updated_at <= upto,
         )
         .order_by(r.updated_at, r.id)
