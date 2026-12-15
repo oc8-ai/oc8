@@ -517,6 +517,11 @@ msgstr "Toegang"
 msgid "Access & roles"
 msgstr "Toegang en rollen"
 
+#, fuzzy
+#| msgid "Access"
+msgid "Access check"
+msgstr "Toegang"
+
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr "De toegang volgt de SharePoint-machtigingen; wijzigingen in de inhoud worden binnen {interval} doorgevoerd, wijzigingen in machtigingen bij de volgende nachtelijke controle."
 
@@ -530,6 +535,11 @@ msgid "Access follows the source's permissions; content changes apply within {in
 msgstr "De toegang volgt de machtigingen van de bron; wijzigingen in de inhoud worden binnen {interval} doorgevoerd, wijzigingen in machtigingen bij de volgende controle van machtigingen ({accessInterval})."
 
 msgid "Access saved."
+msgstr "Toegang opgeslagen."
+
+#, fuzzy
+#| msgid "Access saved."
+msgid "Access turned on"
 msgstr "Toegang opgeslagen."
 
 msgid "Account"
@@ -1963,6 +1973,11 @@ msgstr "Verbinding controleren"
 msgid "checkable"
 msgstr ""
 
+#, fuzzy
+#| msgid "Not checked yet"
+msgid "checked"
+msgstr "Nog niet gecontroleerd"
+
 msgid "Checked a colleague"
 msgstr "Collega gecontroleerd"
 
@@ -2058,6 +2073,11 @@ msgstr "Kies het model waarmee de agent denkt en, als er meer dan één is geïn
 
 msgid "Choose…"
 msgstr "Kies…"
+
+#, fuzzy
+#| msgid "Chunks · "
+msgid "chunks"
+msgstr "Chunks · "
 
 msgid "Chunks · "
 msgstr "Chunks · "
@@ -2609,6 +2629,11 @@ msgstr "Het standaardkader kon niet worden geladen."
 
 msgid "Could not load the personal departments."
 msgstr "De persoonlijke afdelingen konden niet worden geladen."
+
+#, fuzzy
+#| msgid "Couldn't load the run history."
+msgid "Could not load the runs."
+msgstr "Runtimegeschiedenis laden mislukt."
 
 msgid "Could not load this department's existing tools, so it isn't safe to continue -- saving now could delete tools it already has."
 msgstr "De bestaande hulpmiddelen van de afdeling konden niet worden geladen, dus doorgaan is niet veilig -- opslaan nu zou hulpmiddelen kunnen verwijderen die al aanwezig zijn."
@@ -3283,6 +3308,9 @@ msgstr "Standaard: in de context van de gebruiker"
 msgid "Default: the organisation's access"
 msgstr "Standaard: de toegang van de organisatie"
 
+msgid "deferred"
+msgstr ""
+
 msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
@@ -3383,6 +3411,11 @@ msgstr "Gebruiker verwijderen"
 
 msgid "Delete…"
 msgstr "Verwijderen…"
+
+#, fuzzy
+#| msgid "Deleted"
+msgid "deleted"
+msgstr "Verwijderd"
 
 msgid "Deleted"
 msgstr "Verwijderd"
@@ -3933,6 +3966,11 @@ msgid "Error at {time}: {error}"
 msgstr "Fout op {time}: {error}"
 
 #, fuzzy
+#| msgid "error"
+msgid "errors"
+msgstr "fout"
+
+#, fuzzy
 #| msgid "Error"
 msgid "Errors"
 msgstr "Fout"
@@ -4338,6 +4376,9 @@ msgstr "Voormalig lid"
 
 msgid "Forwarded verbatim to the provider after every named field above -- for knobs oc8 has no dedicated field for (e.g. OpenRouter's provider/top_p). Not validated here; the provider decides what it accepts."
 msgstr "Na alle bovenstaande benoemde velden letterlijk doorgestuurd naar de provider -- voor instellingen waarvoor oc8 geen eigen veld heeft (bijv. provider/top_p van OpenRouter). Hier niet gevalideerd; de provider bepaalt wat hij accepteert."
+
+msgid "found"
+msgstr ""
 
 msgid "Frame"
 msgstr "Kader"
@@ -4750,6 +4791,11 @@ msgstr ""
 
 msgid "Ingest sources into oc8"
 msgstr "Importeer bronnen in oc8"
+
+#, fuzzy
+#| msgid "Untested"
+msgid "ingested"
+msgstr "Niet getest"
 
 msgid "Inherited"
 msgstr "Overgenomen"
@@ -5268,6 +5314,9 @@ msgstr "Inloggegevens beschikbaar voor alle afdelingen"
 msgid "Logins"
 msgstr "Inloggegevens"
 
+msgid "Logs"
+msgstr ""
+
 msgid "Look"
 msgstr "Kijk"
 
@@ -5519,6 +5568,11 @@ msgstr "Meer info"
 #| msgid "Last action"
 msgid "More actions"
 msgstr "Laatste actie"
+
+#, fuzzy
+#| msgid "At least 8 characters"
+msgid "more characters"
+msgstr "Minstens 8 tekens"
 
 msgid "More entries exist – search more specifically"
 msgstr "Er zijn meer items — zoek specifieker"
@@ -5793,6 +5847,11 @@ msgstr "Nooit gepubliceerd"
 msgid "Next"
 msgstr "Volgende"
 
+#, fuzzy
+#| msgid "Next message"
+msgid "Next access check:"
+msgstr "Volgend bericht"
+
 msgid "Next answer"
 msgstr "Volgend antwoord"
 
@@ -5807,6 +5866,11 @@ msgstr "Volgende vraag"
 
 msgid "Next run"
 msgstr "Volgende run"
+
+#, fuzzy
+#| msgid "schedule"
+msgid "Next scheduled run:"
+msgstr "schema"
 
 msgid "Next step"
 msgstr "Volgende stap"
@@ -6138,8 +6202,18 @@ msgstr "Er staat geen run achter."
 msgid "No run recalls these any more. Restore one to use it again."
 msgstr ""
 
+#, fuzzy
+#| msgid "Not run yet"
+msgid "No runs yet."
+msgstr "Nog niet uitgevoerd"
+
 msgid "No runtimes are available right now."
 msgstr "Er zijn nu geen runtimes beschikbaar."
+
+#, fuzzy
+#| msgid "schedule"
+msgid "No schedule"
+msgstr "schema"
 
 msgid "No similar chunks for this one yet."
 msgstr "Nog geen vergelijkbare chunks voor deze."
@@ -6904,6 +6978,9 @@ msgstr "Pagina's"
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr "Pagina's, apps en diagrammen die de assistent maakt, worden naast de chat geopend in een afgeschermde omgeving zonder netwerktoegang en zonder hun scripts. Als deze instelling aanstaat, kun je de scripts van een voorbeeld uitvoeren met Scripts uitvoeren. Als de instelling uitstaat, blijven voorbeelden altijd zonder scripts en kan Python niet worden uitgevoerd."
+
+msgid "partial"
+msgstr ""
 
 msgid "partner.de, kunde.de"
 msgstr ""
@@ -8699,6 +8776,11 @@ msgstr "Nu overslaan"
 
 #, fuzzy
 #| msgid "Stopped."
+msgid "skipped"
+msgstr "Gestopt."
+
+#, fuzzy
+#| msgid "Stopped."
 msgid "Skipped"
 msgstr "Gestopt."
 
@@ -8996,6 +9078,11 @@ msgstr "subject"
 msgid "Subject"
 msgstr "Onderwerp"
 
+#, fuzzy
+#| msgid "success"
+msgid "succeeded"
+msgstr "gelukt"
+
 msgid "success"
 msgstr "gelukt"
 
@@ -9024,6 +9111,9 @@ msgstr "houdt toezicht op →"
 
 msgid "Supervisor updated"
 msgstr "Supervisor bijgewerkt"
+
+msgid "suppressed"
+msgstr ""
 
 msgid "Suspended"
 msgstr "Opgeschort"
@@ -10741,6 +10831,11 @@ msgstr "Niet toegewezen"
 msgid "unassigned agent"
 msgstr "niet-toegewezen agent"
 
+#, fuzzy
+#| msgid "changed"
+msgid "unchanged"
+msgstr "gewijzigd"
+
 msgid "Unchanged settings"
 msgstr "Ongewijzigde instellingen"
 
@@ -10759,6 +10854,11 @@ msgstr ""
 #, fuzzy
 #| msgid "unknown error"
 msgid "unknown"
+msgstr "onbekende fout"
+
+#, fuzzy
+#| msgid "unknown error"
+msgid "Unknown"
 msgstr "onbekende fout"
 
 #, fuzzy

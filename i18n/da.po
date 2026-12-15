@@ -533,6 +533,11 @@ msgstr "Adgang"
 msgid "Access & roles"
 msgstr "Adgang & roller"
 
+#, fuzzy
+#| msgid "Access"
+msgid "Access check"
+msgstr "Adgang"
+
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr ""
 
@@ -548,6 +553,11 @@ msgstr ""
 #, fuzzy
 #| msgid "Preset saved"
 msgid "Access saved."
+msgstr "Preset gemt"
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Access turned on"
 msgstr "Preset gemt"
 
 msgid "Account"
@@ -2119,6 +2129,11 @@ msgstr "Test forbindelse"
 msgid "checkable"
 msgstr ""
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "checked"
+msgstr "Endnu intet forbrug registreret."
+
 msgid "Checked a colleague"
 msgstr ""
 
@@ -2238,6 +2253,11 @@ msgstr "Vælg modellen, den tænker med, og — hvis der er installeret mere end
 #| msgid "Choose an agent…"
 msgid "Choose…"
 msgstr "Vælg en agent…"
+
+#, fuzzy
+#| msgid "Chunks · "
+msgid "chunks"
+msgstr "Chunks · "
 
 msgid "Chunks · "
 msgstr "Chunks · "
@@ -2885,6 +2905,11 @@ msgstr "Kunne ikke indlæse revisionsloggen."
 #| msgid "Could not restore the department."
 msgid "Could not load the personal departments."
 msgstr "Kunne ikke gendanne afdelingen."
+
+#, fuzzy
+#| msgid "Could not load the audit log."
+msgid "Could not load the runs."
+msgstr "Kunne ikke indlæse revisionsloggen."
 
 msgid "Could not load this department's existing tools, so it isn't safe to continue -- saving now could delete tools it already has."
 msgstr "Kunne ikke indlæse denne afdelings eksisterende tools, så det er ikke sikkert at fortsætte -- en lagring nu kunne slette tools, den allerede har."
@@ -3679,6 +3704,9 @@ msgstr ""
 msgid "Default: the organisation's access"
 msgstr ""
 
+msgid "deferred"
+msgstr ""
+
 msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
@@ -3803,6 +3831,11 @@ msgstr "Slet preset"
 
 msgid "Delete…"
 msgstr "Slet…"
+
+#, fuzzy
+#| msgid "Deleted"
+msgid "deleted"
+msgstr "Slettet"
 
 msgid "Deleted"
 msgstr "Slettet"
@@ -4401,6 +4434,11 @@ msgid "Error at {time}: {error}"
 msgstr ""
 
 #, fuzzy
+#| msgid "error"
+msgid "errors"
+msgstr "fejl"
+
+#, fuzzy
 #| msgid "Error"
 msgid "Errors"
 msgstr "Fejl"
@@ -4842,6 +4880,9 @@ msgstr "Søg efter medlemmer…"
 
 msgid "Forwarded verbatim to the provider after every named field above -- for knobs oc8 has no dedicated field for (e.g. OpenRouter's provider/top_p). Not validated here; the provider decides what it accepts."
 msgstr "Videresendes uændret til udbyderen efter alle navngivne felter ovenfor -- til indstillinger, som oc8 ikke har et eget felt til (f.eks. OpenRouters provider/top_p). Valideres ikke her; udbyderen afgør, hvad den accepterer."
+
+msgid "found"
+msgstr ""
 
 msgid "Frame"
 msgstr ""
@@ -5292,6 +5333,11 @@ msgstr ""
 
 msgid "Ingest sources into oc8"
 msgstr ""
+
+#, fuzzy
+#| msgid "Untested"
+msgid "ingested"
+msgstr "Utestet"
 
 msgid "Inherited"
 msgstr "Nedarvet"
@@ -5842,6 +5888,9 @@ msgstr "alle afdelinger"
 msgid "Logins"
 msgstr "Login"
 
+msgid "Logs"
+msgstr ""
+
 msgid "Look"
 msgstr "Se"
 
@@ -6109,6 +6158,11 @@ msgstr "Mere info"
 #| msgid "Last action"
 msgid "More actions"
 msgstr "Sidste handling"
+
+#, fuzzy
+#| msgid "At least 8 characters"
+msgid "more characters"
+msgstr "Mindst 8 tegn"
 
 msgid "More entries exist – search more specifically"
 msgstr ""
@@ -6420,6 +6474,11 @@ msgid "Next"
 msgstr "Næste"
 
 #, fuzzy
+#| msgid "Next page"
+msgid "Next access check:"
+msgstr "Næste side"
+
+#, fuzzy
 #| msgid "Send answer"
 msgid "Next answer"
 msgstr "Send svar"
@@ -6441,6 +6500,11 @@ msgstr "agentens forslag"
 #| msgid "New run"
 msgid "Next run"
 msgstr "Ny kørsel"
+
+#, fuzzy
+#| msgid "Schedule"
+msgid "Next scheduled run:"
+msgstr "Tidsplan"
 
 #, fuzzy
 #| msgid "Next page"
@@ -6832,8 +6896,18 @@ msgstr ""
 msgid "No run recalls these any more. Restore one to use it again."
 msgstr ""
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "No runs yet."
+msgstr "Endnu intet forbrug registreret."
+
 msgid "No runtimes are available right now."
 msgstr "Ingen runtimes tilgængelige lige nu."
+
+#, fuzzy
+#| msgid "Schedule"
+msgid "No schedule"
+msgstr "Tidsplan"
 
 msgid "No similar chunks for this one yet."
 msgstr "Endnu ingen lignende chunks for denne."
@@ -7695,6 +7769,9 @@ msgid "Pages"
 msgstr "Side "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partial"
 msgstr ""
 
 msgid "partner.de, kunde.de"
@@ -9735,6 +9812,11 @@ msgstr "Spring over for nu"
 
 #, fuzzy
 #| msgid "Stop"
+msgid "skipped"
+msgstr "Stop"
+
+#, fuzzy
+#| msgid "Stop"
 msgid "Skipped"
 msgstr "Stop"
 
@@ -10064,6 +10146,11 @@ msgstr "subjekt"
 msgid "Subject"
 msgstr "subjekt"
 
+#, fuzzy
+#| msgid "success"
+msgid "succeeded"
+msgstr "succes"
+
 msgid "success"
 msgstr "succes"
 
@@ -10092,6 +10179,9 @@ msgstr "superviserer →"
 
 msgid "Supervisor updated"
 msgstr "Supervisor opdateret"
+
+msgid "suppressed"
+msgstr ""
 
 msgid "Suspended"
 msgstr ""
@@ -11984,6 +12074,11 @@ msgid "unassigned agent"
 msgstr "utildelt agent"
 
 #, fuzzy
+#| msgid "Change"
+msgid "unchanged"
+msgstr "Ændr"
+
+#, fuzzy
 #| msgid "Save sampling settings"
 msgid "Unchanged settings"
 msgstr "Gem sampling-indstillinger"
@@ -12003,6 +12098,11 @@ msgstr ""
 #, fuzzy
 #| msgid "Connection error"
 msgid "unknown"
+msgstr "Forbindelsesfejl"
+
+#, fuzzy
+#| msgid "Connection error"
+msgid "Unknown"
 msgstr "Forbindelsesfejl"
 
 #, fuzzy

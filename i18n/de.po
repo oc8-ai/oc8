@@ -537,6 +537,11 @@ msgstr "Zugriff"
 msgid "Access & roles"
 msgstr "Zugriff & Rollen"
 
+#, fuzzy
+#| msgid "Access"
+msgid "Access check"
+msgstr "Zugriff"
+
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr ""
 
@@ -550,6 +555,11 @@ msgid "Access follows the source's permissions; content changes apply within {in
 msgstr ""
 
 msgid "Access saved."
+msgstr "Zugang gespeichert."
+
+#, fuzzy
+#| msgid "Access saved."
+msgid "Access turned on"
 msgstr "Zugang gespeichert."
 
 msgid "Account"
@@ -2063,6 +2073,11 @@ msgstr "Verbindung prüfen"
 msgid "checkable"
 msgstr ""
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "checked"
+msgstr "Noch kein Verbrauch erfasst."
+
 msgid "Checked a colleague"
 msgstr "Kollegen geprüft"
 
@@ -2164,6 +2179,11 @@ msgstr "Wähle das Modell, mit dem er denkt, und, falls mehr als eine installier
 #| msgid "Choose an agent…"
 msgid "Choose…"
 msgstr "Agent wählen…"
+
+#, fuzzy
+#| msgid "Chunks · "
+msgid "chunks"
+msgstr "Chunks · "
 
 msgid "Chunks · "
 msgstr "Chunks · "
@@ -2745,6 +2765,11 @@ msgstr "Prüfprotokoll konnte nicht geladen werden."
 #| msgid "Could not assign the department."
 msgid "Could not load the personal departments."
 msgstr "Abteilung konnte nicht zugewiesen werden."
+
+#, fuzzy
+#| msgid "Couldn't load the run history."
+msgid "Could not load the runs."
+msgstr "Der Ausführungsverlauf konnte nicht geladen werden."
 
 msgid "Could not load this department's existing tools, so it isn't safe to continue -- saving now could delete tools it already has."
 msgstr "Die vorhandenen Tools dieser Abteilung konnten nicht geladen werden, daher ist ein Fortfahren nicht sicher -- ein Speichern jetzt könnte bereits vorhandene Tools löschen."
@@ -3507,6 +3532,9 @@ msgstr "Standard: im Kontext des Nutzers"
 msgid "Default: the organisation's access"
 msgstr "Standard: Zugang der Organisation"
 
+msgid "deferred"
+msgstr ""
+
 msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
@@ -3613,6 +3641,11 @@ msgstr "Benutzer löschen"
 
 msgid "Delete…"
 msgstr "Löschen…"
+
+#, fuzzy
+#| msgid "Deleted"
+msgid "deleted"
+msgstr "Gelöscht"
 
 msgid "Deleted"
 msgstr "Gelöscht"
@@ -4193,6 +4226,11 @@ msgid "Error at {time}: {error}"
 msgstr ""
 
 #, fuzzy
+#| msgid "error"
+msgid "errors"
+msgstr "Fehler"
+
+#, fuzzy
 #| msgid "Error"
 msgid "Errors"
 msgstr "Fehler"
@@ -4631,6 +4669,9 @@ msgstr "ein ehemaliges Mitglied"
 msgid "Forwarded verbatim to the provider after every named field above -- for knobs oc8 has no dedicated field for (e.g. OpenRouter's provider/top_p). Not validated here; the provider decides what it accepts."
 msgstr "Wird nach allen benannten Feldern oben unverändert an den Anbieter weitergereicht -- für Einstellungen, für die oc8 kein eigenes Feld hat (z. B. OpenRouters provider/top_p). Wird hier nicht validiert -- der Anbieter entscheidet, was er akzeptiert."
 
+msgid "found"
+msgstr ""
+
 msgid "Frame"
 msgstr ""
 
@@ -5062,6 +5103,11 @@ msgstr ""
 
 msgid "Ingest sources into oc8"
 msgstr "Quellen in oc8 ingestieren"
+
+#, fuzzy
+#| msgid "Untested"
+msgid "ingested"
+msgstr "Ungetestet"
 
 msgid "Inherited"
 msgstr "Geerbt"
@@ -5608,6 +5654,9 @@ msgstr "alle Abteilungen"
 msgid "Logins"
 msgstr "Login"
 
+msgid "Logs"
+msgstr ""
+
 msgid "Look"
 msgstr "Ansehen"
 
@@ -5865,6 +5914,11 @@ msgstr "Weitere Informationen"
 #| msgid "Last action"
 msgid "More actions"
 msgstr "Letzte Aktion"
+
+#, fuzzy
+#| msgid "At least 8 characters"
+msgid "more characters"
+msgstr "Mindestens 8 Zeichen"
 
 msgid "More entries exist – search more specifically"
 msgstr "Weitere Einträge vorhanden – such gezielter"
@@ -6163,6 +6217,11 @@ msgstr "Noch nie veröffentlicht"
 msgid "Next"
 msgstr "Weiter"
 
+#, fuzzy
+#| msgid "Next page"
+msgid "Next access check:"
+msgstr "Nächste Seite"
+
 msgid "Next answer"
 msgstr "Nächste Antwort"
 
@@ -6179,6 +6238,11 @@ msgstr "Nächste Frage"
 
 msgid "Next run"
 msgstr "Nächster Lauf"
+
+#, fuzzy
+#| msgid "schedule"
+msgid "Next scheduled run:"
+msgstr "Zeitplan"
 
 msgid "Next step"
 msgstr "Nächster Schritt"
@@ -6552,8 +6616,18 @@ msgstr "Dahinter steht kein Lauf."
 msgid "No run recalls these any more. Restore one to use it again."
 msgstr ""
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "No runs yet."
+msgstr "Noch kein Verbrauch erfasst."
+
 msgid "No runtimes are available right now."
 msgstr "Derzeit sind keine Runtimes verfügbar."
+
+#, fuzzy
+#| msgid "schedule"
+msgid "No schedule"
+msgstr "Zeitplan"
 
 msgid "No similar chunks for this one yet."
 msgstr "Noch keine ähnlichen Chunks für diesen."
@@ -7399,6 +7473,9 @@ msgid "Pages"
 msgstr "Seite "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partial"
 msgstr ""
 
 msgid "partner.de, kunde.de"
@@ -9343,6 +9420,11 @@ msgstr "Später einrichten"
 
 #, fuzzy
 #| msgid "Stop"
+msgid "skipped"
+msgstr "Stoppen"
+
+#, fuzzy
+#| msgid "Stop"
 msgid "Skipped"
 msgstr "Stoppen"
 
@@ -9662,6 +9744,11 @@ msgstr "Subjekt"
 msgid "Subject"
 msgstr "Subjekt"
 
+#, fuzzy
+#| msgid "success"
+msgid "succeeded"
+msgstr "Erfolg"
+
 msgid "success"
 msgstr "Erfolg"
 
@@ -9690,6 +9777,9 @@ msgstr "beaufsichtigt →"
 
 msgid "Supervisor updated"
 msgstr "Vorgesetzter aktualisiert"
+
+msgid "suppressed"
+msgstr ""
 
 msgid "Suspended"
 msgstr "Pausiert"
@@ -11544,6 +11634,11 @@ msgid "unassigned agent"
 msgstr "nicht zugeordneter Agent"
 
 #, fuzzy
+#| msgid "Change"
+msgid "unchanged"
+msgstr "Ändern"
+
+#, fuzzy
 #| msgid "Save sampling settings"
 msgid "Unchanged settings"
 msgstr "Sampling-Einstellungen speichern"
@@ -11563,6 +11658,11 @@ msgstr ""
 #, fuzzy
 #| msgid "Connection error"
 msgid "unknown"
+msgstr "Verbindungsfehler"
+
+#, fuzzy
+#| msgid "Connection error"
+msgid "Unknown"
 msgstr "Verbindungsfehler"
 
 #, fuzzy

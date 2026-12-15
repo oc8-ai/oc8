@@ -549,6 +549,10 @@ msgstr "Acceso"
 msgid "Access & roles"
 msgstr "Acceso y roles"
 
+#, fuzzy
+msgid "Access check"
+msgstr "Acceso"
+
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr ""
 
@@ -563,6 +567,10 @@ msgstr ""
 
 #, fuzzy
 msgid "Access saved."
+msgstr "Acceso guardado."
+
+#, fuzzy
+msgid "Access turned on"
 msgstr "Acceso guardado."
 
 #, fuzzy
@@ -2207,6 +2215,10 @@ msgid "checkable"
 msgstr ""
 
 #, fuzzy
+msgid "checked"
+msgstr "Aún no hay uso registrado."
+
+#, fuzzy
 msgid "Checked a colleague"
 msgstr "Consultó a un colega"
 
@@ -2327,6 +2339,10 @@ msgstr "Elige el modelo con el que piensa y, si hay más de uno instalado, el en
 #, fuzzy
 msgid "Choose…"
 msgstr "Elige un agente…"
+
+#, fuzzy
+msgid "chunks"
+msgstr "Fragmentos · "
 
 #, fuzzy
 msgid "Chunks · "
@@ -2994,6 +3010,10 @@ msgstr "No se pudo cargar el registro de auditoría."
 #, fuzzy
 msgid "Could not load the personal departments."
 msgstr "No se pudo asignar el departamento."
+
+#, fuzzy
+msgid "Could not load the runs."
+msgstr "No se pudo cargar el historial de ejecuciones."
 
 #, fuzzy
 msgid "Could not load this department's existing tools, so it isn't safe to continue -- saving now could delete tools it already has."
@@ -3809,6 +3829,9 @@ msgstr "Predeterminado: en el contexto del usuario"
 msgid "Default: the organisation's access"
 msgstr "Predeterminado: el acceso de la organización"
 
+msgid "deferred"
+msgstr ""
+
 msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
@@ -3939,6 +3962,10 @@ msgstr "Eliminar usuario"
 #, fuzzy
 msgid "Delete…"
 msgstr "Eliminar…"
+
+#, fuzzy
+msgid "deleted"
+msgstr "Eliminado"
 
 #, fuzzy
 msgid "Deleted"
@@ -4598,6 +4625,10 @@ msgid "Error at {time}: {error}"
 msgstr ""
 
 #, fuzzy
+msgid "errors"
+msgstr "error"
+
+#, fuzzy
 msgid "Errors"
 msgstr "Error"
 
@@ -5057,6 +5088,9 @@ msgstr "un antiguo miembro"
 #, fuzzy
 msgid "Forwarded verbatim to the provider after every named field above -- for knobs oc8 has no dedicated field for (e.g. OpenRouter's provider/top_p). Not validated here; the provider decides what it accepts."
 msgstr "Se reenvía tal cual al proveedor después de todos los campos con nombre anteriores, para parámetros para los que oc8 no tiene un campo propio (p. ej. provider/top_p de OpenRouter). Aquí no se valida; el proveedor decide qué acepta."
+
+msgid "found"
+msgstr ""
 
 msgid "Frame"
 msgstr ""
@@ -5541,6 +5575,10 @@ msgstr ""
 #, fuzzy
 msgid "Ingest sources into oc8"
 msgstr "Ingerir fuentes en oc8"
+
+#, fuzzy
+msgid "ingested"
+msgstr "Sin probar"
 
 #, fuzzy
 msgid "Inherited"
@@ -6148,6 +6186,9 @@ msgstr "todos los departamentos"
 msgid "Logins"
 msgstr "Inicio de sesión"
 
+msgid "Logs"
+msgstr ""
+
 #, fuzzy
 msgid "Look"
 msgstr "Vista"
@@ -6440,6 +6481,10 @@ msgstr "Más información"
 #, fuzzy
 msgid "More actions"
 msgstr "Última acción"
+
+#, fuzzy
+msgid "more characters"
+msgstr "Al menos 8 caracteres"
 
 #, fuzzy
 msgid "More entries exist – search more specifically"
@@ -6764,6 +6809,10 @@ msgid "Next"
 msgstr "Siguiente"
 
 #, fuzzy
+msgid "Next access check:"
+msgstr "Página siguiente"
+
+#, fuzzy
 msgid "Next answer"
 msgstr "Siguiente respuesta"
 
@@ -6782,6 +6831,10 @@ msgstr "Siguiente pregunta"
 #, fuzzy
 msgid "Next run"
 msgstr "Siguiente ejecución"
+
+#, fuzzy
+msgid "Next scheduled run:"
+msgstr "programación"
 
 #, fuzzy
 msgid "Next step"
@@ -7183,8 +7236,16 @@ msgid "No run recalls these any more. Restore one to use it again."
 msgstr ""
 
 #, fuzzy
+msgid "No runs yet."
+msgstr "Aún no hay uso registrado."
+
+#, fuzzy
 msgid "No runtimes are available right now."
 msgstr "No hay entornos de ejecución disponibles en este momento."
+
+#, fuzzy
+msgid "No schedule"
+msgstr "programación"
 
 #, fuzzy
 msgid "No similar chunks for this one yet."
@@ -8052,6 +8113,9 @@ msgid "Pages"
 msgstr "Página "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partial"
 msgstr ""
 
 msgid "partner.de, kunde.de"
@@ -10193,6 +10257,10 @@ msgid "Skip for now"
 msgstr "Omitir por ahora"
 
 #, fuzzy
+msgid "skipped"
+msgstr "Detener"
+
+#, fuzzy
 msgid "Skipped"
 msgstr "Detener"
 
@@ -10519,6 +10587,10 @@ msgid "Subject"
 msgstr "sujeto"
 
 #, fuzzy
+msgid "succeeded"
+msgstr "correcto"
+
+#, fuzzy
 msgid "success"
 msgstr "correcto"
 
@@ -10551,6 +10623,9 @@ msgstr "supervisa →"
 #, fuzzy
 msgid "Supervisor updated"
 msgstr "Supervisor actualizado"
+
+msgid "suppressed"
+msgstr ""
 
 #, fuzzy
 msgid "Suspended"
@@ -12520,6 +12595,10 @@ msgid "unassigned agent"
 msgstr "agente sin asignar"
 
 #, fuzzy
+msgid "unchanged"
+msgstr "Cambiar"
+
+#, fuzzy
 msgid "Unchanged settings"
 msgstr "Guardar ajustes de muestreo"
 
@@ -12537,6 +12616,10 @@ msgstr ""
 
 #, fuzzy
 msgid "unknown"
+msgstr "Error de conexión"
+
+#, fuzzy
+msgid "Unknown"
 msgstr "Error de conexión"
 
 #, fuzzy

@@ -549,6 +549,10 @@ msgstr "Accès"
 msgid "Access & roles"
 msgstr "Accès et rôles"
 
+#, fuzzy
+msgid "Access check"
+msgstr "Accès"
+
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr ""
 
@@ -563,6 +567,10 @@ msgstr ""
 
 #, fuzzy
 msgid "Access saved."
+msgstr "Accès enregistré."
+
+#, fuzzy
+msgid "Access turned on"
 msgstr "Accès enregistré."
 
 #, fuzzy
@@ -2207,6 +2215,10 @@ msgid "checkable"
 msgstr ""
 
 #, fuzzy
+msgid "checked"
+msgstr "Aucune consommation enregistrée pour l'instant."
+
+#, fuzzy
 msgid "Checked a colleague"
 msgstr "A consulté un collègue"
 
@@ -2327,6 +2339,10 @@ msgstr "Choisissez le modèle avec lequel il réfléchit et, si plusieurs sont i
 #, fuzzy
 msgid "Choose…"
 msgstr "Choisir un agent…"
+
+#, fuzzy
+msgid "chunks"
+msgstr "Chunks · "
 
 #, fuzzy
 msgid "Chunks · "
@@ -2994,6 +3010,10 @@ msgstr "Impossible de charger le journal d'audit."
 #, fuzzy
 msgid "Could not load the personal departments."
 msgstr "Impossible d'attribuer le département."
+
+#, fuzzy
+msgid "Could not load the runs."
+msgstr "Impossible de charger l'historique des exécutions."
 
 #, fuzzy
 msgid "Could not load this department's existing tools, so it isn't safe to continue -- saving now could delete tools it already has."
@@ -3809,6 +3829,9 @@ msgstr "Par défaut : dans le contexte de l'utilisateur"
 msgid "Default: the organisation's access"
 msgstr "Par défaut : l'accès de l'organisation"
 
+msgid "deferred"
+msgstr ""
+
 msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
@@ -3939,6 +3962,10 @@ msgstr "Supprimer l'utilisateur"
 #, fuzzy
 msgid "Delete…"
 msgstr "Supprimer…"
+
+#, fuzzy
+msgid "deleted"
+msgstr "Supprimé"
 
 #, fuzzy
 msgid "Deleted"
@@ -4598,6 +4625,10 @@ msgid "Error at {time}: {error}"
 msgstr ""
 
 #, fuzzy
+msgid "errors"
+msgstr "erreur"
+
+#, fuzzy
 msgid "Errors"
 msgstr "Erreur"
 
@@ -5057,6 +5088,9 @@ msgstr "un ancien membre"
 #, fuzzy
 msgid "Forwarded verbatim to the provider after every named field above -- for knobs oc8 has no dedicated field for (e.g. OpenRouter's provider/top_p). Not validated here; the provider decides what it accepts."
 msgstr "Transmis tel quel au fournisseur après tous les champs nommés ci-dessus, pour les réglages pour lesquels oc8 n'a pas de champ dédié (p. ex. provider/top_p d'OpenRouter). Non validé ici : c'est le fournisseur qui décide de ce qu'il accepte."
+
+msgid "found"
+msgstr ""
 
 msgid "Frame"
 msgstr ""
@@ -5541,6 +5575,10 @@ msgstr ""
 #, fuzzy
 msgid "Ingest sources into oc8"
 msgstr "Ingérer des sources dans oc8"
+
+#, fuzzy
+msgid "ingested"
+msgstr "Non testé"
 
 #, fuzzy
 msgid "Inherited"
@@ -6148,6 +6186,9 @@ msgstr "tous les départements"
 msgid "Logins"
 msgstr "Connexion"
 
+msgid "Logs"
+msgstr ""
+
 #, fuzzy
 msgid "Look"
 msgstr "Aperçu"
@@ -6440,6 +6481,10 @@ msgstr "Plus d'infos"
 #, fuzzy
 msgid "More actions"
 msgstr "Dernière action"
+
+#, fuzzy
+msgid "more characters"
+msgstr "Au moins 8 caractères"
 
 #, fuzzy
 msgid "More entries exist – search more specifically"
@@ -6764,6 +6809,10 @@ msgid "Next"
 msgstr "Suivant"
 
 #, fuzzy
+msgid "Next access check:"
+msgstr "Page suivante"
+
+#, fuzzy
 msgid "Next answer"
 msgstr "Réponse suivante"
 
@@ -6782,6 +6831,10 @@ msgstr "Question suivante"
 #, fuzzy
 msgid "Next run"
 msgstr "Prochaine exécution"
+
+#, fuzzy
+msgid "Next scheduled run:"
+msgstr "planification"
 
 #, fuzzy
 msgid "Next step"
@@ -7183,8 +7236,16 @@ msgid "No run recalls these any more. Restore one to use it again."
 msgstr ""
 
 #, fuzzy
+msgid "No runs yet."
+msgstr "Aucune consommation enregistrée pour l'instant."
+
+#, fuzzy
 msgid "No runtimes are available right now."
 msgstr "Aucun runtime n'est disponible pour le moment."
+
+#, fuzzy
+msgid "No schedule"
+msgstr "planification"
 
 #, fuzzy
 msgid "No similar chunks for this one yet."
@@ -8052,6 +8113,9 @@ msgid "Pages"
 msgstr "Page "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partial"
 msgstr ""
 
 msgid "partner.de, kunde.de"
@@ -10193,6 +10257,10 @@ msgid "Skip for now"
 msgstr "Ignorer pour l'instant"
 
 #, fuzzy
+msgid "skipped"
+msgstr "Arrêter"
+
+#, fuzzy
 msgid "Skipped"
 msgstr "Arrêter"
 
@@ -10519,6 +10587,10 @@ msgid "Subject"
 msgstr "sujet"
 
 #, fuzzy
+msgid "succeeded"
+msgstr "succès"
+
+#, fuzzy
 msgid "success"
 msgstr "succès"
 
@@ -10551,6 +10623,9 @@ msgstr "supervise →"
 #, fuzzy
 msgid "Supervisor updated"
 msgstr "Superviseur mis à jour"
+
+msgid "suppressed"
+msgstr ""
 
 #, fuzzy
 msgid "Suspended"
@@ -12520,6 +12595,10 @@ msgid "unassigned agent"
 msgstr "agent non attribué"
 
 #, fuzzy
+msgid "unchanged"
+msgstr "Modifier"
+
+#, fuzzy
 msgid "Unchanged settings"
 msgstr "Enregistrer les paramètres d'échantillonnage"
 
@@ -12537,6 +12616,10 @@ msgstr ""
 
 #, fuzzy
 msgid "unknown"
+msgstr "Erreur de connexion"
+
+#, fuzzy
+msgid "Unknown"
 msgstr "Erreur de connexion"
 
 #, fuzzy
