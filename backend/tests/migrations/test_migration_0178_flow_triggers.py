@@ -24,8 +24,7 @@ def _dsn(pg_url: str) -> str:
 def _columns(dsn: str, table: str) -> dict[str, str]:
     with psycopg.connect(dsn) as conn:
         rows = conn.execute(
-            "SELECT column_name, is_nullable FROM information_schema.columns "
-            "WHERE table_name = %s",
+            "SELECT column_name, is_nullable FROM information_schema.columns WHERE table_name = %s",
             (table,),
         ).fetchall()
     return {str(name): str(nullable) for name, nullable in rows}

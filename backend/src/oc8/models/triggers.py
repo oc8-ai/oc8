@@ -27,9 +27,19 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
 
     __tablename__ = "trigger"
 
-    agent_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    #: The agent the trigger starts; for a flow target (`flow_id`) of kind
+    #: 'event', the flow's agent that listens on the capa (its login, owner
+    #: confirmation and fingerprint), and NULL for a flow's schedule or
+    #: webhook. Enforced by ck_trigger_target below.
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    #: The flow the trigger starts (`oc8.collab.flow_triggers`) instead of an
+    #: agent run. No foreign key, like `agent_id`: archiving a flow switches
+    #: its triggers off.
+    flow_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
-    task_text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: What the agent is told; NULL only for a flow target, which gets start
+    #: data instead (`event_config["startData"]`).
+    task_text: Mapped[str | None] = mapped_column(Text)
     #: What a person calls it, to tell an agent's several triggers on one
     #: event apart; NULL for one never named.
     name: Mapped[str | None] = mapped_column(Text)
@@ -114,6 +124,13 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
             name="ck_trigger_kind_fields",
         ),
         CheckConstraint(
+            "(flow_id IS NULL AND agent_id IS NOT NULL AND task_text IS NOT NULL) "
+            "OR (flow_id IS NOT NULL AND chat_session_id IS NULL AND ("
+            "(kind IN ('cron','webhook') AND agent_id IS NULL) "
+            "OR (kind = 'event' AND agent_id IS NOT NULL)))",
+            name="ck_trigger_target",
+        ),
+        CheckConstraint(
             "chat_session_id IS NULL OR (responsibility_id IS NOT NULL AND timezone IS NOT NULL "
             "AND (kind <> 'cron' OR ends_at IS NOT NULL) AND kind IN ('cron','once'))",
             name="ck_trigger_followup_fields",
@@ -134,6 +151,19 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
                 "event_target_credential_id IS NOT NULL "
                 "OR event_target_oauth_connection_id IS NOT NULL"
             ),
+        ),
+        Index("ix_trigger_flow_id", "flow_id", postgresql_where=text("flow_id IS NOT NULL")),
+        # The core finished-events by what they listen to
+        # (`oc8.collab.flow_triggers.SOURCE_AGENT_KEY` / `SOURCE_FLOW_KEY`).
+        Index(
+            "ix_trigger_core_source_agent",
+            text("(event_config->>'source_agent_id')"),
+            postgresql_where=text("event_source = 'core' AND event_type = 'agent_run.finished'"),
+        ),
+        Index(
+            "ix_trigger_core_source_flow",
+            text("(event_config->>'source_flow_id')"),
+            postgresql_where=text("event_source = 'core' AND event_type = 'flow_run.finished'"),
         ),
     )
 
