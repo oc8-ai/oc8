@@ -55,10 +55,11 @@ decisions committing at once leave one open row; the partial unique index
 
 Pattern 3 (`rule_patterns.find_pattern`) gets a `DomainContext`: the
 tenant's internal domains (`catalog.internal_domains`, never proposed);
-every domain declined on the action (a declined "domains" row, any marker)
-or removed at accept (an accepted row's `proposal["removed"]`), never
-proposed again; the domains of the action's accepted learned rule
-(`learned_rule.accepted_domains`, kept in the union); and whether the action
+every domain declined on the action (the new domains of a declined
+"domains" row, any marker) or removed at accept (an accepted row's
+`proposal["removed"]`), never proposed again; the domains of the
+action's accepted learned rule (`learned_rule.accepted_domains`, kept in
+the union); and whether the action
 bears recipients, which keeps "always" off it -- the capa declares
 recipient paths for the tool, or (undeclared) its schema names a recipient
 field, or its listing is cold on an outward key (fail closed; a write key's
@@ -401,9 +402,11 @@ def _recipient_bearing(
 
 
 async def _declined_domains(db: AsyncSession, key: ActionKey) -> frozenset[str]:
-    """Every domain a person declined on the action (a declined "domains"
-    row, any marker) or removed at accept (an accepted row's `removed`):
-    never proposed again."""
+    """Every domain a person declined on the action (the new domains of a
+    declined "domains" row, any marker) or removed at accept (an accepted
+    row's `removed`): never proposed again. A declined union declines only
+    what it added: its `accepted` domains were already in the rule and stay
+    in the next union."""
     out: set[str] = set()
     for row in await _rows(
         db,
@@ -412,10 +415,16 @@ async def _declined_domains(db: AsyncSession, key: ActionKey) -> frozenset[str]:
         m.RuleSuggestion.state.in_(("declined", "accepted")),
     ):
         proposal = row.proposal if isinstance(row.proposal, Mapping) else {}
-        raw = proposal.get("domains") if row.state == "declined" else proposal.get("removed")
-        if isinstance(raw, list):
-            out.update(d for d in raw if isinstance(d, str))
+        if row.state == "declined":
+            out.update(_strings(proposal.get("domains")) - _strings(proposal.get("accepted")))
+        else:
+            out.update(_strings(proposal.get("removed")))
     return frozenset(out)
+
+
+def _strings(raw: object) -> set[str]:
+    """The strings of a stored list, or none."""
+    return {d for d in raw if isinstance(d, str)} if isinstance(raw, list) else set()
 
 
 async def _proposal(

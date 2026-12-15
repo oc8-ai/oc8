@@ -1327,6 +1327,22 @@ async def test_removed_domains_are_never_proposed_again(
     assert again.proposal["domains"] == ["neu.de", "partner.de"]
 
 
+async def test_an_accept_that_changes_nothing_is_refused(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    await _accept(app_session, o, row, may_publish=True, domains=["partner.de"])
+    async with app_session(o.tenant) as db:
+        o.agent = await _agent(db, o)
+    await _approve(app_session, o, _jobs, 5, **to_domains("neu.de"))
+    union = await _open_one(app_session, o)
+    stored = await _stored(app_session, o)
+    # Removing the only new domain keeps exactly the published rule.
+    assert await _refused(app_session, o, union, domains=["partner.de"]) == "domains_invalid"
+    assert await _stored(app_session, o) == stored
+    assert (await _open_one(app_session, o)).id == union.id
+
+
 async def test_a_bound_on_a_domains_row_is_not_allowed(
     app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

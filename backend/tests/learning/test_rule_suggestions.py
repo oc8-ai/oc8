@@ -955,6 +955,33 @@ async def test_after_an_accept_the_union_is_proposed(
     assert row.evidence["domains"] == {"kunde.de": 5}
 
 
+async def test_declining_a_union_keeps_the_accepted_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declined union declines only its new domains: the accepted ones stay
+    in the next union, so accepting it never drops them."""
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    key = ActionKey(o.agent.id, "email", "mail_draft", None, "write")
+    accepted = Proposal(
+        "domains", None, None, None, Evidence(5, 0, None, None, {}), domains=("partner.de",)
+    )
+    rule = learned_rule(key, accepted).model_dump(mode="json", exclude_defaults=True)
+    await _publish(app_session, o, rule_set(rule))
+    await _approve(app_session, o, _jobs, 5, **to_domains("kunde.de"))
+    [first] = await _open(app_session, o)
+    assert first.proposal["domains"] == ["kunde.de", "partner.de"]
+    await _set_state(app_session, o, first.id, state="declined")
+    await _approve(app_session, o, _jobs, 5, **to_domains("firma2.de"))
+    [row] = await _open(app_session, o)
+    assert row.proposal["domains"] == ["firma2.de", "partner.de"]
+    assert row.proposal["accepted"] == ["partner.de"]
+    # The declined new domain stays declined.
+    await _approve(app_session, o, _jobs, 5, **to_domains("kunde.de"))
+    [again] = await _open(app_session, o)
+    assert "kunde.de" not in again.proposal["domains"]
+
+
 async def test_an_irreversible_send_tool_gets_a_domains_suggestion(
     app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
