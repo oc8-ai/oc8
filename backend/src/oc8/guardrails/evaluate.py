@@ -218,6 +218,12 @@ def _loosens(then: State, rule: GuardrailRule) -> bool:
     return then == "auto" or (rule.state is not None and STATE_RANK[then] < STATE_RANK[rule.state])
 
 
+def condition_loosens(cond: RuleCondition, rule: GuardrailRule) -> bool:
+    """Whether a match of `cond` would loosen `rule` (`_loosens`); a
+    condition without its own `then` never does."""
+    return cond.then is not None and _loosens(cond.then, rule)
+
+
 def _can_tighten(rule: GuardrailRule) -> bool:
     """Whether the rule could hold a call. A text-only rule could say
     anything, so it counts as one that could."""

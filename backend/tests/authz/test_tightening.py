@@ -966,3 +966,84 @@ def test_changed_check_path_is_a_loosening_unless_unchanged() -> None:
     conf = _own_part(_rec_rule("amount_total"))
     assert rules_loosenings(conf, _own_part(_rec_rule("amount_total"))) == []
     assert rules_loosenings(conf, _own_part(_rec_rule("amount_untaxed"))) == ["rules:odoo"]
+
+
+# -- every recipient in a set of domains (`all_in_domains`) -------------------------
+
+
+def _domains_rule(
+    domains: list[str], then: str = "auto", state: str | None = None
+) -> dict[str, Any]:
+    """The learned shape (state None, tool and kind, yields to conditions)."""
+    return {
+        "id": "learned",
+        "scope": {"connection": "mail", "tool": "mail_send", "kind": "outward"},
+        "state": state,
+        "accepted": True,
+        "origin": "learned",
+        "yields_to_conditions": True,
+        "conditions": [
+            {
+                "field": {"source": "recipients"},
+                "type": "text",
+                "op": "all_in_domains",
+                "value": domains,
+                "then": then,
+            }
+        ],
+    }
+
+
+LEARNED_DOMAINS = _domains_rule(["partner.de"])
+
+
+def test_a_new_domain_rule_is_a_loosening() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    before = _rules_part(basic="vorsichtig")
+    after = _rules_part(LEARNED_DOMAINS, basic="vorsichtig")
+    assert rules_loosenings(before, after) == ["rules:mail"]
+
+
+def test_adding_a_domain_is_a_loosening() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    before = _rules_part(LEARNED_DOMAINS, basic="vorsichtig")
+    after = _rules_part(_domains_rule(["partner.de", "kunde.de"]), basic="vorsichtig")
+    assert rules_loosenings(before, after) == ["rules:mail"]
+    # A different set of the same size widens it too.
+    other = _rules_part(_domains_rule(["kunde.de"]), basic="vorsichtig")
+    assert rules_loosenings(before, other) == ["rules:mail"]
+
+
+def test_removing_a_domain_from_a_loosening_set_tightens() -> None:
+    """Fewer domains, fewer calls run on their own: the grant keeps."""
+    from oc8.guardrails.tightening import rules_loosenings
+
+    before = _rules_part(_domains_rule(["partner.de", "kunde.de"]), basic="vorsichtig")
+    after = _rules_part(LEARNED_DOMAINS, basic="vorsichtig")
+    assert rules_loosenings(before, after) == []
+    # Anything else changed with it is judged as before.
+    moved = _rules_part(
+        {**_domains_rule(["partner.de"]), "scope": {"connection": "mail", "tool": "mail_send"}},
+        basic="vorsichtig",
+    )
+    assert rules_loosenings(before, moved) == ["rules:mail"]
+
+
+def test_a_tightening_domain_set_tightens_when_it_grows() -> None:
+    """A holding condition matches any recipient in the set: more domains
+    hold more calls, fewer hold fewer."""
+    from oc8.guardrails.tightening import rules_loosenings
+
+    one = _rules_part(_domains_rule(["konkurrenz.de"], "never", "auto"))
+    two = _rules_part(_domains_rule(["konkurrenz.de", "b.de"], "never", "auto"))
+    assert rules_loosenings(one, two) == []
+    assert rules_loosenings(two, one) == ["rules:mail"]
+
+
+def test_an_unchanged_domain_rule_keeps_the_grant() -> None:
+    from oc8.guardrails.tightening import rules_loosenings
+
+    part = _rules_part(LEARNED_DOMAINS, basic="vorsichtig")
+    assert rules_loosenings(part, part) == []

@@ -269,6 +269,9 @@ msgstr ""
 msgid "A cell has more than 2,000 characters."
 msgstr ""
 
+msgid "A condition on every recipient only works for exactly one action"
+msgstr ""
+
 msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
 msgstr ""
 
@@ -9036,6 +9039,9 @@ msgid "This action"
 msgstr ""
 
 msgid "This action deletes or cannot be undone. Really without approval?"
+msgstr ""
+
+msgid "This action does not declare where its recipients are: a rule that loosens for certain recipients can never apply here"
 msgstr ""
 
 msgid "This action is blocked by an OC8 security policy."

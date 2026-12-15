@@ -51,6 +51,16 @@ REASON_WORDS: Final[dict[str, tuple[str, str]]] = {
         "Ein Feld aus dem Datensatz geht nur bei genau einer Aktion",
         "A field of the record only works for exactly one action",
     ),
+    "recipients_scope_unsupported": (
+        "Eine Bedingung auf alle Empfänger geht nur bei genau einer Aktion",
+        "A condition on every recipient only works for exactly one action",
+    ),
+    "recipients_undeclared": (
+        "Bei dieser Aktion ist nicht angegeben, wo ihre Empfänger stehen: eine Regel, "
+        "die für bestimmte Empfänger lockert, kann hier nie greifen",
+        "This action does not declare where its recipients are: a rule that loosens for "
+        "certain recipients can never apply here",
+    ),
     "test_pending": (
         "Wird getestet … an einem echten Datensatz; bis dahin braucht es eine Freigabe",
         "Being tested … on a real record; until then it needs approval",

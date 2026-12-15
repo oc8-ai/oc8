@@ -26,12 +26,17 @@ condition can compare, plus the admin's locked rows.
 - the capa's declared recipient paths per tool (`recipient_fields`, read
   live from its manifest, `recipients.recipient_fields_spec`; None on a
   generic connection): a recipients condition reads only on a declared
-  tool, and is doubt anywhere else (`facts`).
+  tool, and is doubt anywhere else (`facts`). A tool declared with at least
+  one path ends its fields with "Empfänger (alle)" (`RECIPIENTS_FIELD`,
+  every recipient compared by domain, `all_in_domains`), with or without a
+  listing: the declaration is the manifest's. It is never a connection
+  field, and a scope offers it only on one tool (`scope_fields`).
 
 What a rule on a scope can compare (`scope_fields`), shared by the check
 (`status.check_rule`) and the instant parser: on one action, its fields; on
 a connection (or a kind of its actions), the connection's own fields and
-those of every action in scope; on a scope without a connection, only the
+those of every action in scope but every recipient (which reads one tool's
+declared paths); on a scope without a connection, only the
 fields every connection in scope offers -- strict, so a rule wider than a
 connection never silently does nothing where a field is missing.
 
@@ -89,6 +94,8 @@ if TYPE_CHECKING:
 
 #: The amount field's label, as the spec words it.
 VALUE_EUR_LABEL = "Betrag (€)"
+#: Every recipient of a call, compared by domain (`all_in_domains`).
+RECIPIENTS_LABEL: Final = "Empfänger (alle)"
 
 _TIER_KIND: dict[RiskTier, ActionKind] = {
     "read": "read",
@@ -177,6 +184,23 @@ class AdminRow:
 
 def _ops(field_type: FieldType) -> tuple[Op, ...]:
     return tuple(sorted(UI_OPS_BY_TYPE[field_type]))
+
+
+#: "Empfänger (alle)": offered on a tool its capa declares recipients for.
+RECIPIENTS_FIELD: Final = FieldOption(
+    ref=FieldRef(source="recipients"),
+    label=RECIPIENTS_LABEL,
+    type="text",
+    ops=("all_in_domains",),
+)
+
+
+def _recipients_field(
+    tool: str, recipient_fields: Mapping[str, tuple[str, ...]] | None
+) -> list[FieldOption]:
+    """`RECIPIENTS_FIELD` when the capa declares at least one recipient path
+    for `tool`: only there can a domain condition ever loosen (`facts`)."""
+    return [RECIPIENTS_FIELD] if recipient_fields and recipient_fields.get(tool) else []
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -319,6 +343,7 @@ def build_connection_actions(
         raw_schema = _get(offered, "parameters") if offered is not None else None
         schema = raw_schema if listing is not None and isinstance(raw_schema, Mapping) else None
         fields += _schema_fields(schema)
+        fields += _recipients_field(tool, recipient_fields)
         actions.append(
             ActionEntry(
                 tool=tool,
@@ -381,6 +406,8 @@ def _offered(scope: RuleScope, conn: ConnectionActions) -> dict[tuple[str, str],
         out.update((field_key(f.ref), f) for f in conn.connection_fields)
     for action in actions:
         for option in action.fields:
+            if option.ref.source == "recipients" and scope.tool is None:
+                continue  # one tool's declared paths only
             out.setdefault(field_key(option.ref), option)
     return out
 

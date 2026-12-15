@@ -19,6 +19,16 @@ grant never reads it (`tightening`, ruling I2).
   checked; the next refresh checks it again;
 - `record_scope_unsupported`: it compares a record field (`source
   "record"`) on anything but one tool or one own action;
+- `recipients_scope_unsupported`: it compares every recipient (`source
+  "recipients"`) on anything but one tool of a connection (a kind with it
+  and an own action are fine: still that one tool's calls);
+- `recipients_undeclared`: such a condition would loosen the rule, on a
+  tool whose capa does not declare its recipient paths, or on a generic
+  connection (`ConnectionActions.recipient_fields`). Every call there is
+  doubt, which never loosens, so the rule could never take effect (ruling
+  R1). A tightening one is `checkable` there: doubt holds, as it says.
+  On a tool declared without recipients (`[]`) the field is not offered
+  (`field_not_offered`) either way;
 - `read_tool_not_offered`: a record condition's `check_path.read_tool` is
   not an action of the same connection with tier and right `read`;
 - `read_tool_not_declared`: on a connection a capa created, the read tool
@@ -136,7 +146,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
-from oc8.guardrails.catalog import ActionEntry, ConnectionActions, FieldOption, scope_fields
+from oc8.guardrails.catalog import (
+    ActionEntry,
+    ConnectionActions,
+    FieldOption,
+    scope_actions,
+    scope_fields,
+)
+from oc8.guardrails.evaluate import condition_loosens
 from oc8.guardrails.facts import VALUE_EUR, field_key
 from oc8.guardrails.lookup import TESTED_ENTITIES, entity_from_call
 from oc8.guardrails.model import (
@@ -181,7 +198,11 @@ def _record_conditions(rule: GuardrailRule) -> list[RuleCondition]:
     return [c for c in rule.conditions if c.field.source == "record"]
 
 
-def _how(option: FieldOption) -> tuple[str, str]:
+def _how(option: FieldOption, paths: Sequence[str] = ()) -> tuple[str, str]:
+    """ "So prüft oc8 das" for a field; `paths`: a recipients field's
+    declared argument paths."""
+    if option.ref.source == "recipients":
+        return _how_recipients(paths)
     if option.ref.source == "arg":
         return (
             f"Feld '{option.label}' aus dem Aufruf",
@@ -196,6 +217,32 @@ def _how(option: FieldOption) -> tuple[str, str]:
         f"Wert '{option.label}', den die Verbindung aus dem Aufruf liest",
         f"Value '{option.label}' the connection reads from the call",
     )
+
+
+def _how_recipients(paths: Sequence[str]) -> tuple[str, str]:
+    """Every recipient: which declared fields are read, and that addresses
+    in free text are no recipients (ruling R1b), while one anywhere else
+    makes the call unclear (`recipients.recipient_read`)."""
+    read = ", ".join(f"'{p}'" for p in paths)
+    return (
+        "Jeder Empfänger aus dem Aufruf (An, Cc, Bcc), jede Adresse einzeln"
+        + (f", gelesen aus {read}" if read else "")
+        + ". Adressen in Text oder Betreff zählen nicht als Empfänger; eine Adresse in "
+        "einem anderen Feld macht den Aufruf unklar",
+        "Every recipient of the call (to, cc, bcc), each address on its own"
+        + (f", read from {read}" if read else "")
+        + ". Addresses in the body or subject don't count as recipients; an address in "
+        "any other field makes the call unclear",
+    )
+
+
+#: "So prüft oc8 das" for a tightening recipients condition on a tool whose
+#: recipients no capa declares: every call is doubt, and doubt holds.
+_HOW_UNDECLARED: Final = (
+    "Die Empfänger dieser Aktion sind nicht angegeben: jeder Aufruf gilt als unklar "
+    "und wird angehalten",
+    "This action's recipients are not declared: every call counts as unclear and is held",
+)
 
 
 def _how_record(cp: CheckPath, read_label: str) -> tuple[str, str]:
@@ -226,6 +273,36 @@ def _one_tool(scope: RuleScope) -> bool:
         and scope.tool is not None
         and scope.kind is None
         and not scope.except_tools
+    )
+
+
+def _tool_scoped(scope: RuleScope) -> bool:
+    """A scope of one tool of a connection, with or without its kind or an
+    own action of it: what a recipients condition may be on."""
+    return scope.connection is not None and scope.tool is not None and not scope.except_tools
+
+
+def _recipients_check(
+    digest: str,
+    rule: GuardrailRule,
+    cond: RuleCondition,
+    conn: ConnectionActions,
+    option: FieldOption | None,
+) -> RuleStatus | tuple[str, str]:
+    """A recipients condition's verdict on the rule's one tool: a final
+    status, or its "So prüft" sentence (module docstring)."""
+    scope = rule.scope
+    declared = conn.recipient_fields
+    paths = declared.get(scope.tool or "") if declared is not None else None
+    if paths is None:
+        if condition_loosens(cond, rule):
+            return _uncheckable(digest, "recipients_undeclared", tool=scope.tool)
+        if scope_actions(scope, conn):
+            return _HOW_UNDECLARED
+    elif option is not None and option.type == cond.type:
+        return _how(option, paths)
+    return _uncheckable(
+        digest, "field_not_offered", field=cond.field.model_dump(mode="json", exclude_none=True)
     )
 
 
@@ -324,6 +401,8 @@ def _check(
     records = bool(_record_conditions(rule))
     if records and not _one_tool(scope):
         return _uncheckable(digest, "record_scope_unsupported")
+    if any(c.field.source == "recipients" for c in rule.conditions) and not _tool_scoped(scope):
+        return _uncheckable(digest, "recipients_scope_unsupported")
     if is_text_only(rule):
         return RuleStatus(digest, "pending", {})
     if not catalog:
@@ -351,7 +430,12 @@ def _check(
             if cond.field.source == "record":
                 continue  # `_record_check`
             option = fields.get(field_key(cond.field))
-            if option is None or option.type != cond.type:
+            if cond.field.source == "recipients" and conn is not None:
+                said = _recipients_check(digest, rule, cond, conn, option)
+                if isinstance(said, RuleStatus):
+                    return said
+                de, en = said
+            elif option is None or option.type != cond.type:
                 if cond.field.source == "arg" and _listing_missing(scope, catalog):
                     undecided = True
                     continue
@@ -360,7 +444,8 @@ def _check(
                     "field_not_offered",
                     field=cond.field.model_dump(mode="json", exclude_none=True),
                 )
-            de, en = _how(option)
+            else:
+                de, en = _how(option)
             if de not in how_de:
                 how_de.append(de)
                 how_en.append(en)

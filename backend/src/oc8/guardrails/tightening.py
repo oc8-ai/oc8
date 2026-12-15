@@ -17,9 +17,11 @@ Sound, not complete: anything it cannot prove counts as looser.
   conditions or a limit, yields to conditions, or is scoped to an own
   action, and was confirmed is still there exactly (same `rule_hash`) --
   or only its thresholds moved to hold more calls, whether or not it is
-  still accepted. A rule of that kind that is new, or accepted since, must
-  not loosen: no condition whose `then` is milder than its own state or
-  `auto`, and no own-action rule that says `auto` (it would rank above the
+  still accepted. A domain set (`all_in_domains`) holds more calls with
+  fewer domains where it loosens and with more where it holds. A rule of
+  that kind that is new, or accepted since, must not loosen: no condition
+  whose `then` is milder than its own state or `auto`, and no own-action
+  rule that says `auto` (it would rank above the
   generic tool's row). Removing a confirmed own-action rule counts as
   looser too: its calls fall back to the generic tool's row, which may be
   milder. The static view leaves own-action rules out
@@ -176,11 +178,30 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
+def _domains_tightened(rule: GuardrailRule, was: Any, now: Any) -> bool:
+    """`now` is the same `all_in_domains` condition with a set that holds
+    more calls: fewer domains where a match loosens (every recipient must
+    be in them), more where it holds (any one recipient in them)."""
+    from oc8.guardrails.evaluate import condition_loosens
+
+    if was.model_dump(exclude={"value"}) != now.model_dump(exclude={"value"}):
+        return False
+    if not (isinstance(was.value, list) and isinstance(now.value, list)):
+        return False
+    before, after = set(was.value), set(now.value)
+    if condition_loosens(now, rule):
+        return after <= before
+    return now.then in ("approval", "never") and after >= before
+
+
 def _condition_tightened(rule: GuardrailRule, was: Any, now: Any) -> bool:
-    """`now` is `was` or the same tightening threshold with a stricter bound
-    (a lower `over`, a higher `under`)."""
+    """`now` is `was`, the same tightening threshold with a stricter bound
+    (a lower `over`, a higher `under`), or the same domain set changed to
+    hold more calls (`_domains_tightened`)."""
     if was == now:
         return True
+    if was.op == "all_in_domains":
+        return _domains_tightened(rule, was, now)
     direction = _STRICTER_BOUND.get(was.op)
     if (
         direction is None
@@ -252,12 +273,19 @@ def rules_loosenings(
             out.add(where(rule))
     # A new conditional rule, or one accepted since, judged on its own.
     was = {(r.id, rule_hash(r)): r for r in conf[0].rules}
+    was_by_id = {r.id: r for r in conf[0].rules}
     conf_own = {a.id for a in conf[0].own_actions}
     cur_own = {a.id for a in cur[0].own_actions}
     for rule in cur[0].rules:
         if not _conditional(rule) or not judged_rule(rule) or not rule.accepted:
             continue
         before = was.get((rule.id, rule_hash(rule)))
+        if before is None:
+            # A confirmed, accepted rule only made to hold more calls (a
+            # smaller loosening domain set) is no new loosening.
+            prior = was_by_id.get(rule.id)
+            if prior is not None and prior.accepted and _rule_tightened(prior, rule):
+                before = prior
         # A rule that dangled when confirmed held every call: new content now.
         ref = rule.scope.own_action
         regained = ref is not None and ref in cur_own and ref not in conf_own
