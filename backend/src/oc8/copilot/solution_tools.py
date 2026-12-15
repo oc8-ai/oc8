@@ -45,6 +45,7 @@ from oc8.copilot.solutions import (
     MAX_FLOW_STAGES,
     MAX_PAYLOAD_BYTES,
     SolutionInvalid,
+    agent_namer,
     create_solution_proposal,
     department_namer,
     may_view_flows,
@@ -400,6 +401,7 @@ async def check_flow_text(
         member=actor.member,
         extra_agents=declared,
         sees_department=sees_department,
+        sees_agent=agent_namer(db, authority, actor.scope, actor.member.id),
     )
     lines = [f"- {issue.code}: {issue.message}" for issue in issues]
     # Stricter than publishing, as propose_solution is: where a handoff goes

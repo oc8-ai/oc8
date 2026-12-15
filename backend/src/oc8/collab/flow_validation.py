@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.auth.principal import Principal
-from oc8.collab.flow_agent_stage import check_start_reach
+from oc8.collab.flow_agent_stage import SeesAgent, check_start_reach
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, parse_flow_spec
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
@@ -85,6 +85,7 @@ async def validate_flow_spec(
     member: m.OrgMember | None,
     extra_agents: Mapping[str, NewAgentDepartment] | None = None,
     sees_department: SeesDepartment | None = None,
+    sees_agent: SeesAgent | None = None,
 ) -> list[FlowIssue]:
     """Every reason `POST /flows` would refuse `spec` for `member` (the
     caller's live token in `principal`), before the name and version checks.
@@ -92,8 +93,8 @@ async def validate_flow_spec(
     agent will be created in: an existing one's id, or `newdept:<key>` for one
     the same solution creates. Empty when publishing would accept it.
     `sees_department` keeps a department's name out of the messages for a
-    caller who may not see it; without it every name is given, as publishing
-    always has."""
+    caller who may not see it, `sees_agent` an agent's likewise; without
+    them every name is given, as publishing always has."""
     declared = dict(extra_agents or {})
     data, stand_ins, issues = _swap_placeholders(spec, declared)
     try:
@@ -113,6 +114,7 @@ async def validate_flow_spec(
         },
         unknown=frozenset(stand_in for stand_in, key in stand_ins.items() if key not in declared),
         sees_department=sees_department,
+        sees_agent=sees_agent,
     )
     issues += await handoff_issues(db, parsed)
     return issues
@@ -263,13 +265,15 @@ async def agent_issues(
     new_agents: Mapping[uuid.UUID, tuple[str, NewAgentDepartment]] | None = None,
     unknown: frozenset[uuid.UUID] = frozenset(),
     sees_department: SeesDepartment | None = None,
+    sees_agent: SeesAgent | None = None,
 ) -> list[FlowIssue]:
     """One issue per agent of the spec's agent and for-each stages that
     `member` may not start, with the reason, at the first stage that runs it.
     Checked as such a stage is when it fires, with the caller's own live token
     role: fails closed. A stand-in of a placeholder (`new_agents`: key and
     department) needs the right to create agents in that department; one of
-    an undeclared placeholder (`unknown`) is already an issue."""
+    an undeclared placeholder (`unknown`) is already an issue. `sees_agent`
+    words an agent its reader may not see by its id, never its name."""
     new_agents = new_agents or {}
     first_stage: dict[uuid.UUID, str] = {}
     for stage in spec.stages:
@@ -288,7 +292,11 @@ async def agent_issues(
             )
         else:
             reasons = await check_start_reach(
-                db, member_id=member.id, agent_ids=[agent_id], token_role=principal.role
+                db,
+                member_id=member.id,
+                agent_ids=[agent_id],
+                token_role=principal.role,
+                sees_agent=sees_agent,
             )
         if reasons:
             issues.append(FlowIssue(AGENT_NOT_STARTABLE, stage_id, reasons[0], ref))

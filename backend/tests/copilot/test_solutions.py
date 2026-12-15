@@ -1047,3 +1047,75 @@ async def test_an_edited_flow_archived_since_refuses_the_flow(
         assert proposal.status == "draft"
         assert proposal.result["failedPart"] == "flow"
         assert await _agent_named(db, tenant, "Agent A") is None
+
+
+async def test_a_refusal_names_no_agent_the_proposer_may_not_see(
+    app_session: AppSessionFactory,
+) -> None:
+    """The lead sees only Buchhaltung's agents: a flow running an agent of
+    Entwicklung is refused by the agent's id, never its name. The admin, who
+    sees it, is not refused at all."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _grant(db, office, office.lead, RUN_START)
+        hidden = m.Agent(
+            tenant_id=tenant,
+            department_id=office.other_department_id,
+            name="Geheimprojekt",
+            status="idle",
+        )
+        db.add(hidden)
+        await db.flush()
+        await publish_version(db, hidden, origin="system")
+        payload = {
+            "summary": "Fremder Agent",
+            "flow": {"spec": _spec(office, _agent_stage("one", str(hidden.id)))},
+        }
+        with pytest.raises(SolutionInvalid) as caught:
+            await _propose(db, office, payload, seat=office.lead, role="member")
+        assert [(i.code, i.stage_id) for i in caught.value.issues] == [
+            ("agent_not_startable", "one")
+        ]
+        message = caught.value.issues[0].message
+        assert "Geheimprojekt" not in message
+        assert f"may not start the agent {hidden.id}" in message
+        assert (await _propose(db, office, payload)).status == "draft"
+
+
+async def test_apply_names_no_agent_the_applier_may_not_see(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply's flow issues are stored on the proposal (the card reads
+    them) and returned: an agent the applier may not see is worded by its
+    id. Every role holding flow:manage sees every standard department's
+    agents today, so the reader's view is narrowed here directly."""
+    from oc8.copilot import solutions
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        agent = await _existing_agent(db, office, "Geheimprojekt")
+        payload = {
+            "summary": "Bestehender Agent",
+            "flow": {"spec": _spec(office, _agent_stage("one", str(agent.id)))},
+        }
+        proposal = await _propose(db, office, payload)
+        agent.pause_reason = "person"
+        await db.flush()
+
+        def hidden(*_args: Any) -> Any:
+            async def sees(_agent: m.Agent) -> bool:
+                return False
+
+            return sees
+
+        monkeypatch.setattr(solutions, "agent_namer", hidden)
+        with pytest.raises(SolutionInvalid) as caught:
+            await _apply(db, office, proposal.id)
+        assert caught.value.code == "flow_invalid"
+        messages = " ".join(issue.message for issue in caught.value.issues)
+        assert f"The agent {agent.id} is paused" in messages
+        assert "Geheimprojekt" not in messages
+        assert "Geheimprojekt" not in json.dumps(proposal.result["issues"])
+        assert proposal.result["failedPart"] == "flow"

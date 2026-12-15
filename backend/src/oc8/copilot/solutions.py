@@ -71,6 +71,7 @@ from oc8.collab.flow_validation import (
     NEW_AGENT_PREFIX,
     NEW_DEPARTMENT_PREFIX,
     FlowIssue,
+    SeesAgent,
     SeesDepartment,
     handoff_department_issues,
     validate_flow_spec,
@@ -781,6 +782,32 @@ def department_namer(
     return sees
 
 
+def agent_namer(
+    db: AsyncSession, authority: Authority, scope: DepartmentScope, member_id: uuid.UUID
+) -> SeesAgent:
+    """Whose names a refusal may give the person behind the Copilot: the
+    agents the agent list shows them (`visible_agent` on their scope or
+    tenant-wide `agent:view`; one in a personal department only its owner or
+    tenant-wide `department:manage`), archived ones included. The rest are
+    worded by id."""
+    tenant_wide = tenant_wide_read(authority, perm(AGENT, VIEW))
+    manage_all = tenant_wide_read(authority, perm(DEPARTMENT, MANAGE))
+
+    async def sees(agent: m.Agent) -> bool:
+        found = await visible_agent(
+            db,
+            scope=scope,
+            tenant_wide=tenant_wide,
+            agent_id=agent.id,
+            member_id=member_id,
+            manage_all=manage_all,
+            include_archived=True,
+        )
+        return found is not None
+
+    return sees
+
+
 def may_view_flows(authority: Authority) -> bool:
     """`GET /flows`' own gate (`require_permission(flow:view)`): who may see
     flows -- list them, read one, propose an edit of one, see its diff."""
@@ -993,6 +1020,7 @@ async def check_solution(
             verdicts=verdicts,
             sees_flows=may_view_flows(authority),
             sees_department=department_namer(authority, scope, member.id),
+            sees_agent=agent_namer(db, authority, scope, member.id),
         )
         issues += flow_issues
         solution = replace(solution, flow=replace(solution.flow, base_semver=base))
@@ -1066,6 +1094,7 @@ async def _check_flow(
     verdicts: Mapping[str, Verdict],
     sees_flows: bool,
     sees_department: SeesDepartment,
+    sees_agent: SeesAgent,
 ) -> tuple[list[SolutionIssue], str | None]:
     """The flow dry run (`validate_flow_spec`) with the agent parts as its
     placeholders, and the flow it changes. That the person may not create a
@@ -1099,6 +1128,7 @@ async def _check_flow(
         member=member,
         extra_agents={agent.key: agent.department for agent in solution.agents},
         sees_department=sees_department,
+        sees_agent=sees_agent,
     )
     # Where a handoff goes must be able to receive it, like an approval's.
     found += await handoff_department_issues(
@@ -1572,6 +1602,7 @@ async def apply_solution(
                     member=member,
                     extra_agents=None,
                     sees_department=department_namer(authority, scope, member.id),
+                    sees_agent=agent_namer(db, authority, scope, member.id),
                 )
                 held = await _awaiting_hire(db, found, created_agents.values(), tenant_id=tenant_id)
                 if held:

@@ -468,7 +468,8 @@ async def test_check_flow_uses_the_members_own_start_reach(
     app_session: AppSessionFactory,
 ) -> None:
     """The employee may start no agent in Entwicklung: the same spec that is
-    fine for the admin is refused for them."""
+    fine for the admin is refused for them -- by the agent's id, since they
+    may not see the agent, never by its name."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
@@ -479,6 +480,8 @@ async def test_check_flow_uses_the_members_own_start_reach(
         )
         outcome = await _call(db, office, run, task, "check_flow", spec=spec)
         assert "agent_not_startable" in outcome.output, outcome.output
+        assert "Entwickler" not in outcome.output, outcome.output
+        assert f"may not start the agent {other.id}" in outcome.output, outcome.output
 
 
 @pytest.mark.asyncio
