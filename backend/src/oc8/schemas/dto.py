@@ -2324,6 +2324,9 @@ class TriggerEventDTO(CamelModel):
     #: to tell two events with the same tab name apart.
     source_label: str = ""
     source_label_translations: dict[str, str] = {}
+    #: Only a flow's trigger may listen on it (a finished-event); an agent's
+    #: trigger editor leaves it out.
+    flow_only: bool = False
 
 
 class TriggerDTO(CamelModel):
