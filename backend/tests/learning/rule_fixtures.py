@@ -16,6 +16,7 @@ from oc8 import models as m
 from oc8.agents.versioning import publish_version
 from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_principal, subject_uuid_for
+from tests.conftest import AppSessionFactory
 
 MAIL = {"enabled": True, "read": True, "modify": True}
 #: The compared value of a plain hold: the call's value in euros.
@@ -186,3 +187,60 @@ async def held_card(
     db.add(row)
     await db.flush()
     return row
+
+
+# -- pattern 3: a capa that declares its recipients ------------------------------------
+
+_CAPA = "mailcapa"
+SEND_FIELDS = ["to", "cc", "bcc"]
+
+
+async def configure(app_session: AppSessionFactory, o: Office, **config: Any) -> None:
+    """Set the connection's config keys (None removes one)."""
+    async with app_session(o.tenant) as db:
+        conn = await db.get(m.McpConnection, o.connection.id)
+        assert conn is not None
+        cfg = dict(conn.config or {})
+        for k, v in config.items():
+            if v is None:
+                cfg.pop(k, None)
+            else:
+                cfg[k] = v
+        conn.config = cfg
+
+
+async def mail_capa(
+    app_session: AppSessionFactory,
+    o: Office,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    declared: dict[str, list[str]] | None = None,
+) -> None:
+    """The connection made by a capa that declares the recipient fields of
+    `mail_draft` and `mail_send` (`recipient_fields`)."""
+    from oc8.capas import discovery
+
+    manifest = SimpleNamespace(
+        name="Mail",
+        scopes={"read": ["mail_read"], "modify": ["mail_draft", "mail_send", "mail_delete"]},
+        config={
+            "recipient_fields": declared
+            if declared is not None
+            else {"mail_draft": SEND_FIELDS, "mail_send": SEND_FIELDS}
+        },
+        tool_labels={},
+        guardrail_attributes=[],
+        selbststaendig_suggestions=(),
+    )
+    real = discovery.resolve_tool_pack_connection
+
+    def _resolve(plugin: str, key: str) -> Any:
+        return manifest if plugin == _CAPA else real(plugin, key)
+
+    monkeypatch.setattr(discovery, "resolve_tool_pack_connection", _resolve)
+    await configure(app_session, o, _plugin_name=_CAPA, _connection_key="mail")
+
+
+def to_domains(*domains: str) -> dict[str, Any]:
+    """A `held_card`'s keywords for a call to `domains`, compared on nothing."""
+    return {"recipients": {"domains": sorted(domains)}, "compared": {}}

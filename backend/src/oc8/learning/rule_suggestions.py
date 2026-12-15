@@ -68,9 +68,11 @@ card's term is: malformed is unclear). Declines count per pattern family: a
 declined "domains" row never blocks "always" or "up to", nor the reverse
 (`_declines`).
 
-The locks: the action's advisory lock, then the suggestion rows by guarded
-updates; the refresh never locks the agent row, which an accept takes
-before the suggestion row (`learned_rule._decidable`).
+The locks: the action's advisory lock (`lock_action`), then the suggestion
+rows by guarded updates; the refresh never locks the agent row. An accept or
+decline takes the agent row, then the same advisory lock, then the
+suggestion row (`learned_rule._decidable`), so it never interleaves with a
+refresh of its action.
 
 Every new suggestion is audited (`AUDIT_CREATED`, by the system), told to the
 agent's editors (`notify.announce_rule_suggestion`, once per window) and
@@ -116,6 +118,7 @@ from oc8.guardrails.catalog import (
     tool_harm,
     tool_tiers,
 )
+from oc8.guardrails.facts import _MAX_DEPTH
 from oc8.guardrails.learned_rule import (
     ActionKey,
     LearnedTier,
@@ -194,9 +197,11 @@ def _key_filter(model: type[m.RuleSignal] | type[m.RuleSuggestion], key: ActionK
     ]
 
 
-async def _lock(db: AsyncSession, key: ActionKey) -> None:
+async def lock_action(db: AsyncSession, key: ActionKey) -> None:
     """A transaction advisory lock on the action: refreshes of one action
-    run one after the other, each seeing the other's commit."""
+    run one after the other, each seeing the other's commit, and an accept
+    or decline (`learned_rule._decidable`, between the agent row and the
+    suggestion row) never interleaves with a refresh of its action."""
     raw = json.dumps([str(key.agent_id), key.connection, key.tool, key.own_action, key.tier])
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtext('rule-suggestion:' || :key))"),
@@ -340,16 +345,22 @@ async def catalog_tier(db: AsyncSession, agent: m.Agent, key: ActionKey) -> str 
     return str(action.tier) if action is not None else None
 
 
-async def catalog_offers_recipients(db: AsyncSession, agent: m.Agent, key: ActionKey) -> bool:
-    """Whether the action's catalog fields hold `RECIPIENTS_FIELD`: its capa
+def _offers(action: ActionEntry | None) -> bool:
+    """Whether the catalog entry's fields hold `RECIPIENTS_FIELD`: its capa
     declares a recipient path for the tool, the only place a domains rule
     ever loosens."""
-    _, action = await _catalog_entry(db, agent, key)
     return action is not None and RECIPIENTS_FIELD in action.fields
 
 
-#: How deep a tool's input schema is searched for a recipient-named field.
-_SCHEMA_DEPTH: Final = 8
+async def catalog_offers_recipients(db: AsyncSession, agent: m.Agent, key: ActionKey) -> bool:
+    """`_offers` for the action's catalog entry."""
+    _, action = await _catalog_entry(db, agent, key)
+    return _offers(action)
+
+
+#: How deep a tool's input schema is searched for a recipient-named field:
+#: as deep as a call's arguments are read (`facts._MAX_DEPTH`).
+_SCHEMA_DEPTH: Final = _MAX_DEPTH
 
 
 def _schema_names_recipient(schema: Any, depth: int = 0) -> bool:
@@ -431,7 +442,7 @@ async def _proposal(
         current, key, tool_tiers=tiers, locked=admin_rule_ids(current, admin_frame_of(dept))
     )
     conn, action = await _catalog_entry(db, agent, key)
-    offers = action is not None and RECIPIENTS_FIELD in action.fields
+    offers = _offers(action)
     context = DomainContext(
         excluded=frozenset(await internal_domains(db, tenant_id=tenant_id)),
         declined=await _declined_domains(db, key),
@@ -615,7 +626,7 @@ async def refresh_suggestion(
     if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
         return None
     now = now or dt.datetime.now(dt.UTC)
-    await _lock(db, key)
+    await lock_action(db, key)
     await db.refresh(agent, ["current_version_id"])
     published = await version_rules(db, agent, agent.current_version_id)
     if published is None:
@@ -781,6 +792,7 @@ __all__ = [
     "catalog_offers_recipients",
     "catalog_tier",
     "guarded_refresh",
+    "lock_action",
     "open_suggestions",
     "refresh_suggestion",
     "suggestion_key",
