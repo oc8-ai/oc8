@@ -65,6 +65,7 @@ export function useCopilotFlowDraft({
   draftId,
   flowId,
   savedLayout,
+  pinnedId = null,
   strip,
 }: {
   /** The `?draft=` param as the page opened. */
@@ -73,6 +74,9 @@ export function useCopilotFlowDraft({
   flowId: string | null;
   /** The flow's saved positions: an edit keeps its stages where they are. */
   savedLayout: Layout | null;
+  /** The edited flow's spec id: an edit keeps it, whatever the draft says
+   *  (it is read-only in the editor, and a publish must land on this flow). */
+  pinnedId?: string | null;
   /** Drop `?draft` from the address. */
   strip: () => void;
 }): { pending: boolean; incoming: IncomingDraft | null; notice: string | null } {
@@ -83,11 +87,16 @@ export function useCopilotFlowDraft({
   const data = query.data;
   const mismatch = !!data && (data.flowId ?? null) !== flowId;
   const [layout] = useState(savedLayout);
-  const draft = useMemo(
+  const read = useMemo(
     () => (data && !mismatch ? incomingFrom(data.spec, data.layout, layout) : null),
     [data, mismatch, layout],
   );
-  const unreadable = !!data && !mismatch && draft === null;
+  const unreadable = !!data && !mismatch && read === null;
+  const renamedFrom = read && pinnedId !== null && read.id !== pinnedId ? read.id : null;
+  const draft = useMemo(
+    () => (read && pinnedId !== null ? { ...read, id: pinnedId, name: pinnedId } : read),
+    [read, pinnedId],
+  );
   const incoming = useMemo<IncomingDraft | null>(
     () => (draft && data ? { draft, baseSemver: data.baseSemver ?? null } : null),
     [draft, data],
@@ -106,6 +115,11 @@ export function useCopilotFlowDraft({
     notice = t(
       "This Copilot draft is for another flow, so it was not opened.",
       "Dieser Copilot-Entwurf gehört zu einem anderen Flow und wurde nicht geöffnet.",
+    );
+  } else if (renamedFrom !== null) {
+    notice = t(
+      `The Copilot draft named this flow "${renamedFrom}"; it keeps its id "${pinnedId}".`,
+      `Der Copilot-Entwurf nannte diesen Flow „${renamedFrom}“; er behält seine ID „${pinnedId}“.`,
     );
   } else if (unreadable) {
     notice = t(

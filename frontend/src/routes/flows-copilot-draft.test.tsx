@@ -329,6 +329,33 @@ describe("a Copilot flow draft in the editor", () => {
     expect(screen.queryByText("The Copilot draft could not be opened.")).toBeNull();
   });
 
+  it("keeps the edited flow's id when the draft names another", async () => {
+    drafts.d8 = {
+      id: "d8",
+      spec: { ...editSpec, id: "renamed" },
+      flowId: "f1",
+      baseSemver: "1.0.0",
+    };
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v2",
+      flowId: "f1",
+      name: "offer",
+      semver: "1.0.1",
+    });
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" draftId="d8" />, { wrapper });
+    await screen.findByTestId("graph-stage-legal");
+    expect(
+      screen.getByText('The Copilot draft named this flow "renamed"; it keeps its id "offer".'),
+    ).toBeTruthy();
+    const publish = screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    fireEvent.click(publish);
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = vi.mocked(api.post).mock.calls[0][1] as { spec: { id: string } };
+    expect(body.spec.id).toBe("offer");
+  });
+
   it("opens no draft made for another flow", async () => {
     drafts.d5 = { id: "d5", spec: editSpec, flowId: "f2", baseSemver: "1.0.0" };
     const { EditFlowPage } = await import("./flows.$flowId.edit");

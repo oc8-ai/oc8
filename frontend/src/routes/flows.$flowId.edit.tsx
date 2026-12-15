@@ -72,12 +72,6 @@ function LoadedEditor({ flow, draftId }: { flow: FlowListDTO; draftId?: string }
       }),
     [navigate, flow.id],
   );
-  const copilot = useCopilotFlowDraft({
-    draftId,
-    flowId: flow.id,
-    savedLayout: flow.layout ?? null,
-    strip,
-  });
   const [dirty, setDirty] = useState(false);
   const [opened] = useState(() => {
     const initial = editorDraftFromSpec(flow.spec, flow.layout ?? null);
@@ -88,6 +82,13 @@ function LoadedEditor({ flow, draftId }: { flow: FlowListDTO; draftId?: string }
       semver: flow.semver,
       versionCount: flow.versionCount ?? 1,
     };
+  });
+  const copilot = useCopilotFlowDraft({
+    draftId,
+    flowId: flow.id,
+    savedLayout: flow.layout ?? null,
+    pinnedId: opened.initial.id,
+    strip,
   });
   if (draftKey === undefined || copilot.pending) {
     return <p className="text-sm text-muted-foreground">{t("Loading…", "Wird geladen…")}</p>;
