@@ -314,6 +314,59 @@ describe("a Copilot flow draft in the editor", () => {
     expect(lastBlocker().disabled).toBe(true);
   });
 
+  describe("whose agent stage's result fields", () => {
+    const withFields = (fields: unknown[]) => ({
+      ...newSpec,
+      stages: [
+        ...newSpec.stages,
+        {
+          id: "price",
+          kind: "agent",
+          title: "Price",
+          after: "review.completed",
+          agent: { agent_id: "a-1", instruction: "Price it", result_fields: fields },
+        },
+      ],
+    });
+
+    it.each([
+      ["with a description", [{ name: "x", type: "number", description: "The price" }]],
+      // The server accepts a field without one, and the Copilot may write it.
+      ["without a description", [{ name: "x", type: "number" }]],
+      ["with a description that is not text", [{ name: "x", type: "number", description: 5 }]],
+    ])("opens it %s", async (_name, fields) => {
+      drafts.d9 = { id: "d9", spec: withFields(fields) };
+      const { NewFlowPage } = await import("./flows.new");
+      render(<NewFlowPage draftId="d9" />, { wrapper });
+      expect(await screen.findByTestId("graph-stage-price")).toBeTruthy();
+      expect(screen.queryByText("The Copilot draft could not be opened.")).toBeNull();
+      await waitFor(() => expect(lastBlocker().disabled).toBe(false));
+    });
+  });
+
+  it("opens a published flow for edit whose result fields have no description", async () => {
+    const agentSpec = {
+      ...flowSpec,
+      stages: [
+        ...flowSpec.stages,
+        {
+          id: "price",
+          kind: "agent",
+          after: "finance.completed",
+          agent: { agent_id: "a-1", instruction: "Price it", result_fields: [{ name: "x" }] },
+        },
+      ],
+    };
+    const get = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) =>
+      path === "/flows" ? [{ ...flow, spec: agentSpec }] : get(path),
+    );
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" />, { wrapper });
+    expect(await screen.findByTestId("graph-stage-price")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Publish/ })).toBeTruthy();
+  });
+
   it("places the stages whose given position is junk", async () => {
     drafts.d7 = {
       id: "d7",

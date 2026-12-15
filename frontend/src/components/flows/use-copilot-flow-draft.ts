@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { buildFlowSpec, flowProblemList } from "@/components/flows/flow-draft";
 import type { Layout, Point } from "@/components/flows/flow-graph";
 import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { ApiError } from "@/lib/api";
@@ -47,7 +48,10 @@ export function finitePoints(layout: unknown): Layout {
 
 /** The draft as the editor opens it, or null when it is not a flow spec the
  *  editor can read (the server checks it, but the editor must not crash on
- *  what it is sent). */
+ *  what it is sent). The draft is also put through what the editor computes
+ *  from it as it renders (its problems and the spec it would publish): a
+ *  throw there happens outside any try, during render, and would leave a
+ *  blank page instead of the notice. */
 export function incomingFrom(
   spec: unknown,
   layout: unknown,
@@ -55,7 +59,10 @@ export function incomingFrom(
 ): EditorDraft | null {
   if (!isObject(spec) || !Array.isArray(spec.stages) || !spec.stages.every(isObject)) return null;
   try {
-    return editorDraftFromSpec(spec, { ...saved, ...finitePoints(layout) });
+    const draft = editorDraftFromSpec(spec, { ...saved, ...finitePoints(layout) });
+    flowProblemList(draft, (en) => en);
+    buildFlowSpec(draft, "0.0.0");
+    return draft;
   } catch {
     return null;
   }

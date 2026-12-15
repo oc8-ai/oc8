@@ -43,17 +43,33 @@ export function parseOptions(text: string): string[] {
 
 const MODELLED = ["name", "description", "type", "options", "item_fields"];
 
+const loose = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** Fields as the form edits them. Loaded fields come from specs and batches
+ *  the server accepts loosely (a field without `description`, say), so a
+ *  missing or non-string name or description reads as empty, not as a crash
+ *  later on. */
 export function toResultFieldDrafts(cols: ResultColumn[]): ResultFieldDraft[] {
   if (cols.length === 0) return [emptyResultField()];
-  return cols.map((c) => ({
-    name: c.name,
-    description: c.description,
-    type: c.type,
-    options: [...(c.options ?? [])],
-    optionsText: (c.options ?? []).join(", "),
-    itemFields: c.type === "list" ? toResultFieldDrafts(c.item_fields ?? []) : [],
-    extra: Object.fromEntries(Object.entries(c).filter(([k]) => !MODELLED.includes(k))),
-  }));
+  return cols.map((raw) => {
+    // A field that is not an object reads as a blank one (the server rejects it).
+    const c = (typeof raw === "object" && raw !== null ? raw : {}) as Partial<ResultColumn>;
+    // The server's default for a field without one.
+    const type = c.type ?? "string";
+    const options = Array.isArray(c.options) ? c.options.filter((o) => typeof o === "string") : [];
+    return {
+      name: loose(c.name),
+      description: loose(c.description),
+      type,
+      options,
+      optionsText: options.join(", "),
+      itemFields:
+        type === "list"
+          ? toResultFieldDrafts(Array.isArray(c.item_fields) ? c.item_fields : [])
+          : [],
+      extra: Object.fromEntries(Object.entries(c).filter(([k]) => !MODELLED.includes(k))),
+    };
+  });
 }
 
 export function toResultFields(drafts: ResultFieldDraft[]): ResultColumn[] {
@@ -61,13 +77,13 @@ export function toResultFields(drafts: ResultFieldDraft[]): ResultColumn[] {
     // What the form does not model goes first: the fields it does model win.
     const base = {
       ...d.extra,
-      name: d.name.trim(),
-      description: d.description.trim(),
+      name: loose(d.name).trim(),
+      description: loose(d.description).trim(),
       type: d.type,
     };
-    if (d.type === "list") return { ...base, item_fields: toResultFields(d.itemFields) };
+    if (d.type === "list") return { ...base, item_fields: toResultFields(d.itemFields ?? []) };
     if (d.type !== "choice") return base;
-    return { ...base, options: [...d.options] };
+    return { ...base, options: [...(d.options ?? [])] };
   });
 }
 
