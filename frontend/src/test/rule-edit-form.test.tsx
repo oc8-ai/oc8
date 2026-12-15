@@ -2,17 +2,21 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RuleEditForm } from "@/components/guardrails/rule-edit-form";
 import { LanguageProvider } from "@/lib/i18n";
-import type { GuardrailRule, RuleStatus } from "@/lib/guardrail-rules";
+import type { ConnectionActions, GuardrailRule, RuleStatus } from "@/lib/guardrail-rules";
 import { MAIL, ODOO, rule } from "./guardrail-fixtures";
 
-function renderForm(initial: GuardrailRule, status?: RuleStatus) {
+function renderForm(
+  initial: GuardrailRule,
+  status?: RuleStatus,
+  catalog: readonly ConnectionActions[] = [MAIL, ODOO],
+) {
   const onDone = vi.fn();
   const onCancel = vi.fn();
   render(
     <LanguageProvider>
       <RuleEditForm
         rule={initial}
-        catalog={[MAIL, ODOO]}
+        catalog={catalog}
         status={status}
         onDone={onDone}
         onCancel={onCancel}
@@ -211,6 +215,111 @@ describe("RuleEditForm", () => {
     renderForm(AMOUNT_RULE);
     fireEvent.click(screen.getByRole("button", { name: /weitere Bedingung/ }));
     expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
+  });
+});
+
+// -- every recipient ("Empfänger (alle)") -----------------------------------------
+
+const RECIPIENTS_FIELD = {
+  ref: { source: "recipients" as const },
+  label: "Empfänger (alle)",
+  type: "text" as const,
+  ops: ["all_in_domains" as const],
+};
+const MAIL_RECIPIENTS: ConnectionActions = {
+  ...MAIL,
+  actions: MAIL.actions.map((a) =>
+    a.tool === "mail_send" ? { ...a, fields: [...a.fields, RECIPIENTS_FIELD] } : a,
+  ),
+};
+const DOMAINS_RULE = rule({
+  id: "dom",
+  scope: { connection: "email", tool: "mail_send" },
+  state: null,
+  conditions: [
+    {
+      field: { source: "recipients" },
+      type: "text",
+      op: "all_in_domains",
+      value: ["kunde.de", "partner.de"],
+      then: "auto",
+    },
+  ],
+});
+
+function typeDomains(text: string) {
+  const row = screen.getByTestId("condition-row");
+  fireEvent.change(within(row).getByRole("textbox", { name: "Wert" }), {
+    target: { value: text },
+  });
+}
+
+describe("RuleEditForm, every recipient", () => {
+  beforeEach(() => {
+    window.localStorage.setItem("oc8-lang", "de");
+  });
+
+  it("offers every recipient on an action with recipients", async () => {
+    renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
+    open("Feld");
+    expect(options()).toContain("Empfänger (alle)");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    open("Vergleich");
+    expect(options()).toEqual(["jeder Empfänger bei"]);
+  });
+
+  it("shows the stored domains without @, with the hint", () => {
+    renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
+    const input = within(screen.getByTestId("condition-row")).getByRole("textbox", {
+      name: "Wert",
+    });
+    expect(input).toHaveValue("kunde.de, partner.de");
+    expect(input).toHaveAttribute("placeholder", "partner.de, kunde.de");
+    expect(screen.getByText("Nur genau diese Domains, keine Subdomains")).toBeInTheDocument();
+  });
+
+  it("keeps a stored domain rule as it is", () => {
+    const { onDone } = renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Fertig" }));
+    expect((onDone.mock.calls[0][0] as GuardrailRule).conditions).toEqual(DOMAINS_RULE.conditions);
+  });
+
+  it("saves the typed domains canonically", () => {
+    const { onDone } = renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
+    typeDomains("@Partner.de, kunde.de  partner.de.");
+    fireEvent.click(screen.getByRole("button", { name: "Fertig" }));
+    const done = onDone.mock.calls[0][0] as GuardrailRule;
+    expect(done.conditions).toEqual([
+      {
+        field: { source: "recipients" },
+        type: "text",
+        op: "all_in_domains",
+        value: ["partner.de", "kunde.de"],
+        then: "auto",
+      },
+    ]);
+    expect(done.understoodAs).toBe(
+      "Mail senden (E-Mail): wenn jeder Empfänger bei @partner.de oder @kunde.de ist: selbstständig",
+    );
+  });
+
+  it("refuses a full address as a domain", () => {
+    renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
+    typeDomains("a@b.de");
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
+    typeDomains("kunde.de, a@b.de");
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
+    typeDomains(" , ");
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
+  });
+
+  it("refuses more than 50 domains", () => {
+    renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
+    typeDomains(Array.from({ length: 51 }, (_, i) => `d${i}.de`).join(", "));
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
+    typeDomains(Array.from({ length: 50 }, (_, i) => `d${i}.de`).join(", "));
+    expect(screen.getByRole("button", { name: "Fertig" })).toBeEnabled();
   });
 });
 

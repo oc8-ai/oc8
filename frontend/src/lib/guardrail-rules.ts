@@ -28,7 +28,8 @@ export type Op =
   | "not_one_of"
   | "before"
   | "after"
-  | "within_days";
+  | "within_days"
+  | "all_in_domains";
 export type RuleCheck = "pending" | "checkable" | "uncheckable";
 
 /** How a record field is read before a call (`CheckPath`): call `readTool`
@@ -48,9 +49,11 @@ export interface CheckPath {
 }
 
 /** Where a condition's value comes from (`FieldRef`). Only the keys that are
- *  set; the API may send the others as null. */
+ *  set; the API may send the others as null. `recipients` is every
+ *  recipient of the call, compared by domain (`all_in_domains`): it carries
+ *  no path or key. */
 export interface FieldRef {
-  source: "arg" | "capa" | "record";
+  source: "arg" | "capa" | "record" | "recipients";
   path?: string | null;
   key?: string | null;
   checkPath?: CheckPath | null;
@@ -276,7 +279,7 @@ export const STATE_RANK: Record<State, number> = { auto: 0, approval: 1, never: 
  *  (`model.OPS_BY_TYPE`). */
 export const OPS_BY_TYPE: Record<FieldType, readonly Op[]> = {
   number: ["gt", "gte", "lt", "lte", "between", "eq", "neq"],
-  text: ["eq", "neq", "ends_with", "contains", "one_of", "not_one_of"],
+  text: ["eq", "neq", "ends_with", "contains", "one_of", "not_one_of", "all_in_domains"],
   choice: ["eq", "neq", "one_of", "not_one_of"],
   date: ["before", "after", "between", "within_days"],
   boolean: ["eq", "neq"],
@@ -325,10 +328,15 @@ export function opLabel(op: Op, t: T): string {
       return t("after", "nach");
     case "within_days":
       return t("within … days", "innerhalb von … Tagen");
+    case "all_in_domains":
+      return t("every recipient at", "jeder Empfänger bei");
   }
 }
 
-/** The arg fields that carry recipients (`instant._RECIPIENT_PATHS`). */
+/** The arg names the instant parser reads as recipients
+ *  (`recipients.RECIPIENT_PATHS`). Where a capa's tool really carries its
+ *  recipients is the capa's own declaration (`recipient_fields`), which only
+ *  the server reads: it offers "Empfänger (alle)" on exactly those tools. */
 export const RECIPIENT_PATHS: ReadonlySet<string> = new Set([
   "to",
   "recipient",
@@ -353,15 +361,33 @@ export function loosens(then: State | null | undefined, ruleState: State | null)
   return then === "auto" || (ruleState !== null && STATE_RANK[then] < STATE_RANK[ruleState]);
 }
 
+/** The most domains one domain condition may list (`recipients.MAX_DOMAINS`). */
+export const MAX_DOMAINS = 50;
+
+const LDH_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const DOMAIN = new RegExp(`^${LDH_LABEL}(?:\\.${LDH_LABEL})+$`);
+
+/** `raw` as a bare, comparable domain (one leading `@` and one trailing dot
+ *  dropped, A-Z lowercased), or null when it is not a domain of at least two
+ *  LDH labels (`recipients.canonical_domain`). */
+export function canonicalDomain(raw: string): string | null {
+  let d = raw.trim().replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (d.startsWith("@")) d = d.slice(1);
+  if (d.endsWith(".")) d = d.slice(0, -1);
+  return DOMAIN.test(d) ? d : null;
+}
+
 /** The comparisons the form offers for `field` in a condition whose match
  *  says `then` on a rule whose base state is `ruleState`: `UI_OPS_BY_TYPE`,
  *  never `contains` where a match would loosen the rule on an address (any
- *  address with the text in it would pass). */
+ *  address with the text in it would pass). Every recipient has its one
+ *  comparison, `all_in_domains`. */
 export function offeredOps(
   field: FieldOption,
   then: State | null | undefined,
   ruleState: State | null,
 ): Op[] {
+  if (field.ref.source === "recipients") return ["all_in_domains"];
   const ops = [...UI_OPS_BY_TYPE[field.type]];
   if (isAddressField(field) && loosens(then ?? ruleState, ruleState)) {
     return ops.filter((op) => op !== "contains");
@@ -402,6 +428,7 @@ export function scopeActions(scope: RuleScope, conn: ConnectionActions): ActionE
 export function fieldKey(ref: FieldRef): string {
   if (ref.source === "arg") return `arg\u0000${ref.path ?? ""}`;
   if (ref.source === "capa") return `capa\u0000${ref.key ?? ""}`;
+  if (ref.source === "recipients") return "recipients\u0000";
   return `record\u0000${JSON.stringify(canonical(keyedCheckPath(ref.checkPath)))}`;
 }
 
@@ -415,6 +442,13 @@ function keyedCheckPath(cp: CheckPath | null | undefined): Record<string, unknow
     if (v == null || Object.keys(v).length === 0) delete out[k];
   }
   return out;
+}
+
+/** Whether `scope` is one tool of a connection, with or without its kind
+ *  or an own action of it (`status._tool_scoped`): what a recipients
+ *  condition may be on. */
+export function isToolScoped(scope: RuleScope): boolean {
+  return scope.connection != null && scope.tool != null && (scope.exceptTools ?? []).length === 0;
 }
 
 /** Whether `scope` is exactly one action: one tool, or one own action
@@ -435,6 +469,8 @@ function offered(scope: RuleScope, conn: ConnectionActions): Map<string, FieldOp
   }
   for (const action of scopeActions(scope, conn)) {
     for (const option of action.fields) {
+      // Every recipient is one tool's declared paths only.
+      if (option.ref.source === "recipients" && scope.tool == null) continue;
       const key = fieldKey(option.ref);
       if (!out.has(key)) out.set(key, option);
     }
@@ -566,6 +602,18 @@ export function scopeWithin(
 const VALUE_EUR = "value_eur";
 
 function how(option: FieldOption): [string, string] {
+  if (option.ref.source === "recipients") {
+    // `status._how_recipients` without the declared paths, which only the
+    // server reads: its status names them.
+    return [
+      "Jeder Empfänger aus dem Aufruf (An, Cc, Bcc), jede Adresse einzeln. Adressen in " +
+        "Text oder Betreff zählen nicht als Empfänger; eine Adresse in einem anderen Feld " +
+        "macht den Aufruf unklar",
+      "Every recipient of the call (to, cc, bcc), each address on its own. Addresses in " +
+        "the body or subject don't count as recipients; an address in any other field " +
+        "makes the call unclear",
+    ];
+  }
   if (option.ref.source === "arg") {
     return [`Feld '${option.label}' aus dem Aufruf`, `Field '${option.label}' from the call`];
   }
@@ -663,6 +711,9 @@ export function checkRule(
   const records = rule.conditions.filter((c) => c.field.source === "record");
   if (records.length > 0 && !isOneTool(scope)) {
     return { check: "uncheckable", detail: { reason: "record_scope_unsupported" } };
+  }
+  if (rule.conditions.some((c) => c.field.source === "recipients") && !isToolScoped(scope)) {
+    return { check: "uncheckable", detail: { reason: "recipients_scope_unsupported" } };
   }
   if (isTextOnly(rule)) return { check: "pending", detail: {} };
   if (catalog.length === 0) return { check: "pending", detail: { reason: "catalog_unknown" } };
@@ -886,6 +937,26 @@ export function euro(value: unknown, de: boolean): string {
   return `€${text}`;
 }
 
+/** An `all_in_domains` condition (`instant._domains_text`): its domains
+ *  with `@`, in rule order. A loosening one needs every recipient in them;
+ *  a holding one any one, or a subdomain, so it says that. */
+function domainsText(cond: RuleCondition, ruleState: State | null, de: boolean): string {
+  const domains = Array.isArray(cond.value)
+    ? cond.value.map((d) => `@${String(d)}`)
+    : [String(cond.value)];
+  const last = de ? " oder " : " or ";
+  const listed =
+    domains.length > 1
+      ? domains.slice(0, -1).join(", ") + last + domains[domains.length - 1]
+      : domains.join("");
+  if (loosens(cond.then, ruleState)) {
+    return de ? `jeder Empfänger bei ${listed} ist` : `every recipient is at ${listed}`;
+  }
+  return de
+    ? `ein Empfänger bei ${listed} ist (auch Subdomains)`
+    : `any recipient is at ${listed} (subdomains too)`;
+}
+
 function conditionValue(cond: RuleCondition, de: boolean): string {
   const isEuro = cond.field.source === "capa" && cond.field.key === VALUE_EUR;
   const one = (v: unknown) => (isEuro ? euro(v, de) : String(v));
@@ -944,14 +1015,18 @@ export function understoodAs(
     const states = de ? STATE_DE : STATE_EN;
     const parts: string[] = [];
     for (const cond of rule.conditions) {
+      const then = cond.then ?? rule.state;
+      const said = then != null ? states[then] : de ? "wie bisher" : "as before";
+      if (cond.op === "all_in_domains") {
+        parts.push(`${de ? "wenn" : "if"} ${domainsText(cond, rule.state, de)}: ${said}`);
+        continue;
+      }
       const label =
         labels.get(fieldKey(cond.field)) ??
         cond.field.path ??
         cond.field.key ??
         cond.field.checkPath?.field ??
         "?";
-      const then = cond.then ?? rule.state;
-      const said = then != null ? states[then] : de ? "wie bisher" : "as before";
       parts.push(`${de ? "wenn" : "if"} ${label} ${conditionValue(cond, de)}: ${said}`);
     }
     if (rule.limit != null) {

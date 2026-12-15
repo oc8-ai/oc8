@@ -3587,6 +3587,9 @@ msgstr ""
 msgid "Every minute"
 msgstr ""
 
+msgid "every recipient at"
+msgstr ""
+
 msgid "Every save is kept — nothing is pruned."
 msgstr ""
 
@@ -5951,6 +5954,9 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr ""
 
+msgid "Only exactly these domains, no subdomains"
+msgstr ""
+
 msgid "Only for me"
 msgstr ""
 
@@ -6225,6 +6231,9 @@ msgid "Pages"
 msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partner.de, kunde.de"
 msgstr ""
 
 msgid "Passed"
