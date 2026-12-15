@@ -149,7 +149,11 @@ the learning signal (`recipient_read`); it keeps domains, never addresses.
   rule written for `partner.de` does not open `mail.partner.de`. Tightening:
   matches when any recipient is at, or below, one of the domains (the same as
   `ends_with "@dom"`). Doubt (an unclear recipient, no recipient, an
-  unreadable value) never loosens.
+  unreadable value, more than `MAX_DOMAINS` recipient domains in one call)
+  never loosens.
+- **Interpreter.** The rule interpreter puts into a loosening domain set
+  (`evaluate.condition_loosens`) only domains the person named in the text;
+  an unnamed internal domain is taken only into a tightening one.
 - **Parity.** A held card carries the term `guardrail["recipients"]`; the
   engine, `/tool`, the held re-run and the gateway read the declared fields
   through the same `declared_recipient_fields`. `test_guardrail_runtime_parity`
@@ -465,13 +469,15 @@ committing at once leave one open row. A suggestion is `open`, `accepted`,
     any tool whose capa declares no `recipient_fields`.
   - **Precedence:** up to > domains > always. Declines are per pattern: a
     declined domains suggestion never blocks the others, and a declined or
-    removed domain is never proposed again. No "always" is offered on a
+    removed domain is never proposed again. Declining a union declines only
+    its new domains, not the accepted ones it kept. No "always" is offered on a
     recipient-bearing action (`DomainContext.recipient_bearing`): a declared
     non-empty `recipient_fields`, or an undeclared tool whose schema has a
     recipient-named field, or an outward key on a cold listing.
   - **Union:** after an accept, a later suggestion proposes the learned
     rule's accepted domains (minus any now in R, declined, free mail or
-    internal) plus the new ones, and is offered only when at least one is new.
+    internal) plus the new ones, and is offered only when at least one is new
+    and the union lists at most `recipients.MAX_DOMAINS` (50) domains.
 - **Declines:** a declined suggestion is kept with its pattern and bound
   (`rule_patterns.blocked`) and not offered again, except an "up to" whose
   bound differs from the declined one by at least `REOFFER_FACTOR` (2).
@@ -564,8 +570,9 @@ tool's class is re-read at accept; a changed class supersedes the row as
 config (not a list) counts as deleting. A cold listing refuses a domains
 suggestion on an irreversible-send tool whatever the tier. A malformed
 `recipient_fields` table is ignored with a warning, so every tool is
-undeclared and nothing loosens. A signal that is both domains and unclear
-is dropped from pattern 3.
+undeclared and nothing loosens. A signal that carries both domains and
+`unclear` counts for no domain as an approval, and as a rejection it blocks
+pattern 3.
 
 The write is its own path, not a save (`parse_for_save` refuses `learned`),
 with the save's checks: a converted, readable working copy, no other rule

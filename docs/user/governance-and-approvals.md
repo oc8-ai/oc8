@@ -240,9 +240,9 @@ by itself**: it changes nothing until someone who may edit the agent clicks
   (irreversible send) domain suggestions are still offered, but you confirm a
   stronger tick, **Der Agent schickt E-Mails an diese Domains dann ohne
   Rückfrage — das kann nicht zurückgeholt werden.**, and the rule then
-  carries the risk acknowledgement. "Immer erlauben" and "bis X" are never
-  offered on such tools, and nothing is ever suggested for a tool that
-  deletes.
+  carries the risk acknowledgement. The suggestions "selbstständig" and
+  "bis X" are never offered on such tools, and nothing is ever suggested for
+  a tool that deletes.
 - **Where it appears:** as a banner **💡 Vorschlag aus deinen Freigaben** in
   **Was darf er?** on the agent's page, and on the approval card (in the
   chat and in the approvals inbox) right after a decision, in place of
