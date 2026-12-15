@@ -46,6 +46,7 @@ from oc8.copilot.solutions import (
     MAX_PAYLOAD_BYTES,
     SolutionInvalid,
     create_solution_proposal,
+    department_namer,
     may_view_flows,
 )
 from oc8.copilot.tools import uuid_or_none
@@ -390,12 +391,15 @@ async def check_flow_text(
         )
     if _too_large(spec):
         return f"ERROR: the spec is larger than {MAX_PAYLOAD_BYTES} bytes; simplify it"
+    authority = await authority_for_member(db, actor.member, token_role=token_role)
+    sees_department = department_namer(authority, actor.scope, actor.member.id)
     issues = await validate_flow_spec(
         db,
         spec,
         principal=_principal(actor, tenant_id, token_role),
         member=actor.member,
         extra_agents=declared,
+        sees_department=sees_department,
     )
     lines = [f"- {issue.code}: {issue.message}" for issue in issues]
     # Stricter than publishing, as propose_solution is: where a handoff goes
@@ -403,7 +407,9 @@ async def check_flow_text(
     lines += [
         f"- {issue.code}: stage '{issue.stage_id}': {issue.message} "
         "(propose_solution refuses a handoff to a missing, archived or personal department)"
-        for issue in await handoff_department_issues(db, spec, tenant_id)
+        for issue in await handoff_department_issues(
+            db, spec, tenant_id, sees_department=sees_department
+        )
     ]
     stages = spec.get("stages")
     if isinstance(stages, list) and len(stages) > MAX_FLOW_STAGES:

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import copy
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -59,6 +59,12 @@ _AGENT_BODIES = ("agent", "for_each")
 NewAgentDepartment = uuid.UUID | str
 
 
+#: Whether the caller may read a department's name. Publishing (a
+#: `flow:manage` holder) names every department; the Copilot names only what
+#: the person behind it may see, and words the rest by id.
+SeesDepartment = Callable[[m.Department], bool]
+
+
 @dataclass(frozen=True)
 class FlowIssue:
     """One reason publishing would refuse a spec. `ref` is what the issue is
@@ -78,19 +84,25 @@ async def validate_flow_spec(
     principal: Principal,
     member: m.OrgMember | None,
     extra_agents: Mapping[str, NewAgentDepartment] | None = None,
+    sees_department: SeesDepartment | None = None,
 ) -> list[FlowIssue]:
     """Every reason `POST /flows` would refuse `spec` for `member` (the
     caller's live token in `principal`), before the name and version checks.
     `extra_agents` maps placeholder keys (`new:<key>`) to the department the
     agent will be created in: an existing one's id, or `newdept:<key>` for one
-    the same solution creates. Empty when publishing would accept it."""
+    the same solution creates. Empty when publishing would accept it.
+    `sees_department` keeps a department's name out of the messages for a
+    caller who may not see it; without it every name is given, as publishing
+    always has."""
     declared = dict(extra_agents or {})
     data, stand_ins, issues = _swap_placeholders(spec, declared)
     try:
         parsed = parse_flow_spec(data, publishing=True)
     except FlowSpecError as exc:
         return [*issues, FlowIssue(INVALID_SPEC, None, _parse_message(exc, stand_ins))]
-    issues += await department_issues(db, parsed, principal.tenant_id)
+    issues += await department_issues(
+        db, parsed, principal.tenant_id, sees_department=sees_department
+    )
     issues += await agent_issues(
         db,
         parsed,
@@ -100,6 +112,7 @@ async def validate_flow_spec(
             stand_in: (key, declared[key]) for stand_in, key in stand_ins.items() if key in declared
         },
         unknown=frozenset(stand_in for stand_in, key in stand_ins.items() if key not in declared),
+        sees_department=sees_department,
     )
     issues += await handoff_issues(db, parsed)
     return issues
@@ -157,7 +170,11 @@ def _parse_message(exc: FlowSpecError, stand_ins: Mapping[uuid.UUID, str]) -> st
 
 
 async def department_issues(
-    db: AsyncSession, spec: FlowSpec, tenant_id: uuid.UUID
+    db: AsyncSession,
+    spec: FlowSpec,
+    tenant_id: uuid.UUID,
+    *,
+    sees_department: SeesDepartment | None = None,
 ) -> list[FlowIssue]:
     """An approval stage asking a department that does not exist, was
     archived, or is somebody's personal department."""
@@ -166,14 +183,18 @@ async def department_issues(
         if stage.approval is None:
             continue
         dept_id = stage.approval.department_id
-        reason = await _department_refusal(db, dept_id, tenant_id)
+        reason = await _department_refusal(db, dept_id, tenant_id, sees_department)
         if reason is not None:
             issues.append(FlowIssue(DEPARTMENT_UNUSABLE, stage.id, reason, str(dept_id)))
     return issues
 
 
 async def handoff_department_issues(
-    db: AsyncSession, spec: Mapping[str, Any], tenant_id: uuid.UUID
+    db: AsyncSession,
+    spec: Mapping[str, Any],
+    tenant_id: uuid.UUID,
+    *,
+    sees_department: SeesDepartment | None = None,
 ) -> list[FlowIssue]:
     """A handoff stage handing to a department that does not exist, was
     archived, or is somebody's personal department -- the approval
@@ -191,7 +212,7 @@ async def handoff_department_issues(
             dept_id = uuid.UUID(str(handoff.get("to_department_id")))
         except ValueError:
             continue
-        reason = await _department_refusal(db, dept_id, tenant_id)
+        reason = await _department_refusal(db, dept_id, tenant_id, sees_department)
         if reason is not None:
             stage_id = stage.get("id")
             issues.append(
@@ -206,10 +227,15 @@ async def handoff_department_issues(
 
 
 async def _department_refusal(
-    db: AsyncSession, dept_id: uuid.UUID, tenant_id: uuid.UUID
+    db: AsyncSession,
+    dept_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    sees_department: SeesDepartment | None = None,
 ) -> str | None:
     """Why a flow cannot use the department `dept_id`: it does not exist in
-    the tenant, was archived, or is somebody's personal department."""
+    the tenant, was archived, or is somebody's personal department -- by
+    name, unless `sees_department` says the caller may not see it (a
+    personal department's name is usually a person's)."""
     department = (
         await db.execute(
             select(m.Department).where(
@@ -219,10 +245,12 @@ async def _department_refusal(
     ).scalar_one_or_none()
     if department is None:
         return f"The department {dept_id} does not exist"
+    named = sees_department is None or sees_department(department)
+    which = f"'{department.name}'" if named else str(dept_id)
     if department.deleted_at is not None:
-        return f"The department '{department.name}' was archived"
+        return f"The department {which} was archived"
     if department.kind == DEPARTMENT_KIND_PERSONAL:
-        return f"The department '{department.name}' is a personal department"
+        return f"The department {which} is a personal department"
     return None
 
 
@@ -234,6 +262,7 @@ async def agent_issues(
     member: m.OrgMember | None,
     new_agents: Mapping[uuid.UUID, tuple[str, NewAgentDepartment]] | None = None,
     unknown: frozenset[uuid.UUID] = frozenset(),
+    sees_department: SeesDepartment | None = None,
 ) -> list[FlowIssue]:
     """One issue per agent of the spec's agent and for-each stages that
     `member` may not start, with the reason, at the first stage that runs it.
@@ -254,7 +283,9 @@ async def agent_issues(
         if member is None:
             reasons = ["Only a member may run agents in a flow"]
         elif placeholder is not None:
-            reasons = await _new_agent_refusal(db, member, principal, ref, placeholder[1])
+            reasons = await _new_agent_refusal(
+                db, member, principal, ref, placeholder[1], sees_department
+            )
         else:
             reasons = await check_start_reach(
                 db, member_id=member.id, agent_ids=[agent_id], token_role=principal.role
@@ -270,6 +301,7 @@ async def _new_agent_refusal(
     principal: Principal,
     ref: str,
     department: NewAgentDepartment,
+    sees_department: SeesDepartment | None = None,
 ) -> list[str]:
     """Why `member` may not create the agent `ref` where it goes: a department
     that is not usable, or the builder's own agent-write rule on the member's
@@ -281,7 +313,7 @@ async def _new_agent_refusal(
 
     department_id: uuid.UUID | None = None
     if isinstance(department, uuid.UUID):
-        reason = await _department_refusal(db, department, principal.tenant_id)
+        reason = await _department_refusal(db, department, principal.tenant_id, sees_department)
         if reason is not None:
             return [f"The agent '{ref}' cannot be created there: {reason}"]
         department_id = department

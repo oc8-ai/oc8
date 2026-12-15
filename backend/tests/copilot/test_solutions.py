@@ -899,3 +899,43 @@ async def test_a_handoff_to_an_unusable_department_is_refused(
         assert (
             await db.execute(select(func.count()).select_from(CopilotProposal))
         ).scalar_one() == 0
+
+
+async def test_a_refusal_names_no_department_the_proposer_may_not_see(
+    app_session: AppSessionFactory,
+) -> None:
+    """A personal department's name is usually a person's: a lead seated in
+    Buchhaltung alone, handing off to somebody else's personal department, is
+    refused by the department's id, never its name."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        personal = m.Department(
+            tenant_id=tenant,
+            name="Erika Mustermann",
+            kind="personal",
+            owner_member_id=office.employee.member_id,
+            frame={"closed": True},
+        )
+        db.add(personal)
+        type_name = f"deal.{uuid.uuid4().hex[:6]}"
+        db.add(m.HandoffType(tenant_id=tenant, name=type_name, payload_schema={}))
+        await db.flush()
+        stage = {
+            "id": "send",
+            "kind": "handoff",
+            "handoff": {"type": type_name, "to_department_id": str(personal.id)},
+        }
+        payload = {"summary": "Übergabe", "flow": {"spec": _spec(office, stage)}}
+        with pytest.raises(SolutionInvalid) as caught:
+            await _propose(db, office, payload, seat=office.lead, role="member")
+        messages = " ".join(issue.message for issue in caught.value.issues)
+        assert "handoff_department_unusable" in messages
+        assert "Erika Mustermann" not in messages
+        assert f"The department {personal.id} is a personal department" in messages
+        # Who may manage departments tenant-wide reads the name, as on publish.
+        with pytest.raises(SolutionInvalid) as named:
+            await _propose(db, office, payload)
+        assert "'Erika Mustermann' is a personal department" in " ".join(
+            issue.message for issue in named.value.issues
+        )
