@@ -129,7 +129,8 @@ def render(
     agent trigger's event is (`events.sources.event_block`), labelled with
     its path: one block per value, so no value can close another's. `fence`
     False writes them plain, for a person's card (`uses_outside` tells the
-    caller to mark it).
+    caller to mark it). The fences are part of the result, so a caller's
+    length limit counts them: each adds about 110 characters.
     """
     shadow = {REPEAT_PLACEHOLDER: overlay} if overlay is not None else None
 
