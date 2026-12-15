@@ -10,8 +10,12 @@ from typing import Any
 import pytest
 
 from oc8.learning.rule_patterns import (
+    NO_DOMAINS,
+    PATTERN3_MIN_APPROVALS,
+    PATTERN3_WINDOW,
     VALUE_EUR_FIELD,
     Declined,
+    DomainContext,
     Evidence,
     Proposal,
     RaiseTarget,
@@ -365,3 +369,189 @@ def test_a_non_finite_approval_is_ignored(bad: str) -> None:
 def test_a_non_finite_rejection_suggests_nothing() -> None:
     assert _find([*_valued(100, 200, 300), _sig("rejected", "NaN")]) is None
     assert _find([*_valued(100, 200, 300), _sig("rejected", "Infinity")]) is None
+
+
+# -- pattern 3: recipient domains ----------------------------------------------
+
+
+def _s(
+    decision: str,
+    *domains: str,
+    days: float = 1,
+    hold: str = "plain",
+    unclear: bool = False,
+    by: uuid.UUID = ME,
+) -> Signal:
+    return Signal(
+        decision=decision,  # type: ignore[arg-type]
+        hold=hold,  # type: ignore[arg-type]
+        decided_by=by,
+        decided_at=NOW - dt.timedelta(days=days),
+        domains=tuple(sorted(domains)) or None,
+        unclear=unclear,
+    )
+
+
+def _to(n: int, *domains: str, days: float = 1, **kw: Any) -> list[Signal]:
+    return [_s("approved", *domains, days=days + i * 0.01, **kw) for i in range(n)]
+
+
+def _dom(signals: list[Signal], ctx: DomainContext = NO_DOMAINS) -> Proposal | None:
+    return find_pattern(signals, now=NOW, targets={}, domains=ctx)
+
+
+def _domains(*domains: str) -> Proposal:
+    ev = Evidence(5, 0, None, None, {}, {d: 5 for d in domains})
+    return Proposal("domains", None, None, None, ev, domains=domains)
+
+
+def test_the_pattern_3_defaults() -> None:
+    assert PATTERN3_MIN_APPROVALS == 5
+    assert dt.timedelta(days=30) == PATTERN3_WINDOW
+
+
+def test_five_approvals_to_a_domain_suggest_it() -> None:
+    p = _dom(_to(5, "partner.de", by=ANNA))
+    assert p is not None
+    assert p.pattern == "domains"
+    assert p.bound is None and p.field is None and p.target is None
+    assert p.domains == ("partner.de",)
+    assert p.accepted == ()
+    assert dict(p.evidence.domains) == {"partner.de": 5}
+    assert p.evidence.approved == 5 and p.evidence.rejected == 0
+    assert dict(p.evidence.approvers) == {str(ANNA): 5}
+
+
+def test_four_are_not_enough() -> None:
+    assert _dom(_to(4, "partner.de")) is None
+
+
+def test_a_domain_approval_older_than_30_days_does_not_count() -> None:
+    assert _dom([*_to(4, "partner.de"), _s("approved", "partner.de", days=31)]) is None
+    p = _dom([*_to(4, "partner.de"), _s("approved", "partner.de", days=30)])
+    assert p is not None and p.domains == ("partner.de",)
+
+
+def test_several_domains_each_on_their_own() -> None:
+    p = _dom([*_to(5, "partner.de"), *_to(5, "kunde.de"), *_to(4, "other.de")])
+    assert p is not None
+    assert p.domains == ("kunde.de", "partner.de")
+    assert dict(p.evidence.domains) == {"kunde.de": 5, "partner.de": 5}
+    assert p.evidence.approved == 10
+
+
+def test_a_mixed_approval_counts_for_each_of_its_domains() -> None:
+    p = _dom(_to(5, "partner.de", "kunde.de"))
+    assert p is not None
+    assert p.domains == ("kunde.de", "partner.de")
+    assert p.evidence.approved == 5
+
+
+def test_a_rejection_excludes_its_domains() -> None:
+    assert _dom([*_to(5, "partner.de"), _s("rejected", "partner.de", "evil.de")]) is None
+    sigs = [*_to(3, "kunde.de"), *_to(2, "kunde.de", "evil.de"), _s("rejected", "evil.de")]
+    assert _dom(sigs) is None
+
+
+def test_a_rejection_outside_the_window_does_not_exclude() -> None:
+    p = _dom([*_to(5, "partner.de"), _s("rejected", "partner.de", days=31)])
+    assert p is not None and p.domains == ("partner.de",)
+
+
+def test_an_approval_with_a_rejected_domain_counts_for_none() -> None:
+    assert _dom([*_to(5, "kunde.de", "evil.de"), _s("rejected", "evil.de")]) is None
+
+
+def test_an_unclear_rejection_blocks_pattern_3() -> None:
+    assert _dom([*_to(5, "partner.de"), _s("rejected", unclear=True)]) is None
+
+
+def test_a_rejection_without_recipients_blocks_pattern_3() -> None:
+    assert _dom([*_to(5, "partner.de"), _s("rejected")]) is None
+
+
+def test_unclear_approvals_do_not_count() -> None:
+    assert _dom([*_to(4, "partner.de"), _s("approved", unclear=True)]) is None
+    assert _dom(_to(5, unclear=True)) is None
+
+
+def test_condition_holds_do_not_count_as_approvals() -> None:
+    assert _dom(_to(5, "partner.de", hold="condition")) is None
+
+
+def test_free_mail_and_internal_domains_are_never_proposed() -> None:
+    sigs = [*_to(5, "gmail.com"), *_to(5, "firma.de")]
+    assert _dom(sigs, DomainContext(excluded=frozenset({"firma.de"}))) is None
+
+
+def test_declined_domains_are_never_proposed_again() -> None:
+    ctx = DomainContext(declined=frozenset({"partner.de"}))
+    assert _dom(_to(5, "partner.de"), ctx) is None
+    p = _dom([*_to(5, "partner.de"), *_to(5, "kunde.de")], ctx)
+    assert p is not None and p.domains == ("kunde.de",)
+
+
+def test_the_union_keeps_the_accepted_domains() -> None:
+    p = _dom(_to(5, "kunde.de"), DomainContext(accepted=frozenset({"partner.de"})))
+    assert p is not None
+    assert p.domains == ("kunde.de", "partner.de")
+    assert p.accepted == ("partner.de",)
+    assert dict(p.evidence.domains) == {"kunde.de": 5}
+
+
+def test_no_suggestion_without_a_new_domain() -> None:
+    ctx = DomainContext(accepted=frozenset({"partner.de"}))
+    assert _dom(_to(5, "partner.de"), ctx) is None
+    assert _dom([], ctx) is None
+
+
+def test_an_accepted_domain_with_a_rejection_leaves_the_union() -> None:
+    ctx = DomainContext(accepted=frozenset({"partner.de"}))
+    p = _dom([_s("rejected", "partner.de", "evil.de"), *_to(5, "kunde.de")], ctx)
+    assert p is not None
+    assert p.domains == ("kunde.de",)
+    assert p.accepted == ()
+
+
+def test_up_to_wins_over_domains() -> None:
+    p = _dom([*_valued(100, 200, 300), *_to(5, "partner.de")])
+    assert p is not None and p.pattern == "up_to"
+
+
+def test_domains_win_over_always() -> None:
+    p = _dom(_to(5, "partner.de"))
+    assert p is not None and p.pattern == "domains"
+
+
+def test_a_recipient_bearing_action_never_gets_always() -> None:
+    assert _dom([*_plain(4), _s("approved", unclear=True)]) is None
+
+
+def test_the_catalog_marks_an_action_recipient_bearing_without_signal_terms() -> None:
+    assert _dom(_plain(5), DomainContext(recipient_bearing=True)) is None
+
+
+def test_a_declined_always_does_not_block_domains() -> None:
+    assert blocked(_domains("partner.de"), [Declined("always", None)]) is False
+    assert blocked(_domains("partner.de"), [Declined("up_to", Decimal(1900))]) is False
+
+
+def test_a_declined_domains_does_not_block_always_or_up_to() -> None:
+    assert blocked(_always(), [Declined("domains", None)]) is False
+    assert blocked(_up_to(1900), [Declined("domains", None)]) is False
+
+
+def test_stage_3_patterns_are_unchanged_without_domains() -> None:
+    p = _dom(_plain(5))
+    assert p is not None and p.pattern == "always" and p.domains == ()
+    p = _dom(_valued(1200, 1500, 1940))
+    assert p is not None and p.pattern == "up_to" and p.bound == Decimal("1900")
+
+
+def test_domains_only_never_suggests_up_to_or_always() -> None:
+    assert _dom([*_valued(100, 200, 300), *_plain(5)], DomainContext(domains_only=True)) is None
+
+
+def test_domains_only_still_finds_domains() -> None:
+    p = _dom([*_to(5, "partner.de"), *_valued(100, 200, 300)], DomainContext(domains_only=True))
+    assert p is not None and p.pattern == "domains" and p.domains == ("partner.de",)

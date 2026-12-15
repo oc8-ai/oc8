@@ -19,9 +19,8 @@ from oc8.guardrails.catalog import (
     tool_harm,
     tool_tiers,
 )
+from oc8.learning.rule_patterns import Pattern
 from tests.conftest import AppSessionFactory
-
-pytestmark = pytest.mark.asyncio
 
 SCOPES = {"read": ["mail_read"], "modify": ["mail_draft", "mail_send", "mail_delete"]}
 
@@ -304,7 +303,7 @@ async def test_the_config_alone_classes_a_tool_with_a_cold_listing(
 
 
 @pytest.mark.parametrize("pattern", ["always", "up_to"])
-def test_always_and_up_to_keep_refusing_every_irreversible_tool(pattern: str) -> None:
+def test_always_and_up_to_keep_refusing_every_irreversible_tool(pattern: Pattern) -> None:
     assert refuses_suggestion(
         frozenset({"outward"}), "irreversible_send", tier="outward", pattern=pattern
     )
@@ -323,7 +322,7 @@ def test_always_and_up_to_keep_refusing_every_irreversible_tool(pattern: str) ->
     ],
 )
 def test_always_and_up_to_keep_todays_gate(
-    pattern: str, tiers: frozenset[str], harm: ToolHarm, tier: str
+    pattern: Pattern, tiers: frozenset[str], harm: ToolHarm, tier: str
 ) -> None:
     today = tiers_refuse_suggestion(tiers, tier=tier) or harm != "none"
     assert refuses_suggestion(tiers, harm, tier=tier, pattern=pattern) == today

@@ -88,6 +88,7 @@ from oc8.guardrails.model import (
     RuleScope,
     State,
 )
+from oc8.learning.rule_patterns import Pattern
 
 if TYPE_CHECKING:
     from oc8.guardrails.record_source import RecordLookupSpec
@@ -617,8 +618,6 @@ async def deletes_or_irreversible(
 
 #: What a tool can do that cannot be taken back (`tool_harm`).
 ToolHarm = Literal["none", "irreversible_send", "irreversible", "deletes"]
-#: The patterns a learned suggestion can have (`learning.rule_patterns`).
-SuggestionPattern = Literal["always", "up_to", "domains"]
 
 
 def _named(cfg: Mapping[str, Any], key: str, tool: str) -> bool:
@@ -665,7 +664,7 @@ async def tool_harm(
 
 
 def refuses_suggestion(
-    tiers: frozenset[str], harm: ToolHarm, *, tier: str, pattern: SuggestionPattern
+    tiers: frozenset[str], harm: ToolHarm, *, tier: str, pattern: Pattern
 ) -> bool:
     """Whether no suggestion of `pattern` may be made (or counted) on a tool
     with `tool_tiers` `tiers` and `tool_harm` `harm`, for a key at `tier`.

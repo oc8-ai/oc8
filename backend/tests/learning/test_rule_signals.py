@@ -34,8 +34,6 @@ from tests.learning.rule_fixtures import (
     warm_listing,
 )
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest.fixture(autouse=True)
 def _jobs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Jobs]:
