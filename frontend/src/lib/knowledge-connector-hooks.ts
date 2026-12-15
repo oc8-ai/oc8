@@ -358,6 +358,53 @@ export function useIngestionJob(jobId: string | null) {
   return query;
 }
 
+// One sync or access sweep in a source's or base's run log (GET
+// /knowledge/sources/{id}/runs, /knowledge/bases/{id}/runs).
+export interface SyncRun {
+  id: string;
+  dataSourceId: string;
+  dataSourceName: string;
+  // null for an access sweep: it covers every base the source feeds.
+  kbId: string | null;
+  kbName: string | null;
+  kind: "sync" | "access_sweep";
+  // null on a run from before the log recorded it (0.74.0).
+  trigger: "scheduled" | "manual" | "access_sweep" | null;
+  status: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  counts: Record<string, number>;
+  error: string | null;
+}
+
+export interface SyncRunPage {
+  items: SyncRun[];
+  totalCount: number;
+  // When the content schedule (and the access sweep) fires next, in UTC.
+  nextRunAt: string | null;
+  nextAccessSweepAt: string | null;
+}
+
+export type SyncRunScope = { sourceId: string } | { kbId: string };
+
+// The newest `limit` runs; "Load more" asks for a larger limit, as the agent
+// activity feed does. Polls while a run is still queued or running.
+export function useSyncRuns(scope: SyncRunScope, limit: number) {
+  const path =
+    "sourceId" in scope
+      ? `/knowledge/sources/${scope.sourceId}/runs`
+      : `/knowledge/bases/${scope.kbId}/runs`;
+  return useQuery({
+    queryKey: ["knowledge", "runs", path, limit] as const,
+    queryFn: () => api.get<SyncRunPage>(`${path}?limit=${limit}&offset=0`),
+    placeholderData: (previous) => previous,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((run) => !JOB_TERMINAL_STATUSES.has(run.status)) ? 5000 : false,
+  });
+}
+
 export function usePreviewSource() {
   return useMutation({
     mutationFn: (sourceId: string) =>
