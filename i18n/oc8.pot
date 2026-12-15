@@ -227,6 +227,9 @@ msgstr ""
 msgid "1 rule was not saved"
 msgstr ""
 
+msgid "1 stage"
+msgstr ""
+
 msgid "1 to 10; later stages can read them"
 msgstr ""
 
@@ -351,6 +354,9 @@ msgid "A message for after the answer is text only. Remove the attachments, or s
 msgstr ""
 
 msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
+msgstr ""
+
+msgid "A new agent of the flow still waits for its hiring approval; publish the flow once it is approved."
 msgstr ""
 
 msgid "A newer shipped version is available"
@@ -614,10 +620,19 @@ msgstr ""
 msgid "Add…"
 msgstr ""
 
+msgid "Added stages"
+msgstr ""
+
 msgid "Additional trigger"
 msgstr ""
 
 msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
+msgstr ""
+
+msgid "Adds a skill"
+msgstr ""
+
+msgid "Adds a trigger"
 msgstr ""
 
 msgid "Admin"
@@ -899,6 +914,9 @@ msgstr ""
 msgid "An agent is waiting for your decision."
 msgstr ""
 
+msgid "An agent was created without its email trigger: pick its mailbox in the agent's tool settings, then add the trigger on the agent's page."
+msgstr ""
+
 msgid "An answer is sent as text only. Remove the attachments, or send them after answering."
 msgstr ""
 
@@ -939,6 +957,9 @@ msgid "Another automatic start"
 msgstr ""
 
 msgid "another condition"
+msgstr ""
+
+msgid "another department"
 msgstr ""
 
 msgid "Another rule now covers this action."
@@ -1643,6 +1664,9 @@ msgstr ""
 msgid "Change limit"
 msgstr ""
 
+msgid "Change of a flow"
+msgstr ""
+
 msgid "Change password"
 msgstr ""
 
@@ -1655,10 +1679,22 @@ msgstr ""
 msgid "Changed"
 msgstr ""
 
+msgid "Changed rules"
+msgstr ""
+
 msgid "Changed something in {connection}"
 msgstr ""
 
+msgid "Changed stages"
+msgstr ""
+
+msgid "Changed systems"
+msgstr ""
+
 msgid "Changed: {what}"
+msgstr ""
+
+msgid "Changes"
 msgstr ""
 
 msgid "Changes are waiting for your confirmation. Nothing below applies until you confirm it."
@@ -2118,6 +2154,12 @@ msgid "Copied"
 msgstr ""
 
 msgid "Copilot"
+msgstr ""
+
+msgid "Copilot draft"
+msgstr ""
+
+msgid "Copilot draft or your unsaved changes?"
 msgstr ""
 
 msgid "Copilot on behalf of"
@@ -2720,6 +2762,9 @@ msgstr ""
 msgid "Create role"
 msgstr ""
 
+msgid "Create selected"
+msgstr ""
+
 msgid "Create task"
 msgstr ""
 
@@ -2739,6 +2784,9 @@ msgid "Create webhook URL"
 msgstr ""
 
 msgid "Created"
+msgstr ""
+
+msgid "Created agents"
 msgstr ""
 
 msgid "Created record"
@@ -3848,6 +3896,9 @@ msgstr ""
 msgid "Follows the title until you change it here"
 msgstr ""
 
+msgid "For each"
+msgstr ""
+
 msgid "For each item"
 msgstr ""
 
@@ -4392,6 +4443,9 @@ msgid "Items start data field"
 msgstr ""
 
 msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
+msgid "Its email trigger needs a login first: the agent is created without it, then you pick its mailbox and add the trigger."
 msgstr ""
 
 msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
@@ -5024,6 +5078,9 @@ msgstr ""
 msgid "My personal department"
 msgstr ""
 
+msgid "My unsaved changes"
+msgstr ""
+
 msgid "My work"
 msgstr ""
 
@@ -5108,6 +5165,9 @@ msgstr ""
 msgid "New agent schedules run in this timezone unless they name another."
 msgstr ""
 
+msgid "New agents"
+msgstr ""
+
 msgid "New agents, including ones hired from templates, will no longer get these limits, and agents still running without rules of their own lose them at once. Agents with their own rules keep them."
 msgstr ""
 
@@ -5138,6 +5198,9 @@ msgstr ""
 msgid "New department"
 msgstr ""
 
+msgid "New departments"
+msgstr ""
+
 msgid "New email"
 msgstr ""
 
@@ -5157,6 +5220,9 @@ msgid "New key"
 msgstr ""
 
 msgid "New limit"
+msgstr ""
+
+msgid "New mission"
 msgstr ""
 
 msgid "New model"
@@ -5648,6 +5714,9 @@ msgstr ""
 msgid "None of the logins this assistant needs is available in your organisation."
 msgstr ""
 
+msgid "None of the selected parts can be created."
+msgstr ""
+
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
@@ -6035,6 +6104,9 @@ msgstr ""
 msgid "Open batch"
 msgstr ""
 
+msgid "Open flow in editor"
+msgstr ""
+
 msgid "Open full view"
 msgstr ""
 
@@ -6144,6 +6216,9 @@ msgid "other"
 msgstr ""
 
 msgid "Other answer"
+msgstr ""
+
+msgid "Other model"
 msgstr ""
 
 msgid "others"
@@ -6956,6 +7031,9 @@ msgstr ""
 msgid "Removed account, please choose again"
 msgstr ""
 
+msgid "Removed stages"
+msgstr ""
+
 msgid "Removing a grant is not yet supported"
 msgstr ""
 
@@ -7302,6 +7380,9 @@ msgid "saved"
 msgstr ""
 
 msgid "Saved"
+msgstr ""
+
+msgid "Saved as a draft: needs someone who may publish it"
 msgstr ""
 
 msgid "Saved as a personal approval – this action already has a rule"
@@ -7931,6 +8012,12 @@ msgstr ""
 msgid "Soft-delete this person. They leave the users list and cannot sign in."
 msgstr ""
 
+msgid "Solution"
+msgstr ""
+
+msgid "Solution proposal"
+msgstr ""
+
 msgid "Some tools are turned off for this department"
 msgstr ""
 
@@ -7944,6 +8031,9 @@ msgid "Somebody holds this role. Choose where they go first."
 msgstr ""
 
 msgid "Someone else has decided already."
+msgstr ""
+
+msgid "Someone published a newer version of this flow since. Check the draft in the editor before you publish it."
 msgstr ""
 
 msgid "something"
@@ -8615,6 +8705,9 @@ msgstr ""
 msgid "the connection refused the read"
 msgstr ""
 
+msgid "The Copilot draft could not be opened."
+msgstr ""
+
 msgid "The copilot is still answering. Try again when it's done."
 msgstr ""
 
@@ -8697,6 +8790,9 @@ msgid "The file is larger than 5 MB."
 msgstr ""
 
 msgid "The flow"
+msgstr ""
+
+msgid "the flow would not pass publishing."
 msgstr ""
 
 msgid "The flow's stages as a diagram"
@@ -8904,6 +9000,9 @@ msgid "The setting could not be saved. Please try again."
 msgstr ""
 
 msgid "The skill needs a system this agent does not have. Add the system or leave the skill out."
+msgstr ""
+
+msgid "The solution was not created. Try again."
 msgstr ""
 
 msgid "The source did not answer. Try again."
@@ -9140,6 +9239,9 @@ msgstr ""
 msgid "This browser kept changes you had not published yet."
 msgstr ""
 
+msgid "This browser kept changes you had not published yet. Open which one?"
+msgstr ""
+
 msgid "This call can change data in the API."
 msgstr ""
 
@@ -9180,6 +9282,12 @@ msgid "This connection's base URL contains a login. Delete this connection and c
 msgstr ""
 
 msgid "This connector can't be allowed from here."
+msgstr ""
+
+msgid "This Copilot draft is for another flow, so it was not opened."
+msgstr ""
+
+msgid "This Copilot draft is gone or expired."
 msgstr ""
 
 msgid "This could not be confirmed: {reason}"
@@ -9375,6 +9483,9 @@ msgid "This sends one real request to the API with the login you entered."
 msgstr ""
 
 msgid "This skill has no published version yet, so there is nothing to assign."
+msgstr ""
+
+msgid "This solution was already applied."
 msgstr ""
 
 msgid "This source can't be browsed — pin it as a whole."
@@ -10196,6 +10307,9 @@ msgstr ""
 msgid "What came back"
 msgstr ""
 
+msgid "What changes"
+msgstr ""
+
 msgid "What do you want to be notified about?"
 msgstr ""
 
@@ -10341,6 +10455,9 @@ msgid "Why this change, for whoever reads the history"
 msgstr ""
 
 msgid "Why:"
+msgstr ""
+
+msgid "Will wait for hiring approval before it can work."
 msgstr ""
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
@@ -10509,6 +10626,9 @@ msgid "You don't have access to these settings."
 msgstr ""
 
 msgid "You don't have permission to view this content."
+msgstr ""
+
+msgid "You have no access to this Copilot draft."
 msgstr ""
 
 msgid "You have no access to this dashboard"
