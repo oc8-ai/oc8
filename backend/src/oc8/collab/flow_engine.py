@@ -207,6 +207,10 @@ async def end_run(
     )
     if ending and status in FINISHED:
         await _notify_finished(db, run, spec)
+        # A flow trigger listening on this flow starts once this commits.
+        from oc8.collab.flow_finished import fire_after_flow_run_commit
+
+        await fire_after_flow_run_commit(db, run)
 
 
 def _ending_stage(run: m.FlowRun, spec: FlowSpec | None) -> str | None:

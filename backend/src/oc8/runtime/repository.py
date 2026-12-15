@@ -99,7 +99,9 @@ def _delete_state_after_commit(
     event.listen(session.sync_session, "after_commit", _after_commit, once=True)
 
 
-def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) -> None:
+def _record_after_commit(
+    session: AsyncSession, run: AgentRun, dst: RunState, *, finished: bool = False
+) -> None:
     """Once a run's transition is committed, hand it to whatever waits on it.
     Best-effort; housekeeping catches up on a miss.
 
@@ -108,33 +110,49 @@ def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) ->
     - A flow agent stage's run, ended only: the flow settles the stage. A run
       waiting for a person has not ended the stage
       (`collab.flow_agent_stage.sweep_flow_agent_stages` backs it).
+    - `finished` (the caller asked `flow_finished.agent_run_listened`): an
+      ended run a flow trigger listens on fires `agent_run.finished`, never
+      inside this transaction (`collab.flow_finished.sweep_finished_triggers`
+      backs it).
     """
     from sqlalchemy import event
 
     from oc8.batches.context import batch_of
     from oc8.collab.flow_context import flow_stage_of
 
+    targets: list[str] = []
     if batch_of(run.context) is not None:
-        target = "batch"
+        targets.append("batch")
     elif dst in TERMINAL and flow_stage_of(run.context) is not None:
-        target = "flow"
-    else:
+        targets.append("flow")
+    if finished and dst in TERMINAL:
+        targets.append("finished")
+    if not targets:
         return
     tenant_id, run_id = run.tenant_id, run.id
 
     def _after_commit(_session: object) -> None:
-        try:
-            if target == "batch":
-                from oc8.batches import driver
+        for target in targets:
+            try:
+                if target == "batch":
+                    from oc8.batches import driver
 
-                driver.schedule_record(tenant_id=tenant_id, run_id=run_id)
-            else:
-                from oc8.collab import flow_agent_stage
+                    driver.schedule_record(tenant_id=tenant_id, run_id=run_id)
+                elif target == "flow":
+                    from oc8.collab import flow_agent_stage
 
-                flow_agent_stage.schedule_record(tenant_id=tenant_id, run_id=run_id)
-        except RuntimeError:
-            # No running event loop (a synchronous commit): the sweep records it.
-            logger.warning("run %s: could not schedule recording its %s", run_id, target)
+                    flow_agent_stage.schedule_record(tenant_id=tenant_id, run_id=run_id)
+                else:
+                    from oc8.collab import flow_finished
+
+                    flow_finished.schedule_fire(
+                        tenant_id=tenant_id,
+                        event_type=flow_finished.AGENT_RUN_FINISHED,
+                        run_id=run_id,
+                    )
+            except RuntimeError:
+                # No running event loop (a synchronous commit): the sweep does it.
+                logger.warning("run %s: could not schedule recording its %s", run_id, target)
 
     event.listen(session.sync_session, "after_commit", _after_commit, once=True)
 
@@ -273,7 +291,10 @@ class RunRepository:
             )
         )
         if dst in TERMINAL or dst in (RunState.WAITING_FOR_APPROVAL, RunState.WAITING_FOR_INPUT):
-            _record_after_commit(self._s, run, dst)
+            from oc8.collab.flow_finished import agent_run_listened
+
+            finished = dst in TERMINAL and await agent_run_listened(self._s, run)
+            _record_after_commit(self._s, run, dst, finished=finished)
         if dst in TERMINAL:
             # Whatever records this run was working, it is no longer working
             # them. Released HERE because this is the single funnel every run

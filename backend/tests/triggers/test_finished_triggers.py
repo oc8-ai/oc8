@@ -1,0 +1,546 @@
+"""Finished-events: `core/agent_run.finished` and `core/flow_run.finished`
+start a flow once another run ends. They are fed by an after-commit hook on
+the run's ending and backed by a housekeeping sweep over the recorded endings,
+both made exactly-once by the flow run's `trigger_key`."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from typing import Any
+
+import pytest
+from sqlalchemy import select, text, update
+
+from oc8 import models as m
+from oc8.agent.rehearsal import REHEARSAL_SOURCE
+from oc8.automation.catalogue import list_automation_events
+from oc8.batches.context import BATCH_SOURCE
+from oc8.collab import flow_agent_stage, flow_finished
+from oc8.collab.flow_context import FLOW_SOURCE, TRIGGER_DEPTH_KEY, stage_state
+from oc8.collab.flow_engine import cancel_flow_run, end_run
+from oc8.collab.flow_finished import (
+    AGENT_RUN_FINISHED,
+    FLOW_RUN_FINISHED,
+    TEXT_LIMIT,
+    finished_config_refusal,
+)
+from oc8.collab.flow_triggers import MAX_TRIGGER_DEPTH, TOO_DEEP
+from oc8.runtime.repository import RunRepository
+from oc8.runtime.states import RunState
+from oc8.triggers.service import InvalidTriggerConfig, add_flow_trigger, create_trigger
+from tests.collab.test_flow_agent_stage import _agent_stage, _spec, _starter
+from tests.conftest import AppSessionFactory
+from tests.factories import _make_agent
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+
+# ------------------------------------------------------------------ helpers
+
+
+async def _flow(db: Any, agent: m.Agent, name: str = "Deals") -> m.Flow:
+    """A published flow whose one stage `rate` runs `agent`."""
+    flow = m.Flow(tenant_id=agent.tenant_id, name=f"{name} {uuid.uuid4().hex[:6]}")
+    db.add(flow)
+    await db.flush()
+    version = m.FlowVersion(
+        tenant_id=agent.tenant_id,
+        flow_id=flow.id,
+        semver="1.0.0",
+        spec=_spec(agent.department_id, _agent_stage("rate", agent.id)),
+        artifact_hash=b"\x00" * 32,
+    )
+    db.add(version)
+    await db.flush()
+    flow.current_version_id = version.id
+    return flow
+
+
+def _trigger_row(
+    agent: m.Agent, member: m.OrgMember, flow: m.Flow, event_type: str, **config: Any
+) -> m.Trigger:
+    return m.Trigger(
+        tenant_id=agent.tenant_id,
+        flow_id=flow.id,
+        kind="event",
+        event_source="core",
+        event_type=event_type,
+        created_by_member_id=member.id,
+        event_config=config,
+    )
+
+
+async def _setup(
+    app_session: AppSessionFactory, event_type: str = AGENT_RUN_FINISHED, **config: Any
+) -> tuple[m.Agent, m.OrgMember, m.Flow, m.Flow, m.Trigger]:
+    """Agent X, a member who may run it, flow A (runs X) with a trigger on
+    `event_type`, and flow B (also runs X) to finish runs of. By default the
+    trigger listens on X's finished runs; for `flow_run.finished` on B's."""
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        target = await _flow(db, agent, "Target")
+        source = await _flow(db, agent, "Source")
+        if event_type == AGENT_RUN_FINISHED:
+            config = {"source_agent_id": str(agent.id), **config}
+        else:
+            config = {"source_flow_id": str(source.id), **config}
+        trigger = _trigger_row(agent, member, target, event_type, **config)
+        await add_flow_trigger(db, trigger)
+    return agent, member, target, source, trigger
+
+
+async def _rebind(db: Any, tenant_id: uuid.UUID) -> None:
+    await db.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant_id)})
+
+
+async def _settle() -> None:
+    for _ in range(3):
+        await flow_finished.wait_idle()
+        await flow_agent_stage.wait_idle()
+
+
+async def _agent_run(
+    app_session: AppSessionFactory,
+    agent: m.Agent,
+    *,
+    source: str = "manual",
+    end: RunState = RunState.DONE,
+    **context: Any,
+) -> m.AgentRun:
+    """A run of `agent` from `source`, taken to `end` through the repository
+    (each step committed, as the executor does)."""
+    async with app_session(agent.tenant_id) as db:
+        repo = RunRepository(db)
+        run = await repo.create(
+            tenant_id=agent.tenant_id, agent_id=agent.id, context=context, source=source
+        )
+        await db.commit()
+        await _rebind(db, agent.tenant_id)
+        for state in (RunState.RUNNING, end):
+            await repo.transition(run, state)
+            await db.commit()
+            await _rebind(db, agent.tenant_id)
+    await _settle()
+    return run
+
+
+async def _flow_run(
+    app_session: AppSessionFactory,
+    flow: m.Flow,
+    status: str = "completed",
+    **context: Any,
+) -> m.FlowRun:
+    """A run of `flow` that ends `status` through the engine's `end_run`
+    (`cancelled`: through a cancel)."""
+    async with app_session(flow.tenant_id) as db:
+        live = await db.get(m.Flow, flow.id)
+        assert live is not None and live.current_version_id is not None
+        run = m.FlowRun(
+            tenant_id=flow.tenant_id,
+            flow_version_id=live.current_version_id,
+            status="running",
+            context=context,
+        )
+        db.add(run)
+        await db.commit()
+        await _rebind(db, flow.tenant_id)
+        if status == "cancelled":
+            await cancel_flow_run(db, run)
+        else:
+            await end_run(db, run, status)
+    await _settle()
+    return run
+
+
+async def _started(app_session: AppSessionFactory, trigger: m.Trigger) -> list[m.FlowRun]:
+    async with app_session(trigger.tenant_id) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.FlowRun)
+                    .where(m.FlowRun.started_by_trigger_id == trigger.id)
+                    .order_by(m.FlowRun.created_at)
+                )
+            ).scalars()
+        )
+
+
+async def _sweep(app_session: AppSessionFactory, tenant_id: uuid.UUID, **kwargs: Any) -> int:
+    later = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=5)
+    async with app_session(tenant_id) as db:
+        fired = await flow_finished.sweep_finished_triggers(
+            db, tenant_id, now=kwargs.get("now", later)
+        )
+    await _settle()
+    return fired
+
+
+def _lose_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process dies between the commit and the hook: nothing is spawned."""
+    monkeypatch.setattr(flow_finished, "_spawn", lambda coro: coro.close())
+
+
+# ------------------------------------------------------------------ catalogue
+
+
+async def test_the_catalogue_lists_both_finished_events_with_their_settings() -> None:
+    events = {(e.source, e.type): e for e in list_automation_events()}
+    agent = events[("core", AGENT_RUN_FINISHED)]
+    flow = events[("core", FLOW_RUN_FINISHED)]
+    assert [f.key for f in agent.config] == ["source_agent_id", "outcome"]
+    assert [f.key for f in flow.config] == ["source_flow_id", "status", "condition"]
+    assert agent.flow_only and flow.flow_only
+    assert dict(agent.config[1].options).keys() == {"any", "completed", "failed"}
+    assert dict(flow.config[1].options).keys() == {"any", "completed", "failed", "rejected"}
+
+
+# ------------------------------------------------------------------ config
+
+
+async def test_config_refusals() -> None:
+    flow_id = uuid.uuid4()
+    other = str(uuid.uuid4())
+
+    def agent(**config: Any) -> str | None:
+        return finished_config_refusal(AGENT_RUN_FINISHED, config, flow_id=flow_id)
+
+    def flow(**config: Any) -> str | None:
+        return finished_config_refusal(FLOW_RUN_FINISHED, config, flow_id=flow_id)
+
+    assert agent(source_agent_id=other) is None
+    assert agent(source_agent_id=other, outcome="failed") is None
+    assert agent()
+    assert agent(source_agent_id="nope")
+    assert agent(source_agent_id=other, outcome="rejected")
+    assert agent(source_agent_id=other, condition="$.a == 1")
+    assert flow(source_flow_id=other, status="rejected") is None
+    assert flow(source_flow_id=other, condition="$.score > 3") is None
+    for bad in ("$.score", "$.score >> 3", "score > 3", "$.a == two words", "$.a == $.b"):
+        assert flow(source_flow_id=other, condition=bad)
+    # A flow never triggers itself.
+    assert flow(source_flow_id=str(flow_id))
+    # Start data rides along; anything else is refused.
+    assert agent(source_agent_id=other, startData={"fixed": {"a": 1}}) is None
+    assert agent(source_agent_id=other, colour="red")
+
+
+async def test_saving_refuses_a_flow_that_triggers_itself(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        flow = await _flow(db, agent)
+        trigger = _trigger_row(agent, member, flow, FLOW_RUN_FINISHED, source_flow_id=str(flow.id))
+        with pytest.raises(InvalidTriggerConfig):
+            await add_flow_trigger(db, trigger)
+
+
+async def test_saving_refuses_a_source_of_another_tenant(app_session: AppSessionFactory) -> None:
+    stranger = await _make_agent(app_session, status="idle")
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        flow = await _flow(db, agent)
+        trigger = _trigger_row(
+            agent, member, flow, AGENT_RUN_FINISHED, source_agent_id=str(stranger.id)
+        )
+        with pytest.raises(InvalidTriggerConfig):
+            await add_flow_trigger(db, trigger)
+
+
+async def test_an_agent_cannot_listen_on_a_finished_event(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        with pytest.raises(InvalidTriggerConfig):
+            await create_trigger(
+                db,
+                tenant_id=agent.tenant_id,
+                agent_id=agent.id,
+                kind="event",
+                task_text="go",
+                event_source="core",
+                event_type=AGENT_RUN_FINISHED,
+            )
+
+
+# ------------------------------------------------------------------ agent runs
+
+
+async def test_a_finished_agent_run_starts_the_flow_with_its_result(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, member, _target, _source, trigger = await _setup(app_session)
+    run = await _agent_run(app_session, agent, result={"amount": 3}, output="Rated.")
+    [started] = await _started(app_session, trigger)
+    assert started.trigger_key == f"agent_run:{run.id}:{trigger.id}"
+    assert started.started_by == member.id
+    assert started.context["event"] == {"amount": 3}
+    assert started.context[TRIGGER_DEPTH_KEY] == 1
+
+
+async def test_without_a_result_the_payload_names_the_run_and_its_text(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    run = await _agent_run(app_session, agent, output="x" * (TEXT_LIMIT + 50))
+    [started] = await _started(app_session, trigger)
+    assert started.context["event"] == {
+        "run_id": str(run.id),
+        "agent_id": str(agent.id),
+        "state": "completed",
+        "text": "x" * TEXT_LIMIT,
+    }
+
+
+async def test_the_outcome_filter(app_session: AppSessionFactory) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session, outcome="failed")
+    await _agent_run(app_session, agent, output="fine")
+    assert await _started(app_session, trigger) == []
+    failed = await _agent_run(app_session, agent, end=RunState.FAILED, error="boom")
+    [started] = await _started(app_session, trigger)
+    assert started.context["event"]["state"] == "failed"
+    assert started.context["event"]["text"] == "boom"
+    assert started.trigger_key == f"agent_run:{failed.id}:{trigger.id}"
+
+
+async def test_an_interrupted_run_never_fires(app_session: AppSessionFactory) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    await _agent_run(app_session, agent, end=RunState.INTERRUPTED)
+    assert await _started(app_session, trigger) == []
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+@pytest.mark.parametrize("source", [REHEARSAL_SOURCE, BATCH_SOURCE, FLOW_SOURCE])
+async def test_runs_from_excluded_sources_never_fire(
+    app_session: AppSessionFactory, source: str
+) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    await _agent_run(app_session, agent, source=source, output="done")
+    assert await _started(app_session, trigger) == []
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+async def test_review_focus_2_the_flow_s_own_stage_run_does_not_fire_again(
+    app_session: AppSessionFactory,
+) -> None:
+    """X finishes -> A starts -> A runs X in a stage -> that run ends: A is
+    not started a second time, by the hook nor by the sweep."""
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    await _agent_run(app_session, agent, result={"amount": 1})
+    [started] = await _started(app_session, trigger)
+    stage_run_id = stage_state(started, "rate").get("run_id")
+    if stage_run_id is None:
+        async with app_session(agent.tenant_id) as db:
+            fresh = await db.get(m.FlowRun, started.id)
+            assert fresh is not None
+            stage_run_id = stage_state(fresh, "rate").get("run_id")
+    assert stage_run_id is not None
+    async with app_session(agent.tenant_id) as db:
+        stage_run = await db.get(m.AgentRun, uuid.UUID(stage_run_id))
+        assert stage_run is not None and stage_run.source == FLOW_SOURCE
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id == stage_run.id)
+            .values(context={**stage_run.context, "result": {"amount": 2}})
+        )
+        repo = RunRepository(db)
+        for state in (RunState.RUNNING, RunState.DONE):
+            await repo.transition(stage_run, state)
+            await db.commit()
+            await _rebind(db, agent.tenant_id)
+    await _settle()
+    async with app_session(agent.tenant_id) as db:
+        fresh = await db.get(m.FlowRun, started.id)
+        assert fresh is not None and fresh.status == "completed"
+    assert len(await _started(app_session, trigger)) == 1
+    await _sweep(app_session, agent.tenant_id)
+    assert len(await _started(app_session, trigger)) == 1
+
+
+async def test_review_focus_4_a_lost_hook_is_caught_by_the_sweep_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    _lose_hooks(monkeypatch)
+    run = await _agent_run(app_session, agent, result={"amount": 3})
+    assert await _started(app_session, trigger) == []
+    # Within the grace the hook still has its chance: the sweep leaves it.
+    assert await _sweep(app_session, agent.tenant_id, now=dt.datetime.now(dt.UTC)) == 0
+    assert await _sweep(app_session, agent.tenant_id) == 1
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    [started] = await _started(app_session, trigger)
+    assert started.trigger_key == f"agent_run:{run.id}:{trigger.id}"
+
+
+async def test_the_sweep_after_a_hook_that_did_fire_starts_nothing_more(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    await _agent_run(app_session, agent, result={"amount": 3})
+    assert len(await _started(app_session, trigger)) == 1
+    await _sweep(app_session, agent.tenant_id)
+    assert len(await _started(app_session, trigger)) == 1
+
+
+async def test_the_sweep_does_not_catch_up_runs_from_before_the_trigger(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    _lose_hooks(monkeypatch)
+    run = await _agent_run(app_session, agent, result={"amount": 3})
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.RunStateTransition)
+            .where(m.RunStateTransition.run_id == run.id)
+            .values(at=m.RunStateTransition.at - dt.timedelta(days=1))
+        )
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+async def test_a_skipped_fire_is_not_retried_by_the_sweep(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, _member, target, _source, trigger = await _setup(app_session)
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Flow, target.id)
+        assert live is not None
+        live.archived_at = dt.datetime.now(dt.UTC)
+    await _agent_run(app_session, agent, result={"amount": 3})
+    assert await _started(app_session, trigger) == []
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Flow, target.id)
+        assert live is not None
+        live.archived_at = None
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+# ------------------------------------------------------------------ flow runs
+
+
+async def test_a_finished_flow_run_starts_the_flow_with_its_context(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, _member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    run = await _flow_run(
+        app_session,
+        source,
+        kunde="ACME",
+        stages={"rate": {"status": "completed", "result": {"amount": 3}}},
+        __starter_token_role="admin",
+    )
+    [started] = await _started(app_session, trigger)
+    assert started.trigger_key == f"flow_run:{run.id}:{trigger.id}"
+    assert started.context["event"] == {
+        "flow_run_id": str(run.id),
+        "flow_id": str(source.id),
+        "flow_name": source.name,
+        "status": "completed",
+        "context": {"kunde": "ACME"},
+        "stages": {"rate": "completed"},
+    }
+    assert started.context[TRIGGER_DEPTH_KEY] == 1
+
+
+async def test_the_status_filter_and_a_cancel(app_session: AppSessionFactory) -> None:
+    _agent, _member, _target, source, trigger = await _setup(
+        app_session, FLOW_RUN_FINISHED, status="rejected"
+    )
+    await _flow_run(app_session, source, "completed")
+    await _flow_run(app_session, source, "cancelled")
+    assert await _started(app_session, trigger) == []
+    await _flow_run(app_session, source, "rejected")
+    [started] = await _started(app_session, trigger)
+    assert started.context["event"]["status"] == "rejected"
+
+
+async def test_a_cancelled_flow_never_fires(app_session: AppSessionFactory) -> None:
+    _agent, _member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    await _flow_run(app_session, source, "cancelled")
+    assert await _sweep(app_session, source.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+async def test_the_condition_on_the_final_context(app_session: AppSessionFactory) -> None:
+    _agent, _member, _target, source, trigger = await _setup(
+        app_session, FLOW_RUN_FINISHED, condition="$.stages.rate.result.amount > 2"
+    )
+    await _flow_run(
+        app_session, source, stages={"rate": {"status": "completed", "result": {"amount": 1}}}
+    )
+    assert await _started(app_session, trigger) == []
+    await _flow_run(
+        app_session, source, stages={"rate": {"status": "completed", "result": {"amount": 5}}}
+    )
+    assert len(await _started(app_session, trigger)) == 1
+
+
+async def test_the_condition_never_reads_engine_keys(app_session: AppSessionFactory) -> None:
+    _agent, _member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    condition = "$.__starter_token_role == admin"
+    assert finished_config_refusal(
+        FLOW_RUN_FINISHED,
+        {"source_flow_id": str(source.id), "condition": condition},
+        flow_id=trigger.flow_id,
+    )
+    # Stored past the save check: still never read.
+    async with app_session(source.tenant_id) as db:
+        live = await db.get(m.Trigger, trigger.id)
+        assert live is not None
+        live.event_config = {**live.event_config, "condition": condition}
+    await _flow_run(app_session, source, __starter_token_role="admin")
+    assert await _started(app_session, trigger) == []
+
+
+async def test_the_chain_stops_at_depth_five(app_session: AppSessionFactory) -> None:
+    _agent, _member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    await _flow_run(app_session, source, **{TRIGGER_DEPTH_KEY: MAX_TRIGGER_DEPTH - 1})
+    [started] = await _started(app_session, trigger)
+    assert started.context[TRIGGER_DEPTH_KEY] == MAX_TRIGGER_DEPTH
+    await _flow_run(app_session, source, **{TRIGGER_DEPTH_KEY: MAX_TRIGGER_DEPTH})
+    assert len(await _started(app_session, trigger)) == 1
+    async with app_session(source.tenant_id) as db:
+        live = await db.get(m.Trigger, trigger.id)
+        assert live is not None and live.last_skip_reason == TOO_DEEP
+
+
+async def test_a_flow_never_triggers_itself_even_if_stored(
+    app_session: AppSessionFactory,
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        flow = await _flow(db, agent)
+        # Written past the save check, as an older row or a direct write might.
+        trigger = _trigger_row(agent, member, flow, FLOW_RUN_FINISHED, source_flow_id=str(flow.id))
+        db.add(trigger)
+    await _flow_run(app_session, flow)
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+async def test_a_lost_flow_hook_is_caught_by_the_sweep_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _agent, _member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    _lose_hooks(monkeypatch)
+    run = await _flow_run(app_session, source)
+    assert await _started(app_session, trigger) == []
+    assert await _sweep(app_session, source.tenant_id) == 1
+    assert await _sweep(app_session, source.tenant_id) == 0
+    [started] = await _started(app_session, trigger)
+    assert started.trigger_key == f"flow_run:{run.id}:{trigger.id}"
+
+
+async def test_a_large_flow_context_is_left_out_of_the_payload(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, _member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    await _flow_run(app_session, source, blob="y" * 40_000)
+    [started] = await _started(app_session, trigger)
+    event = started.context["event"]
+    assert event["context"] == {} and event["context_truncated"] is True

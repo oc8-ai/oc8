@@ -489,6 +489,11 @@ async def create_trigger(
     elif kind == "event":
         if event_source is None or event_type is None:
             raise InvalidTriggerConfig("event_source and event_type are required for kind='event'")
+        from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
+
+        if event_source == CORE_SOURCE and event_type in FINISHED_EVENT_TYPES:
+            # Only a flow listens on another run's end (`collab.flow_finished`).
+            raise InvalidTriggerConfig("only a flow's trigger can start when a run finishes")
         if declared_events is not None and (event_source, event_type) not in declared_events:
             raise InvalidTriggerConfig("event_source and event_type must name a declared event")
         spec = await _check_polled_target(
@@ -611,10 +616,18 @@ async def add_flow_trigger(db: AsyncSession, trigger: Trigger) -> Trigger:
     other creator build the row and add it here. An enabled one is checked
     against the manual-only guard (`assert_flow_manual_only_compatible`)
     after the flush, as `create_trigger` does; the caller's transaction rolls
-    back on the raise. Switching one on later goes through `update_trigger`,
+    back on the raise. A finished-event's settings are checked first
+    (`InvalidTriggerConfig`). Switching one on later goes through `update_trigger`,
     which checks the same."""
+    from oc8.collab.flow_finished import finished_trigger_refusal
+
     if trigger.flow_id is None:
         raise ValueError("a flow's trigger names its flow")
+    # A finished-event's settings: its source, filters and condition, and
+    # never the flow itself (`collab.flow_finished`).
+    refusal = await finished_trigger_refusal(db, trigger)
+    if refusal is not None:
+        raise InvalidTriggerConfig(refusal)
     db.add(trigger)
     await db.flush()
     if trigger.enabled:
