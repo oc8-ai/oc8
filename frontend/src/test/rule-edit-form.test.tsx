@@ -314,6 +314,57 @@ describe("RuleEditForm, every recipient", () => {
     expect(screen.getByRole("button", { name: "Fertig" })).toBeDisabled();
   });
 
+  it("says a tightening domain condition also holds subdomains", () => {
+    renderForm(
+      rule({
+        ...DOMAINS_RULE,
+        state: "auto",
+        conditions: [{ ...DOMAINS_RULE.conditions[0], then: "never" }],
+      }),
+      undefined,
+      [MAIL_RECIPIENTS, ODOO],
+    );
+    expect(screen.getByText("Auch ihre Subdomains")).toBeInTheDocument();
+    expect(screen.queryByText("Nur genau diese Domains, keine Subdomains")).toBeNull();
+  });
+
+  it("splits typed domains on semicolons too", () => {
+    const { onDone } = renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
+    typeDomains("partner.de;kunde.de; b.de");
+    fireEvent.click(screen.getByRole("button", { name: "Fertig" }));
+    expect((onDone.mock.calls[0][0] as GuardrailRule).conditions[0].value).toEqual([
+      "partner.de",
+      "kunde.de",
+      "b.de",
+    ]);
+  });
+
+  it("switches the comparison to every recipient with the field", () => {
+    renderForm(
+      rule({
+        id: "s",
+        scope: { connection: "email", tool: "mail_send" },
+        state: "approval",
+        conditions: [
+          {
+            field: { source: "arg", path: "subject" },
+            type: "text",
+            op: "eq",
+            value: "x",
+            then: "auto",
+          },
+        ],
+      }),
+      undefined,
+      [MAIL_RECIPIENTS, ODOO],
+    );
+    open("Feld");
+    fireEvent.click(screen.getByRole("option", { name: "Empfänger (alle)" }));
+    expect(screen.getByRole("combobox", { name: "Vergleich" })).toHaveTextContent(
+      "jeder Empfänger bei",
+    );
+  });
+
   it("refuses more than 50 domains", () => {
     renderForm(DOMAINS_RULE, undefined, [MAIL_RECIPIENTS, ODOO]);
     typeDomains(Array.from({ length: 51 }, (_, i) => `d${i}.de`).join(", "));

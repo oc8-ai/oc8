@@ -17,6 +17,7 @@ import {
   formatTestEvidence,
   isMoneyField,
   isOneTool,
+  loosens,
   MAX_DOMAINS,
   offeredOps,
   opLabel,
@@ -94,12 +95,12 @@ function draftOf(cond: RuleCondition, ruleState: State | null): Draft {
   };
 }
 
-/** The typed domains, split on commas or whitespace, each canonical
+/** The typed domains, split on commas, semicolons or whitespace, each canonical
  *  (`canonicalDomain`) and once; undefined when one is not a domain, none
  *  is left, or there are more than `MAX_DOMAINS`. */
 function domainsValue(text: string): string[] | undefined {
   const out: string[] = [];
-  for (const raw of text.split(/[\s,]+/).filter(Boolean)) {
+  for (const raw of text.split(/[\s,;]+/).filter(Boolean)) {
     const domain = canonicalDomain(raw);
     if (domain === null) return undefined;
     if (!out.includes(domain)) out.push(domain);
@@ -420,10 +421,14 @@ export function RuleEditForm({
               </button>
               {field && d.op === "all_in_domains" && (
                 <span className="basis-full text-[11px] text-muted-foreground sm:pl-[7.5rem]">
-                  {t(
-                    "Only exactly these domains, no subdomains",
-                    "Nur genau diese Domains, keine Subdomains",
-                  )}
+                  {/* A loosening match needs each domain exactly; a holding
+                      one also catches subdomains (`compare`). */}
+                  {loosens(d.then, state)
+                    ? t(
+                        "Only exactly these domains, no subdomains",
+                        "Nur genau diese Domains, keine Subdomains",
+                      )
+                    : t("Also their subdomains", "Auch ihre Subdomains")}
                 </span>
               )}
               {field && !opAllowed(d, field, state) && (

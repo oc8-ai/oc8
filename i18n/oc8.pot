@@ -863,6 +863,9 @@ msgstr ""
 msgid "Also require approval for a specific tool (optional)"
 msgstr ""
 
+msgid "Also their subdomains"
+msgstr ""
+
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
 
