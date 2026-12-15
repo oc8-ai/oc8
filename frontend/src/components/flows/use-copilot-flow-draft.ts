@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Layout } from "@/components/flows/flow-graph";
+import type { Layout, Point } from "@/components/flows/flow-graph";
 import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { ApiError } from "@/lib/api";
 import { useT } from "@/lib/i18n";
@@ -27,6 +27,38 @@ export function validateFlowEditorSearch(search: Record<string, unknown>): FlowE
 export interface IncomingDraft {
   draft: EditorDraft;
   baseSemver: string | null;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The points of `layout` that are one: finite x and y. A stage whose point
+ *  is junk has none, and auto-layout places it. */
+export function finitePoints(layout: unknown): Layout {
+  if (!isObject(layout)) return {};
+  const out: Layout = {};
+  for (const [id, p] of Object.entries(layout)) {
+    if (isObject(p) && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      out[id] = { x: p.x, y: p.y } as Point;
+    }
+  }
+  return out;
+}
+
+/** The draft as the editor opens it, or null when it is not a flow spec the
+ *  editor can read (the server checks it, but the editor must not crash on
+ *  what it is sent). */
+export function incomingFrom(
+  spec: unknown,
+  layout: unknown,
+  saved: Layout | null,
+): EditorDraft | null {
+  if (!isObject(spec) || !Array.isArray(spec.stages) || !spec.stages.every(isObject)) return null;
+  try {
+    return editorDraftFromSpec(spec, { ...saved, ...finitePoints(layout) });
+  } catch {
+    return null;
+  }
 }
 
 export function useCopilotFlowDraft({
@@ -51,13 +83,15 @@ export function useCopilotFlowDraft({
   const data = query.data;
   const mismatch = !!data && (data.flowId ?? null) !== flowId;
   const [layout] = useState(savedLayout);
-  const incoming = useMemo<IncomingDraft | null>(() => {
-    if (!data || mismatch) return null;
-    return {
-      draft: editorDraftFromSpec(data.spec, { ...layout, ...data.layout }),
-      baseSemver: data.baseSemver ?? null,
-    };
-  }, [data, mismatch, layout]);
+  const draft = useMemo(
+    () => (data && !mismatch ? incomingFrom(data.spec, data.layout, layout) : null),
+    [data, mismatch, layout],
+  );
+  const unreadable = !!data && !mismatch && draft === null;
+  const incoming = useMemo<IncomingDraft | null>(
+    () => (draft && data ? { draft, baseSemver: data.baseSemver ?? null } : null),
+    [draft, data],
+  );
 
   const settled = !!id && !query.isPending;
   const stripped = useRef(false);
@@ -72,6 +106,11 @@ export function useCopilotFlowDraft({
     notice = t(
       "This Copilot draft is for another flow, so it was not opened.",
       "Dieser Copilot-Entwurf gehört zu einem anderen Flow und wurde nicht geöffnet.",
+    );
+  } else if (unreadable) {
+    notice = t(
+      "The Copilot draft could not be opened.",
+      "Der Copilot-Entwurf ließ sich nicht öffnen.",
     );
   } else if (query.error) {
     const status = query.error instanceof ApiError ? query.error.status : 0;
@@ -88,7 +127,7 @@ export function useCopilotFlowDraft({
             )
           : t(
               "The Copilot draft could not be opened.",
-              "Der Copilot-Entwurf konnte nicht geöffnet werden.",
+              "Der Copilot-Entwurf ließ sich nicht öffnen.",
             );
   }
   return { pending: !!id && query.isPending, incoming, notice };

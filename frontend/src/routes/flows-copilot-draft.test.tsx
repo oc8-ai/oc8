@@ -300,6 +300,35 @@ describe("a Copilot flow draft in the editor", () => {
     expect(await screen.findByRole("button", { name: "Add stage: Agent" })).toBeTruthy();
   });
 
+  it.each([
+    ["no spec", { id: "d6", spec: null }],
+    ["stages that are not a list", { id: "d6", spec: { ...newSpec, stages: "x" } }],
+    ["a stage that is not one", { id: "d6", spec: { ...newSpec, stages: [7] } }],
+  ])("opens an empty new flow for a draft with %s, saying so", async (_name, answer) => {
+    drafts.d6 = answer;
+    const { NewFlowPage } = await import("./flows.new");
+    render(<NewFlowPage draftId="d6" />, { wrapper });
+    expect(await screen.findByText("The Copilot draft could not be opened.")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Add stage: Agent" })).toBeTruthy();
+    expect(screen.queryByTestId(/^graph-stage-/)).toBeNull();
+    expect(lastBlocker().disabled).toBe(true);
+  });
+
+  it("places the stages whose given position is junk", async () => {
+    drafts.d7 = {
+      id: "d7",
+      spec: newSpec,
+      layout: { intake: { x: "a", y: null }, review: { x: Infinity, y: 3 }, other: 5 },
+    };
+    const { NewFlowPage } = await import("./flows.new");
+    render(<NewFlowPage draftId="d7" />, { wrapper });
+    expect(await screen.findByTestId("graph-stage-review")).toBeTruthy();
+    expect(position("intake")).toMatch(/translate\(-?\d+(\.\d+)?px, ?-?\d+(\.\d+)?px\)/);
+    expect(position("review")).toMatch(/translate\(-?\d+(\.\d+)?px, ?-?\d+(\.\d+)?px\)/);
+    expect(position("intake")).not.toBe(position("review"));
+    expect(screen.queryByText("The Copilot draft could not be opened.")).toBeNull();
+  });
+
   it("opens no draft made for another flow", async () => {
     drafts.d5 = { id: "d5", spec: editSpec, flowId: "f2", baseSemver: "1.0.0" };
     const { EditFlowPage } = await import("./flows.$flowId.edit");
