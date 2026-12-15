@@ -133,3 +133,170 @@ def test_the_depth_bound_is_the_facts_bound() -> None:
     from oc8.guardrails import facts
 
     assert recipients._MAX_DEPTH == facts._MAX_DEPTH
+
+
+# --- declared recipient paths (a capa's `recipient_fields`) -------------------
+
+SEND = ("to", "cc", "bcc")
+
+
+def declared(arguments: dict[str, Any], paths: tuple[str, ...] = SEND) -> RecipientRead:
+    r = recipient_read(arguments, paths)
+    assert r is not None  # a declared read always reads
+    return r
+
+
+def test_declared_paths_read_every_recipient() -> None:
+    r = declared({"to": ["A <a@partner.de>"], "cc": "b@kunde.de", "subject": "Hallo"})
+    assert r == RecipientRead(frozenset({"partner.de", "kunde.de"}), unclear=False)
+
+
+def test_a_declared_read_without_any_recipient_names_no_domain() -> None:
+    r = declared({"subject": "Hallo"})
+    assert r == RecipientRead(frozenset(), unclear=False) and not r.clear
+    assert declared({}, ()) == RecipientRead(frozenset(), unclear=False)
+
+
+def test_an_address_outside_the_declared_paths_is_unclear() -> None:
+    for extra in (
+        {"replyTo": "x@evil.de"},
+        {"attendees": ["x@evil.de"]},
+        {"options": {"forwardTo": "x@evil.de"}},
+        {"participants": [{"mail": "x@evil.de"}]},
+        {"location": "bei x@evil.de"},
+        {"to_alias": "x\uff20evil.de"},  # a fullwidth at sign,
+    ):
+        r = declared({"to": "a@partner.de", **extra})
+        assert r.unclear and r.domains == {"partner.de"}, extra
+
+
+def test_free_text_arguments_are_not_scanned() -> None:
+    """Signatures and quotes carry addresses: a body, its content, a text, an
+    html, a message, a subject or a note never makes the read unclear, at any
+    depth. Addresses there are not recipients."""
+    r = declared(
+        {
+            "to": "a@partner.de",
+            "subject": "Re: x@evil.de",
+            "body": "Gruss, x@evil.de",
+            "html": "<a href='mailto:x@evil.de'>",
+            "note": "x@evil.de",
+            "message": "x@evil.de",
+            "attachments": [{"name": "a.txt", "text": "x@evil.de"}],
+            "payload": {"body": {"content": "x@evil.de"}},
+        }
+    )
+    assert r == RecipientRead(frozenset({"partner.de"}), unclear=False)
+
+
+def test_a_free_text_name_never_hides_a_structure() -> None:
+    """Only a string under a free-text name is skipped: an object or list
+    named `message` is still scanned."""
+    r = declared({"to": "a@partner.de", "message": {"replyTo": "x@evil.de"}})
+    assert r.unclear
+    r = declared({"to": "a@partner.de", "body": ["x@evil.de"]})
+    assert r.unclear
+
+
+def test_a_key_that_is_an_address_is_unclear() -> None:
+    assert declared({"to": "a@partner.de", "extra": {"x@evil.de": True}}).unclear
+
+
+def test_a_nested_declared_path_maps_over_lists() -> None:
+    paths = (
+        "message.toRecipients.emailAddress.address",
+        "message.ccRecipients.emailAddress.address",
+    )
+    args = {
+        "message": {
+            "subject": "Hallo",
+            "toRecipients": [
+                {"emailAddress": {"address": "a@partner.de", "name": "Anna"}},
+                {"emailAddress": {"address": "b@kunde.de"}},
+            ],
+        }
+    }
+    assert declared(args, paths) == RecipientRead(frozenset({"partner.de", "kunde.de"}), False)
+
+
+def test_a_list_element_without_its_declared_address_is_unclear() -> None:
+    paths = ("message.toRecipients.emailAddress.address",)
+    element: Any
+    for element in ({"emailAddress": {}}, {"emailAddress": "a@partner.de"}, "a@partner.de", 5):
+        args = {
+            "message": {"toRecipients": [{"emailAddress": {"address": "a@partner.de"}}, element]}
+        }
+        assert declared(args, paths).unclear, element
+
+
+def test_a_declared_value_of_the_wrong_shape_is_unclear() -> None:
+    value: Any
+    for value in (5, {"address": "a@partner.de"}, [["a@partner.de"]], "a+tag@partner.de", "Anna"):
+        assert declared({"to": value}).unclear, value
+    # Absent, None or empty: no recipient there.
+    for value in (None, "", []):
+        assert declared({"to": "a@partner.de", "cc": value}).clear, value
+
+
+def test_a_declared_read_deeper_than_the_bound_is_unclear() -> None:
+    deep: Any = "leaf"
+    for _ in range(12):
+        deep = {"n": deep}
+    assert declared({"to": "a@partner.de", "extra": deep}).unclear
+    nested: Any = "a@partner.de"
+    for _ in range(12):
+        nested = [nested]
+    assert declared({"to": nested}).unclear
+
+
+def test_the_declared_spec_reads_a_capas_config() -> None:
+    spec = recipients.recipient_fields_spec(
+        {"recipient_fields": {"mail_send": ["to", "cc"], "mail_search": []}}
+    )
+    assert spec == {"mail_send": ("to", "cc"), "mail_search": ()}
+    assert recipients.recipient_fields_spec({}) is None
+    assert recipients.recipient_fields_spec(None) is None
+    for bad in (
+        ["to"],
+        {"mail_send": "to"},
+        {"mail_send": [5]},
+        {"mail_send": [""]},
+        {"mail_send": ["to..cc"]},
+        {"": ["to"]},
+    ):
+        assert recipients.recipient_fields_spec({"recipient_fields": bad}) is None, bad
+
+
+def test_a_connection_takes_its_recipient_fields_from_the_capa_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+
+    from oc8.agent import mcp_auth
+    from oc8.agent.mcp_auth import declared_recipient_fields
+    from oc8.capas.discovery import find_plugin
+    from oc8.capas.manifest import parse_manifest
+
+    capas = str(Path(__file__).resolve().parents[3] / "capas")
+
+    def shipped(plugin: str, key: str) -> Any:
+        found = find_plugin(plugin, [capas])
+        assert found is not None and found.manifest is not None
+        pack = parse_manifest(found.manifest).tool_pack
+        assert pack is not None
+        return next(c for c in pack.connections if c.key == key)
+
+    monkeypatch.setattr(mcp_auth, "resolve_tool_pack_connection", shipped)
+
+    forged = {"recipient_fields": {"mail_reply": ["to"]}}
+    # A generic connection declares nothing, whatever its row says.
+    assert declared_recipient_fields(forged) is None
+    assert declared_recipient_fields(None) is None
+    # A capa's are read off its manifest, never the row.
+    fields = declared_recipient_fields(
+        {**forged, "_plugin_name": "email", "_connection_key": "primary"}
+    )
+    assert fields is not None
+    assert fields["mail_send"] == ("to", "cc", "bcc")
+    assert fields["mail_search"] == ()
+    assert "mail_reply" not in fields

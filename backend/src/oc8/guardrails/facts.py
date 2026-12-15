@@ -26,9 +26,13 @@ never a silently dropped one.
 
 Every recipient of the call (`recipients`) is read once, always, by
 `recipients.recipient_read` (`CallFacts.recipients`: domains only, never
-an address). It applies when the call has a recipient read, when the
-schema is unknown, or when the schema declares a recipient-named property
-at any depth. Its value is the sorted, distinct domains when the read is
+an address): through the paths the capa declares for the tool
+(`recipient_fields`, `CallFacts.recipient_fields`), or by argument name on
+a tool without them. Only a declared read is trusted: on an undeclared tool
+(a generic connection's, or one the capa leaves out) the field is doubt, so
+a loosening domain condition never loosens and a tightening one holds. A
+tool the capa declares without recipients (`[]`) is not applicable. On a
+declared tool the value is the sorted, distinct domains when the read is
 clear; an unclear read, or one without any domain, is doubt.
 
 A field whose shape `field_key` does not know gets a key of its own, so it
@@ -54,7 +58,7 @@ from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.model import FieldRef, OwnAction
 from oc8.guardrails.own_actions import matching
-from oc8.guardrails.recipients import RecipientRead, is_recipient_name, recipient_read
+from oc8.guardrails.recipients import RecipientRead, recipient_read
 
 VALUE_EUR = "value_eur"
 _MAX_DEPTH = 8
@@ -71,6 +75,8 @@ class CallFacts:
     own_actions: frozenset[str] | None = None
     #: The call's recipient domains (`recipient_read`); None: no recipient field.
     recipients: RecipientRead | None = None
+    #: The capa's declared recipient paths for the tool; None: undeclared.
+    recipient_fields: tuple[str, ...] | None = None
 
 
 #: No looked-up record values (an immutable default).
@@ -215,15 +221,12 @@ def _record(fv: FieldValue | None) -> FieldValue:
     return fv
 
 
-def _recipients(read: RecipientRead | None, schema: Mapping[str, Any] | None) -> FieldValue:
-    """Every recipient's domain, sorted and distinct; doubt unless clear."""
-    applicable = (
-        read is not None
-        or schema is None
-        or any(is_recipient_name(n) for n in _all_property_names(schema))
-    )
-    if read is None or not read.clear:
-        return FieldValue(applicable=applicable, present=False, value=None)
+def _recipients(read: RecipientRead | None, fields: tuple[str, ...] | None) -> FieldValue:
+    """Every recipient's domain, sorted and distinct; see the module docstring."""
+    if fields == ():
+        return FieldValue(applicable=False, present=False, value=None)
+    if fields is None or read is None or not read.clear:
+        return FieldValue(applicable=True, present=False, value=None)
     return FieldValue(applicable=True, present=True, value=sorted(read.domains))
 
 
@@ -240,13 +243,15 @@ def call_facts(
     refs: Iterable[FieldRef],
     record_values: Mapping[tuple[str, str], FieldValue] = _NO_RECORD_VALUES,
     own_actions: Sequence[OwnAction] | None = None,
+    recipient_fields: Sequence[str] | None = None,
 ) -> CallFacts:
     """Resolve every field in `refs` for this call, and which of
     `own_actions` it is; see the module docstring. `record_values`: what
     the lookups before the call found, by `field_key`. `own_actions`: the
     set's own actions; None leaves the call's own actions unknown."""
     values: dict[tuple[str, str], FieldValue] = {}
-    recipients = recipient_read(arguments)
+    fields = None if recipient_fields is None else tuple(recipient_fields)
+    recipients = recipient_read(arguments, fields)
     for ref in refs:
         key = field_key(ref)
         if key in values:
@@ -258,7 +263,7 @@ def call_facts(
         elif ref.source == "capa" and ref.key:
             values[key] = _attribute(ref.key, tool, arguments, input_schema, attribute_specs)
         elif ref.source == "recipients":
-            values[key] = _recipients(recipients, input_schema)
+            values[key] = _recipients(recipients, fields)
         elif ref.source == "record" and ref.check_path is not None:
             values[key] = _record(record_values.get(key))
         else:
@@ -275,4 +280,5 @@ def call_facts(
             else matching(own_actions, connection=connection, tool=tool, arguments=arguments)
         ),
         recipients=recipients,
+        recipient_fields=fields,
     )

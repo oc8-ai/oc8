@@ -23,6 +23,10 @@ condition can compare, plus the admin's locked rows.
   capa connection a record condition reads
   only with the declared read, paired with the call's entity
   (`record_source.seam_problem`).
+- the capa's declared recipient paths per tool (`recipient_fields`, read
+  live from its manifest, `recipients.recipient_fields_spec`; None on a
+  generic connection): a recipients condition reads only on a declared
+  tool, and is doubt anywhere else (`facts`).
 
 What a rule on a scope can compare (`scope_fields`), shared by the check
 (`status.check_rule`) and the instant parser: on one action, its fields; on
@@ -158,6 +162,8 @@ class ConnectionActions:
     record_lookup: RecordLookupSpec | None = field(default=None, hash=False)
     #: The connection's `focus_spec` (which argument names the entity).
     focus_spec: Mapping[str, Any] | None = field(default=None, hash=False)
+    #: The capa's declared recipient paths per tool; None: none declared.
+    recipient_fields: Mapping[str, tuple[str, ...]] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -272,6 +278,7 @@ def build_connection_actions(
     capa: bool = False,
     record_lookup: RecordLookupSpec | None = None,
     focus_spec: Mapping[str, Any] | None = None,
+    recipient_fields: Mapping[str, tuple[str, ...]] | None = None,
 ) -> ConnectionActions:
     """One connection's actions (pure); see the module docstring. `listing`
     is a warm session's tool listing (objects with `name`, `parameters`,
@@ -349,6 +356,7 @@ def build_connection_actions(
         capa=capa,
         record_lookup=record_lookup,
         focus_spec=focus_spec,
+        recipient_fields=recipient_fields,
     )
 
 
@@ -433,6 +441,7 @@ async def action_catalog(
     connection the tenant does not have comes back without actions."""
     from oc8.agent.mcp_pool import warm_tools
     from oc8.capas.discovery import resolve_tool_pack_connection
+    from oc8.guardrails.recipients import recipient_fields_spec
     from oc8.guardrails.record_source import lookup_spec
 
     out: list[ConnectionActions] = []
@@ -467,6 +476,11 @@ async def action_catalog(
                 capa=capa,
                 record_lookup=lookup_spec(manifest.config) if manifest is not None else None,
                 focus_spec=focus if isinstance(focus, Mapping) else None,
+                recipient_fields=(
+                    recipient_fields_spec(manifest.config)
+                    if capa and manifest is not None
+                    else None
+                ),
             )
         )
     return out

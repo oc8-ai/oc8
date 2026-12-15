@@ -1246,8 +1246,17 @@ LEARNED_DOMAINS = rule(
 )
 
 
-def mail_call(gs: GuardrailSet, arguments: dict[str, Any], tier: RiskTier = "outward") -> CallFacts:
-    """The real facts for a mail call, every field the set's rules name."""
+SEND = ("to", "cc", "bcc")
+
+
+def mail_call(
+    gs: GuardrailSet,
+    arguments: dict[str, Any],
+    tier: RiskTier = "outward",
+    fields: tuple[str, ...] | None = SEND,
+) -> CallFacts:
+    """The real facts for a mail call, every field the set's rules name;
+    `fields`: the capa's declared recipient paths (None: undeclared)."""
     return call_facts(
         connection="mail",
         tool="mail_send",
@@ -1258,11 +1267,17 @@ def mail_call(gs: GuardrailSet, arguments: dict[str, Any], tier: RiskTier = "out
         value_spec=None,
         attribute_specs=(),
         refs=[c.field for r in gs.rules for c in r.conditions],
+        recipient_fields=fields,
     )
 
 
-def run_mail(gs: GuardrailSet, arguments: dict[str, Any], tier: RiskTier = "outward") -> Verdict:
-    return run(gs, mail_call(gs, arguments, tier))
+def run_mail(
+    gs: GuardrailSet,
+    arguments: dict[str, Any],
+    tier: RiskTier = "outward",
+    fields: tuple[str, ...] | None = SEND,
+) -> Verdict:
+    return run(gs, mail_call(gs, arguments, tier, fields))
 
 
 def test_a_domain_rule_runs_calls_to_its_domains_only() -> None:
@@ -1341,3 +1356,44 @@ def test_a_tightening_domain_rule_holds_on_doubt() -> None:
     assert run_mail(gs, {"to": "a+tag@partner.de"}).state == "never"
     assert run_mail(gs, {"to": "a@mail.evil.de"}).state == "never"
     assert run_mail(gs, {"to": "a@partner.de"}).state == "auto"
+
+
+def test_a_domain_rule_never_loosens_an_undeclared_tool() -> None:
+    gs = gset(LEARNED_DOMAINS, basic="vorsichtig")
+    assert run_mail(gs, {"to": "a@partner.de"}, fields=None).state == "approval"
+    assert run_mail(gs, {"to": "a@partner.de"}, fields=()).state == "approval"
+
+
+def test_a_recipient_outside_the_declared_paths_holds_a_domain_rule() -> None:
+    gs = gset(LEARNED_DOMAINS, basic="vorsichtig")
+    for extra in ({"replyTo": "x@evil.de"}, {"attendees": ["x@evil.de"]}):
+        assert run_mail(gs, {"to": "a@partner.de", **extra}).state == "approval", extra
+    # A signature in the body is no recipient.
+    v = run_mail(gs, {"to": "a@partner.de", "body": "-- x@evil.de"})
+    assert (v.state, v.rule_id) == ("auto", "learned")
+
+
+def test_more_than_fifty_recipient_domains_are_doubt() -> None:
+    domains = [f"d{i}.de" for i in range(51)]
+    loose = rule(
+        "learned",
+        LEARNED_SCOPE,
+        None,
+        conditions=[domains_cond(domains[:50], "auto")],
+        yields_to_conditions=True,
+    )
+    args = {"to": [f"a@{d}" for d in domains[:50]]}
+    assert run_mail(gset(loose, basic="vorsichtig"), args).state == "auto"
+    args = {"to": [f"a@{d}" for d in domains]}
+    assert run_mail(gset(loose, basic="vorsichtig"), args).state == "approval"
+    tight = rule("t", ACTION, "auto", conditions=[domains_cond(["evil.de"], "never")])
+    assert run_mail(gset(tight), args).state == "never"
+
+
+def test_a_tightening_domain_rule_skips_a_tool_without_recipients() -> None:
+    gs = gset(
+        rule("t", CONNECTION, "auto", conditions=[domains_cond(["evil.de"], "never")]),
+        basic="selbststaendig",
+    )
+    assert run_mail(gs, {"query": "from:x@evil.de"}, fields=()).state == "auto"
+    assert run_mail(gs, {"to": "a@partner.de"}, fields=None).state == "never"

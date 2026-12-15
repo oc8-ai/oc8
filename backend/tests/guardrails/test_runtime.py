@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -888,35 +889,50 @@ def test_the_reason_never_carries_the_compared_value() -> None:
 
 # --- a learned domain rule, through the gate ------------------------------------
 
+#: A capa's declared recipient paths (`recipient_fields`), per tool.
+DECLARED: dict[str, tuple[str, ...]] = {"mail_send": ("to", "cc", "bcc"), "mail_search": ()}
+
+
+def _domains_cond(domains: list[str], then: str) -> dict[str, Any]:
+    return {
+        "field": {"source": "recipients"},
+        "type": "text",
+        "op": "all_in_domains",
+        "value": domains,
+        "then": then,
+    }
+
 
 def _domain_rule(**extra: Any) -> dict[str, Any]:
     return rule(
         "learned",
         {"connection": "mail", "tool": "mail_send", "kind": "outward"},
         None,
-        conditions=[
-            {
-                "field": {"source": "recipients"},
-                "type": "text",
-                "op": "all_in_domains",
-                "value": ["kunde.de", "partner.de"],
-                "then": "auto",
-            }
-        ],
+        conditions=[_domains_cond(["kunde.de", "partner.de"], "auto")],
         origin="learned",
         yields_to_conditions=True,
         **extra,
     )
 
 
-def _gate(ctx: GuardrailContext, arguments: dict[str, Any], tier: RiskTier = "outward") -> Any:
+def _gate(
+    ctx: GuardrailContext,
+    arguments: dict[str, Any],
+    tier: RiskTier = "outward",
+    *,
+    tool: str = "mail_send",
+    declared: Mapping[str, tuple[str, ...]] | None = DECLARED,
+) -> Any:
     """The B gate's own path: the call's facts from its arguments, then
     `decide_connection_call`."""
+    # Imported here, not at the top: `b_authorize` pulls in the agent
+    # harness, which imports `oc8.guardrails.runtime` back (an import cycle
+    # at collection time).
     from oc8.agent.harness.stages.b_authorize import _rules_decision
     from oc8.modelrouter import ToolCall
 
     return _rules_decision(
-        ToolCall(id="c1", name="mail_send", arguments=arguments),
+        ToolCall(id="c1", name=tool, arguments=arguments),
         guardrails=ctx,
         connection_key="mail",
         tier=tier,
@@ -925,16 +941,19 @@ def _gate(ctx: GuardrailContext, arguments: dict[str, Any], tier: RiskTier = "ou
         skill_thresholds=(),
         value_spec=None,
         guardrail_attribute_specs=(),
+        recipient_fields=declared,
     )
 
 
 def test_a_domain_rule_runs_only_when_every_recipient_is_in_the_set() -> None:
     ctx = ctx_of(payload(_domain_rule(), basic="vorsichtig"))
-    d = _gate(ctx, {"to": "a@partner.de, b@kunde.de", "cc": ["c@partner.de"]})
+    d = _gate(ctx, {"to": "a@partner.de, b@kunde.de", "cc": ["c@partner.de"], "body": "x@y.de"})
     assert d.effect is Effect.ALLOW
     assert d.context["guardrail"]["rule_id"] == "learned"
     for args in (
         {"to": "a@partner.de", "cc": "x@evil.de"},
+        {"to": "a@partner.de", "replyTo": "x@evil.de"},
+        {"to": "a@partner.de", "options": {"forwardTo": ["x@evil.de"]}},
         {"to": "a+tag@partner.de"},
         {"to": "not an address"},
         {"to": "a@partner.de", "message": {"ccRecipients": ["a@partner.de"]}},
@@ -942,6 +961,30 @@ def test_a_domain_rule_runs_only_when_every_recipient_is_in_the_set() -> None:
         {"subject": "no recipient at all"},
     ):
         assert _gate(ctx, args).effect is Effect.REQUIRE_APPROVAL, args
+
+
+def test_a_domain_rule_never_loosens_an_undeclared_tool_or_connection() -> None:
+    ctx = ctx_of(payload(_domain_rule(), basic="vorsichtig"))
+    # A generic connection: nothing declared.
+    assert _gate(ctx, {"to": "a@partner.de"}, declared=None).effect is Effect.REQUIRE_APPROVAL
+    # A capa that leaves the tool out.
+    other = {"mail_search": ()}
+    assert _gate(ctx, {"to": "a@partner.de"}, declared=other).effect is Effect.REQUIRE_APPROVAL
+
+
+def test_a_tightening_domain_rule_holds_an_undeclared_tool() -> None:
+    never = rule(
+        "n", {"connection": "mail"}, "auto", conditions=[_domains_cond(["evil.de"], "never")]
+    )
+    ctx = ctx_of(payload(never, basic="selbststaendig"))
+    d = _gate(ctx, {"to": "a@partner.de"}, tool="mail_reply")
+    assert d.effect is Effect.DENY
+    # Declared without recipients: the rule does not apply to it.
+    d = _gate(ctx, {"query": "from:x@evil.de"}, tool="mail_search")
+    assert d.effect is Effect.ALLOW
+    # Declared with them: it holds what reaches the domain, not the rest.
+    assert _gate(ctx, {"to": "x@evil.de"}).effect is Effect.DENY
+    assert _gate(ctx, {"to": "a@partner.de"}).effect is Effect.ALLOW
 
 
 def test_a_domain_rule_never_lifts_a_never_on_the_tool() -> None:
@@ -964,15 +1007,7 @@ def test_a_domain_rule_never_lifts_the_risk_floor() -> None:
         "learned",
         {"connection": "mail", "tool": "mail_send"},
         None,
-        conditions=[
-            {
-                "field": {"source": "recipients"},
-                "type": "text",
-                "op": "all_in_domains",
-                "value": ["partner.de"],
-                "then": "auto",
-            }
-        ],
+        conditions=[_domains_cond(["partner.de"], "auto")],
     )
     ctx = ctx_of(payload(tool_wide, basic="selbststaendig"))
     d = _gate(ctx, {"to": "a@partner.de"}, tier="irreversible")

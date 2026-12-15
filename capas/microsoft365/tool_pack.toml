@@ -93,6 +93,76 @@ native_url_hosts = [
 [connections.config.env]
 PYTHONPATH = "/app/capas/microsoft365"
 
+# Every argument that can carry an address, per tool (core's
+# `recipient_fields`): a domain condition ("every recipient at @partner.de")
+# reads exactly these, and any other address in a call (outside free text such
+# as `body` or `subject`) leaves it in doubt. `[]`: the tool reaches nobody.
+# A tool left out is undeclared, so such a condition never lets it run on its
+# own and a stricter one holds it: the calendar changes and replies to an
+# invitation reach the event's attendees or organizer, whom the call does not
+# name, and a channel post reaches the channel. A reply, reply-all and a stored
+# draft name everyone in `recipients`, which the bridge checks against whom
+# Graph would send them to. `userId` (the mailbox acted on) is no recipient
+# and is not declared: a call that names one is in doubt.
+[connections.config.recipient_fields]
+mail_search = []
+mail_get = []
+mail_list_folders = []
+mail_list_attachments = []
+mail_get_attachment = []
+mail_list_messages = []
+mail_get_thread = []
+mail_list_categories = []
+mail_list_rules = []
+calendar_list_events = []
+calendar_get_event = []
+calendar_check_free_busy = []
+files_list = []
+files_get_content = []
+files_download = []
+files_search = []
+sites_list = []
+word_get_text = []
+excel_read_range = []
+excel_list_worksheets = []
+teams_list_channels = []
+teams_list_chats = []
+teams_my_chats = []
+teams_read_my_chat = []
+teams_my_teams = []
+teams_read_channel_as_me = []
+contacts_search = []
+contacts_get = []
+powerpoint_get_text = []
+mail_send = ["to", "cc", "bcc"]
+mail_reply = ["recipients", "cc", "bcc"]
+mail_reply_all = ["recipients", "cc", "bcc"]
+mail_forward = ["to", "cc"]
+mail_create_draft = ["to", "cc", "bcc"]
+mail_create_reply_draft = ["recipients", "cc", "bcc"]
+mail_update_draft = ["to", "cc", "bcc"]
+mail_send_draft = ["recipients"]
+mail_move = []
+mail_delete = []
+mail_mark_read = []
+mail_flag = []
+mail_categorize = []
+mail_create_folder = []
+mail_move_many = []
+mail_categorize_many = []
+mail_create_category = []
+mail_create_rule = []
+mail_delete_rule = []
+calendar_create_event = ["attendees"]
+files_upload = []
+files_update_content = []
+files_delete = []
+word_replace_text = []
+excel_write_range = []
+excel_append_row = []
+powerpoint_replace_file = []
+teams_send_chat_as_me = ["chatMembers", "externalMembers"]
+
 # NOT a secret-store name: the `oauth:` prefix tells the core (agent/mcp_env.py)
 # to mint a FRESH Graph access token from this connection's OAuthConnection at
 # every bridge launch. A Graph token lives about an hour, so a stored copy would

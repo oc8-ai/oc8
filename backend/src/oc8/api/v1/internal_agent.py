@@ -129,6 +129,7 @@ from oc8.agent.harness.wrap_up import (
     wrap_up_reply,
 )
 from oc8.agent.http_tools import resolve_http_login
+from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import has_oauth_ref
 from oc8.agent.mcp_pool import never_reached_the_tool
@@ -1371,6 +1372,7 @@ def _held_call_verdict(
         skill_thresholds=guard.thresholds,
         value_spec=guard.value_spec,
         guardrail_attribute_specs=_manifest_guardrail_attributes(conn),
+        recipient_fields=_declared_recipient_fields(conn.config if conn is not None else None),
         narrowing=narrowing,
         is_team_lead=bool(pinned["is_team_lead"]),
         chat_mode=mode_from_context(ctx),
@@ -3182,6 +3184,9 @@ async def _step(
                 tool_scopes=scopes,
                 value_spec=_skill_guard(active_skills, value_spec)[1],
                 guardrail_attribute_specs=guardrail_attribute_specs,
+                recipient_fields=_declared_recipient_fields(
+                    conn.config if conn is not None else None
+                ),
                 # A hint only, but it must agree with /tools: a call the mode
                 # withholds is not a batchable read.
                 chat_mode=mode_from_context(ctx),
@@ -3384,6 +3389,7 @@ async def _precompute_leading_reads(
             tool_scopes=scopes,
             value_spec=_skill_guard(active_skills, value_spec)[1],
             guardrail_attribute_specs=guardrail_attribute_specs,
+            recipient_fields=_declared_recipient_fields(conn.config if conn is not None else None),
             # Prefetched from the tool server before /tools decides: a call the
             # mode withholds (/ask) must break the batch, never be fetched.
             chat_mode=mode_from_context(ctx),
@@ -4025,6 +4031,7 @@ async def _dispatch_one_tool(
         narrowing=pinned["narrowing"] or {},
         is_team_lead=bool(pinned["is_team_lead"]),
         guardrail_attribute_specs=guardrail_attribute_specs,
+        recipient_fields=_declared_recipient_fields(conn.config if conn is not None else None),
         chat_mode=mode_from_context(run.context),
         edition_offer=edition,
         routed=renamed,

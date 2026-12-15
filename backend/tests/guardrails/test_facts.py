@@ -284,6 +284,23 @@ def test_own_actions_are_unknown_unless_computed() -> None:
 # --- every recipient of the call --------------------------------------------
 
 RECIPIENTS = FieldRef(source="recipients")
+SEND = ("to", "cc", "bcc")
+
+
+def recipients_of(arguments: dict[str, Any], fields: tuple[str, ...] | None = SEND) -> FieldValue:
+    f = call_facts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        arguments=arguments,
+        input_schema=SCHEMA,
+        value_spec=None,
+        attribute_specs=(),
+        refs=[RECIPIENTS],
+        recipient_fields=fields,
+    )
+    return value(f, RECIPIENTS)
 
 
 def test_field_key_of_the_recipients() -> None:
@@ -294,24 +311,22 @@ def test_field_key_of_an_unshaped_ref_is_doubt_never_an_assert() -> None:
     """A ref that bypassed validation still gets a key of its own: it never
     takes another field's value and resolves to doubt."""
     broken = FieldRef.model_construct(source="record", check_path=None)
-    key = field_key(broken)
-    assert key[0] != "record" or key[1] == ""
+    assert field_key(broken) == ("unknown", "record")
     f = facts([broken], {"to": "a@x.de"})
-    assert f.values[key] == FieldValue(True, False, None)
+    assert f.values[("unknown", "record")] == FieldValue(True, False, None)
 
 
 def test_call_facts_always_reads_the_recipients() -> None:
     f = facts([], {"to": "a@x.de"})
     assert f.recipients is not None
     assert f.recipients.domains == {"x.de"}
+    assert f.recipient_fields is None
     assert facts([], {"subject": "hi"}).recipients is None
 
 
 def test_the_recipients_field_value_is_the_sorted_domains() -> None:
     args = {"to": "Anna <a@Partner.de>, b@kunde.de", "cc": ["c@partner.de"]}
-    assert value(facts([RECIPIENTS], args), RECIPIENTS) == FieldValue(
-        True, True, ["kunde.de", "partner.de"]
-    )
+    assert recipients_of(args) == FieldValue(True, True, ["kunde.de", "partner.de"])
 
 
 def test_unclear_recipients_are_doubt() -> None:
@@ -320,38 +335,41 @@ def test_unclear_recipients_are_doubt() -> None:
         {"to": "not an address"},
         {"to": 5},
         {"to": ""},
+        {"subject": "no recipient"},
         {"to": "a@x.de", "message": {"ccRecipients": ["b@y.de"]}},
+        {"to": "a@x.de", "replyTo": "b@y.de"},
     ):
-        assert value(facts([RECIPIENTS], args), RECIPIENTS) == FieldValue(True, False, None), args
+        assert recipients_of(args) == FieldValue(True, False, None), args
 
 
 def test_arguments_deeper_than_the_bound_are_doubt() -> None:
     deep: dict[str, Any] = {"leaf": "x"}
     for _ in range(12):
         deep = {"n": deep}
-    fv = value(facts([RECIPIENTS], {"to": "a@x.de", "body": deep}), RECIPIENTS)
-    assert fv == FieldValue(True, False, None)
-    # Even with no recipient field at the top, a too-deep call applies.
-    fv = value(facts([RECIPIENTS], {"body": deep}, schema={"type": "object"}), RECIPIENTS)
-    assert fv == FieldValue(True, False, None)
+    assert recipients_of({"to": "a@x.de", "body": deep}) == FieldValue(True, False, None)
 
 
-def test_no_recipient_field_on_a_known_schema_does_not_apply() -> None:
-    schema = {"type": "object", "properties": {"subject": {"type": "string"}}}
-    fv = value(facts([RECIPIENTS], {"subject": "hi"}, schema=schema), RECIPIENTS)
-    assert fv == FieldValue(False, False, None)
+def test_an_undeclared_tool_is_doubt() -> None:
+    """Without the capa's declared paths no reading is trusted: doubt, so
+    a loosening domain condition never loosens and a tightening one holds,
+    whatever the schema says."""
+    for schema in (SCHEMA, {"type": "object", "properties": {"subject": {}}}, None):
+        f = call_facts(
+            connection="mail",
+            tool="mail_send",
+            tier="outward",
+            right="modify",
+            arguments={"to": "a@x.de"},
+            input_schema=schema,
+            value_spec=None,
+            attribute_specs=(),
+            refs=[RECIPIENTS],
+        )
+        assert value(f, RECIPIENTS) == FieldValue(True, False, None), schema
 
 
-def test_a_declared_recipient_field_without_a_value_is_doubt() -> None:
-    nested = {
-        "type": "object",
-        "properties": {
-            "message": {"type": "object", "properties": {"toRecipients": {"type": "array"}}}
-        },
-    }
-    for schema in (SCHEMA, nested, None):
-        fv = value(facts([RECIPIENTS], {}, schema=schema), RECIPIENTS)
-        assert fv == FieldValue(True, False, None), schema
+def test_a_tool_declared_without_recipients_does_not_apply() -> None:
+    assert recipients_of({"query": "from:x@evil.de"}, ()) == FieldValue(False, False, None)
 
 
 def test_recipients_carry_domains_only() -> None:
