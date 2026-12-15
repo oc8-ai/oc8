@@ -77,6 +77,14 @@ async def _active(
     return row.id
 
 
+def needs_say_so(trigger: m.Trigger) -> bool:
+    """Whether `trigger` acts for its creator only with `acts_for_creator`:
+    a webhook or an event, which anyone who reaches it can fire, and every
+    trigger of a flow -- a flow's stages are agents its creator never saw
+    such a trigger start, a schedule's included."""
+    return trigger.flow_id is not None or trigger.kind in ("webhook", "event")
+
+
 async def resolve_acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPerson:
     ctx = run.context or {}
     tenant_id = run.tenant_id
@@ -114,7 +122,7 @@ async def resolve_acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPers
     if trigger_id is not None:
         trigger = await db.get(m.Trigger, trigger_id)
         if trigger is not None and trigger.tenant_id == tenant_id:
-            if trigger.kind in ("webhook", "event") and not trigger.acts_for_creator:
+            if needs_say_so(trigger) and not trigger.acts_for_creator:
                 # Anyone who can reach the URL fires it: it borrows nobody's
                 # account unless its creator said so.
                 return ActingPerson(None, TRIGGER_WITHOUT_PERSON)
