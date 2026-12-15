@@ -38,7 +38,12 @@ from oc8.copilot.solutions import (
     flow_draft,
 )
 from tests.conftest import AppSessionFactory
-from tests.copilot.builder_helpers import BuilderOffice, builder_office
+from tests.copilot.builder_helpers import (
+    BuilderOffice,
+    builder_office,
+    invoice_checker_ops,
+    propose_as_admin,
+)
 from tests.copilot.helpers import Seat
 
 pytestmark = pytest.mark.asyncio
@@ -605,6 +610,39 @@ async def test_a_new_solution_supersedes_the_chats_open_one(
         first = await _propose(db, office, payload)
         second = await _propose(db, office, payload)
         assert first.status == "superseded" and second.status == "draft"
+
+
+async def test_a_builder_request_awaiting_approval_is_not_replaced(
+    app_session: AppSessionFactory,
+) -> None:
+    """As the builder refuses: the chat's request waits for its decision, and
+    a solution neither supersedes it nor is stored. Once it is due, it
+    expires and the solution is stored."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        waiting = await propose_as_admin(db, office, invoice_checker_ops(office), now=NOW)
+        waiting.status = "awaiting_approval"
+        await db.flush()
+        payload = {
+            "summary": "Ein Agent",
+            "agents": [_agent_part(office, "a", str(office.department_id), "Agent A")],
+        }
+        with pytest.raises(SolutionInvalid) as caught:
+            await _propose(db, office, payload)
+        assert caught.value.code == "awaiting_approval"
+        assert [i.code for i in caught.value.issues] == ["awaiting_approval"]
+        assert "wait for the decision" in caught.value.issues[0].message
+        assert waiting.status == "awaiting_approval"
+        stored = await db.scalar(
+            select(func.count())
+            .select_from(CopilotProposal)
+            .where(CopilotProposal.kind == SOLUTION_KIND)
+        )
+        assert stored == 0
+        later = await _propose(db, office, payload, now=NOW + dt.timedelta(days=8))
+        assert later.status == "draft"
+        assert waiting.status == "expired"
 
 
 async def test_parts_the_member_cannot_see_are_refused(app_session: AppSessionFactory) -> None:

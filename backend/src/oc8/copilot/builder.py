@@ -723,6 +723,50 @@ async def _check_skill_systems(
             raise BuilderInvalid("skill_needs_system", index)
 
 
+async def settle_waiting_requests(
+    db: AsyncSession, *, tenant_id: uuid.UUID, session_id: uuid.UUID, now: dt.datetime
+) -> list[CopilotProposal]:
+    """The chat's builder request awaiting approval blocks a new card of
+    either kind: refused `awaiting_approval` while it is open, the person
+    waits for the decision. One that is due is expired here (with its
+    approval) and returned, for the caller to announce once it commits.
+
+    A request awaiting approval is only READ unless it is due: the funnel
+    owns it while it is open, and neither it nor its approval is waited on."""
+    waiting = (
+        (
+            await db.execute(
+                select(CopilotProposal).where(
+                    CopilotProposal.tenant_id == tenant_id,
+                    CopilotProposal.kind == BUILDER_KIND,
+                    CopilotProposal.session_id == session_id,
+                    CopilotProposal.status == "awaiting_approval",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    expired_requests: list[CopilotProposal] = []
+    for row in waiting:
+        if row.expires_at is None or row.expires_at > now:
+            raise BuilderInvalid("awaiting_approval")
+        # The funnel's order: the approval, then the proposal -- neither waited on.
+        approval = await _pending_request_if_free(db, row)
+        locked = await _lock_if_free(db, row.id)
+        if locked is None:
+            raise BuilderInvalid("superseded_concurrently")
+        if expire_if_due(locked, now=now):
+            if approval is not None:
+                # Its request closes with it: the queue must not keep offering a
+                # decision that can only ever be refused.
+                await expire_approval(db, approval)
+            expired_requests.append(locked)
+        elif locked.status == "awaiting_approval":
+            raise BuilderInvalid("awaiting_approval")
+    return expired_requests
+
+
 async def create_builder_proposal(
     db: AsyncSession,
     *,
@@ -780,11 +824,6 @@ async def create_builder_proposal(
         steps=steps,
     )
     await check_board_specs(tenant_id, steps, board_only=board_only)
-    in_session = (
-        CopilotProposal.tenant_id == tenant_id,
-        CopilotProposal.kind == BUILDER_KIND,
-        CopilotProposal.session_id == session_id,
-    )
     # Lock order (one way: the tenant audit lock first, then the rest). This
     # runs inside the Copilot's run, which already holds the tenant audit lock
     # from its `tool.call:propose_agent` event; the card's routes and the
@@ -793,37 +832,9 @@ async def create_builder_proposal(
     # concurrent change in this chat, answered `superseded_concurrently` (the
     # tool tells the model to retry). Waiting would close the cycle -- AB/BA,
     # "Anpassen" and "Anlegen" at once. Holds as well if audit locks at commit.
-    #
-    # A request awaiting approval is only READ unless it is due: the funnel
-    # owns it while it is open.
-    waiting = (
-        (
-            await db.execute(
-                select(CopilotProposal).where(
-                    *in_session, CopilotProposal.status == "awaiting_approval"
-                )
-            )
-        )
-        .scalars()
-        .all()
+    expired_requests = await settle_waiting_requests(
+        db, tenant_id=tenant_id, session_id=session_id, now=now
     )
-    expired_requests: list[CopilotProposal] = []
-    for row in waiting:
-        if row.expires_at is None or row.expires_at > now:
-            raise BuilderInvalid("awaiting_approval")
-        # The funnel's order: the approval, then the proposal -- neither waited on.
-        approval = await _pending_request_if_free(db, row)
-        locked = await _lock_if_free(db, row.id)
-        if locked is None:
-            raise BuilderInvalid("superseded_concurrently")
-        if expire_if_due(locked, now=now):
-            if approval is not None:
-                # Its request closes with it: the queue must not keep offering a
-                # decision that can only ever be refused.
-                await expire_approval(db, approval)
-            expired_requests.append(locked)
-        elif locked.status == "awaiting_approval":
-            raise BuilderInvalid("awaiting_approval")
     # The chat's open draft of either card kind: a builder proposal replaces
     # an open solution too, so only the latest card stays open.
     open_drafts = (

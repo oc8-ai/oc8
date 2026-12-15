@@ -451,6 +451,14 @@ async def propose_solution(
     except SolutionInvalid as exc:
         if exc.code == "superseded_concurrently":
             return ControlOutcome(output=_RETRY)
+        if exc.code == "awaiting_approval":
+            return ControlOutcome(
+                output=(
+                    "ERROR: the solution was not saved. The previous proposal in this "
+                    "chat is waiting for approval; tell the person to wait for the "
+                    "decision before you propose a solution. Do not retry."
+                )
+            )
         lines = [f"- {issue.message}" for issue in exc.issues] or [f"- {exc.code}"]
         return ControlOutcome(
             output=(

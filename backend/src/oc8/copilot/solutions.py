@@ -94,6 +94,7 @@ from oc8.copilot.builder import (
     owned_by,
     planned_department,
     read_rules,
+    settle_waiting_requests,
     usable_systems,
 )
 from oc8.copilot.builder_ops import (
@@ -238,6 +239,10 @@ _HINTS: Final[dict[str, str]] = {
     "nothing_to_apply": "no included part may be applied",
     "step_failed": "applying this part failed; see failedReason",
     "flow_invalid": "the flow, with the created agents' ids, is not valid any more",
+    "awaiting_approval": (
+        "the chat's previous proposal is waiting for approval; tell the person to wait "
+        "for the decision before proposing a solution"
+    ),
     # The rule refusals, worded once (`guardrail_rules.RULE_REFUSALS`).
     **RULE_REFUSALS,
 }
@@ -1271,6 +1276,16 @@ async def create_solution_proposal(
     )
     if issues:
         raise SolutionInvalid("invalid", issues)
+    # A builder request awaiting approval in this chat is not replaced, as
+    # the builder itself refuses: the person waits for the decision.
+    try:
+        expired_requests = await settle_waiting_requests(
+            db, tenant_id=principal.tenant_id, session_id=session_id, now=now
+        )
+    except BuilderInvalid as exc:
+        if exc.code == "awaiting_approval":
+            raise SolutionInvalid(exc.code, [_issue(exc.code)]) from None
+        raise SolutionInvalid("superseded_concurrently") from None
     rows, parts = _stored_parts(solution)
     result: dict[str, Any] = {
         "summary": solution.summary,
@@ -1356,8 +1371,8 @@ async def create_solution_proposal(
             "member_id": str(member.id),
         },
     )
-    # A replaced card collapses live, once this commits.
-    for row in replaced:
+    # A replaced card and an expired request collapse live, once this commits.
+    for row in [*replaced, *expired_requests]:
         await announce_card(db, row)
     return proposal
 
