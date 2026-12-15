@@ -195,6 +195,7 @@ async def publish_run_token_delta(
     agent_id: uuid.UUID,
     text: str,
     db: AsyncSession | None = None,
+    step: int | None = None,
 ) -> None:
     """One text fragment of a model turn as it streams in (Stage 2 token
     streaming), so the Live Log shows an answer forming word by word instead
@@ -205,16 +206,23 @@ async def publish_run_token_delta(
     completes (the transcript entry engine.py/internal_agent.py already
     write), so a page loaded fresh mid-turn has nothing to lose by missing
     these fragments; only an already-open tab benefits from seeing them.
+
+    `step` is the step the fragment belongs to: the text a model writes
+    before a tool call and after it are two passages, which the tab sets
+    apart instead of running them together.
     """
     if not text:
         return
+    data: dict[str, Any] = {"run_id": str(run_id), "text": text}
+    if step is not None:
+        data["step"] = step
     await publish_run_content(
         db,
         tenant_id=tenant_id,
         agent_id=agent_id,
         event={
             "type": "run.token_delta",
-            "data": {"run_id": str(run_id), "text": text},
+            "data": data,
             "source": f"oc8/run/{run_id}",
         },
     )

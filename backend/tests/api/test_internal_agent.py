@@ -2498,6 +2498,9 @@ async def test_the_internal_endpoints_step_streams_token_deltas_live(
 
     deltas = [data["text"] for type_, data in published if type_ == "run.token_delta"]
     assert deltas == ["Hal", "lo"]
+    # Each fragment names its step, so the tab sets one step's text apart from the next.
+    steps = {data.get("step") for type_, data in published if type_ == "run.token_delta"}
+    assert len(steps) == 1 and isinstance(steps.pop(), int)
 
 
 # ------------------------------------------------------- length truncation

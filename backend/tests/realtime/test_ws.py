@@ -193,6 +193,12 @@ async def test_ws_delivers_run_token_delta(
             assert got["type"] == "run.token_delta"
             assert got["tenantid"] == str(tenant)
             assert got["data"] == {"run_id": str(run_id), "text": "Hal"}
+            # With its step, so the tab sets the next step's text apart.
+            await publish_run_token_delta(
+                tenant, run_id=run_id, agent_id=uuid.uuid4(), text="Die", step=3
+            )
+            got = ws.receive_json()
+            assert got["data"] == {"run_id": str(run_id), "text": "Die", "step": 3}
 
 
 def test_ws_rejects_missing_token(redis_url: str) -> None:

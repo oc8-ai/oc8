@@ -1401,7 +1401,12 @@ async def run_agent(
             if run_id is None:
                 return
             await publish_run_token_delta(
-                tenant_id, run_id=run_id, agent_id=agent.id, text=text, db=db
+                tenant_id,
+                run_id=run_id,
+                agent_id=agent.id,
+                text=text,
+                db=db,
+                step=live_step["no"],
             )
 
         async def _live_reasoning_delta(text: str) -> None:
