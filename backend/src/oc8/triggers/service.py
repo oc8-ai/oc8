@@ -14,7 +14,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.connections.confirmation import save_may_stamp, stamp_trigger
-from oc8.modelrouter.subscription_guard import assert_manual_only_compatible
+from oc8.modelrouter.subscription_guard import (
+    assert_flow_manual_only_compatible,
+    assert_manual_only_compatible,
+)
 from oc8.models.core import Agent
 from oc8.models.credentials import Credential
 from oc8.models.oauth import OAuthConnection
@@ -602,6 +605,23 @@ async def create_trigger(
     return trigger
 
 
+async def add_flow_trigger(db: AsyncSession, trigger: Trigger) -> Trigger:
+    """The one funnel a flow's trigger (`flow_id`) is created through, as
+    `create_trigger` is for an agent's: the flow's trigger routes and any
+    other creator build the row and add it here. An enabled one is checked
+    against the manual-only guard (`assert_flow_manual_only_compatible`)
+    after the flush, as `create_trigger` does; the caller's transaction rolls
+    back on the raise. Switching one on later goes through `update_trigger`,
+    which checks the same."""
+    if trigger.flow_id is None:
+        raise ValueError("a flow's trigger names its flow")
+    db.add(trigger)
+    await db.flush()
+    if trigger.enabled:
+        await assert_flow_manual_only_compatible(db, flow_id=trigger.flow_id)
+    return trigger
+
+
 async def get_trigger(db: AsyncSession, *, trigger_id: uuid.UUID) -> Trigger | None:
     """An agent's trigger. None for a Copilot follow-up (chat_session_id set):
     those belong to one member and are managed only through /copilot/followups;
@@ -711,6 +731,9 @@ async def update_trigger(
         if trigger.last_skip_reason == EVENT_TARGET_CHANGED:
             trigger.last_skip_reason = None
     if enabled is not None:
+        if enabled and not trigger.enabled and trigger.flow_id is not None:
+            # Switching a flow's trigger on starts its agents unattended.
+            await assert_flow_manual_only_compatible(db, flow_id=trigger.flow_id)
         trigger.enabled = enabled
     if trigger.kind == "cron" and (cron_expression is not None or timezone):
         expression = cron_expression if cron_expression is not None else trigger.cron_expression

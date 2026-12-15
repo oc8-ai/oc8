@@ -658,3 +658,35 @@ async def test_a_flow_trigger_is_refused_while_a_stage_agent_is_on_a_subscriptio
             await assert_flow_manual_only_compatible(db, flow_id=flow.id)
         other = await _scheduled_flow(db, tenant, on_api_key.id, enabled=False)
         await assert_flow_manual_only_compatible(db, flow_id=other.id)
+
+
+async def test_creating_or_switching_on_a_flow_trigger_is_refused_for_a_subscription_agent(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.triggers.service import add_flow_trigger, update_trigger
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        mc = await _subscription_model(db, tenant)
+        agent = await _agent(db, tenant, model_config_id=mc.id)
+        flow = await _scheduled_flow(db, tenant, agent.id, enabled=False)
+        # Created switched off: fine; it starts nothing.
+        off = await add_flow_trigger(
+            db,
+            m.Trigger(
+                tenant_id=tenant,
+                flow_id=flow.id,
+                kind="cron",
+                cron_expression="0 * * * *",
+                enabled=False,
+            ),
+        )
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await update_trigger(db, off, enabled=True)
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await add_flow_trigger(
+                db,
+                m.Trigger(
+                    tenant_id=tenant, flow_id=flow.id, kind="cron", cron_expression="0 * * * *"
+                ),
+            )

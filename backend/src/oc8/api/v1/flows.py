@@ -61,6 +61,11 @@ from oc8.collab.flow_validation import (
     department_issues,
     validate_flow_spec,
 )
+from oc8.modelrouter.subscription_guard import (
+    SubscriptionModelNotManualOnly,
+    assert_flow_manual_only_compatible,
+    flow_has_enabled_trigger,
+)
 from oc8.runtime.registry import rehearsal_runtime_clause
 from oc8.schemas.base import CamelModel
 
@@ -406,6 +411,13 @@ async def publish(
         await db.flush()
     if body.layout is not None:
         flow.layout = _layout_for(body.layout, (st.id for st in spec.stages))
+    if await flow_has_enabled_trigger(db, flow.id):
+        # A trigger will start this version unattended: none of its agents
+        # may sign in with a personal ChatGPT subscription.
+        try:
+            await assert_flow_manual_only_compatible(db, flow_id=flow.id, spec=body.spec)
+        except SubscriptionModelNotManualOnly as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
     existing = (
         await db.execute(
