@@ -1,5 +1,6 @@
 """The solution card's routes: read and apply (owner only), and the flow draft
-the editor opens (owner only, `flow:manage`). All expire with the proposal."""
+the editor opens (owner only, `flow:manage`). The card expires with the
+proposal; the flow draft a week after its apply."""
 
 from __future__ import annotations
 
@@ -185,8 +186,10 @@ async def test_an_expired_solution_reads_as_expired_and_does_not_apply(
         assert applied.json()["detail"]["error"] == "solution:expired"
 
 
-async def test_the_flow_draft_expires_with_its_solution(app_session: AppSessionFactory) -> None:
-    office, pid = await _seed(app_session)
+async def test_the_flow_draft_lives_seven_days_from_apply(app_session: AppSessionFactory) -> None:
+    """A solution applied late in its week still leaves the editor a week:
+    the draft's expiry counts from the apply, not from the proposal."""
+    office, pid = await _seed(app_session, now=dt.datetime.now(tz=dt.UTC) - dt.timedelta(days=6))
     admin = _headers(office.tenant, "admin", "org_admin")
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
@@ -194,8 +197,21 @@ async def test_the_flow_draft_expires_with_its_solution(app_session: AppSessionF
         assert applied.status_code == 200, applied.text
     async with app_session(office.tenant) as db:
         proposal = await db.get(CopilotProposal, pid)
-        assert proposal is not None
+        assert proposal is not None and proposal.result is not None
+        stored = dt.datetime.fromisoformat(proposal.result["flowDraftExpiresAt"])
+        assert stored - dt.datetime.now(tz=dt.UTC) > dt.timedelta(days=6, hours=23)
+        # The proposal's own week runs out ...
         proposal.expires_at = dt.datetime.now(tz=dt.UTC) - dt.timedelta(minutes=1)
+    async with LifespanManager(app), _client(app) as c:
+        draft = await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=admin)
+        assert draft.status_code == 200, draft.text
+        assert dt.datetime.fromisoformat(draft.json()["expiresAt"]) == stored
+    async with app_session(office.tenant) as db:
+        proposal = await db.get(CopilotProposal, pid)
+        assert proposal is not None and proposal.result is not None
+        # ... and only the draft's own expiry ends it.
+        past = (dt.datetime.now(tz=dt.UTC) - dt.timedelta(minutes=1)).isoformat()
+        proposal.result = {**proposal.result, "flowDraftExpiresAt": past}
     async with LifespanManager(app), _client(app) as c:
         gone = await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=admin)
         assert gone.status_code == 410, gone.text

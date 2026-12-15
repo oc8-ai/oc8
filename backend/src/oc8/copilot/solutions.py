@@ -159,6 +159,9 @@ VERSIONED_CHANGE_TYPES: Final = frozenset(
     {"agent.mission.set", "agent.model.switch", "agent.guardrails.set", "agent.narrowing.set"}
 )
 UNPUBLISHED_MESSAGE: Final = "saved as draft, needs someone who may publish"
+#: How long an applied solution's flow draft stays open in the editor,
+#: counted from the apply -- not from the proposal, which may have waited.
+FLOW_DRAFT_LIFETIME: Final = dt.timedelta(days=7)
 
 _KEY = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _FIELDS: Final = frozenset(
@@ -1237,6 +1240,18 @@ def flow_draft(proposal: CopilotProposal) -> dict[str, Any] | None:
     return draft if isinstance(draft, dict) else None
 
 
+def flow_draft_expires_at(proposal: CopilotProposal) -> dt.datetime | None:
+    """When the applied solution's flow draft is gone: its own expiry,
+    stored on apply (`FLOW_DRAFT_LIFETIME`); the proposal's when none was."""
+    raw = (proposal.result or {}).get("flowDraftExpiresAt")
+    if isinstance(raw, str):
+        try:
+            return dt.datetime.fromisoformat(raw)
+        except ValueError:
+            pass
+    return proposal.expires_at
+
+
 async def lock_solution(
     db: AsyncSession, proposal_id: uuid.UUID, tenant_id: uuid.UUID
 ) -> CopilotProposal | None:
@@ -1591,6 +1606,7 @@ async def apply_solution(
     proposal.result = {**kept, "applied": outcome}
     if draft is not None:
         proposal.result["flowDraft"] = draft
+        proposal.result["flowDraftExpiresAt"] = (now + FLOW_DRAFT_LIFETIME).isoformat()
     if notices:
         proposal.result["notices"] = notices
     if awaiting:

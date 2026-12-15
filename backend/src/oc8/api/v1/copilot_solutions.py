@@ -43,6 +43,7 @@ from oc8.copilot.solutions import (
     Verdict,
     apply_solution,
     flow_draft,
+    flow_draft_expires_at,
     load_solution,
     may_view_flows,
     owned_by,
@@ -491,7 +492,8 @@ async def apply_solution_route(
 )
 async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -> FlowDraftDTO:
     """The applied solution's flow draft, with the created agents' real ids,
-    for the editor to open (`?draft=`). Gone with its solution."""
+    for the editor to open (`?draft=`). Gone a week after the apply
+    (`flow_draft_expires_at`), however long the proposal waited before."""
     proposal = await tenant_row(db, CopilotProposal, proposal_id, actor.principal.tenant_id)
     if (
         proposal is None
@@ -502,7 +504,8 @@ async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -
     draft = flow_draft(proposal)
     if draft is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _DRAFT_NOT_FOUND)
-    if proposal.expires_at is not None and proposal.expires_at <= _now():
+    expires_at = flow_draft_expires_at(proposal)
+    if expires_at is not None and expires_at <= _now():
         raise HTTPException(status.HTTP_410_GONE, "flow draft expired")
     layout = draft.get("layout")
     flow_id = draft.get("flowId")
@@ -513,5 +516,5 @@ async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -
         layout=layout if isinstance(layout, dict) else None,
         flow_id=flow_id if isinstance(flow_id, str) else None,
         base_semver=base if isinstance(base, str) else None,
-        expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
+        expires_at=expires_at.isoformat() if expires_at else None,
     )
