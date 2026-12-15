@@ -18,6 +18,7 @@ from oc8.capas.i18n import translations_for
 from oc8.knowledge.access_report import AccessReport
 from oc8.knowledge.browse import BrowseListing
 from oc8.knowledge.chunks import ChunkRow, DocumentSummary
+from oc8.knowledge.ingest import ACCESS_SWEEP_JOB
 from oc8.knowledge.retrieval import SimilarChunkRow
 from oc8.modelrouter.registry import canonical_provider
 from oc8.modelrouter.speech import capability_of
@@ -55,6 +56,7 @@ from oc8.schemas.dto import (
     SeatDTO,
     SimilarChunkDTO,
     SkillDTO,
+    SyncRunDTO,
     TaskBoardRowDTO,
     TaskDTO,
     TestSummaryDTO,
@@ -879,6 +881,42 @@ def ingestion_job_to_dto(job: m.IngestionJob) -> IngestionJobDTO:
         id=str(job.id),
         status=job.status,
         stats=job.stats or {},
+    )
+
+
+#: Where a run-log row's error text is cut: a sync's joined per-document errors
+#: can run to many kilobytes, and the row only needs to say what went wrong.
+SYNC_RUN_ERROR_LIMIT = 1500
+
+
+def sync_run_to_dto(job: m.IngestionJob, *, source_name: str, kb_name: str | None) -> SyncRunDTO:
+    """A job as a run-log row. The error is what the job stored -- a fatal
+    `error`, else its per-document `errors` -- never anything added here."""
+    stats: dict[str, Any] = job.stats or {}
+    error = stats.get("error")
+    errors = stats.get("errors")
+    if not isinstance(error, str) and isinstance(errors, list) and errors:
+        error = "; ".join(str(e) for e in errors)
+    text = error if isinstance(error, str) else None
+    duration = None
+    if job.started_at is not None and job.finished_at is not None:
+        duration = max(0, int((job.finished_at - job.started_at).total_seconds() * 1000))
+    return SyncRunDTO(
+        id=str(job.id),
+        data_source_id=str(job.data_source_id),
+        data_source_name=source_name,
+        kb_id=str(job.kb_id) if job.kb_id is not None else None,
+        kb_name=kb_name,
+        kind=ACCESS_SWEEP_JOB if stats.get("kind") == ACCESS_SWEEP_JOB else "sync",
+        trigger=job.trigger,
+        status=job.status,
+        created_at=job.created_at,
+        started_at=job.started_at,
+        finished_at=job.finished_at,
+        duration_ms=duration,
+        counts={k: v for k, v in stats.items() if isinstance(v, int) and not isinstance(v, bool)},
+        error=text[:SYNC_RUN_ERROR_LIMIT] if text is not None else None,
+        error_omitted=max(0, len(text) - SYNC_RUN_ERROR_LIMIT) if text is not None else 0,
     )
 
 

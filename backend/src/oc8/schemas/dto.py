@@ -1003,6 +1003,41 @@ class IngestionJobDTO(CamelModel):
     stats: dict[str, Any] = {}
 
 
+class SyncRunDTO(CamelModel):
+    """One ingestion job as a row of a source's or base's run log."""
+
+    id: str
+    data_source_id: str
+    data_source_name: str
+    #: None for an access sweep: it covers every base the source feeds.
+    kb_id: str | None = None
+    kb_name: str | None = None
+    #: `sync` or `access_sweep`.
+    kind: str
+    #: `scheduled`, `manual` or `access_sweep`; None on a job from before 0.74.0.
+    trigger: str | None = None
+    status: str
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    duration_ms: int | None = None
+    #: The job's numeric counters (fetched, ingested, chunks, swept, ...).
+    counts: dict[str, int] = {}
+    #: The stored error text, as the job recorded it, cut at
+    #: `SYNC_RUN_ERROR_LIMIT` characters ...
+    error: str | None = None
+    #: ... and how many characters were cut off (0 when none were).
+    error_omitted: int = 0
+
+
+class SyncRunPageDTO(Page[SyncRunDTO]):
+    #: When the content schedule fires next (organisation time, as UTC); None
+    #: when the source has no schedule or the schedule cannot run.
+    next_run_at: datetime | None = None
+    #: When the access sweep fires next; None when the source does not sweep.
+    next_access_sweep_at: datetime | None = None
+
+
 class ConditionDTO(CamelModel):
     """Read-side mirror of `authz.pdp.Condition`, one entry of
     `ToolPolicyDTO.conditions` -- see `ConditionWriteDTO` (departments.py) for

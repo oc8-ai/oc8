@@ -38,6 +38,8 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from croniter import croniter
@@ -50,7 +52,7 @@ from oc8.knowledge.chunks import bases_fed_by
 from oc8.knowledge.connectors.registry import resolve_connector
 from oc8.knowledge.ingest import ACCESS_SWEEP_JOB
 from oc8.knowledge.worker import get_ingestion_queue
-from oc8.models.knowledge import CHAT_UPLOAD_CONNECTOR
+from oc8.models.knowledge import CHAT_UPLOAD_CONNECTOR, JOB_TRIGGER_SCHEDULED
 from oc8.triggers.scheduler import list_runnable_tenant_ids
 from oc8.triggers.zones import next_fire_utc, organisation_timezone
 
@@ -124,6 +126,8 @@ async def fail_stale_job(db: AsyncSession, job_id: uuid.UUID) -> bool:
         .where(m.IngestionJob.id == job_id, m.IngestionJob.status == "queued")
         .values(
             status="failed",
+            # A bulk UPDATE passes no ORM hook: it ends the job itself.
+            finished_at=func.now(),
             stats=func.coalesce(m.IngestionJob.stats, text("'{}'::jsonb")).op("||")(
                 func.jsonb_build_object("error", STALE_QUEUED_REASON)
             ),
@@ -150,31 +154,97 @@ async def _live_internal_bases(db: AsyncSession, ds: m.DataSource) -> list[uuid.
 
 
 async def content_sync_jobs(
-    db: AsyncSession, ds: m.DataSource, *, now: dt.datetime
+    db: AsyncSession, ds: m.DataSource, *, now: dt.datetime, trigger: str
 ) -> list[m.IngestionJob]:
     """One queued content sync per live internal base the source feeds, except
     a base with one queued or running already. Not added to the session; the
-    caller adds them and enqueues each once it has committed."""
+    caller adds them and enqueues each once it has committed. `trigger` is
+    what started them (`JOB_TRIGGER_*`), for the run log."""
     active = await _active_kinds(db, ds, now=now)
     busy = {job.kb_id for job, kind in active if kind is None}
     return [
-        m.IngestionJob(tenant_id=ds.tenant_id, data_source_id=ds.id, kb_id=kb_id, status="queued")
+        m.IngestionJob(
+            tenant_id=ds.tenant_id,
+            data_source_id=ds.id,
+            kb_id=kb_id,
+            status="queued",
+            trigger=trigger,
+        )
         for kb_id in await _live_internal_bases(db, ds)
         if kb_id not in busy
     ]
 
 
+def _can_run(connector: Any, ds: m.DataSource) -> bool:
+    """False for a connector needing an OAuth connection the source does not
+    have -- every job would only fail."""
+    return not (getattr(connector, "requires_oauth", None) and ds.oauth_connection_id is None)
+
+
 async def _connector(db: AsyncSession, ds: m.DataSource) -> Any | None:
     """The source's connector when it can run now, else None: not resolvable
-    (a plugin this tenant no longer has), or needing an OAuth connection the
-    source does not have -- every job would only fail."""
+    (a plugin this tenant no longer has), or `_can_run` says no."""
     try:
         connector = await resolve_connector(db, tenant_id=ds.tenant_id, type_id=ds.connector_type)
     except Exception:
         return None
-    if getattr(connector, "requires_oauth", None) and ds.oauth_connection_id is None:
+    return connector if _can_run(connector, ds) else None
+
+
+@dataclass(frozen=True)
+class NextRuns:
+    """When a source's schedules fire next, in UTC; None where nothing fires."""
+
+    sync: dt.datetime | None = None
+    access_sweep: dt.datetime | None = None
+
+
+def _next(
+    cron: str, *, timezone: str, last: dt.datetime | None, now: dt.datetime
+) -> dt.datetime | None:
+    """The fire `_due` waits for: the next one after `last` (from `now` for a
+    schedule never fired, as its first tick counts from then). One already
+    passed fires on the next tick, so it reads as `now`. None for an
+    expression or zone that cannot be read."""
+    try:
+        nxt = next_fire_utc(cron, timezone=timezone, after=last or now)
+    except Exception:
         return None
-    return connector
+    return max(nxt, now)
+
+
+async def next_runs(
+    db: AsyncSession,
+    ds: m.DataSource,
+    *,
+    timezone: str,
+    now: dt.datetime,
+    connectors: Mapping[str, Any],
+) -> NextRuns:
+    """When `_schedule_source` would queue this source's content sync and its
+    access sweep next, for the run log. `connectors` is the tenant's
+    `available_connectors`, read once by the caller for all its sources.
+
+    Nothing for a source it skips: a deleted one, or one whose connector is
+    not available or cannot run now. No content sync for a source that feeds
+    no live internal base: the schedule queues one only into such a base."""
+    if ds.deleted_at is not None or ds.connector_type == CHAT_UPLOAD_CONNECTOR:
+        return NextRuns()
+    connector = connectors.get(ds.connector_type)
+    if connector is None or not _can_run(connector, ds):
+        return NextRuns()
+    sync = None
+    if ds.schedule_cron and await _live_internal_bases(db, ds):
+        sync = _next(ds.schedule_cron, timezone=timezone, last=ds.last_scheduled_sync_at, now=now)
+    sweep = None
+    if ds.follow_source_access and callable(getattr(connector, "sweep_access", None)):
+        sweep = _next(
+            ds.access_schedule_cron or DEFAULT_ACCESS_SCHEDULE,
+            timezone=timezone,
+            last=ds.last_access_sweep_at,
+            now=now,
+        )
+    return NextRuns(sync=sync, access_sweep=sweep)
 
 
 async def _schedule_source(
@@ -203,7 +273,7 @@ async def _schedule_source(
                 ds.last_scheduled_sync_at = now  # counts from here; fires nothing
             elif _due(ds.schedule_cron, timezone=timezone, last=ds.last_scheduled_sync_at, now=now):
                 ds.last_scheduled_sync_at = now
-                jobs.extend(await content_sync_jobs(db, ds, now=now))
+                jobs.extend(await content_sync_jobs(db, ds, now=now, trigger=JOB_TRIGGER_SCHEDULED))
 
         if ds.follow_source_access and callable(getattr(connector, "sweep_access", None)):
             cron = ds.access_schedule_cron or DEFAULT_ACCESS_SCHEDULE
@@ -219,6 +289,7 @@ async def _schedule_source(
                             data_source_id=ds.id,
                             kb_id=None,
                             status="queued",
+                            trigger=JOB_TRIGGER_SCHEDULED,
                             stats={"kind": ACCESS_SWEEP_JOB},
                         )
                     )
