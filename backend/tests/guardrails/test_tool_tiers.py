@@ -244,6 +244,15 @@ async def test_an_outward_key_with_unknown_tiers_refuses_a_suggestion() -> None:
             False,
             "none",
         ),
+        # A present but malformed list names every tool (fail closed) ...
+        ({"outward_tools": ["t"], "destructive_tools": "t"}, False, "deletes"),
+        ({"outward_tools": ["t"], "destructive_tools": {"t": 1}}, False, "deletes"),
+        ({"outward_tools": ["t"], "irreversible_tools": "t"}, False, "irreversible"),
+        ({"irreversible_tools": 1}, False, "irreversible"),
+        # ... while a malformed outward list never makes a send of it.
+        ({"outward_tools": "t", "irreversible_tools": ["t"]}, False, "irreversible"),
+        # An empty value is no value.
+        ({"destructive_tools": None, "irreversible_tools": []}, False, "none"),
     ],
 )
 async def test_tool_harm(
@@ -362,3 +371,9 @@ def test_domains_are_refused_where_the_tiers_say_it_deletes_or_cannot_be_undone(
 def test_domains_on_an_outward_tool_still_need_a_warm_listing() -> None:
     assert refuses_suggestion(frozenset(), "none", tier="outward", pattern="domains")
     assert refuses_suggestion(frozenset(), "irreversible_send", tier="outward", pattern="domains")
+
+
+@pytest.mark.parametrize("tier", ["write", "outward"])
+def test_domains_on_an_irreversible_send_tool_need_a_warm_listing_at_any_tier(tier: str) -> None:
+    assert refuses_suggestion(frozenset(), "irreversible_send", tier=tier, pattern="domains")
+    assert not refuses_suggestion(frozenset(), "none", tier="write", pattern="domains")

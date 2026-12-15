@@ -23,8 +23,10 @@ Owner defaults:
   proposed together when each reaches the threshold on its own. Free-mail
   and the tenant's internal domains (`DomainContext.excluded`) are never
   proposed. The proposal is the union of the learned rule's accepted
-  domains (minus R) and the new ones, and is made only when there is at
-  least one new domain.
+  domains (minus R, and minus any domain now internal, declined or free
+  mail) and the new ones, and is made only when there is at least one new
+  domain. A signal carrying domains and `unclear` at once is malformed: it
+  counts for no domain, and as a rejection it blocks (fail closed).
 * Precedence: pattern 2 > pattern 3 > pattern 1. A recipient-bearing action
   (the catalog offers its recipients, or a signal carries a recipient term)
   never gets "always". On an irreversible-send tool (`domains_only`) only
@@ -218,10 +220,12 @@ def _pattern2(
 
 def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -> Proposal | None:
     """The domains proposal, or None. Fails closed on a rejection whose
-    recipients are not a clear domain set."""
+    recipients are not a clear domain set, and on a malformed signal that
+    carries domains and `unclear` at once (it counts for no domain, and as a
+    rejection it blocks)."""
     w3 = [s for s in signals if now - s.decided_at <= PATTERN3_WINDOW]
     rejections = [s for s in w3 if s.decision == "rejected"]
-    if any(s.domains is None for s in rejections):
+    if any(s.domains is None or s.unclear for s in rejections):
         return None
     rejected = {d for s in rejections for d in s.domains or ()}
     approved = [
@@ -230,6 +234,7 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
         if s.decision == "approved"
         and s.hold == "plain"
         and s.domains
+        and not s.unclear
         and not rejected.intersection(s.domains)
     ]
     count: dict[str, int] = {}
@@ -247,7 +252,13 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
     )
     if not new:
         return None
-    kept = ctx.accepted - rejected
+    # The kept union never carries what is never proposed: a domain that
+    # turned internal, was declined or removed, or is free mail.
+    kept = frozenset(
+        d
+        for d in ctx.accepted - rejected
+        if d not in ctx.excluded and d not in ctx.declined and not is_free_mail(d)
+    )
     used = [s for s in approved if set(s.domains or ()).intersection(new)]
     evidence = _evidence(used, [])
     return Proposal(

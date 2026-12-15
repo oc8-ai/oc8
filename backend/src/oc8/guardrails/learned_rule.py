@@ -20,22 +20,41 @@ The rule's shape (`learned_rule`):
   tiered as the approved calls were -- or, for an own action, the own
   action itself (an own-action scope carries no kind, so the caller only
   suggests one when the signals' tier is the tool's own tier, ruling G4);
-- `state="auto"`; for "up to X" one condition `value > X -> approval` on the
-  compared field, the bound stored as a plain JSON number (`json_number`);
-- `accepted`, origin `learned`, `yields_to_conditions`, no
-  `risk_acknowledged`.
+- "always" and "up to": `state="auto"`; for "up to X" one condition
+  `value > X -> approval` on the compared field, the bound stored as a plain
+  JSON number (`json_number`);
+- "domains" (pattern 3): `state=None` and one condition
+  `{field: {source: recipients}, type: text, op: all_in_domains, value:
+  <sorted domains>, then: auto}`. With no state of its own it only ever
+  says `auto`, and only when every recipient's domain equals one of the
+  set; a call outside them is decided by the other rules and the basic
+  setting exactly as before;
+- `accepted`, origin `learned`, `yields_to_conditions`; `risk_acknowledged`
+  only on a "domains" rule for an irreversible-send tool (decision 4), so
+  it may say `auto` there (`evaluate._risk_cleared`: a tool row); never
+  otherwise.
+
+`learned_pattern` reads which of the three shapes a rule has;
+`accepted_domains` the domains of the action's accepted learned "domains"
+rule, which a later suggestion's union keeps. A suggestion never replaces a
+learned rule of the other family (`suggestion_fits`): "domains" vs. "always"
+or "up to".
 
 Why it never lifts anything stricter (`evaluate`):
 
 - `yields_to_conditions`: a matched condition of any other rule, on the
   connection or a kind, still holds the call it matches, a condition in
   doubt too, and the rule's own bound holds on doubt (a missing value);
+  a "domains" condition in doubt (an unclear recipient, none at all, an
+  undeclared tool) never loosens;
 - `kind`: a `write` rule never lets the same tool's outward (or deleting)
   calls run;
 - the risk floor: no rule without `risk_acknowledged` says `auto` on a
-  destructive or irreversible call, an own-action rule included;
-- a `never` from any applicable rule wins, and the admin floor
-  (`floor_verdict`) is combined after the rules, so neither is lifted.
+  destructive or irreversible call, an own-action rule included; a
+  "domains" rule acknowledges it only on a tool that sends irreversibly,
+  never on one that deletes (no suggestion is ever made there);
+- a `never` from any applicable rule wins (*nie* stays *nie*), and the admin
+  floor (`floor_verdict`) is combined after the rules, so neither is lifted.
 
 Decision 5: when the held calls were held by the person's own bound on the
 compared value, the suggestion raises that bound instead of adding a rule
@@ -118,7 +137,7 @@ import datetime as dt
 import hashlib
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Literal, cast
@@ -142,12 +161,13 @@ from oc8.guardrails.model import (
     GuardrailSet,
     RuleCondition,
     RuleScope,
+    State,
     own_action_problems,
     parse_guardrails,
     rule_hash,
     rule_misfits,
 )
-from oc8.learning.rule_patterns import Evidence, Proposal, RaiseTarget
+from oc8.learning.rule_patterns import Evidence, Pattern, Proposal, RaiseTarget
 
 ORIGIN: Final = "learned"
 UNDERSTOOD_AS: Final = "Aus Freigaben gelernt"
@@ -291,17 +311,45 @@ def json_number(value: Decimal) -> int | float:
 
 
 def learned_rule(
-    key: ActionKey, proposal: Proposal, *, bound: Decimal | None = None
+    key: ActionKey,
+    proposal: Proposal,
+    *,
+    bound: Decimal | None = None,
+    domains: Sequence[str] | None = None,
+    risk_acknowledged: bool = False,
 ) -> GuardrailRule:
     """The rule accepting `proposal` writes; `bound` replaces the proposed
-    bound of an "up to" ("Grenze ändern"). Raises ValueError for an "up to"
-    without a bound or field, or with a bound that is not positive and finite."""
+    bound of an "up to" ("Grenze ändern"), `domains` the proposed domains of a
+    "domains" ("Domains ändern"). `risk_acknowledged` only on a "domains"
+    rule, and only for an irreversible-send tool (decision 4). Raises
+    ValueError for an "up to" without a bound or field, or with a bound that
+    is not positive and finite; for a "domains" rule without a domain; and
+    for `risk_acknowledged` on any other pattern."""
+    if risk_acknowledged and proposal.pattern != "domains":
+        raise ValueError("only a domains rule acknowledges the risk")
     if key.own_action is not None:
         scope = RuleScope(connection=key.connection, tool=key.tool, own_action=key.own_action)
     else:
         scope = RuleScope(connection=key.connection, tool=key.tool, kind=key.tier)
     conditions: list[RuleCondition] = []
-    if proposal.pattern == "up_to":
+    state: State | None = "auto"
+    if proposal.pattern == "domains":
+        kept = sorted(set(proposal.domains if domains is None else domains))
+        if not kept:
+            raise ValueError("a domains rule needs at least one domain")
+        # No state of its own: a call outside the domains is decided by the
+        # other rules and the basic setting exactly as before.
+        state = None
+        conditions.append(
+            RuleCondition(
+                field=FieldRef(source="recipients"),
+                type="text",
+                op="all_in_domains",
+                value=kept,
+                then="auto",
+            )
+        )
+    elif proposal.pattern == "up_to":
         limit = bound if bound is not None else proposal.bound
         if limit is None or proposal.field is None:
             raise ValueError("an up-to rule needs a bound and its field")
@@ -318,13 +366,55 @@ def learned_rule(
     return GuardrailRule(
         id=learned_rule_id(key),
         scope=scope,
-        state="auto",
+        state=state,
         conditions=conditions,
         accepted=True,
         origin=ORIGIN,
         yields_to_conditions=True,
+        risk_acknowledged=risk_acknowledged,
         understood_as=UNDERSTOOD_AS,
     )
+
+
+def learned_pattern(rule: GuardrailRule) -> Pattern | None:
+    """Which suggestion's shape the rule has: `"domains"` (state None, one
+    `all_in_domains` condition -> auto), `"up_to"` (state auto, one number
+    `gt` -> approval), `"always"` (state auto, no condition), else None."""
+    conds = rule.conditions
+    if rule.state is None and len(conds) == 1:
+        c = conds[0]
+        if c.op == "all_in_domains" and c.field.source == "recipients" and c.then == "auto":
+            return "domains"
+        return None
+    if rule.state != "auto":
+        return None
+    if not conds:
+        return "always"
+    if (
+        len(conds) == 1
+        and conds[0].type == "number"
+        and conds[0].op == "gt"
+        and conds[0].then == "approval"
+    ):
+        return "up_to"
+    return None
+
+
+def _learned_of(gs: GuardrailSet, key: ActionKey) -> GuardrailRule | None:
+    own = learned_rule_id(key)
+    return next((r for r in gs.rules if r.id == own), None)
+
+
+def accepted_domains(gs: GuardrailSet, key: ActionKey) -> frozenset[str]:
+    """The domains of the action's accepted learned domains rule
+    (`learned_rule_id`), else none: what a later suggestion's union keeps."""
+    rule = _learned_of(gs, key)
+    if rule is None or not rule.accepted or learned_pattern(rule) != "domains":
+        return frozenset()
+    value = rule.conditions[0].value
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(d for d in value if isinstance(d, str))
 
 
 def with_raised_bound(rule: GuardrailRule, target: RaiseTarget, bound: Decimal) -> GuardrailRule:
@@ -350,8 +440,15 @@ def suggestion_fits(
     bound it raises, and that bound's rule is unchanged and still governs only
     the key's tier (`tool_tiers`, as `raise_targets`). A kindless rule on a
     tool called at several tiers names the action, so it leaves no
-    suggestion."""
+    suggestion. Nor does an earlier learned rule of the other family:
+    "domains" never replaces an "always" or "up to" rule, nor the reverse
+    (accepting would silently drop what the person accepted before)."""
     own = learned_rule_id(key)
+    earlier = _learned_of(gs, key)
+    if earlier is not None and (learned_pattern(earlier) == "domains") != (
+        proposal.pattern == "domains"
+    ):
+        return False
     target = proposal.target
     allowed = {own} if target is None else {own, target.rule_id}
     if any(names_action(r, key) and r.id not in allowed for r in gs.rules):

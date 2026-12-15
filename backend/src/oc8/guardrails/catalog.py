@@ -605,8 +605,7 @@ async def deletes_or_irreversible(
         return False
     cfg = row.config if isinstance(row.config, dict) else {}
     for key in ("destructive_tools", "irreversible_tools"):
-        named = cfg.get(key)
-        if isinstance(named, list | tuple) and tool in named:
+        if _named(cfg, key, tool):
             return True
     for listed in warm_tools(row.id) or ():
         if str(_get(listed, "name")) == tool:
@@ -621,8 +620,18 @@ ToolHarm = Literal["none", "irreversible_send", "irreversible", "deletes"]
 
 
 def _named(cfg: Mapping[str, Any], key: str, tool: str) -> bool:
+    """Whether the config's `key` list names `tool`. A present value that is
+    no list names every tool (fail closed: a malformed `destructive_tools`
+    or `irreversible_tools` never lets a suggestion through)."""
     named = cfg.get(key)
-    return isinstance(named, list | tuple) and tool in named
+    if named is None:
+        return False
+    return tool in named if isinstance(named, list | tuple) else True
+
+
+def _malformed(cfg: Mapping[str, Any], key: str) -> bool:
+    named = cfg.get(key)
+    return named is not None and not isinstance(named, list | tuple)
 
 
 async def tool_harm(
@@ -641,9 +650,13 @@ async def tool_harm(
     - `"none"`: anything else, and an unknown connection (as
       `deletes_or_irreversible` treats it).
 
-    `harm != "none"` exactly when `deletes_or_irreversible` holds. A cold
-    listing leaves only the config: the hint is unknown then, which
-    `tiers_refuse_suggestion` covers for an outward key."""
+    A `destructive_tools` or `irreversible_tools` value that is present but
+    no list names every tool (fail closed), and a malformed one is never an
+    irreversible send. `harm != "none"` exactly when
+    `deletes_or_irreversible` holds. A cold listing leaves only the config:
+    the hint is unknown then, which `tiers_refuse_suggestion` covers for an
+    outward key and `refuses_suggestion` for an irreversible send at any
+    tier."""
     from oc8.agent.mcp_pool import warm_tools
 
     row = await _manifest_row(db, tenant_id, connection)
@@ -659,7 +672,13 @@ async def tool_harm(
     if hinted or _named(cfg, "destructive_tools", tool):
         return "deletes"
     if _named(cfg, "irreversible_tools", tool):
-        return "irreversible_send" if _named(cfg, "outward_tools", tool) else "irreversible"
+        # Only a well-formed pair makes the exception: a malformed list on
+        # either side stays irreversible (no suggestion at all).
+        outward = cfg.get("outward_tools")
+        sends = isinstance(outward, list | tuple) and tool in outward
+        if sends and not _malformed(cfg, "irreversible_tools"):
+            return "irreversible_send"
+        return "irreversible"
     return "none"
 
 
@@ -676,15 +695,16 @@ def refuses_suggestion(
     is refused when the tool deletes or is irreversible without sending,
     when the tiers say destructive, when they say irreversible while the
     harm is not an irreversible send (the tiers keep the gate closed should
-    they and `tool_harm` ever disagree), or on an outward key with no tiers
-    (a cold listing may hide a delete)."""
+    they and `tool_harm` ever disagree), on an outward key with no tiers
+    (a cold listing may hide a delete), or on an irreversible send with no
+    tiers at any key (its `destructiveHint` is unknown then)."""
     if pattern != "domains":
         return tiers_refuse_suggestion(tiers, tier=tier) or harm != "none"
     return (
         harm in ("deletes", "irreversible")
         or "destructive" in tiers
         or ("irreversible" in tiers and harm != "irreversible_send")
-        or (tier == "outward" and not tiers)
+        or (not tiers and (tier == "outward" or harm == "irreversible_send"))
     )
 
 

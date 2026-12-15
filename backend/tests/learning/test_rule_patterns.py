@@ -555,3 +555,33 @@ def test_domains_only_never_suggests_up_to_or_always() -> None:
 def test_domains_only_still_finds_domains() -> None:
     p = _dom([*_to(5, "partner.de"), *_valued(100, 200, 300)], DomainContext(domains_only=True))
     assert p is not None and p.pattern == "domains" and p.domains == ("partner.de",)
+
+
+# -- malformed signals and the kept union (Task 10 carry) -------------------------------
+
+
+def test_an_approval_with_domains_and_unclear_counts_for_none() -> None:
+    assert _dom(_to(5, "partner.de", unclear=True)) is None
+    assert _dom([*_to(4, "partner.de"), _s("approved", "partner.de", unclear=True)]) is None
+
+
+def test_a_rejection_with_domains_and_unclear_blocks_pattern_3() -> None:
+    assert _dom([*_to(5, "partner.de"), _s("rejected", "evil.de", unclear=True)]) is None
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        DomainContext(
+            accepted=frozenset({"partner.de", "firma.de"}), excluded=frozenset({"firma.de"})
+        ),
+        DomainContext(accepted=frozenset({"partner.de", "alt.de"}), declined=frozenset({"alt.de"})),
+        DomainContext(accepted=frozenset({"partner.de", "gmail.com"})),
+    ],
+    ids=["internal", "declined", "free_mail"],
+)
+def test_the_kept_union_drops_what_is_never_proposed(ctx: DomainContext) -> None:
+    p = _dom(_to(5, "kunde.de"), ctx)
+    assert p is not None
+    assert p.domains == ("kunde.de", "partner.de")
+    assert p.accepted == ("partner.de",)
