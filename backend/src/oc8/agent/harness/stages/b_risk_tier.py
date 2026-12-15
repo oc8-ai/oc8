@@ -31,6 +31,7 @@ _CONTROL_WRITE: frozenset[str] = frozenset(
         "propose_change",
         "propose_agent",
         "propose_board",
+        "propose_solution",
         "decide_approval",
     }
 )
@@ -72,6 +73,9 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "builder_options",
         "find_templates",
         "enter_agent_mode",
+        # Read what a solution may use, or dry-run a flow; change nothing.
+        "solution_options",
+        "check_flow",
         # Reads one agent's record schema with its own login, or reads words
         # with a model; changes nothing. The dispatch is the gate.
         "guardrail_setup",

@@ -1503,6 +1503,27 @@ def _template_candidates(raw: object) -> list[dict[str, Any]]:
     return candidates[:MAX_TEMPLATE_CANDIDATES]
 
 
+async def _latest_card(
+    db: AsyncSession, tenant_id: uuid.UUID, builder_id: uuid.UUID, solution_id: uuid.UUID
+) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """Of a builder proposal and a solution made in the same turn, the one
+    still open (else the newer): `(builder_id, None)` or `(None, solution_id)`."""
+    from oc8.copilot.models import CopilotProposal
+
+    rows = (
+        await db.execute(
+            select(CopilotProposal.id, CopilotProposal.status, CopilotProposal.created_at).where(
+                CopilotProposal.tenant_id == tenant_id,
+                CopilotProposal.id.in_([builder_id, solution_id]),
+            )
+        )
+    ).all()
+    if not rows:
+        return None, solution_id
+    latest = max(rows, key=lambda row: (row.status == "draft", row.created_at, row.id))
+    return (builder_id, None) if latest.id == builder_id else (None, solution_id)
+
+
 async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: str) -> None:
     """Called from `oc8.runtime.executor` once a `source="chat"` run reaches
     a terminal state -- turns its outcome into the durable transcript
@@ -1573,13 +1594,23 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
 
     raw_builder = (run.context or {}).get("builder_proposal_id")
     builder_id = uuid_or_none(raw_builder) if raw_builder else None
+    # The solution card: a core part, written only by the propose_solution tool.
+    raw_solution = (run.context or {}).get("solution_proposal_id")
+    solution_id = uuid_or_none(raw_solution) if raw_solution else None
+    if builder_id is not None and solution_id is not None:
+        # Both in one turn: the later one superseded the other
+        # (`create_builder_proposal`, `create_solution_proposal`); only the
+        # open card goes up.
+        builder_id, solution_id = await _latest_card(db, run.tenant_id, builder_id, solution_id)
     if builder_id is not None:
         reply_parts.append({"type": "agent_builder", "proposalId": str(builder_id)})
+    if solution_id is not None:
+        reply_parts.append({"type": "solution", "proposalId": str(solution_id)})
     # The template card (agents as templates): a core part, written only by the
-    # find_templates tool. A builder card in the same turn wins -- the person
+    # find_templates tool. A builder or solution card in the same turn wins -- the person
     # has already moved past the suggestion -- but both are consumed.
     raw_templates = (run.context or {}).get("template_suggestion")
-    if builder_id is None:
+    if builder_id is None and solution_id is None:
         candidates = _template_candidates(raw_templates)
         if candidates:
             reply_parts.append({"type": "template_suggestion", "candidates": candidates})
@@ -1598,6 +1629,7 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
             ("suggestions", raw_suggestions),
             ("parts", raw_parts),
             ("builder_proposal_id", raw_builder),
+            ("solution_proposal_id", raw_solution),
             ("template_suggestion", raw_templates),
             (WEB_SEARCH_HITS_KEY, raw_web_hits),
         )

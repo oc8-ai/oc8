@@ -622,6 +622,50 @@ describe("specToDraft", () => {
     expect((blank.stages as Spec[])[0]).not.toHaveProperty("title");
   });
 
+  it("reads a result field without a description or name as empty ones", () => {
+    // The server accepts such fields (a Copilot draft, an older spec).
+    const spec: Spec = {
+      id: "f",
+      version: "1.0.0",
+      trigger: { from_department_id: DEPT_SALES, event: "work.requested" },
+      stages: [
+        {
+          id: "price",
+          kind: "agent",
+          agent: {
+            agent_id: AGENT_A,
+            instruction: "Price it",
+            result_fields: [
+              { name: "x", type: "number" },
+              { description: 5, type: "list", item_fields: [{ name: "y" }] },
+              null,
+            ],
+          },
+        },
+      ],
+    };
+    const fields = specToDraft(spec).stages[0].agent.fields;
+    expect(fields.map((f) => [f.name, f.description, f.type])).toEqual([
+      ["x", "", "number"],
+      ["", "", "list"],
+      ["", "", "string"],
+    ]);
+    expect(fields[1].itemFields.map((f) => [f.name, f.description, f.type])).toEqual([
+      ["y", "", "string"],
+    ]);
+    const published = republish(spec).stages as Spec[];
+    expect((published[0].agent as Spec).result_fields).toEqual([
+      { name: "x", description: "", type: "number" },
+      {
+        name: "",
+        description: "",
+        type: "list",
+        item_fields: [{ name: "y", description: "", type: "string" }],
+      },
+      { name: "", description: "", type: "string" },
+    ]);
+  });
+
   it("publishes the version it is given", () => {
     expect(republish({ ...EVERY_FIELD, version: "2.0.7" }).version).toBe("2.0.7");
   });

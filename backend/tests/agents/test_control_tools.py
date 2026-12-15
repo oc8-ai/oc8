@@ -231,6 +231,9 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "propose_agent",
         "propose_board",
         "guardrail_setup",
+        "solution_options",
+        "check_flow",
+        "propose_solution",
         "offer_direct_access",
         "submit_result",
     }
@@ -1635,6 +1638,8 @@ def test_each_control_tool_declares_its_required_arguments(name: str) -> None:
         "builder_options",
         # Exactly one of agentId/boardId, enforced by the handler like ask_user.
         "propose_board",
+        # Every section optional, like builder_options.
+        "solution_options",
     }
     if name not in optional_tools:
         assert schema.parameters["required"]

@@ -84,7 +84,7 @@ async def create_proposal(
         # Boards reach a tenant only through builder proposals, which apply the
         # department rule (apply, or ask for approval); this path has none.
         raise InvalidOperation("board_builder_only")
-    parsed, result = await _read_rules(db, actor.tenant_id, parsed)
+    parsed, result = await read_operation_rules(db, actor.tenant_id, parsed)
     proposal = CopilotProposal(
         tenant_id=actor.tenant_id,
         created_by=actor.subject,
@@ -121,7 +121,7 @@ async def create_proposal(
     return proposal
 
 
-async def _read_rules(
+async def read_operation_rules(
     db: AsyncSession, tenant_id: uuid.UUID, parsed: list[Operation]
 ) -> tuple[list[Operation], dict[str, Any]]:
     """The rules the operations propose as the person will confirm them,

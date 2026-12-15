@@ -1058,6 +1058,22 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.73.0:** the Copilot plans whole solutions. **Migration
+  0177** widens the `copilot_proposal.kind` CHECK to allow `solution`
+  (constraint only, no table rewrite, under a 5 s lock wait); it follows
+  0.72.0's migration 0176 and runs through the `migrate` service on the next
+  `up`. Its **downgrade deletes every solution proposal** and its steps; what an
+  applied solution created (departments, agents, changes) stays. New endpoints:
+  `GET /api/v1/copilot/solutions/{id}` (the card, owner only),
+  `POST /api/v1/copilot/solutions/{id}/apply` (the owner's apply; departments
+  and agents land as the person's own publish, a flow only as a draft) and
+  `GET /api/v1/copilot/flow-drafts/{id}` (the applied flow draft for the
+  editor, needs `flow:manage`; gone seven days after the apply, `410`). A new
+  realtime event, `copilot.solution`, goes to the proposal's owner only and
+  carries ids only. In Agent mode the Copilot has three new tools:
+  `solution_options` and `check_flow` (reads) and `propose_solution` (stores a
+  card; it never publishes, starts or archives a flow). No new environment
+  variables.
 - **Upgrading to 0.72.0:** learning from approvals by recipient domain.
   **Migration `0176`** adds the nullable `agent_rule_signal.recipient_domains`
   (JSONB, domains only) and widens `ck_agent_rule_suggestion_pattern` with

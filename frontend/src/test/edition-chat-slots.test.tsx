@@ -105,10 +105,13 @@ describe("chat slots", () => {
         messageParts: [
           { id: "a", type: "answers", component: () => <p>hijacked</p> },
           { id: "s", type: "suggestions", component: () => <p>hijacked</p> },
+          { id: "o", type: "solution", component: () => <p>hijacked</p> },
         ],
       },
     };
-    const message = { parts: [{ type: "answers" }, { type: "suggestions" }] } as never;
+    const message = {
+      parts: [{ type: "answers" }, { type: "suggestions" }, { type: "solution" }],
+    } as never;
     render(<Parts message={message} />, { wrapper: withEdition([hijack]) });
     expect(screen.queryByText("hijacked")).toBeNull();
   });

@@ -19,7 +19,7 @@ from oc8 import models as m
 from oc8.auth import Principal
 from oc8.boards.records import write_batch
 from oc8.boards.spec import parse_board_spec
-from oc8.copilot.builder import _texts
+from oc8.copilot.builder import operation_texts
 from oc8.copilot.builder_ops import BuilderInvalid, parse_builder_operations
 from oc8.copilot.capabilities import (
     BoardCreate,
@@ -303,7 +303,7 @@ def test_the_secret_gate_reads_board_text() -> None:
         description="Weekly view",
         spec=spec,
     )
-    texts = _texts(operation)
+    texts = operation_texts(operation)
     assert texts[:2] == ["Sales", "Weekly view"]
     assert "title=api_key=sk-test" in texts
     assert "amount" in texts

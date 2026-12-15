@@ -19,8 +19,8 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Callable, Iterator
-from dataclasses import replace
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from sqlalchemy import Text, cast, func, literal, select
@@ -37,8 +37,14 @@ from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz import pdp
 from oc8.authz.authority import Authority, granted_for_member
-from oc8.authz.permissions import AGENT, DEPARTMENT, MANAGE, perm
-from oc8.authz.scope import DecisionActor, DepartmentScope, HumanActor
+from oc8.authz.permissions import DEPARTMENT, MANAGE, perm
+from oc8.authz.scope import (
+    DecisionActor,
+    DepartmentScope,
+    HumanActor,
+    may_create_agent,
+    may_create_department,
+)
 from oc8.boards.lifecycle import lock_live_board
 from oc8.boards.spec import BoardSpecInvalid, parse_board_spec, uses_artifact
 from oc8.chat.model_choice import chat_enabled_model_ids
@@ -96,24 +102,16 @@ from oc8.runtime.fencing import one_line
 logger = logging.getLogger(__name__)
 
 BUILDER_KIND: Final = "agent_builder"
+#: A whole solution (`copilot.solutions`): defined here so both kinds can
+#: supersede each other's open draft without an import cycle.
+SOLUTION_KIND: Final = "solution"
+#: The kinds that hold the chat's one open card: a new builder proposal or
+#: solution replaces the chat's open draft of either kind.
+CARD_KINDS: Final = (BUILDER_KIND, SOLUTION_KIND)
 #: The approval an employee's builder proposal becomes (spec §3.4).
 AGENT_BUILDER_ACTION: Final = "copilot.agent_builder"
 OPEN_STATUSES: Final = ("draft", "awaiting_approval")
 PROPOSAL_LIFETIME: Final = dt.timedelta(days=7)
-
-
-def may_create_agent(
-    authority: Authority, scope: DepartmentScope, department_id: uuid.UUID | None
-) -> bool:
-    """The existing agent-write rule (`api.deps.authorize_agent_write`) as a
-    question: tenant-wide `agent:manage`, or the seat's agent_manage toggle in
-    exactly this department. A test pins the two to the same answers."""
-    return perm(AGENT, MANAGE) in authority.tenant_wide or scope.may_manage_agents(department_id)
-
-
-def may_create_department(authority: Authority) -> bool:
-    """POST /departments' own rule: tenant-wide `department:manage`."""
-    return perm(DEPARTMENT, MANAGE) in authority.tenant_wide
 
 
 def may_create_in(authority: Authority, scope: DepartmentScope, steps: list[BuilderStep]) -> bool:
@@ -234,10 +232,10 @@ async def usable_systems(
 
 
 def _rule_texts(rules: list[RuleInput]) -> list[str]:
-    return [text for rule in rules for text in _leaf_texts(rule.model_dump(mode="json"))]
+    return [text for rule in rules for text in leaf_texts(rule.model_dump(mode="json"))]
 
 
-def _texts(operation: Operation) -> list[str]:
+def operation_texts(operation: Operation) -> list[str]:
     """Free text a step stores as configuration -- what the secret gate reads."""
     if isinstance(operation, AgentCreate):
         rules = operation.guardrails.rules if operation.guardrails is not None else []
@@ -261,28 +259,28 @@ def _texts(operation: Operation) -> list[str]:
     if isinstance(operation, AgentGuardrailsSet):
         return _rule_texts(operation.upsert)
     if isinstance(operation, AgentNarrowingSet):
-        return list(_leaf_texts(operation.narrowing))
+        return list(leaf_texts(operation.narrowing))
     if isinstance(operation, BoardCreate | BoardUpdate):
         # Labels, titles and an artifact block's ref are free text in the spec.
         return [
             text
-            for text in (operation.title, operation.description, *_leaf_texts(operation.spec))
+            for text in (operation.title, operation.description, *leaf_texts(operation.spec))
             if text is not None
         ]
     return []
 
 
-def _leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
+def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
     """Every key and every leaf of a JSON-shaped value, and `key=value` for a
     keyed leaf -- so `{"password": "x"}` reads as `password=x` to the secret
     gate, at any depth (Ruling A20)."""
     if isinstance(value, dict):
         for k, v in value.items():
             yield str(k)
-            yield from _leaf_texts(v, str(k))
+            yield from leaf_texts(v, str(k))
     elif isinstance(value, list | tuple):
         for item in value:
-            yield from _leaf_texts(item, key)
+            yield from leaf_texts(item, key)
     elif value is not None:
         yield str(value)
         if key is not None:
@@ -460,7 +458,7 @@ async def _check_board_reach(
             raise BuilderInvalid("agent_unknown", index)
 
 
-async def _check_board_specs(
+async def check_board_specs(
     tenant_id: uuid.UUID, steps: list[BuilderStep], *, board_only: bool
 ) -> None:
     """No credential in a board-only proposal's text (an agent proposal's
@@ -471,7 +469,7 @@ async def _check_board_specs(
         operation = step.operation
         if not isinstance(operation, BoardCreate | BoardUpdate):
             continue
-        if board_only and any(carries_secret_value(text) for text in _texts(operation)):
+        if board_only and any(carries_secret_value(text) for text in operation_texts(operation)):
             raise BuilderInvalid("secret_value", index)
         if operation.spec is None:
             continue
@@ -486,7 +484,7 @@ async def _check_board_specs(
                 raise BuilderInvalid("artifact_not_available", index)
 
 
-def _planned_department(tenant_id: uuid.UUID, operation: DepartmentCreate) -> m.Department:
+def planned_department(tenant_id: uuid.UUID, operation: DepartmentCreate) -> m.Department:
     """The new department as the checks see it before it exists: its name and
     the frame it will get. Never added to the session."""
     return m.Department(
@@ -498,7 +496,7 @@ def _planned_department(tenant_id: uuid.UUID, operation: DepartmentCreate) -> m.
     )
 
 
-async def _check_new_department_name(
+async def check_new_department_name(
     db: AsyncSession, *, tenant_id: uuid.UUID, operation: DepartmentCreate
 ) -> None:
     """A department of that name exists: the agent belongs there."""
@@ -534,7 +532,7 @@ async def check_selections(
     again when it is applied -- the world may have moved."""
     create = create_step(steps)
     for index, step in enumerate(steps):
-        if any(carries_secret_value(text) for text in _texts(step.operation)):
+        if any(carries_secret_value(text) for text in operation_texts(step.operation)):
             raise BuilderInvalid("secret_value", index)
     taken = await db.scalar(
         select(func.count())
@@ -725,83 +723,24 @@ async def _check_skill_systems(
             raise BuilderInvalid("skill_needs_system", index)
 
 
-async def create_builder_proposal(
-    db: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    member: m.OrgMember,
-    scope: DepartmentScope,
-    tenant_wide: bool,
-    session_id: uuid.UUID,
-    operations: object,
-    now: dt.datetime,
-    may_create_departments: bool = False,
-    boards_tenant_wide: bool | None = None,
-) -> CopilotProposal:
-    """Validate and store one builder proposal for `member`'s chat, superseding
-    the chat's open draft. A proposal already waiting for approval is not
-    replaced: the member waits for the decision (or it expires).
+async def settle_waiting_requests(
+    db: AsyncSession, *, tenant_id: uuid.UUID, session_id: uuid.UUID, now: dt.datetime
+) -> list[CopilotProposal]:
+    """The chat's builder request awaiting approval blocks a new card of
+    either kind: refused `awaiting_approval` while it is open, the person
+    waits for the decision. One that is due is expired here (with its
+    approval) and returned, for the caller to announce once it commits.
 
-    A proposal for a new department only from a member who may create
-    departments (`may_create_departments`, the caller's `may_create_department`).
-
-    `boards_tenant_wide` is the boards' own reach (§6.8.2): `agent:view`
-    tenant-wide, `tenant_wide_read(authority, perm(AGENT, VIEW))`, not the
-    departments' `department:view`. None takes `tenant_wide` (test helpers
-    whose member holds both or neither)."""
-    steps = parse_builder_operations(operations)
-    board_only = is_board_only(steps)
-    if not board_only:
-        create = create_step(steps)
-        planned = new_department(steps)
-        if planned is not None:
-            if not may_create_departments:
-                raise BuilderInvalid("department_create_not_allowed", 0)
-            await _check_new_department_name(db, tenant_id=tenant_id, operation=planned)
-            department = _planned_department(tenant_id, planned)
-        else:
-            # Through the scoped repository, like builder_options lists them (A24):
-            # a department outside the member's reach reads as unknown.
-            visible = await visible_department(
-                db, scope=scope, tenant_wide=tenant_wide, department_id=create.departmentId
-            )
-            if visible is None or not scope.may_view(visible.id):
-                raise BuilderInvalid("department_unknown", 0)
-            department = visible
-        await check_selections(db, tenant_id=tenant_id, department=department, steps=steps)
-        steps, rule_result = await read_rules(
-            db, tenant_id=tenant_id, department=department, steps=steps
-        )
-    else:
-        rule_result = {}
-    await _check_board_reach(
-        db,
-        scope=scope,
-        tenant_wide=tenant_wide if boards_tenant_wide is None else boards_tenant_wide,
-        steps=steps,
-    )
-    await _check_board_specs(tenant_id, steps, board_only=board_only)
-    in_session = (
-        CopilotProposal.tenant_id == tenant_id,
-        CopilotProposal.kind == BUILDER_KIND,
-        CopilotProposal.session_id == session_id,
-    )
-    # Lock order (one way: the tenant audit lock first, then the rest). This
-    # runs inside the Copilot's run, which already holds the tenant audit lock
-    # from its `tool.call:propose_agent` event; the card's routes and the
-    # approvals funnel lock a builder row FIRST and append audit after. So this
-    # side never WAITS on a builder row: a row somebody else holds is a
-    # concurrent change in this chat, answered `superseded_concurrently` (the
-    # tool tells the model to retry). Waiting would close the cycle -- AB/BA,
-    # "Anpassen" and "Anlegen" at once. Holds as well if audit locks at commit.
-    #
-    # A request awaiting approval is only READ unless it is due: the funnel
-    # owns it while it is open.
+    A request awaiting approval is only READ unless it is due: the funnel
+    owns it while it is open, and neither it nor its approval is waited on."""
     waiting = (
         (
             await db.execute(
                 select(CopilotProposal).where(
-                    *in_session, CopilotProposal.status == "awaiting_approval"
+                    CopilotProposal.tenant_id == tenant_id,
+                    CopilotProposal.kind == BUILDER_KIND,
+                    CopilotProposal.session_id == session_id,
+                    CopilotProposal.status == "awaiting_approval",
                 )
             )
         )
@@ -825,11 +764,90 @@ async def create_builder_proposal(
             expired_requests.append(locked)
         elif locked.status == "awaiting_approval":
             raise BuilderInvalid("awaiting_approval")
+    return expired_requests
+
+
+async def create_builder_proposal(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    member: m.OrgMember,
+    scope: DepartmentScope,
+    tenant_wide: bool,
+    session_id: uuid.UUID,
+    operations: object,
+    now: dt.datetime,
+    may_create_departments: bool = False,
+    boards_tenant_wide: bool | None = None,
+) -> CopilotProposal:
+    """Validate and store one builder proposal for `member`'s chat, superseding
+    the chat's open draft (a builder proposal or a solution). A proposal
+    already waiting for approval is not replaced: the member waits for the
+    decision (or it expires).
+
+    A proposal for a new department only from a member who may create
+    departments (`may_create_departments`, the caller's `may_create_department`).
+
+    `boards_tenant_wide` is the boards' own reach (§6.8.2): `agent:view`
+    tenant-wide, `tenant_wide_read(authority, perm(AGENT, VIEW))`, not the
+    departments' `department:view`. None takes `tenant_wide` (test helpers
+    whose member holds both or neither)."""
+    steps = parse_builder_operations(operations)
+    board_only = is_board_only(steps)
+    if not board_only:
+        create = create_step(steps)
+        planned = new_department(steps)
+        if planned is not None:
+            if not may_create_departments:
+                raise BuilderInvalid("department_create_not_allowed", 0)
+            await check_new_department_name(db, tenant_id=tenant_id, operation=planned)
+            department = planned_department(tenant_id, planned)
+        else:
+            # Through the scoped repository, like builder_options lists them (A24):
+            # a department outside the member's reach reads as unknown.
+            visible = await visible_department(
+                db, scope=scope, tenant_wide=tenant_wide, department_id=create.departmentId
+            )
+            if visible is None or not scope.may_view(visible.id):
+                raise BuilderInvalid("department_unknown", 0)
+            department = visible
+        await check_selections(db, tenant_id=tenant_id, department=department, steps=steps)
+        steps, rule_result = await read_rules(
+            db, tenant_id=tenant_id, department=department, steps=steps
+        )
+    else:
+        rule_result = {}
+    await _check_board_reach(
+        db,
+        scope=scope,
+        tenant_wide=tenant_wide if boards_tenant_wide is None else boards_tenant_wide,
+        steps=steps,
+    )
+    await check_board_specs(tenant_id, steps, board_only=board_only)
+    # Lock order (one way: the tenant audit lock first, then the rest). This
+    # runs inside the Copilot's run, which already holds the tenant audit lock
+    # from its `tool.call:propose_agent` event; the card's routes and the
+    # approvals funnel lock a builder row FIRST and append audit after. So this
+    # side never WAITS on a builder row: a row somebody else holds is a
+    # concurrent change in this chat, answered `superseded_concurrently` (the
+    # tool tells the model to retry). Waiting would close the cycle -- AB/BA,
+    # "Anpassen" and "Anlegen" at once. Holds as well if audit locks at commit.
+    expired_requests = await settle_waiting_requests(
+        db, tenant_id=tenant_id, session_id=session_id, now=now
+    )
+    # The chat's open draft of either card kind: a builder proposal replaces
+    # an open solution too, so only the latest card stays open.
+    open_drafts = (
+        CopilotProposal.tenant_id == tenant_id,
+        CopilotProposal.kind.in_(CARD_KINDS),
+        CopilotProposal.session_id == session_id,
+        CopilotProposal.status == "draft",
+    )
     drafts = (
         (
             await db.execute(
                 select(CopilotProposal)
-                .where(*in_session, CopilotProposal.status == "draft")
+                .where(*open_drafts)
                 .with_for_update(skip_locked=True)
                 .execution_options(populate_existing=True)
             )
@@ -839,11 +857,7 @@ async def create_builder_proposal(
     )
     # SKIP LOCKED leaves out a draft somebody holds ("Anlegen", "Zur Freigabe
     # senden" mid-flight): one still visible but not locked here is theirs.
-    open_ids = (
-        await db.execute(
-            select(CopilotProposal.id).where(*in_session, CopilotProposal.status == "draft")
-        )
-    ).scalars()
+    open_ids = (await db.execute(select(CopilotProposal.id).where(*open_drafts))).scalars()
     if set(open_ids) - {row.id for row in drafts}:
         raise BuilderInvalid("superseded_concurrently")
     superseded: list[str] = []
@@ -904,7 +918,7 @@ async def create_builder_proposal(
     )
     # The replaced and the expired cards collapse live, once this commits.
     for row in [*superseded_rows, *expired_requests]:
-        await announce_builder(db, row)
+        await announce_card(db, row)
     return proposal
 
 
@@ -1051,11 +1065,129 @@ async def _member_id(db: AsyncSession, *, tenant_id: uuid.UUID, subject: str) ->
     )
 
 
-async def _lock_agent_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> None:
+async def lock_agent_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> None:
     """Serialise applies that would create the same agent name in a tenant
     until this transaction ends, so the name check cannot race."""
     key = cast(literal(str(tenant_id)), Text) + ":" + func.lower(literal(name.strip()))
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+
+
+@dataclass(frozen=True)
+class AppliedAgent:
+    """What one builder step list created: the agent, its board (when a step
+    made or handed it one), and the fixed notice codes for the person."""
+
+    agent_id: uuid.UUID
+    board_id: uuid.UUID | None
+    notices: list[str]
+    #: The step that ran last: blamed when the caller's savepoint refuses on
+    #: release (a deferred constraint, say), as the builder always has.
+    last_step: int = 0
+
+
+class StepFailed(Exception):
+    """A step of `apply_agent_steps` refused; `step` is its stored index (the
+    create step for the publish), `__cause__` the refusal."""
+
+    def __init__(self, step: int) -> None:
+        super().__init__(f"builder step {step} failed")
+        self.step = step
+
+
+async def apply_agent_steps(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    steps: list[BuilderStep],
+    bases: Mapping[int, str | None],
+    applied_by_member: uuid.UUID | None,
+) -> AppliedAgent:
+    """Create one agent and apply its steps in `_apply_order`, with the ref
+    mapped to the created id, and publish it once as the person's own version.
+    The CALLER holds the savepoint and has decided the applier may; a refusal
+    raises `StepFailed` naming the step to blame."""
+    agent_ref = steps[_create_index(steps)].ref
+    assert agent_ref is not None  # `parse_builder_operations` requires it
+    refs: dict[str, uuid.UUID] = {}
+    board_id: uuid.UUID | None = None
+    failed_at = 0
+    published = False
+    notices: list[str] = []
+    order = _apply_order(steps)
+    # `agent.create`'s own rules land once the agent has its systems: after
+    # its last tool-access step, or right after it when it has none.
+    setup = [i for i, s in order if isinstance(s.operation, AgentCreate | AgentNarrowingSet)]
+    rules_after = setup[-1]
+    create_rules: RulesInput | None = None
+    try:
+        for index, step in order:
+            if isinstance(step.operation, TriggerCreate) and not published:
+                # The agent's first version, with everything but its
+                # triggers (`_apply_order` puts them last), before them.
+                failed_at = _create_index(steps)
+                await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
+                published = True
+            failed_at = index
+            await _check_board_base(db, step.operation, bases.get(index))
+            data, ref = resolve_step(builder_operation_data(step), refs)
+            if isinstance(step.operation, TriggerCreate):
+                try:
+                    async with db.begin_nested():
+                        await apply_operation(
+                            db,
+                            tenant_id=tenant_id,
+                            data=data,
+                            actor_member_id=applied_by_member,
+                            publish=False,
+                        )
+                except InvalidOperation as exc:
+                    if exc.reason != TRIGGER_NEEDS_LOGIN:
+                        raise
+                    # A brand-new agent has no fixed login yet, so a
+                    # trigger on a polled event cannot listen on one: the
+                    # agent is created without it, and the card tells the
+                    # person to pick the login and add the trigger.
+                    if TRIGGER_NEEDS_LOGIN not in notices:
+                        notices.append(TRIGGER_NEEDS_LOGIN)
+                continue
+            if isinstance(step.operation, AgentCreate):
+                create_rules = step.operation.guardrails
+                data.pop("guardrails", None)
+            created = await apply_operation(
+                db,
+                tenant_id=tenant_id,
+                data=data,
+                actor_member_id=applied_by_member,
+                publish=False,
+            )
+            if ref is not None:
+                if created is None:
+                    raise InvalidOperation()
+                refs[ref] = created
+            if index == rules_after and create_rules is not None:
+                failed_at = _create_index(steps)
+                new_agent = await db.get(m.Agent, refs[agent_ref])
+                if new_agent is None:
+                    raise InvalidOperation()
+                await add_new_agent_rules(
+                    db, new_agent, create_rules, actor_member_id=applied_by_member
+                )
+            if isinstance(step.operation, BoardCreate):
+                board_id = created
+            elif isinstance(step.operation, BoardUpdate):
+                board_id = step.operation.boardId
+        if not published:
+            failed_at = _create_index(steps)
+            await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
+    except (InvalidOperation, ValueError, SQLAlchemyError) as exc:
+        # ValueError covers BuilderInvalid from resolve_step and any service
+        # refusal that is not yet an InvalidOperation; SQLAlchemyError a step
+        # the database refused. The caller's savepoint is gone either way.
+        raise StepFailed(failed_at) from exc
+    # `load_steps` admits one agent ref, defined by the create step.
+    return AppliedAgent(
+        agent_id=refs[agent_ref], board_id=board_id, notices=notices, last_step=failed_at
+    )
 
 
 async def apply_builder_proposal(
@@ -1104,106 +1236,45 @@ async def apply_builder_proposal(
     create = create_step(steps)
     planned = new_department(steps)
     if planned is not None:
-        department: m.Department | None = _planned_department(proposal.tenant_id, planned)
+        department: m.Department | None = planned_department(proposal.tenant_id, planned)
     else:
         department = await _live_department(db, create.departmentId)
     if department is None:
         raise await _remember(db, proposal, BuilderInvalid("department_unknown", 0))
-    await _lock_agent_name(db, tenant_id=proposal.tenant_id, name=create.name)
+    await lock_agent_name(db, tenant_id=proposal.tenant_id, name=create.name)
     try:
         if planned is not None:
-            await _check_new_department_name(db, tenant_id=proposal.tenant_id, operation=planned)
+            await check_new_department_name(db, tenant_id=proposal.tenant_id, operation=planned)
         await check_selections(db, tenant_id=proposal.tenant_id, department=department, steps=steps)
-        await _check_board_specs(proposal.tenant_id, steps, board_only=False)
+        await check_board_specs(proposal.tenant_id, steps, board_only=False)
     except BuilderInvalid as refused:
         raise await _remember(db, proposal, refused) from None
-    agent_ref = steps[_create_index(steps)].ref
-    assert agent_ref is not None  # `parse_builder_operations` requires it
     # The applier owns any trigger a step creates, as on a plain Copilot
     # proposal (`apply_proposal` passes its actor the same way).
     applied_by_member = await _member_id(db, tenant_id=proposal.tenant_id, subject=applied_by)
     bases = await _board_bases(db, proposal)
-    refs: dict[str, uuid.UUID] = {}
-    board_id: uuid.UUID | None = None
-    failed_at = 0
-    published = False
-    notices: list[str] = []
-    order = _apply_order(steps)
-    # `agent.create`'s own rules land once the agent has its systems: after
-    # its last tool-access step, or right after it when it has none.
-    setup = [i for i, s in order if isinstance(s.operation, AgentCreate | AgentNarrowingSet)]
-    rules_after = setup[-1]
-    create_rules: RulesInput | None = None
+    applied: AppliedAgent | None = None
     try:
         async with db.begin_nested():
-            for index, step in order:
-                if isinstance(step.operation, TriggerCreate) and not published:
-                    # The agent's first version, with everything but its
-                    # triggers (`_apply_order` puts them last), before them.
-                    failed_at = _create_index(steps)
-                    await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
-                    published = True
-                failed_at = index
-                await _check_board_base(db, step.operation, bases.get(index))
-                data, ref = resolve_step(builder_operation_data(step), refs)
-                if isinstance(step.operation, TriggerCreate):
-                    try:
-                        async with db.begin_nested():
-                            await apply_operation(
-                                db,
-                                tenant_id=proposal.tenant_id,
-                                data=data,
-                                actor_member_id=applied_by_member,
-                                publish=False,
-                            )
-                    except InvalidOperation as exc:
-                        if exc.reason != TRIGGER_NEEDS_LOGIN:
-                            raise
-                        # A brand-new agent has no fixed login yet, so a
-                        # trigger on a polled event cannot listen on one: the
-                        # agent is created without it, and the card tells the
-                        # person to pick the login and add the trigger.
-                        if TRIGGER_NEEDS_LOGIN not in notices:
-                            notices.append(TRIGGER_NEEDS_LOGIN)
-                    continue
-                if isinstance(step.operation, AgentCreate):
-                    create_rules = step.operation.guardrails
-                    data.pop("guardrails", None)
-                created = await apply_operation(
-                    db,
-                    tenant_id=proposal.tenant_id,
-                    data=data,
-                    actor_member_id=applied_by_member,
-                    publish=False,
-                )
-                if ref is not None:
-                    if created is None:
-                        raise InvalidOperation()
-                    refs[ref] = created
-                if index == rules_after and create_rules is not None:
-                    failed_at = _create_index(steps)
-                    new_agent = await db.get(m.Agent, refs[agent_ref])
-                    if new_agent is None:
-                        raise InvalidOperation()
-                    await add_new_agent_rules(
-                        db, new_agent, create_rules, actor_member_id=applied_by_member
-                    )
-                if isinstance(step.operation, BoardCreate):
-                    board_id = created
-                elif isinstance(step.operation, BoardUpdate):
-                    board_id = step.operation.boardId
-            if not published:
-                failed_at = _create_index(steps)
-                await _publish_new_agent(db, refs[agent_ref], published_by=applied_by_member)
-    except (InvalidOperation, ValueError, SQLAlchemyError) as exc:
-        # ValueError covers BuilderInvalid from resolve_step and any service
-        # refusal that is not yet an InvalidOperation; SQLAlchemyError a step
-        # the database refused. The savepoint is gone either way.
-        reason = exc.reason if isinstance(exc, InvalidOperation) else None
-        failed = await _remember(db, proposal, BuilderInvalid("step_failed", failed_at), reason)
+            applied = await apply_agent_steps(
+                db,
+                tenant_id=proposal.tenant_id,
+                steps=steps,
+                bases=bases,
+                applied_by_member=applied_by_member,
+            )
+    except StepFailed as exc:
+        cause = exc.__cause__
+        reason = cause.reason if isinstance(cause, InvalidOperation) else None
+        failed = await _remember(db, proposal, BuilderInvalid("step_failed", exc.step), reason)
+        raise failed from cause
+    except SQLAlchemyError as exc:
+        # The savepoint itself refused on release: the last step that ran.
+        blamed = applied.last_step if applied is not None else _create_index(steps)
+        failed = await _remember(db, proposal, BuilderInvalid("step_failed", blamed))
         raise failed from exc
-    # `load_steps` admits one agent ref, defined by the create step.
-    agent_id = refs[agent_ref]
+    assert applied is not None
+    agent_id, board_id, notices = applied.agent_id, applied.board_id, applied.notices
     agent = await db.get(m.Agent, agent_id)
     if agent is not None and agent.status == "pending_approval":
         # The tenant's hire gate held the new agent (`apply_operation` read the
@@ -1266,7 +1337,7 @@ async def _apply_board_only(
         department_id = await target_department(db, steps, lock=True)
         if decided_department is not None and department_id != decided_department:
             raise BuilderInvalid("department_changed", 0)
-        await _check_board_specs(proposal.tenant_id, steps, board_only=True)
+        await check_board_specs(proposal.tenant_id, steps, board_only=True)
     except BuilderInvalid as refused:
         raise await _remember(db, proposal, refused) from None
     step = steps[0]
@@ -1329,8 +1400,31 @@ async def announce_builder(db: AsyncSession, proposal: CopilotProposal) -> None:
     """Tell the requester's open tabs the card changed, once this transaction
     commits (a refetch before it would read the old status and stay stale; a
     rollback drops the event). Best effort: realtime never breaks the write."""
+    from oc8.realtime.emit import publish_builder_changed
+
+    await _announce(db, proposal, publish_builder_changed)
+
+
+async def announce_solution(db: AsyncSession, proposal: CopilotProposal) -> None:
+    """`announce_builder` for a solution card (`copilot.solution`)."""
+    from oc8.realtime.emit import publish_solution_changed
+
+    await _announce(db, proposal, publish_solution_changed)
+
+
+async def announce_card(db: AsyncSession, proposal: CopilotProposal) -> None:
+    """Announce a builder or a solution card, by its kind."""
+    if proposal.kind == BUILDER_KIND:
+        await announce_builder(db, proposal)
+    elif proposal.kind == SOLUTION_KIND:
+        await announce_solution(db, proposal)
+
+
+async def _announce(
+    db: AsyncSession, proposal: CopilotProposal, publish: Callable[..., Awaitable[None]]
+) -> None:
     try:
-        from oc8.realtime.emit import publish_after_commit, publish_builder_changed
+        from oc8.realtime.emit import publish_after_commit
 
         session = await db.get(m.ChatSession, proposal.session_id) if proposal.session_id else None
         if session is None:
@@ -1340,22 +1434,35 @@ async def announce_builder(db: AsyncSession, proposal: CopilotProposal) -> None:
 
         async def _publish() -> None:
             try:
-                await publish_builder_changed(
+                await publish(
                     tenant_id, member_id=member_id, proposal_id=proposal_id, session_id=session_id
                 )
             except Exception:
-                logger.warning("could not announce builder proposal %s", proposal_id, exc_info=True)
+                logger.warning("could not announce copilot proposal %s", proposal_id, exc_info=True)
 
         publish_after_commit(db, _publish)
     except Exception:
-        logger.warning("could not announce builder proposal %s", proposal.id, exc_info=True)
+        logger.warning("could not announce copilot proposal %s", proposal.id, exc_info=True)
 
 
-async def _owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMember) -> bool:
-    """The proposal's owner: whoever proposed it, in their own chat."""
+async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMember) -> bool:
+    """The proposal's owner: whoever proposed it, in their own chat. The chat
+    is read within the proposal's tenant and freshly, never from the
+    identity map -- either card kind (builder or solution) asks this."""
     if proposal.tenant_id != member.tenant_id or proposal.created_by != member.subject:
         return False
-    session = await db.get(m.ChatSession, proposal.session_id) if proposal.session_id else None
+    if proposal.session_id is None:
+        return False
+    session = (
+        await db.execute(
+            select(m.ChatSession)
+            .where(
+                m.ChatSession.id == proposal.session_id,
+                m.ChatSession.tenant_id == proposal.tenant_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
     return session is not None and session.member_id == member.id
 
 
@@ -1378,7 +1485,7 @@ async def request_builder_approval(
     from oc8.approvals import raise_approval
 
     proposal = await lock_builder_proposal(db, proposal_id)
-    if proposal is None or not await _owned_by(db, proposal, requester):
+    if proposal is None or not await owned_by(db, proposal, requester):
         raise BuilderInvalid("not_found")
     if expire_if_due(proposal, now=now):
         await db.flush()

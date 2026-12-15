@@ -21,10 +21,13 @@ from oc8 import models as m
 from oc8.agent.control_tools import (
     BUILDER_OPTIONS,
     BUILDER_TOOL_NAMES,
+    CHECK_FLOW,
     ENTER_AGENT_MODE,
     FIND_TEMPLATES,
     GUARDRAIL_SETUP,
     PROPOSE_BOARD,
+    PROPOSE_SOLUTION,
+    SOLUTION_OPTIONS,
     ControlOutcome,
     _acting_token_role,
     _resolve_agent_actor,
@@ -36,7 +39,7 @@ from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_member, tenant_wide_read
 from oc8.authz.permissions import AGENT as AGENT_RESOURCE
 from oc8.authz.permissions import DEPARTMENT, VIEW, perm
-from oc8.authz.scope import AgentActor
+from oc8.authz.scope import AgentActor, may_create_agent, may_create_department
 from oc8.boards.repo import visible_boards
 from oc8.chat.model_choice import chat_enabled_model_ids
 from oc8.chat.modes import (
@@ -47,11 +50,7 @@ from oc8.chat.modes import (
     mode_refusal,
 )
 from oc8.connections.usable import department_systems, system_tool_scopes
-from oc8.copilot.builder import (
-    create_builder_proposal,
-    may_create_agent,
-    may_create_department,
-)
+from oc8.copilot.builder import create_builder_proposal
 from oc8.copilot.builder_ops import (
     FLAT_FIELDS,
     BuilderInvalid,
@@ -272,7 +271,8 @@ STAMP_MARGIN = 200
 OPTIONS_BUDGET = SPILL_THRESHOLD_CHARS - STAMP_MARGIN - 800
 #: Room the "+N more" line of a cut list takes.
 _MORE_ROOM = 110
-_MORE = "call builder_options with query (part of a name) to narrow the list"
+#: The cut list's last line; `{tag}` is the tool whose query narrows it.
+_MORE = "call {tag} with query (part of a name) to narrow the list"
 
 #: What the lists get at least before the mission guide gives way.
 _LIST_FLOOR = 1_500
@@ -298,7 +298,7 @@ def _tool_names(names: list[str], limit: int = _TOOLS_SHOWN) -> str:
     return f"{shown} (+{more} more)" if more > 0 else shown
 
 
-def _matches(query: str, *texts: str | None) -> bool:
+def matches_query(query: str, *texts: str | None) -> bool:
     """`query` is a case-insensitive part of one of `texts`; no query matches all."""
     if not query:
         return True
@@ -306,7 +306,9 @@ def _matches(query: str, *texts: str | None) -> bool:
     return any(q in (t or "").casefold() for t in texts)
 
 
-def _fit(blocks: list[list[str]], budget: int) -> list[list[str]]:
+def _fit(
+    blocks: list[list[str]], budget: int, more: str = _MORE.format(tag="builder_options")
+) -> list[list[str]]:
     """Cut each block of list lines to its share of `budget` -- max-min fair:
     every block gets an equal share and a block needing less leaves the rest
     to the others. A cut block ends with a line counting what it left out."""
@@ -330,7 +332,7 @@ def _fit(blocks: list[list[str]], budget: int) -> list[list[str]]:
                 break
             kept.append(line)
             used += len(line) + 1
-        kept.append(f"- +{len(block) - len(kept)} more: {_MORE}")
+        kept.append(f"- +{len(block) - len(kept)} more: {more}")
         out.append(kept)
     return out
 
@@ -377,7 +379,7 @@ def _matching_first(items: list[Any], query: str, key: Any = lambda x: x) -> lis
     the person asked for is named even past a list's cap."""
     if not query:
         return items
-    return sorted(items, key=lambda item: not _matches(query, key(item)))
+    return sorted(items, key=lambda item: not matches_query(query, key(item)))
 
 
 def _department_lines(departments: list[_Department], query: str) -> tuple[list[str], list[str]]:
@@ -388,7 +390,9 @@ def _department_lines(departments: list[_Department], query: str) -> tuple[list[
     `_SYSTEMS_SHOWN`, and only the reasons of the systems shown get a number,
     so the legend stays short however many systems a tenant has."""
     listed = [
-        d for d in departments if _matches(query, d.name, *d.usable, *(k for k, _ in d.missing))
+        d
+        for d in departments
+        if matches_query(query, d.name, *d.usable, *(k for k, _ in d.missing))
     ]
     shared_usable: set[str] = set()
     shared_missing: set[tuple[str, str]] = set()
@@ -439,10 +443,10 @@ def _tools_lines(options: _Options, query: str, limit: int) -> list[str]:
     lines = []
     for key in sorted(options.tools):
         reads, changes = options.tools[key]
-        if query and not _matches(query, key):
+        if query and not matches_query(query, key):
             # A query naming a tool keeps the system with the matching tools only.
-            reads = [n for n in reads if _matches(query, n)]
-            changes = [n for n in changes if _matches(query, n)]
+            reads = [n for n in reads if matches_query(query, n)]
+            changes = [n for n in changes if matches_query(query, n)]
             if not reads and not changes:
                 continue
         lines.append(
@@ -452,15 +456,17 @@ def _tools_lines(options: _Options, query: str, limit: int) -> list[str]:
 
 
 #: A titled list in a builder_options text: (header, lines, may be cut).
-_Block = tuple[str, list[str], bool]
+OptionsBlock = tuple[str, list[str], bool]
 
 
-def _render(
+def render_options(
     head: list[str],
-    blocks: list[_Block],
+    blocks: list[OptionsBlock],
     tail: list[str],
     budget: int,
     spare: tuple[str, ...] = (),
+    *,
+    tag: str = "builder_options",
 ) -> str:
     """`head`, the blocks (an empty header writes none) -- those that may be
     cut sharing what `budget` leaves -- `tail` and `spare`, fenced. A block
@@ -469,9 +475,9 @@ def _render(
     the lists less than `_LIST_FLOOR`; if what is never cut still does not
     fit, it is cut too -- the text never outgrows `budget`."""
     present = [b for b in blocks if b[1] or b[2]]
-    frame = len(fence("", tag="builder_options"))
+    frame = len(fence("", tag=tag))
 
-    def fixed_size(blocks_: list[_Block], tail_: list[str]) -> int:
+    def fixed_size(blocks_: list[OptionsBlock], tail_: list[str]) -> int:
         return (
             frame
             + sum(len(line) + 1 for line in head)
@@ -488,31 +494,42 @@ def _render(
     if fixed_size(present, tail) > budget:
         present = [(h, lines, True) for h, lines, _ in present]
     fixed = fixed_size(present, tail)
-    fitted = iter(_fit([lines for _, lines, cut in present if cut], budget - fixed))
+    more = _MORE.format(tag=tag)
+    fitted = iter(_fit([lines for _, lines, cut in present if cut], budget - fixed, more))
     out = list(head)
     for header, lines, cut in present:
         if header:
             out.append(header)
         out.extend(next(fitted) if cut else lines)
     out.extend(tail)
-    return fence("\n".join(out), tag="builder_options")
+    return fence("\n".join(out), tag=tag)
 
 
-def _render_overview(options: _Options, query: str, budget: int, *, brief: bool = False) -> str:
+def render_overview(
+    options: _Options,
+    query: str,
+    budget: int,
+    *,
+    brief: bool = False,
+    tag: str = "builder_options",
+    extra: tuple[str, ...] = (),
+) -> str:
     departments, refers = _department_lines(options.departments, query)
     models = [
         f"- {mid} | {one_line(label, 80)}"
         for mid, label in options.models
-        if _matches(query, label)
+        if matches_query(query, label)
     ]
     skills = [
-        f"- {sid} | {one_line(name, 80)}" for sid, name in options.skills if _matches(query, name)
+        f"- {sid} | {one_line(name, 80)}"
+        for sid, name in options.skills
+        if matches_query(query, name)
     ]
     tools = _tools_lines(options, query, _TOOLS_SHOWN_BRIEF if brief else _TOOLS_SHOWN_OVERVIEW)
-    head = [options.new_department]
+    head = [options.new_department, *extra]
     if query:
         head.append(f"Filtered by query: {query}")
-    blocks: list[_Block] = [
+    blocks: list[OptionsBlock] = [
         (
             "Departments (id | name | how | connected systems | not usable yet [why]):",
             departments,
@@ -526,11 +543,13 @@ def _render_overview(options: _Options, query: str, budget: int, *, brief: bool 
     if tools:
         blocks.append(("Tools per system (system | reads | changes):", tools, True))
     if brief:
-        return _render(head, blocks, [options.schedule, _BRIEF_HINT], budget)
-    return _render(head, blocks, [options.schedule, _FILTER_HINT], budget, (_MISSION_GUIDE,))
+        return render_options(head, blocks, [options.schedule, _BRIEF_HINT], budget, tag=tag)
+    return render_options(
+        head, blocks, [options.schedule, _FILTER_HINT], budget, (_MISSION_GUIDE,), tag=tag
+    )
 
 
-async def _gather_options(
+async def gather_options(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
@@ -539,7 +558,7 @@ async def _gather_options(
     with_tools: bool,
 ) -> _Options:
     departments, _total = await visible_departments(
-        db, scope=actor.scope, tenant_wide=_reads_every_department(authority)
+        db, scope=actor.scope, tenant_wide=reads_every_department(authority)
     )
     if may_create_department(authority):
         how = (
@@ -653,7 +672,7 @@ async def builder_options_text(
         return await _dashboards_text(
             db, tenant_id=tenant_id, actor=actor, authority=authority, query=query, budget=budget
         )
-    options = await _gather_options(
+    options = await gather_options(
         db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
     )
     if section == TOOLS:
@@ -662,8 +681,8 @@ async def builder_options_text(
             head.append(f"Filtered by query: {query}")
         tools = _tools_lines(options, query, _TOOLS_SHOWN)
         block = ("Tools per system (system | reads | changes):", tools, True)
-        return _render(head, [block], [], budget)
-    return _render_overview(options, query, budget, brief=brief)
+        return render_options(head, [block], [], budget)
+    return render_overview(options, query, budget, brief=brief)
 
 
 async def _dashboards_text(
@@ -679,13 +698,14 @@ async def _dashboards_text(
     change -- exactly where they may edit the producing agent (§6.6) -- and
     the spec catalogue. Agents and boards by their own reach, `agent:view`
     tenant-wide (as `api/v1/boards.py`), not the departments'."""
-    tenant_wide = _reads_every_agent(authority)
+    tenant_wide = reads_every_agent(authority)
     agents, _total = await visible_agents(db, scope=actor.scope, tenant_wide=tenant_wide)
     names: dict[uuid.UUID | None, str] = {a.id: a.name for a in agents}
     agent_lines = [
         f"- {a.id} | {one_line(a.name, 80)}"
         for a in sorted(agents, key=lambda a: a.name.lower())
-        if may_create_agent(authority, actor.scope, a.department_id) and _matches(query, a.name)
+        if may_create_agent(authority, actor.scope, a.department_id)
+        and matches_query(query, a.name)
     ]
     boards = await visible_boards(
         db, scope=actor.scope, tenant_wide=tenant_wide, tenant_id=tenant_id
@@ -695,13 +715,13 @@ async def _dashboards_text(
         f"| {b.spec_version}"
         for b in boards
         if may_create_agent(authority, actor.scope, b.department_id)
-        and _matches(query, b.title, names.get(b.agent_id))
+        and matches_query(query, b.title, names.get(b.agent_id))
     ]
     artifact = await tenant_has_capability(tenant_id, ENTERPRISE_CANVAS)
     agents_header = "Agents you may give a dashboard (agentId | name):"
     boards_header = "Dashboards you may change (boardId | title | agent | version):"
     head = [f"Filtered by query: {query}"] if query else []
-    return _render(
+    return render_options(
         head,
         [(agents_header, agent_lines, True), (boards_header, board_lines, True)],
         [_CATALOGUE + (_ARTIFACT_BLOCK if artifact else "") + ". " + _ADDITIVE, _DESIGN],
@@ -709,12 +729,12 @@ async def _dashboards_text(
     )
 
 
-def _reads_every_agent(authority: Authority) -> bool:
+def reads_every_agent(authority: Authority) -> bool:
     """`tenant_wide` for the scoped agent and board repositories (§6.8.2)."""
     return tenant_wide_read(authority, perm(AGENT_RESOURCE, VIEW))
 
 
-def _reads_every_department(authority: Authority) -> bool:
+def reads_every_department(authority: Authority) -> bool:
     """`tenant_wide` for the scoped department repository, as the Copilot's
     department_status tool derives it."""
     return tenant_wide_read(authority, perm(DEPARTMENT, VIEW))
@@ -983,7 +1003,41 @@ async def execute_builder_tool(
             )
         )
 
-    # find_templates, propose_agent, propose_board
+    # The solution tools build on this module's options (`solution_tools`).
+    from oc8.copilot import solution_tools
+
+    if tc.name == SOLUTION_OPTIONS.name:
+        section = tc.arguments.get("section") or solution_tools.OVERVIEW
+        if section not in solution_tools.SECTIONS:
+            return ControlOutcome(
+                output="ERROR: section is one of "
+                + ", ".join(solution_tools.SECTIONS)
+                + ", or left out"
+            )
+        raw_flow = tc.arguments.get("flowId")
+        flow_id = uuid_or_none(raw_flow) if raw_flow else None
+        if raw_flow and flow_id is None:
+            return ControlOutcome(output="ERROR: flowId is a flow id from section flows")
+        query = tc.arguments.get("query")
+        return ControlOutcome(
+            output=await solution_tools.solution_options_text(
+                db,
+                tenant_id=tenant_id,
+                actor=actor,
+                token_role=token_role,
+                section=str(section),
+                query=query.strip() if isinstance(query, str) else "",
+                flow_id=flow_id,
+            )
+        )
+    if tc.name == CHECK_FLOW.name:
+        return ControlOutcome(
+            output=await solution_tools.check_flow_text(
+                db, tenant_id=tenant_id, actor=actor, token_role=token_role, arguments=tc.arguments
+            )
+        )
+
+    # find_templates, propose_agent, propose_board, propose_solution
     if context.get("chat_mode") != AGENT.key:
         return ControlOutcome(
             output=f"ERROR: {tc.name} works in Agent mode only; call enter_agent_mode first"
@@ -999,6 +1053,16 @@ async def execute_builder_tool(
             context=context,
             need=tc.arguments.get("need"),
             keywords=tc.arguments.get("keywords_en"),
+        )
+    if tc.name == PROPOSE_SOLUTION.name:
+        return await solution_tools.propose_solution(
+            db,
+            tenant_id=tenant_id,
+            actor=actor,
+            token_role=token_role,
+            run=run,
+            session_id=session.id,
+            arguments=tc.arguments,
         )
     authority = await authority_for_member(db, actor.member, token_role=token_role)
     board = tc.name == PROPOSE_BOARD.name
@@ -1021,12 +1085,12 @@ async def execute_builder_tool(
                 tenant_id=tenant_id,
                 member=actor.member,
                 scope=actor.scope,
-                tenant_wide=_reads_every_department(authority),
+                tenant_wide=reads_every_department(authority),
                 session_id=session.id,
                 operations=operations,
                 now=dt.datetime.now(tz=dt.UTC),
                 may_create_departments=may_create_department(authority),
-                boards_tenant_wide=_reads_every_agent(authority),
+                boards_tenant_wide=reads_every_agent(authority),
             )
     except BuilderInvalid as exc:
         return ControlOutcome(output=_refusal(exc))

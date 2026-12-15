@@ -36,7 +36,7 @@ import asyncio
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from sqlalchemy import event, func, select, text
@@ -140,29 +140,41 @@ async def _rebind(db: AsyncSession, tenant_id: uuid.UUID) -> None:
 # ------------------------------------------------------------------ checks
 
 
+#: Whether the reader of a refusal may see an agent's name. The engine and
+#: publishing name every agent; the Copilot names only the agents the person
+#: behind it may see (the agent list's rule) and words the rest by id.
+SeesAgent = Callable[[m.Agent], Awaitable[bool]]
+
+
+def _agent_words(agent: m.Agent, named: bool) -> str:
+    return f"'{agent.name}'" if named else str(agent.id)
+
+
 async def _agent_refusal(
-    db: AsyncSession, agent: m.Agent | None, agent_id: uuid.UUID
+    db: AsyncSession, agent: m.Agent | None, agent_id: uuid.UUID, *, named: bool = True
 ) -> str | None:
-    """Why `agent` cannot run a stage, or None. Cheap: no reach involved."""
+    """Why `agent` cannot run a stage, or None. Cheap: no reach involved.
+    `named` False words the agent by its id instead of its name."""
     from oc8.agents.pause import is_paused
     from oc8.runtime.registry import runtime_supports_rehearsal
 
     if agent is None:
         return f"The agent {agent_id} does not exist"
+    which = _agent_words(agent, named)
     if agent.deleted_at is not None:
-        return f"The agent '{agent.name}' was archived"
+        return f"The agent {which} was archived"
     if agent.is_tenant_assistant:
         # Checked here, not in `in_start_reach`, which lets every-agent reach
         # start the assistant for the run route and the Copilot.
         return "The assistant cannot run as a flow stage"
     if agent.status == "pending_approval":
-        return f"The agent '{agent.name}' is awaiting hire approval"
+        return f"The agent {which} is awaiting hire approval"
     if is_paused(agent):
-        return f"The agent '{agent.name}' is paused"
+        return f"The agent {which} is paused"
     if agent.current_version_id is None:
-        return f"The agent '{agent.name}' has no published version"
+        return f"The agent {which} has no published version"
     if not await runtime_supports_rehearsal(db, agent):
-        return f"The agent '{agent.name}' does not run on a built-in runtime"
+        return f"The agent {which} does not run on a built-in runtime"
     return None
 
 
@@ -172,9 +184,11 @@ async def check_start_reach(
     member_id: uuid.UUID,
     agent_ids: list[uuid.UUID],
     token_role: str | None = None,
+    sees_agent: SeesAgent | None = None,
 ) -> list[str]:
     """Why the member `member_id` may not start each of `agent_ids`; empty
-    when they may start them all.
+    when they may start them all. `sees_agent` keeps an agent's name out of
+    a reason its reader may not see it in; without it every agent is named.
 
     The member's authority and departments are rebuilt from their stored row,
     then asked the question the run route asks: `agents.repo.agent_runnable_in`
@@ -196,13 +210,15 @@ async def check_start_reach(
     reasons: list[str] = []
     for agent_id in agent_ids:
         agent = await db.get(m.Agent, agent_id, populate_existing=True)
-        refusal = await _agent_refusal(db, agent, agent_id)
+        named = agent is None or sees_agent is None or await sees_agent(agent)
+        refusal = await _agent_refusal(db, agent, agent_id, named=named)
         if refusal is not None:
             reasons.append(refusal)
         elif not agent_runnable_in(reach, agent):
             assert agent is not None  # _agent_refusal
             reasons.append(
-                f"The member who started the flow may not start the agent '{agent.name}'"
+                "The member who started the flow may not start the agent "
+                f"{_agent_words(agent, named)}"
             )
     return reasons
 

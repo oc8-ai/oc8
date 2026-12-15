@@ -42,12 +42,15 @@ from typing import TYPE_CHECKING, Final
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from oc8.authz.authority import _role_and_permissions, granted_for_member
+from oc8.authz.authority import Authority, _role_and_permissions, granted_for_member
 from oc8.authz.permissions import (
+    AGENT,
     APPROVAL,
     APPROVAL_DECIDE,
     APPROVAL_DECIDE_ANY,
     APPROVAL_VIEW_ANY,
+    DEPARTMENT,
+    MANAGE,
     PERSONAL_OWNER_PERMISSIONS,
     SEAT_APPROVER,
     SEAT_PERMISSIONS,
@@ -313,6 +316,20 @@ class DepartmentScope:
         if permission not in PERSONAL_OWNER_PERMISSIONS:
             return frozenset()
         return self._personal_owned
+
+
+def may_create_agent(
+    authority: Authority, scope: DepartmentScope, department_id: uuid.UUID | None
+) -> bool:
+    """The existing agent-write rule (`api.deps.authorize_agent_write`) as a
+    question: tenant-wide `agent:manage`, or the seat's agent_manage toggle in
+    exactly this department. A test pins the two to the same answers."""
+    return perm(AGENT, MANAGE) in authority.tenant_wide or scope.may_manage_agents(department_id)
+
+
+def may_create_department(authority: Authority) -> bool:
+    """POST /departments' own rule: tenant-wide `department:manage`."""
+    return perm(DEPARTMENT, MANAGE) in authority.tenant_wide
 
 
 def holds_in_department(

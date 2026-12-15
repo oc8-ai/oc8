@@ -156,6 +156,52 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   await expect(page.getByTestId("graph-stage-stage-2")).toBeVisible();
 });
 
+test("a Copilot draft opens in a new flow with its stages placed", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWithMockApi(page);
+  await page.route(`${API_URL}/copilot/flow-drafts/x`, (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { "access-control-allow-origin": "*" },
+      json: {
+        id: "x",
+        spec: {
+          id: "quote",
+          version: "1.0.0",
+          trigger: { from_department_id: DEPARTMENT.id, event: "work.requested" },
+          stages: [
+            { id: "draft", kind: "agent", title: "Draft", agent: { agent_id: AGENT.id } },
+            {
+              id: "release",
+              kind: "approval",
+              title: "Release",
+              after: "draft.completed",
+              approval: { department_id: DEPARTMENT.id, title: "Release the quote?" },
+            },
+          ],
+        },
+        // Only the first stage has a place: the other is auto-arranged.
+        layout: { draft: { x: 40, y: 40 } },
+        flowId: null,
+        baseSemver: null,
+        expiresAt: null,
+      },
+    }),
+  );
+  await page.goto("/flows/new?draft=x");
+  const draft = page.getByTestId("graph-stage-draft");
+  const release = page.getByTestId("graph-stage-release");
+  await expect(draft).toBeVisible();
+  await expect(release).toBeVisible();
+  const a = (await draft.boundingBox())!;
+  const b = (await release.boundingBox())!;
+  // Laid out apart, not stacked on one spot.
+  expect(Math.abs(a.x - b.x) + Math.abs(a.y - b.y)).toBeGreaterThan(40);
+  await expect(page.getByRole("button", { name: "Undo" })).toBeEnabled();
+  // The param is dropped: a reload opens the kept draft.
+  await expect(page).toHaveURL(/\/flows\/new$/);
+});
+
 test("a stage opens with Enter, Escape closes it and Delete removes it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWithMockApi(page);

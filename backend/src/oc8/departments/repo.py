@@ -253,16 +253,31 @@ async def visible_department(
     ).scalar_one_or_none()
     if row is None:
         return None
+    seen = department_visible(
+        row, scope=scope, tenant_wide=tenant_wide, member_id=member_id, manage_all=manage_all
+    )
+    return row if seen else None
+
+
+def department_visible(
+    row: Department,
+    *,
+    scope: DepartmentScope,
+    tenant_wide: bool,
+    member_id: uuid.UUID | None = None,
+    manage_all: bool = False,
+) -> bool:
+    """`visible_department`'s rule for a row already read: a `standard`
+    department follows the scope (or tenant-wide read); a `personal` one only
+    its owner or tenant-wide `department:manage`. Says nothing about
+    archiving -- a caller that must not name an archived row checks that."""
     if row.kind == DEPARTMENT_KIND_PERSONAL:
-        reachable = personal_reachable(
+        return personal_reachable(
             owner_member_id=row.owner_member_id, member_id=member_id, manage_all=manage_all
         )
-        return row if reachable else None
     if row.kind != DEPARTMENT_KIND_STANDARD:
-        return None
-    if tenant_wide or row.id in scope.viewable:
-        return row
-    return None
+        return False
+    return tenant_wide or row.id in scope.viewable
 
 
 async def departments_of_members(

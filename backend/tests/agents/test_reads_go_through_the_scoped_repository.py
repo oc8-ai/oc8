@@ -204,6 +204,18 @@ ALLOWED: dict[str, str] = {
         "board's producing agent live for that agent's department (target_department), "
         "after propose checked the agent through visible_agent"
     ),
+    "copilot/solutions.py": (
+        "a solution's parts are checked through visible_department/visible_agent when "
+        "proposed; verdicts and apply then re-read those departments, agents and flows "
+        "by id with a tenant predicate (tenant_row) for their name, department and "
+        "liveness, and reload the agents apply just created for their hire requests -- "
+        "owner-only, the row lock taken only on the caller's own tenant"
+    ),
+    "api/v1/copilot_solutions.py": (
+        "the solution card reads the proposal and the agent a change part targets by id "
+        "with a tenant predicate (tenant_row), only for the owner; the part was checked "
+        "through visible_agent when proposed"
+    ),
     "api/v1/copilot_builder.py": (
         "the builder card reads the department and created agent a proposal names "
         "only after the owner or submitted+may_view gate passed, tenant-checked"

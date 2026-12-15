@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   builderBasicText,
   builderNoticeText,
+  builderTriggerWhenText,
   builderRefusalCode,
   builderRefusalText,
   useAgentBuilder,
@@ -19,30 +20,13 @@ import {
   useRequestAgentBuilder,
   type AgentBuilderDTO,
   type BuilderBoardDTO,
-  type BuilderTriggerDTO,
 } from "@/lib/agent-builder-api";
 import { ProposedRules } from "@/components/conversation/proposed-rules";
-import { describeSchedule } from "@/lib/describe-cron";
 import { useMay } from "@/lib/governance-hooks";
 import { useRunAgent } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import type { Translate } from "@/lib/tool-labels";
 import { cn } from "@/lib/utils";
-
-function whenText(trigger: BuilderTriggerDTO, t: Translate): string {
-  if (trigger.kind === "cron" && trigger.cronExpression) {
-    // The zone the schedule will run in: the one proposed, else the
-    // organisation's (the server fills it in); none reads as UTC.
-    return describeSchedule(trigger.cronExpression, trigger.timezone, t);
-  }
-  if (trigger.kind === "event") {
-    return t(
-      `When ${trigger.eventSource ?? ""} reports ${trigger.eventType ?? ""}`,
-      `Wenn ${trigger.eventSource ?? ""} ${trigger.eventType ?? ""} meldet`,
-    );
-  }
-  return t("On demand", "Auf Abruf");
-}
 
 /** What a proposal does to a dashboard: its title, datasets and block count,
  *  and whether it is new or a change. */
@@ -179,7 +163,7 @@ export function AgentBuilderCard({
           {
             label: t("When it works", "Wann er arbeitet"),
             value: card.triggers.length
-              ? card.triggers.map((tr) => whenText(tr, t)).join(", ")
+              ? card.triggers.map((tr) => builderTriggerWhenText(tr, t)).join(", ")
               : t("On demand", "Auf Abruf"),
           },
         ]),

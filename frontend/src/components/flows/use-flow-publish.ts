@@ -14,6 +14,7 @@ import {
   sameDraft,
   writeFlowDraft,
 } from "@/components/flows/flow-local-draft";
+import type { IncomingDraft } from "@/components/flows/use-copilot-flow-draft";
 import type { EditorDraft } from "@/components/flows/use-flow-editor";
 import { api, ApiError } from "@/lib/api";
 import { flowDraftsHeld } from "@/lib/flow-draft-storage";
@@ -59,6 +60,9 @@ export function layoutOfStages(draft: EditorDraft): Layout {
 
 export type RestoreOffer = { draft: EditorDraft; baseSemver: string | null };
 
+/** A Copilot draft and a kept one: which to open is the person's choice. */
+export type DraftChoice = { kept: RestoreOffer; incoming: IncomingDraft };
+
 export function useFlowPublish({
   flowId,
   draft,
@@ -66,6 +70,8 @@ export function useFlowPublish({
   draftKey,
   agentName,
   restore,
+  incoming = null,
+  load,
   onPublished,
 }: {
   /** The flow being edited; null for a new one. */
@@ -77,6 +83,10 @@ export function useFlowPublish({
   agentName: (id: string) => string;
   /** Put a kept draft back into the editor. */
   restore: (draft: EditorDraft) => void;
+  /** A Copilot draft to open over the flow as it opened. */
+  incoming?: IncomingDraft | null;
+  /** Open a draft as one undoable change. */
+  load?: (draft: EditorDraft) => void;
   /** A publish made another flow (a new one, or "Save as new flow"). */
   onPublished?: (flowId: string) => void;
 }) {
@@ -89,7 +99,10 @@ export function useFlowPublish({
   const [refusal, setRefusal] = useState<FlowRefusal | null>(null);
   const [collision, setCollision] = useState(false);
   const [offer, setOffer] = useState<RestoreOffer | null>(null);
-  const [checked, setChecked] = useState(draftKey === null);
+  const [checked, setChecked] = useState(draftKey === null && !incoming);
+  const [choice, setChoice] = useState<DraftChoice | null>(null);
+  // The Copilot draft opened, until published: its base may be stale.
+  const [copilot, setCopilot] = useState<IncomingDraft | null>(null);
   // A published stage's move is saved to the flow by itself: not a change
   // to publish, keep or warn about.
   const dirty = useMemo(() => !sameDraft(draft, loaded, base.ids), [draft, loaded, base.ids]);
@@ -98,31 +111,49 @@ export function useFlowPublish({
   // What leaving the page keeps: read by the unload and unmount handlers.
   const latest = useRef({ dirty, draft, semver: base.semver, held: false });
   useEffect(() => {
-    latest.current = { dirty, draft, semver: base.semver, held: offer !== null || !checked };
-  }, [dirty, draft, base.semver, offer, checked]);
+    latest.current = {
+      dirty,
+      draft,
+      semver: base.semver,
+      held: offer !== null || choice !== null || !checked,
+    };
+  }, [dirty, draft, base.semver, offer, choice, checked]);
 
   // A draft kept from before: offered once the editor is open (after
-  // mounting: the server never sees this browser's storage).
+  // mounting: the server never sees this browser's storage). With a Copilot
+  // draft to open as well, the person picks one; neither is overwritten
+  // until then.
   useEffect(() => {
-    if (!draftKey) return;
-    const kept = readFlowDraft(draftKey);
-    if (kept && sameDraft(kept.draft, loaded, base.ids)) clearFlowDraft(draftKey);
-    else if (kept) setOffer(kept);
+    let kept = draftKey ? readFlowDraft(draftKey) : null;
+    if (draftKey && kept && sameDraft(kept.draft, loaded, base.ids)) {
+      clearFlowDraft(draftKey);
+      kept = null;
+    }
+    if (incoming) {
+      // Kept as it was opened (a reload before the param was dropped).
+      if (kept && !sameDraft(kept.draft, incoming.draft, base.ids)) {
+        setChoice({ kept, incoming });
+      } else {
+        load?.(incoming.draft);
+        setCopilot(incoming);
+      }
+    } else if (kept) setOffer(kept);
     setChecked(true);
     // Read once per key: `loaded` is the draft as the editor opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);
 
   // Keep the edit a moment after it was made; nothing while the offer to
-  // restore an older one is open, which would overwrite it.
+  // restore an older one (or the choice between it and a Copilot draft) is
+  // open, which would overwrite it.
   useEffect(() => {
-    if (!draftKey || !checked || offer) return;
+    if (!draftKey || !checked || offer || choice) return;
     const timer = setTimeout(() => {
       if (dirty) writeFlowDraft(draftKey, draft, base.semver);
       else clearFlowDraft(draftKey);
     }, LOCAL_DRAFT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [draftKey, checked, offer, dirty, draft, base.semver]);
+  }, [draftKey, checked, offer, choice, dirty, draft, base.semver]);
 
   // Leaving with unpublished changes: keep them now, and ask the browser to
   // warn. `leaving` lets the editor's own reload through.
@@ -158,6 +189,27 @@ export function useFlowPublish({
     if (draftKey) clearFlowDraft(draftKey);
     setOffer(null);
   }, [draftKey]);
+
+  /** Open the Copilot draft; the kept one is replaced as the edit is kept. */
+  const chooseCopilot = useCallback(() => {
+    if (!choice) return;
+    load?.(choice.incoming.draft);
+    setCopilot(choice.incoming);
+    setChoice(null);
+  }, [choice, load]);
+
+  /** Open the kept draft instead of the Copilot's. */
+  const chooseKept = useCallback(() => {
+    if (!choice) return;
+    restore(choice.kept.draft);
+    setChoice(null);
+  }, [choice, restore]);
+
+  /** The Copilot draft was made on a version the flow has moved on from. */
+  const copilotStale =
+    copilot && copilot.baseSemver !== null && copilot.baseSemver !== base.semver
+      ? { made: copilot.baseSemver, now: base.semver }
+      : null;
 
   /** Whether the flow is still at the version the editor started from (a
    *  taken version is then not someone else's publish, and a reload would
@@ -247,6 +299,7 @@ export function useFlowPublish({
       if (draftKey) clearFlowDraft(draftKey);
       latest.current = { ...latest.current, dirty: false };
       setLoaded(draft);
+      setCopilot(null);
       if (flowId && !asNew) {
         setBase((b) => ({
           semver: done.semver,
@@ -279,5 +332,9 @@ export function useFlowPublish({
     offer,
     restoreKept,
     discardKept,
+    choice,
+    chooseCopilot,
+    chooseKept,
+    copilotStale,
   };
 }

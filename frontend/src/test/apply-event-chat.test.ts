@@ -69,4 +69,12 @@ describe("chat live events", () => {
     const keys = spy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
     expect(keys).toContain(JSON.stringify(["copilot", "builder", "p1"]));
   });
+
+  it("copilot.solution refetches that solution's card", () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    applyEvent(qc, event("copilot.solution", { proposal_id: "p1", session_id: "s1" }));
+    const keys = spy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
+    expect(keys).toContain(JSON.stringify(["copilot", "solution", "p1"]));
+  });
 });

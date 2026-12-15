@@ -68,6 +68,20 @@ export function runLiveAnswerKey(runId: string): unknown[] {
   return ["run-live-answer", runId];
 }
 
+// The step the answer's last fragment belonged to (`run.token_delta`'s
+// `step`): a fragment of another step starts a new paragraph.
+function runLiveAnswerStepKey(runId: string): unknown[] {
+  return ["run-live-answer-step", runId];
+}
+
+/** `text` after `prev`, a new paragraph when it opens another step: the
+ *  model's text before a tool call and after it are two passages, and
+ *  run together they read "…vor.Die …". */
+function appendAnswer(prev: string, text: string, newStep: boolean): string {
+  if (!newStep || prev.trim() === "" || prev.endsWith("\n\n")) return prev + text;
+  return prev + (prev.endsWith("\n") ? "\n" : "\n\n") + text.replace(/^[ \t]+/, "");
+}
+
 type Patcher = (qc: QueryClient, data: Record<string, unknown>) => void;
 
 // liveTimelineKey (lib/conversation-api.ts) without its `allRuns` flag: both
@@ -275,17 +289,28 @@ const patchers: Record<string, Patcher> = {
   // callback (agent/engine.py's _live_token_delta and api/v1/internal_agent.
   // py's /step). Concatenated, not appended as a separate array element like
   // run.output_delta's stdout lines -- these fragments are words/tokens of
-  // one continuous answer, not lines of a log.
+  // one continuous answer, not lines of a log. Each fragment carries its
+  // step: the text of the next step (after a tool call) is a new paragraph.
   "run.token_delta": (qc, d) => {
     const runId = d.run_id as string | undefined;
     const text = d.text as string | undefined;
     if (!runId || !text) return;
-    qc.setQueryData<string>(runLiveAnswerKey(runId), (prev) => (prev ?? "") + text);
+    const step = typeof d.step === "number" ? d.step : null;
+    const last = qc.getQueryData<number>(runLiveAnswerStepKey(runId));
+    const newStep = step !== null && last !== undefined && step !== last;
+    if (step !== null) qc.setQueryData(runLiveAnswerStepKey(runId), step);
+    qc.setQueryData<string>(runLiveAnswerKey(runId), (prev) =>
+      appendAnswer(prev ?? "", text, newStep),
+    );
     qc.setQueryData(["run", runId], (prev: unknown) =>
       prev
         ? {
             ...(prev as { liveAnswer?: string }),
-            liveAnswer: ((prev as { liveAnswer?: string }).liveAnswer ?? "") + text,
+            liveAnswer: appendAnswer(
+              (prev as { liveAnswer?: string }).liveAnswer ?? "",
+              text,
+              newStep,
+            ),
           }
         : prev,
     );
@@ -412,6 +437,13 @@ const patchers: Record<string, Patcher> = {
     const proposalId = d.proposal_id as string | undefined;
     if (!proposalId) return;
     qc.invalidateQueries({ queryKey: ["copilot", "builder", proposalId] });
+  },
+  // A solution proposal was applied, refused or replaced (after the
+  // commit). Ids only, to its owner: refetch the card.
+  "copilot.solution": (qc, d) => {
+    const proposalId = d.proposal_id as string | undefined;
+    if (!proposalId) return;
+    qc.invalidateQueries({ queryKey: ["copilot", "solution", proposalId] });
   },
   // A new turn in a chat this browser's member may open (backend
   // realtime/emit.py publish_chat_message_created). Ids only, delivered per

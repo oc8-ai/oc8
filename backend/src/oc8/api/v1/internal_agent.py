@@ -2550,10 +2550,15 @@ async def _step(
         # since the full text still lands durably below once the turn
         # completes (ctx["transcript"] + the final db.commit()).
         await publish_run_token_delta(
-            run.tenant_id, run_id=run.id, agent_id=run.agent_id, db=db, text=text
+            run.tenant_id,
+            run_id=run.id,
+            agent_id=run.agent_id,
+            db=db,
+            text=text,
+            step=live_step["no"],
         )
 
-    # The step a live reasoning fragment belongs to; set as each step opens.
+    # The step a live answer or reasoning fragment belongs to; set as each step opens.
     live_step = {"no": 0}
 
     async def _live_reasoning_delta(text: str) -> None:

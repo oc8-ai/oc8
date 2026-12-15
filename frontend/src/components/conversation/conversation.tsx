@@ -84,6 +84,7 @@ import { SuggestionChips, type ReplyChip } from "./suggestion-chips";
 import type { AssistantTurnModel, ConversationVariant, TurnModel } from "./types";
 import { useTimelineRuns } from "./timeline-runs";
 import { AgentBuilderCard } from "./agent-builder-card";
+import { SolutionCard } from "./solution-card";
 import { TemplateSuggestionCard } from "./template-suggestion-card";
 import { TurnApprovalCards } from "./turn-approval-cards";
 import { TURN_APPROVAL_CARDS } from "./turn-approval-registry";
@@ -1235,11 +1236,26 @@ function ConversationBody(props: ConversationProps) {
           onPropose={sendText}
         />
       ) : null;
+    // The Copilot's solution card (several agents, changes and a flow), a
+    // core part like the builder's; the server emits at most one of the two.
+    const solutionPart = shown?.parts?.find((p) => p.type === "solution");
+    const solution =
+      typeof solutionPart?.proposalId === "string" ? (
+        <SolutionCard
+          proposalId={solutionPart.proposalId}
+          readOnly={readOnly}
+          onPropose={sendText}
+        />
+      ) : null;
     // The Copilot's template suggestion (agents as templates), a core part
-    // too; a builder card on the same answer wins (the person moved past it).
-    const templates = builder
-      ? []
-      : templateCandidates(shown?.parts?.find((p) => p.type === "template_suggestion")?.candidates);
+    // too; a builder or solution card on the same answer wins (the person
+    // moved past it).
+    const templates =
+      builder || solution
+        ? []
+        : templateCandidates(
+            shown?.parts?.find((p) => p.type === "template_suggestion")?.candidates,
+          );
     const templateCard =
       templates.length > 0 ? (
         <TemplateSuggestionCard candidates={templates} readOnly={readOnly} onSend={sendText} />
@@ -1254,9 +1270,10 @@ function ConversationBody(props: ConversationProps) {
       ) : null;
     return {
       cards:
-        builder || templateCard || approvals || own.cards || decisions ? (
+        builder || solution || templateCard || approvals || own.cards || decisions ? (
           <>
             {builder}
+            {solution}
             {templateCard}
             {approvals}
             {own.cards}

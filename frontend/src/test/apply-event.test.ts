@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { applyEvent, mcpTestLogKey } from "@/lib/live/apply-event";
+import { applyEvent, mcpTestLogKey, runLiveAnswerKey } from "@/lib/live/apply-event";
 import type { RealtimeEvent } from "@/lib/live/types";
 
 function event(type: string, data: Record<string, unknown>): RealtimeEvent {
@@ -176,6 +176,30 @@ describe("run.token_delta", () => {
     });
 
     applyEvent(qc, event("run.token_delta", { run_id: "r1", text: "lo" }));
+
+    const run = qc.getQueryData(["run", "r1"]) as { liveAnswer?: string };
+    expect(run.liveAnswer).toBe("Hallo");
+  });
+
+  it("starts a new paragraph for the text of the next step", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["run", "r1"], { id: "r1", state: "running", steps: 1, toolCalls: [] });
+
+    applyEvent(qc, event("run.token_delta", { run_id: "r1", step: 1, text: "Als Karte " }));
+    applyEvent(qc, event("run.token_delta", { run_id: "r1", step: 1, text: "vor." }));
+    applyEvent(qc, event("run.token_delta", { run_id: "r1", step: 3, text: "Die Daten" }));
+    applyEvent(qc, event("run.token_delta", { run_id: "r1", step: 3, text: " sind gut." }));
+
+    const run = qc.getQueryData(["run", "r1"]) as { liveAnswer?: string };
+    expect(run.liveAnswer).toBe("Als Karte vor.\n\nDie Daten sind gut.");
+    expect(qc.getQueryData(runLiveAnswerKey("r1"))).toBe("Als Karte vor.\n\nDie Daten sind gut.");
+  });
+
+  it("adds no break before a step's first text when nothing came before", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["run", "r1"], { id: "r1", state: "running", steps: 1, toolCalls: [] });
+
+    applyEvent(qc, event("run.token_delta", { run_id: "r1", step: 2, text: "Hallo" }));
 
     const run = qc.getQueryData(["run", "r1"]) as { liveAnswer?: string };
     expect(run.liveAnswer).toBe("Hallo");
