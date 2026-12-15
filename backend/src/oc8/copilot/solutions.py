@@ -74,9 +74,13 @@ from oc8.collab.flow_validation import (
     validate_flow_spec,
 )
 from oc8.copilot.builder import (
+    BUILDER_KIND,
+    CARD_KINDS,
     PROPOSAL_LIFETIME,
+    SOLUTION_KIND,
     AppliedAgent,
     StepFailed,
+    announce_builder,
     apply_agent_steps,
     check_board_specs,
     check_new_department_name,
@@ -122,7 +126,6 @@ from oc8.db.base import Base
 from oc8.departments.repo import visible_department
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
-SOLUTION_KIND: Final = "solution"
 #: The key of a solution's flow part.
 FLOW_PART: Final = "flow"
 #: What a solution may hold. Anything larger is not a proposal a person can
@@ -1242,7 +1245,9 @@ async def create_solution_proposal(
         result["rules"] = rules
     in_session = (
         CopilotProposal.tenant_id == principal.tenant_id,
-        CopilotProposal.kind == SOLUTION_KIND,
+        # Either card kind: a solution replaces an open builder draft too, so
+        # only the latest card stays open (`create_builder_proposal` likewise).
+        CopilotProposal.kind.in_(CARD_KINDS),
         CopilotProposal.session_id == session_id,
         CopilotProposal.status == "draft",
     )
@@ -1265,6 +1270,7 @@ async def create_solution_proposal(
     if open_ids - {row.id for row in drafts}:
         raise SolutionInvalid("superseded_concurrently")
     superseded: list[str] = []
+    replaced_builders: list[CopilotProposal] = []
     async with db.begin_nested():
         for row in drafts:
             if expire_if_due(row, now=now):
@@ -1272,6 +1278,8 @@ async def create_solution_proposal(
             row.status = "superseded"
             row.revision += 1
             superseded.append(str(row.id))
+            if row.kind == BUILDER_KIND:
+                replaced_builders.append(row)
         proposal = CopilotProposal(
             tenant_id=principal.tenant_id,
             created_by=member.subject,
@@ -1310,6 +1318,9 @@ async def create_solution_proposal(
             "member_id": str(member.id),
         },
     )
+    # A replaced builder card collapses live, once this commits.
+    for row in replaced_builders:
+        await announce_builder(db, row)
     return proposal
 
 

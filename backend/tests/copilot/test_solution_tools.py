@@ -34,6 +34,7 @@ from tests.copilot.builder_helpers import (
     copilot_run,
     flow_agent_stage,
     flow_spec,
+    invoice_checker_ops,
     one_agent_solution,
 )
 from tests.guardrails.runtime_helpers import guardrails_for
@@ -597,3 +598,89 @@ async def test_solution_options_refuses_an_unknown_section(app_session: AppSessi
         run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "solution_options", section="secrets")
         assert outcome.output.startswith("ERROR"), outcome.output
+
+
+# -- One open card per chat --------------------------------------------------------
+
+
+async def _reply_parts(db: Any, run: m.AgentRun) -> list[dict[str, Any]]:
+    run.state = "done"
+    await record_assistant_reply(db, run=run, output="Hier ist dein Vorschlag.")
+    reply = (
+        await db.execute(
+            select(m.ChatMessage).where(
+                m.ChatMessage.role == "assistant", m.ChatMessage.run_id == run.id
+            )
+        )
+    ).scalar_one()
+    return list(reply.parts or [])
+
+
+@pytest.mark.asyncio
+async def test_a_solution_supersedes_the_open_builder_draft(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        first, task = await copilot_run(db, office, chat_mode="agent")
+        built = await _call(
+            db, office, first, task, "propose_agent", operations=invoice_checker_ops(office)
+        )
+        assert not built.output.startswith("ERROR"), built.output
+        second, task = await copilot_run(db, office, chat_mode="agent")
+        solved = await _call(
+            db, office, second, task, "propose_solution", **one_agent_solution(office)
+        )
+        assert not solved.output.startswith("ERROR"), solved.output
+        by_kind = {p.kind: p.status for p in await _proposals(db)}
+        assert by_kind == {"agent_builder": "superseded", "solution": "draft"}
+
+
+@pytest.mark.asyncio
+async def test_a_builder_proposal_supersedes_the_open_solution_draft(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        first, task = await copilot_run(db, office, chat_mode="agent")
+        solved = await _call(
+            db, office, first, task, "propose_solution", **one_agent_solution(office)
+        )
+        assert not solved.output.startswith("ERROR"), solved.output
+        second, task = await copilot_run(db, office, chat_mode="agent")
+        built = await _call(
+            db, office, second, task, "propose_agent", operations=invoice_checker_ops(office)
+        )
+        assert not built.output.startswith("ERROR"), built.output
+        by_kind = {p.kind: p.status for p in await _proposals(db)}
+        assert by_kind == {"agent_builder": "draft", "solution": "superseded"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["builder_first", "solution_first"])
+async def test_both_cards_in_one_turn_show_only_the_open_one(
+    app_session: AppSessionFactory, order: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        calls = [
+            ("propose_agent", {"operations": invoice_checker_ops(office)}),
+            ("propose_solution", one_agent_solution(office)),
+        ]
+        if order == "solution_first":
+            calls.reverse()
+        for name, args in calls:
+            outcome = await _call(db, office, run, task, name, **args)
+            assert not outcome.output.startswith("ERROR"), outcome.output
+        (open_card,) = [p for p in await _proposals(db) if p.status == "draft"]
+        expected = "solution" if order == "builder_first" else "agent_builder"
+        assert open_card.kind == expected
+        parts = await _reply_parts(db, run)
+        assert parts == [{"type": expected, "proposalId": str(open_card.id)}]
+        await db.refresh(run)
+        assert run.context.get("builder_proposal_id") is None
+        assert run.context.get("solution_proposal_id") is None

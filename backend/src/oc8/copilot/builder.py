@@ -102,6 +102,12 @@ from oc8.runtime.fencing import one_line
 logger = logging.getLogger(__name__)
 
 BUILDER_KIND: Final = "agent_builder"
+#: A whole solution (`copilot.solutions`): defined here so both kinds can
+#: supersede each other's open draft without an import cycle.
+SOLUTION_KIND: Final = "solution"
+#: The kinds that hold the chat's one open card: a new builder proposal or
+#: solution replaces the chat's open draft of either kind.
+CARD_KINDS: Final = (BUILDER_KIND, SOLUTION_KIND)
 #: The approval an employee's builder proposal becomes (spec §3.4).
 AGENT_BUILDER_ACTION: Final = "copilot.agent_builder"
 OPEN_STATUSES: Final = ("draft", "awaiting_approval")
@@ -731,8 +737,9 @@ async def create_builder_proposal(
     boards_tenant_wide: bool | None = None,
 ) -> CopilotProposal:
     """Validate and store one builder proposal for `member`'s chat, superseding
-    the chat's open draft. A proposal already waiting for approval is not
-    replaced: the member waits for the decision (or it expires).
+    the chat's open draft (a builder proposal or a solution). A proposal
+    already waiting for approval is not replaced: the member waits for the
+    decision (or it expires).
 
     A proposal for a new department only from a member who may create
     departments (`may_create_departments`, the caller's `may_create_department`).
@@ -817,11 +824,19 @@ async def create_builder_proposal(
             expired_requests.append(locked)
         elif locked.status == "awaiting_approval":
             raise BuilderInvalid("awaiting_approval")
+    # The chat's open draft of either card kind: a builder proposal replaces
+    # an open solution too, so only the latest card stays open.
+    open_drafts = (
+        CopilotProposal.tenant_id == tenant_id,
+        CopilotProposal.kind.in_(CARD_KINDS),
+        CopilotProposal.session_id == session_id,
+        CopilotProposal.status == "draft",
+    )
     drafts = (
         (
             await db.execute(
                 select(CopilotProposal)
-                .where(*in_session, CopilotProposal.status == "draft")
+                .where(*open_drafts)
                 .with_for_update(skip_locked=True)
                 .execution_options(populate_existing=True)
             )
@@ -831,11 +846,7 @@ async def create_builder_proposal(
     )
     # SKIP LOCKED leaves out a draft somebody holds ("Anlegen", "Zur Freigabe
     # senden" mid-flight): one still visible but not locked here is theirs.
-    open_ids = (
-        await db.execute(
-            select(CopilotProposal.id).where(*in_session, CopilotProposal.status == "draft")
-        )
-    ).scalars()
+    open_ids = (await db.execute(select(CopilotProposal.id).where(*open_drafts))).scalars()
     if set(open_ids) - {row.id for row in drafts}:
         raise BuilderInvalid("superseded_concurrently")
     superseded: list[str] = []
@@ -896,7 +907,8 @@ async def create_builder_proposal(
     )
     # The replaced and the expired cards collapse live, once this commits.
     for row in [*superseded_rows, *expired_requests]:
-        await announce_builder(db, row)
+        if row.kind == BUILDER_KIND:
+            await announce_builder(db, row)
     return proposal
 
 
