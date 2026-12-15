@@ -5,6 +5,12 @@ a flow draft in one proposal (`oc8.copilot.solutions`). It reuses the
 proposal row, its steps and its JSONB `result`; only the kind's CHECK grows.
 The table is small, so the re-check is cheap, under a bounded lock wait.
 
+Downgrade LOSES DATA: every solution proposal and its steps are deleted. A
+solution row cannot survive the old CHECK, and kept as any other kind its
+steps would be applied by a path that does not know its parts. What an
+applied solution created (departments, agents, changes) stays; only the
+proposal record and its stored flow draft go.
+
 Revision ID: 0176
 Revises: 0175
 """
@@ -32,8 +38,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
-    # A solution row cannot survive the old CHECK, and read as any other kind
-    # its steps would apply on a path that does not know its parts: gone.
+    # Data loss, by design: see the module docstring.
     op.execute(
         "DELETE FROM copilot_operation WHERE proposal_id IN "
         "(SELECT id FROM copilot_proposal WHERE kind = 'solution')"

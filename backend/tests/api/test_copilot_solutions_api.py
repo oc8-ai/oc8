@@ -194,3 +194,87 @@ async def test_the_flow_draft_expires_with_its_solution(app_session: AppSessionF
     async with LifespanManager(app), _client(app) as c:
         gone = await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=admin)
         assert gone.status_code == 410, gone.text
+
+
+async def _published_flow(db: Any, office: BuilderOffice, semver: str) -> m.Flow:
+    flow = m.Flow(tenant_id=office.tenant, name=f"angebote-{uuid.uuid4().hex[:6]}")
+    db.add(flow)
+    await db.flush()
+    await _publish_flow_version(db, office, flow, semver)
+    return flow
+
+
+async def _publish_flow_version(db: Any, office: BuilderOffice, flow: m.Flow, semver: str) -> None:
+    version = m.FlowVersion(
+        tenant_id=office.tenant,
+        flow_id=flow.id,
+        semver=semver,
+        spec={"id": flow.name, "version": semver, "stages": []},
+        artifact_hash=uuid.uuid4().bytes,
+    )
+    db.add(version)
+    await db.flush()
+    flow.current_version_id = version.id
+    await db.flush()
+
+
+async def test_the_draft_keeps_the_base_the_server_read(app_session: AppSessionFactory) -> None:
+    """`baseSemver` is the server's: the changed flow's current version when
+    the edit was proposed -- never the model's claim. Somebody publishing a
+    newer version in between leaves the draft's base behind, so the editor
+    can tell it is stale."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        flow = await _published_flow(db, office, "1.0.0")
+        member = await db.get(m.OrgMember, office.admin.member_id)
+        assert member is not None
+        payload = _payload(office)
+        payload["flow"]["flowId"] = str(flow.id)
+        payload["flow"]["baseSemver"] = "9.9.9"  # the model's guess: ignored
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="admin", tenant_id=tenant, role="org_admin"),
+            member=member,
+            session_id=office.admin.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        assert proposal.result["flow"]["baseSemver"] == "1.0.0"
+        pid, flow_id = proposal.id, flow.id
+    admin = _headers(tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        applied = await c.post(f"/api/v1/copilot/solutions/{pid}/apply", headers=admin, json={})
+        assert applied.status_code == 200, applied.text
+    async with app_session(tenant) as db:
+        current = await db.get(m.Flow, flow_id)
+        assert current is not None
+        await _publish_flow_version(db, office, current, "1.1.0")
+    async with LifespanManager(app), _client(app) as c:
+        draft = await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=admin)
+        assert draft.status_code == 200, draft.text
+        assert draft.json()["flowId"] == str(flow_id)
+        assert draft.json()["baseSemver"] == "1.0.0"
+        assert draft.json()["baseSemver"] != "1.1.0"
+
+
+async def test_a_new_flow_has_no_base_whatever_the_model_says(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        member = await db.get(m.OrgMember, office.admin.member_id)
+        assert member is not None
+        payload = _payload(office)
+        payload["flow"]["baseSemver"] = "bogus"
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="admin", tenant_id=tenant, role="org_admin"),
+            member=member,
+            session_id=office.admin.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        assert "baseSemver" not in proposal.result["flow"]
