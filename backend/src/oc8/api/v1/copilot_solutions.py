@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Annotated, Final
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -22,11 +23,13 @@ from oc8.api.deps import DbSession, require_departmental, require_permission
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT, COPILOT_USE, FLOW, MANAGE, VIEW, perm
 from oc8.authz.scope import HumanActor
-from oc8.copilot.builder import expire_if_due
+from oc8.collab.flow_validation import NEW_AGENT_PREFIX
+from oc8.copilot.builder import SOLUTION_KIND, announce_solution, expire_if_due
+from oc8.copilot.builder_ops import BuilderStep
+from oc8.copilot.capabilities import AgentModelSwitch, AgentSkillAssign, TriggerCreate
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.solutions import (
     FLOW_PART,
-    SOLUTION_KIND,
     STATE_REFUSALS,
     Solution,
     SolutionInvalid,
@@ -40,14 +43,18 @@ from oc8.copilot.solutions import (
 )
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
+    BuilderTriggerDTO,
     FlowDraftDTO,
     SolutionCreatedDTO,
     SolutionDTO,
+    SolutionFlowDiffDTO,
     SolutionIssueDTO,
     SolutionPartDTO,
     SolutionSkippedDTO,
+    SolutionStageDTO,
     SolutionUnpublishedDTO,
 )
+from oc8.triggers.zones import organisation_timezone
 
 router = APIRouter()
 
@@ -96,6 +103,129 @@ async def _owned(db: AsyncSession, actor: HumanActor, proposal_id: uuid.UUID) ->
     return proposal
 
 
+async def _agent_setup(
+    db: AsyncSession, steps: list[BuilderStep], tenant_id: uuid.UUID
+) -> dict[str, Any]:
+    """A new agent's model, skills and triggers, as its builder card reads
+    them -- without the trigger's task, which is mission text."""
+    model: str | None = None
+    skills: list[str] = []
+    triggers: list[BuilderTriggerDTO] = []
+    for step in steps:
+        op = step.operation
+        if isinstance(op, AgentModelSwitch):
+            mc = await tenant_row(db, m.ModelConfig, op.modelConfigId, tenant_id)
+            model = (mc.display_name or mc.model) if mc is not None else None
+        elif isinstance(op, AgentSkillAssign):
+            version = await tenant_row(db, m.SkillVersion, op.skillVersionId, tenant_id)
+            skill = (
+                await tenant_row(db, m.Skill, version.skill_id, tenant_id)
+                if version is not None
+                else None
+            )
+            if skill is not None:
+                skills.append(skill.name)
+        elif isinstance(op, TriggerCreate):
+            zone = None
+            if op.kind == "cron":
+                zone = op.timezone or await organisation_timezone(db, tenant_id)
+            triggers.append(
+                BuilderTriggerDTO(
+                    kind=op.kind,
+                    cron_expression=op.cronExpression,
+                    timezone=zone,
+                    event_source=op.eventSource,
+                    event_type=op.eventType,
+                    task_text="",
+                )
+            )
+    return {"model": model, "skills": skills, "triggers": triggers}
+
+
+async def _stage_target(
+    db: AsyncSession, stage: dict[str, Any], new_agents: dict[str, str], tenant_id: uuid.UUID
+) -> str:
+    """Who a stage asks, by name: a new agent's planned name, never `new:`."""
+
+    async def named(model: type[m.Agent] | type[m.Department], raw: object) -> str:
+        try:
+            row_id = uuid.UUID(str(raw))
+        except ValueError:
+            return ""
+        row = await tenant_row(db, model, row_id, tenant_id)
+        return row.name if row is not None else ""
+
+    kind = stage.get("kind") or "handoff"
+    body = stage.get(kind)
+    if not isinstance(body, dict):
+        return ""
+    if kind in ("agent", "for_each"):
+        ref = body.get("agent_id")
+        if isinstance(ref, str) and ref.startswith(NEW_AGENT_PREFIX):
+            return new_agents.get(ref.removeprefix(NEW_AGENT_PREFIX), "")
+        return await named(m.Agent, ref)
+    if kind == "approval":
+        return await named(m.Department, body.get("department_id"))
+    receiver = await named(m.Department, body.get("to_department_id"))
+    handoff_type = str(body.get("type") or "")
+    return f"{handoff_type} → {receiver}" if receiver else handoff_type
+
+
+def _stages(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    stages = spec.get("stages")
+    return [s for s in stages if isinstance(s, dict)] if isinstance(stages, list) else []
+
+
+async def _flow_extra(db: AsyncSession, solution: Solution, tenant_id: uuid.UUID) -> dict[str, Any]:
+    """The flow part's stage list, and for an edit what it changes against
+    the version it was planned on, and whether a newer one is out since."""
+    flow = solution.flow
+    assert flow is not None
+    new_agents = {agent.key: agent.create.name for agent in solution.agents}
+    stages = [
+        SolutionStageDTO(
+            id=str(stage.get("id") or ""),
+            kind=str(stage.get("kind") or "handoff"),
+            title=stage["title"] if isinstance(stage.get("title"), str) else None,
+            target=await _stage_target(db, stage, new_agents, tenant_id),
+        )
+        for stage in _stages(flow.spec)
+    ]
+    extra: dict[str, Any] = {"stages": stages}
+    if flow.flow_id is None:
+        return extra
+    extra["flow_id"] = str(flow.flow_id)
+    existing = await tenant_row(db, m.Flow, flow.flow_id, tenant_id)
+    current = (
+        await tenant_row(db, m.FlowVersion, existing.current_version_id, tenant_id)
+        if existing is not None and existing.current_version_id is not None
+        else None
+    )
+    extra["stale"] = (
+        current is not None and flow.base_semver is not None and current.semver != flow.base_semver
+    )
+    base = current
+    if extra["stale"]:
+        base = (
+            await db.execute(
+                select(m.FlowVersion).where(
+                    m.FlowVersion.tenant_id == tenant_id,
+                    m.FlowVersion.flow_id == flow.flow_id,
+                    m.FlowVersion.semver == flow.base_semver,
+                )
+            )
+        ).scalar_one_or_none()
+    if base is not None:
+        before = {str(s.get("id")): s for s in _stages(base.spec)}
+        after = {str(s.get("id")): s for s in _stages(flow.spec)}
+        extra["diff"] = SolutionFlowDiffDTO(
+            added=[k for k in after if k not in before],
+            changed=[k for k in after if k in before and after[k] != before[k]],
+            removed=[k for k in before if k not in after],
+        )
+    return extra
+
+
 async def _parts(
     db: AsyncSession,
     solution: Solution,
@@ -104,7 +234,7 @@ async def _parts(
 ) -> list[SolutionPartDTO]:
     parts: list[SolutionPartDTO] = []
 
-    def part(key: str, title: str, detail: str, **extra: str | None) -> SolutionPartDTO:
+    def part(key: str, title: str, detail: str, **extra: Any) -> SolutionPartDTO:
         verdict = verdicts[key]
         return SolutionPartDTO(
             key=key,
@@ -127,7 +257,13 @@ async def _parts(
     for agent in solution.agents:
         create = agent.create
         parts.append(
-            part(agent.key, create.name, create.roleTitle, new_department=agent.new_department)
+            part(
+                agent.key,
+                create.name,
+                create.roleTitle,
+                new_department=agent.new_department,
+                **await _agent_setup(db, agent.steps, solution_tenant),
+            )
         )
     for change in solution.changes:
         target = await tenant_row(db, m.Agent, change.agent_id, solution_tenant)
@@ -142,6 +278,7 @@ async def _parts(
                 FLOW_PART,
                 str(spec.get("id") or ""),
                 f"{len(stages) if isinstance(stages, list) else 0} stages",
+                **await _flow_extra(db, solution, solution_tenant),
             )
         )
     return parts
@@ -170,6 +307,12 @@ async def _dto(
     failed_part = result.get("failedPart")
     failed_step = result.get("failedStep")
     failed_reason = result.get("failedReason")
+    stored_notices = result.get("notices")
+    notices = {
+        str(part): [code for code in codes if isinstance(code, str)]
+        for part, codes in (stored_notices.items() if isinstance(stored_notices, dict) else ())
+        if isinstance(codes, list)
+    }
     return SolutionDTO(
         id=str(proposal.id),
         status=proposal.status,
@@ -190,6 +333,7 @@ async def _dto(
         failed_step=failed_step if isinstance(failed_step, int) else None,
         failed_reason=failed_reason if isinstance(failed_reason, str) else None,
         issues=[SolutionIssueDTO(**issue) for issue in issues if isinstance(issue, dict)],
+        notices=notices,
     )
 
 
@@ -232,9 +376,12 @@ async def apply_solution_route(
             now=_now(),
         )
     except SolutionInvalid as exc:
+        await announce_solution(db, proposal)
         await db.commit()
         raise _refused(exc) from None
     dto = await _dto(request, db, actor, proposal)
+    # The owner's other tabs show the outcome too.
+    await announce_solution(db, proposal)
     await db.commit()
     return dto
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
@@ -907,8 +907,7 @@ async def create_builder_proposal(
     )
     # The replaced and the expired cards collapse live, once this commits.
     for row in [*superseded_rows, *expired_requests]:
-        if row.kind == BUILDER_KIND:
-            await announce_builder(db, row)
+        await announce_card(db, row)
     return proposal
 
 
@@ -1390,8 +1389,31 @@ async def announce_builder(db: AsyncSession, proposal: CopilotProposal) -> None:
     """Tell the requester's open tabs the card changed, once this transaction
     commits (a refetch before it would read the old status and stay stale; a
     rollback drops the event). Best effort: realtime never breaks the write."""
+    from oc8.realtime.emit import publish_builder_changed
+
+    await _announce(db, proposal, publish_builder_changed)
+
+
+async def announce_solution(db: AsyncSession, proposal: CopilotProposal) -> None:
+    """`announce_builder` for a solution card (`copilot.solution`)."""
+    from oc8.realtime.emit import publish_solution_changed
+
+    await _announce(db, proposal, publish_solution_changed)
+
+
+async def announce_card(db: AsyncSession, proposal: CopilotProposal) -> None:
+    """Announce a builder or a solution card, by its kind."""
+    if proposal.kind == BUILDER_KIND:
+        await announce_builder(db, proposal)
+    elif proposal.kind == SOLUTION_KIND:
+        await announce_solution(db, proposal)
+
+
+async def _announce(
+    db: AsyncSession, proposal: CopilotProposal, publish: Callable[..., Awaitable[None]]
+) -> None:
     try:
-        from oc8.realtime.emit import publish_after_commit, publish_builder_changed
+        from oc8.realtime.emit import publish_after_commit
 
         session = await db.get(m.ChatSession, proposal.session_id) if proposal.session_id else None
         if session is None:
@@ -1401,7 +1423,7 @@ async def announce_builder(db: AsyncSession, proposal: CopilotProposal) -> None:
 
         async def _publish() -> None:
             try:
-                await publish_builder_changed(
+                await publish(
                     tenant_id, member_id=member_id, proposal_id=proposal_id, session_id=session_id
                 )
             except Exception:

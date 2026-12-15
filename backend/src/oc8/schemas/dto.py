@@ -3056,6 +3056,25 @@ class NotificationSettingDTO(CamelModel):
     messenger_enabled: bool = True
 
 
+class SolutionStageDTO(CamelModel):
+    """One stage of a solution's flow, for the card's compact list."""
+
+    id: str
+    kind: str
+    title: str | None = None
+    #: Who the stage asks: the agent's name (a new agent's too), the
+    #: approving department's, or the handoff's type and receiving department.
+    target: str = ""
+
+
+class SolutionFlowDiffDTO(CamelModel):
+    """What an edit does to the flow's version it was planned on, by stage id."""
+
+    added: list[str] = []
+    changed: list[str] = []
+    removed: list[str] = []
+
+
 class SolutionPartDTO(CamelModel):
     """One part of a Copilot solution card, with the reader's verdict: may
     they apply it, and if not, what it needs."""
@@ -3079,6 +3098,16 @@ class SolutionPartDTO(CamelModel):
     #: A change the reader may make but not publish: applied to the working
     #: copy ("saved as draft, needs someone who may publish").
     unpublished: bool = False
+    #: A new agent's model, skills and triggers (agent parts).
+    model: str | None = None
+    skills: list[str] = []
+    triggers: list[BuilderTriggerDTO] = []
+    #: The flow part: the flow it edits (none for a new flow), its stages,
+    #: what the edit changes, and whether a newer version was published since.
+    flow_id: str | None = None
+    stages: list[SolutionStageDTO] = []
+    diff: SolutionFlowDiffDTO | None = None
+    stale: bool = False
 
 
 class SolutionIssueDTO(CamelModel):
@@ -3138,6 +3167,9 @@ class SolutionDTO(CamelModel):
     failed_step: int | None = None
     failed_reason: str | None = None
     issues: list[SolutionIssueDTO] = []
+    #: Fixed codes per part for what apply left to do, e.g.
+    #: `{"flow": ["flow_agent_awaiting_hire"]}`.
+    notices: dict[str, list[str]] = {}
 
 
 class FlowDraftDTO(CamelModel):

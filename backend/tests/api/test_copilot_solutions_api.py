@@ -3,10 +3,12 @@ the editor opens (owner only, `flow:manage`). All expire with the proposal."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import uuid
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -278,3 +280,194 @@ async def test_a_new_flow_has_no_base_whatever_the_model_says(
             now=dt.datetime.now(tz=dt.UTC),
         )
         assert "baseSemver" not in proposal.result["flow"]
+
+
+def _described_payload(office: BuilderOffice) -> dict[str, Any]:
+    """`_payload` with an agent that brings a model, a skill and a schedule,
+    and a flow that also asks Buchhaltung to approve."""
+    payload = _payload(office)
+    payload["agents"][0]["operations"] += [
+        {"type": "agent.model.switch", "agentRef": "$new", "modelConfigId": str(office.model_id)},
+        {
+            "type": "agent.skill.assign",
+            "agentRef": "$new",
+            "skillVersionId": str(office.skill_version_id),
+        },
+        {
+            "type": "trigger.create",
+            "agentRef": "$new",
+            "kind": "cron",
+            "taskText": "Schreib die Angebote.",
+            "cronExpression": "0 7 * * 1-5",
+        },
+    ]
+    stages = payload["flow"]["spec"]["stages"]
+    stages[0]["title"] = "Angebot schreiben"
+    stages.append(
+        {
+            "id": "ok",
+            "kind": "approval",
+            "after": "draft.completed",
+            "approval": {"department_id": str(office.department_id), "title": "Freigabe"},
+        }
+    )
+    return payload
+
+
+async def _propose(db: Any, office: BuilderOffice, payload: dict[str, Any]) -> CopilotProposal:
+    member = await db.get(m.OrgMember, office.admin.member_id)
+    assert member is not None
+    return await create_solution_proposal(
+        db,
+        principal=Principal(subject="admin", tenant_id=office.tenant, role="org_admin"),
+        member=member,
+        session_id=office.admin.session_id,
+        payload=payload,
+        now=dt.datetime.now(tz=dt.UTC),
+    )
+
+
+async def test_the_card_describes_each_part(app_session: AppSessionFactory) -> None:
+    """The card shows a new agent's model, skills and schedule, and the
+    flow's stages with whom each one asks -- names, never placeholders."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        pid = (await _propose(db, office, _described_payload(office))).id
+    admin = _headers(tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)
+        assert card.status_code == 200, card.text
+        body = card.json()
+    parts = {p["key"]: p for p in body["parts"]}
+    writer = parts["writer"]
+    assert writer["model"] == "stub"
+    assert writer["skills"] == ["Rechnungen prüfen"]
+    assert [(t["kind"], t["cronExpression"]) for t in writer["triggers"]] == [
+        ("cron", "0 7 * * 1-5")
+    ]
+    flow = parts["flow"]
+    assert flow["flowId"] is None and flow["diff"] is None and flow["stale"] is False
+    assert flow["stages"] == [
+        {
+            "id": "draft",
+            "kind": "agent",
+            "title": "Angebot schreiben",
+            "target": "Angebotsschreiber",
+        },
+        {"id": "ok", "kind": "approval", "title": None, "target": "Buchhaltung"},
+    ]
+    assert "new:" not in json.dumps(flow["stages"])
+    assert body["notices"] == {}
+
+
+async def test_an_edit_shows_what_it_changes_and_when_it_went_stale(
+    app_session: AppSessionFactory,
+) -> None:
+    """An edit names the stages it adds, changes and removes against the
+    version it was planned on; a newer version since makes it stale."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        flow = await _published_flow(db, office, "1.0.0")
+        payload = _described_payload(office)
+        version = await db.get(m.FlowVersion, flow.current_version_id)
+        assert version is not None
+        draft_stage = dict(payload["flow"]["spec"]["stages"][0])
+        version.spec = {
+            "id": flow.name,
+            "version": "1.0.0",
+            "stages": [
+                {**draft_stage, "title": "Alter Titel"},
+                {"id": "gone", "kind": "agent", "agent": {"agent_id": str(uuid.uuid4())}},
+            ],
+        }
+        await db.flush()
+        payload["flow"]["flowId"] = str(flow.id)
+        pid, flow_id = (await _propose(db, office, payload)).id, flow.id
+    admin = _headers(tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+        flow_part = next(p for p in body["parts"] if p["key"] == "flow")
+        assert flow_part["flowId"] == str(flow_id)
+        assert flow_part["diff"] == {"added": ["ok"], "changed": ["draft"], "removed": ["gone"]}
+        assert flow_part["stale"] is False
+    async with app_session(tenant) as db:
+        current = await db.get(m.Flow, flow_id)
+        assert current is not None
+        await _publish_flow_version(db, office, current, "1.1.0")
+    async with LifespanManager(app), _client(app) as c:
+        body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+        flow_part = next(p for p in body["parts"] if p["key"] == "flow")
+        assert flow_part["stale"] is True
+
+
+async def test_the_card_carries_the_notices_of_its_apply(app_session: AppSessionFactory) -> None:
+    office, pid = await _seed(app_session)
+    async with app_session(office.tenant) as db:
+        proposal = await db.get(CopilotProposal, pid)
+        assert proposal is not None
+        proposal.result = {
+            **proposal.result,
+            "notices": {"flow": ["flow_agent_awaiting_hire"], "writer": ["trigger_needs_login"]},
+        }
+    admin = _headers(office.tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+    assert body["notices"] == {
+        "flow": ["flow_agent_awaiting_hire"],
+        "writer": ["trigger_needs_login"],
+    }
+
+
+def _renamed(office: BuilderOffice, suffix: str) -> dict[str, Any]:
+    """`_payload` under names of its own: the first one's are taken once applied."""
+    payload = _payload(office)
+    payload["departments"][0]["name"] = f"Vertrieb {suffix}"
+    payload["agents"][0]["operations"][0]["name"] = f"Angebotsschreiber {suffix}"
+    return payload
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.member_events: list[tuple[list[uuid.UUID], str, dict[str, Any]]] = []
+
+    async def publish_member_event(  # type: ignore[no-untyped-def]
+        self, tenant_id, member_ids, type_, data, *, source
+    ):
+        self.member_events.append((list(member_ids), type_, data))
+
+    async def publish_event(  # type: ignore[no-untyped-def]
+        self, tenant_id, type_, data, *, source
+    ):
+        return None
+
+
+async def test_the_owners_other_tabs_hear_of_an_apply_and_a_replacement(
+    app_session: AppSessionFactory,
+) -> None:
+    """Like the builder card: ids only, to the owner, after the commit -- on
+    apply, and when a newer proposal replaces the card."""
+    office, pid = await _seed(app_session)
+    admin = _headers(office.tenant, "admin", "org_admin")
+    rec = _Recorder()
+    with patch("oc8.realtime.emit.get_event_bus", return_value=rec):
+        app = create_app()
+        async with LifespanManager(app), _client(app) as c:
+            applied = await c.post(f"/api/v1/copilot/solutions/{pid}/apply", headers=admin, json={})
+            assert applied.status_code == 200, applied.text
+        async with app_session(office.tenant) as db:
+            replaced = (await _propose(db, office, _renamed(office, "Zwei"))).id
+            newer = (await _propose(db, office, _renamed(office, "Drei"))).id
+            assert newer != replaced
+        await asyncio.sleep(0.05)
+    told = [e for e in rec.member_events if e[1] == "copilot.solution"]
+    assert all(e[0] == [office.admin.member_id] for e in told)
+    ids = {e[2]["proposal_id"] for e in told}
+    assert {str(pid), str(replaced)} <= ids
+    assert {"proposal_id": str(pid), "session_id": str(office.admin.session_id)} in [
+        e[2] for e in told
+    ]

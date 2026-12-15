@@ -150,6 +150,25 @@ async def publish_builder_changed(
     )
 
 
+async def publish_solution_changed(
+    tenant_id: uuid.UUID,
+    *,
+    member_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    session_id: uuid.UUID | None,
+) -> None:
+    """A solution proposal's status changed (applied, refused, superseded).
+    To its owner only, ids only; the card refetches
+    (`copilot.builder.announce_solution`)."""
+    await get_event_bus().publish_member_event(
+        tenant_id,
+        [member_id],
+        "copilot.solution",
+        {"proposal_id": str(proposal_id), "session_id": str(session_id) if session_id else None},
+        source=f"oc8/copilot/solution/{proposal_id}",
+    )
+
+
 async def publish_mcp_test_log(
     tenant_id: uuid.UUID, *, connection_id: uuid.UUID, step: str, message: str
 ) -> None:

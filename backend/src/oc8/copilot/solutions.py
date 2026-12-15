@@ -74,13 +74,12 @@ from oc8.collab.flow_validation import (
     validate_flow_spec,
 )
 from oc8.copilot.builder import (
-    BUILDER_KIND,
     CARD_KINDS,
     PROPOSAL_LIFETIME,
     SOLUTION_KIND,
     AppliedAgent,
     StepFailed,
-    announce_builder,
+    announce_card,
     apply_agent_steps,
     check_board_specs,
     check_new_department_name,
@@ -1270,7 +1269,7 @@ async def create_solution_proposal(
     if open_ids - {row.id for row in drafts}:
         raise SolutionInvalid("superseded_concurrently")
     superseded: list[str] = []
-    replaced_builders: list[CopilotProposal] = []
+    replaced: list[CopilotProposal] = []
     async with db.begin_nested():
         for row in drafts:
             if expire_if_due(row, now=now):
@@ -1278,8 +1277,7 @@ async def create_solution_proposal(
             row.status = "superseded"
             row.revision += 1
             superseded.append(str(row.id))
-            if row.kind == BUILDER_KIND:
-                replaced_builders.append(row)
+            replaced.append(row)
         proposal = CopilotProposal(
             tenant_id=principal.tenant_id,
             created_by=member.subject,
@@ -1318,9 +1316,9 @@ async def create_solution_proposal(
             "member_id": str(member.id),
         },
     )
-    # A replaced builder card collapses live, once this commits.
-    for row in replaced_builders:
-        await announce_builder(db, row)
+    # A replaced card collapses live, once this commits.
+    for row in replaced:
+        await announce_card(db, row)
     return proposal
 
 
