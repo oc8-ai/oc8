@@ -60,7 +60,7 @@ from oc8.knowledge.tombstone import (
     tombstone_document,
 )
 from oc8.modelrouter import EmbeddingUnavailable, get_model_router
-from oc8.models.knowledge import EMBED_DIM
+from oc8.models.knowledge import EMBED_DIM, JOB_TRIGGER_MANUAL
 from oc8.observability import record_ingestion_job
 
 logger = logging.getLogger(__name__)
@@ -1545,7 +1545,11 @@ async def ingest_document(
     db.add(data_source)
     await db.flush()
     job = m.IngestionJob(
-        tenant_id=tenant_id, data_source_id=data_source.id, kb_id=kb_id, status="running"
+        tenant_id=tenant_id,
+        data_source_id=data_source.id,
+        kb_id=kb_id,
+        status="running",
+        trigger=JOB_TRIGGER_MANUAL,  # a person uploaded the document
     )
     db.add(job)
     await db.flush()

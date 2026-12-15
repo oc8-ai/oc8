@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import Field
-from sqlalchemy import delete, select
+from sqlalchemy import ColumnElement, and_, delete, or_, select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
@@ -24,6 +24,7 @@ from oc8.api.v1._serializers import (
     kb_to_dto,
     knowledge_document_to_dto,
     similar_chunk_to_dto,
+    sync_run_to_dto,
 )
 from oc8.audit.chain import append_event
 from oc8.auth.principal import Principal
@@ -38,7 +39,13 @@ from oc8.config import get_settings
 from oc8.knowledge.access import Viewer, live_check, source_access_hint
 from oc8.knowledge.access_report import FinishedRun, access_reports, carries_access
 from oc8.knowledge.browse import BrowseUnsupported, UnknownConnector, browse_draft
-from oc8.knowledge.chunks import bases_fed_by, linked_source_ids, list_chunks, list_documents
+from oc8.knowledge.chunks import (
+    bases_fed_by,
+    linked_source_ids,
+    list_chunks,
+    list_documents,
+    sources_feeding,
+)
 from oc8.knowledge.connectors.base import ConnectorError
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.connectors.fetcher import safe_fetch
@@ -59,7 +66,7 @@ from oc8.knowledge.ingest import (
     reembed_knowledge_base,
 )
 from oc8.knowledge.retrieval import granted_kb_ids, similar_chunks, source_access_condition
-from oc8.knowledge.schedule import content_sync_jobs, valid_cron
+from oc8.knowledge.schedule import NextRuns, content_sync_jobs, next_runs, valid_cron
 from oc8.knowledge.scope_prune import FLAG as SCOPE_FLAG
 from oc8.knowledge.scope_prune import picker_changes, record_scope_change, scope_flag
 from oc8.knowledge.sources import SourceRejected, validate_source_config
@@ -82,7 +89,12 @@ from oc8.knowledge.vector_indexes.registry import (
 from oc8.knowledge.worker import get_ingestion_queue
 from oc8.modelrouter import EmbeddingUnavailable, get_model_router
 from oc8.modelrouter.router import embedding_local_tag
-from oc8.models.knowledge import CHAT_UPLOAD_CONNECTOR, KB_KIND_SHARED
+from oc8.models.knowledge import (
+    CHAT_UPLOAD_CONNECTOR,
+    JOB_TRIGGER_ACCESS_SWEEP,
+    JOB_TRIGGER_MANUAL,
+    KB_KIND_SHARED,
+)
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
     BaseRemovalDTO,
@@ -99,6 +111,7 @@ from oc8.schemas.dto import (
     SourceAccessHintDTO,
     SourceRemovalDTO,
     SourceUnlinkedFromBaseDTO,
+    SyncRunPageDTO,
 )
 from oc8.schemas.paging import Page
 from oc8.schemas.requests import (
@@ -110,6 +123,7 @@ from oc8.schemas.requests import (
     UpdateKnowledgeBaseRequest,
     UpdateSourceRequest,
 )
+from oc8.triggers.zones import organisation_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -1007,7 +1021,9 @@ async def update_source(
             # And a content sync per base: content ingested before its version
             # was recorded (`chunk_metadata["content_hash"]`) cannot take a
             # swept list in full, so only its re-ingest gives it one.
-            sync_jobs = await content_sync_jobs(db, ds, now=dt.datetime.now(tz=dt.UTC))
+            sync_jobs = await content_sync_jobs(
+                db, ds, now=dt.datetime.now(tz=dt.UTC), trigger=JOB_TRIGGER_ACCESS_SWEEP
+            )
             db.add_all(sync_jobs)
     await db.flush()
     # Build the DTO from the in-memory object, not a post-commit re-fetch: a
@@ -1104,10 +1120,135 @@ async def _queue_access_sweep(db: DbSession, ds: m.DataSource) -> m.IngestionJob
         data_source_id=ds.id,
         kb_id=None,
         status="queued",
+        trigger=JOB_TRIGGER_ACCESS_SWEEP,
         stats={"kind": ACCESS_SWEEP_JOB},
     )
     db.add(job)
     return job
+
+
+# ------------------------------------------------------------------ run log
+#
+# Every sync and access sweep is an `IngestionJob`; these list them for a
+# source and for a base, newest first, with when the schedule fires next.
+
+
+async def _run_page(
+    db: DbSession,
+    *,
+    tenant_id: uuid.UUID,
+    where: ColumnElement[bool],
+    sources: list[m.DataSource],
+    limit: int,
+    offset: int,
+) -> SyncRunPageDTO:
+    stmt = (
+        select(m.IngestionJob)
+        .where(m.IngestionJob.tenant_id == tenant_id, where)
+        .order_by(m.IngestionJob.created_at.desc(), m.IngestionJob.id.desc())
+    )
+    jobs, total = await paginate(db, stmt, limit=limit, offset=offset)
+    source_ids = {job.data_source_id for job in jobs} - {ds.id for ds in sources}
+    names = {ds.id: ds.name for ds in sources}
+    if source_ids:
+        rows = await db.execute(
+            select(m.DataSource.id, m.DataSource.name).where(m.DataSource.id.in_(source_ids))
+        )
+        names.update({row.id: row.name for row in rows})
+    kb_ids = {job.kb_id for job in jobs if job.kb_id is not None}
+    kb_names: dict[uuid.UUID, str] = {}
+    if kb_ids:
+        rows = await db.execute(
+            select(m.KnowledgeBase.id, m.KnowledgeBase.name).where(m.KnowledgeBase.id.in_(kb_ids))
+        )
+        kb_names = {row.id: row.name for row in rows}
+    now = dt.datetime.now(tz=dt.UTC)
+    timezone = await organisation_timezone(db, tenant_id)
+    upcoming = [await next_runs(db, ds, timezone=timezone, now=now) for ds in sources]
+    return SyncRunPageDTO(
+        items=[
+            sync_run_to_dto(
+                job,
+                source_name=names.get(job.data_source_id, ""),
+                kb_name=kb_names.get(job.kb_id) if job.kb_id is not None else None,
+            )
+            for job in jobs
+        ],
+        total_count=total,
+        next_run_at=_earliest(upcoming, "sync"),
+        next_access_sweep_at=_earliest(upcoming, "access_sweep"),
+    )
+
+
+def _earliest(upcoming: list[NextRuns], which: str) -> dt.datetime | None:
+    times = [t for t in (getattr(n, which) for n in upcoming) if t is not None]
+    return min(times) if times else None
+
+
+@router.get(
+    "/knowledge/sources/{source_id}/runs",
+    response_model=SyncRunPageDTO,
+    dependencies=[Depends(require_permission(perm(KNOWLEDGE, VIEW)))],
+)
+async def list_source_runs(
+    source_id: uuid.UUID,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    limit: int = Query(20, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> SyncRunPageDTO:
+    """The source's syncs and access sweeps, newest first, and when its
+    schedules fire next (organisation time, `knowledge.schedule`)."""
+    ds = await _live_source(db, source_id, principal.tenant_id)
+    return await _run_page(
+        db,
+        tenant_id=principal.tenant_id,
+        where=m.IngestionJob.data_source_id == ds.id,
+        sources=[ds],
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/knowledge/bases/{kb_id}/runs",
+    response_model=SyncRunPageDTO,
+    dependencies=[Depends(require_permission(perm(KNOWLEDGE, VIEW)))],
+)
+async def list_base_runs(
+    kb_id: uuid.UUID,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    limit: int = Query(20, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> SyncRunPageDTO:
+    """The base's syncs, and the access sweeps of the sources feeding it (a
+    sweep names no base: it covers every base its source feeds). Its next run
+    is the earliest among those sources'."""
+    kb = await _live_base(db, kb_id)
+    feeding = await sources_feeding(db, tenant_id=principal.tenant_id, kb_id=kb.id)
+    sources: list[m.DataSource] = []
+    if feeding:
+        rows = await db.execute(
+            select(m.DataSource).where(
+                m.DataSource.id.in_(feeding), m.DataSource.deleted_at.is_(None)
+            )
+        )
+        sources = list(rows.scalars().all())
+    where = m.IngestionJob.kb_id == kb.id
+    if feeding:
+        where = or_(
+            where,
+            and_(m.IngestionJob.kb_id.is_(None), m.IngestionJob.data_source_id.in_(feeding)),
+        )
+    return await _run_page(
+        db,
+        tenant_id=principal.tenant_id,
+        where=where,
+        sources=sources,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post(
@@ -1179,6 +1320,7 @@ async def sync_source(
         data_source_id=ds.id,
         kb_id=body.kb_id,
         status="queued",
+        trigger=JOB_TRIGGER_MANUAL,
     )
     db.add(job)
     await db.flush()

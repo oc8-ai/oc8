@@ -19,7 +19,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from oc8.db.base import Base, TimestampMixin
 from oc8.models._mixins import PkMixin, SoftDeleteMixin, TenantMixin
@@ -120,6 +120,18 @@ class DataSource(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
 
 
+#: `IngestionJob.trigger`: what started a job, for the run log (migration
+#: 0178). The source's schedule (`knowledge.schedule`, content sync or access
+#: sweep) ...
+JOB_TRIGGER_SCHEDULED = "scheduled"
+#: ... a person (the sync route, a document upload) ...
+JOB_TRIGGER_MANUAL = "manual"
+#: ... or the source starting to follow access (`update_source`), which
+#: queues a sweep and a content sync at once. NULL on a job from before 0178.
+JOB_TRIGGER_ACCESS_SWEEP = "access_sweep"
+JOB_TERMINAL_STATUSES = ("succeeded", "failed", "partial")
+
+
 class IngestionJob(Base, PkMixin, TenantMixin, TimestampMixin):
     __tablename__ = "ingestion_job"
 
@@ -127,13 +139,34 @@ class IngestionJob(Base, PkMixin, TenantMixin, TimestampMixin):
     kb_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="queued")
     stats: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    #: One of the `JOB_TRIGGER_*` values; NULL on a job from before 0178.
+    trigger: Mapped[str | None] = mapped_column(Text)
+    #: When it went `running`, and when it reached a terminal status. Stamped
+    #: by `_stamp_run_times` on every status change made through the ORM, so
+    #: no path has to remember to; a stale queued job failed by a bulk UPDATE
+    #: (`knowledge.schedule.fail_stale_job`) stamps `finished_at` itself.
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(
             "status IN ('queued','running','succeeded','failed','partial')",
             name="ck_job_status",
         ),
+        CheckConstraint(
+            "trigger IN ('scheduled','manual','access_sweep')",
+            name="ck_ingestion_job_trigger",
+        ),
     )
+
+    @validates("status")
+    def _stamp_run_times(self, _key: str, status: str) -> str:
+        now = dt.datetime.now(tz=dt.UTC)
+        if status == "running" and self.started_at is None:
+            self.started_at = now
+        elif status in JOB_TERMINAL_STATUSES:
+            self.finished_at = now
+        return status
 
 
 class KnowledgeBase(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):

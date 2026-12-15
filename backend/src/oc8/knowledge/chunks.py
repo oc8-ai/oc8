@@ -96,6 +96,24 @@ async def live_source_uris(
     return sorted(rows.scalars().all())
 
 
+async def sources_feeding(
+    db: AsyncSession, *, tenant_id: uuid.UUID, kb_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """The sources with at least one live chunk in this base: `bases_fed_by`
+    the other way round."""
+    rows = await db.execute(
+        select(m.KbChunk.data_source_id)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.kb_id == kb_id,
+            m.KbChunk.data_source_id.is_not(None),
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return {source_id for source_id in rows.scalars().all() if source_id is not None}
+
+
 async def bases_fed_by(
     db: AsyncSession, *, tenant_id: uuid.UUID, data_source_id: uuid.UUID
 ) -> set[uuid.UUID]:

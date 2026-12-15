@@ -148,6 +148,8 @@ async def test_a_due_sync_fires_once_after_downtime(
     jobs = await _jobs(app_session, tenant)
     assert sorted(j.kb_id for j in jobs) == sorted([kb, kb2])
     assert all(j.status == "queued" and "kind" not in (j.stats or {}) for j in jobs)
+    # The run log tells a scheduled run from one a person started.
+    assert all(j.trigger == "scheduled" for j in jobs)
     assert sorted(_wiring.enqueued) == sorted(j.id for j in jobs)
 
     async with app_session(tenant) as db:
@@ -200,6 +202,7 @@ async def test_sweep_runs_on_the_default_nightly_schedule(
     await schedule.schedule_tenant_sources(tenant, now=_at(2, 3))
     (job,) = await _jobs(app_session, tenant)
     assert job.stats == {"kind": ACCESS_SWEEP_JOB}
+    assert job.trigger == "scheduled"
     assert job.kb_id is None and job.data_source_id == ds_id
     assert _wiring.enqueued == [job.id]
 
@@ -439,6 +442,8 @@ async def test_a_stale_fail_before_a_claim_leaves_the_claim_nothing(
         assert job is not None
         assert job.status == "failed"
         assert job.stats["error"] == schedule.STALE_QUEUED_REASON
+        # Never started, but it ended: the run log shows when.
+        assert job.started_at is None and job.finished_at is not None
 
 
 async def test_a_claim_before_a_stale_fail_leaves_the_fail_nothing(
@@ -465,3 +470,35 @@ async def test_a_claim_before_a_stale_fail_leaves_the_fail_nothing(
     async with app_session(tenant) as db:
         job = await db.get(m.IngestionJob, job_id)
         assert job is not None and job.status == "running"
+
+
+async def test_a_worker_run_records_when_it_started_and_finished(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, job_id = await _queued_job(app_session, None)
+    async with app_session(tenant) as db:
+        job = await db.get(m.IngestionJob, job_id)
+        assert job is not None and job.started_at is None and job.finished_at is None
+
+    await ingest_job(
+        RunMessage(run_id=str(job_id), tenant_id=str(tenant), entry_id="1-0", redelivered=False)
+    )
+
+    async with app_session(tenant) as db:
+        job = await db.get(m.IngestionJob, job_id)
+        assert job is not None and job.status in ("succeeded", "partial", "failed")
+        assert job.started_at is not None and job.finished_at is not None
+        assert job.started_at <= job.finished_at
+
+
+async def test_a_job_stamps_its_start_and_end_as_its_status_moves() -> None:
+    job = m.IngestionJob(status="queued")
+    assert job.started_at is None and job.finished_at is None
+    job.status = "running"
+    started = job.started_at
+    assert started is not None and job.finished_at is None
+    job.status = "failed"
+    assert job.started_at == started and job.finished_at is not None
+    # A direct run is created running: it starts there.
+    direct = m.IngestionJob(status="running")
+    assert direct.started_at is not None and direct.finished_at is None
