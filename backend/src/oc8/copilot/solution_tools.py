@@ -33,6 +33,7 @@ from oc8.copilot.builder_tools import (
     _gather_options,
     _matches,
     _reads_every_agent,
+    _reads_every_department,
     _render,
     _render_overview,
     builder_options_text,
@@ -44,6 +45,7 @@ from oc8.copilot.solutions import (
     create_solution_proposal,
 )
 from oc8.copilot.tools import uuid_or_none
+from oc8.departments.repo import visible_departments
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.run_context import merge_context
 
@@ -159,13 +161,12 @@ async def _agents_text(
     )
     agents = [a for a in agents if not a.is_tenant_assistant]
     reach = await start_reach(db, authority=authority, scope=actor.scope)
-    rows = await db.execute(
-        select(m.Department.id, m.Department.name).where(
-            m.Department.tenant_id == actor.member.tenant_id,
-            m.Department.id.in_({a.department_id for a in agents}),
-        )
+    # Department names through the scoped repository: one the member cannot
+    # see reads as "-".
+    departments, _count = await visible_departments(
+        db, scope=actor.scope, tenant_wide=_reads_every_department(authority)
     )
-    department_names = {dept_id: name for dept_id, name in rows.all()}
+    department_names = {dept.id: dept.name for dept in departments}
     skills: dict[uuid.UUID, list[str]] = {}
     if agents:
         assigned = await db.execute(
@@ -259,7 +260,7 @@ async def _flow_text(
     ).first()
     if row is None:
         return "ERROR: no such flow; pick a flowId from solution_options, section flows"
-    flow, version = row.tuple()
+    flow, version = row
     if version is None:
         return fence(f"Flow {flow.id} | {one_line(flow.name, 80)} has no version yet.", tag=TAG)
     spec = json.dumps(version.spec, ensure_ascii=False, separators=(",", ":"))
