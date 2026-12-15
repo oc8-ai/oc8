@@ -1434,11 +1434,24 @@ async def _announce(
         logger.warning("could not announce copilot proposal %s", proposal.id, exc_info=True)
 
 
-async def _owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMember) -> bool:
-    """The proposal's owner: whoever proposed it, in their own chat."""
+async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMember) -> bool:
+    """The proposal's owner: whoever proposed it, in their own chat. The chat
+    is read within the proposal's tenant and freshly, never from the
+    identity map -- either card kind (builder or solution) asks this."""
     if proposal.tenant_id != member.tenant_id or proposal.created_by != member.subject:
         return False
-    session = await db.get(m.ChatSession, proposal.session_id) if proposal.session_id else None
+    if proposal.session_id is None:
+        return False
+    session = (
+        await db.execute(
+            select(m.ChatSession)
+            .where(
+                m.ChatSession.id == proposal.session_id,
+                m.ChatSession.tenant_id == proposal.tenant_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
     return session is not None and session.member_id == member.id
 
 
@@ -1461,7 +1474,7 @@ async def request_builder_approval(
     from oc8.approvals import raise_approval
 
     proposal = await lock_builder_proposal(db, proposal_id)
-    if proposal is None or not await _owned_by(db, proposal, requester):
+    if proposal is None or not await owned_by(db, proposal, requester):
         raise BuilderInvalid("not_found")
     if expire_if_due(proposal, now=now):
         await db.flush()

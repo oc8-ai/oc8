@@ -91,6 +91,7 @@ from oc8.copilot.builder import (
     leaf_texts,
     lock_agent_name,
     operation_texts,
+    owned_by,
     planned_department,
     read_rules,
     usable_systems,
@@ -1249,18 +1250,6 @@ async def lock_solution(
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-
-
-async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMember) -> bool:
-    """The proposal's owner: whoever proposed it, in their own chat."""
-    if proposal.tenant_id != member.tenant_id or proposal.created_by != member.subject:
-        return False
-    session = (
-        await tenant_row(db, m.ChatSession, proposal.session_id, proposal.tenant_id)
-        if proposal.session_id
-        else None
-    )
-    return session is not None and session.member_id == member.id
 
 
 async def create_solution_proposal(
