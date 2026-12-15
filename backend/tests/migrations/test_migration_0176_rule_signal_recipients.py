@@ -52,8 +52,10 @@ def test_0176_upgrade_downgrade(pg_url: str) -> None:
     command.upgrade(cfg, "head")
     try:
         assert _column(dsn) == ("jsonb", "YES")
+        # Other tests may have left "domains" rows behind.
+        before = _count_domains(dsn)
         _insert_domains_suggestion(dsn)
-        assert _count_domains(dsn) == 1
+        assert _count_domains(dsn) == before + 1
         command.downgrade(cfg, "0175")
         assert _column(dsn) is None
         assert _count_domains(dsn) == 0
