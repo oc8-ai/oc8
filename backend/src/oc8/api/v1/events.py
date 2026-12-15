@@ -64,7 +64,7 @@ def _too_large() -> HTTPException:
     return HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "body too large")
 
 
-async def _capped_body(request: Request) -> bytes:
+async def capped_body(request: Request) -> bytes:
     """The body, refused (413) once it passes `webhooks.MAX_BODY_BYTES`: the
     declared length before a byte is read, the bytes while reading."""
     declared = request.headers.get("content-length")
@@ -104,7 +104,7 @@ async def ingest_pushed(capa: str, tenant_id: uuid.UUID, request: Request) -> Pu
     sender = client_address(request)
     if not await webhooks.within_sender_rate(tenant_id, sender):
         raise _too_many()
-    body = await _capped_body(request)
+    body = await capped_body(request)
     if await webhooks.refused_by_lockout(capa, tenant_id, request.headers, body):
         raise _too_many()
     try:
