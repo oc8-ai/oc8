@@ -20,6 +20,11 @@ Two core events a flow's trigger may listen on (`kind='event'`,
   context past `CONTEXT_LIMIT` bytes is left out (`context_truncated`).
 
 A flow never listens on itself: refused on save, and skipped at fire time.
+The trigger's creator must be able to read the runs it listens on
+(`creator_sees_source`: run reach on the agent, `flow:view` tenant-wide for
+flows): refused on save, and checked again at every fire, where a creator
+who lost it pauses the trigger (`flow_triggers.SOURCE_NOT_VISIBLE`). A chat
+turn's run never fires: it is its member's own conversation.
 Each start is one deeper than the run that ended (`__trigger_depth`), and
 `flow_triggers` stops a chain past `MAX_TRIGGER_DEPTH`.
 
@@ -67,8 +72,10 @@ from oc8.collab.flow_triggers import (
     DUPLICATE,
     SOURCE_AGENT_KEY,
     SOURCE_FLOW_KEY,
+    SOURCE_NOT_VISIBLE,
     START_DATA_KEY,
     Skip,
+    pause_trigger,
     start_flow_from_trigger,
 )
 from oc8.runtime.states import RunState
@@ -92,6 +99,8 @@ AGENT_OUTCOMES: dict[str, str] = {
     RunState.DONE.value: "completed",
     RunState.FAILED.value: "failed",
 }
+#: The source of a chat turn's run; never fires (`counts`).
+CHAT_SOURCE: Final = "chat"
 #: The flow run statuses that fire: a run ending on its own (a cancel never).
 FLOW_STATUSES: frozenset[str] = frozenset({"completed", "failed", "rejected"})
 
@@ -178,11 +187,49 @@ async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str 
         agent = await db.get(m.Agent, _uuid(config[SOURCE_AGENT_KEY]))
         if agent is None or agent.tenant_id != trigger.tenant_id or agent.deleted_at is not None:
             return "the agent does not exist"
-        return None
-    flow = await db.get(m.Flow, _uuid(config[SOURCE_FLOW_KEY]))
-    if flow is None or flow.tenant_id != trigger.tenant_id or flow.archived_at is not None:
-        return "the flow does not exist"
+    else:
+        flow = await db.get(m.Flow, _uuid(config[SOURCE_FLOW_KEY]))
+        if flow is None or flow.tenant_id != trigger.tenant_id or flow.archived_at is not None:
+            return "the flow does not exist"
+    creator = await _live_creator(db, trigger)
+    if creator is None:
+        return "the trigger needs the member who sets it up"
+    if not await creator_sees_source(db, trigger, creator):
+        if trigger.event_type == AGENT_RUN_FINISHED:
+            return "you may not see the runs of that agent"
+        return "you may not see the runs of other flows"
     return None
+
+
+async def _live_creator(db: AsyncSession, trigger: m.Trigger) -> m.OrgMember | None:
+    if trigger.created_by_member_id is None:
+        return None
+    member = await db.get(m.OrgMember, trigger.created_by_member_id)
+    if member is None or member.deleted_at is not None or member.tenant_id != trigger.tenant_id:
+        return None
+    return member
+
+
+async def creator_sees_source(db: AsyncSession, trigger: m.Trigger, member: m.OrgMember) -> bool:
+    """Whether `member` may read the runs the trigger listens on, as the
+    run doors judge it: an agent's runs by run reach (`GET /runs/{id}`,
+    `chat.reach.member_reaches_agent_runs`), another flow's by `flow:view`
+    held tenant-wide (`GET /flows`, its runs). The event hands the started
+    flow what those runs say, so nobody reads through a trigger what they
+    could not open. The member's stored role only: no token stands behind a
+    fire."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.permissions import FLOW, VIEW, perm
+    from oc8.chat.reach import member_reaches_agent_runs
+
+    config = trigger.event_config or {}
+    if trigger.event_type == AGENT_RUN_FINISHED:
+        agent = await db.get(m.Agent, _uuid(config.get(SOURCE_AGENT_KEY)))
+        if agent is None or agent.tenant_id != trigger.tenant_id:
+            return False
+        return await member_reaches_agent_runs(db, member=member, agent=agent)
+    authority = await authority_for_member(db, member)
+    return perm(FLOW, VIEW) in authority.tenant_wide
 
 
 # ------------------------------------------------------------------ endings
@@ -220,12 +267,17 @@ def _encoded_size(value: Any) -> int:
 
 def counts(run: m.AgentRun) -> bool:
     """Whether `run`'s ending may fire `agent_run.finished` at all: a run
-    that is no rehearsal, batch row or flow stage (module docstring)."""
+    that is no rehearsal, batch row or flow stage (module docstring), and no
+    turn of a chat. A chat is its member's own conversation, which run reach
+    on the agent does not open to a colleague (`chat.reach`), so it never
+    feeds anybody's flow."""
     from oc8.agent.rehearsal import REHEARSAL_SOURCE
     from oc8.batches.context import BATCH_SOURCE, batch_of
 
+    ctx = run.context if isinstance(run.context, Mapping) else {}
     return (
-        run.source not in (REHEARSAL_SOURCE, BATCH_SOURCE, FLOW_SOURCE)
+        run.source not in (REHEARSAL_SOURCE, BATCH_SOURCE, FLOW_SOURCE, CHAT_SOURCE)
+        and not ctx.get("chat_session_id")
         and batch_of(run.context) is None
         and flow_stage_of(run.context) is None
     )
@@ -419,7 +471,18 @@ async def fire_finished(
     )
     if row is not None and key in (row.skipped_event_keys or []):
         return None
-    started = await start_flow_from_trigger(db, trigger, finished.payload, key, finished.depth)
+    started: m.FlowRun | Skip
+    creator = await _live_creator(db, trigger)
+    if (
+        creator is not None
+        and creator.role_id is not None
+        and not await creator_sees_source(db, trigger, creator)
+    ):
+        # Lost since saving. (No creator, or one with a token's role only:
+        # the start refuses and pauses for that reason itself.)
+        started = await pause_trigger(db, trigger, SOURCE_NOT_VISIBLE, creator)
+    else:
+        started = await start_flow_from_trigger(db, trigger, finished.payload, key, finished.depth)
     if isinstance(started, Skip) and started.reason != DUPLICATE:
         # Kept, so the sweep does not try the ending again later.
         _keep_skipped(await _cursor_row(db, trigger), key)
@@ -693,6 +756,7 @@ __all__ = [
     "Finished",
     "agent_run_finished",
     "agent_run_listened",
+    "creator_sees_source",
     "finished_config_refusal",
     "finished_trigger_refusal",
     "fire_after_flow_run_commit",

@@ -94,6 +94,9 @@ FLOW_NOT_STARTABLE = "flow_not_startable"
 CREATOR_GONE = "creator_gone"
 CREATOR_TOKEN_ONLY = "creator_token_only"
 CREATOR_REACH_LOST = "creator_reach_lost"
+#: The creator may no longer read the runs a finished-event listens on
+#: (`collab.flow_finished`): the event would hand them what they cannot see.
+SOURCE_NOT_VISIBLE = "source_not_visible"
 TOO_MANY_OPEN_RUNS = "too_many_open_runs"
 TOO_DEEP = "trigger_depth_exceeded"
 START_DATA_TOO_LARGE = "start_data_too_large"
@@ -105,7 +108,9 @@ DUPLICATE = "duplicate"
 
 #: Reasons that pause the trigger (switch it off) and tell the creator and
 #: the flow's managers: no later fire can succeed until a person acts.
-PAUSING: frozenset[str] = frozenset({CREATOR_GONE, CREATOR_TOKEN_ONLY, CREATOR_REACH_LOST})
+PAUSING: frozenset[str] = frozenset(
+    {CREATOR_GONE, CREATOR_TOKEN_ONLY, CREATOR_REACH_LOST, SOURCE_NOT_VISIBLE}
+)
 
 TRIGGER_PAUSED_KIND: Final = "trigger.paused"
 
@@ -295,6 +300,10 @@ _PAUSE_WHY: dict[str, tuple[str, str]] = {
         "The person who set it up may no longer start every agent of the flow.",
         "Die Person, die ihn eingerichtet hat, darf nicht mehr jeden Agenten des Flows starten.",
     ),
+    SOURCE_NOT_VISIBLE: (
+        "The person who set it up may no longer see the runs it listens to.",
+        "Die Person, die ihn eingerichtet hat, darf die Läufe nicht mehr sehen, auf die er hört.",
+    ),
 }
 
 
@@ -347,6 +356,21 @@ async def _skip(
     await db.flush()
     logger.info("flow trigger %s skipped: %s", trigger.id, reason)
     return Skip(reason)
+
+
+async def pause_trigger(
+    db: AsyncSession, trigger: m.Trigger, reason: str, creator: m.OrgMember | None
+) -> Skip:
+    """Skip a fire for `reason` (one of `PAUSING`) and pause the trigger,
+    telling its creator and the flow's managers once, as a start refused for
+    its creator does. For a check made before the start (`flow_finished`);
+    the caller holds the trigger's row lock."""
+    if reason not in PAUSING:
+        raise ValueError(f"{reason!r} does not pause a trigger")
+    flow = await db.get(m.Flow, trigger.flow_id) if trigger.flow_id is not None else None
+    if flow is None or flow.tenant_id != trigger.tenant_id:
+        return await _skip(db, trigger, FLOW_MISSING)
+    return await _skip(db, trigger, reason, flow=flow, creator=creator)
 
 
 async def start_flow_from_trigger(

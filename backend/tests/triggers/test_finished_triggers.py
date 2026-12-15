@@ -10,10 +10,11 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 from oc8 import models as m
 from oc8.agent.rehearsal import REHEARSAL_SOURCE
+from oc8.authz.permissions import ORG_ADMIN, RUN_START
 from oc8.automation.catalogue import list_automation_events
 from oc8.batches.context import BATCH_SOURCE
 from oc8.collab import flow_agent_stage, flow_finished
@@ -25,7 +26,12 @@ from oc8.collab.flow_finished import (
     TEXT_LIMIT,
     finished_config_refusal,
 )
-from oc8.collab.flow_triggers import MAX_TRIGGER_DEPTH, TOO_DEEP
+from oc8.collab.flow_triggers import (
+    MAX_TRIGGER_DEPTH,
+    SOURCE_NOT_VISIBLE,
+    TOO_DEEP,
+    TRIGGER_PAUSED_KIND,
+)
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
 from oc8.triggers.service import InvalidTriggerConfig, add_flow_trigger, create_trigger
@@ -71,6 +77,30 @@ def _trigger_row(
     )
 
 
+async def _reader(db: Any, agent: m.Agent) -> m.OrgMember:
+    """`_starter` made an organisation admin: may also read every agent's
+    runs and every flow (`run:view` is held by a built-in role only)."""
+    member = await _starter(db, agent)
+    role = m.Role(tenant_id=agent.tenant_id, name=ORG_ADMIN, builtin=True, kind="human")
+    db.add(role)
+    await db.flush()
+    member.role_id = role.id
+    await db.flush()
+    return member
+
+
+async def _demote(app_session: AppSessionFactory, member: m.OrgMember) -> None:
+    """The member keeps starting runs, but no longer reads them or flows."""
+    async with app_session(member.tenant_id) as db:
+        role = m.Role(tenant_id=member.tenant_id, name=f"r-{uuid.uuid4().hex[:8]}", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=member.tenant_id, role_id=role.id, permission=RUN_START))
+        live = await db.get(m.OrgMember, member.id)
+        assert live is not None
+        live.role_id = role.id
+
+
 async def _setup(
     app_session: AppSessionFactory, event_type: str = AGENT_RUN_FINISHED, **config: Any
 ) -> tuple[m.Agent, m.OrgMember, m.Flow, m.Flow, m.Trigger]:
@@ -79,7 +109,7 @@ async def _setup(
     trigger listens on X's finished runs; for `flow_run.finished` on B's."""
     agent = await _make_agent(app_session, status="idle")
     async with app_session(agent.tenant_id) as db:
-        member = await _starter(db, agent)
+        member = await _reader(db, agent)
         target = await _flow(db, agent, "Target")
         source = await _flow(db, agent, "Source")
         if event_type == AGENT_RUN_FINISHED:
@@ -229,7 +259,7 @@ async def test_config_refusals() -> None:
 async def test_saving_refuses_a_flow_that_triggers_itself(app_session: AppSessionFactory) -> None:
     agent = await _make_agent(app_session, status="idle")
     async with app_session(agent.tenant_id) as db:
-        member = await _starter(db, agent)
+        member = await _reader(db, agent)
         flow = await _flow(db, agent)
         trigger = _trigger_row(agent, member, flow, FLOW_RUN_FINISHED, source_flow_id=str(flow.id))
         with pytest.raises(InvalidTriggerConfig):
@@ -240,7 +270,7 @@ async def test_saving_refuses_a_source_of_another_tenant(app_session: AppSession
     stranger = await _make_agent(app_session, status="idle")
     agent = await _make_agent(app_session, status="idle")
     async with app_session(agent.tenant_id) as db:
-        member = await _starter(db, agent)
+        member = await _reader(db, agent)
         flow = await _flow(db, agent)
         trigger = _trigger_row(
             agent, member, flow, AGENT_RUN_FINISHED, source_agent_id=str(stranger.id)
@@ -513,7 +543,7 @@ async def test_a_flow_never_triggers_itself_even_if_stored(
 ) -> None:
     agent = await _make_agent(app_session, status="idle")
     async with app_session(agent.tenant_id) as db:
-        member = await _starter(db, agent)
+        member = await _reader(db, agent)
         flow = await _flow(db, agent)
         # Written past the save check, as an older row or a direct write might.
         trigger = _trigger_row(agent, member, flow, FLOW_RUN_FINISHED, source_flow_id=str(flow.id))
@@ -544,3 +574,109 @@ async def test_a_large_flow_context_is_left_out_of_the_payload(
     [started] = await _started(app_session, trigger)
     event = started.context["event"]
     assert event["context"] == {} and event["context_truncated"] is True
+
+
+# ------------------------------------------------------------------ who may read
+
+
+@pytest.mark.parametrize("event_type", [AGENT_RUN_FINISHED, FLOW_RUN_FINISHED])
+async def test_saving_refuses_a_creator_who_cannot_see_the_source_runs(
+    app_session: AppSessionFactory, event_type: str
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        # May start the flow's agents, but read neither the agent's runs nor
+        # the flows'.
+        member = await _starter(db, agent)
+        target = await _flow(db, agent, "Target")
+        source = await _flow(db, agent, "Source")
+        config = (
+            {"source_agent_id": str(agent.id)}
+            if event_type == AGENT_RUN_FINISHED
+            else {"source_flow_id": str(source.id)}
+        )
+        with pytest.raises(InvalidTriggerConfig, match="may not see"):
+            await add_flow_trigger(db, _trigger_row(agent, member, target, event_type, **config))
+
+
+async def test_saving_refuses_a_trigger_without_a_creator(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _reader(db, agent)
+        target = await _flow(db, agent)
+        trigger = _trigger_row(
+            agent, member, target, AGENT_RUN_FINISHED, source_agent_id=str(agent.id)
+        )
+        trigger.created_by_member_id = None
+        with pytest.raises(InvalidTriggerConfig):
+            await add_flow_trigger(db, trigger)
+
+
+async def _paused_notices(app_session: AppSessionFactory, trigger: m.Trigger) -> int:
+    async with app_session(trigger.tenant_id) as db:
+        return int(
+            await db.scalar(
+                select(func.count())
+                .select_from(m.MemberNotification)
+                .where(
+                    m.MemberNotification.kind == TRIGGER_PAUSED_KIND,
+                    m.MemberNotification.subject_id == trigger.id,
+                )
+            )
+            or 0
+        )
+
+
+async def test_a_creator_who_lost_run_reach_pauses_the_trigger(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, member, _target, _source, trigger = await _setup(app_session)
+    await _demote(app_session, member)
+    run = await _agent_run(app_session, agent, result={"amount": 3})
+    assert await _started(app_session, trigger) == []
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Trigger, trigger.id)
+        assert live is not None
+        assert live.enabled is False and live.last_skip_reason == SOURCE_NOT_VISIBLE
+    notices = await _paused_notices(app_session, trigger)
+    assert notices >= 1
+    # Given back and switched on again: the sweep does not replay the ending
+    # the pause skipped, and nobody is told twice.
+    async with app_session(agent.tenant_id) as db:
+        live_member = await db.get(m.OrgMember, member.id)
+        assert live_member is not None
+        live_member.role_id = member.role_id
+        live = await db.get(m.Trigger, trigger.id)
+        assert live is not None
+        live.enabled = True
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+    assert await _paused_notices(app_session, trigger) == notices
+    assert run.id is not None
+
+
+async def test_a_creator_who_lost_flow_view_pauses_the_trigger(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    await _demote(app_session, member)
+    await _flow_run(app_session, source)
+    assert await _started(app_session, trigger) == []
+    async with app_session(source.tenant_id) as db:
+        live = await db.get(m.Trigger, trigger.id)
+        assert live is not None
+        assert live.enabled is False and live.last_skip_reason == SOURCE_NOT_VISIBLE
+
+
+async def test_a_chat_run_with_the_agent_never_fires(app_session: AppSessionFactory) -> None:
+    """Another member's private chat with the agent never feeds the flow,
+    by the hook nor by the sweep."""
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    await _agent_run(
+        app_session, agent, source="chat", chat_session_id=str(uuid.uuid4()), output="hi"
+    )
+    # A run carrying a chat session is a chat turn whatever its source says.
+    await _agent_run(app_session, agent, chat_session_id=str(uuid.uuid4()), output="hi")
+    assert await _started(app_session, trigger) == []
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
