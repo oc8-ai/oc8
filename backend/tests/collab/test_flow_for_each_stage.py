@@ -811,3 +811,54 @@ async def test_a_stage_after_a_for_each_may_render_a_longer_instruction(
         assert state["error"] == (
             f"The instruction is {length} characters long; at most 12000 are allowed"
         )
+
+
+async def test_a_subscription_model_bound_mid_batch_stops_a_triggered_flows_next_item(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manual-only backstop is asked before every item of a flow a
+    trigger started, not once per stage."""
+    import base64
+
+    from oc8 import config
+    from oc8.collab.flow_context import TRIGGER_ID_KEY
+    from oc8.credentials.service import create_credential
+
+    monkeypatch.setattr(
+        config.get_settings(),
+        "secret_kek",
+        base64.b64encode(bytes(range(32))).decode(),
+        raising=False,
+    )
+    agent, _member, run = await _start(
+        app_session, _check(), leads=["a", "b", "c"], **{TRIGGER_ID_KEY: str(uuid.uuid4())}
+    )
+    batch = await _batch_of(app_session, run, "check")
+    async with app_session(agent.tenant_id) as db:
+        cred = await create_credential(
+            db,
+            tenant_id=agent.tenant_id,
+            name=f"cg-{uuid.uuid4().hex[:8]}",
+            credential_type="openai_chatgpt_subscription",
+            field_values={"oauth_connection_id": str(uuid.uuid4())},
+        )
+        mc = m.ModelConfig(
+            tenant_id=agent.tenant_id,
+            provider="openai_chatgpt",
+            model="gpt-5",
+            credential_id=cred.id,
+        )
+        db.add(mc)
+        await db.flush()
+        live = await db.get(m.Agent, agent.id)
+        assert live is not None
+        live.model_config_id = mc.id
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end_and_settle(app_session, first, result={"price": 1})
+
+    rows = await _rows(app_session, agent.tenant_id, batch.id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "failed", "skipped"]
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+    check = stage_state(await _reload(app_session, run), "check")
+    assert check["status"] == "failed"
+    assert "personal ChatGPT subscription" in check["error"]

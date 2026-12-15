@@ -444,8 +444,10 @@ async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | No
     agent, or None. Asked before each row of the batch starts, as the flow's
     agent stages ask before each attempt: a for-each never runs more than
     its starter could run by hand. The starter's token role captured at the
-    flow's start answers what storage cannot."""
-    from oc8.collab.flow_agent_stage import check_start_reach
+    flow's start answers what storage cannot. A flow a trigger started also
+    never runs an item on a personal ChatGPT subscription, however late the
+    model was bound (`flow_agent_stage.trigger_refusal`)."""
+    from oc8.collab.flow_agent_stage import check_start_reach, trigger_refusal
     from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY
 
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
@@ -456,7 +458,12 @@ async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | No
         agent_ids=[batch.agent_id],
         token_role=token_role if isinstance(token_role, str) else None,
     )
-    return reasons[0] if reasons else None
+    if reasons:
+        return reasons[0]
+    agent = await db.get(m.Agent, batch.agent_id, populate_existing=True)
+    if flow_run is not None and agent is not None:
+        return await trigger_refusal(db, flow_run, agent)
+    return None
 
 
 async def _put_back(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) -> bool:
