@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -106,8 +106,8 @@ async def solution_options_text(
     flow_id: uuid.UUID | None = None,
     budget: int = OPTIONS_BUDGET,
 ) -> str:
-    """What a solution may use, fenced, at most `budget` characters (a flow's
-    whole spec excepted: it is shown whole or not at all). A superset of
+    """What a solution may use, fenced, about `budget` characters (a flow's
+    spec is shown whole when it fits, else as an outline). A superset of
     `builder_options_text`: the same lists, plus handoff types, the agents
     the member can see and whether they may start them, and the flows."""
     if section in BUILDER_SECTIONS:
@@ -125,7 +125,9 @@ async def solution_options_text(
         return await _agents_text(db, actor=actor, authority=authority, query=query, budget=budget)
     if section == FLOWS:
         if flow_id is not None:
-            return await _flow_text(db, tenant_id=tenant_id, authority=authority, flow_id=flow_id)
+            return await _flow_text(
+                db, tenant_id=tenant_id, authority=authority, flow_id=flow_id, budget=budget
+            )
         return await _flows_text(
             db, tenant_id=tenant_id, authority=authority, query=query, budget=budget
         )
@@ -224,7 +226,15 @@ async def _flows_text(
             m.Flow.id,
             m.Flow.name,
             m.FlowVersion.semver,
-            func.jsonb_array_length(m.FlowVersion.spec["stages"]),
+            # Counted only where `stages` is an array: jsonb_array_length
+            # raises on anything else, and a stored spec is not re-parsed here.
+            case(
+                (
+                    func.jsonb_typeof(m.FlowVersion.spec["stages"]) == "array",
+                    func.jsonb_array_length(m.FlowVersion.spec["stages"]),
+                ),
+                else_=None,
+            ),
         )
         .outerjoin(m.FlowVersion, m.FlowVersion.id == m.Flow.current_version_id)
         .where(m.Flow.tenant_id == tenant_id, m.Flow.archived_at.is_(None))
@@ -243,8 +253,15 @@ async def _flows_text(
 
 
 async def _flow_text(
-    db: AsyncSession, *, tenant_id: uuid.UUID, authority: Authority, flow_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    authority: Authority,
+    flow_id: uuid.UUID,
+    budget: int,
 ) -> str:
+    """One flow's current spec to change it, whole when it fits `budget` and
+    a solution may hold it; otherwise its stage outline and where to change it."""
     if not _may_view_flows(authority):
         return fence(_NO_FLOWS, tag=TAG)
     row = (
@@ -263,12 +280,60 @@ async def _flow_text(
     flow, version = row
     if version is None:
         return fence(f"Flow {flow.id} | {one_line(flow.name, 80)} has no version yet.", tag=TAG)
+    head = f"Flow {flow.id}, current version {version.semver}."
+    stages = version.spec.get("stages") if isinstance(version.spec, dict) else None
+    stages = stages if isinstance(stages, list) else []
+    if len(stages) > MAX_FLOW_STAGES:
+        return (
+            f"{head} It has {len(stages)} stages, more than the {MAX_FLOW_STAGES} a "
+            "solution may hold, so it cannot be changed through a solution; tell the "
+            "person to change it in the flow editor (/flows).\n"
+            + fence(_outline(stages, budget - 600), tag=TAG)
+        )
     spec = json.dumps(version.spec, ensure_ascii=False, separators=(",", ":"))
+    if len(spec) > budget:
+        return (
+            f"{head} Its spec is too large to edit here; tell the person to change "
+            "it in the flow editor (/flows). Its stages (id | kind | agent_id | after "
+            "| condition):\n" + fence(_outline(stages, budget - 600), tag=TAG)
+        )
     return (
-        f"Flow {flow.id}, current version {version.semver}. To change it, pass "
-        "flow {spec, flowId} to propose_solution with the whole changed spec and a "
-        f"higher version than {version.semver}.\n" + fence(spec, tag=TAG)
+        f"{head} To change it, pass flow {{spec, flowId}} to propose_solution with "
+        f"the whole changed spec and a higher version than {version.semver}.\n"
+        + fence(spec, tag=TAG)
     )
+
+
+def _outline(stages: list[Any], limit: int) -> str:
+    """One line per stage: id | kind | agent_id | after | condition, at most
+    `limit` characters; the stages left out are counted."""
+    lines: list[str] = []
+    used = 0
+    for stage in stages:
+        if not isinstance(stage, dict):
+            continue
+        body = stage.get(str(stage.get("kind") or "handoff"))
+        agent_id = body.get("agent_id") if isinstance(body, dict) else None
+        after = stage.get("after_all") or stage.get("after") or "-"
+        if isinstance(after, list):
+            after = ", ".join(str(a) for a in after)
+        lines.append(
+            " | ".join(
+                one_line(str(value), 120)
+                for value in (
+                    stage.get("id", "?"),
+                    stage.get("kind", "handoff"),
+                    agent_id or "-",
+                    after,
+                    stage.get("condition") or "-",
+                )
+            )
+        )
+        used += len(lines[-1]) + 1
+        if used > limit:
+            lines[-1] = f"+{len(stages) - len(lines) + 1} more stages"
+            break
+    return "\n".join(lines)
 
 
 # -- check_flow -------------------------------------------------------------------

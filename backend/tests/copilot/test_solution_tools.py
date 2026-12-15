@@ -16,6 +16,7 @@ from oc8.agent.assistant import _MISSION
 from oc8.agent.control_tools import BUILDER_TOOL_NAMES, CONTROL_TOOL_SCHEMAS, offered_tools
 from oc8.agent.engine import _authorize
 from oc8.agent.harness.stages.b_risk_tier import CONTROL_TOOL_TIERS
+from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.agent.rehearsal import SAFE_CONTROL_TOOLS, SIMULATED_CONTROL_TOOLS
 from oc8.agents.versioning import publish_version
 from oc8.auth.principal import Principal
@@ -25,6 +26,7 @@ from oc8.chat.service import record_assistant_reply
 from oc8.collab.flow_validation import validate_flow_spec
 from oc8.copilot.builder_tools import execute_builder_tool
 from oc8.copilot.models import CopilotProposal
+from oc8.copilot.solutions import MAX_FLOW_STAGES, MAX_PAYLOAD_BYTES
 from oc8.edition.tools import CORE_PART_TYPES, clean_parts
 from oc8.modelrouter import NeutralTool, ToolCall
 from tests.conftest import AppSessionFactory
@@ -684,3 +686,145 @@ async def test_both_cards_in_one_turn_show_only_the_open_one(
         await db.refresh(run)
         assert run.context.get("builder_proposal_id") is None
         assert run.context.get("solution_proposal_id") is None
+
+
+# -- Bounds ------------------------------------------------------------------------
+
+
+async def _flow(db: Any, office: BuilderOffice, spec: dict[str, Any]) -> m.Flow:
+    flow = m.Flow(tenant_id=office.tenant, name=f"Flow {uuid.uuid4().hex[:6]}")
+    db.add(flow)
+    await db.flush()
+    version = m.FlowVersion(
+        tenant_id=office.tenant,
+        flow_id=flow.id,
+        semver="1.0.0",
+        spec=spec,
+        artifact_hash=uuid.uuid4().bytes,
+    )
+    db.add(version)
+    await db.flush()
+    flow.current_version_id = version.id
+    await db.flush()
+    return flow
+
+
+def _chain(office: BuilderOffice, agent_id: str, count: int, text: str = "x") -> dict[str, Any]:
+    stages = [
+        flow_agent_stage(f"s{i}", agent_id, **({"after": f"s{i - 1}.completed"} if i else {}))
+        for i in range(count)
+    ]
+    for stage in stages:
+        stage["agent"]["instruction"] = text
+    return flow_spec(office, *stages)
+
+
+@pytest.mark.asyncio
+async def test_a_flow_beyond_the_stage_limit_is_shown_as_an_outline(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        agent = await _agent(db, office, "Preisprüfer", office.department_id)
+        flow = await _flow(db, office, _chain(office, str(agent.id), MAX_FLOW_STAGES + 1))
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        outcome = await _call(
+            db, office, run, task, "solution_options", section="flows", flowId=str(flow.id)
+        )
+        assert "cannot be changed through a solution" in outcome.output, outcome.output
+        assert f"s1 | agent | {agent.id} | s0.completed | -" in outcome.output
+        assert '"instruction"' not in outcome.output, "no spec, only its outline"
+
+
+@pytest.mark.asyncio
+async def test_a_spec_too_large_to_show_is_outlined_within_the_budget(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        agent = await _agent(db, office, "Preisprüfer", office.department_id)
+        flow = await _flow(db, office, _chain(office, str(agent.id), 5, "Prüfe " * 400))
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        outcome = await _call(
+            db, office, run, task, "solution_options", section="flows", flowId=str(flow.id)
+        )
+        assert "too large to edit here" in outcome.output, outcome.output
+        assert f"s4 | agent | {agent.id} | s3.completed | -" in outcome.output
+        assert len(outcome.output) <= SPILL_THRESHOLD_CHARS
+
+
+@pytest.mark.asyncio
+async def test_a_stored_spec_without_a_stage_list_still_lists(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        odd = await _flow(db, office, {"id": "odd", "version": "1.0.0", "stages": {}})
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        outcome = await _call(db, office, run, task, "solution_options", section="flows")
+        line = next(row for row in outcome.output.splitlines() if str(odd.id) in row)
+        assert line.endswith("| -"), line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flow_id", ["nope", "unknown"])
+async def test_a_bad_flow_id_is_refused(app_session: AppSessionFactory, flow_id: str) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        value = str(uuid.uuid4()) if flow_id == "unknown" else flow_id
+        outcome = await _call(
+            db, office, run, task, "solution_options", section="flows", flowId=value
+        )
+        assert outcome.output.startswith("ERROR"), outcome.output
+
+
+@pytest.mark.asyncio
+async def test_check_flow_names_the_stage_limit_and_refuses_an_oversized_spec(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        agent = await _agent(db, office, "Preisprüfer", office.department_id)
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        long = await _call(
+            db,
+            office,
+            run,
+            task,
+            "check_flow",
+            spec=_chain(office, str(agent.id), MAX_FLOW_STAGES + 1),
+        )
+        assert "too_many_stages" in long.output, long.output
+        huge = _chain(office, str(agent.id), 2)
+        huge["stages"][0]["title"] = "x" * (MAX_PAYLOAD_BYTES + 1)
+        oversized = await _call(db, office, run, task, "check_flow", spec=huge)
+        assert oversized.output.startswith("ERROR") and "larger than" in oversized.output
+
+
+@pytest.mark.asyncio
+async def test_a_cut_list_names_the_tool_that_narrows_it(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        db.add_all(
+            [
+                m.Agent(
+                    tenant_id=tenant,
+                    department_id=office.department_id,
+                    name=f"Agent mit einem recht langen Namen {i:03d}",
+                    status="idle",
+                )
+                for i in range(120)
+            ]
+        )
+        await db.flush()
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        outcome = await _call(db, office, run, task, "solution_options", section="agents")
+        assert "more: call solution_options with query" in outcome.output, outcome.output[-300:]
+        assert "builder_options" not in outcome.output
