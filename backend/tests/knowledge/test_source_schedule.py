@@ -502,3 +502,17 @@ async def test_a_job_stamps_its_start_and_end_as_its_status_moves() -> None:
     # A direct run is created running: it starts there.
     direct = m.IngestionJob(status="running")
     assert direct.started_at is not None and direct.finished_at is None
+
+
+async def test_a_job_restamps_only_on_a_real_status_change() -> None:
+    job = m.IngestionJob(status="queued")
+    job.status = "running"
+    job.status = "failed"
+    finished = job.finished_at
+    assert finished is not None
+    # The same status again is no change: the end stays where it was.
+    job.status = "failed"
+    assert job.finished_at is finished
+    # Back to a non-terminal status (a retry): it has not finished any more.
+    job.status = "queued"
+    assert job.finished_at is None

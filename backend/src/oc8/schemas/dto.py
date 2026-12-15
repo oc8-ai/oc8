@@ -1023,8 +1023,11 @@ class SyncRunDTO(CamelModel):
     duration_ms: int | None = None
     #: The job's numeric counters (fetched, ingested, chunks, swept, ...).
     counts: dict[str, int] = {}
-    #: The stored error text, as the job recorded it.
+    #: The stored error text, as the job recorded it, cut at
+    #: `SYNC_RUN_ERROR_LIMIT` characters ...
     error: str | None = None
+    #: ... and how many characters were cut off (0 when none were).
+    error_omitted: int = 0
 
 
 class SyncRunPageDTO(Page[SyncRunDTO]):

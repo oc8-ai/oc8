@@ -123,6 +123,7 @@ from oc8.schemas.requests import (
     UpdateKnowledgeBaseRequest,
     UpdateSourceRequest,
 )
+from oc8.tenants.activity import tenant_may_run
 from oc8.triggers.zones import organisation_timezone
 
 logger = logging.getLogger(__name__)
@@ -1162,9 +1163,18 @@ async def _run_page(
             select(m.KnowledgeBase.id, m.KnowledgeBase.name).where(m.KnowledgeBase.id.in_(kb_ids))
         )
         kb_names = {row.id: row.name for row in rows}
-    now = dt.datetime.now(tz=dt.UTC)
-    timezone = await organisation_timezone(db, tenant_id)
-    upcoming = [await next_runs(db, ds, timezone=timezone, now=now) for ds in sources]
+    # When the schedule fires next belongs to the head of the log: asked for
+    # on the first page only, and not for an organisation that may not run
+    # background work. The connectors are resolved once for every source.
+    upcoming: list[NextRuns] = []
+    if offset == 0 and sources and await tenant_may_run(tenant_id):
+        now = dt.datetime.now(tz=dt.UTC)
+        timezone = await organisation_timezone(db, tenant_id)
+        connectors = await available_connectors(db, tenant_id=tenant_id)
+        upcoming = [
+            await next_runs(db, ds, timezone=timezone, now=now, connectors=connectors)
+            for ds in sources
+        ]
     return SyncRunPageDTO(
         items=[
             sync_run_to_dto(
@@ -1228,7 +1238,8 @@ async def list_base_runs(
     kb = await _live_base(db, kb_id)
     feeding = await sources_feeding(db, tenant_id=principal.tenant_id, kb_id=kb.id)
     sources: list[m.DataSource] = []
-    if feeding:
+    # A base on an external index is never synced: no schedule fires into it.
+    if feeding and (kb.index_type or INTERNAL_INDEX_TYPE) == INTERNAL_INDEX_TYPE:
         rows = await db.execute(
             select(m.DataSource).where(
                 m.DataSource.id.in_(feeding), m.DataSource.deleted_at.is_(None)

@@ -38,6 +38,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -174,17 +175,20 @@ async def content_sync_jobs(
     ]
 
 
+def _can_run(connector: Any, ds: m.DataSource) -> bool:
+    """False for a connector needing an OAuth connection the source does not
+    have -- every job would only fail."""
+    return not (getattr(connector, "requires_oauth", None) and ds.oauth_connection_id is None)
+
+
 async def _connector(db: AsyncSession, ds: m.DataSource) -> Any | None:
     """The source's connector when it can run now, else None: not resolvable
-    (a plugin this tenant no longer has), or needing an OAuth connection the
-    source does not have -- every job would only fail."""
+    (a plugin this tenant no longer has), or `_can_run` says no."""
     try:
         connector = await resolve_connector(db, tenant_id=ds.tenant_id, type_id=ds.connector_type)
     except Exception:
         return None
-    if getattr(connector, "requires_oauth", None) and ds.oauth_connection_id is None:
-        return None
-    return connector
+    return connector if _can_run(connector, ds) else None
 
 
 @dataclass(frozen=True)
@@ -210,21 +214,28 @@ def _next(
 
 
 async def next_runs(
-    db: AsyncSession, ds: m.DataSource, *, timezone: str, now: dt.datetime
+    db: AsyncSession,
+    ds: m.DataSource,
+    *,
+    timezone: str,
+    now: dt.datetime,
+    connectors: Mapping[str, Any],
 ) -> NextRuns:
     """When `_schedule_source` would queue this source's content sync and its
-    access sweep next, for the run log. Nothing for a source it skips: a
-    deleted one, or one whose connector cannot run now."""
+    access sweep next, for the run log. `connectors` is the tenant's
+    `available_connectors`, read once by the caller for all its sources.
+
+    Nothing for a source it skips: a deleted one, or one whose connector is
+    not available or cannot run now. No content sync for a source that feeds
+    no live internal base: the schedule queues one only into such a base."""
     if ds.deleted_at is not None or ds.connector_type == CHAT_UPLOAD_CONNECTOR:
         return NextRuns()
-    connector = await _connector(db, ds)
-    if connector is None:
+    connector = connectors.get(ds.connector_type)
+    if connector is None or not _can_run(connector, ds):
         return NextRuns()
-    sync = (
-        _next(ds.schedule_cron, timezone=timezone, last=ds.last_scheduled_sync_at, now=now)
-        if ds.schedule_cron
-        else None
-    )
+    sync = None
+    if ds.schedule_cron and await _live_internal_bases(db, ds):
+        sync = _next(ds.schedule_cron, timezone=timezone, last=ds.last_scheduled_sync_at, now=now)
     sweep = None
     if ds.follow_source_access and callable(getattr(connector, "sweep_access", None)):
         sweep = _next(

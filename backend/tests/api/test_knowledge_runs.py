@@ -13,11 +13,13 @@ from zoneinfo import ZoneInfo
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from oc8 import models as m
+from oc8.api.v1 import knowledge as knowledge_api
 from oc8.auth import get_identity_provider
-from oc8.knowledge.connectors.base import RawDocument
+from oc8.knowledge.connectors import registry
+from oc8.knowledge.connectors.base import RawDocument, ValidationResult
 from oc8.knowledge.ingest import ACCESS_SWEEP_JOB, ingest_raw_document
 from oc8.knowledge.worker import get_ingestion_queue
 from oc8.main import create_app
@@ -279,3 +281,185 @@ async def _drain_stream() -> AsyncIterator[None]:
         await q._client.delete(q._key)
     except Exception:
         pass
+
+
+async def test_the_run_log_reads_through_its_own_indexes(app_session: AppSessionFactory) -> None:
+    async with app_session(uuid.uuid4()) as db:
+        rows = await db.execute(
+            text(
+                "SELECT c.relname, i.indisvalid, pg_get_indexdef(i.indexrelid) "
+                "FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "WHERE c.relname IN ('ix_ingestion_job_source_created', "
+                "'ix_ingestion_job_kb_created')"
+            )
+        )
+        found = {name: (valid, ddl) for name, valid, ddl in rows}
+    assert set(found) == {"ix_ingestion_job_source_created", "ix_ingestion_job_kb_created"}
+    assert all(valid for valid, _ in found.values())
+    assert (
+        "(tenant_id, data_source_id, created_at DESC, id DESC)"
+        in (found["ix_ingestion_job_source_created"][1])
+    )
+    assert "(tenant_id, kb_id, created_at DESC, id DESC)" in found["ix_ingestion_job_kb_created"][1]
+
+
+async def test_the_next_run_comes_with_the_first_page_only(
+    app_session: AppSessionFactory,
+) -> None:
+    seed = await _seed(app_session)
+    later = (await _get(seed["tenant"], f"/knowledge/sources/{seed['ds']}/runs", offset=2)).json()
+    assert len(later["items"]) == 3
+    assert later["nextRunAt"] is None
+
+
+async def test_connectors_are_resolved_once_per_request(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = await _seed(app_session)
+    async with app_session(seed["tenant"]) as db:
+        other = await db.get(m.DataSource, seed["other"])
+        assert other is not None
+        other.schedule_cron = "0 7 * * *"
+        other.last_scheduled_sync_at = dt.datetime.now(tz=dt.UTC)
+        # The other source feeds Alpha too now.
+        await ingest_raw_document(
+            db,
+            tenant_id=seed["tenant"],
+            data_source=other,
+            kb_id=seed["alpha"],
+            raw=RawDocument(
+                source_uri="doc://other-in-alpha",
+                title="b",
+                content="beta",
+                content_type="text/plain",
+                content_hash="h-other-alpha",
+            ),
+        )
+    calls: list[uuid.UUID] = []
+    real = knowledge_api.available_connectors
+
+    async def counting(db: Any, *, tenant_id: uuid.UUID) -> Any:
+        calls.append(tenant_id)
+        return await real(db, tenant_id=tenant_id)
+
+    monkeypatch.setattr(knowledge_api, "available_connectors", counting)
+    body = (await _get(seed["tenant"], f"/knowledge/bases/{seed['alpha']}/runs")).json()
+    assert len(calls) == 1
+    local = dt.datetime.fromisoformat(body["nextRunAt"]).astimezone(ZoneInfo("Europe/Berlin"))
+    # The earlier of 06:00 and 07:00.
+    assert (local.hour, local.minute) == (6, 0)
+
+
+async def test_no_next_sync_for_a_source_that_feeds_no_base(
+    app_session: AppSessionFactory,
+) -> None:
+    seed = await _seed(app_session)
+    async with app_session(seed["tenant"]) as db:
+        lone = m.DataSource(
+            tenant_id=seed["tenant"],
+            connector_type="website",
+            name="Lone",
+            config={"url": "https://example.net"},
+            schedule_cron="0 6 * * *",
+            last_scheduled_sync_at=dt.datetime.now(tz=dt.UTC),
+        )
+        db.add(lone)
+        await db.flush()
+        lone_id = lone.id
+    body = (await _get(seed["tenant"], f"/knowledge/sources/{lone_id}/runs")).json()
+    # The schedule queues a sync only into a base the source already feeds.
+    assert body["nextRunAt"] is None
+
+
+async def test_no_next_run_for_an_organisation_that_may_not_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = await _seed(app_session)
+
+    async def never(tenant_id: uuid.UUID) -> bool:
+        return False
+
+    monkeypatch.setattr(knowledge_api, "tenant_may_run", never)
+    body = (await _get(seed["tenant"], f"/knowledge/sources/{seed['ds']}/runs")).json()
+    assert body["nextRunAt"] is None and body["nextAccessSweepAt"] is None
+
+
+async def test_a_long_error_is_cut_and_says_how_much_is_left_out(
+    app_session: AppSessionFactory,
+) -> None:
+    seed = await _seed(app_session)
+    async with app_session(seed["tenant"]) as db:
+        db.add(
+            _job(
+                seed["tenant"],
+                seed["ds"],
+                seed["alpha"],
+                90,
+                "failed",
+                "manual",
+                {"error": "x" * 2000},
+            )
+        )
+    body = (await _get(seed["tenant"], f"/knowledge/sources/{seed['ds']}/runs")).json()
+    newest = body["items"][0]
+    assert newest["error"] == "x" * 1500
+    assert newest["errorOmitted"] == 500
+    assert body["items"][1]["errorOmitted"] == 0
+
+
+async def test_an_upload_is_a_manual_run(app_session: AppSessionFactory) -> None:
+    seed = await _seed(app_session)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/knowledge/bases/{seed['alpha']}/documents",
+                json={"filename": "a.txt", "contentType": "text/plain", "content": "hello"},
+                headers=_headers(seed["tenant"]),
+            )
+    assert r.status_code == 200, r.text
+    body = (await _get(seed["tenant"], f"/knowledge/bases/{seed['alpha']}/runs")).json()
+    upload = body["items"][0]
+    assert upload["trigger"] == "manual" and upload["status"] == "succeeded"
+    assert upload["dataSourceName"] == "a.txt"
+
+
+class _Sweeping:
+    type_id = "test_runs_sweeping"
+    requires_oauth: str | None = None
+    label = "Sweeping"
+    description = "test connector"
+    config_schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+    async def validate(self, config: dict[str, Any], auth: Any = None) -> ValidationResult:
+        return ValidationResult(ok=True)
+
+    async def sweep_access(self, config: dict[str, Any], auth: Any, uris: list[str]) -> Any:
+        return
+        yield
+
+
+async def test_a_source_that_follows_access_shows_its_next_sweep(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(registry._CONNECTORS, _Sweeping.type_id, _Sweeping())
+    seed = await _seed(app_session)
+    async with app_session(seed["tenant"]) as db:
+        ds = m.DataSource(
+            tenant_id=seed["tenant"],
+            connector_type=_Sweeping.type_id,
+            name="Sweeps",
+            config={},
+            follow_source_access=True,
+            last_access_sweep_at=dt.datetime.now(tz=dt.UTC),
+        )
+        db.add(ds)
+        await db.flush()
+        ds_id = ds.id
+    body = (await _get(seed["tenant"], f"/knowledge/sources/{ds_id}/runs")).json()
+    assert body["nextRunAt"] is None
+    local = dt.datetime.fromisoformat(body["nextAccessSweepAt"]).astimezone(
+        ZoneInfo("Europe/Berlin")
+    )
+    # Nightly at 03:00 organisation time when no own access schedule is set.
+    assert (local.hour, local.minute) == (3, 0)
