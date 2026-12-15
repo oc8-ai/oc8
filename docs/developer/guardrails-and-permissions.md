@@ -475,9 +475,10 @@ committing at once leave one open row. A suggestion is `open`, `accepted`,
     non-empty `recipient_fields`, or an undeclared tool whose schema has a
     recipient-named field, or an outward key on a cold listing.
   - **Union:** after an accept, a later suggestion proposes the learned
-    rule's accepted domains (minus any now in R, declined, free mail or
-    internal) plus the new ones, and is offered only when at least one is new
-    and the union lists at most `recipients.MAX_DOMAINS` (50) domains.
+    rule's accepted domains minus any now in R, plus the new ones. The
+    never-proposed filters (declined, free mail, internal) apply to the new
+    domains only, so an accepted domain the person chose stays. It is
+    offered only when at least one is new and the union lists at most `recipients.MAX_DOMAINS` (50) domains.
 - **Declines:** a declined suggestion is kept with its pattern and bound
   (`rule_patterns.blocked`) and not offered again, except an "up to" whose
   bound differs from the declined one by at least `REOFFER_FACTOR` (2).

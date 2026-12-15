@@ -23,8 +23,8 @@ Owner defaults:
   proposed together when each reaches the threshold on its own. Free-mail
   and the tenant's internal domains (`DomainContext.excluded`) are never
   proposed. The proposal is the union of the learned rule's accepted
-  domains (minus R, and minus any domain now internal, declined or free
-  mail) and the new ones, and is made only when there is at least one new
+  domains minus R and the new ones (the never-proposed filters apply to
+  new domains only), and is made only when there is at least one new
   domain. A signal carrying domains and `unclear` at once is malformed: it
   counts for no domain, and as a rejection it blocks (fail closed).
 * Precedence: pattern 2 > pattern 3 > pattern 1. A recipient-bearing action
@@ -254,13 +254,11 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
     )
     if not new:
         return None
-    # The kept union never carries what is never proposed: a domain that
-    # turned internal, was declined or removed, or is free mail.
-    kept = frozenset(
-        d
-        for d in ctx.accepted - rejected
-        if d not in ctx.excluded and d not in ctx.declined and not is_free_mail(d)
-    )
+    # The union is accepted minus R plus new. The never-proposed filters
+    # (internal, declined, free mail) apply to new domains only: an accepted
+    # domain is the person's own choice, and dropping it would silently
+    # narrow their rule on accept.
+    kept = frozenset(ctx.accepted - rejected)
     union = kept | set(new)
     if len(union) > MAX_DOMAINS:
         return None  # one condition holds at most MAX_DOMAINS: never acceptable

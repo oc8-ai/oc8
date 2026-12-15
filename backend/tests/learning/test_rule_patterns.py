@@ -579,18 +579,36 @@ def test_a_rejection_with_domains_and_unclear_blocks_pattern_3() -> None:
 
 
 @pytest.mark.parametrize(
-    "ctx",
+    ("ctx", "kept"),
     [
-        DomainContext(
-            accepted=frozenset({"partner.de", "firma.de"}), excluded=frozenset({"firma.de"})
+        (
+            DomainContext(
+                accepted=frozenset({"partner.de", "firma.de"}), excluded=frozenset({"firma.de"})
+            ),
+            "firma.de",
         ),
-        DomainContext(accepted=frozenset({"partner.de", "alt.de"}), declined=frozenset({"alt.de"})),
-        DomainContext(accepted=frozenset({"partner.de", "gmail.com"})),
+        (
+            DomainContext(
+                accepted=frozenset({"partner.de", "alt.de"}), declined=frozenset({"alt.de"})
+            ),
+            "alt.de",
+        ),
+        (DomainContext(accepted=frozenset({"partner.de", "gmail.com"})), "gmail.com"),
     ],
-    ids=["internal", "declined", "free_mail"],
+    ids=["internal", "declined_then_added_by_hand", "free_mail"],
 )
-def test_the_kept_union_drops_what_is_never_proposed(ctx: DomainContext) -> None:
+def test_the_kept_union_keeps_every_accepted_domain(ctx: DomainContext, kept: str) -> None:
+    """The union is accepted minus R plus new: a domain the person put into
+    the rule stays, even one never proposed on its own."""
     p = _dom(_to(5, "kunde.de"), ctx)
+    assert p is not None
+    assert p.domains == tuple(sorted({"kunde.de", "partner.de", kept}))
+    assert p.accepted == tuple(sorted({"partner.de", kept}))
+
+
+def test_the_kept_union_drops_an_accepted_domain_in_a_rejection() -> None:
+    ctx = DomainContext(accepted=frozenset({"partner.de", "alt.de"}))
+    p = _dom([_s("rejected", "alt.de"), *_to(5, "kunde.de")], ctx)
     assert p is not None
     assert p.domains == ("kunde.de", "partner.de")
     assert p.accepted == ("partner.de",)
