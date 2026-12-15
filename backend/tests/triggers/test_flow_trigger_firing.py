@@ -286,23 +286,40 @@ async def test_a_flow_webhook_of_an_organisation_that_may_not_run_is_unknown(
 # ------------------------------------------------------------------ dispatched event
 
 
-async def test_a_dispatched_event_starts_the_flow_with_its_payload_once(
+async def test_a_dispatched_event_starts_each_tenants_flow_once_without_its_payload(
     app_session: AppSessionFactory,
 ) -> None:
-    trigger = await _flow_trigger(app_session, "event")
-    assert trigger.event_type is not None
+    """The dispatched fan-out reaches every organisation with a matching
+    trigger, so a flow learns which event it was, never its content: one
+    organisation's push must not become another's start data."""
+    ours = await _flow_trigger(app_session, "event")
+    theirs = await _flow_trigger(app_session, "event")
+    assert ours.event_type is not None
+    async with app_session(theirs.tenant_id) as db:
+        row = await db.get(m.Trigger, theirs.id)
+        assert row is not None
+        row.event_type = ours.event_type
     inbound = InboundEvent(
-        source="github", type=trigger.event_type, payload={"ref": "main"}, delivery_id="d-1"
+        source="github",
+        type=ours.event_type,
+        payload={"ref": "main", "secret": "tenant-a-only"},
+        delivery_id="d-1",
     )
 
     await handle_inbound_event(inbound)
     await handle_inbound_event(inbound)
 
-    runs = await _runs(app_session, trigger)
-    assert len(runs) == 1
-    assert runs[0].context["event"] == {"ref": "main"}
-    async with app_session(trigger.tenant_id) as db:
-        started = await db.scalar(
-            select(m.AgentRun.id).where(m.AgentRun.coalesce_key == f"trigger:{trigger.id}")
-        )
-        assert started is None
+    for trigger in (ours, theirs):
+        runs = await _runs(app_session, trigger)
+        assert len(runs) == 1
+        assert runs[0].context["event"] == {
+            "source": "github",
+            "type": ours.event_type,
+            "delivery_id": "d-1",
+        }
+        assert "tenant-a-only" not in str(runs[0].context)
+        async with app_session(trigger.tenant_id) as db:
+            started = await db.scalar(
+                select(m.AgentRun.id).where(m.AgentRun.coalesce_key == f"trigger:{trigger.id}")
+            )
+            assert started is None

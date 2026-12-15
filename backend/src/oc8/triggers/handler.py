@@ -6,6 +6,7 @@ session. Registered once, as a single wildcard handler, at app startup."""
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from sqlalchemy import exists, select
 
@@ -16,6 +17,12 @@ from oc8.tenants.activity import TenantInactive
 from oc8.triggers.scheduler import fire_trigger, list_runnable_tenant_ids
 
 logger = logging.getLogger(__name__)
+
+
+def _what_happened(event: InboundEvent) -> dict[str, Any]:
+    """A flow's event from this fan-out: which event it was, never its
+    payload, which another organisation's trigger may have been sent."""
+    return {"source": event.source, "type": event.type, "delivery_id": event.delivery_id}
 
 
 async def handle_inbound_event(event: InboundEvent) -> None:
@@ -59,9 +66,12 @@ async def handle_inbound_event(event: InboundEvent) -> None:
                             if event.delivery_id
                             else None
                         ),
-                        # A flow starts with the event as its start data; an
-                        # agent's task stays as it was.
-                        payload=event.payload if trigger.flow_id is not None else None,
+                        # This fan-out is not bound to a tenant: every
+                        # organisation with a matching trigger hears the same
+                        # event, so its content is never handed on. A flow
+                        # learns only what happened; an agent's task stays as
+                        # it was.
+                        payload=_what_happened(event) if trigger.flow_id is not None else None,
                     )
             except TenantInactive:
                 # The organisation stopped being allowed to run after it was
