@@ -323,3 +323,19 @@ async def test_a_dispatched_event_starts_each_tenants_flow_once_without_its_payl
                 select(m.AgentRun.id).where(m.AgentRun.coalesce_key == f"trigger:{trigger.id}")
             )
             assert started is None
+
+
+async def test_an_agent_webhook_body_past_the_cap_is_refused_too(
+    app_session: AppSessionFactory,
+) -> None:
+    """The cap holds for every webhook, read before any session opens."""
+    from tests.api.test_webhooks_endpoint import _webhook_trigger
+
+    tenant = uuid.uuid4()
+    agent_id, token, _headers = await _webhook_trigger(app_session, tenant)
+    big = b'{"x": "' + b"a" * MAX_BODY_BYTES + b'"}'
+    status, _answer = await _post(token, big, headers={"Content-Type": "application/json"})
+    assert status == 413
+    async with app_session(tenant) as db:
+        started = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.agent_id == agent_id))
+    assert started is None

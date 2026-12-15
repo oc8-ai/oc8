@@ -10,9 +10,12 @@ per-source parsing. Built because oc8's first real target (Odoo's native
 with no way to add a header or a signature at all -- so a signature-based
 scheme is not just unnecessary here, it is unusable for that caller.
 
+Every body, an agent's or a flow's, is capped like a capa's pushed events
+(`events.webhooks.MAX_BODY_BYTES`, else 413), read before any database
+session is opened.
+
 A flow's webhook (`Trigger.flow_id`) starts the flow with the JSON body as
-its event (`oc8.collab.flow_triggers`). Its body is capped like a capa's
-pushed events (`events.webhooks.MAX_BODY_BYTES`, else 413). An optional
+its event (`oc8.collab.flow_triggers`). An optional
 `Idempotency-Key` header (at most `IDEMPOTENCY_KEY_MAX` characters) makes a
 retry start nothing more: one run per key and trigger. Without the header
 every call starts a run -- nothing is deduped.
@@ -55,7 +58,9 @@ def _parse(body: bytes) -> Any:
         return {"_raw": body.decode("utf-8", errors="replace")}
 
 
-async def _start_flow(db: AsyncSession, trigger: m.Trigger, request: Request) -> dict[str, str]:
+async def _start_flow(
+    db: AsyncSession, trigger: m.Trigger, request: Request, payload: Any
+) -> dict[str, str]:
     """A flow's webhook: start its flow with the body as the event."""
     from oc8.collab.flow_triggers import DUPLICATE, TRIGGER_DISABLED, start_flow_from_trigger
 
@@ -65,7 +70,6 @@ async def _start_flow(db: AsyncSession, trigger: m.Trigger, request: Request) ->
             status.HTTP_400_BAD_REQUEST,
             f"Idempotency-Key must be 1 to {IDEMPOTENCY_KEY_MAX} characters",
         )
-    payload = _parse(await capped_body(request))
     key = f"webhook:{trigger.id}:{header}" if header is not None else None
     started = await start_flow_from_trigger(db, trigger, payload, key)
     if isinstance(started, m.FlowRun) or started.reason == DUPLICATE:
@@ -97,6 +101,10 @@ async def ingest_webhook(token: str, request: Request) -> dict[str, str]:
     # The activity gate is asked only for that one organisation, not for
     # every organisation on each unauthenticated request; an organisation
     # that may not run answers exactly like an unknown token.
+    #
+    # The body is read, capped, before any session is opened: a slow or
+    # oversized sender holds no database connection.
+    payload = _parse(await capped_body(request))
     for tenant_id in await list_active_tenant_ids():
         async with tenant_session(tenant_id) as db:
             trigger = await get_trigger_by_webhook_token(db, token=token)
@@ -106,8 +114,7 @@ async def ingest_webhook(token: str, request: Request) -> dict[str, str]:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, _UNKNOWN)
             try:
                 if trigger.flow_id is not None:
-                    return await _start_flow(db, trigger, request)
-                payload = _parse(await request.body())
+                    return await _start_flow(db, trigger, request, payload)
                 fired = await fire_trigger(db, trigger, tenant_id=tenant_id, payload=payload)
             except TenantInactive:
                 # The gate changed between the check above and the intake's own.
