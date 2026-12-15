@@ -16,9 +16,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.events.types import InboundEvent
 from oc8.events.webhooks import MAX_BODY_BYTES
 from oc8.main import create_app
 from oc8.tenants.activity import set_tenant_activity_gate
+from oc8.triggers.handler import handle_inbound_event
 from oc8.triggers.scheduler import fire_trigger, run_scheduler_tick
 from tests.collab.test_flow_agent_stage import _agent_stage, _spec, _starter
 from tests.conftest import AppSessionFactory
@@ -66,6 +68,12 @@ async def _flow_trigger(
         if kind == "cron":
             trigger.cron_expression = "0 9 * * *"
             trigger.next_run_at = datetime.now(tz=UTC) - timedelta(seconds=1)
+        elif kind == "event":
+            # An event dispatched to every listener (`handle_inbound_event`),
+            # heard through the stage's agent.
+            trigger.agent_id = agent.id
+            trigger.event_source = "github"
+            trigger.event_type = f"push-{uuid.uuid4().hex[:6]}"
         else:
             trigger.webhook_token = f"tok-{uuid.uuid4().hex}"
         db.add(trigger)
@@ -273,3 +281,28 @@ async def test_a_flow_webhook_of_an_organisation_that_may_not_run_is_unknown(
 
     assert status == 404
     assert await _runs(app_session, trigger) == []
+
+
+# ------------------------------------------------------------------ dispatched event
+
+
+async def test_a_dispatched_event_starts_the_flow_with_its_payload_once(
+    app_session: AppSessionFactory,
+) -> None:
+    trigger = await _flow_trigger(app_session, "event")
+    assert trigger.event_type is not None
+    inbound = InboundEvent(
+        source="github", type=trigger.event_type, payload={"ref": "main"}, delivery_id="d-1"
+    )
+
+    await handle_inbound_event(inbound)
+    await handle_inbound_event(inbound)
+
+    runs = await _runs(app_session, trigger)
+    assert len(runs) == 1
+    assert runs[0].context["event"] == {"ref": "main"}
+    async with app_session(trigger.tenant_id) as db:
+        started = await db.scalar(
+            select(m.AgentRun.id).where(m.AgentRun.coalesce_key == f"trigger:{trigger.id}")
+        )
+        assert started is None

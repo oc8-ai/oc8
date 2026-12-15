@@ -59,6 +59,9 @@ async def handle_inbound_event(event: InboundEvent) -> None:
                             if event.delivery_id
                             else None
                         ),
+                        # A flow starts with the event as its start data; an
+                        # agent's task stays as it was.
+                        payload=event.payload if trigger.flow_id is not None else None,
                     )
             except TenantInactive:
                 # The organisation stopped being allowed to run after it was
