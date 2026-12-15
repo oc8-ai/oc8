@@ -10,7 +10,7 @@ itself. Pure: no database, no model.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from oc8.runtime.fencing import one_line
@@ -50,6 +50,16 @@ REASON_WORDS: Final[dict[str, tuple[str, str]]] = {
     "record_scope_unsupported": (
         "Ein Feld aus dem Datensatz geht nur bei genau einer Aktion",
         "A field of the record only works for exactly one action",
+    ),
+    "recipients_scope_unsupported": (
+        "Eine Bedingung auf alle Empfänger geht nur bei genau einer Aktion",
+        "A condition on every recipient only works for exactly one action",
+    ),
+    "recipients_undeclared": (
+        "Bei dieser Aktion ist nicht angegeben, wo ihre Empfänger stehen: eine Regel, "
+        "die für bestimmte Empfänger lockert, kann hier nie greifen",
+        "This action does not declare where its recipients are: a rule that loosens for "
+        "certain recipients can never apply here",
     ),
     "test_pending": (
         "Wird getestet … an einem echten Datensatz; bis dahin braucht es eine Freigabe",
@@ -167,6 +177,14 @@ def _number(value: float, *, lang: str, eur: bool) -> str:
     return f"€{text}" if eur else text
 
 
+def _joined(domains: Sequence[str], last: str) -> str:
+    """`@a.de`, `@a.de und @b.de`, `@a.de, @b.de und @c.de`."""
+    named = [f"@{d}" for d in domains]
+    if len(named) == 1:
+        return named[0]
+    return f"{', '.join(named[:-1])} {last} {named[-1]}"
+
+
 def suggestion_words(
     *,
     pattern: str,
@@ -174,10 +192,22 @@ def suggestion_words(
     bound: float | None,
     old_bound: float | None,
     value_kind: str,
+    domains: Sequence[str] = (),
 ) -> dict[str, str]:
     """What an open rule suggestion would do, in German and English. The
     bound is the rule's own number (the person sees it as a rule value);
-    never the approved or rejected values behind it."""
+    never the approved or rejected values behind it. A "domains" suggestion
+    names its proposed domains (`@`-prefixed), never an address (D1)."""
+    if pattern == "domains" and domains:
+        return {
+            "de": (
+                f"Künftig an {_joined(domains, 'und')} selbstständig, an alle anderen mit Freigabe"
+            ),
+            "en": (
+                f"From now on on its own to {_joined(domains, 'and')}, "
+                "to everyone else with approval"
+            ),
+        }
     eur = value_kind == "eur"
     if pattern != "up_to" or bound is None:
         return {"de": "Künftig selbstständig", "en": "From now on on its own"}

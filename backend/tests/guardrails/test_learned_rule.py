@@ -17,15 +17,17 @@ import pytest
 from oc8.agent.harness.stages.b_risk_tier import RiskTier
 from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.evaluate import Verdict, combine, evaluate_rules, floor_verdict
-from oc8.guardrails.facts import CallFacts
+from oc8.guardrails.facts import CallFacts, call_facts
 from oc8.guardrails.learned_rule import (
     LEARNED_TIERS,
     ORIGIN,
     UNDERSTOOD_AS,
     ActionKey,
     LearnedTier,
+    accepted_domains,
     action_marker,
     json_number,
+    learned_pattern,
     learned_rule,
     learned_rule_id,
     names_action,
@@ -661,3 +663,150 @@ def test_a_raise_fits_only_while_its_target_is_unchanged() -> None:
     )
     assert not suggestion_fits(_set(changed), _key(), proposal, tool_tiers=WRITE_OUTWARD)
     assert not suggestion_fits(_set(), _key(), proposal, tool_tiers=WRITE_OUTWARD)
+
+
+# -- the domains rule (pattern 3) ------------------------------------------------
+
+SEND_KEY = ActionKey(AGENT, "email", "mail_send", None, "outward")
+SEND_FIELDS = ("to", "cc", "bcc")
+
+
+def _domains(*domains: str, accepted: tuple[str, ...] = ()) -> Proposal:
+    return Proposal(
+        "domains",
+        None,
+        None,
+        None,
+        Evidence(5, 0, None, None, {}, domains=dict.fromkeys(domains, 5)),
+        domains=tuple(sorted(domains)),
+        accepted=accepted,
+    )
+
+
+def _send(gs: GuardrailSet, arguments: dict[str, Any]) -> Verdict:
+    facts = call_facts(
+        connection="email",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        arguments=arguments,
+        input_schema=None,
+        value_spec=None,
+        attribute_specs=(),
+        refs=[c.field for r in gs.rules for c in r.conditions],
+        recipient_fields=SEND_FIELDS,
+    )
+    return _run(gs, facts)
+
+
+def test_a_domains_rule_inherits_its_state() -> None:
+    rule = learned_rule(SEND_KEY, _domains("partner.de", "kunde.de"))
+    assert rule.state is None
+    assert rule.scope.model_dump(exclude_defaults=True) == {
+        "connection": "email",
+        "tool": "mail_send",
+        "kind": "outward",
+    }
+    [cond] = rule.conditions
+    assert cond.model_dump(mode="json", exclude_defaults=True) == {
+        "field": {"source": "recipients"},
+        "type": "text",
+        "op": "all_in_domains",
+        "value": ["kunde.de", "partner.de"],
+        "then": "auto",
+    }
+    assert rule.accepted and rule.yields_to_conditions and not rule.risk_acknowledged
+    assert (rule.id, rule.origin) == (learned_rule_id(SEND_KEY), ORIGIN)
+    acknowledged = learned_rule(SEND_KEY, _domains("partner.de"), risk_acknowledged=True)
+    assert acknowledged.risk_acknowledged
+
+
+def test_a_domains_rule_runs_only_inside_and_leaves_the_rest() -> None:
+    learned = learned_rule(SEND_KEY, _domains("partner.de"))
+    gs = _set(learned, basic="vorsichtig")
+    inside = _send(gs, {"to": "a@partner.de", "cc": "b@partner.de"})
+    assert (inside.state, inside.rule_id) == ("auto", learned.id)
+    outside = _send(gs, {"to": "a@extern.de"})
+    assert (outside.state, outside.source) == ("approval", "basic")
+    assert _send(gs, {"to": "a@partner.de, b@extern.de"}).state == "approval"
+    # A person's own "internal -> auto" still decides the calls outside.
+    internal = _rule(
+        "internal",
+        {"connection": "email"},
+        None,
+        conditions=[
+            {
+                "field": {"source": "arg", "path": "to"},
+                "type": "text",
+                "op": "ends_with",
+                "value": "@firma.de",
+                "then": "auto",
+            }
+        ],
+    )
+    gs = _set(learned, internal, basic="vorsichtig")
+    assert _send(gs, {"to": "kollege@firma.de"}).state == "auto"
+
+
+def test_domains_change_writes_the_kept_domains() -> None:
+    rule = learned_rule(SEND_KEY, _domains("partner.de", "kunde.de"), domains=["partner.de"])
+    assert rule.conditions[0].value == ["partner.de"]
+    with pytest.raises(ValueError):
+        learned_rule(SEND_KEY, _domains())
+    with pytest.raises(ValueError):
+        learned_rule(SEND_KEY, _domains("partner.de"), domains=[])
+
+
+def test_a_risk_acknowledged_rule_is_only_for_domains() -> None:
+    with pytest.raises(ValueError):
+        learned_rule(SEND_KEY, _always(), risk_acknowledged=True)
+    with pytest.raises(ValueError):
+        learned_rule(_key(), _up_to(), risk_acknowledged=True)
+
+
+def test_learned_pattern_tells_the_shapes_apart() -> None:
+    assert learned_pattern(learned_rule(SEND_KEY, _domains("partner.de"))) == "domains"
+    assert learned_pattern(learned_rule(_key(), _up_to())) == "up_to"
+    assert learned_pattern(learned_rule(_key(), _always())) == "always"
+    domains = learned_rule(SEND_KEY, _domains("partner.de"))
+    # Any other shape is none of them.
+    assert learned_pattern(domains.model_copy(update={"state": "auto"})) is None
+    assert (
+        learned_pattern(learned_rule(_key(), _always()).model_copy(update={"state": None})) is None
+    )
+    two = domains.model_copy(update={"conditions": [*domains.conditions, *domains.conditions]})
+    assert learned_pattern(two) is None
+    up_to = learned_rule(_key(), _up_to())
+    never = up_to.model_copy(
+        update={"conditions": [up_to.conditions[0].model_copy(update={"then": "never"})]}
+    )
+    assert learned_pattern(never) is None
+
+
+def test_accepted_domains_reads_the_learned_rule() -> None:
+    rule = learned_rule(SEND_KEY, _domains("partner.de", "kunde.de"))
+    assert accepted_domains(_set(rule), SEND_KEY) == frozenset({"partner.de", "kunde.de"})
+    assert accepted_domains(_set(), SEND_KEY) == frozenset()
+    assert accepted_domains(_set(rule.model_copy(update={"accepted": False})), SEND_KEY) == (
+        frozenset()
+    )
+    up_to = learned_rule(SEND_KEY, _up_to())
+    assert accepted_domains(_set(up_to), SEND_KEY) == frozenset()
+    # Another action's learned rule is not this one's.
+    other = ActionKey(AGENT, "email", "mail_send", None, "write")
+    assert accepted_domains(_set(rule), other) == frozenset()
+
+
+def test_no_domains_suggestion_over_a_learned_up_to_rule() -> None:
+    up_to = learned_rule(SEND_KEY, _up_to())
+    assert not suggestion_fits(
+        _set(up_to), SEND_KEY, _domains("partner.de"), tool_tiers=WRITE_OUTWARD
+    )
+    domains = learned_rule(SEND_KEY, _domains("partner.de"))
+    assert not suggestion_fits(_set(domains), SEND_KEY, _up_to(), tool_tiers=WRITE_OUTWARD)
+    assert not suggestion_fits(_set(domains), SEND_KEY, _always(), tool_tiers=WRITE_OUTWARD)
+    # The same family still fits: the later suggestion replaces the rule.
+    assert suggestion_fits(
+        _set(domains), SEND_KEY, _domains("kunde.de", "partner.de"), tool_tiers=WRITE_OUTWARD
+    )
+    assert suggestion_fits(_set(up_to), SEND_KEY, _always(), tool_tiers=WRITE_OUTWARD)

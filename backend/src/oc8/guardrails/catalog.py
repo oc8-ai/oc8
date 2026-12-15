@@ -23,11 +23,20 @@ condition can compare, plus the admin's locked rows.
   capa connection a record condition reads
   only with the declared read, paired with the call's entity
   (`record_source.seam_problem`).
+- the capa's declared recipient paths per tool (`recipient_fields`, read
+  live from its manifest, `recipients.recipient_fields_spec`; None on a
+  generic connection): a recipients condition reads only on a declared
+  tool, and is doubt anywhere else (`facts`). A tool declared with at least
+  one path ends its fields with "Empfänger (alle)" (`RECIPIENTS_FIELD`,
+  every recipient compared by domain, `all_in_domains`), with or without a
+  listing: the declaration is the manifest's. It is never a connection
+  field, and a scope offers it only on one tool (`scope_fields`).
 
 What a rule on a scope can compare (`scope_fields`), shared by the check
 (`status.check_rule`) and the instant parser: on one action, its fields; on
 a connection (or a kind of its actions), the connection's own fields and
-those of every action in scope; on a scope without a connection, only the
+those of every action in scope but every recipient (which reads one tool's
+declared paths); on a scope without a connection, only the
 fields every connection in scope offers -- strict, so a rule wider than a
 connection never silently does nothing where a field is missing.
 
@@ -58,7 +67,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -79,12 +88,15 @@ from oc8.guardrails.model import (
     RuleScope,
     State,
 )
+from oc8.learning.rule_patterns import Pattern
 
 if TYPE_CHECKING:
     from oc8.guardrails.record_source import RecordLookupSpec
 
 #: The amount field's label, as the spec words it.
 VALUE_EUR_LABEL = "Betrag (€)"
+#: Every recipient of a call, compared by domain (`all_in_domains`).
+RECIPIENTS_LABEL: Final = "Empfänger (alle)"
 
 _TIER_KIND: dict[RiskTier, ActionKind] = {
     "read": "read",
@@ -158,6 +170,8 @@ class ConnectionActions:
     record_lookup: RecordLookupSpec | None = field(default=None, hash=False)
     #: The connection's `focus_spec` (which argument names the entity).
     focus_spec: Mapping[str, Any] | None = field(default=None, hash=False)
+    #: The capa's declared recipient paths per tool; None: none declared.
+    recipient_fields: Mapping[str, tuple[str, ...]] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -171,6 +185,23 @@ class AdminRow:
 
 def _ops(field_type: FieldType) -> tuple[Op, ...]:
     return tuple(sorted(UI_OPS_BY_TYPE[field_type]))
+
+
+#: "Empfänger (alle)": offered on a tool its capa declares recipients for.
+RECIPIENTS_FIELD: Final = FieldOption(
+    ref=FieldRef(source="recipients"),
+    label=RECIPIENTS_LABEL,
+    type="text",
+    ops=("all_in_domains",),
+)
+
+
+def _recipients_field(
+    tool: str, recipient_fields: Mapping[str, tuple[str, ...]] | None
+) -> list[FieldOption]:
+    """`RECIPIENTS_FIELD` when the capa declares at least one recipient path
+    for `tool`: only there can a domain condition ever loosen (`facts`)."""
+    return [RECIPIENTS_FIELD] if recipient_fields and recipient_fields.get(tool) else []
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -272,6 +303,7 @@ def build_connection_actions(
     capa: bool = False,
     record_lookup: RecordLookupSpec | None = None,
     focus_spec: Mapping[str, Any] | None = None,
+    recipient_fields: Mapping[str, tuple[str, ...]] | None = None,
 ) -> ConnectionActions:
     """One connection's actions (pure); see the module docstring. `listing`
     is a warm session's tool listing (objects with `name`, `parameters`,
@@ -312,6 +344,7 @@ def build_connection_actions(
         raw_schema = _get(offered, "parameters") if offered is not None else None
         schema = raw_schema if listing is not None and isinstance(raw_schema, Mapping) else None
         fields += _schema_fields(schema)
+        fields += _recipients_field(tool, recipient_fields)
         actions.append(
             ActionEntry(
                 tool=tool,
@@ -349,6 +382,7 @@ def build_connection_actions(
         capa=capa,
         record_lookup=record_lookup,
         focus_spec=focus_spec,
+        recipient_fields=recipient_fields,
     )
 
 
@@ -373,6 +407,8 @@ def _offered(scope: RuleScope, conn: ConnectionActions) -> dict[tuple[str, str],
         out.update((field_key(f.ref), f) for f in conn.connection_fields)
     for action in actions:
         for option in action.fields:
+            if option.ref.source == "recipients" and scope.tool is None:
+                continue  # one tool's declared paths only
             out.setdefault(field_key(option.ref), option)
     return out
 
@@ -433,6 +469,7 @@ async def action_catalog(
     connection the tenant does not have comes back without actions."""
     from oc8.agent.mcp_pool import warm_tools
     from oc8.capas.discovery import resolve_tool_pack_connection
+    from oc8.guardrails.recipients import recipient_fields_spec
     from oc8.guardrails.record_source import lookup_spec
 
     out: list[ConnectionActions] = []
@@ -467,6 +504,11 @@ async def action_catalog(
                 capa=capa,
                 record_lookup=lookup_spec(manifest.config) if manifest is not None else None,
                 focus_spec=focus if isinstance(focus, Mapping) else None,
+                recipient_fields=(
+                    recipient_fields_spec(manifest.config)
+                    if capa and manifest is not None
+                    else None
+                ),
             )
         )
     return out
@@ -482,7 +524,10 @@ def tiers_refuse_suggestion(tiers: frozenset[str], *, tier: str) -> bool:
     are empty (a cold or unknown listing). Outward ranks above destructive,
     so an outward call can hide a deleting tool (`destructiveHint`) that
     only a warm listing shows: fail closed. A write key keeps learning with
-    an empty set (kind-scoped only, `raise_targets` raises nothing)."""
+    an empty set (kind-scoped only, `raise_targets` raises nothing).
+
+    The gate of the `always` and `up_to` patterns, with `deletes_or_
+    irreversible`; `refuses_suggestion` combines them per pattern."""
     return bool(tiers & NO_SUGGESTION_TIERS) or (tier == "outward" and not tiers)
 
 
@@ -549,9 +594,10 @@ async def deletes_or_irreversible(
     `irreversible_tools` names it, or its listed annotations say
     `destructiveHint`. Independent of the tier ranking, under which outward
     hides a deleting tier. The config needs no warm listing; with a cold one
-    only the config is read. No learned suggestion is ever made on such a
-    tool: the signal capture skips it (`learning.rule_signals`), and the
-    suggestion path (Task 7) must refuse it too."""
+    only the config is read. No src code calls it any more: `tool_harm`
+    tells the classes apart (for the `domains` pattern's exception, decision
+    4) and the suggestion path reads that. It is kept as the test oracle for
+    `tool_harm != 'none'` (`test_tool_tiers`)."""
     from oc8.agent.mcp_pool import warm_tools
 
     row = await _manifest_row(db, tenant_id, connection)
@@ -559,8 +605,7 @@ async def deletes_or_irreversible(
         return False
     cfg = row.config if isinstance(row.config, dict) else {}
     for key in ("destructive_tools", "irreversible_tools"):
-        named = cfg.get(key)
-        if isinstance(named, list | tuple) and tool in named:
+        if _named(cfg, key, tool):
             return True
     for listed in warm_tools(row.id) or ():
         if str(_get(listed, "name")) == tool:
@@ -568,6 +613,99 @@ async def deletes_or_irreversible(
             # Truthy, as `classify_tier` reads it.
             return isinstance(annotations, Mapping) and bool(annotations.get("destructiveHint"))
     return False
+
+
+#: What a tool can do that cannot be taken back (`tool_harm`).
+ToolHarm = Literal["none", "irreversible_send", "irreversible", "deletes"]
+
+
+def _named(cfg: Mapping[str, Any], key: str, tool: str) -> bool:
+    """Whether the config's `key` list names `tool`. A present value that is
+    no list names every tool (fail closed: a malformed `destructive_tools`
+    or `irreversible_tools` never lets a suggestion through)."""
+    named = cfg.get(key)
+    if named is None:
+        return False
+    return tool in named if isinstance(named, list | tuple) else True
+
+
+def _malformed(cfg: Mapping[str, Any], key: str) -> bool:
+    named = cfg.get(key)
+    return named is not None and not isinstance(named, list | tuple)
+
+
+async def tool_harm(
+    db: AsyncSession, *, tenant_id: uuid.UUID, connection: str, tool: str
+) -> ToolHarm:
+    """The connection's tool's harm class, from the same config and warm
+    listing `deletes_or_irreversible` reads (owner decision 4):
+
+    - `"deletes"`: the config's `destructive_tools` names it, or its listed
+      annotations say `destructiveHint` (truthy, as `classify_tier` reads
+      it; `classify_tier` reaches the destructive tier only so);
+    - `"irreversible_send"`: not deleting, and named in both
+      `irreversible_tools` and `outward_tools` -- it sends, and a sent
+      message cannot be taken back;
+    - `"irreversible"`: not deleting, in `irreversible_tools` only;
+    - `"none"`: anything else, and an unknown connection (as
+      `deletes_or_irreversible` treats it).
+
+    A `destructive_tools` or `irreversible_tools` value that is present but
+    no list names every tool (fail closed), and a malformed one is never an
+    irreversible send. `harm != "none"` exactly when
+    `deletes_or_irreversible` holds. A cold listing leaves only the config:
+    the hint is unknown then, which `tiers_refuse_suggestion` covers for an
+    outward key and `refuses_suggestion` for an irreversible send at any
+    tier."""
+    from oc8.agent.mcp_pool import warm_tools
+
+    row = await _manifest_row(db, tenant_id, connection)
+    if row is None:
+        return "none"
+    cfg: Mapping[str, Any] = row.config if isinstance(row.config, dict) else {}
+    hinted = False
+    for listed in warm_tools(row.id) or ():
+        if str(_get(listed, "name")) == tool:
+            annotations = _get(listed, "annotations")
+            hinted = isinstance(annotations, Mapping) and bool(annotations.get("destructiveHint"))
+            break
+    if hinted or _named(cfg, "destructive_tools", tool):
+        return "deletes"
+    if _named(cfg, "irreversible_tools", tool):
+        # Only a well-formed pair makes the exception: a malformed list on
+        # either side stays irreversible (no suggestion at all).
+        outward = cfg.get("outward_tools")
+        sends = isinstance(outward, list | tuple) and tool in outward
+        if sends and not _malformed(cfg, "irreversible_tools"):
+            return "irreversible_send"
+        return "irreversible"
+    return "none"
+
+
+def refuses_suggestion(
+    tiers: frozenset[str], harm: ToolHarm, *, tier: str, pattern: Pattern
+) -> bool:
+    """Whether no suggestion of `pattern` may be made (or counted) on a tool
+    with `tool_tiers` `tiers` and `tool_harm` `harm`, for a key at `tier`.
+
+    `always` and `up_to` keep today's gate exactly: `tiers_refuse_suggestion`
+    or any harm, so never on a tool that deletes or cannot be undone.
+
+    `domains` is also allowed on an irreversible-send tool (decision 4): it
+    is refused when the tool deletes or is irreversible without sending,
+    when the tiers say destructive, when they say irreversible while the
+    harm is not an irreversible send (the tiers keep the gate closed should
+    they and `tool_harm` ever disagree), on an outward key with no tiers
+    (a cold listing may hide a delete), or on an irreversible send with no
+    tiers at any key (its `destructiveHint` is unknown then)."""
+    if pattern != "domains":
+        return tiers_refuse_suggestion(tiers, tier=tier) or harm != "none"
+    return (
+        harm in ("deletes", "irreversible")
+        or "destructive" in tiers
+        or ("irreversible" in tiers and harm != "irreversible_send")
+        or (not tiers and (tier == "outward" or harm == "irreversible_send"))
+    )
 
 
 def admin_frame_of(dept: m.Department | None) -> Mapping[str, Any] | None:

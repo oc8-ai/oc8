@@ -318,6 +318,7 @@ EXEMPT: dict[str, str] = {
     "agent_rule_signal.hold": "structural enum-like column, CHECK-constrained, not content, design spec §6c",
     "agent_rule_signal.rule_id": "structural/identifier column, not customer free text, design spec §6c",
     "agent_rule_signal.value_field": "a structured trace (a field locator, counts, the one compared value, member ids) written by oc8's own code, not customer-authored free text -- same rationale as approval_request.reason_context, design spec §6c",
+    "agent_rule_signal.recipient_domains": "lowercased recipient domains only, never an address or a name (owner decision D1), written by oc8's own code -- same rationale as agent_rule_signal.value_field, design spec §6c",
     "agent_rule_signal.marker": "structural/identifier column, not customer free text, design spec §6c",
     "agent_rule_suggestion.connection": "structural/identifier column, not customer free text, design spec §6c",
     "agent_rule_suggestion.tool": "structural/identifier column, not customer free text, design spec §6c",

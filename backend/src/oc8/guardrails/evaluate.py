@@ -17,11 +17,18 @@ Precedence, as the owner approved it:
    so the verdict never depends on the order of the rules.
 6. Doubt never loosens. A condition in doubt (its field has no readable
    value) that would loosen the rule counts as not matched; one that would
-   tighten it counts as matched with its `then`. A rule that is not in
-   effect (unaccepted, unchecked, uncheckable or stale) and could tighten
-   (a text-only rule could say anything, so it could) floors the result at
-   approval (or `never`) whatever its specificity; one that could only
-   loosen counts as approval at its own specificity.
+   tighten it counts as matched with its `then`. Every recipient of the
+   call (`recipients`, `all_in_domains`) is doubt on a non-read tool the
+   capa does not declare recipient paths for, when any recipient is
+   unclear, when an address sits outside the declared paths, and when the
+   call names no recipient at all; a read, or a tool declared without
+   recipients, is not applicable (`facts`). So a domain rule that says
+   `auto` runs a call only when every recipient's domain is one of its
+   set. A rule that
+   is not in effect (unaccepted, unchecked, uncheckable or stale) and could
+   tighten (a text-only rule could say anything, so it could) floors the
+   result at approval (or `never`) whatever its specificity; one that
+   could only loosen counts as approval at its own specificity.
 
 Own actions. A rule on an own action of the set applies only to a call that
 is that own action (`CallFacts.own_actions`, an exact signature match), and
@@ -209,6 +216,12 @@ def _loosens(then: State, rule: GuardrailRule) -> bool:
     """Whether a condition's `then` would loosen its rule: `auto`, or less
     strict than the rule's own base state."""
     return then == "auto" or (rule.state is not None and STATE_RANK[then] < STATE_RANK[rule.state])
+
+
+def condition_loosens(cond: RuleCondition, rule: GuardrailRule) -> bool:
+    """Whether a match of `cond` would loosen `rule` (`_loosens`); a
+    condition without its own `then` never does."""
+    return cond.then is not None and _loosens(cond.then, rule)
 
 
 def _can_tighten(rule: GuardrailRule) -> bool:

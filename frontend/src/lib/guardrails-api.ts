@@ -373,7 +373,9 @@ export interface RuleSuggestion {
   ownAction: string | null;
   ownActionLabel: string | null;
   tier: "write" | "outward";
-  pattern: "always" | "up_to";
+  /** "domains": on its own to the proposed recipient domains, to everyone
+   *  else with approval. */
+  pattern: "always" | "up_to" | "domains";
   /** A new learned rule, or the person's own bound raised (old -> new). */
   change: "new_rule" | "raise_bound";
   bound: number | null;
@@ -387,6 +389,16 @@ export interface RuleSuggestion {
   approvers: SuggestionApprover[];
   /** The approvals of everyone the viewer may not see by name. */
   others: number;
+  /** A "domains" one: the proposed recipient domains, sorted, the already
+   *  accepted ones included (D1: domains only, never an address). */
+  domains: string[];
+  /** Those of `domains` the action's learned rule already holds. */
+  acceptedDomains: string[];
+  /** The new domains' approval counts, sorted by domain. */
+  domainCounts: { domain: string; approved: number }[];
+  /** The tool sends irreversibly: accepting needs `acknowledgeIrreversible`
+   *  in place of the outward tick (display only; the server decides). */
+  irreversibleSend: boolean;
   state: "open" | "accepted" | "declined" | "superseded";
   ruleId: string | null;
   /** Whether the accepted rule is published; null until accepted. */
@@ -421,6 +433,12 @@ export interface AcceptSuggestionInput {
   bound?: string;
   /** The tick an outward suggestion needs; never stored. */
   acknowledgeOutward?: boolean;
+  /** "Domains ändern" (a "domains" one only): the domains kept, a non-empty
+   *  subset of the proposal; sent only when given. */
+  domains?: string[];
+  /** The stronger acknowledgement that replaces the outward tick on a tool
+   *  that sends irreversibly; sent only when true. */
+  acknowledgeIrreversible?: boolean;
 }
 
 function settledSuggestion(qc: ReturnType<typeof useQueryClient>, agentId: string) {
@@ -435,12 +453,20 @@ function settledSuggestion(qc: ReturnType<typeof useQueryClient>, agentId: strin
 export function useAcceptRuleSuggestion(agentId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, bound, acknowledgeOutward }: AcceptSuggestionInput) =>
+    mutationFn: ({
+      id,
+      bound,
+      acknowledgeOutward,
+      domains,
+      acknowledgeIrreversible,
+    }: AcceptSuggestionInput) =>
       api.post<RuleSuggestion>(
         `/agents/${agentId}/rule-suggestions/${encodeURIComponent(id)}/accept`,
         {
           ...(bound === undefined ? {} : { bound }),
+          ...(domains === undefined ? {} : { domains }),
           ...(acknowledgeOutward ? { acknowledgeOutward: true } : {}),
+          ...(acknowledgeIrreversible ? { acknowledgeIrreversible: true } : {}),
         },
       ),
     // Awaited: the accept counts as done once the rules show the new one,

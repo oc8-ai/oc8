@@ -437,6 +437,40 @@ def test_permitted_for_a_plain_read() -> None:
     )
 
 
+def test_a_lookup_reads_the_recipients_as_the_gate_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tightening recipients rule on the connection does not apply to a
+    read, declared or not: a read reaches nobody."""
+    from oc8.guardrails import lookup
+
+    cond = {
+        "field": {"source": "recipients"},
+        "type": "text",
+        "op": "all_in_domains",
+        "value": ["evil.de"],
+        "then": "never",
+    }
+    ctx = ctx_of(rule("t", {"connection": "odoo"}, "auto", conditions=[cond]))
+    capa = {"_plugin_name": "odoo_mcp", "_connection_key": "primary"}
+
+    def permitted() -> bool:
+        return lookup_permitted(
+            ctx,
+            connection="odoo",
+            read_tool="get_record",
+            scopes=SCOPES,
+            config=capa,
+            annotations=READ_ONLY,
+            arguments={"record_id": 1},
+            value_spec=None,
+            attribute_specs=(),
+        )
+
+    monkeypatch.setattr(lookup, "declared_recipient_fields", lambda _cfg: None)
+    assert permitted()
+    monkeypatch.setattr(lookup, "declared_recipient_fields", lambda _cfg: {"get_record": ()})
+    assert permitted()
+
+
 # ------------------------------------------------------------------ cap, dedup
 
 

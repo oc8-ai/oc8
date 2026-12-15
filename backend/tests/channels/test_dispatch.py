@@ -287,13 +287,42 @@ async def test_a_channel_widened_past_internal_still_carries_it() -> None:
 # -- the rule suggestion hint (guardrail learning) --------------------------------
 
 
-async def _suggested_office(db: Any, tenant: uuid.UUID, *, suggestion: bool = True) -> Any:
+async def _suggested_office(
+    db: Any, tenant: uuid.UUID, *, suggestion: bool = True, domains: bool = False
+) -> Any:
     from tests.learning.rule_fixtures import held_card, held_run, office
 
     o = await office(db, tenant)
     run = await held_run(db, o)
     card = await held_card(db, o, run)
-    if suggestion:
+    if suggestion and domains:
+        db.add(
+            m.RuleSuggestion(
+                tenant_id=tenant,
+                agent_id=o.agent.id,
+                connection="email",
+                tool="mail_draft",
+                tier="write",
+                pattern="domains",
+                bound=None,
+                proposal={
+                    "domains": ["partner.de"],
+                    "accepted": [],
+                    "irreversible_send": False,
+                    "change": "new_rule",
+                    "field": None,
+                    "target": None,
+                },
+                evidence={
+                    "approved": 5,
+                    "rejected": 0,
+                    "approvers": {},
+                    "domains": {"partner.de": 5},
+                },
+                marker="m",
+            )
+        )
+    elif suggestion:
         db.add(
             m.RuleSuggestion(
                 tenant_id=tenant,
@@ -339,6 +368,7 @@ async def _announce_suggested(
     app_session: AppSessionFactory,
     *,
     suggestion: bool = True,
+    domains: bool = False,
     caps: ChannelCapabilities | None = None,
     after: Any = None,
 ) -> FakeChannel:
@@ -348,7 +378,7 @@ async def _announce_suggested(
         caps=caps or ChannelCapabilities(max_classification="internal", renders_hint=True)
     )
     async with app_session(tenant) as db:
-        _o, card = await _suggested_office(db, tenant, suggestion=suggestion)
+        _o, card = await _suggested_office(db, tenant, suggestion=suggestion, domains=domains)
         card_id = card.id
     async with app_session(tenant) as db:
         card = await db.get(m.ApprovalRequest, card_id)
@@ -368,6 +398,18 @@ async def test_an_editor_gets_the_suggestion_hint(
     assert "1.900" in sent["chat-editor"].hint
     assert sent["chat-editor"].hint_url.endswith("?tab=guardrails")
     assert "/agents/" in sent["chat-editor"].hint_url
+
+
+async def test_an_editor_gets_the_domains_hint(
+    app_session: AppSessionFactory, _own_sessions: None
+) -> None:
+    channel = await _announce_suggested(app_session, domains=True)
+    sent = dict(channel.delivered)
+    assert sent["chat-editor"].hint == (
+        "💡 Vorschlag aus deinen Freigaben: "
+        "Künftig an @partner.de selbstständig, an alle anderen mit Freigabe"
+    )
+    assert sent["chat-approver"].hint == ""
 
 
 async def test_a_non_editor_approver_gets_no_hint(

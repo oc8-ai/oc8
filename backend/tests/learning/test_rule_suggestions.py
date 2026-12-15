@@ -29,10 +29,13 @@ from tests.learning.helpers import Jobs
 from tests.learning.rule_fixtures import (
     Office,
     actor,
+    configure,
     held_card,
     held_run,
+    mail_capa,
     office,
     rule_set,
+    to_domains,
     warm_listing,
 )
 
@@ -416,13 +419,13 @@ async def test_no_suggestion_on_a_tool_that_deletes(
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 4, compared=NO_VALUE)
     # The tool turns out to delete after its signals were counted.
-    monkeypatch.setattr(rule_suggestions, "deletes_or_irreversible", _yes)
+    monkeypatch.setattr(rule_suggestions, "tool_harm", _deletes)
     await _approve(app_session, o, _jobs, compared=NO_VALUE)
     assert await _suggestions(app_session, o) == []
 
 
-async def _yes(*_: Any, **__: Any) -> bool:
-    return True
+async def _deletes(*_: Any, **__: Any) -> str:
+    return "deletes"
 
 
 async def test_learning_switched_off_makes_no_suggestion(
@@ -636,7 +639,7 @@ async def test_an_open_suggestion_is_superseded_when_its_tool_turns_out_to_delet
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
     [row] = await _open(app_session, o)
-    monkeypatch.setattr(rule_suggestions, "deletes_or_irreversible", _yes)
+    monkeypatch.setattr(rule_suggestions, "tool_harm", _deletes)
     await _approve(app_session, o, _jobs, compared=NO_VALUE)
     [gone] = await _suggestions(app_session, o)
     assert gone.id == row.id and gone.state == "superseded"
@@ -834,3 +837,318 @@ async def test_a_decided_row_keeps_its_evidence(
     [row] = await _suggestions(app_session, o)
     assert row.id == first.id and row.state == "accepted"
     assert row.evidence == first.evidence
+
+
+# -- pattern 3: recipient domains ----------------------------------------------------
+
+
+async def test_five_approvals_to_a_domain_open_a_domains_suggestion(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await _approve(app_session, o, _jobs, 4, **to_domains("partner.de"))
+    assert await _suggestions(app_session, o) == []
+    await _approve(app_session, o, _jobs, **to_domains("partner.de"))
+    [row] = await _open(app_session, o)
+    assert (row.pattern, row.bound, row.tier) == ("domains", None, "write")
+    assert row.proposal["domains"] == ["partner.de"]
+    assert row.proposal["accepted"] == []
+    assert row.proposal["irreversible_send"] is False
+    assert row.evidence["domains"] == {"partner.de": 5}
+    assert row.evidence["approved"] == 5
+    words = rule_suggestions.suggestion_row_words(row)
+    assert words["de"] == "Künftig an @partner.de selbstständig, an alle anderen mit Freigabe"
+
+
+async def test_no_domains_suggestion_on_a_tool_without_declared_recipients(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Carry R1: a domains rule only loosens on a declared tool, so none is
+    offered elsewhere -- and the recipient terms keep "always" off too."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, **to_domains("partner.de"))
+    assert await _suggestions(app_session, o) == []
+    o2 = await _office(app_session)
+    await mail_capa(app_session, o2, monkeypatch, declared={"mail_draft": []})
+    await _approve(app_session, o2, _jobs, 5, **to_domains("partner.de"))
+    assert await _suggestions(app_session, o2) == []
+
+
+async def test_internal_domains_are_not_suggested(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    async with app_session(o.tenant) as db:
+        db.add(
+            m.OrgMember(
+                tenant_id=o.tenant,
+                subject="kollegin",
+                subject_uuid=uuid.uuid4(),
+                email="kollegin@partner.de",
+            )
+        )
+    await _approve(app_session, o, _jobs, 5, **to_domains("partner.de"))
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_a_declined_domains_row_blocks_only_its_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await _approve(app_session, o, _jobs, 5, **to_domains("partner.de"))
+    [first] = await _open(app_session, o)
+    await _set_state(app_session, o, first.id, state="declined")
+    await _approve(app_session, o, _jobs, **to_domains("partner.de"))
+    assert await _open(app_session, o) == []
+    await _approve(app_session, o, _jobs, 5, **to_domains("kunde.de"))
+    [row] = await _open(app_session, o)
+    assert row.proposal["domains"] == ["kunde.de"]
+    assert row.evidence["domains"] == {"kunde.de": 5}
+
+
+async def test_domains_removed_at_accept_are_not_proposed_again(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await _approve(app_session, o, _jobs, 5, **to_domains("partner.de"))
+    [first] = await _open(app_session, o)
+    proposal = {**first.proposal, "removed": ["partner.de"]}
+    await _set_state(app_session, o, first.id, state="accepted", published=True, proposal=proposal)
+    await _approve(app_session, o, _jobs, 5, **to_domains("partner.de"))
+    assert await _open(app_session, o) == []
+
+
+async def test_a_declined_domains_row_does_not_block_up_to(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await _approve(app_session, o, _jobs, 5, **to_domains("partner.de"))
+    [first] = await _open(app_session, o)
+    await _set_state(app_session, o, first.id, state="declined")
+    await _approve(app_session, o, _jobs, 3)
+    [row] = await _open(app_session, o)
+    assert (row.pattern, row.bound) == ("up_to", Decimal(1900))
+    assert "domains" not in row.proposal
+
+
+async def test_after_an_accept_the_union_is_proposed(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    key = ActionKey(o.agent.id, "email", "mail_draft", None, "write")
+    accepted = Proposal(
+        "domains", None, None, None, Evidence(5, 0, None, None, {}), domains=("partner.de",)
+    )
+    rule = learned_rule(key, accepted).model_dump(mode="json", exclude_defaults=True)
+    await _publish(app_session, o, rule_set(rule))
+    await _approve(app_session, o, _jobs, 5, **to_domains("kunde.de"))
+    [row] = await _open(app_session, o)
+    assert row.pattern == "domains"
+    assert row.proposal["domains"] == ["kunde.de", "partner.de"]
+    assert row.proposal["accepted"] == ["partner.de"]
+    assert row.evidence["domains"] == {"kunde.de": 5}
+
+
+async def test_declining_a_union_keeps_the_accepted_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declined union declines only its new domains: the accepted ones stay
+    in the next union, so accepting it never drops them."""
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    key = ActionKey(o.agent.id, "email", "mail_draft", None, "write")
+    accepted = Proposal(
+        "domains", None, None, None, Evidence(5, 0, None, None, {}), domains=("partner.de",)
+    )
+    rule = learned_rule(key, accepted).model_dump(mode="json", exclude_defaults=True)
+    await _publish(app_session, o, rule_set(rule))
+    await _approve(app_session, o, _jobs, 5, **to_domains("kunde.de"))
+    [first] = await _open(app_session, o)
+    assert first.proposal["domains"] == ["kunde.de", "partner.de"]
+    await _set_state(app_session, o, first.id, state="declined")
+    await _approve(app_session, o, _jobs, 5, **to_domains("firma2.de"))
+    [row] = await _open(app_session, o)
+    assert row.proposal["domains"] == ["firma2.de", "partner.de"]
+    assert row.proposal["accepted"] == ["partner.de"]
+    # The declined new domain stays declined.
+    await _approve(app_session, o, _jobs, 5, **to_domains("kunde.de"))
+    [again] = await _open(app_session, o)
+    assert "kunde.de" not in again.proposal["domains"]
+
+
+async def test_an_irreversible_send_tool_gets_a_domains_suggestion(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm_listing(monkeypatch, "mail_send")
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await configure(app_session, o, irreversible_tools=["mail_send"])
+    await _approve(
+        app_session, o, _jobs, 5, tool="mail_send", tier="outward", **to_domains("partner.de")
+    )
+    [row] = await _open(app_session, o)
+    assert (row.pattern, row.tier) == ("domains", "outward")
+    assert row.proposal["domains"] == ["partner.de"]
+    assert row.proposal["irreversible_send"] is True
+
+
+async def test_an_irreversible_send_tool_with_a_cold_listing_gets_none(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The signals are recorded while the listing is warm; once it goes cold
+    the tool's `destructiveHint` is unknown, so the refresh offers nothing
+    (and supersedes the open row), at any tier."""
+    warm_listing(monkeypatch, "mail_send")
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await configure(app_session, o, irreversible_tools=["mail_send"])
+    await _approve(
+        app_session, o, _jobs, 5, tool="mail_send", tier="outward", **to_domains("partner.de")
+    )
+    [row] = await _open(app_session, o)
+    assert row.proposal["irreversible_send"] is True
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
+    async with app_session(o.tenant) as db:
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        current = parse_guardrails(rule_set(), strict=False)
+        refreshed = await rule_suggestions.refresh_suggestion(
+            db, agent=agent, key=rule_suggestions.suggestion_key(row), current=current
+        )
+    assert refreshed is None
+    assert await _open(app_session, o) == []
+    from oc8.guardrails import catalog
+
+    assert catalog.refuses_suggestion(
+        frozenset(), "irreversible_send", tier="write", pattern="domains"
+    )
+
+
+@pytest.mark.parametrize("how", ["config", "hint"])
+async def test_a_deleting_tool_never_gets_a_domains_suggestion(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    if how == "hint":
+        warm_listing(monkeypatch, "mail_send", annotations={"destructiveHint": True})
+    else:
+        warm_listing(monkeypatch, "mail_send")
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await configure(app_session, o, irreversible_tools=["mail_send"])
+    if how == "config":
+        await configure(app_session, o, destructive_tools=["mail_send"])
+    await _approve(
+        app_session, o, _jobs, 5, tool="mail_send", tier="outward", **to_domains("partner.de")
+    )
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_a_malformed_destructive_list_counts_as_deleting(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm_listing(monkeypatch, "mail_send")
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await configure(app_session, o, irreversible_tools=["mail_send"], destructive_tools="mail_send")
+    await _approve(
+        app_session, o, _jobs, 5, tool="mail_send", tier="outward", **to_domains("partner.de")
+    )
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_an_irreversible_tool_that_does_not_send_gets_no_domains_suggestion(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm_listing(monkeypatch, "mail_draft")
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    await configure(app_session, o, irreversible_tools=["mail_draft"])
+    await _approve(app_session, o, _jobs, 5, **to_domains("partner.de"))
+    assert await _suggestions(app_session, o) == []
+
+
+@pytest.mark.parametrize("pattern", ["always", "up_to"])
+async def test_always_and_up_to_never_appear_on_an_irreversible_tool(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    pattern: str,
+) -> None:
+    warm_listing(monkeypatch, "mail_send")
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch, declared={"mail_send": []})
+    await configure(app_session, o, irreversible_tools=["mail_send"])
+    card: dict[str, Any] = {"compared": NO_VALUE} if pattern == "always" else {}
+    await _approve(app_session, o, _jobs, 6, tool="mail_send", tier="outward", **card)
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_an_outward_undeclared_key_with_a_cold_listing_never_gets_always(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ruling: an undeclared outward tool whose schema is unknown may carry
+    recipients, so no "always" (fail closed). The outward gate refuses it too;
+    the bearing check is pinned on its own below."""
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE, tool="mail_send", tier="outward")
+    assert await _suggestions(app_session, o) == []
+    from oc8.guardrails.catalog import ActionEntry, ConnectionActions
+
+    cold = ActionEntry("mail_send", "Senden", "outward", "outward", "modify", ())
+    conn = ConnectionActions("email", "E-Mail", (cold,), (), schema_known=False)
+    assert rule_suggestions._recipient_bearing(conn, cold, tier="outward")
+    assert not rule_suggestions._recipient_bearing(conn, cold, tier="write")
+
+
+async def test_a_write_undeclared_key_with_a_cold_listing_still_gets_always(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The background refresh often sees a cold listing (`warm_tools` is a
+    process-local cache): a write key keeps its "always" then."""
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    [row] = await _open(app_session, o)
+    assert (row.pattern, row.tier) == ("always", "write")
+
+
+@pytest.mark.parametrize("field", ["to", "toRecipients"])
+async def test_an_undeclared_tool_whose_warm_schema_names_a_recipient_never_gets_always(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+) -> None:
+    from types import SimpleNamespace
+
+    schema = {"type": "object", "properties": {field: {"type": "string"}}}
+    listing = [SimpleNamespace(name="mail_draft", parameters=schema, annotations=None)]
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    assert await _suggestions(app_session, o) == []
+
+
+async def test_catalog_offers_recipients_reads_the_declaration(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o = await _office(app_session)
+    key = ActionKey(o.agent.id, "email", "mail_draft", None, "write")
+    async with app_session(o.tenant) as db:
+        assert not await rule_suggestions.catalog_offers_recipients(db, o.agent, key)
+    await mail_capa(app_session, o, monkeypatch)
+    async with app_session(o.tenant) as db:
+        assert await rule_suggestions.catalog_offers_recipients(db, o.agent, key)

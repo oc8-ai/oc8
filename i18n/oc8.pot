@@ -14,6 +14,9 @@ msgstr ""
 msgid " — from the last check on {time}: "
 msgstr ""
 
+msgid " (already on its own: {d})"
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr ""
 
@@ -71,6 +74,9 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr ""
 
+msgid "{a} and {b}"
+msgstr ""
+
 msgid "{app} login"
 msgstr ""
 
@@ -93,6 +99,12 @@ msgid "{count} tool selected"
 msgstr ""
 
 msgid "{count} tools selected"
+msgstr ""
+
+msgid "{d} (already on its own)"
+msgstr ""
+
+msgid "{d} is taken out of the rule and won't be suggested again."
 msgstr ""
 
 msgid "{field} is required."
@@ -132,6 +144,9 @@ msgid "{n} selected"
 msgstr ""
 
 msgid "{n} skipped: {reasons}"
+msgstr ""
+
+msgid "{n} to {d}"
 msgstr ""
 
 msgid "{name} configured."
@@ -183,6 +198,9 @@ msgid "/summarise this conversation"
 msgstr ""
 
 msgid "→ chat with it directly"
+msgstr ""
+
+msgid "→ From now on on its own to {d}, to everyone else with approval?"
 msgstr ""
 
 msgid "→ From now on on its own up to {v}, above that with approval?"
@@ -267,6 +285,9 @@ msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool 
 msgstr ""
 
 msgid "A cell has more than 2,000 characters."
+msgstr ""
+
+msgid "A condition on every recipient only works for exactly one action"
 msgstr ""
 
 msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
@@ -858,6 +879,9 @@ msgid "Also move the {count} agents using this skill to the shipped version"
 msgstr ""
 
 msgid "Also require approval for a specific tool (optional)"
+msgstr ""
+
+msgid "Also their subdomains"
 msgstr ""
 
 msgid "Also update the {count} agents that use this skill"
@@ -1622,6 +1646,9 @@ msgstr ""
 msgid "Change company"
 msgstr ""
 
+msgid "Change domains"
+msgstr ""
+
 msgid "Change email"
 msgstr ""
 
@@ -1977,6 +2004,9 @@ msgid "Confirm Password"
 msgstr ""
 
 msgid "Confirm rollback"
+msgstr ""
+
+msgid "Confirm that the agent will send without asking first."
 msgstr ""
 
 msgid "Confirm the copy"
@@ -3206,6 +3236,9 @@ msgstr ""
 msgid "Documents"
 msgstr ""
 
+msgid "Domains to keep"
+msgstr ""
+
 msgid "Don't see your app?"
 msgstr ""
 
@@ -3582,6 +3615,9 @@ msgid "Every member must set one up within the grace period."
 msgstr ""
 
 msgid "Every minute"
+msgstr ""
+
+msgid "every recipient at"
 msgstr ""
 
 msgid "Every save is kept — nothing is pruned."
@@ -4425,6 +4461,9 @@ msgid "just now"
 msgstr ""
 
 msgid "Keep an eye on something for me"
+msgstr ""
+
+msgid "Keep at least one of the suggested domains."
 msgstr ""
 
 msgid "Keep both"
@@ -5948,6 +5987,9 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr ""
 
+msgid "Only exactly these domains, no subdomains"
+msgstr ""
+
 msgid "Only for me"
 msgstr ""
 
@@ -6222,6 +6264,9 @@ msgid "Pages"
 msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partner.de, kunde.de"
 msgstr ""
 
 msgid "Passed"
@@ -8492,6 +8537,9 @@ msgstr ""
 msgid "The agent was not created. Try again."
 msgstr ""
 
+msgid "The agent will then send mail to these domains without asking — this can't be undone."
+msgstr ""
+
 msgid "The agent's basic setting asks for approval for this kind of action."
 msgstr ""
 
@@ -9038,6 +9086,9 @@ msgstr ""
 msgid "This action deletes or cannot be undone. Really without approval?"
 msgstr ""
 
+msgid "This action does not declare where its recipients are: a rule that loosens for certain recipients can never apply here"
+msgstr ""
+
 msgid "This action is blocked by an OC8 security policy."
 msgstr ""
 
@@ -9387,6 +9438,9 @@ msgid "This stage cannot end that way; connect one of its own outcomes."
 msgstr ""
 
 msgid "This step used its whole answer budget."
+msgstr ""
+
+msgid "This suggestion has no domains to change."
 msgstr ""
 
 msgid "This suggestion has no limit to change."

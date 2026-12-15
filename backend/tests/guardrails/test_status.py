@@ -259,6 +259,136 @@ def test_a_text_only_rule_needs_its_text_and_hashes_it() -> None:
     assert rule_hash(c) == rule_hash(d)
 
 
+# -- every recipient ("Empfänger (alle)") ------------------------------------------
+
+RECIPIENTS = {"source": "recipients"}
+MAIL_SCOPES = {
+    "read": ["mail_read", "mail_search"],
+    "modify": ["mail_send", "mail_draft", "mail_move"],
+}
+#: The capa's declared recipient paths: `mail_draft` and `mail_search` are
+#: not declared.
+DECLARED = {"mail_send": ("to", "cc", "bcc"), "mail_read": (), "mail_move": ()}
+
+
+def _mail(
+    recipient_fields: dict[str, tuple[str, ...]] | None = DECLARED,
+) -> list[ConnectionActions]:
+    from oc8.guardrails.catalog import build_connection_actions
+
+    return [
+        build_connection_actions(
+            "mail",
+            label="Mail",
+            scopes=MAIL_SCOPES,
+            config={"outward_tools": ["mail_send", "mail_draft"]},
+            tool_labels={},
+            guardrail_attributes=[],
+            value_spec=False,
+            listing=None,
+            capa=recipient_fields is not None,
+            recipient_fields=recipient_fields,
+        )
+    ]
+
+
+def _domain_rule(
+    scope: dict[str, Any], then: str = "auto", state: str | None = None
+) -> GuardrailRule:
+    cond = _cond(RECIPIENTS, "all_in_domains", ["partner.de"], then, "text")
+    return _rule(scope=scope, state=state, conditions=[cond])
+
+
+def test_a_domain_rule_on_one_tool_is_checkable() -> None:
+    found = check_rule(_domain_rule({"connection": "mail", "tool": "mail_send"}), _mail())
+    assert found.check == "checkable"
+    assert (
+        "Jeder Empfänger aus dem Aufruf (An, Cc, Bcc), jede Adresse einzeln"
+        in (found.detail["how"])
+    )
+    assert (
+        "Every recipient of the call (to, cc, bcc), each address on its own"
+        in (found.detail["how_en"])
+    )
+    # Which fields are read, and that addresses in the text do not count (R1b).
+    assert "gelesen aus: to, cc, bcc." in found.detail["how"]
+    assert "read from: to, cc, bcc." in found.detail["how_en"]
+    assert "Text oder Betreff" in found.detail["how"]
+    assert "body or subject" in found.detail["how_en"]
+
+
+def test_a_domain_rule_on_a_tool_with_its_kind_is_checkable() -> None:
+    """The learned rule's shape: `{connection, tool, kind: tier}`."""
+    scope = {"connection": "mail", "tool": "mail_send", "kind": "outward"}
+    assert check_rule(_domain_rule(scope), _mail()).check == "checkable"
+    # A kind the tool is not: the rule covers no call, the field is not there.
+    found = check_rule(_domain_rule({**scope, "kind": "read"}), _mail())
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param({"connection": "mail"}, id="connection"),
+        pytest.param({"connection": "mail", "kind": "outward"}, id="kind"),
+        pytest.param({}, id="everything"),
+        pytest.param(
+            {"connection": "mail", "except_tools": ["mail_draft"]},
+            id="except",
+        ),
+    ],
+)
+@pytest.mark.parametrize("then", ["auto", "approval"])
+def test_a_domain_rule_on_a_connection_is_uncheckable(scope: dict[str, Any], then: str) -> None:
+    found = check_rule(_domain_rule(scope, then), _mail())
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "recipients_scope_unsupported")
+
+
+@pytest.mark.parametrize(
+    ("declared", "tool"),
+    [
+        pytest.param(DECLARED, "mail_draft", id="tool-undeclared"),
+        pytest.param(None, "mail_send", id="generic-connection"),
+    ],
+)
+def test_a_loosening_domain_rule_on_an_undeclared_tool_never_takes_effect(
+    declared: dict[str, tuple[str, ...]] | None, tool: str
+) -> None:
+    """Without the capa's declaration oc8 cannot know it saw every
+    recipient, so the rule could never loosen a call (R1): say so."""
+    for then, state in (("auto", None), ("approval", "never")):
+        rule = _domain_rule({"connection": "mail", "tool": tool}, then, state)
+        found = check_rule(rule, _mail(declared))
+        assert (found.check, found.detail["reason"]) == ("uncheckable", "recipients_undeclared")
+
+
+def test_a_tightening_domain_rule_on_an_undeclared_tool_holds() -> None:
+    """Every call of an undeclared tool is doubt, and doubt holds: the rule
+    does what it says, so it is checkable."""
+    for declared, tool in ((DECLARED, "mail_draft"), (None, "mail_send")):
+        rule = _domain_rule({"connection": "mail", "tool": tool}, "never", "auto")
+        found = check_rule(rule, _mail(declared))
+        assert found.check == "checkable"
+        assert "nicht angegeben" in found.detail["how"]
+        assert "not declared" in found.detail["how_en"]
+
+
+def test_a_domain_rule_waits_for_nothing() -> None:
+    """The declaration is the capa's manifest, never the warm listing: a
+    cold connection checks the rule at once (`listing=None` above)."""
+    found = check_rule(_domain_rule({"connection": "mail", "tool": "mail_send"}), _mail())
+    assert not _mail()[0].schema_known
+    assert found.check == "checkable"
+
+
+@pytest.mark.parametrize("then", ["auto", "approval"])
+def test_a_domain_rule_on_a_tool_without_recipients_is_uncheckable(then: str) -> None:
+    rule = _domain_rule({"connection": "mail", "tool": "mail_move"}, then)
+    found = check_rule(rule, _mail())
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
+    assert found.detail["field"] == RECIPIENTS
+
+
 # -- in the database ----------------------------------------------------------------
 
 #: Accepted: "bis 5.000 € selbstständig, sonst mit Freigabe" on Odoo.
@@ -682,3 +812,45 @@ async def test_the_scheduled_job_interprets_before_it_writes(
     with patch.object(gi, "complete_with_fallback", _model_answer(None)):
         await job()
     assert (await _rows(app_session, tenant))["t1"].detail == {"reason": "not_understood"}
+
+
+@pytest.mark.parametrize("reason", ["recipients_scope_unsupported", "recipients_undeclared"])
+def test_the_recipients_reasons_have_words(reason: str) -> None:
+    from oc8.copilot.guardrail_words import reason_words
+
+    said = reason_words({"reason": reason})
+    assert said is not None and said["de"] and said["en"]
+
+
+def test_the_how_names_each_declared_field_once_in_plain_words() -> None:
+    """A nested path reads as its recipient-named segment; a list of
+    paths ending in the same field names it once."""
+    declared = {
+        "mail_send": (
+            "message.toRecipients.emailAddress.address",
+            "message.ccRecipients.emailAddress.address",
+            "attendees",
+            "attendees.email",
+        )
+    }
+    found = check_rule(_domain_rule({"connection": "mail", "tool": "mail_send"}), _mail(declared))
+    assert "gelesen aus: toRecipients, ccRecipients, attendees, email." in found.detail["how"]
+    assert "read from: toRecipients, ccRecipients, attendees, email." in found.detail["how_en"]
+
+
+@pytest.mark.parametrize(
+    ("declared", "tool"),
+    [
+        pytest.param(DECLARED, "mail_search", id="capa-read-undeclared"),
+        pytest.param(None, "mail_read", id="generic-read"),
+    ],
+)
+@pytest.mark.parametrize(("then", "state"), [("never", "auto"), ("auto", None)])
+def test_a_domain_rule_on_an_undeclared_read_is_not_offered(
+    declared: dict[str, tuple[str, ...]] | None, tool: str, then: str, state: str | None
+) -> None:
+    """An undeclared read never has a recipients condition apply (R1c): it
+    holds nothing, so "every call is held" would be false."""
+    rule = _domain_rule({"connection": "mail", "tool": tool}, then, state)
+    found = check_rule(rule, _mail(declared))
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")

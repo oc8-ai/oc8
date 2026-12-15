@@ -72,6 +72,7 @@ def authorize(
     routed: bool = False,
     direct_access: DirectAccessView = NO_DIRECT_ACCESS,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
+    recipient_fields: Mapping[str, Sequence[str]] | None = None,
 ) -> Decision:
     """PEP for a tool call. Every connection tool is decided by the agent's
     guardrail rules (`oc8.guardrails.runtime.decide_connection_call`): its
@@ -127,7 +128,12 @@ def authorize(
     (`oc8.guardrails.lookup.resolve_record_facts`), by `field_key`. A caller
     that made none (a pre-pass) passes nothing: every record field is then
     doubt, which never loosens. The call's own actions are always matched
-    (`own_actions.matching`, through `call_facts`)."""
+    (`own_actions.matching`, through `call_facts`).
+
+    `recipient_fields` are the connection's capa-declared recipient paths
+    per tool (`recipients.recipient_fields_spec`, read off the manifest).
+    Without them (a generic connection, or a tool the capa leaves out) a
+    recipients condition is doubt: it never loosens, a tightening one holds."""
     if narrowing is None:
         narrowing = agent.narrowing or {}
     if is_team_lead is None:
@@ -200,6 +206,7 @@ def authorize(
             value_spec=value_spec,
             guardrail_attribute_specs=guardrail_attribute_specs,
             record_values=record_values,
+            recipient_fields=recipient_fields,
         )
     if tc.name == "ask_user":
         return Decision(Effect.ALLOW)
@@ -426,6 +433,7 @@ def _rules_decision(
     value_spec: dict[str, Any] | None,
     guardrail_attribute_specs: Sequence[dict[str, Any]],
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
+    recipient_fields: Mapping[str, Sequence[str]] | None = None,
 ) -> Decision:
     """The agent's guardrail rules' verdict on a connection tool: its record
     fields from `record_values` (doubt without one), and the own actions of
@@ -448,6 +456,7 @@ def _rules_decision(
         refs=refs,
         record_values=record_values,
         own_actions=guardrails.rules.own_actions,
+        recipient_fields=(recipient_fields or {}).get(tc.name),
     )
     return decide_connection_call(
         guardrails,

@@ -30,6 +30,10 @@ const UP_TO: RuleSuggestion = {
     { name: null, you: true, count: 1 },
   ],
   others: 0,
+  domains: [],
+  acceptedDomains: [],
+  domainCounts: [],
+  irreversibleSend: false,
   state: "open",
   ruleId: null,
   published: null,
@@ -48,7 +52,62 @@ const ALWAYS: RuleSuggestion = {
   lowestRejected: null,
 };
 
+const DOMAINS: RuleSuggestion = {
+  ...ALWAYS,
+  connection: "mail",
+  connectionLabel: "Mail",
+  tool: "mail_send",
+  toolLabel: "E-Mail senden",
+  tier: "outward",
+  pattern: "domains",
+  approved: 12,
+  rejected: 0,
+  domains: ["kunde.de", "partner.de"],
+  domainCounts: [
+    { domain: "kunde.de", approved: 5 },
+    { domain: "partner.de", approved: 7 },
+  ],
+};
+
 describe("suggestionText", () => {
+  it("words a domains suggestion", () => {
+    const de = suggestionText(DOMAINS, t_de, "de");
+    expect(de.evidence).toBe(
+      "„E-Mail senden“ (nach außen) (Mail): 7× an @partner.de, 5× an @kunde.de freigegeben, nie abgelehnt",
+    );
+    expect(de.proposal).toBe(
+      "→ Künftig an @kunde.de und @partner.de selbstständig, an alle anderen mit Freigabe?",
+    );
+    expect(de.shortEvidence).toBe("Das wird oft freigegeben: 7× an @partner.de, nie abgelehnt");
+    const en = suggestionText({ ...DOMAINS, toolLabel: "Send mail" }, t_en, "en");
+    expect(en.evidence).toBe(
+      "“Send mail” (outward) (Mail): approved 7× to @partner.de, 5× to @kunde.de, never rejected",
+    );
+    expect(en.proposal).toBe(
+      "→ From now on on its own to @kunde.de and @partner.de, to everyone else with approval?",
+    );
+    expect(en.shortEvidence).toBe("Often approved: 7× to @partner.de, never rejected");
+  });
+
+  it("names the domains already on their own", () => {
+    const s = {
+      ...DOMAINS,
+      acceptedDomains: ["partner.de"],
+      domainCounts: [DOMAINS.domainCounts[0]],
+    };
+    expect(suggestionText(s, t_de, "de").evidence).toBe(
+      "„E-Mail senden“ (nach außen) (Mail): 5× an @kunde.de freigegeben, nie abgelehnt (schon selbstständig: @partner.de)",
+    );
+    expect(suggestionText(s, t_en, "en").evidence).toBe(
+      "“E-Mail senden” (outward) (Mail): approved 5× to @kunde.de, never rejected (already on its own: @partner.de)",
+    );
+  });
+
+  it("never names an address in a domains suggestion (D1)", () => {
+    const words = suggestionText(DOMAINS, t_de, "de");
+    for (const text of Object.values(words)) expect(text).not.toMatch(/\w@\w/);
+  });
+
   it("words the card's short evidence, without the bulb (the card hides it from readers)", () => {
     expect(suggestionText(UP_TO, t_de, "de").shortEvidence).toBe(
       "Das wird oft freigegeben: 4× bis 1.940 €",

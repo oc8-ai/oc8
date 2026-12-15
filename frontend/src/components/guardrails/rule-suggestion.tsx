@@ -1,9 +1,11 @@
 // A rule the agent's approvals suggest (`lib/guardrails-api.ts`): the
 // banner under "Was darf er?" and its actions, which the approval card
 // reuses (`compact`). Never applied by itself: accepting needs the click,
-// an outward one also the tick. "Grenze ändern" (an "up to" only) takes any
-// positive number, above the suggested one too.
-import { useEffect, useId, useRef, useState } from "react";
+// an outward one also the tick (on a tool that sends irreversibly, the
+// stronger acknowledgement instead). "Grenze ändern" (an "up to" only) takes
+// any positive number, above the suggested one too; "Domains ändern" (a
+// "domains" one only) may only remove proposed domains, never add one.
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import {
@@ -31,16 +33,21 @@ export type SuggestionOutcome = "accepted" | "declined" | "gone";
  *  fetched again, and the banner says why. */
 const GONE = new Set(["stale", "not_open", "learning_off"]);
 
-/** A refusal's code; the request's own validation (422 with a list: the
- *  bound out of range) reads as `bound_invalid`. */
+/** A refusal's code; the request's own validation (422 with a list) reads
+ *  as `domains_invalid` when it names the domains, else as `bound_invalid`
+ *  (the bound out of range). */
 function refusalCode(error: unknown): string | null {
   const code = suggestionRefusal(error);
   if (code !== null) return code;
   const detail =
     error instanceof ApiError ? (error.body as { detail?: unknown } | undefined)?.detail : null;
-  return error instanceof ApiError && error.status === 422 && Array.isArray(detail)
-    ? "bound_invalid"
-    : null;
+  if (!(error instanceof ApiError && error.status === 422 && Array.isArray(detail))) return null;
+  const namesDomains = detail.some(
+    (d) =>
+      Array.isArray((d as { loc?: unknown })?.loc) &&
+      (d as { loc: unknown[] }).loc.includes("domains"),
+  );
+  return namesDomains ? "domains_invalid" : "bound_invalid";
 }
 
 function refusalWords(error: unknown, t: T): string {
@@ -73,6 +80,21 @@ function refusalWords(error: unknown, t: T): string {
         "Confirm first that the agent then sends this outward without asking.",
         "Bestätige zuerst, dass der Agent das dann ohne Rückfrage nach außen schickt.",
       );
+    case "irreversible_not_acknowledged":
+      return t(
+        "Confirm that the agent will send without asking first.",
+        "Bestätige zuerst, dass der Agent dann ohne Rückfrage schickt.",
+      );
+    case "domains_invalid":
+      return t(
+        "Keep at least one of the suggested domains.",
+        "Behalte mindestens eine der vorgeschlagenen Domains.",
+      );
+    case "domains_not_allowed":
+      return t(
+        "This suggestion has no domains to change.",
+        "Bei diesem Vorschlag lassen sich keine Domains ändern.",
+      );
     case "not_converted":
     case "unreadable":
       return t(
@@ -90,8 +112,9 @@ function refusalWords(error: unknown, t: T): string {
   return describeRuleSaveError(error, t, { withPosition: false });
 }
 
-/** "Übernehmen", "Grenze ändern" (an "up to" only) and "Nein, nicht
- *  vorschlagen", the outward tick, and the result in words (a live
+/** "Übernehmen", "Grenze ändern" (an "up to" only), "Domains ändern" (a
+ *  "domains" one only) and "Nein, nicht vorschlagen", the outward tick (or
+ *  on an irreversible send the stronger acknowledgement), and the result in words (a live
  *  region; focus moves to the result). A declined suggestion is the
  *  caller's to remove and announce when it passes `onOutcome`. `blocked`
  *  says why accepting must wait (unsaved edits of the rules, which a save
@@ -102,12 +125,16 @@ export function RuleSuggestionActions({
   compact = false,
   blocked,
   onOutcome,
+  onKeptDomains,
 }: {
   agentId: string;
   suggestion: RuleSuggestion;
   compact?: boolean;
   blocked?: string;
   onOutcome?: (outcome: SuggestionOutcome, suggestion: RuleSuggestion) => void;
+  /** The domains "Domains ändern" keeps while open and some were removed
+   *  (at least one left), else null: the caller words its proposal by them. */
+  onKeptDomains?: (domains: string[] | null) => void;
 }) {
   const t = useT();
   const accept = useAcceptRuleSuggestion(agentId);
@@ -116,23 +143,51 @@ export function RuleSuggestionActions({
   const [ack, setAck] = useState(false);
   const [editing, setEditing] = useState(false);
   const [boundText, setBoundText] = useState(startingBound(suggestion.bound));
+  // "Domains ändern": the proposed domains still ticked (remove only).
+  const [kept, setKept] = useState<string[]>(suggestion.domains);
   const [result, setResult] = useState<{ text: string; done: boolean } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const firstDomainRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
-    if (editing) inputRef.current?.focus();
+    if (editing) (inputRef.current ?? firstDomainRef.current)?.focus();
   }, [editing]);
   useEffect(() => {
     if (result?.done) resultRef.current?.focus();
   }, [result]);
 
+  // Display only: the server decides which acknowledgement it needs.
+  const irreversible = suggestion.irreversibleSend;
   const outward = suggestion.tier === "outward";
+  const needsAck = irreversible || outward;
   const mayChangeBound = suggestion.pattern === "up_to" && suggestion.bound !== null;
-  const bound = editing ? parseBound(boundText) : undefined;
+  const mayChangeDomains = suggestion.pattern === "domains" && suggestion.domains.length > 0;
+  const bound = editing && mayChangeBound ? parseBound(boundText) : undefined;
+  // Only what the open list shows counts: closing it ticks every domain
+  // again. Sent only when one was removed; the order stays the proposal's.
+  const domains =
+    editing && mayChangeDomains && kept.length < suggestion.domains.length
+      ? suggestion.domains.filter((d) => kept.includes(d))
+      : undefined;
+  const noDomainLeft = editing && mayChangeDomains && kept.length === 0;
+  // Removing an accepted domain takes it out of the rule for good.
+  const droppedAccepted = (domains ?? []).length
+    ? suggestion.domains.filter((d) => suggestion.acceptedDomains.includes(d) && !kept.includes(d))
+    : [];
+  const reported = domains?.length ? domains.join(",") : "";
+  useEffect(() => {
+    onKeptDomains?.(reported ? reported.split(",") : null);
+  }, [reported, onKeptDomains]);
+  const toggleDomains = () => {
+    if (editing) setKept(suggestion.domains);
+    setEditing(!editing);
+  };
+  const counts = new Map(suggestion.domainCounts.map((c) => [c.domain, c.approved]));
   const busy = accept.isPending || decline.isPending;
   const done = result?.done ?? false;
-  const acceptDisabled = busy || Boolean(blocked) || (outward && !ack) || bound === "invalid";
+  const acceptDisabled =
+    busy || Boolean(blocked) || (needsAck && !ack) || bound === "invalid" || noDomainLeft;
 
   const refused = (error: unknown) => {
     const code = refusalCode(error);
@@ -147,7 +202,9 @@ export function RuleSuggestionActions({
       {
         id: suggestion.id,
         bound: bound === undefined || bound === "invalid" ? undefined : bound,
-        acknowledgeOutward: outward ? ack : undefined,
+        domains,
+        acknowledgeOutward: outward && !irreversible ? ack : undefined,
+        acknowledgeIrreversible: irreversible ? ack : undefined,
       },
       {
         onSuccess: (row) => {
@@ -192,7 +249,7 @@ export function RuleSuggestionActions({
 
   return (
     <div className={compact ? "mt-2 space-y-2" : "mt-3 space-y-3"}>
-      {!done && outward && (
+      {!done && needsAck && (
         <label htmlFor={`${id}-ack`} className="flex items-start gap-2 text-sm">
           <input
             id={`${id}-ack`}
@@ -202,14 +259,74 @@ export function RuleSuggestionActions({
             className="mt-0.5 h-4 w-4 accent-[var(--primary)]"
           />
           <span>
-            {t(
-              "The agent then sends this outward without asking.",
-              "Der Agent schickt das dann ohne Rückfrage nach außen.",
-            )}
+            {irreversible
+              ? t(
+                  "The agent will then send mail to these domains without asking — this can't be undone.",
+                  "Der Agent schickt E-Mails an diese Domains dann ohne Rückfrage — das kann nicht zurückgeholt werden.",
+                )
+              : t(
+                  "The agent then sends this outward without asking.",
+                  "Der Agent schickt das dann ohne Rückfrage nach außen.",
+                )}
           </span>
         </label>
       )}
-      {!done && editing && (
+      {!done && editing && mayChangeDomains && (
+        <fieldset className="space-y-1">
+          <legend className="block text-xs font-medium">
+            {t("Domains to keep", "Diese Domains behalten")}
+          </legend>
+          {suggestion.domains.map((domain, i) => {
+            const n = counts.get(domain);
+            return (
+              <label
+                key={domain}
+                htmlFor={`${id}-domain-${i}`}
+                className="flex items-start gap-2 text-sm"
+              >
+                <input
+                  ref={i === 0 ? firstDomainRef : undefined}
+                  id={`${id}-domain-${i}`}
+                  type="checkbox"
+                  checked={kept.includes(domain)}
+                  onChange={(e) =>
+                    setKept((was) =>
+                      e.target.checked ? [...was, domain] : was.filter((d) => d !== domain),
+                    )
+                  }
+                  aria-describedby={noDomainLeft ? `${id}-domains-error` : undefined}
+                  className="mt-0.5 h-4 w-4 accent-[var(--primary)]"
+                />
+                <span>
+                  {n !== undefined
+                    ? `@${domain} (${n}×)`
+                    : t("{d} (already on its own)", "{d} (schon selbstständig)").replace(
+                        "{d}",
+                        `@${domain}`,
+                      )}
+                </span>
+              </label>
+            );
+          })}
+          {droppedAccepted.map((domain) => (
+            <p key={domain} className="text-xs text-muted-foreground">
+              {t(
+                "{d} is taken out of the rule and won't be suggested again.",
+                "{d} wird aus der Regel genommen und nicht mehr vorgeschlagen.",
+              ).replace("{d}", `@${domain}`)}
+            </p>
+          ))}
+          {noDomainLeft && (
+            <p id={`${id}-domains-error`} className="text-xs text-destructive">
+              {t(
+                "Keep at least one of the suggested domains.",
+                "Behalte mindestens eine der vorgeschlagenen Domains.",
+              )}
+            </p>
+          )}
+        </fieldset>
+      )}
+      {!done && editing && mayChangeBound && (
         <div className="space-y-1">
           <label htmlFor={`${id}-bound`} className="block text-xs font-medium">
             {t("New limit", "Neue Grenze")}
@@ -253,6 +370,17 @@ export function RuleSuggestionActions({
               {t("Change limit", "Grenze ändern")}
             </Button>
           )}
+          {mayChangeDomains && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={toggleDomains}
+              disabled={busy}
+              aria-expanded={editing}
+            >
+              {t("Change domains", "Domains ändern")}
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onClick={onDecline} disabled={busy}>
             {t("No, don't suggest", "Nein, nicht vorschlagen")}
           </Button>
@@ -278,6 +406,23 @@ export function RuleSuggestionActions({
   );
 }
 
+/** `suggestion` as its proposal should read: with the domains "Domains
+ *  ändern" keeps while open (for this suggestion only), else as proposed. */
+function useKeptDomains(
+  suggestion: RuleSuggestion,
+): [RuleSuggestion, (domains: string[] | null) => void] {
+  const [kept, setKept] = useState<{ id: string; domains: string[] } | null>(null);
+  const onKeptDomains = useCallback(
+    (domains: string[] | null) => setKept(domains === null ? null : { id: suggestion.id, domains }),
+    [suggestion.id],
+  );
+  const shown =
+    kept !== null && kept.id === suggestion.id
+      ? { ...suggestion, domains: kept.domains }
+      : suggestion;
+  return [shown, onKeptDomains];
+}
+
 /** The banner: what the approvals were, what the rule would do, who
  *  approved, and its actions. */
 export function RuleSuggestionBanner({
@@ -294,7 +439,8 @@ export function RuleSuggestionBanner({
   const t = useT();
   const { lang } = useLang();
   const headingId = useId();
-  const words = suggestionText(suggestion, t, lang === "de" ? "de" : "en");
+  const [shown, onKeptDomains] = useKeptDomains(suggestion);
+  const words = suggestionText(shown, t, lang === "de" ? "de" : "en");
   return (
     <section
       aria-labelledby={headingId}
@@ -315,6 +461,7 @@ export function RuleSuggestionBanner({
         suggestion={suggestion}
         blocked={blocked}
         onOutcome={onOutcome}
+        onKeptDomains={onKeptDomains}
       />
     </section>
   );
@@ -337,7 +484,8 @@ export function ApprovalRuleSuggestion({
 }) {
   const t = useT();
   const { lang } = useLang();
-  const words = suggestionText(suggestion, t, lang === "de" ? "de" : "en");
+  const [shown, onKeptDomains] = useKeptDomains(suggestion);
+  const words = suggestionText(shown, t, lang === "de" ? "de" : "en");
   // The heading names the group for screen readers only; what is seen is
   // what was approved, then the proposal.
   return (
@@ -358,6 +506,7 @@ export function ApprovalRuleSuggestion({
         agentId={agentId}
         suggestion={suggestion}
         compact
+        onKeptDomains={onKeptDomains}
       />
     </div>
   );

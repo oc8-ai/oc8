@@ -42,3 +42,45 @@ def test_suggestion_words_keep_decimals() -> None:
     )
     assert out["de"].startswith("Künftig bis 1,5 ")
     assert out["en"].startswith("From now on on its own up to 1.5,")
+
+
+def test_suggestion_words_domains() -> None:
+    assert suggestion_words(
+        pattern="domains",
+        change="new_rule",
+        bound=None,
+        old_bound=None,
+        value_kind="number",
+        domains=["kunde.de", "partner.de"],
+    ) == {
+        "de": "Künftig an @kunde.de und @partner.de selbstständig, an alle anderen mit Freigabe",
+        "en": "From now on on its own to @kunde.de and @partner.de, to everyone else with approval",
+    }
+
+
+def test_suggestion_words_one_domain() -> None:
+    out = suggestion_words(
+        pattern="domains",
+        change="new_rule",
+        bound=None,
+        old_bound=None,
+        value_kind="number",
+        domains=["partner.de"],
+    )
+    assert out == {
+        "de": "Künftig an @partner.de selbstständig, an alle anderen mit Freigabe",
+        "en": "From now on on its own to @partner.de, to everyone else with approval",
+    }
+
+
+def test_suggestion_words_three_domains() -> None:
+    out = suggestion_words(
+        pattern="domains",
+        change="new_rule",
+        bound=None,
+        old_bound=None,
+        value_kind="number",
+        domains=["a.de", "b.de", "c.de"],
+    )
+    assert out["de"].startswith("Künftig an @a.de, @b.de und @c.de selbstständig")
+    assert out["en"].startswith("From now on on its own to @a.de, @b.de and @c.de,")

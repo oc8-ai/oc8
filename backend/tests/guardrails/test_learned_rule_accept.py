@@ -6,10 +6,12 @@ not come back."""
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import func, select
@@ -33,16 +35,20 @@ from oc8.guardrails.learned_rule import (
 from oc8.guardrails.model import parse_guardrails, rule_hash
 from oc8.guardrails.validate import RuleRefused
 from oc8.learning import rule_suggestions
+from oc8.learning.rule_patterns import Evidence, Proposal
 from oc8.notifications import delivery, service
 from tests.conftest import AppSessionFactory
 from tests.learning.helpers import Jobs
 from tests.learning.rule_fixtures import (
     Office,
     actor,
+    configure,
     held_card,
     held_run,
+    mail_capa,
     office,
     rule_set,
+    to_domains,
     warm_listing,
 )
 
@@ -457,10 +463,10 @@ async def test_a_tool_that_now_deletes_makes_the_suggestion_stale(
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
     row = await _open_one(app_session, o)
 
-    async def _yes(*_: Any, **__: Any) -> bool:
-        return True
+    async def _deletes(*_: Any, **__: Any) -> str:
+        return "deletes"
 
-    monkeypatch.setattr(learned_rule, "deletes_or_irreversible", _yes)
+    monkeypatch.setattr(learned_rule, "tool_harm", _deletes)
     assert await _refused(app_session, o, row) == "stale"
     assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
     assert await _stored(app_session, o) == rule_set()
@@ -1076,17 +1082,341 @@ async def test_an_outward_suggestion_with_a_cold_listing_is_stale(
 async def test_an_outward_suggestion_whose_tool_now_hints_destructive_is_stale(
     app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Warm, the listing shows the `destructiveHint` (`deletes_or_irreversible`)."""
+    """Warm, the listing shows the `destructiveHint` (`tool_harm`)."""
     o, row = await _open_outward(app_session, _jobs, monkeypatch)
     warm_listing(monkeypatch, "mail_send", annotations={"destructiveHint": True})
-    seen: list[bool] = []
-    from oc8.guardrails.catalog import deletes_or_irreversible as real
+    seen: list[str] = []
+    from oc8.guardrails.catalog import tool_harm as real
 
-    async def _spy(*args: Any, **kwargs: Any) -> bool:
+    async def _spy(*args: Any, **kwargs: Any) -> str:
         seen.append(await real(*args, **kwargs))
         return seen[-1]
 
-    monkeypatch.setattr(learned_rule, "deletes_or_irreversible", _spy)
+    monkeypatch.setattr(learned_rule, "tool_harm", _spy)
     assert await _refused(app_session, o, row, outward_acknowledged=True) == "stale"
-    assert seen == [True]
+    assert seen == ["deletes"]
     assert await _stored(app_session, o) == rule_set()
+
+
+# -- pattern 3: a domains suggestion -------------------------------------------------
+
+#: What the capa declares for `mail_send` (`rule_fixtures.mail_capa`).
+_DECLARED: dict[str, tuple[str, ...]] = {"mail_send": ("to", "cc", "bcc")}
+
+
+async def _open_domains(
+    app_session: AppSessionFactory,
+    jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tool: str = "mail_draft",
+    tier: str = "write",
+    irreversible: bool = False,
+) -> tuple[Office, m.RuleSuggestion]:
+    """A domains suggestion for kunde.de and partner.de: on `mail_draft`
+    (write), or on `mail_send` (outward), sending irreversibly if told."""
+    warm_listing(monkeypatch, tool)
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    if irreversible:
+        await configure(app_session, o, irreversible_tools=[tool])
+    await _approve(
+        app_session, o, jobs, 5, tool=tool, tier=tier, **to_domains("kunde.de", "partner.de")
+    )
+    row = await _open_one(app_session, o)
+    assert row.pattern == "domains"
+    assert row.proposal["domains"] == ["kunde.de", "partner.de"]
+    assert row.proposal["irreversible_send"] is irreversible
+    return o, row
+
+
+async def test_accepting_a_domains_suggestion_writes_the_learned_rule(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    accepted = await _accept(app_session, o, row, may_publish=True)
+    rule = accepted.rule
+    assert rule.id == learned_rule_id(rule_suggestions.suggestion_key(row))
+    assert rule.state is None and rule.origin == "learned" and rule.accepted
+    [cond] = rule.conditions
+    assert (cond.field.source, cond.op, cond.then) == ("recipients", "all_in_domains", "auto")
+    assert cond.value == ["kunde.de", "partner.de"]
+    assert rule.scope.kind == "write"
+    assert accepted.published is True and accepted.bound_change is None
+    assert rule.risk_acknowledged is False
+    [done] = await _suggestions(app_session, o)
+    assert (done.state, done.published) == ("accepted", True)
+    assert done.proposal["removed"] == []
+
+
+async def test_an_outward_domains_accept_needs_the_tick(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch, tool="mail_send", tier="outward")
+    assert await _refused(app_session, o, row) == "outward_not_acknowledged"
+    accepted = await _accept(app_session, o, row, outward_acknowledged=True)
+    assert accepted.rule.scope.kind == "outward"
+    assert accepted.rule.risk_acknowledged is False
+
+
+async def test_an_irreversible_send_accept_needs_the_stronger_acknowledgement(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(
+        app_session, _jobs, monkeypatch, tool="mail_send", tier="outward", irreversible=True
+    )
+    for kwargs in ({}, {"outward_acknowledged": True}):
+        assert await _refused(app_session, o, row, **kwargs) == "irreversible_not_acknowledged"
+    assert await _stored(app_session, o) == rule_set()
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+async def test_an_irreversible_send_accept_stores_risk_acknowledged(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(
+        app_session, _jobs, monkeypatch, tool="mail_send", tier="outward", irreversible=True
+    )
+    # The stronger acknowledgement replaces the outward tick.
+    accepted = await _accept(app_session, o, row, may_publish=True, irreversible_acknowledged=True)
+    assert accepted.rule.risk_acknowledged is True
+    assert accepted.published is True
+    stored = parse_guardrails(await _stored(app_session, o), strict=False)
+    assert [r.risk_acknowledged for r in stored.rules] == [True]
+
+
+async def _decide_send(
+    app_session: AppSessionFactory, o: Office, arguments: dict[str, Any], tier: str = "outward"
+) -> Any:
+    """The B gate on `mail_send` under the agent's stored rules, each checked."""
+    from oc8.agent.harness.stages.b_authorize import _rules_decision
+    from oc8.guardrails.model import GuardrailRule, RuleStatus
+    from oc8.guardrails.runtime import context_from
+    from oc8.modelrouter import ToolCall
+
+    async with app_session(o.tenant) as db:
+        agent = await _agent(db, o)
+        payload = {
+            "guardrails": dict(agent.guardrails or {}),
+            "narrowing": dict(agent.narrowing or {}),
+            "definition": {},
+        }
+    statuses = {
+        r["id"]: RuleStatus(
+            rule_hash=rule_hash(GuardrailRule.model_validate(r)), check="checkable", detail={}
+        )
+        for r in payload["guardrails"]["rules"]
+    }
+    ctx = context_from(payload=payload, frame={}, statuses=statuses, agent_threshold_eur=None)
+    return _rules_decision(
+        ToolCall(id="c1", name="mail_send", arguments=arguments),
+        guardrails=ctx,
+        connection_key="email",
+        tier=cast(Any, tier),
+        right="modify",
+        input_schema={"type": "object", "properties": {"to": {"type": "string"}}},
+        skill_thresholds=(),
+        value_spec=None,
+        guardrail_attribute_specs=(),
+        recipient_fields=_DECLARED,
+    )
+
+
+async def _accepted_irreversible(
+    app_session: AppSessionFactory, jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> Office:
+    o, row = await _open_domains(
+        app_session, jobs, monkeypatch, tool="mail_send", tier="outward", irreversible=True
+    )
+    await _accept(app_session, o, row, may_publish=True, irreversible_acknowledged=True)
+    return o
+
+
+async def test_the_accepted_irreversible_send_rule_runs_inside_its_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.authz.pdp import Effect
+
+    o = await _accepted_irreversible(app_session, _jobs, monkeypatch)
+    # The call is tiered outward: outward ranks above irreversible
+    # (`classify_tier`), so the kind "outward" scope applies (ruling P2).
+    d = await _decide_send(app_session, o, {"to": "a@partner.de"})
+    assert d.effect is Effect.ALLOW
+    # A call the `outward_skip_spec` skips is tiered irreversible: the kind
+    # "outward" scope does not apply, so the exception widens nothing beyond
+    # sending.
+    d = await _decide_send(app_session, o, {"to": "a@partner.de"}, tier="irreversible")
+    assert d.effect is Effect.REQUIRE_APPROVAL
+
+
+async def test_the_accepted_irreversible_send_rule_holds_other_recipients(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.authz.pdp import Effect
+
+    o = await _accepted_irreversible(app_session, _jobs, monkeypatch)
+    for args in ({"to": "a@evil.de"}, {"to": "a@partner.de", "cc": "b@evil.de"}):
+        assert (await _decide_send(app_session, o, args)).effect is Effect.REQUIRE_APPROVAL, args
+
+
+async def test_an_irreversible_send_row_turned_deleting_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(
+        app_session, _jobs, monkeypatch, tool="mail_send", tier="outward", irreversible=True
+    )
+    await configure(app_session, o, destructive_tools=["mail_delete", "mail_send"])
+    assert await _refused(app_session, o, row, irreversible_acknowledged=True) == "stale"
+    [gone] = await _suggestions(app_session, o)
+    assert gone.state == "superseded"
+    assert await _stored(app_session, o) == rule_set()
+
+
+async def test_a_domains_row_whose_tool_no_longer_sends_irreversibly_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored class is the one the person was shown: a changed class
+    supersedes the row, in either direction."""
+    o, row = await _open_domains(
+        app_session, _jobs, monkeypatch, tool="mail_send", tier="outward", irreversible=True
+    )
+    await configure(app_session, o, irreversible_tools=None)
+    assert await _refused(app_session, o, row, outward_acknowledged=True) == "stale"
+    o, row = await _open_domains(app_session, _jobs, monkeypatch, tool="mail_send", tier="outward")
+    await configure(app_session, o, irreversible_tools=["mail_send"])
+    assert await _refused(app_session, o, row, irreversible_acknowledged=True) == "stale"
+
+
+async def test_domains_change_may_only_remove(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    for domains in (["evil.de"], [], ["partner.de", "evil.de"], ["not a domain"], [None]):
+        assert await _refused(app_session, o, row, domains=domains) == "domains_invalid", domains
+    assert await _stored(app_session, o) == rule_set()
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+async def test_domains_change_keeps_the_rest(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    accepted = await _accept(app_session, o, row, may_publish=True, domains=["@Partner.de"])
+    assert accepted.rule.conditions[0].value == ["partner.de"]
+    [done] = await _suggestions(app_session, o)
+    assert done.state == "accepted"
+    assert done.proposal["removed"] == ["kunde.de"]
+    assert done.proposal["domains"] == ["kunde.de", "partner.de"]
+
+
+async def test_removed_domains_are_never_proposed_again(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    await _accept(app_session, o, row, may_publish=True, domains=["partner.de"])
+    async with app_session(o.tenant) as db:
+        # The runs are pinned to the version the accept published.
+        o.agent = await _agent(db, o)
+    await _approve(app_session, o, _jobs, 5, **to_domains("kunde.de"))
+    later = [s for s in await _suggestions(app_session, o) if s.id != row.id]
+    assert [s for s in later if "kunde.de" in (s.proposal.get("domains") or [])] == []
+    # The count itself works: a new domain is still proposed, with the
+    # accepted one kept (the union), and never the removed one.
+    await _approve(app_session, o, _jobs, 5, **to_domains("neu.de"))
+    again = await _open_one(app_session, o)
+    assert again.proposal["domains"] == ["neu.de", "partner.de"]
+
+
+async def test_an_accept_that_changes_nothing_is_refused(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    await _accept(app_session, o, row, may_publish=True, domains=["partner.de"])
+    async with app_session(o.tenant) as db:
+        o.agent = await _agent(db, o)
+    await _approve(app_session, o, _jobs, 5, **to_domains("neu.de"))
+    union = await _open_one(app_session, o)
+    stored = await _stored(app_session, o)
+    # Removing the only new domain keeps exactly the published rule.
+    assert await _refused(app_session, o, union, domains=["partner.de"]) == "domains_invalid"
+    assert await _stored(app_session, o) == stored
+    assert (await _open_one(app_session, o)).id == union.id
+
+
+async def test_a_bound_on_a_domains_row_is_not_allowed(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    assert await _refused(app_session, o, row, bound=Decimal(5)) == "bound_not_allowed"
+
+
+async def test_domains_on_an_up_to_row_are_not_allowed(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 3)
+    row = await _open_one(app_session, o)
+    assert row.pattern == "up_to"
+    assert await _refused(app_session, o, row, domains=["kunde.de"]) == "domains_not_allowed"
+
+
+async def test_accept_refuses_a_domains_row_over_another_learned_pattern(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    key = rule_suggestions.suggestion_key(row)
+    up_to = Proposal(
+        "up_to",
+        Decimal(1900),
+        {"source": "capa", "key": "value_eur"},
+        None,
+        Evidence(5, 0, None, None, {}),
+    )
+    rule = learned_rule.learned_rule(key, up_to).model_dump(mode="json", exclude_defaults=True)
+    # In the working copy only: the published marker (the row's) is unchanged.
+    async with app_session(o.tenant) as db:
+        agent = await _agent(db, o)
+        agent.guardrails = rule_set(rule)
+    assert await _refused(app_session, o, row) == "rule_exists"
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+async def test_the_accept_audit_names_domains_only(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    await _accept(app_session, o, row, domains=["partner.de"])
+    [audit] = await _events(app_session, o, AUDIT_ACCEPTED)
+    assert audit.resource["domains"] == {
+        "suggested": ["kunde.de", "partner.de"],
+        "after": ["partner.de"],
+    }
+    assert audit.resource["bound"] == {"suggested": None, "before": None, "after": None}
+    assert not re.search(r"[^\s\"'@]@", json.dumps(audit.resource))
+
+
+async def test_a_person_who_may_only_approve_cannot_accept_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    async with app_session(o.tenant) as db:
+        with pytest.raises(NotEligible):
+            await accept_suggestion(
+                db,
+                suggestion_id=row.id,
+                agent=await _agent(db, o),
+                member_id=o.approver,
+                token_role="member",
+                domains=["partner.de"],
+            )
+    assert await _stored(app_session, o) == rule_set()
+    assert (await _open_one(app_session, o)).id == row.id
+
+
+def test_the_irreversible_acknowledgement_copy() -> None:
+    assert learned_rule.IRREVERSIBLE_ACKNOWLEDGEMENT == {
+        "de": "Der Agent schickt E-Mails an diese Domains dann ohne Rückfrage — das kann nicht "
+        "zurückgeholt werden.",
+        "en": "The agent will then send mail to these domains without asking — this can't be "
+        "undone.",
+    }

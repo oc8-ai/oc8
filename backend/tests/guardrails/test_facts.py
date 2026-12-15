@@ -279,3 +279,122 @@ def test_own_actions_are_unknown_unless_computed() -> None:
     assert got.own_actions is None
     assert CallFacts("odoo", "call_method", "write", "modify", {}).own_actions is None
     assert _odoo({"model": "sale.order"}, own_actions=[]).own_actions == frozenset()
+
+
+# --- every recipient of the call --------------------------------------------
+
+RECIPIENTS = FieldRef(source="recipients")
+SEND = ("to", "cc", "bcc")
+
+
+def recipients_of(arguments: dict[str, Any], fields: tuple[str, ...] | None = SEND) -> FieldValue:
+    f = call_facts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        arguments=arguments,
+        input_schema=SCHEMA,
+        value_spec=None,
+        attribute_specs=(),
+        refs=[RECIPIENTS],
+        recipient_fields=fields,
+    )
+    return value(f, RECIPIENTS)
+
+
+def test_field_key_of_the_recipients() -> None:
+    assert field_key(RECIPIENTS) == ("recipients", "")
+
+
+def test_field_key_of_an_unshaped_ref_is_doubt_never_an_assert() -> None:
+    """A ref that bypassed validation still gets a key of its own: it never
+    takes another field's value and resolves to doubt."""
+    broken = FieldRef.model_construct(source="record", check_path=None)
+    assert field_key(broken) == ("unknown", "record")
+    f = facts([broken], {"to": "a@x.de"})
+    assert f.values[("unknown", "record")] == FieldValue(True, False, None)
+
+
+def test_call_facts_always_reads_the_recipients() -> None:
+    f = facts([], {"to": "a@x.de"})
+    assert f.recipients is not None
+    assert f.recipients.domains == {"x.de"}
+    assert f.recipient_fields is None
+    assert facts([], {"subject": "hi"}).recipients is None
+
+
+def test_the_recipients_field_value_is_the_sorted_domains() -> None:
+    args = {"to": "Anna <a@Partner.de>, b@kunde.de", "cc": ["c@partner.de"]}
+    assert recipients_of(args) == FieldValue(True, True, ["kunde.de", "partner.de"])
+
+
+def test_unclear_recipients_are_doubt() -> None:
+    for args in (
+        {"to": "a+tag@x.de"},
+        {"to": "not an address"},
+        {"to": 5},
+        {"to": ""},
+        {"subject": "no recipient"},
+        {"to": "a@x.de", "message": {"ccRecipients": ["b@y.de"]}},
+        {"to": "a@x.de", "replyTo": "b@y.de"},
+    ):
+        assert recipients_of(args) == FieldValue(True, False, None), args
+
+
+def test_arguments_deeper_than_the_bound_are_doubt() -> None:
+    deep: dict[str, Any] = {"leaf": "x"}
+    for _ in range(12):
+        deep = {"n": deep}
+    assert recipients_of({"to": "a@x.de", "body": deep}) == FieldValue(True, False, None)
+
+
+def test_an_undeclared_tool_is_doubt() -> None:
+    """Without the capa's declared paths no reading is trusted: doubt, so
+    a loosening domain condition never loosens and a tightening one holds,
+    whatever the schema says."""
+    for schema in (SCHEMA, {"type": "object", "properties": {"subject": {}}}, None):
+        f = call_facts(
+            connection="mail",
+            tool="mail_send",
+            tier="outward",
+            right="modify",
+            arguments={"to": "a@x.de"},
+            input_schema=schema,
+            value_spec=None,
+            attribute_specs=(),
+            refs=[RECIPIENTS],
+        )
+        assert value(f, RECIPIENTS) == FieldValue(True, False, None), schema
+
+
+def test_a_tool_declared_without_recipients_does_not_apply() -> None:
+    assert recipients_of({"query": "from:x@evil.de"}, ()) == FieldValue(False, False, None)
+
+
+def test_recipients_carry_domains_only() -> None:
+    f = facts([RECIPIENTS], {"to": "Anna Beispiel <anna@partner.de>", "subject": "Geheim"})
+    dumped = repr(f)
+    assert "anna" not in dumped.lower() and "Geheim" not in dumped
+
+
+def test_an_undeclared_read_does_not_apply() -> None:
+    """A read reaches nobody; anything that can send (an unclassified tool
+    resolves to a write) stays doubt when undeclared."""
+    for right, expected in (
+        ("read", FieldValue(False, False, None)),
+        ("modify", FieldValue(True, False, None)),
+        ("write", FieldValue(True, False, None)),
+    ):
+        f = call_facts(
+            connection="mail",
+            tool="mail_search",
+            tier="read" if right == "read" else "write",
+            right=right,
+            arguments={"query": "from:x@evil.de"},
+            input_schema=None,
+            value_spec=None,
+            attribute_specs=(),
+            refs=[RECIPIENTS],
+        )
+        assert value(f, RECIPIENTS) == expected, right

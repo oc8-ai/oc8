@@ -3,8 +3,9 @@
 One `agent_rule_signal` row per decision on a held call's card: the action
 (an `ActionKey`), approved or rejected, by whom and when, the kind of hold
 (`plain` or `condition`), and the ONE value the call was compared on
-(`payload["guardrail"]["compared"]`) -- never another argument or record
-value (D1). The pattern code (`learning.rule_patterns`) reads these rows;
+(`payload["guardrail"]["compared"]`), and the recipients' domains (owner
+decision D1, `recipients_of`), never an address -- never another argument or
+record value (D1). The pattern code (`learning.rule_patterns`) reads these rows;
 nothing here suggests or applies anything.
 
 When: after the decision commits, in the background, on a session of its own
@@ -34,11 +35,17 @@ What is NOT a signal (spec "What is not a signal"), and why:
   a web host's ask -- only plain holds (`LEARNABLE_SOURCES`) and a condition
   count;
 - a call of a tool that deletes or cannot be undone, at whatever tier the
-  call was (`catalog.deletes_or_irreversible`: the config's destructive or
-  irreversible tools, or a `destructiveHint`; checked apart from the tier
-  ranking, where outward hides it), or that the runtimes can also tier so
+  call was (`catalog.tool_harm`: the config's destructive or irreversible
+  tools, or a `destructiveHint`; checked apart from the tier ranking, where
+  outward hides it), or that the runtimes can also tier so
   (`catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`): no
-  suggestion is ever made on it, and the suggestion path must refuse it too;
+  suggestion is ever made on it, and the suggestion path must refuse it too.
+  One exception (decision 4): a tool that cannot be undone because it sends
+  (`"irreversible_send"`: named in both `irreversible_tools` and
+  `outward_tools`, and not deleting) is recorded, for pattern 3 (`domains`)
+  only; the refresh keeps patterns 1 and 2 off it. The gate is the most
+  permissive one, `catalog.refuses_suggestion(..., pattern="domains")`, so a
+  tool no pattern is open to records nothing;
 - an outward call while `catalog.tool_tiers` is empty (the listing is cold or
   does not hold the tool): outward ranks above destructive, so only a warm
   listing shows whether the tool deletes (`catalog.tiers_refuse_suggestion`);
@@ -60,6 +67,15 @@ approval at 0 is no evidence for an upper bound). On a card whose message the
 person edited before approving (`edited_arguments`), the value is kept only
 for an argument no edit may change (`approval_resume.EDITABLE_KEYS`): a capa's
 or a record's value may have moved with the edit (ruling G7).
+
+The recipients' domains are the card's term (`guardrail["recipients"]`,
+written only for a tool whose capa declares its recipient fields):
+`{"domains": [...]}` when every recipient was read clear, `{"unclear": true}`
+when not -- or when the term is malformed (fail closed) -- and NULL when the
+card has none (an undeclared tool: no domain signal). The term is kept on
+every signal; which ones count (approvals of plain holds only; an unclear
+approval counts towards no domain, an unclear rejection blocks pattern 3) is
+the pattern's business (`learning.rule_patterns`).
 
 A newly recorded signal refreshes the action's suggestion in the same job,
 in a SAVEPOINT (`rule_suggestions.refresh_suggestion`): a failure there is
@@ -91,8 +107,8 @@ from oc8.guardrails.card_rule import LEARNABLE_SOURCES
 from oc8.guardrails.catalog import (
     admin_frame_of,
     admin_rule_ids,
-    deletes_or_irreversible,
-    tiers_refuse_suggestion,
+    refuses_suggestion,
+    tool_harm,
     tool_tiers,
 )
 from oc8.guardrails.learned_rule import (
@@ -103,6 +119,7 @@ from oc8.guardrails.learned_rule import (
     raise_targets,
 )
 from oc8.guardrails.model import GuardrailSet, parse_guardrails
+from oc8.guardrails.recipients import canonical_domain
 from oc8.learning import background
 from oc8.learning.rule_patterns import SIGNAL_RETENTION, Signal
 
@@ -181,6 +198,33 @@ def _compared(
     return field, value
 
 
+def recipients_of(verdict: Mapping[str, Any]) -> tuple[tuple[str, ...] | None, bool]:
+    """The card's recipients term (`verdict["recipients"]`) as `(domains,
+    unclear)`: the sorted domains and False for a well-formed
+    `{"domains": [...]}` (a non-empty list of distinct canonical domains),
+    `(None, True)` for `{"unclear": True}` or any other, malformed term
+    (fail closed), and `(None, False)` when the card has none."""
+    term = verdict.get("recipients")
+    if term is None:
+        return None, False
+    if isinstance(term, Mapping) and set(term) == {"domains"}:
+        raw = term["domains"]
+        if (
+            isinstance(raw, list)
+            and raw
+            and all(isinstance(d, str) and canonical_domain(d) == d for d in raw)
+            and len(set(raw)) == len(raw)
+        ):
+            return tuple(sorted(raw)), False
+    return None, True
+
+
+def _recipient_json(signal: Signal) -> dict[str, Any] | None:
+    if signal.domains is not None:
+        return {"domains": list(signal.domains)}
+    return {"unclear": True} if signal.unclear else None
+
+
 def _root_id(approval: m.ApprovalRequest) -> uuid.UUID:
     """The card a decision counts under: a department stage's person card,
     else the card itself (ruling G5)."""
@@ -218,6 +262,7 @@ def signal_of(
     compared = _compared(payload, verdict)
     condition = verdict.get("source") == "condition"
     rule_id = verdict.get("rule_id") if condition else None
+    domains, unclear = recipients_of(verdict)
     signal = Signal(
         decision=cast(Any, decision),
         hold="condition" if condition else "plain",
@@ -226,6 +271,8 @@ def signal_of(
         value=compared[1] if compared else None,
         value_field=compared[0] if compared else None,
         rule_id=rule_id if isinstance(rule_id, str) else None,
+        domains=domains,
+        unclear=unclear,
     )
     return key, _root_id(approval), signal
 
@@ -305,12 +352,13 @@ async def _record(
     if action_marker(pinned, key) != marker:
         return False
     tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
-    if tiers_refuse_suggestion(tiers, tier=key.tier) or await deletes_or_irreversible(
-        db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
-    ):
-        # A tool that deletes or cannot be undone is never suggested for,
-        # whatever tier this call had, so none of its calls is counted; nor
-        # an outward call while the listing is cold (it may hide a delete).
+    harm = await tool_harm(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
+    if refuses_suggestion(tiers, harm, tier=key.tier, pattern="domains"):
+        # The most permissive gate: a tool no pattern may be suggested on
+        # (it deletes, or cannot be undone without sending), whatever tier
+        # this call had, has none of its calls counted; nor an outward call
+        # while the listing is cold (it may hide a delete). An irreversible
+        # send is counted, for pattern 3 only (decision 4).
         return False
     rule_id, value, value_field = signal.rule_id, signal.value, signal.value_field
     if signal.hold == "condition":
@@ -342,6 +390,7 @@ async def _record(
             "rule_id": rule_id,
             "value_field": dict(value_field) if value_field is not None else None,
             "value": value,
+            "recipient_domains": _recipient_json(signal),
             "decided_by": signal.decided_by,
             "marker": marker,
             "decided_at": signal.decided_at,
@@ -385,6 +434,7 @@ __all__ = [
     "SIGNAL_SOURCES",
     "card_key",
     "prune_rule_signals",
+    "recipients_of",
     "record_rule_signal",
     "schedule_rule_signal",
     "signal_of",

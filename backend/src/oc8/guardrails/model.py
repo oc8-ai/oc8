@@ -12,6 +12,15 @@ arguments taken from the call, and which field of the response to compare.
 The check path is fixed when the rule is set up and is part of the rule
 hash, so editing it is a new rule version that must be tested again.
 
+A condition's field may also be every recipient of the call (`recipients`,
+read by `recipients.recipient_read`), with no path, key or check path. That
+source and the op `all_in_domains` only ever appear together: its value is
+a list of 1 to `MAX_DOMAINS` distinct canonical domains
+(`recipients.canonical_domain`: lowercase, no `@`, no trailing dot). It is
+not a rule-form op (`UI_OPS_BY_TYPE`). A release that predates it does not
+know the source or the op, so lenient parsing there drops such a rule and
+marks the set `broken`: every call then needs approval, never less.
+
 An own action (`OwnAction`, in `GuardrailSet.own_actions`) is one exact call
 signature on a generic tool: a connection, a tool and the argument values a
 call must carry. Its id is derived from that signature (`own_action_id`), so
@@ -76,6 +85,8 @@ from pydantic import (
     model_validator,
 )
 
+from oc8.guardrails.recipients import MAX_DOMAINS, canonical_domain
+
 logger = logging.getLogger(__name__)
 
 #: An entity a person names (the rule editor's picker, a retest's): a
@@ -101,13 +112,16 @@ Op = Literal[
     "before",
     "after",
     "within_days",
+    "all_in_domains",
 ]
 RuleCheck = Literal["pending", "checkable", "uncheckable"]
 
 #: Which comparisons a condition may use on a field of each type.
 OPS_BY_TYPE: dict[FieldType, frozenset[Op]] = {
     "number": frozenset({"gt", "gte", "lt", "lte", "between", "eq", "neq"}),
-    "text": frozenset({"eq", "neq", "ends_with", "contains", "one_of", "not_one_of"}),
+    "text": frozenset(
+        {"eq", "neq", "ends_with", "contains", "one_of", "not_one_of", "all_in_domains"}
+    ),
     "choice": frozenset({"eq", "neq", "one_of", "not_one_of"}),
     "date": frozenset({"before", "after", "between", "within_days"}),
     "boolean": frozenset({"eq", "neq"}),
@@ -129,7 +143,7 @@ UI_OPS_BY_TYPE: dict[FieldType, frozenset[Op]] = {
 #: Strictness order: when rules disagree, the higher rank is stricter.
 STATE_RANK: dict[State, int] = {"auto": 0, "approval": 1, "never": 2}
 
-_LIST_OPS: frozenset[Op] = frozenset({"one_of", "not_one_of"})
+_LIST_OPS: frozenset[Op] = frozenset({"one_of", "not_one_of", "all_in_domains"})
 
 
 #: A JSON scalar: what an own action's match and a check path's call guard
@@ -173,9 +187,10 @@ class CheckPath(_Strict):
 
 class FieldRef(_Strict):
     """Where a condition's value comes from: a tool argument (`path`), a
-    value a capa extracts (`key`) or a looked-up record (`check_path`)."""
+    value a capa extracts (`key`), a looked-up record (`check_path`) or
+    every recipient of the call (`recipients`, nothing else)."""
 
-    source: Literal["arg", "capa", "record"]
+    source: Literal["arg", "capa", "record", "recipients"]
     path: str | None = None
     key: str | None = None
     check_path: CheckPath | None = None
@@ -186,6 +201,8 @@ class FieldRef(_Strict):
             raise ValueError("a record field, and only a record field, has a check path")
         if self.source == "record" and (self.path is not None or self.key is not None):
             raise ValueError("a record field has no path or key")
+        if self.source == "recipients" and (self.path is not None or self.key is not None):
+            raise ValueError("a recipients field has no path or key")
         return self
 
 
@@ -201,6 +218,8 @@ class RuleCondition(_Strict):
     def _op_fits_type(self) -> RuleCondition:
         if self.op not in OPS_BY_TYPE[self.type]:
             raise ValueError(f"op {self.op!r} is not allowed for a {self.type} field")
+        if (self.field.source == "recipients") != (self.op == "all_in_domains"):
+            raise ValueError("a recipients field, and only it, compares with all_in_domains")
         if self.op == "between" and not (isinstance(self.value, list) and len(self.value) == 2):
             raise ValueError("between needs a value of exactly two bounds")
         if self.op in _LIST_OPS and not isinstance(self.value, list):
@@ -419,7 +438,19 @@ _SCALAR_FITS: dict[FieldType, Callable[[Any], bool]] = {
 }
 
 
+def is_domain_set(value: Any) -> bool:
+    """Whether `value` is an `all_in_domains` value: a list of 1 to
+    `MAX_DOMAINS` distinct strings, each already its `canonical_domain`."""
+    if not isinstance(value, list) or not 0 < len(value) <= MAX_DOMAINS:
+        return False
+    if not all(isinstance(v, str) and canonical_domain(v) == v for v in value):
+        return False
+    return len(set(value)) == len(value)
+
+
 def _value_fits(cond: RuleCondition) -> bool:
+    if cond.op == "all_in_domains":
+        return is_domain_set(cond.value)
     if cond.op == "within_days":
         return isinstance(cond.value, int) and not isinstance(cond.value, bool) and cond.value >= 0
     fits = _SCALAR_FITS[cond.type]
