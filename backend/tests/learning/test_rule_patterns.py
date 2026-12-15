@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from oc8.guardrails.recipients import MAX_DOMAINS
 from oc8.learning.rule_patterns import (
     NO_DOMAINS,
     PATTERN3_MIN_APPROVALS,
@@ -503,6 +504,14 @@ def test_no_suggestion_without_a_new_domain() -> None:
     ctx = DomainContext(accepted=frozenset({"partner.de"}))
     assert _dom(_to(5, "partner.de"), ctx) is None
     assert _dom([], ctx) is None
+
+
+def test_no_suggestion_when_the_union_would_exceed_the_domain_cap() -> None:
+    accepted = frozenset(f"a{i}.de" for i in range(MAX_DOMAINS - 1))
+    ctx = DomainContext(accepted=accepted)
+    p = _dom(_to(5, "kunde.de"), ctx)
+    assert p is not None and len(p.domains) == MAX_DOMAINS
+    assert _dom(_to(5, "kunde.de", "partner.de"), ctx) is None
 
 
 def test_an_accepted_domain_with_a_rejection_leaves_the_union() -> None:

@@ -49,6 +49,7 @@ from decimal import ROUND_FLOOR, Decimal
 from typing import Any, Final, Literal
 
 from oc8.guardrails.addresses import is_free_mail
+from oc8.guardrails.recipients import MAX_DOMAINS
 
 PATTERN1_MIN_APPROVALS: Final = 5
 PATTERN1_WINDOW: Final = dt.timedelta(days=30)
@@ -222,7 +223,8 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
     """The domains proposal, or None. Fails closed on a rejection whose
     recipients are not a clear domain set, and on a malformed signal that
     carries domains and `unclear` at once (it counts for no domain, and as a
-    rejection it blocks)."""
+    rejection it blocks), and when the union would list more than
+    `MAX_DOMAINS` domains (no condition could hold it)."""
     w3 = [s for s in signals if now - s.decided_at <= PATTERN3_WINDOW]
     rejections = [s for s in w3 if s.decision == "rejected"]
     if any(s.domains is None or s.unclear for s in rejections):
@@ -259,6 +261,9 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
         for d in ctx.accepted - rejected
         if d not in ctx.excluded and d not in ctx.declined and not is_free_mail(d)
     )
+    union = kept | set(new)
+    if len(union) > MAX_DOMAINS:
+        return None  # one condition holds at most MAX_DOMAINS: never acceptable
     used = [s for s in approved if set(s.domains or ()).intersection(new)]
     evidence = _evidence(used, [])
     return Proposal(
@@ -274,7 +279,7 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
             approvers=evidence.approvers,
             domains={d: count[d] for d in new},
         ),
-        domains=tuple(sorted(kept | set(new))),
+        domains=tuple(sorted(union)),
         accepted=tuple(sorted(kept)),
     )
 

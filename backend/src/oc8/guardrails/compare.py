@@ -349,7 +349,9 @@ def _elements(cond: RuleCondition, value: Any) -> list[Any]:
 
 
 def _in_domains(cond: RuleCondition, actual: Any, loosens: bool) -> Outcome:
-    """`all_in_domains`: the call's domains (`actual`) against the set."""
+    """`all_in_domains`: the call's domains (`actual`) against the set.
+    The call side has the same `MAX_DOMAINS` cap as the set: a call to more
+    than 50 recipient domains is not a domain set, so it counts as doubt."""
     if not is_domain_set(cond.value) or not is_domain_set(actual):
         return "doubt"
     values = frozenset(cond.value)
