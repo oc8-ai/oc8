@@ -110,6 +110,15 @@ start. Examples: "Rechnungen bis 5.000 € selbstständig, darüber fragen",
   "Alles, was löscht", …) or every action ("Alle Aktionen"). The parser or
   interpreter proposes a scope; you can change it.
 
+**Empfänger (alle)** ("Recipients (all)") is a field of mail actions whose
+capa says whom each tool reaches. "Wenn jeder Empfänger bei @a.de oder @b.de
+ist: selbstständig" lets the agent send on its own only when every address
+(to, cc, bcc), each on its own, is at exactly one of the domains; subdomains do
+not count. If oc8 cannot read an address, or finds another address in the
+call outside the message text, the call keeps asking. As a restriction ("ein
+Empfänger bei …: Freigabe") it also covers subdomains. The field is not
+offered on actions oc8 cannot read recipients for.
+
 oc8 only offers fields it can really check: fields the capa declares (such
 as the amount of an invoice) and the arguments the action takes. The model
 never reports a value; oc8 reads it from the call itself.
@@ -217,6 +226,23 @@ by itself**: it changes nothing until someone who may edit the agent clicks
   actions, a **Nie**, admin limits and doubts are never suggested away.
   After you publish a change to the rules for that action, counting starts
   again.
+- **Domains ("Empfänger"):** for a mail action, after at least 5 approvals in
+  30 days that went to the same domain, oc8 suggests "Künftig an @a.de und
+  @b.de selbstständig, an alle anderen mit Freigabe". It appears only when
+  nobody rejected a call to that domain, and only for tools that say whom
+  they reach. The agent then sends on its own when **every** recipient is at
+  one of those domains; calls to any other recipient are decided as before.
+  Subdomains (`mail.a.de`) and `+`-addresses (`name+x@a.de`) still need
+  approval. Free-mail domains and your own internal domains are never
+  suggested. **Domains ändern** ("Change domains") can only remove domains;
+  a removed or declined domain does not come back.
+- **Mail that cannot be undone:** on a mail tool that cannot be undone
+  (irreversible send) domain suggestions are still offered, but you confirm a
+  stronger tick, **Der Agent schickt E-Mails an diese Domains dann ohne
+  Rückfrage — das kann nicht zurückgeholt werden.**, and the rule then
+  carries the risk acknowledgement. "Immer erlauben" and "bis X" are never
+  offered on such tools, and nothing is ever suggested for a tool that
+  deletes.
 - **Where it appears:** as a banner **💡 Vorschlag aus deinen Freigaben** in
   **Was darf er?** on the agent's page, and on the approval card (in the
   chat and in the approvals inbox) right after a decision, in place of

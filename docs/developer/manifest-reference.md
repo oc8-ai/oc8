@@ -87,6 +87,31 @@ reach outside the tenant and which ones are read vs. write vs. send — see
 [Architecture Overview](architecture-overview.md#how-a-capas-tools-get-called-during-a-real-run)
 for how core reads these at call time.
 
+### `recipient_fields`: which arguments carry an address
+
+A connection that can reach people (mail, calendar invitations) declares, per
+tool, every argument that can carry an address, so that core can govern by
+recipient domain (see "The recipients field" in
+[Guardrails and Permissions](guardrails-and-permissions.md)):
+
+```toml
+[connections.config.recipient_fields]
+mail_search = []                      # reaches nobody
+mail_send = ["to", "cc", "bcc"]
+calendar_create_event = ["attendees.email"]   # dotted, maps over lists
+```
+
+- A path is dotted and maps over lists. Name **every** argument that can
+  carry an address; any other address-like string outside free text (`body`,
+  `content`, `text`, `html`, `message`, `subject`, `note`) leaves a call in
+  doubt, so it is held rather than run on its own.
+- `[]` says the tool reaches nobody. A tool left out is **undeclared**: no
+  domain rule or suggestion is offered on it, a rule that would let it run on
+  its own for given domains never does, and a rule that tightens by recipient
+  holds it (unless it is a read).
+- A malformed table is ignored as a whole (logged), which leaves every tool
+  undeclared. Changing the table is a capa version bump.
+
 ### Files in and out of a tool
 
 A tool never pushes file bytes through the model. Core moves them as files
