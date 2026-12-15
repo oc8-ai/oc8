@@ -110,6 +110,7 @@ from oc8.guardrails.model import (
     RuleStatus,
     State,
 )
+from oc8.guardrails.recipients import RECIPIENT_PATHS
 
 #: The hint on a deny of a whole address (decision 7).
 EXACT_ADDRESS_DENY = "exact_address_deny"
@@ -229,10 +230,6 @@ _AUTO_WORDS = re.compile(
     _I,
 )
 
-#: The arg fields that carry recipients; an allow-list needs exactly one.
-_RECIPIENT_PATHS: frozenset[str] = frozenset(
-    {"to", "recipient", "recipients", "email", "cc", "bcc"}
-)
 _RECIPIENT_DOMAIN_KEY = "recipient_domain"
 
 
@@ -634,7 +631,7 @@ def _recipient_fields(fields: Sequence[FieldOption]) -> list[FieldOption] | None
     for f in fields:
         if f.ref.source == "capa" and f.ref.key == _RECIPIENT_DOMAIN_KEY:
             return None
-        if f.ref.source == "arg" and (f.ref.path or "").lower() in _RECIPIENT_PATHS:
+        if f.ref.source == "arg" and (f.ref.path or "").lower() in RECIPIENT_PATHS:
             if f.type != "text":
                 return None
             out.append(f)
