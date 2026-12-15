@@ -183,3 +183,89 @@ async def propose_as_admin(
         operations=invoice_checker_ops(office) if ops is None else ops,
         now=now or dt.datetime.now(tz=dt.UTC),
     )
+
+
+async def copilot_run(
+    db: AsyncSession,
+    office: BuilderOffice,
+    *,
+    seat: Seat | None = None,
+    role: str = "org_admin",
+    **ctx: Any,
+) -> tuple[m.AgentRun, m.Task]:
+    """A running web-chat turn of the Copilot for `seat` (the admin by
+    default) with its token role; `ctx` overrides the run context."""
+    seat = seat or office.admin
+    run = m.AgentRun(
+        tenant_id=office.tenant,
+        agent_id=office.assistant_id,
+        source="chat",
+        state="running",
+        task_id=seat.task_id,
+        context={
+            "chat_session_id": str(seat.session_id),
+            "door": "web",
+            "originating_operator": seat.subject,
+            "operator_role": role,
+            "task": "Baue mir einen Angebotsprozess",
+            **ctx,
+        },
+    )
+    db.add(run)
+    await db.flush()
+    task = await db.get(m.Task, seat.task_id)
+    assert task is not None
+    return run, task
+
+
+def flow_spec(office: BuilderOffice, *stages: dict[str, Any]) -> dict[str, Any]:
+    """A flow spec started from the office's own department."""
+    return {
+        "id": f"angebote-{uuid.uuid4().hex[:8]}",
+        "version": "1.0.0",
+        "trigger": {"event": "deal.opened", "from_department_id": str(office.department_id)},
+        "stages": list(stages),
+    }
+
+
+def flow_agent_stage(stage_id: str, agent_ref: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": stage_id,
+        "kind": "agent",
+        "agent": {
+            "agent_id": agent_ref,
+            "instruction": "Bearbeite {{customer}}",
+            "result_fields": [{"name": "total", "type": "number"}],
+        },
+        **extra,
+    }
+
+
+def one_agent_solution(office: BuilderOffice, spec: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A propose_solution payload: one new agent in the office's department
+    and a flow that runs it (or `spec`)."""
+    return {
+        "summary": "Angebote aus Anfragen",
+        "rationale": "Ein neuer Agent schreibt Angebote; ein Flow startet ihn.",
+        "agents": [
+            {
+                "key": "quoter",
+                "department": str(office.department_id),
+                "operations": [
+                    {
+                        "type": "agent.create",
+                        "ref": "$new",
+                        "name": "Angebotsschreiber",
+                        "roleTitle": "Angebote",
+                        "mission": "Schreibt Angebote aus neuen Anfragen.",
+                    },
+                    {
+                        "type": "agent.model.switch",
+                        "agentRef": "$new",
+                        "modelConfigId": str(office.model_id),
+                    },
+                ],
+            }
+        ],
+        "flow": {"spec": spec or flow_spec(office, flow_agent_stage("quote", "new:quoter"))},
+    }

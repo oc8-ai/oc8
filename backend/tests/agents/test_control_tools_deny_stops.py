@@ -193,15 +193,17 @@ async def _live(
     if tool == "propose_solution":
         # The Copilot in its owner's web chat in Agent mode, and a solution of
         # one new agent the owner may create: ALLOWed, a card really goes up.
-        from tests.copilot.builder_helpers import builder_office
-        from tests.copilot.test_solution_tools import _run as solution_run
-        from tests.copilot.test_solution_tools import _solution
+        from tests.copilot.builder_helpers import (
+            builder_office,
+            copilot_run,
+            one_agent_solution,
+        )
 
         builder = await builder_office(db, tenant)
-        solution_run_row, solution_task = await solution_run(db, builder, chat_mode="agent")
+        solution_run_row, solution_task = await copilot_run(db, builder, chat_mode="agent")
         copilot = await db.get(m.Agent, builder.assistant_id)
         assert copilot is not None
-        return copilot, solution_task, solution_run_row.id, _solution(builder)
+        return copilot, solution_task, solution_run_row.id, one_agent_solution(builder)
 
     if tool == "propose_board":
         # The Copilot in its owner's web chat in Agent mode, and a real agent

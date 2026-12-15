@@ -28,8 +28,14 @@ from oc8.copilot.models import CopilotProposal
 from oc8.edition.tools import CORE_PART_TYPES, clean_parts
 from oc8.modelrouter import NeutralTool, ToolCall
 from tests.conftest import AppSessionFactory
-from tests.copilot.builder_helpers import BuilderOffice, builder_office
-from tests.copilot.helpers import Seat
+from tests.copilot.builder_helpers import (
+    BuilderOffice,
+    builder_office,
+    copilot_run,
+    flow_agent_stage,
+    flow_spec,
+    one_agent_solution,
+)
 from tests.guardrails.runtime_helpers import guardrails_for
 
 COMMON: dict[str, Any] = {"assigned_skills": [], "active_skills": [], "mcp_tools": []}
@@ -160,32 +166,6 @@ def test_the_propose_solution_description_explains_refs_and_limits() -> None:
 # -- Dispatch --------------------------------------------------------------------
 
 
-async def _run(
-    db: Any, office: BuilderOffice, *, seat: Seat | None = None, role: str = "org_admin", **ctx: Any
-) -> tuple[m.AgentRun, m.Task]:
-    seat = seat or office.admin
-    run = m.AgentRun(
-        tenant_id=office.tenant,
-        agent_id=office.assistant_id,
-        source="chat",
-        state="running",
-        task_id=seat.task_id,
-        context={
-            "chat_session_id": str(seat.session_id),
-            "door": "web",
-            "originating_operator": seat.subject,
-            "operator_role": role,
-            "task": "Baue mir einen Angebotsprozess",
-            **ctx,
-        },
-    )
-    db.add(run)
-    await db.flush()
-    task = await db.get(m.Task, seat.task_id)
-    assert task is not None
-    return run, task
-
-
 async def _call(
     db: Any,
     office: BuilderOffice,
@@ -217,57 +197,6 @@ async def _agent(db: Any, office: BuilderOffice, name: str, department: uuid.UUI
     return agent
 
 
-def _agent_stage(stage_id: str, agent_ref: str, **extra: Any) -> dict[str, Any]:
-    return {
-        "id": stage_id,
-        "kind": "agent",
-        "agent": {
-            "agent_id": agent_ref,
-            "instruction": "Bearbeite {{customer}}",
-            "result_fields": [{"name": "total", "type": "number"}],
-        },
-        **extra,
-    }
-
-
-def _spec(office: BuilderOffice, *stages: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": f"angebote-{uuid.uuid4().hex[:8]}",
-        "version": "1.0.0",
-        "trigger": {"event": "deal.opened", "from_department_id": str(office.department_id)},
-        "stages": list(stages),
-    }
-
-
-def _solution(office: BuilderOffice, spec: dict[str, Any] | None = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "summary": "Angebote aus Anfragen",
-        "rationale": "Ein neuer Agent schreibt Angebote; ein Flow startet ihn.",
-        "agents": [
-            {
-                "key": "quoter",
-                "department": str(office.department_id),
-                "operations": [
-                    {
-                        "type": "agent.create",
-                        "ref": "$new",
-                        "name": "Angebotsschreiber",
-                        "roleTitle": "Angebote",
-                        "mission": "Schreibt Angebote aus neuen Anfragen.",
-                    },
-                    {
-                        "type": "agent.model.switch",
-                        "agentRef": "$new",
-                        "modelConfigId": str(office.model_id),
-                    },
-                ],
-            }
-        ],
-    }
-    payload["flow"] = {"spec": spec or _spec(office, _agent_stage("quote", "new:quoter"))}
-    return payload
-
-
 async def _proposals(db: Any) -> list[CopilotProposal]:
     return list((await db.execute(select(CopilotProposal))).scalars().all())
 
@@ -280,10 +209,10 @@ async def test_each_tool_is_refused_on_a_messenger_turn(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent", door="telegram")
-        args = {"spec": _spec(office)} if tool == "check_flow" else {}
+        run, task = await copilot_run(db, office, chat_mode="agent", door="telegram")
+        args = {"spec": flow_spec(office)} if tool == "check_flow" else {}
         if tool == "propose_solution":
-            args = _solution(office)
+            args = one_agent_solution(office)
         outcome = await _call(db, office, run, task, tool, **args)
         assert outcome.output.startswith("ERROR"), outcome.output
         assert await _proposals(db) == []
@@ -297,10 +226,10 @@ async def test_each_tool_acts_only_for_the_sessions_own_member(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent", originating_operator="lead")
-        args = _solution(office) if tool == "propose_solution" else {}
+        run, task = await copilot_run(db, office, chat_mode="agent", originating_operator="lead")
+        args = one_agent_solution(office) if tool == "propose_solution" else {}
         if tool == "check_flow":
-            args = {"spec": _spec(office)}
+            args = {"spec": flow_spec(office)}
         outcome = await _call(db, office, run, task, tool, **args)
         assert outcome.output.startswith("ERROR"), outcome.output
         assert await _proposals(db) == []
@@ -312,7 +241,7 @@ async def test_each_tool_is_the_copilots_only(app_session: AppSessionFactory, to
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         plain = await _agent(db, office, "Lena", office.department_id)
         outcome = await _call(db, office, run, task, tool, agent=plain)
         assert outcome.output.startswith("ERROR"), outcome.output
@@ -327,8 +256,8 @@ async def test_each_tool_is_refused_under_summarise(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="summarise")
-        args = _solution(office) if tool == "propose_solution" else {}
+        run, task = await copilot_run(db, office, chat_mode="summarise")
+        args = one_agent_solution(office) if tool == "propose_solution" else {}
         outcome = await _call(db, office, run, task, tool, **args)
         assert outcome.output.startswith("ERROR"), outcome.output
         assert await _proposals(db) == []
@@ -343,8 +272,10 @@ async def test_propose_solution_needs_agent_mode(
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
         ctx = {"chat_mode": mode} if mode else {}
-        run, task = await _run(db, office, **ctx)
-        outcome = await _call(db, office, run, task, "propose_solution", **_solution(office))
+        run, task = await copilot_run(db, office, **ctx)
+        outcome = await _call(
+            db, office, run, task, "propose_solution", **one_agent_solution(office)
+        )
         assert outcome.output.startswith("ERROR"), outcome.output
         assert await _proposals(db) == []
 
@@ -356,8 +287,10 @@ async def test_propose_solution_puts_a_solution_card_on_the_answer(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent")
-        outcome = await _call(db, office, run, task, "propose_solution", **_solution(office))
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        outcome = await _call(
+            db, office, run, task, "propose_solution", **one_agent_solution(office)
+        )
         assert not outcome.output.startswith("ERROR"), outcome.output
         (proposal,) = await _proposals(db)
         assert proposal.kind == "solution" and proposal.created_by == "admin"
@@ -381,13 +314,15 @@ async def test_propose_solution_refuses_an_invalid_flow_and_stores_nothing(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent")
-        spec = _spec(
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        spec = flow_spec(
             office,
-            _agent_stage("a", "new:quoter", after="b.completed"),
-            _agent_stage("b", "new:quoter", after="a.completed"),
+            flow_agent_stage("a", "new:quoter", after="b.completed"),
+            flow_agent_stage("b", "new:quoter", after="a.completed"),
         )
-        outcome = await _call(db, office, run, task, "propose_solution", **_solution(office, spec))
+        outcome = await _call(
+            db, office, run, task, "propose_solution", **one_agent_solution(office, spec)
+        )
         assert outcome.output.startswith("ERROR"), outcome.output
         assert "invalid_spec" in outcome.output and "part 'flow'" in outcome.output
         assert "propose_solution again" in outcome.output
@@ -401,7 +336,7 @@ async def test_propose_solution_refuses_junk_readably(app_session: AppSessionFac
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "propose_solution", summary="x", oops=1)
         assert outcome.output.startswith("ERROR"), outcome.output
         assert "unknown_field" in outcome.output
@@ -417,8 +352,10 @@ async def test_propose_solution_works_with_the_members_own_authority(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, seat=office.employee, role="member", chat_mode="agent")
-        payload = _solution(office)
+        run, task = await copilot_run(
+            db, office, seat=office.employee, role="member", chat_mode="agent"
+        )
+        payload = one_agent_solution(office)
         payload["agents"][0]["department"] = str(office.other_department_id)
         outcome = await _call(db, office, run, task, "propose_solution", **payload)
         assert outcome.output.startswith("ERROR"), outcome.output
@@ -432,8 +369,8 @@ async def test_propose_solution_works_with_the_members_own_authority(
 async def _parity_cases(db: Any, office: BuilderOffice) -> dict[str, dict[str, Any]]:
     agent = await _agent(db, office, "Preisprüfer", office.department_id)
     return {
-        "unknown_agent": _spec(office, _agent_stage("rate", str(uuid.uuid4()))),
-        "unknown_handoff_type": _spec(
+        "unknown_agent": flow_spec(office, flow_agent_stage("rate", str(uuid.uuid4()))),
+        "unknown_handoff_type": flow_spec(
             office,
             {
                 "id": "send",
@@ -444,18 +381,18 @@ async def _parity_cases(db: Any, office: BuilderOffice) -> dict[str, dict[str, A
                 },
             },
         ),
-        "bad_condition": _spec(
+        "bad_condition": flow_spec(
             office,
-            _agent_stage("rate", str(agent.id)),
-            _agent_stage("check", str(agent.id), after="rate.completed", condition="$.x ~ 5"),
+            flow_agent_stage("rate", str(agent.id)),
+            flow_agent_stage("check", str(agent.id), after="rate.completed", condition="$.x ~ 5"),
         ),
-        "cycle": _spec(
+        "cycle": flow_spec(
             office,
-            _agent_stage("a", str(agent.id), after="b.completed"),
-            _agent_stage("b", str(agent.id), after="a.completed"),
+            flow_agent_stage("a", str(agent.id), after="b.completed"),
+            flow_agent_stage("b", str(agent.id), after="a.completed"),
         ),
-        "undeclared_new_agent": _spec(office, _agent_stage("rate", "new:ghost")),
-        "valid": _spec(office, _agent_stage("rate", str(agent.id))),
+        "undeclared_new_agent": flow_spec(office, flow_agent_stage("rate", "new:ghost")),
+        "valid": flow_spec(office, flow_agent_stage("rate", str(agent.id))),
     }
 
 
@@ -471,7 +408,7 @@ async def test_check_flow_gives_the_dry_runs_verdict(
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
         spec = (await _parity_cases(db, office))[case]
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "check_flow", spec=spec)
         member = await db.get(m.OrgMember, office.admin.member_id)
         issues = await validate_flow_spec(
@@ -492,7 +429,7 @@ async def test_check_flow_accepts_what_publishing_accepts(app_session: AppSessio
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
         spec = (await _parity_cases(db, office))["valid"]
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "check_flow", spec=spec)
         assert outcome.output.startswith("No issues"), outcome.output
 
@@ -502,8 +439,8 @@ async def test_check_flow_counts_declared_new_agents(app_session: AppSessionFact
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent")
-        spec = _spec(office, _agent_stage("quote", "new:quoter"))
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        spec = flow_spec(office, flow_agent_stage("quote", "new:quoter"))
         declared = await _call(
             db,
             office,
@@ -532,8 +469,10 @@ async def test_check_flow_uses_the_members_own_start_reach(
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
         other = await _agent(db, office, "Entwickler", office.other_department_id)
-        spec = _spec(office, _agent_stage("dev", str(other.id)))
-        run, task = await _run(db, office, seat=office.employee, role="member", chat_mode="agent")
+        spec = flow_spec(office, flow_agent_stage("dev", str(other.id)))
+        run, task = await copilot_run(
+            db, office, seat=office.employee, role="member", chat_mode="agent"
+        )
         outcome = await _call(db, office, run, task, "check_flow", spec=spec)
         assert "agent_not_startable" in outcome.output, outcome.output
 
@@ -543,11 +482,11 @@ async def test_check_flow_refuses_a_spec_that_is_no_object(app_session: AppSessi
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "check_flow", spec="stages: []")
         assert outcome.output.startswith("ERROR"), outcome.output
         bad_refs = await _call(
-            db, office, run, task, "check_flow", spec=_spec(office), newAgents=["x"]
+            db, office, run, task, "check_flow", spec=flow_spec(office), newAgents=["x"]
         )
         assert bad_refs.output.startswith("ERROR"), bad_refs.output
 
@@ -564,7 +503,7 @@ async def test_solution_options_adds_handoff_types_to_the_builders_overview(
         office = await builder_office(db, tenant)
         db.add(m.HandoffType(tenant_id=tenant, name="deal.handover", payload_schema={}))
         await db.flush()
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "solution_options")
         assert not outcome.output.startswith("ERROR"), outcome.output
         assert "Buchhaltung" in outcome.output and str(office.model_id) in outcome.output
@@ -589,7 +528,7 @@ async def test_solution_options_lists_agents_with_skills_and_whether_they_start(
         other = await _agent(db, office, "Entwickler", office.other_department_id)
         await db.flush()
 
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         admin = await _call(db, office, run, task, "solution_options", section="agents")
         assert not admin.output.startswith("ERROR"), admin.output
         line = next(row for row in admin.output.splitlines() if str(mine.id) in row)
@@ -597,7 +536,9 @@ async def test_solution_options_lists_agents_with_skills_and_whether_they_start(
         assert "starts: yes" in line
         assert str(other.id) in admin.output
 
-        run, task = await _run(db, office, seat=office.employee, role="member", chat_mode="agent")
+        run, task = await copilot_run(
+            db, office, seat=office.employee, role="member", chat_mode="agent"
+        )
         employee = await _call(db, office, run, task, "solution_options", section="agents")
         assert str(other.id) not in employee.output, "never an agent they cannot see"
 
@@ -610,7 +551,7 @@ async def test_solution_options_lists_flows_and_shows_one_flows_current_spec(
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
         agent = await _agent(db, office, "Preisprüfer", office.department_id)
-        spec = _spec(office, _agent_stage("rate", str(agent.id)))
+        spec = flow_spec(office, flow_agent_stage("rate", str(agent.id)))
         flow = m.Flow(tenant_id=tenant, name="Angebote")
         db.add(flow)
         await db.flush()
@@ -628,7 +569,7 @@ async def test_solution_options_lists_flows_and_shows_one_flows_current_spec(
         db.add(archived)
         await db.flush()
 
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         listing = await _call(db, office, run, task, "solution_options", section="flows")
         assert not listing.output.startswith("ERROR"), listing.output
         line = next(row for row in listing.output.splitlines() if str(flow.id) in row)
@@ -641,7 +582,9 @@ async def test_solution_options_lists_flows_and_shows_one_flows_current_spec(
         assert '"rate"' in one.output and str(agent.id) in one.output, one.output
         assert "1.2.0" in one.output
 
-        run, task = await _run(db, office, seat=office.employee, role="member", chat_mode="agent")
+        run, task = await copilot_run(
+            db, office, seat=office.employee, role="member", chat_mode="agent"
+        )
         hidden = await _call(db, office, run, task, "solution_options", section="flows")
         assert str(flow.id) not in hidden.output, "flows need flow:view"
 
@@ -651,6 +594,6 @@ async def test_solution_options_refuses_an_unknown_section(app_session: AppSessi
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent")
+        run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "solution_options", section="secrets")
         assert outcome.output.startswith("ERROR"), outcome.output
