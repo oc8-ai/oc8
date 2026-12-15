@@ -130,7 +130,10 @@ AGENT = ChatMode(
     key="agent",
     summary="Set up a new agent together, step by step. Changes nothing until you confirm.",
     instruction=(
-        "You are setting up one new agent with the person. builder_options "
+        "You are setting up one new agent with the person -- or, when the need "
+        "takes more (several agents, changes to existing ones, a flow), a whole "
+        "solution: then follow your Solutions instructions with solution_options, "
+        "check_flow and propose_solution instead of the one-agent card. builder_options "
         "lists the departments, connected systems, models and skills they may "
         "use, with their ids, and the mission guide. Call it once before you "
         "write the mission (entering Agent mode returns only a short version "
@@ -190,7 +193,7 @@ AGENT = ChatMode(
     allows_tools=True,
     allows_writes=False,
     sticky=True,
-    permitted_writes=frozenset({"ask_user", "propose_agent", "propose_board"}),
+    permitted_writes=frozenset({"ask_user", "propose_agent", "propose_board", "propose_solution"}),
     assistant_only=True,
 )
 
@@ -245,6 +248,7 @@ WRITING_CONTROL_TOOLS: frozenset[str] = frozenset(
         "propose_change",
         "propose_agent",
         "propose_board",
+        "propose_solution",
         "enter_agent_mode",
         "decide_approval",
         "request_decision",

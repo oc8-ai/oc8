@@ -1575,11 +1575,16 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
     builder_id = uuid_or_none(raw_builder) if raw_builder else None
     if builder_id is not None:
         reply_parts.append({"type": "agent_builder", "proposalId": str(builder_id)})
+    # The solution card: a core part, written only by the propose_solution tool.
+    raw_solution = (run.context or {}).get("solution_proposal_id")
+    solution_id = uuid_or_none(raw_solution) if raw_solution else None
+    if solution_id is not None:
+        reply_parts.append({"type": "solution", "proposalId": str(solution_id)})
     # The template card (agents as templates): a core part, written only by the
-    # find_templates tool. A builder card in the same turn wins -- the person
+    # find_templates tool. A builder or solution card in the same turn wins -- the person
     # has already moved past the suggestion -- but both are consumed.
     raw_templates = (run.context or {}).get("template_suggestion")
-    if builder_id is None:
+    if builder_id is None and solution_id is None:
         candidates = _template_candidates(raw_templates)
         if candidates:
             reply_parts.append({"type": "template_suggestion", "candidates": candidates})
@@ -1598,6 +1603,7 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
             ("suggestions", raw_suggestions),
             ("parts", raw_parts),
             ("builder_proposal_id", raw_builder),
+            ("solution_proposal_id", raw_solution),
             ("template_suggestion", raw_templates),
             (WEB_SEARCH_HITS_KEY, raw_web_hits),
         )

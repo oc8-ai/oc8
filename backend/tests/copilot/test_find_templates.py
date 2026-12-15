@@ -409,7 +409,9 @@ def test_agent_mode_allows_find_templates() -> None:
     assert "find_templates" in in_mode
     outside = _names(offered_tools(_copilot(), copilot_door="web", **COMMON))
     assert "find_templates" not in outside
-    assert AGENT.permitted_writes == frozenset({"ask_user", "propose_agent", "propose_board"})
+    assert AGENT.permitted_writes == frozenset(
+        {"ask_user", "propose_agent", "propose_board", "propose_solution"}
+    )
     assert mode_refusal(AGENT, "find_templates", tool_scopes=None) is None
     decision = _authorize(
         _copilot(),

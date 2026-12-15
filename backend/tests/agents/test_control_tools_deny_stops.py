@@ -45,6 +45,7 @@ _ARGS: dict[str, dict[str, Any]] = {
     "cancel_followup": {"followup_id": str(uuid.uuid4())},
     "offer_direct_access": {"connection": "things", "purpose": "find the quotation"},
     "propose_board": {"agentId": str(uuid.uuid4()), "title": "Kennzahlen"},
+    "propose_solution": {"summary": "Angebote aus Anfragen"},
     "board_write": {
         "board": str(uuid.uuid4()),
         "dataset": "sales",
@@ -188,6 +189,19 @@ async def _live(
             producer_run.id,
             {**_ARGS[tool], "board": str(board.id)},
         )
+
+    if tool == "propose_solution":
+        # The Copilot in its owner's web chat in Agent mode, and a solution of
+        # one new agent the owner may create: ALLOWed, a card really goes up.
+        from tests.copilot.builder_helpers import builder_office
+        from tests.copilot.test_solution_tools import _run as solution_run
+        from tests.copilot.test_solution_tools import _solution
+
+        builder = await builder_office(db, tenant)
+        solution_run_row, solution_task = await solution_run(db, builder, chat_mode="agent")
+        copilot = await db.get(m.Agent, builder.assistant_id)
+        assert copilot is not None
+        return copilot, solution_task, solution_run_row.id, _solution(builder)
 
     if tool == "propose_board":
         # The Copilot in its owner's web chat in Agent mode, and a real agent

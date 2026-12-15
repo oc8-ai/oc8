@@ -1,0 +1,392 @@
+"""Executors for the Copilot's solution tools: `solution_options`, `check_flow`
+and `propose_solution` (Copilot solution architect).
+
+`execute_builder_tool` runs the door, session and mode checks before it hands
+a call here, exactly as for the builder's own tools; everything below acts
+with the authority of the member behind the chat (`authority_for_member`),
+never the model's. Nothing here publishes or applies: `propose_solution`
+stores a card the person applies (`copilot.solutions.apply_solution`).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import uuid
+from collections.abc import Mapping
+from typing import Any, Final
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agent.control_tools import ControlOutcome
+from oc8.agents.repo import agent_runnable_in, start_reach, visible_agents
+from oc8.auth.principal import Principal
+from oc8.authz.authority import Authority, authority_for_member
+from oc8.authz.permissions import FLOW, VIEW, perm
+from oc8.authz.scope import AgentActor
+from oc8.collab.flow_validation import NEW_DEPARTMENT_PREFIX, validate_flow_spec
+from oc8.copilot.builder_tools import (
+    OPTIONS_BUDGET,
+    _Block,
+    _gather_options,
+    _matches,
+    _reads_every_agent,
+    _render,
+    _render_overview,
+    builder_options_text,
+)
+from oc8.copilot.solutions import (
+    MAX_FLOW_STAGES,
+    MAX_PAYLOAD_BYTES,
+    SolutionInvalid,
+    create_solution_proposal,
+)
+from oc8.copilot.tools import uuid_or_none
+from oc8.runtime.fencing import fence, one_line
+from oc8.runtime.run_context import merge_context
+
+TAG: Final = "solution_options"
+OVERVIEW: Final = "overview"
+AGENTS: Final = "agents"
+FLOWS: Final = "flows"
+#: builder_options' own sections, answered by it.
+BUILDER_SECTIONS: Final = ("tools", "dashboards")
+SECTIONS: Final = (OVERVIEW, AGENTS, FLOWS, *BUILDER_SECTIONS)
+
+#: How many handoff types the overview names.
+_HANDOFF_TYPES_SHOWN: Final = 30
+#: How many skills an agent line names.
+_SKILLS_SHOWN: Final = 6
+#: How many issues one answer lists; the rest are counted.
+_ISSUES_SHOWN: Final = 40
+
+_SOLUTION_HEAD: Final = (
+    "In a solution a new department is a departments part, named "
+    "newdept:<key> by its agents; a new agent is an agents part, named "
+    "new:<key> in a flow. Sections: agents (existing agents, their skills and "
+    "whether the person may start them), flows (existing flows; flowId shows "
+    "one's current spec)."
+)
+
+#: Losing the open-proposal race to a concurrent call is not the model's fault.
+_RETRY: Final = (
+    "ERROR: this conversation's solution was being changed at the same moment "
+    "(applied or replaced), so nothing was saved. Call propose_solution again "
+    "with the same arguments."
+)
+
+
+def _principal(actor: AgentActor, tenant_id: uuid.UUID, token_role: str | None) -> Principal:
+    """The member as a request of theirs would carry them (`_find_templates`'
+    shape): without a token role only an assigned role counts."""
+    return Principal(
+        subject=actor.member.subject,
+        tenant_id=tenant_id,
+        role=token_role or "",
+        kind="operator",
+        email=actor.member.email,
+    )
+
+
+# -- solution_options -------------------------------------------------------------
+
+
+async def solution_options_text(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor: AgentActor,
+    token_role: str | None,
+    section: str = OVERVIEW,
+    query: str = "",
+    flow_id: uuid.UUID | None = None,
+    budget: int = OPTIONS_BUDGET,
+) -> str:
+    """What a solution may use, fenced, at most `budget` characters (a flow's
+    whole spec excepted: it is shown whole or not at all). A superset of
+    `builder_options_text`: the same lists, plus handoff types, the agents
+    the member can see and whether they may start them, and the flows."""
+    if section in BUILDER_SECTIONS:
+        return await builder_options_text(
+            db,
+            tenant_id=tenant_id,
+            actor=actor,
+            token_role=token_role,
+            section=section,
+            query=query,
+        )
+    authority = await authority_for_member(db, actor.member, token_role=token_role)
+    query = one_line(query, 80) if query else ""
+    if section == AGENTS:
+        return await _agents_text(db, actor=actor, authority=authority, query=query, budget=budget)
+    if section == FLOWS:
+        if flow_id is not None:
+            return await _flow_text(db, tenant_id=tenant_id, authority=authority, flow_id=flow_id)
+        return await _flows_text(
+            db, tenant_id=tenant_id, authority=authority, query=query, budget=budget
+        )
+    options = await _gather_options(
+        db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
+    )
+    names = list(
+        (
+            await db.execute(
+                select(m.HandoffType.name)
+                .where(m.HandoffType.tenant_id == tenant_id)
+                .order_by(m.HandoffType.name)
+            )
+        ).scalars()
+    )
+    shown = [one_line(n, 60) for n in names if _matches(query, n)][:_HANDOFF_TYPES_SHOWN]
+    more = len(names) - len(shown)
+    handoffs = "Handoff types (handoff stages): " + (", ".join(shown) or "none registered")
+    if more > 0 and not query:
+        handoffs += f" (+{more} more)"
+    return _render_overview(options, query, budget, tag=TAG, extra=(_SOLUTION_HEAD, handoffs))
+
+
+async def _agents_text(
+    db: AsyncSession, *, actor: AgentActor, authority: Authority, query: str, budget: int
+) -> str:
+    """Every agent the member can see (`agent:view`, as the builder's
+    dashboards section), with its department, skills and whether the member
+    may start it -- the run route's own answer, which a flow's agent stage
+    asks again (`agent_runnable_in`)."""
+    agents, _total = await visible_agents(
+        db, scope=actor.scope, tenant_wide=_reads_every_agent(authority)
+    )
+    agents = [a for a in agents if not a.is_tenant_assistant]
+    reach = await start_reach(db, authority=authority, scope=actor.scope)
+    rows = await db.execute(
+        select(m.Department.id, m.Department.name).where(
+            m.Department.tenant_id == actor.member.tenant_id,
+            m.Department.id.in_({a.department_id for a in agents}),
+        )
+    )
+    department_names = {dept_id: name for dept_id, name in rows.all()}
+    skills: dict[uuid.UUID, list[str]] = {}
+    if agents:
+        assigned = await db.execute(
+            select(m.SkillAssignment.agent_id, m.Skill.name)
+            .join(m.SkillVersion, m.SkillVersion.id == m.SkillAssignment.skill_version_id)
+            .join(m.Skill, m.Skill.id == m.SkillVersion.skill_id)
+            .where(
+                m.SkillAssignment.agent_id.in_([a.id for a in agents]),
+                m.SkillAssignment.enabled.is_(True),
+            )
+            .order_by(m.Skill.name)
+        )
+        for agent_id, name in assigned.all():
+            if agent_id is not None:
+                skills.setdefault(agent_id, []).append(one_line(name, 60))
+    lines = []
+    for agent in sorted(agents, key=lambda a: a.name.lower()):
+        dept = department_names.get(agent.department_id, "-")
+        own = skills.get(agent.id, [])
+        if not _matches(query, agent.name, agent.role_title, dept, *own):
+            continue
+        listed = ", ".join(own[:_SKILLS_SHOWN]) or "-"
+        if len(own) > _SKILLS_SHOWN:
+            listed += f" (+{len(own) - _SKILLS_SHOWN} more)"
+        starts = "yes" if agent_runnable_in(reach, agent) else "no"
+        lines.append(
+            f"- {agent.id} | {one_line(agent.name, 80)} | {one_line(agent.role_title, 60) or '-'} "
+            f"| {one_line(dept, 80)} | starts: {starts} | skills: {listed}"
+        )
+    head = [f"Filtered by query: {query}"] if query else []
+    block: _Block = (
+        "Agents (agentId | name | role | department | may the person start it | skills). "
+        "A flow may run only agents with starts: yes:",
+        lines,
+        True,
+    )
+    return _render(head, [block], [], budget, tag=TAG)
+
+
+def _may_view_flows(authority: Authority) -> bool:
+    """`GET /flows`' own gate (`require_permission(flow:view)`)."""
+    return perm(FLOW, VIEW) in authority.tenant_wide
+
+
+_NO_FLOWS: Final = "This person may not see flows (flow:view); propose a new flow instead."
+
+
+async def _flows_text(
+    db: AsyncSession, *, tenant_id: uuid.UUID, authority: Authority, query: str, budget: int
+) -> str:
+    if not _may_view_flows(authority):
+        return fence(_NO_FLOWS, tag=TAG)
+    rows = await db.execute(
+        select(
+            m.Flow.id,
+            m.Flow.name,
+            m.FlowVersion.semver,
+            func.jsonb_array_length(m.FlowVersion.spec["stages"]),
+        )
+        .outerjoin(m.FlowVersion, m.FlowVersion.id == m.Flow.current_version_id)
+        .where(m.Flow.tenant_id == tenant_id, m.Flow.archived_at.is_(None))
+        .order_by(m.Flow.name)
+    )
+    lines = []
+    for flow_id, name, semver, stages in rows.all():
+        if not _matches(query, name):
+            continue
+        count = f"{stages} stage{'' if stages == 1 else 's'}" if stages is not None else "-"
+        lines.append(f"- {flow_id} | {one_line(name, 80)} | {semver or 'no version yet'} | {count}")
+    head = [f"Filtered by query: {query}"] if query else []
+    block: _Block = ("Flows (flowId | name | current version | stages):", lines, True)
+    tail = ["To change one, call solution_options with section flows and its flowId."]
+    return _render(head, [block], tail, budget, tag=TAG)
+
+
+async def _flow_text(
+    db: AsyncSession, *, tenant_id: uuid.UUID, authority: Authority, flow_id: uuid.UUID
+) -> str:
+    if not _may_view_flows(authority):
+        return fence(_NO_FLOWS, tag=TAG)
+    row = (
+        await db.execute(
+            select(m.Flow, m.FlowVersion)
+            .outerjoin(m.FlowVersion, m.FlowVersion.id == m.Flow.current_version_id)
+            .where(
+                m.Flow.id == flow_id,
+                m.Flow.tenant_id == tenant_id,
+                m.Flow.archived_at.is_(None),
+            )
+        )
+    ).first()
+    if row is None:
+        return "ERROR: no such flow; pick a flowId from solution_options, section flows"
+    flow, version = row.tuple()
+    if version is None:
+        return fence(f"Flow {flow.id} | {one_line(flow.name, 80)} has no version yet.", tag=TAG)
+    spec = json.dumps(version.spec, ensure_ascii=False, separators=(",", ":"))
+    return (
+        f"Flow {flow.id}, current version {version.semver}. To change it, pass "
+        "flow {spec, flowId} to propose_solution with the whole changed spec and a "
+        f"higher version than {version.semver}.\n" + fence(spec, tag=TAG)
+    )
+
+
+# -- check_flow -------------------------------------------------------------------
+
+
+def _new_agents(raw: object) -> dict[str, uuid.UUID | str] | None:
+    """`newAgents` as the dry run takes it: key -> a department id or
+    `newdept:<key>`. None when it is not an object of strings."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        return None
+    out: dict[str, uuid.UUID | str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            return None
+        if value.startswith(NEW_DEPARTMENT_PREFIX):
+            out[key] = value
+        else:
+            # A malformed id stays a string: the dry run names it as an issue.
+            out[key] = uuid_or_none(value) or value
+    return out
+
+
+def _too_large(value: object) -> bool:
+    return len(json.dumps(value, ensure_ascii=False, default=str)) > MAX_PAYLOAD_BYTES
+
+
+def _issue_lines(lines: list[str]) -> list[str]:
+    shown = lines[:_ISSUES_SHOWN]
+    if len(lines) > len(shown):
+        shown.append(f"- +{len(lines) - len(shown)} more; fix these first")
+    return shown
+
+
+async def check_flow_text(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor: AgentActor,
+    token_role: str | None,
+    arguments: Mapping[str, Any],
+) -> str:
+    """`validate_flow_spec` for the member behind the chat: the verdict
+    publishing would give, issue for issue, plus the solution's stage limit."""
+    spec = arguments.get("spec")
+    if not isinstance(spec, dict):
+        return "ERROR: spec is the flow spec as an object"
+    declared = _new_agents(arguments.get("newAgents"))
+    if declared is None:
+        return (
+            "ERROR: newAgents maps each new:<key> to the department it is created "
+            "in: a department id or newdept:<key>"
+        )
+    if _too_large(spec):
+        return f"ERROR: the spec is larger than {MAX_PAYLOAD_BYTES} bytes; simplify it"
+    issues = await validate_flow_spec(
+        db,
+        spec,
+        principal=_principal(actor, tenant_id, token_role),
+        member=actor.member,
+        extra_agents=declared,
+    )
+    lines = [f"- {issue.code}: {issue.message}" for issue in issues]
+    stages = spec.get("stages")
+    if isinstance(stages, list) and len(stages) > MAX_FLOW_STAGES:
+        lines.append(f"- too_many_stages: a solution's flow has at most {MAX_FLOW_STAGES} stages")
+    if not lines:
+        return (
+            "No issues: publishing would accept this spec for this person "
+            "(apart from its name and version)."
+        )
+    return "Publishing would refuse this spec:\n" + fence(
+        "\n".join(_issue_lines(lines)), tag="check_flow"
+    )
+
+
+# -- propose_solution -------------------------------------------------------------
+
+
+async def propose_solution(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor: AgentActor,
+    token_role: str | None,
+    run: m.AgentRun,
+    session_id: uuid.UUID,
+    arguments: Mapping[str, Any],
+) -> ControlOutcome:
+    """Store the solution as a card for the member's chat, or tell the model
+    every issue to fix. A refused solution leaves nothing behind."""
+    try:
+        proposal = await create_solution_proposal(
+            db,
+            principal=_principal(actor, tenant_id, token_role),
+            member=actor.member,
+            session_id=session_id,
+            payload=dict(arguments),
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+    except SolutionInvalid as exc:
+        if exc.code == "superseded_concurrently":
+            return ControlOutcome(output=_RETRY)
+        lines = [f"- {issue.message}" for issue in exc.issues] or [f"- {exc.code}"]
+        return ControlOutcome(
+            output=(
+                "ERROR: the solution was not saved. Fix these issues and call "
+                "propose_solution again:\n"
+                + fence("\n".join(_issue_lines(lines)), tag="propose_solution")
+            )
+        )
+    # record_assistant_reply turns this into the answer's solution part.
+    await merge_context(db, run, {"solution_proposal_id": str(proposal.id)})
+    return ControlOutcome(
+        output=(
+            f"Solution {proposal.id} is shown to the person as a card. Nothing is "
+            "created until they apply it there; parts they may not apply are marked. "
+            "Say in two or three sentences what the solution does and why this "
+            "shape; do not repeat the card."
+        )
+    )

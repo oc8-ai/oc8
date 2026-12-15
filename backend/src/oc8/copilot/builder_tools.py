@@ -21,10 +21,13 @@ from oc8 import models as m
 from oc8.agent.control_tools import (
     BUILDER_OPTIONS,
     BUILDER_TOOL_NAMES,
+    CHECK_FLOW,
     ENTER_AGENT_MODE,
     FIND_TEMPLATES,
     GUARDRAIL_SETUP,
     PROPOSE_BOARD,
+    PROPOSE_SOLUTION,
+    SOLUTION_OPTIONS,
     ControlOutcome,
     _acting_token_role,
     _resolve_agent_actor,
@@ -302,7 +305,7 @@ def _matches(query: str, *texts: str | None) -> bool:
     return any(q in (t or "").casefold() for t in texts)
 
 
-def _fit(blocks: list[list[str]], budget: int) -> list[list[str]]:
+def _fit(blocks: list[list[str]], budget: int, more: str = _MORE) -> list[list[str]]:
     """Cut each block of list lines to its share of `budget` -- max-min fair:
     every block gets an equal share and a block needing less leaves the rest
     to the others. A cut block ends with a line counting what it left out."""
@@ -326,7 +329,7 @@ def _fit(blocks: list[list[str]], budget: int) -> list[list[str]]:
                 break
             kept.append(line)
             used += len(line) + 1
-        kept.append(f"- +{len(block) - len(kept)} more: {_MORE}")
+        kept.append(f"- +{len(block) - len(kept)} more: {more}")
         out.append(kept)
     return out
 
@@ -457,6 +460,8 @@ def _render(
     tail: list[str],
     budget: int,
     spare: tuple[str, ...] = (),
+    *,
+    tag: str = "builder_options",
 ) -> str:
     """`head`, the blocks (an empty header writes none) -- those that may be
     cut sharing what `budget` leaves -- `tail` and `spare`, fenced. A block
@@ -465,7 +470,7 @@ def _render(
     the lists less than `_LIST_FLOOR`; if what is never cut still does not
     fit, it is cut too -- the text never outgrows `budget`."""
     present = [b for b in blocks if b[1] or b[2]]
-    frame = len(fence("", tag="builder_options"))
+    frame = len(fence("", tag=tag))
 
     def fixed_size(blocks_: list[_Block], tail_: list[str]) -> int:
         return (
@@ -484,17 +489,26 @@ def _render(
     if fixed_size(present, tail) > budget:
         present = [(h, lines, True) for h, lines, _ in present]
     fixed = fixed_size(present, tail)
-    fitted = iter(_fit([lines for _, lines, cut in present if cut], budget - fixed))
+    more = _MORE.replace("builder_options", tag)
+    fitted = iter(_fit([lines for _, lines, cut in present if cut], budget - fixed, more))
     out = list(head)
     for header, lines, cut in present:
         if header:
             out.append(header)
         out.extend(next(fitted) if cut else lines)
     out.extend(tail)
-    return fence("\n".join(out), tag="builder_options")
+    return fence("\n".join(out), tag=tag)
 
 
-def _render_overview(options: _Options, query: str, budget: int, *, brief: bool = False) -> str:
+def _render_overview(
+    options: _Options,
+    query: str,
+    budget: int,
+    *,
+    brief: bool = False,
+    tag: str = "builder_options",
+    extra: tuple[str, ...] = (),
+) -> str:
     departments, refers = _department_lines(options.departments, query)
     models = [
         f"- {mid} | {one_line(label, 80)}"
@@ -505,7 +519,7 @@ def _render_overview(options: _Options, query: str, budget: int, *, brief: bool 
         f"- {sid} | {one_line(name, 80)}" for sid, name in options.skills if _matches(query, name)
     ]
     tools = _tools_lines(options, query, _TOOLS_SHOWN_BRIEF if brief else _TOOLS_SHOWN_OVERVIEW)
-    head = [options.new_department]
+    head = [options.new_department, *extra]
     if query:
         head.append(f"Filtered by query: {query}")
     blocks: list[_Block] = [
@@ -522,8 +536,10 @@ def _render_overview(options: _Options, query: str, budget: int, *, brief: bool 
     if tools:
         blocks.append(("Tools per system (system | reads | changes):", tools, True))
     if brief:
-        return _render(head, blocks, [options.schedule, _BRIEF_HINT], budget)
-    return _render(head, blocks, [options.schedule, _FILTER_HINT], budget, (_MISSION_GUIDE,))
+        return _render(head, blocks, [options.schedule, _BRIEF_HINT], budget, tag=tag)
+    return _render(
+        head, blocks, [options.schedule, _FILTER_HINT], budget, (_MISSION_GUIDE,), tag=tag
+    )
 
 
 async def _gather_options(
@@ -979,7 +995,41 @@ async def execute_builder_tool(
             )
         )
 
-    # find_templates, propose_agent, propose_board
+    # The solution tools build on this module's options (`solution_tools`).
+    from oc8.copilot import solution_tools
+
+    if tc.name == SOLUTION_OPTIONS.name:
+        section = tc.arguments.get("section") or solution_tools.OVERVIEW
+        if section not in solution_tools.SECTIONS:
+            return ControlOutcome(
+                output="ERROR: section is one of "
+                + ", ".join(solution_tools.SECTIONS)
+                + ", or left out"
+            )
+        raw_flow = tc.arguments.get("flowId")
+        flow_id = uuid_or_none(raw_flow) if raw_flow else None
+        if raw_flow and flow_id is None:
+            return ControlOutcome(output="ERROR: flowId is a flow id from section flows")
+        query = tc.arguments.get("query")
+        return ControlOutcome(
+            output=await solution_tools.solution_options_text(
+                db,
+                tenant_id=tenant_id,
+                actor=actor,
+                token_role=token_role,
+                section=str(section),
+                query=query.strip() if isinstance(query, str) else "",
+                flow_id=flow_id,
+            )
+        )
+    if tc.name == CHECK_FLOW.name:
+        return ControlOutcome(
+            output=await solution_tools.check_flow_text(
+                db, tenant_id=tenant_id, actor=actor, token_role=token_role, arguments=tc.arguments
+            )
+        )
+
+    # find_templates, propose_agent, propose_board, propose_solution
     if context.get("chat_mode") != AGENT.key:
         return ControlOutcome(
             output=f"ERROR: {tc.name} works in Agent mode only; call enter_agent_mode first"
@@ -995,6 +1045,16 @@ async def execute_builder_tool(
             context=context,
             need=tc.arguments.get("need"),
             keywords=tc.arguments.get("keywords_en"),
+        )
+    if tc.name == PROPOSE_SOLUTION.name:
+        return await solution_tools.propose_solution(
+            db,
+            tenant_id=tenant_id,
+            actor=actor,
+            token_role=token_role,
+            run=run,
+            session_id=session.id,
+            arguments=tc.arguments,
         )
     authority = await authority_for_member(db, actor.member, token_role=token_role)
     board = tc.name == PROPOSE_BOARD.name
