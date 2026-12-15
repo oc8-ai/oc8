@@ -48,6 +48,8 @@ from oc8.collab.flow_context import (
     FLOW_SOURCE,
     FLOW_STAGE_KEY,
     STARTER_TOKEN_ROLE_KEY,
+    TRIGGER_DEPTH_KEY,
+    TRIGGER_ID_KEY,
     attempt_of,
     flow_stage_of,
     render,
@@ -367,13 +369,22 @@ async def _run_context(
     if round_no > 1:
         # Round 1 names none, as runs did before repeats existed.
         ref["round"] = round_no
-    return {
+    context: dict[str, Any] = {
         "task": instruction + "\n\n" + FINISH_LINE,
         "originating_operator": member.subject,
         "on_behalf_of": str(member.id),
         RESULT_REQUEST_KEY: request_context(columns, label=label, result_key=RESULT_KEY),
         FLOW_STAGE_KEY: ref,
     }
+    trigger_id = run.context.get(TRIGGER_ID_KEY)
+    if isinstance(trigger_id, str) and trigger_id:
+        # A trigger started the flow: its stage runs carry it, so a person's
+        # own account is lent only on the trigger's terms
+        # (`connections.access.schedule_confirmed`), never on the strength of
+        # acting as its creator; and its chain depth travels on.
+        context["trigger_id"] = trigger_id
+        context[TRIGGER_DEPTH_KEY] = run.context.get(TRIGGER_DEPTH_KEY, 0)
+    return context
 
 
 async def _start_stage(

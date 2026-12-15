@@ -428,3 +428,31 @@ async def test_start_data_past_the_size_cap_is_skipped(app_session: AppSessionFa
     fresh = await _trigger(app_session, trigger)
     assert fresh.last_skip_reason == START_DATA_TOO_LARGE and fresh.enabled is True
     assert await _runs(app_session, trigger) == []
+
+
+# ------------------------------------------------------------------ stage runs
+
+
+async def test_the_stage_runs_of_a_started_flow_carry_the_trigger(
+    app_session: AppSessionFactory,
+) -> None:
+    """So every personal-account path checks the trigger's own rules
+    (`connections.access.schedule_confirmed`), and its chain depth travels."""
+    from oc8.collab import flow_agent_stage
+    from oc8.collab.flow_context import FLOW_SOURCE
+
+    agent, member, _flow, trigger = await _setup(app_session)
+    run = await _fire(app_session, trigger, {}, None, 3)
+    assert isinstance(run, m.FlowRun)
+    await flow_agent_stage.wait_idle()
+
+    async with app_session(trigger.tenant_id) as db:
+        stage_run = await db.scalar(
+            select(m.AgentRun).where(
+                m.AgentRun.agent_id == agent.id, m.AgentRun.source == FLOW_SOURCE
+            )
+        )
+    assert stage_run is not None
+    assert stage_run.context["trigger_id"] == str(trigger.id)
+    assert stage_run.context[TRIGGER_DEPTH_KEY] == 3
+    assert stage_run.context["on_behalf_of"] == str(member.id)
