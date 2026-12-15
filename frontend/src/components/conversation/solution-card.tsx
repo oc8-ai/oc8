@@ -22,10 +22,13 @@ import {
   solutionNoticeText,
   solutionRefusalCode,
   solutionStageKindText,
+  solutionTargetText,
+  solutionWarningText,
   useApplySolution,
   useSolution,
   type SolutionDTO,
   type SolutionPartDTO,
+  type SolutionStageDTO,
 } from "@/lib/solution-api";
 import type { Translate } from "@/lib/tool-labels";
 import { cn } from "@/lib/utils";
@@ -169,7 +172,8 @@ export function SolutionCard({
   const included = (p: SolutionPartDTO) => p.allowed && !excluded.has(p.key);
   const include = card.parts.filter(included).map((p) => p.key);
   const clientCode = apply.error ? (solutionRefusalCode(apply.error) ?? "failed") : null;
-  const refusal = card.refusal ?? clientCode;
+  // The answer to this tab's own apply first; the stored refusal otherwise.
+  const refusal = clientCode ?? card.refusal;
 
   /** What keeps a part from being applied, or what it will only be. */
   function verdictText(p: SolutionPartDTO): string | null {
@@ -279,14 +283,25 @@ export function SolutionCard({
     ];
   }
 
+  /** " · Kind · who", a handoff as " · Handoff · type → department". */
+  function stageLine(stage: SolutionStageDTO): string {
+    const who = stage.target ? solutionTargetText(stage.target, t) : "";
+    const target = stage.handoffType
+      ? who
+        ? `${stage.handoffType} → ${who}`
+        : stage.handoffType
+      : who;
+    return ` · ${solutionStageKindText(stage.kind, t)}${target ? ` · ${target}` : ""}`;
+  }
+
   function flowBody(p: SolutionPartDTO): ReactNode {
     const n = p.stages.length;
     const diff = p.diff;
     const diffRows = diff
       ? [
-          { ids: diff.added, label: t("Added", "Neu") },
-          { ids: diff.changed, label: t("Changed", "Geändert") },
-          { ids: diff.removed, label: t("Removed", "Entfernt") },
+          { ids: diff.added, label: t("Added stages", "Neue Stufen") },
+          { ids: diff.changed, label: t("Changed stages", "Geänderte Stufen") },
+          { ids: diff.removed, label: t("Removed stages", "Entfernte Stufen") },
         ].filter((row) => row.ids.length)
       : [];
     return (
@@ -296,7 +311,7 @@ export function SolutionCard({
           <span className="text-xs text-muted-foreground">
             {n === 1 ? t("1 stage", "1 Stufe") : t(`${n} stages`, `${n} Stufen`)}
           </span>
-          {p.flowId && (
+          {p.editsFlow && (
             <span className="text-micro">{t("Change of a flow", "Änderung eines Flows")}</span>
           )}
         </div>
@@ -305,9 +320,7 @@ export function SolutionCard({
             {p.stages.map((stage) => (
               <li key={stage.id} className="flex flex-wrap gap-1">
                 <span className="font-medium">{stage.title || stage.id}</span>
-                <span className="text-muted-foreground">
-                  {` · ${solutionStageKindText(stage.kind, t)}${stage.target ? ` · ${stage.target}` : ""}`}
-                </span>
+                <span className="text-muted-foreground">{stageLine(stage)}</span>
               </li>
             ))}
           </ol>
@@ -376,6 +389,15 @@ export function SolutionCard({
               </div>
             ))}
           </dl>
+          {isDraft &&
+            p.warnings.map((code) => {
+              const text = solutionWarningText(code, t);
+              return text ? (
+                <p key={code} className="text-xs text-status-warning">
+                  {text}
+                </p>
+              ) : null;
+            })}
         </>
       ))}
       {group(t("Changes", "Änderungen"), ofKind("change"), (p) => (
@@ -445,7 +467,9 @@ export function SolutionCard({
               {text}
             </p>
           ))}
-          {card.flowDraftId && (
+          {/* An edit opens in its flow's editor; a reader who may not see
+              flows (no flowId) gets no button rather than a new flow. */}
+          {card.flowDraftId && (!flowPart?.editsFlow || flowPart.flowId) && (
             <Button asChild variant="outline">
               {flowPart?.flowId ? (
                 <Link

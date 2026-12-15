@@ -14,8 +14,12 @@ export interface SolutionStageDTO {
   id: string;
   kind: string;
   title: string | null;
-  /** Who the stage asks: an agent's or department's name, a handoff's type. */
+  /** Who the stage asks: an agent's or department's name; for a handoff
+   *  the receiving department. `other_department` when the reader may not
+   *  see it. */
   target: string;
+  /** A handoff stage's type. */
+  handoffType: string | null;
 }
 
 export interface SolutionFlowDiffDTO {
@@ -48,7 +52,12 @@ export interface SolutionPartDTO {
   model: string | null;
   skills: string[];
   triggers: BuilderTriggerDTO[];
-  /** The flow an edit changes; null for a new flow. */
+  /** What applying a new agent will leave to do (`solutionWarningText`). */
+  warnings: string[];
+  /** The flow part edits an existing flow. */
+  editsFlow: boolean;
+  /** The flow an edit changes; null for a new flow, and for a reader who may
+   *  not see flows. */
   flowId: string | null;
   stages: SolutionStageDTO[];
   diff: SolutionFlowDiffDTO | null;
@@ -146,34 +155,73 @@ export function solutionRefusalCode(error: unknown): string | null {
     : null;
 }
 
-/** A permission a part needs, as "someone who may …". */
+/** A permission a part needs, as "someone who may …" -- in a department
+ *  when it is one ("jemanden, der in X Agenten verwalten darf"). */
 export function solutionNeedsText(
   needs: string,
   departmentName: string | null,
   t: Translate,
 ): string {
-  const who = (() => {
-    switch (needs) {
-      case "agent:manage":
-        return t("someone who may manage agents", "jemanden, der Agenten verwalten darf");
-      case "department:manage":
-        return t("someone who may manage departments", "jemanden, der Abteilungen verwalten darf");
-      case "flow:manage":
-        return t("someone who may manage flows", "jemanden, der Flows verwalten darf");
-      case "trigger:manage":
-        return t("someone who may manage triggers", "jemanden, der Auslöser verwalten darf");
-      case "skill:manage":
-        return t("someone who may manage skills", "jemanden, der Skills verwalten darf");
-      case "agent_version:publish":
-        return t(
-          "someone who may publish agent versions",
-          "jemanden, der Agenten-Versionen veröffentlichen darf",
-        );
-      default:
-        return t(`someone with ${needs}`, `jemanden mit ${needs}`);
-    }
-  })();
-  return departmentName ? t(`${who} in ${departmentName}`, `${who} in ${departmentName}`) : who;
+  const where = departmentName ? ` in ${departmentName}` : "";
+  switch (needs) {
+    case "agent:manage":
+      return t(
+        `someone who may manage agents${where}`,
+        `jemanden, der${where} Agenten verwalten darf`,
+      );
+    case "department:manage":
+      return t(
+        `someone who may manage departments${where}`,
+        `jemanden, der${where} Abteilungen verwalten darf`,
+      );
+    case "flow:manage":
+      return t(
+        `someone who may manage flows${where}`,
+        `jemanden, der${where} Flows verwalten darf`,
+      );
+    case "trigger:manage":
+      return t(
+        `someone who may manage triggers${where}`,
+        `jemanden, der${where} Auslöser verwalten darf`,
+      );
+    case "skill:manage":
+      return t(
+        `someone who may manage skills${where}`,
+        `jemanden, der${where} Skills verwalten darf`,
+      );
+    case "agent_version:publish":
+      return t(
+        `someone who may publish agent versions${where}`,
+        `jemanden, der${where} Agenten-Versionen veröffentlichen darf`,
+      );
+    default:
+      return t(`someone with ${needs}${where}`, `jemanden mit ${needs}${where}`);
+  }
+}
+
+/** A stage's target as the server names it: a department the reader may
+ *  not see comes as `other_department`. */
+export function solutionTargetText(target: string, t: Translate): string {
+  return target === "other_department" ? t("another department", "eine andere Abteilung") : target;
+}
+
+/** What applying a new agent will leave to do, before apply; null for an
+ *  unknown code. */
+export function solutionWarningText(code: string, t: Translate): string | null {
+  switch (code) {
+    case "hire_approval":
+      return t(
+        "Will wait for hiring approval before it can work.",
+        "Wartet nach dem Anlegen auf die Einstellungsfreigabe, bevor er arbeiten kann.",
+      );
+    case "trigger_needs_login":
+      return t(
+        "Its email trigger needs a login first: the agent is created without it, then you pick its mailbox and add the trigger.",
+        "Sein E-Mail-Auslöser braucht erst ein Login: Der Agent wird ohne ihn angelegt, danach wählst du sein Postfach und legst den Auslöser an.",
+      );
+    default:
+      return null;
+  }
 }
 
 /** What a change part does, in the person's words. */

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
-import type { SolutionDTO, SolutionPartDTO } from "@/lib/solution-api";
+import { solutionNeedsText, type SolutionDTO, type SolutionPartDTO } from "@/lib/solution-api";
 
 const m = vi.hoisted(() => ({
   card: undefined as unknown,
@@ -55,6 +55,8 @@ function part(
     model: null,
     skills: [],
     triggers: [],
+    warnings: [],
+    editsFlow: false,
     flowId: null,
     stages: [],
     diff: null,
@@ -107,8 +109,14 @@ const parts: SolutionPartDTO[] = [
     detail: "2 stages",
     dependsOn: ["writer"],
     stages: [
-      { id: "draft", kind: "agent", title: "Angebot schreiben", target: "Angebotsschreiber" },
-      { id: "ok", kind: "approval", title: null, target: "Buchhaltung" },
+      {
+        id: "draft",
+        kind: "agent",
+        title: "Angebot schreiben",
+        target: "Angebotsschreiber",
+        handoffType: null,
+      },
+      { id: "ok", kind: "approval", title: null, target: "Buchhaltung", handoffType: null },
     ],
   }),
 ];
@@ -253,6 +261,7 @@ describe("SolutionCard", () => {
         p.key === "flow"
           ? {
               ...p,
+              editsFlow: true,
               flowId: "f1",
               stale: true,
               diff: { added: ["ok"], changed: ["draft"], removed: ["gone"] },
@@ -263,9 +272,9 @@ describe("SolutionCard", () => {
     render(<SolutionCard proposalId="p1" />);
     const flow = screen.getByRole("region", { name: "Flow" });
     const diff = within(flow).getByRole("list", { name: "What changes" });
-    expect(within(diff).getByText("Added: ok")).toBeInTheDocument();
-    expect(within(diff).getByText("Changed: draft")).toBeInTheDocument();
-    expect(within(diff).getByText("Removed: gone")).toBeInTheDocument();
+    expect(within(diff).getByText("Added stages: ok")).toBeInTheDocument();
+    expect(within(diff).getByText("Changed stages: draft")).toBeInTheDocument();
+    expect(within(diff).getByText("Removed stages: gone")).toBeInTheDocument();
     expect(
       within(flow).getByText(
         "Someone published a newer version of this flow since. Check the draft in the editor before you publish it.",
@@ -323,7 +332,7 @@ describe("SolutionCard", () => {
     m.card = {
       ...draft,
       status: "applied",
-      parts: parts.map((p) => (p.key === "flow" ? { ...p, flowId: "f1" } : p)),
+      parts: parts.map((p) => (p.key === "flow" ? { ...p, editsFlow: true, flowId: "f1" } : p)),
       created: { departments: {}, agents: {}, changes: [] },
       flowDraftId: "p1",
     };
@@ -398,5 +407,101 @@ describe("SolutionCard", () => {
     m.error = true;
     render(<SolutionCard proposalId="p1" />);
     expect(screen.getByText("Preview unavailable")).toBeInTheDocument();
+  });
+  it("warns before apply what a new agent will still need", () => {
+    m.card = {
+      ...draft,
+      parts: parts.map((p) =>
+        p.key === "writer" ? { ...p, warnings: ["hire_approval", "trigger_needs_login"] } : p,
+      ),
+    };
+    render(<SolutionCard proposalId="p1" />);
+    const agents = screen.getByRole("region", { name: "New agents" });
+    expect(
+      within(agents).getByText("Will wait for hiring approval before it can work."),
+    ).toBeInTheDocument();
+    expect(within(agents).getByText(/Its email trigger needs a login first/)).toBeInTheDocument();
+  });
+
+  it("names a department the reader may not see only as another one", () => {
+    m.card = {
+      ...draft,
+      parts: parts.map((p) =>
+        p.key === "flow"
+          ? {
+              ...p,
+              stages: [
+                {
+                  id: "send",
+                  kind: "handoff",
+                  title: null,
+                  target: "other_department",
+                  handoffType: "deal.won",
+                },
+              ],
+            }
+          : p,
+      ),
+    };
+    render(<SolutionCard proposalId="p1" />);
+    const stages = screen.getByRole("list", { name: "Stages" });
+    expect(within(stages).getByText(/deal\.won → another department/)).toBeInTheDocument();
+  });
+
+  it("disables the button while the apply runs", () => {
+    m.applyPending = true;
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.getByRole("button", { name: "Create selected" })).toBeDisabled();
+  });
+
+  it("shows the applied view once a 409 is read back", () => {
+    // Applied in another tab: the 409 refetches the card, which is applied.
+    m.applyError = new ApiError("conflict", 409, {
+      detail: { error: "solution:already_applied", issues: [] },
+    });
+    m.card = {
+      ...draft,
+      status: "applied",
+      mayApply: false,
+      created: { departments: {}, agents: { writer: "a1" }, changes: [] },
+    };
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.getByRole("link", { name: "Angebotsschreiber" })).toHaveAttribute(
+      "href",
+      "/agents/a1",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create selected" })).toBeNull();
+  });
+
+  it("prefers this tab's own refusal over a stored one", () => {
+    m.card = { ...draft, refusal: "nothing_to_apply" };
+    m.applyError = new ApiError("conflict", 409, {
+      detail: { error: "solution:expired", issues: [] },
+    });
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.getByRole("alert")).toHaveTextContent("This proposal has expired.");
+  });
+
+  it("offers no editor for an edit the reader may not see", () => {
+    m.card = {
+      ...draft,
+      status: "applied",
+      parts: parts.map((p) => (p.key === "flow" ? { ...p, editsFlow: true, flowId: null } : p)),
+      created: { departments: {}, agents: {}, changes: [] },
+      flowDraftId: "p1",
+    };
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.queryByRole("link", { name: "Open flow in editor" })).toBeNull();
+  });
+});
+
+describe("solutionNeedsText in German", () => {
+  it("puts the department before the verb", () => {
+    const de = (_en: string, de: string) => de;
+    expect(solutionNeedsText("agent:manage", "Vertrieb", de)).toBe(
+      "jemanden, der in Vertrieb Agenten verwalten darf",
+    );
+    expect(solutionNeedsText("flow:manage", null, de)).toBe("jemanden, der Flows verwalten darf");
   });
 });
