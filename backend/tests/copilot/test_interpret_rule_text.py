@@ -486,16 +486,103 @@ async def test_the_interpreter_may_propose_every_recipient_in_named_domains(
     assert check_rule(draft.rule, catalog).check == "checkable"
 
 
-async def test_an_internal_domain_needs_no_mention(app_session: AppSessionFactory) -> None:
+async def test_a_loosening_set_never_adds_an_unnamed_internal_domain(
+    app_session: AppSessionFactory,
+) -> None:
+    """Auto-send widens only as far as the text says: an internal domain
+    the text does not name is not taken on its own."""
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session,
+            _every_recipient(["firma.de", "partner.de"]),
+            text=SEND_TEXT,
+            hint=SEND,
+            catalog=_declared_mail(),
+            members=("a@firma.de",),
+        )
     draft, _ = await _interpret_with(
         app_session,
         _every_recipient(["firma.de"]),
-        text="intern darf er selbst schicken",
+        text="an firma.de darf er selbst schicken",
         hint=SEND,
         catalog=_declared_mail(),
         members=("a@firma.de",),
     )
     assert draft.rule.conditions[0].value == ["firma.de"]
+
+
+@pytest.mark.parametrize("then", ["never", "approval"])
+async def test_a_tightening_set_may_take_an_internal_domain(
+    app_session: AppSessionFactory, then: str
+) -> None:
+    answer = _every_recipient(["firma.de"])
+    answer["conditions"][0]["then"] = then
+    draft, _ = await _interpret_with(
+        app_session,
+        answer,
+        text="an interne Leute nur mit Freigabe",
+        hint=SEND,
+        catalog=_declared_mail(),
+        members=("a@firma.de",),
+    )
+    [cond] = draft.rule.conditions
+    assert (cond.value, cond.then) == (["firma.de"], then)
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "kept"),
+    [
+        pytest.param("an bäcker.de selbst", "cker.de", False, id="umlaut-before"),
+        pytest.param("an müller.de selbst", "ller.de", False, id="umlaut-inside"),
+        pytest.param("an evil_partner.de selbst", "partner.de", False, id="underscore"),
+        pytest.param("an max@partner.de selbst", "partner.de", True, id="after-at"),
+        pytest.param("an PARTNER.DE selbst", "partner.de", True, id="upper-case"),
+        pytest.param("siehe https://partner.de/x", "partner.de", True, id="after-slash"),
+        pytest.param("an partner.de.evil.com", "partner.de", False, id="followed-by-label"),
+    ],
+)
+async def test_a_domain_is_named_only_on_a_unicode_label_boundary(
+    app_session: AppSessionFactory, text: str, value: str, kept: bool
+) -> None:
+    for answer in (_every_recipient([value]), {**_deny(value=f"@{value}"), "state": "approval"}):
+        answer["conditions"][0]["then"] = "auto"
+        if kept:
+            draft, _ = await _interpret_with(
+                app_session, answer, text=text, hint=SEND, catalog=_declared_mail()
+            )
+            assert draft.rule.conditions[0].then == "auto"
+        else:
+            with pytest.raises(GuardrailNotUnderstood):
+                await _interpret_with(
+                    app_session, answer, text=text, hint=SEND, catalog=_declared_mail()
+                )
+
+
+@pytest.mark.parametrize(
+    ("tool", "kept"),
+    [
+        pytest.param("mail_send", True, id="declared-send"),
+        pytest.param("mail_delete", False, id="undeclared-write"),
+        pytest.param("mail_read", False, id="read"),
+    ],
+)
+async def test_a_tightening_set_needs_a_declared_tool(
+    app_session: AppSessionFactory, tool: str, kept: bool
+) -> None:
+    answer = _every_recipient(["partner.de"], {"connection": "email", "tool": tool})
+    answer["conditions"][0]["then"] = "never"
+    hint = RuleScope(connection="email", tool=tool)
+    text = "an partner.de nie"
+    if kept:
+        draft, _ = await _interpret_with(
+            app_session, answer, text=text, hint=hint, catalog=_declared_mail()
+        )
+        assert draft.rule.conditions[0].then == "never"
+    else:
+        with pytest.raises(GuardrailNotUnderstood):
+            await _interpret_with(
+                app_session, answer, text=text, hint=hint, catalog=_declared_mail()
+            )
 
 
 @pytest.mark.parametrize(

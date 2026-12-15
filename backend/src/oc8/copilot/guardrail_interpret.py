@@ -26,10 +26,11 @@ Empfänger" is declined -- and the rule `checkable` (`status.check_rule`).
 That holds for an every-recipient condition too (`recipients` with
 `all_in_domains`): its domains are canonicalised (`recipients.
 canonical_domain`; anything else is not understood), sorted, at most
-`recipients.MAX_DOMAINS`, each internal or named in the text (free mail only
-when named), and the field is offered only on a tool whose capa declares
-its recipients, so anywhere else the rule is not understood. The instant
-parser never produces that condition.
+`recipients.MAX_DOMAINS`, each named in the text -- or, when the condition
+tightens (`then` is not `auto`), internal; free mail only when named -- and
+the field is offered only on a tool whose capa declares its recipients, so
+anywhere else the rule is not understood. The instant parser never
+produces that condition.
 Anything else raises `GuardrailNotUnderstood` and is dropped. The draft is
 never accepted, and "Verstanden als …" is worded from the validated rule
 (`instant.understood_as`), never from the model's prose, so the person
@@ -380,8 +381,9 @@ def _domains(cond: RuleCondition) -> list[str]:
 
 def _names_domain(text: str, domain: str) -> bool:
     """Whether `text` names `domain` whole: on a label boundary, so
-    "firma.de" does not name "ma.de"."""
-    pattern = rf"(?<![a-z0-9.\-]){re.escape(domain)}(?![a-z0-9\-]|\.[a-z0-9])"
+    "firma.de" does not name "ma.de". Any letter or digit (umlauts
+    included) and `_` continue a label; `@`, white space and `/` end one."""
+    pattern = rf"(?<![\w.\-]){re.escape(domain)}(?![\w\-]|\.\w)"
     return re.search(pattern, text) is not None
 
 
@@ -409,8 +411,11 @@ def _validated(
     for cond in rule.conditions:
         if any(not abs(n) <= MAX_AMOUNT for n in _numbers(cond.value)):
             raise GuardrailNotUnderstood()  # NaN and infinity included
+        # A loosening domain set widens auto-send only as far as the text
+        # says: an internal domain counts only when named there too.
+        named_only = cond.op == "all_in_domains" and cond.then == "auto"
         for domain in _domains(cond):
-            if domain not in internal and not _names_domain(said, domain):
+            if (named_only or domain not in internal) and not _names_domain(said, domain):
                 raise GuardrailNotUnderstood()  # a domain the model invented
     offered = {(f.ref.source, f.ref.path, f.ref.key) for f in scope_fields(rule.scope, catalog)}
     for cond in rule.conditions:
