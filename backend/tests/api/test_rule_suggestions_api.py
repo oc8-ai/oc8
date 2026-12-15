@@ -562,10 +562,10 @@ async def test_a_stale_accept_is_409_and_the_suggestion_stays_superseded(
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
     row = await _open_one(app_session, o)
 
-    async def _yes(*_: Any, **__: Any) -> bool:
-        return True
+    async def _deletes(*_: Any, **__: Any) -> str:
+        return "deletes"
 
-    monkeypatch.setattr(learned_rule, "deletes_or_irreversible", _yes)
+    monkeypatch.setattr(learned_rule, "tool_harm", _deletes)
     async with _http() as c:
         r = await c.post(_url(o, f"/{row.id}/accept"), headers=_editor(o), json={})
     assert r.status_code == 409 and r.json()["detail"] == {"code": "stale"}

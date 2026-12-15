@@ -84,28 +84,49 @@ person's own call. Accepting needs:
 
 - the suggestion still `open`, learning switched on for the agent and tenant
   (`learning_off`; an open row is kept, not superseded), and still fitting:
-  the marker of the published rules is the row's, the tool neither deletes
-  nor can be tiered destructive or irreversible, an outward row's tool has a
+  the marker of the published rules is the row's, the row's pattern's gate
+  (`catalog.refuses_suggestion` with `tool_tiers` and `tool_harm`) still
+  lets it through -- for "always" and "up to" the tool neither deletes nor
+  can be tiered destructive or irreversible, an outward row's tool has a
   warm listing (`catalog.tiers_refuse_suggestion`: an empty `tool_tiers`
-  may hide a delete), an own action's tool still has the row's tier, and a
+  may hide a delete); a "domains" row may also be on an irreversible send,
+  never on a tool that deletes -- a "domains" row's tool still sends
+  irreversibly exactly when the row says so (`proposal["irreversible_send"]`,
+  the class the person was shown) and its capa still declares its
+  recipients, an own action's tool still has the row's tier, and a
   raised kindless bound's tool is still called at that one tier only --
   otherwise the row is superseded and the accept refused as `stale` (the
   caller commits that supersede);
 - for an `outward` suggestion the person's extra tick ("Der Agent schickt
   das dann ohne Rückfrage nach außen.", `outward_acknowledged`). It gates the
   accept only and is never stored as `risk_acknowledged`;
+- for a "domains" suggestion on an irreversible-send tool, instead of that
+  tick, the stronger acknowledgement (`IRREVERSIBLE_ACKNOWLEDGEMENT`: "Der
+  Agent schickt E-Mails an diese Domains dann ohne Rückfrage — das kann
+  nicht zurückgeholt werden." / "The agent will then send mail to these
+  domains without asking — this can't be undone.",
+  `irreversible_acknowledged`; `irreversible_not_acknowledged` without it).
+  The rule records it as `risk_acknowledged` (decision 4);
 - a bound ("Grenze ändern") only on an "up to", any positive finite number
   of at most `MAX_BOUND_DIGITS` integer digits, above the suggested one too
   (or below the person's old bound: audited as `change_bound`), stored as an
   int when integral; an accept that would change nothing is refused
-  (`bound_invalid`).
+  (`bound_invalid`);
+- domains ("Domains ändern") only on a "domains" one (`domains_not_allowed`),
+  and only removing: each canonicalised (`recipients.canonical_domain`) and
+  one of the proposed set (which already holds the learned rule's accepted
+  domains), at least one kept (`domains_invalid`). The removed ones are
+  stored on the row (`proposal["removed"]`) and count as declined: never
+  proposed again. An accept that would change nothing is refused
+  (`domains_invalid`).
 
 The write is its own path, not a save (`validate.parse_for_save` refuses the
 reserved origin `learned` on a new or changed rule), with the save's checks:
 a converted, readable working copy (`not_converted`, `unreadable`: neither
-is ever rewritten); no other rule of the person's naming the action
-(`rule_exists`); for a raise, the person's rule unchanged in the working copy
-(its hash) and still accepted (`stale` otherwise) and not admin-locked
+is ever rewritten); no other rule of the person's naming the action, nor a
+learned rule of the other family under the learned id (`rule_exists`); for
+a raise, the person's rule unchanged in the working copy (its hash) and
+still accepted (`stale` otherwise) and not admin-locked
 (`RuleRefused("admin_rule_locked")`) -- a raised `migrated` or
 `approval_card` rule becomes `user`, as a hand edit makes it; the rule's
 strict parse,
@@ -120,7 +141,8 @@ the version is published with the note `PUBLISH_NOTE` as the person's own
 change (`card_rule.publish_owners_change`, which also breaks another
 person's confirmation the rules loosen); otherwise the rule waits in the
 working copy, accepted and "noch nicht veröffentlicht". Every accept is
-audited (`AUDIT_ACCEPTED`).
+audited (`AUDIT_ACCEPTED`), a "domains" one with its domains suggested and
+kept (domains only, never an address).
 
 A decline (`AUDIT_DECLINED`) needs the same: an open row of the agent's,
 then learning switched on (`learning_off`). It keeps the row with its
@@ -148,11 +170,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.guardrails.catalog import (
+    ToolHarm,
     action_catalog,
     admin_frame_of,
     admin_rule_ids,
-    deletes_or_irreversible,
-    tiers_refuse_suggestion,
+    refuses_suggestion,
+    tool_harm,
     tool_tiers,
 )
 from oc8.guardrails.model import (
@@ -167,6 +190,7 @@ from oc8.guardrails.model import (
     rule_hash,
     rule_misfits,
 )
+from oc8.guardrails.recipients import canonical_domain
 from oc8.learning.rule_patterns import Evidence, Pattern, Proposal, RaiseTarget
 
 ORIGIN: Final = "learned"
@@ -474,6 +498,14 @@ AUDIT_DECLINED: Final = "agent.guardrails.suggestion_declined"
 #: decimal context's precision, so every bound computes and prints exactly.
 MAX_BOUND_DIGITS: Final = 28
 
+#: The stronger acknowledgement an accept on an irreversible-send tool needs
+#: (`irreversible_acknowledged`, decision 4), in place of the outward tick.
+IRREVERSIBLE_ACKNOWLEDGEMENT: Final = {
+    "de": "Der Agent schickt E-Mails an diese Domains dann ohne Rückfrage — das kann nicht "
+    "zurückgeholt werden.",
+    "en": "The agent will then send mail to these domains without asking — this can't be undone.",
+}
+
 #: Why an accept or decline was refused (`SuggestionRefused.code`).
 REFUSAL_CODES: Final = frozenset(
     {
@@ -483,6 +515,9 @@ REFUSAL_CODES: Final = frozenset(
         "outward_not_acknowledged",
         "bound_not_allowed",
         "bound_invalid",
+        "domains_not_allowed",
+        "domains_invalid",
+        "irreversible_not_acknowledged",
         "rule_exists",
         "not_converted",
         "unreadable",
@@ -552,6 +587,7 @@ def _proposal_of(row: m.RuleSuggestion) -> Proposal:
         bound=row.bound,
         field=dict(field) if isinstance(field, Mapping) else None,
         target=None,
+        domains=_suggested_domains(row),
         evidence=Evidence(
             approved=int((row.evidence or {}).get("approved") or 0),
             rejected=int((row.evidence or {}).get("rejected") or 0),
@@ -560,6 +596,35 @@ def _proposal_of(row: m.RuleSuggestion) -> Proposal:
             approvers={},
         ),
     )
+
+
+def _suggested_domains(row: m.RuleSuggestion) -> tuple[str, ...]:
+    """The domains a "domains" row proposes, as stored (`proposal["domains"]`);
+    none on any other row or when unreadable."""
+    proposal = row.proposal if isinstance(row.proposal, Mapping) else {}
+    raw = proposal.get("domains") or ()
+    if not isinstance(raw, list | tuple):
+        return ()
+    return tuple(d for d in raw if isinstance(d, str))
+
+
+def _kept_domains(row: m.RuleSuggestion, given: Sequence[Any] | None) -> list[str]:
+    """The domains an accept keeps ("Domains ändern"): all proposed ones
+    when none are given, else the given ones canonicalised -- a non-empty
+    subset of the proposal (never one it did not propose). Raises
+    `SuggestionRefused("domains_invalid")` otherwise."""
+    suggested = set(_suggested_domains(row))
+    if given is None:
+        return sorted(suggested)
+    kept: set[str] = set()
+    for raw in given:
+        domain = canonical_domain(raw) if isinstance(raw, str) else None
+        if domain is None or domain not in suggested:
+            raise SuggestionRefused("domains_invalid", "only proposed domains may be kept")
+        kept.add(domain)
+    if not kept:
+        raise SuggestionRefused("domains_invalid", "keep at least one domain")
+    return sorted(kept)
 
 
 def _shown(row: m.RuleSuggestion) -> dict[str, int]:
@@ -588,10 +653,20 @@ async def _decidable(
     rule, a publish): a publish holding the agent supersedes suggestion rows
     in `after_publish`, so taking a suggestion row before the agent would
     deadlock against it, and against the accept of a sibling tier whose
-    publish supersedes this row."""
+    publish supersedes this row. Then the action's advisory lock
+    (`rule_suggestions.lock_action`), which a refresh takes before it touches
+    the action's rows: the decision never interleaves with a refresh that
+    would supersede the row or open another beside it. Only then the row.
+    Its action is read without a lock first: those columns never change."""
     from oc8.approvals.allow_rules import NotEligible
     from oc8.guardrails.card_rule import may_edit_agent
+    from oc8.learning.rule_suggestions import lock_action, suggestion_key
 
+    mine = (
+        m.RuleSuggestion.id == suggestion_id,
+        # The agent's own row only: never lock another agent's.
+        m.RuleSuggestion.agent_id == agent.id,
+    )
     locked = (
         await db.execute(
             select(m.Agent)
@@ -600,15 +675,17 @@ async def _decidable(
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    row = (
-        await db.execute(
-            select(m.RuleSuggestion)
-            # The agent's own row only: never lock another agent's.
-            .where(m.RuleSuggestion.id == suggestion_id, m.RuleSuggestion.agent_id == agent.id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
+    row = (await db.execute(select(m.RuleSuggestion).where(*mine))).scalar_one_or_none()
+    if locked is not None and row is not None:
+        await lock_action(db, suggestion_key(row))
+        row = (
+            await db.execute(
+                select(m.RuleSuggestion)
+                .where(*mine)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
     if locked is None or not await may_edit_agent(
         db, member_id=member_id, agent=locked, token_role=token_role
     ):
@@ -625,30 +702,41 @@ async def _decidable(
 
 async def _still_fits(
     db: AsyncSession, row: m.RuleSuggestion, agent: m.Agent, key: ActionKey
-) -> RaiseTarget | None:
-    """The row's raise target (None for a new rule) when the suggestion still
-    fits the published rules and the tool (module docstring); otherwise the
-    row is superseded and `SuggestionRefused("stale")` raised."""
+) -> tuple[RaiseTarget | None, ToolHarm]:
+    """The row's raise target (None for a new rule) and the tool's harm
+    class when the suggestion still fits the published rules and the tool
+    (module docstring); otherwise the row is superseded and
+    `SuggestionRefused("stale")` raised."""
     from oc8.learning.rule_signals import version_rules
-    from oc8.learning.rule_suggestions import catalog_tier, supersede
+    from oc8.learning.rule_suggestions import (
+        catalog_offers_recipients,
+        catalog_tier,
+        supersede,
+    )
 
     published = await version_rules(db, agent, agent.current_version_id)
     reason: str | None = None
     target: RaiseTarget | None = None
+    harm: ToolHarm = "none"
+    domains = row.pattern == "domains"
     if published is None or action_marker(published, key) != row.marker:
         reason = "rules_changed"
     else:
         tenant_id = agent.tenant_id
         tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
+        harm = await tool_harm(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
+        stored = row.proposal if isinstance(row.proposal, Mapping) else {}
         try:
             target = _target_of(row)
         except ValueError:
             reason = "evidence"
         if reason is None and (
-            tiers_refuse_suggestion(tiers, tier=key.tier)
-            or await deletes_or_irreversible(
-                db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
-            )
+            # Per the row's pattern: "always" and "up to" exactly today's
+            # gate; "domains" also on an irreversible send (decision 4).
+            refuses_suggestion(tiers, harm, tier=key.tier, pattern=cast(Any, row.pattern))
+            # The class the person was shown is the one they accept.
+            or (domains and stored.get("irreversible_send") is not (harm == "irreversible_send"))
+            or (domains and not await catalog_offers_recipients(db, agent, key))
             or (key.own_action is not None and await catalog_tier(db, agent, key) != key.tier)
             or (
                 target is not None
@@ -664,7 +752,7 @@ async def _still_fits(
     if reason is not None:
         await supersede(db, row, reason=reason, now=dt.datetime.now(dt.UTC))
         raise SuggestionRefused("stale")
-    return target
+    return target, harm
 
 
 async def accept_suggestion(
@@ -677,11 +765,16 @@ async def accept_suggestion(
     may_publish: bool = False,
     bound: Decimal | None = None,
     outward_acknowledged: bool = False,
+    domains: Sequence[str] | None = None,
+    irreversible_acknowledged: bool = False,
 ) -> Accepted:
     """Accept the suggestion for `agent` as `member_id`, in the caller's
     transaction; see the module docstring. `may_publish`: they hold
     `agent_version:publish` for the agent's department; `bound`: "Grenze
-    ändern"; `outward_acknowledged`: the extra tick on an outward one.
+    ändern"; `outward_acknowledged`: the extra tick on an outward one;
+    `domains`: "Domains ändern" (the domains kept, a "domains" one only);
+    `irreversible_acknowledged`: the stronger acknowledgement on a "domains"
+    one for an irreversible-send tool (`IRREVERSIBLE_ACKNOWLEDGEMENT`).
     Raises `NotEligible`, `SuggestionRefused` or `validate.RuleRefused` and
     writes nothing then (a `stale` row is superseded)."""
     from oc8.agents.versioning import draft_status
@@ -699,14 +792,26 @@ async def accept_suggestion(
     key = suggestion_key(row)
     if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
         raise SuggestionRefused("learning_off")
-    target = await _still_fits(db, row, agent, key)
-    if key.tier == "outward" and not outward_acknowledged:
+    target, harm = await _still_fits(db, row, agent, key)
+    is_domains = row.pattern == "domains"
+    # Decision 4: on an irreversible send the stronger acknowledgement
+    # replaces the outward tick, and the rule records it.
+    risky_send = is_domains and harm == "irreversible_send"
+    if risky_send:
+        if not irreversible_acknowledged:
+            raise SuggestionRefused(
+                "irreversible_not_acknowledged", IRREVERSIBLE_ACKNOWLEDGEMENT["en"]
+            )
+    elif key.tier == "outward" and not outward_acknowledged:
         raise SuggestionRefused("outward_not_acknowledged")
     if bound is not None:
         if row.pattern != "up_to":
             raise SuggestionRefused("bound_not_allowed")
         if not bound.is_finite() or bound <= 0 or bound.adjusted() >= MAX_BOUND_DIGITS:
             raise SuggestionRefused("bound_invalid")
+    if domains is not None and not is_domains:
+        raise SuggestionRefused("domains_not_allowed")
+    kept = _kept_domains(row, domains) if is_domains else []
     if not agent.guardrails:
         # Rules from before 0164 (`guardrails_of` derives them): writing a set
         # over them would drop what they hold.
@@ -719,6 +824,11 @@ async def accept_suggestion(
     allowed = {own} if target is None else {own, target.rule_id}
     if any(names_action(r, key) and r.id not in allowed for r in stored.rules):
         raise SuggestionRefused("rule_exists")
+    earlier = next((r for r in stored.rules if r.id == own), None)
+    if earlier is not None and (learned_pattern(earlier) == "domains") != is_domains:
+        # A learned rule of the other family (`suggestion_fits`): replacing
+        # it would silently drop what the person accepted before.
+        raise SuggestionRefused("rule_exists", "another learned rule holds the action")
     limit = bound if bound is not None else row.bound
     bound_change: tuple[Decimal, Decimal] | None = None
     if target is not None:
@@ -740,7 +850,13 @@ async def accept_suggestion(
         bound_change = (target.old_bound, limit)
     else:
         try:
-            rule = learned_rule(key, _proposal_of(row), bound=bound)
+            rule = learned_rule(
+                key,
+                _proposal_of(row),
+                bound=bound,
+                domains=kept if is_domains else None,
+                risk_acknowledged=risky_send,
+            )
         except ValueError as exc:
             raise SuggestionRefused("stale", str(exc)) from exc
         rules = [r for r in stored.rules if r.id != rule.id] + [rule]
@@ -748,6 +864,8 @@ async def accept_suggestion(
     if before is not None and before.accepted and rule_hash(before) == rule_hash(rule):
         # Nothing would change: an accepted row would wait for a publish that
         # never comes and block the action's suggestions.
+        if is_domains:
+            raise SuggestionRefused("domains_invalid", "those are already the domains")
         raise SuggestionRefused("bound_invalid", "that is already the bound")
     after = stored.model_copy(update={"rules": rules})
     index = next(i for i, r in enumerate(after.rules) if r.id == rule.id)
@@ -796,6 +914,9 @@ async def accept_suggestion(
         },
         "shown": _shown(row),
     }
+    if is_domains:
+        # Domains only, never an address (D1).
+        resource["domains"] = {"suggested": list(_suggested_domains(row)), "after": kept}
     # The accepted shape first: the publish's `after_publish` then marks it
     # published and never supersedes it.
     row.state = "accepted"
@@ -805,6 +926,12 @@ async def accept_suggestion(
     row.rule_hash = digest
     row.published = False
     row.updated_at = now
+    if is_domains:
+        # What "Domains ändern" took out is declined: never proposed again
+        # (`rule_suggestions._declined_domains`). A new dict, so the JSONB
+        # change is seen.
+        removed = set(_suggested_domains(row)) - set(kept)
+        row.proposal = {**(row.proposal or {}), "removed": sorted(removed)}
     await db.flush()
     published = (
         clean
