@@ -16,7 +16,8 @@ sure it saw every recipient as the mailer will deliver it:
 - a recipient field holds anything but a string or a list of strings;
 - an address does not parse (quoted local part, non-ASCII, a lookalike at
   sign, a one-label domain);
-- an address carries a `+tag` subaddress;
+- an address's local part routes beyond its domain or mailbox: a `+tag`
+  subaddress, a `%` percent-hack or a `!` bang path;
 - a recipient-named key sits *below* the top level (`message.toRecipients`).
   The reader does not interpret nested shapes, and a recipient it cannot
   read must never let a domain condition pass on `to` alone;
@@ -39,6 +40,9 @@ from oc8.guardrails.addresses import ascii_lower, normalised_address, parse_addr
 RECIPIENT_PATHS: Final = frozenset({"to", "recipient", "recipients", "email", "cc", "bcc"})
 #: The most domains one domain condition may list.
 MAX_DOMAINS: Final = 50
+#: Local-part characters that can route mail elsewhere: a `+tag` subaddress,
+#: a `%` percent-hack (`user%other.host@relay`) and a `!` bang path.
+_ROUTING: Final = frozenset("+%!")
 #: How deep the reader looks for nested recipient names; mirrors
 #: `facts._MAX_DEPTH` (not imported: `facts` reads through this module).
 _MAX_DEPTH: Final = 8
@@ -79,7 +83,7 @@ def _read_text(text: str, domains: set[str]) -> bool:
     clear = True
     for address in found:
         local, _, domain = address.partition("@")
-        if "+" in local:
+        if _ROUTING.intersection(local):
             clear = False
         domains.add(domain)
     return clear

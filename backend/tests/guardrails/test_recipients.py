@@ -57,6 +57,32 @@ def test_a_subaddress_is_unclear() -> None:
     assert r is not None and r.unclear and not r.clear
 
 
+@pytest.mark.parametrize("raw", ["ceo%evil.de@partner.de", "evil.de!ceo@partner.de"])
+def test_a_routing_local_part_is_unclear(raw: str) -> None:
+    # percent-hack and bang paths can route mail beyond the domain, like +tag
+    r = recipient_read({"to": raw})
+    assert r is not None and r.unclear and not r.clear
+
+
+def test_an_uppercase_domain_with_a_trailing_dot_reads_canonically() -> None:
+    assert recipient_read({"to": "a@X.DE."}) == RecipientRead(frozenset({"x.de"}), False)
+
+
+def test_a_subdomain_stays_distinct_from_its_parent() -> None:
+    r = recipient_read({"to": "a@mail.x.de, b@x.de"})
+    assert r == RecipientRead(frozenset({"mail.x.de", "x.de"}), False)
+
+
+def test_a_nested_list_is_unclear() -> None:
+    r = recipient_read({"to": [["a@x.de"]]})
+    assert r is not None and r.unclear
+
+
+def test_a_bare_idn_address_is_unclear() -> None:
+    r = recipient_read({"to": "a@bücher.de"})
+    assert r is not None and r.unclear
+
+
 @pytest.mark.parametrize(
     "raw", ['"q"@x.de', "a@\uff58.de", "a\uff20x.de", "a@x", 7, {"address": "a@x.de"}]
 )
