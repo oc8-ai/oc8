@@ -86,9 +86,8 @@ export function suggestionText(
           : t(" – rejected {n}", " – {n} abgelehnt").replace("{n}", times(s.rejected));
     }
   } else if (s.rejected === 0) {
+    // Always 0 on "domains": pattern 3 counts no rejection as evidence.
     evidence += t(", never rejected", ", nie abgelehnt");
-  } else if (domains) {
-    evidence += t(" – rejected {n}", " – {n} abgelehnt").replace("{n}", times(s.rejected));
   }
   if (domains && s.acceptedDomains.length) {
     evidence += t(" (already on its own: {d})", " (schon selbstständig: {d})").replace(
