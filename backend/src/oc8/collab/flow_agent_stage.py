@@ -152,6 +152,26 @@ def _agent_words(agent: m.Agent, named: bool) -> str:
     return f"'{agent.name}'" if named else str(agent.id)
 
 
+async def trigger_refusal(db: AsyncSession, run: m.FlowRun, agent: m.Agent) -> str | None:
+    """Why `agent` may not run a stage of `run` because a trigger started it,
+    or None. A personal ChatGPT subscription is licensed for runs a person
+    starts only: the trigger routes refuse such an agent in the flow's
+    current version (`modelrouter.subscription_guard`), and this refuses it
+    in any version a triggered run executes -- an older one included, or a
+    model bound since."""
+    from oc8.modelrouter.subscription_guard import agent_on_subscription
+
+    if not run.context.get(TRIGGER_ID_KEY):
+        return None
+    if await agent_on_subscription(db, agent):
+        return (
+            f"The agent {_agent_words(agent, True)} signs in with a personal ChatGPT "
+            "subscription, which may only serve runs a person starts; a trigger "
+            "started this flow"
+        )
+    return None
+
+
 async def _agent_refusal(
     db: AsyncSession, agent: m.Agent | None, agent_id: uuid.UUID, *, named: bool = True
 ) -> str | None:
@@ -337,6 +357,9 @@ async def _run_context(
     assert stage.agent is not None
     agent = await db.get(m.Agent, stage.agent.agent_id, populate_existing=True)
     refusal = await _agent_refusal(db, agent, stage.agent.agent_id)
+    if refusal is None:
+        assert agent is not None
+        refusal = await trigger_refusal(db, run, agent)
     if refusal is not None:
         return refusal
     if run.started_by is None:

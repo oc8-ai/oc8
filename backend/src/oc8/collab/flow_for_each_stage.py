@@ -48,6 +48,7 @@ from oc8.collab.flow_agent_stage import (
     _spec_of,
     _start_due,
     check_start_reach,
+    trigger_refusal,
 )
 from oc8.collab.flow_context import (
     EVENT_FIELDS_KEY,
@@ -330,6 +331,9 @@ async def _start(
     body = stage.for_each
     agent = await db.get(m.Agent, body.agent_id, populate_existing=True)
     refusal = await _agent_refusal(db, agent, body.agent_id)
+    if refusal is None:
+        assert agent is not None
+        refusal = await trigger_refusal(db, run, agent)
     if refusal is None and run.started_by is None:
         refusal = NO_STARTER
     if refusal is None:

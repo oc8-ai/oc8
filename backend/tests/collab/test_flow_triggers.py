@@ -458,3 +458,57 @@ async def test_the_stage_runs_of_a_started_flow_carry_the_trigger(
     assert stage_run.context["trigger_id"] == str(trigger.id)
     assert stage_run.context[TRIGGER_DEPTH_KEY] == 3
     assert stage_run.context["on_behalf_of"] == str(member.id)
+
+
+async def test_a_triggered_flow_never_runs_an_agent_on_a_personal_subscription(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runtime backstop of the manual-only guard: whatever version a
+    triggered run executes, and whenever the model was bound, the stage
+    fails readably instead of running unattended on the subscription."""
+    import base64
+
+    from oc8 import config
+    from oc8.collab import flow_agent_stage
+    from oc8.collab.flow_context import stage_state
+    from oc8.credentials.service import create_credential
+
+    monkeypatch.setattr(
+        config.get_settings(),
+        "secret_kek",
+        base64.b64encode(bytes(range(32))).decode(),
+        raising=False,
+    )
+    agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        cred = await create_credential(
+            db,
+            tenant_id=trigger.tenant_id,
+            name=f"cg-{uuid.uuid4().hex[:8]}",
+            credential_type="openai_chatgpt_subscription",
+            field_values={"oauth_connection_id": str(uuid.uuid4())},
+        )
+        mc = m.ModelConfig(
+            tenant_id=trigger.tenant_id,
+            provider="openai_chatgpt",
+            model="gpt-5",
+            credential_id=cred.id,
+        )
+        db.add(mc)
+        await db.flush()
+        live = await db.get(m.Agent, agent.id)
+        assert live is not None
+        live.model_config_id = mc.id
+
+    run = await _fire(app_session, trigger, {}, None)
+    assert isinstance(run, m.FlowRun)
+    await flow_agent_stage.wait_idle()
+
+    async with app_session(trigger.tenant_id) as db:
+        fresh = await db.get(m.FlowRun, run.id)
+        assert fresh is not None
+        state = stage_state(fresh, "rate")
+        started = await db.scalar(select(func.count()).where(m.AgentRun.agent_id == agent.id))
+    assert state["status"] == "failed"
+    assert "personal ChatGPT subscription" in state["error"]
+    assert started == 0

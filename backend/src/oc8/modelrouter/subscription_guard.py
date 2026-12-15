@@ -189,6 +189,24 @@ async def _agent_has_enabled_trigger(db: AsyncSession, agent_id: uuid.UUID) -> b
     return agent_id in await _unattended_flow_agent_ids(db)
 
 
+async def agent_on_subscription(db: AsyncSession, agent: m.Agent) -> bool:
+    """Whether a completion of `agent` could run on a ChatGPT-subscription
+    credential (its model's whole fallback chain)."""
+    if agent.model_config_id is None:
+        return False
+    return await _uses_subscription_credential(db, await _chain_configs(db, agent.model_config_id))
+
+
+async def flow_has_enabled_trigger(db: AsyncSession, flow_id: uuid.UUID) -> bool:
+    """Whether a trigger may start `flow_id` unattended."""
+    found = await db.scalar(
+        select(m.Trigger.id)
+        .where(m.Trigger.flow_id == flow_id, m.Trigger.enabled.is_(True))
+        .limit(1)
+    )
+    return found is not None
+
+
 async def assert_flow_manual_only_compatible(
     db: AsyncSession, *, flow_id: uuid.UUID, spec: object | None = None
 ) -> None:
@@ -205,10 +223,7 @@ async def assert_flow_manual_only_compatible(
         )
     for agent_id in sorted(spec_agent_ids(spec)):
         agent = await db.get(m.Agent, agent_id)
-        if agent is None or agent.model_config_id is None:
-            continue
-        configs = await _chain_configs(db, agent.model_config_id)
-        if await _uses_subscription_credential(db, configs):
+        if agent is not None and await agent_on_subscription(db, agent):
             raise SubscriptionModelNotManualOnly
 
 
