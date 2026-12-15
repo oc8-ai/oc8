@@ -24,7 +24,7 @@ import datetime as dt
 import logging
 import uuid
 from collections.abc import Collection
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import delete, event, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -377,6 +377,7 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
         context = context | {
             "originating_operator": member.subject,
             "on_behalf_of": str(member.id),
+            **(await _flow_trigger_keys(db, batch) if is_flow_batch(batch) else {}),
         }
         source = BATCH_SOURCE
     row.status = "running"
@@ -420,6 +421,22 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
         else:
             await _cancel_runs(db, locked, [run])
     return True
+
+
+async def _flow_trigger_keys(db: AsyncSession, batch: m.AgentBatch) -> dict[str, Any]:
+    """What an item run of a flow a trigger started carries of that trigger,
+    as the flow's agent stages' runs do (`flow_agent_stage._run_context`):
+    its id, so a person's own account is lent only on the trigger's terms
+    (`connections.access.schedule_confirmed`), and the chain depth. Empty
+    for a flow a person started."""
+    from oc8.collab.flow_context import TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
+
+    flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
+    context = (flow_run.context or {}) if flow_run is not None else {}
+    trigger_id = context.get(TRIGGER_ID_KEY)
+    if not (isinstance(trigger_id, str) and trigger_id):
+        return {}
+    return {"trigger_id": trigger_id, TRIGGER_DEPTH_KEY: context.get(TRIGGER_DEPTH_KEY, 0)}
 
 
 async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | None:

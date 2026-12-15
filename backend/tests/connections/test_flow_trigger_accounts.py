@@ -199,3 +199,143 @@ async def test_a_personal_fixed_binding_is_refused_to_a_webhook_started_flow(
     trigger_id = await _flow_trigger(app_session, agent, anna, "webhook", acts_for_creator=True)
     with pytest.raises(ConnectionRequired):
         await _resolve(app_session, agent, conn, _stage_context(anna, trigger_id))
+
+
+# ------------------------------------------------------------------ end to end
+
+
+async def _webhook_flow(
+    app_session: AppSessionFactory, stage: Any, start_data: dict[str, Any] | None = None
+) -> tuple[m.Agent, uuid.UUID, uuid.UUID, str]:
+    """Anna may start the agent and has her own Microsoft account; she set up
+    a webhook (no `acts_for_creator`) on a flow whose stage `stage(agent_id)`
+    builds. (agent, anna, connection id, webhook token)."""
+    from oc8.authz.permissions import RUN_START
+    from tests.collab.test_flow_agent_stage import _spec
+    from tests.events.polled import organisation
+
+    agent, anna, conn = await _world(app_session)
+    tenant = agent.tenant_id
+    await organisation(app_session, tenant)
+    token = f"tok-{uuid.uuid4().hex}"
+    async with app_session(tenant) as db:
+        role = m.Role(tenant_id=tenant, name=f"r-{uuid.uuid4().hex[:8]}", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=tenant, role_id=role.id, permission=RUN_START))
+        member = await db.get(m.OrgMember, anna)
+        assert member is not None
+        member.role_id = role.id
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=anna,
+                department_id=agent.department_id,
+                seat_role="dept_viewer",
+            )
+        )
+        flow = m.Flow(tenant_id=tenant, name=f"F {uuid.uuid4().hex[:6]}")
+        db.add(flow)
+        await db.flush()
+        version = m.FlowVersion(
+            tenant_id=tenant,
+            flow_id=flow.id,
+            semver="1.0.0",
+            spec=_spec(agent.department_id, stage(agent.id)),
+            artifact_hash=b"\x00" * 32,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+        db.add(
+            m.Trigger(
+                tenant_id=tenant,
+                flow_id=flow.id,
+                kind="webhook",
+                webhook_token=token,
+                created_by_member_id=anna,
+                event_config={"startData": start_data} if start_data else {},
+            )
+        )
+    return agent, anna, conn, token
+
+
+async def _post_and_settle(token: str, body: dict[str, Any]) -> None:
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8.main import create_app
+    from tests.collab.test_flow_for_each_stage import _idle
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(f"/api/v1/webhooks/{token}", json=body)
+            assert r.status_code == 202, r.text
+            assert r.json() == {"status": "accepted"}
+    await _idle()
+
+
+async def _resolve_run(
+    app_session: AppSessionFactory,
+    agent: m.Agent,
+    conn_id: uuid.UUID,
+    source: str,
+    *,
+    without_trigger: bool = False,
+) -> Any:
+    """Account selection for the agent's one `source` run, as the runtime
+    makes it -- or, for comparison, for the same run without its trigger."""
+    async with app_session(agent.tenant_id) as db:
+        run = await db.scalar(
+            select(m.AgentRun).where(m.AgentRun.agent_id == agent.id, m.AgentRun.source == source)
+        )
+        assert run is not None, f"no {source} run started"
+        if without_trigger:
+            run.context = {k: v for k, v in run.context.items() if k != "trigger_id"}
+        else:
+            assert run.context["trigger_id"]
+        conn = await db.get(m.McpConnection, conn_id)
+        live = await db.get(m.Agent, agent.id)
+        assert conn is not None and live is not None
+        try:
+            return await resolve_tool_access(db, run=run, agent=live, conn=conn)
+        finally:
+            await db.rollback()
+
+
+@pytest.mark.usefixtures("redis_url")
+async def test_a_webhook_post_never_lends_the_creators_account_to_an_agent_stage(
+    app_session: AppSessionFactory,
+) -> None:
+    from tests.collab.test_flow_agent_stage import _agent_stage
+
+    agent, anna, conn, token = await _webhook_flow(
+        app_session, lambda agent_id: _agent_stage("rate", agent_id)
+    )
+    await _post_and_settle(token, {"customer": "ACME"})
+
+    with pytest.raises(ConnectionRequired):
+        await _resolve_run(app_session, agent, conn, "flow")
+    # The same run without its trigger would have used Anna's own account.
+    access = await _resolve_run(app_session, agent, conn, "flow", without_trigger=True)
+    assert access.on_behalf_of == anna
+
+
+@pytest.mark.usefixtures("redis_url")
+async def test_a_webhook_post_never_lends_the_creators_account_to_a_for_each_item(
+    app_session: AppSessionFactory,
+) -> None:
+    from tests.collab.test_flow_for_each_stage import _for_each
+
+    agent, anna, conn, token = await _webhook_flow(
+        app_session,
+        lambda agent_id: _for_each("each", agent_id, "rows", "Rate {{item}}"),
+        {"map": {"rows": "$.event.rows"}},
+    )
+    await _post_and_settle(token, {"rows": ["a", "b"]})
+
+    with pytest.raises(ConnectionRequired):
+        await _resolve_run(app_session, agent, conn, "batch")
+    access = await _resolve_run(app_session, agent, conn, "batch", without_trigger=True)
+    assert access.on_behalf_of == anna
