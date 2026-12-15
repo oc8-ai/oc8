@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from oc8.collab.flow_triggers import build_start_data, start_data_refusal
+from oc8.collab.flow_triggers import MAX_FIXED_VALUES, build_start_data, start_data_refusal
 
 
 def test_start_data_is_the_event_plus_mapped_and_fixed_fields() -> None:
@@ -68,3 +68,12 @@ def test_a_malformed_mapping_is_ignored_and_refused_by_the_check() -> None:
         assert build_start_data({"startData": bad}, {"x": 1})["event"] == {"x": 1}
     assert start_data_refusal(None) is None
     assert start_data_refusal({"map": {"kunde": "$.event.from"}, "fixed": {"q": [1]}}) is None
+
+
+def test_fixed_values_are_capped() -> None:
+    fixed = {f"f{n}": n for n in range(MAX_FIXED_VALUES + 1)}
+    assert start_data_refusal({"fixed": fixed}) is not None
+    assert start_data_refusal({"fixed": dict(list(fixed.items())[:MAX_FIXED_VALUES])}) is None
+    data = build_start_data({"startData": {"fixed": fixed}}, {})
+    assert len(data) == MAX_FIXED_VALUES + 1  # the first values, and the event
+    assert f"f{MAX_FIXED_VALUES}" not in data

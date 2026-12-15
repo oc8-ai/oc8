@@ -26,9 +26,12 @@ from oc8.collab.flow_triggers import (
     FLOW_MISSING,
     FLOW_NOT_PUBLISHED,
     MAX_OPEN_RUNS,
+    MAX_START_DATA_BYTES,
     MAX_TRIGGER_DEPTH,
+    START_DATA_TOO_LARGE,
     TOO_DEEP,
     TOO_MANY_OPEN_RUNS,
+    TRIGGER_DISABLED,
     TRIGGER_PAUSED_KIND,
     Skip,
     start_flow_from_trigger,
@@ -338,3 +341,90 @@ async def test_a_creator_whose_role_is_only_in_a_token_cannot_fire(
     fresh = await _trigger(app_session, trigger)
     assert fresh.enabled is False and fresh.last_skip_reason == CREATOR_TOKEN_ONLY
     assert member.id in await _told(app_session, trigger)
+
+
+async def _lose_reach(app_session: AppSessionFactory, member: m.OrgMember) -> None:
+    async with app_session(member.tenant_id) as db:
+        await db.execute(
+            delete(m.RolePermission).where(
+                m.RolePermission.role_id == member.role_id,
+                m.RolePermission.permission == RUN_START,
+            )
+        )
+
+
+async def test_two_fires_after_reach_is_lost_tell_everyone_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second fire finds the trigger paused under its lock: no second
+    notice is written, and no second delivery is staged."""
+    from oc8.notifications import service
+
+    _agent, member, _flow, trigger = await _setup(app_session)
+    admin = await _manager(app_session, trigger.tenant_id, "org_admin")
+    await _lose_reach(app_session, member)
+    notices: list[Any] = []
+    deliveries: list[Any] = []
+    real_notify, real_start = service.notify, service._start
+
+    async def _notify(*args: Any, **kwargs: Any) -> None:
+        notices.append(kwargs)
+        await real_notify(*args, **kwargs)
+
+    def _start(item: Any) -> None:
+        deliveries.append(item)
+        real_start(item)
+
+    monkeypatch.setattr(service, "notify", _notify)
+    monkeypatch.setattr(service, "_start", _start)
+    assert await _fire(app_session, trigger, {}, "a") == Skip(CREATOR_REACH_LOST)
+    assert await _fire(app_session, trigger, {}, "b") == Skip(TRIGGER_DISABLED)
+    assert len(notices) == 1 and len(deliveries) == 1
+    assert set(deliveries[0].member_ids) == {member.id, admin}
+    fresh = await _trigger(app_session, trigger)
+    # The repeat fire keeps the reason the pause gave.
+    assert fresh.enabled is False and fresh.last_skip_reason == CREATOR_REACH_LOST
+
+
+async def test_a_disabled_trigger_starts_nothing(app_session: AppSessionFactory) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.enabled = False
+    assert await _fire(app_session, trigger, {}, "k") == Skip(TRIGGER_DISABLED)
+    assert await _runs(app_session, trigger) == []
+    assert (await _trigger(app_session, trigger)).last_skip_reason is None
+
+
+async def test_a_fire_holding_a_stale_row_sees_the_pause(app_session: AppSessionFactory) -> None:
+    """The caller's row is refreshed under the lock: a copy read before
+    another fire paused the trigger starts nothing."""
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        stale = await db.get(m.Trigger, trigger.id)
+        assert stale is not None and stale.enabled is True
+        async with app_session(trigger.tenant_id) as other:
+            row = await other.get(m.Trigger, trigger.id)
+            assert row is not None
+            row.enabled = False
+        assert await start_flow_from_trigger(db, stale, {}, None, 0) == Skip(TRIGGER_DISABLED)
+    assert await _runs(app_session, trigger) == []
+
+
+async def test_another_tenants_flow_manager_is_not_told(app_session: AppSessionFactory) -> None:
+    _agent, member, _flow, trigger = await _setup(app_session)
+    stranger = await _manager(app_session, uuid.uuid4(), "org_admin")
+    await _lose_reach(app_session, member)
+    assert await _fire(app_session, trigger, {}, "k") == Skip(CREATOR_REACH_LOST)
+    told = await _told(app_session, trigger)
+    assert member.id in told and stranger not in told
+
+
+async def test_start_data_past_the_size_cap_is_skipped(app_session: AppSessionFactory) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    payload = {"body": "x" * MAX_START_DATA_BYTES}
+    assert await _fire(app_session, trigger, payload, "big") == Skip(START_DATA_TOO_LARGE)
+    fresh = await _trigger(app_session, trigger)
+    assert fresh.last_skip_reason == START_DATA_TOO_LARGE and fresh.enabled is True
+    assert await _runs(app_session, trigger) == []

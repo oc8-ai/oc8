@@ -21,6 +21,9 @@ value, if it has one, and is left out otherwise. A field the engine owns
 `start_data_refusal` says why a mapping is malformed; a malformed one is
 ignored at fire time, so a stored mistake never stops the event arriving.
 
+At most `MAX_FIXED_VALUES` fixed values, and the whole start context at most
+`MAX_START_DATA_BYTES` JSON-encoded (else `START_DATA_TOO_LARGE`).
+
 Exactly-once: a start with a `key` records it as `FlowRun.trigger_key`,
 unique per tenant. The key is checked first, then the run is inserted in a
 SAVEPOINT, so a race with another fire of the same key ends as `DUPLICATE`
@@ -30,6 +33,7 @@ without touching the caller's transaction. No key never dedupes.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import uuid
 from collections.abc import Mapping
@@ -71,6 +75,11 @@ MAX_OPEN_RUNS = 5
 #: schedule, webhook or capa event starts is depth 0, one a finished run of
 #: depth d starts is d + 1.
 MAX_TRIGGER_DEPTH = 5
+#: At most this many fixed start values a mapping may set.
+MAX_FIXED_VALUES = 20
+#: The largest start context (JSON-encoded, the event included) a fire may
+#: start a run with; a bigger event is skipped rather than stored.
+MAX_START_DATA_BYTES = 64 * 1024
 
 # Why a fire started nothing (`Skip.reason`, and `Trigger.last_skip_reason`
 # for every one but DUPLICATE).
@@ -83,6 +92,10 @@ CREATOR_TOKEN_ONLY = "creator_token_only"
 CREATOR_REACH_LOST = "creator_reach_lost"
 TOO_MANY_OPEN_RUNS = "too_many_open_runs"
 TOO_DEEP = "trigger_depth_exceeded"
+START_DATA_TOO_LARGE = "start_data_too_large"
+#: Not written to the trigger either: it is off (perhaps paused for a reason
+#: its `last_skip_reason` still shows) or gone.
+TRIGGER_DISABLED = "trigger_disabled"
 #: The key already started a run: not news, so not recorded on the trigger.
 DUPLICATE = "duplicate"
 
@@ -130,6 +143,8 @@ def start_data_refusal(value: Any) -> str | None:
     fixed = value.get("fixed", {})
     if not isinstance(mapped, Mapping) or not isinstance(fixed, Mapping):
         return "'map' and 'fixed' must be objects"
+    if len(fixed) > MAX_FIXED_VALUES:
+        return f"at most {MAX_FIXED_VALUES} fixed start values"
     for field in (*mapped, *fixed):
         if not isinstance(field, str) or not _settable(field):
             return f"start field {field!r} is reserved"
@@ -147,7 +162,8 @@ def build_start_data(event_config: Mapping[str, Any] | None, payload: Any) -> di
     if isinstance(mapping, Mapping):
         fixed = mapping.get("fixed")
         if isinstance(fixed, Mapping):
-            for field, value in fixed.items():
+            # Capped: a stored mapping past the limit sets its first ones only.
+            for field, value in list(fixed.items())[:MAX_FIXED_VALUES]:
                 if isinstance(field, str) and _settable(field):
                     fields[field] = value
         mapped = mapping.get("map")
@@ -167,18 +183,23 @@ def build_start_data(event_config: Mapping[str, Any] | None, payload: Any) -> di
 # ------------------------------------------------------------------ the start
 
 
-async def _key_taken(db: AsyncSession, key: str) -> bool:
+async def _key_taken(db: AsyncSession, tenant_id: uuid.UUID, key: str) -> bool:
     return (
-        await db.scalar(select(m.FlowRun.id).where(m.FlowRun.trigger_key == key).limit(1))
+        await db.scalar(
+            select(m.FlowRun.id)
+            .where(m.FlowRun.tenant_id == tenant_id, m.FlowRun.trigger_key == key)
+            .limit(1)
+        )
     ) is not None
 
 
-async def _open_runs(db: AsyncSession, trigger_id: uuid.UUID) -> int:
+async def _open_runs(db: AsyncSession, tenant_id: uuid.UUID, trigger_id: uuid.UUID) -> int:
     return int(
         await db.scalar(
             select(func.count())
             .select_from(m.FlowRun)
             .where(
+                m.FlowRun.tenant_id == tenant_id,
                 m.FlowRun.started_by_trigger_id == trigger_id,
                 m.FlowRun.status.in_(CANCELLABLE),
             )
@@ -191,9 +212,14 @@ async def _creator_refusal(
     db: AsyncSession, trigger: m.Trigger, version: m.FlowVersion
 ) -> tuple[str, m.OrgMember | None]:
     """Why the trigger's creator may not start `version` now (`""` when they
-    may), and the creator's live row. Checked as publishing and the start
-    route check it (`validate_flow_spec`), on the creator's stored role only:
-    no token stands behind a fire."""
+    may), and the creator's live row. Checked on the creator's stored role
+    only: no token stands behind a fire.
+
+    On purpose the stricter publish-time check (`validate_flow_spec`: the
+    spec parsed as for publishing, its departments, agents and handoff
+    types), not only the start route's department and agent checks: nobody
+    watches a fire, so a flow that would no longer publish does not start
+    unattended."""
     if trigger.created_by_member_id is None:
         return CREATOR_GONE, None
     member = await db.get(m.OrgMember, trigger.created_by_member_id, populate_existing=True)
@@ -254,10 +280,13 @@ async def _pause(
     db: AsyncSession, trigger: m.Trigger, flow: m.Flow, reason: str, creator: m.OrgMember | None
 ) -> None:
     """Switch the trigger off and tell its creator (while a member) and the
-    flow's managers. The notice is written in a SAVEPOINT: a failure to tell
-    is logged and never undoes the pause."""
+    flow's managers -- only as it goes from on to off, so a repeat fire never
+    tells anyone twice. The notice is written in a SAVEPOINT: a failure to
+    tell is logged and never undoes the pause."""
     from oc8.notifications.service import notify
 
+    if not trigger.enabled:
+        return
     trigger.enabled = False
     logger.info("flow trigger %s paused: %s", trigger.id, reason)
     try:
@@ -319,11 +348,17 @@ async def start_flow_from_trigger(
         raise ValueError(f"trigger {trigger.id} starts no flow")
     if not await tenant_may_run(trigger.tenant_id):
         raise TenantInactive(trigger.tenant_id)
-    # Serialise this trigger's fires: the cap and the key are checked under it.
-    await db.execute(select(m.Trigger.id).where(m.Trigger.id == trigger.id).with_for_update())
+    # Serialise this trigger's fires, and read the row as it is under the
+    # lock: a fire that waited may find it paused or edited by the one before.
+    locked = await db.get(m.Trigger, trigger.id, with_for_update=True, populate_existing=True)
+    if locked is None or not locked.enabled:
+        return Skip(TRIGGER_DISABLED)
+    trigger = locked
+    if trigger.flow_id is None:
+        raise ValueError(f"trigger {trigger.id} starts no flow")
     if depth > MAX_TRIGGER_DEPTH:
         return await _skip(db, trigger, TOO_DEEP)
-    if key is not None and await _key_taken(db, key):
+    if key is not None and await _key_taken(db, trigger.tenant_id, key):
         return Skip(DUPLICATE)
     flow = await db.get(m.Flow, trigger.flow_id)
     if flow is None or flow.tenant_id != trigger.tenant_id:
@@ -341,12 +376,14 @@ async def start_flow_from_trigger(
     if refusal:
         return await _skip(db, trigger, refusal, flow=flow, creator=creator)
     assert creator is not None
-    if await _open_runs(db, trigger.id) >= MAX_OPEN_RUNS:
+    if await _open_runs(db, trigger.tenant_id, trigger.id) >= MAX_OPEN_RUNS:
         return await _skip(db, trigger, TOO_MANY_OPEN_RUNS)
 
     context = build_start_data(trigger.event_config, payload)
     context[TRIGGER_DEPTH_KEY] = depth
     context[TRIGGER_ID_KEY] = str(trigger.id)
+    if len(json.dumps(context, default=str).encode()) > MAX_START_DATA_BYTES:
+        return await _skip(db, trigger, START_DATA_TOO_LARGE)
     try:
         async with db.begin_nested():
             run = await start_flow_run(
