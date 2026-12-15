@@ -157,15 +157,36 @@ class IngestionJob(Base, PkMixin, TenantMixin, TimestampMixin):
             "trigger IN ('scheduled','manual','access_sweep')",
             name="ck_ingestion_job_trigger",
         ),
+        # The run log of a source and of a base, newest first (0179).
+        Index(
+            "ix_ingestion_job_source_created",
+            "tenant_id",
+            "data_source_id",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
+        Index(
+            "ix_ingestion_job_kb_created",
+            "tenant_id",
+            "kb_id",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
     )
 
     @validates("status")
     def _stamp_run_times(self, _key: str, status: str) -> str:
+        """Only on a real change: the same status set again moves nothing.
+        A job back on a non-terminal status has not finished any more."""
+        if status == self.status:
+            return status
         now = dt.datetime.now(tz=dt.UTC)
-        if status == "running" and self.started_at is None:
-            self.started_at = now
-        elif status in JOB_TERMINAL_STATUSES:
+        if status in JOB_TERMINAL_STATUSES:
             self.finished_at = now
+        else:
+            self.finished_at = None
+            if status == "running" and self.started_at is None:
+                self.started_at = now
         return status
 
 
