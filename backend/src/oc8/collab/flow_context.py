@@ -24,6 +24,11 @@ STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
 #: stage runs carry on.
 TRIGGER_DEPTH_KEY = "__trigger_depth"
 TRIGGER_ID_KEY = "__trigger_id"
+#: The start-data key a trigger's event arrives under (`{{event.x}}`), and
+#: the reserved key naming the start fields a trigger mapped from it: both
+#: are data from outside, fenced wherever `render` writes them.
+EVENT_KEY = "event"
+EVENT_FIELDS_KEY = "__event_fields"
 #: Start-data keys the engine owns; a caller's values for them are dropped.
 ENGINE_KEYS = frozenset({"stages"})
 #: Reserved flow-run context keys of repeat rules (engine-internal; start data
@@ -86,8 +91,21 @@ def _text(value: Any) -> str:
     return str(value)
 
 
+def from_outside(path: str, context: Mapping[str, Any]) -> bool:
+    """Whether `path` reads data a trigger brought in: its event, or a start
+    field it mapped from the event (`EVENT_FIELDS_KEY`)."""
+    cleaned = path[2:] if path.startswith("$.") else path.lstrip("$.")
+    root = cleaned.split(".", 1)[0]
+    mapped = context.get(EVENT_FIELDS_KEY)
+    return root == EVENT_KEY or (isinstance(mapped, list) and root in mapped)
+
+
 def render(
-    template: str, context: Mapping[str, Any], overlay: Mapping[str, Any] | None = None
+    template: str,
+    context: Mapping[str, Any],
+    overlay: Mapping[str, Any] | None = None,
+    *,
+    fence: bool = True,
 ) -> str:
     """Fill `{{path}}` placeholders from the context; missing values become "".
 
@@ -95,6 +113,12 @@ def render(
     of the context: inside a round set `repeat` is the stage's repeat, not a
     start data key. The result is not truncated: callers enforce
     `flow_spec.instruction_limit`.
+
+    A value a trigger brought in (`from_outside`) is written inside a block
+    of its own that marks it as data from outside, never instructions, as an
+    agent trigger's event is (`events.sources.event_block`), labelled with
+    its path: one block per value, so no value can close another's. `fence`
+    False writes them plain, for text only people read (an approval card).
     """
     shadow = {REPEAT_PLACEHOLDER: overlay} if overlay is not None else None
 
@@ -105,7 +129,13 @@ def render(
             path == REPEAT_PLACEHOLDER or path.startswith(REPEAT_PLACEHOLDER + ".")
         ):
             source = shadow
-        return _text(read_path(source, path))
+        text = _text(read_path(source, path))
+        if fence and text and source is context and from_outside(path, context):
+            # Deferred: the event sources reach the runtime, which reaches this.
+            from oc8.events.sources import event_block
+
+            return event_block(path, text)
+        return text
 
     return PLACEHOLDER.sub(fill, template)
 

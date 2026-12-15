@@ -48,9 +48,13 @@ from oc8 import models as m
 from oc8.auth.principal import Principal
 from oc8.collab.flow_context import (
     ENGINE_KEYS,
+    EVENT_FIELDS_KEY,
     TRIGGER_DEPTH_KEY,
     TRIGGER_ID_KEY,
     read_path,
+)
+from oc8.collab.flow_context import (
+    EVENT_KEY as FLOW_EVENT_KEY,
 )
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, start_flow_run
 from oc8.collab.flow_spec import parse_flow_spec
@@ -65,8 +69,8 @@ START_DATA_KEY = "startData"
 #: finished runs a trigger listens to (indexed by migration 0178).
 SOURCE_AGENT_KEY = "source_agent_id"
 SOURCE_FLOW_KEY = "source_flow_id"
-#: The start-data key the event arrives under.
-EVENT_KEY = "event"
+#: The start-data key the event arrives under (`flow_context.EVENT_KEY`).
+EVENT_KEY = FLOW_EVENT_KEY
 
 #: At most this many runs a trigger started may be open (running or
 #: suspended) at once; a fire above it is skipped.
@@ -157,7 +161,15 @@ def start_data_refusal(value: Any) -> str | None:
 def build_start_data(event_config: Mapping[str, Any] | None, payload: Any) -> dict[str, Any]:
     """The start data of a fire carrying `payload` (module docstring). Read
     field by field: a malformed entry is left out, never the event."""
+    return _start_data(event_config, payload)[0]
+
+
+def _start_data(
+    event_config: Mapping[str, Any] | None, payload: Any
+) -> tuple[dict[str, Any], list[str]]:
+    """`build_start_data`, and the fields whose value came from the event."""
     fields: dict[str, Any] = {}
+    from_event: list[str] = []
     mapping = (event_config or {}).get(START_DATA_KEY)
     if isinstance(mapping, Mapping):
         fixed = mapping.get("fixed")
@@ -177,7 +189,8 @@ def build_start_data(event_config: Mapping[str, Any] | None, payload: Any) -> di
                 value = read_path(event_only, path)
                 if value is not None:
                     fields[field] = value
-    return {**fields, EVENT_KEY: payload}
+                    from_event.append(field)
+    return {**fields, EVENT_KEY: payload}, from_event
 
 
 # ------------------------------------------------------------------ the start
@@ -379,7 +392,9 @@ async def start_flow_from_trigger(
     if await _open_runs(db, trigger.tenant_id, trigger.id) >= MAX_OPEN_RUNS:
         return await _skip(db, trigger, TOO_MANY_OPEN_RUNS)
 
-    context = build_start_data(trigger.event_config, payload)
+    context, from_event = _start_data(trigger.event_config, payload)
+    # Fenced wherever a stage writes them (`flow_context.render`).
+    context[EVENT_FIELDS_KEY] = from_event
     context[TRIGGER_DEPTH_KEY] = depth
     context[TRIGGER_ID_KEY] = str(trigger.id)
     if len(json.dumps(context, default=str).encode()) > MAX_START_DATA_BYTES:

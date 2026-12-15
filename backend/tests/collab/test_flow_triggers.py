@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, select
 from oc8 import models as m
 from oc8.authz.permissions import RUN_START
 from oc8.collab import flow_triggers
-from oc8.collab.flow_context import TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
+from oc8.collab.flow_context import EVENT_FIELDS_KEY, TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
 from oc8.collab.flow_triggers import (
     CREATOR_GONE,
     CREATOR_REACH_LOST,
@@ -130,6 +130,8 @@ async def test_starts_the_flow_as_the_creator_with_the_event_as_start_data(
     assert run.context["event"] == {"from": "a@b.de", "subject": "Offer"}
     assert run.context["kunde"] == "a@b.de"
     assert run.context["quelle"] == "mail"
+    # Only the mapped field came from the event: it is fenced like the event.
+    assert run.context[EVENT_FIELDS_KEY] == ["kunde"]
     assert run.context[TRIGGER_DEPTH_KEY] == 2
     assert run.context[TRIGGER_ID_KEY] == str(trigger.id)
     fresh = await _trigger(app_session, trigger)

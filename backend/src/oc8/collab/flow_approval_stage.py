@@ -86,14 +86,16 @@ async def fire_approval_stage(
     if department.deleted_at is not None:
         raise FlowError(f"The department '{department.name}' was archived")
     overlay = repeat_overlay(run.context, spec, stage.id)
-    title = f"Flow '{await _flow_name(db, run, spec)}': {render(body.title, run.context, overlay)}"
+    # People read the card, not an agent: no fences around event data.
+    heading = render(body.title, run.context, overlay, fence=False)
+    title = f"Flow '{await _flow_name(db, run, spec)}': {heading}"
     approval = await raise_approval(
         db,
         tenant_id=run.tenant_id,
         agent_id=None,
         action_type=FLOW_APPROVAL,
         title=title,
-        detail=render(body.detail, run.context, overlay),
+        detail=render(body.detail, run.context, overlay, fence=False),
         payload={"flow_run_id": str(run.id), "stage_id": stage.id},
         expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=body.expires_after_hours),
         department_id=department.id,

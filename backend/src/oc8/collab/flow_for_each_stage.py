@@ -50,8 +50,10 @@ from oc8.collab.flow_agent_stage import (
     check_start_reach,
 )
 from oc8.collab.flow_context import (
+    EVENT_FIELDS_KEY,
     MAX_INSTRUCTION_CHARS,
     STARTER_TOKEN_ROLE_KEY,
+    from_outside,
     read_path,
     render,
     repeat_overlay,
@@ -203,8 +205,14 @@ def _rows(
     assert stage.for_each is not None
     columns = [TASK_COLUMN]
     rows: list[dict[str, str]] = []
+    context = dict(run.context or {})
+    if from_outside(stage.for_each.items, context):
+        # Items a trigger brought in are as much data from outside as its
+        # event: each `{{item...}}` is fenced too (`render`).
+        mapped = context.get(EVENT_FIELDS_KEY)
+        context[EVENT_FIELDS_KEY] = [*(mapped if isinstance(mapped, list) else []), ITEM]
     for number, item in enumerate(items, start=1):
-        task = render(stage.for_each.instruction, {**(run.context or {}), ITEM: item}, overlay)
+        task = render(stage.for_each.instruction, {**context, ITEM: item}, overlay)
         if len(task) > MAX_INSTRUCTION_CHARS:
             return (
                 f"The instruction for item {number} is {len(task)} characters long; "
