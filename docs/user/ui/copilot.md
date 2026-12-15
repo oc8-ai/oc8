@@ -52,6 +52,49 @@ Copilot does not replace [My work](my-work.md) approvals for tool calls.
    escalates billing”).
 3. For setup proposals: review carefully, apply only what you trust, then test.
 
+## Let the Copilot build a solution
+
+(In the German interface: *Lösungen bauen lassen*.)
+
+Some needs take more than one agent: several roles, an approval, a handoff to
+another department. In **Agent mode** you can describe such a need in your own
+words ("Enquiries should become offers, and sales approves anything above
+10,000 €"), and the Copilot plans the whole solution for you.
+
+1. **Describe the need in Agent mode.** Say what should happen, who is
+   involved and where a person must decide.
+2. **The Copilot picks the shape and says why.** It chooses the simplest
+   setup that fits: an existing agent, a new skill or setting on one, one new
+   agent, or several agents joined by a [flow](flows.md). It prefers agents
+   and skills you already have, and proposes a flow only when several roles,
+   approvals or handoffs are involved. Two or three sentences in the chat say
+   why it chose this shape.
+3. **Review the solution card.** The card lists every part: new departments,
+   new agents, changes to existing agents, and the flow with its stages. Each
+   part has a checkbox, so you can leave out what you do not want. A part you
+   may not apply yourself says what it **needs** (for example "Needs agent
+   management in Sales") and is skipped; a part that depends on one you left
+   out says so. Warnings, such as a change that will only be saved as a draft
+   because you may not publish agents, are shown on the part.
+4. **Create selected** (German: **Anlegen**). The departments and agents are
+   created and published as **your own** changes, exactly as if you had made
+   them yourself, with your rights. If any selected part can no longer be
+   applied, nothing is created and the card names the part and the reason.
+5. **Check the flow in the editor.** A flow is never published from the
+   card. **Open flow in editor** opens it as a **Copilot draft**, with the
+   new agents already filled in. Check it, fix what the toolbar lists, and
+   **Publish** it yourself. The draft stays available for seven days after
+   you applied the solution.
+
+**Changes to an existing flow** show a diff on the card: the stages added,
+changed and removed. If someone publishes the flow in the meantime, the editor
+tells you which version the draft was made on, so nothing is overwritten
+without you seeing it.
+
+**What the Copilot never does:** publish a flow, start a flow run, or archive
+a flow. It also never applies a solution on its own: nothing is created until
+you choose **Create selected**.
+
 ## Long chats
 
 A long conversation does not run out of room. When a chat grows past what the

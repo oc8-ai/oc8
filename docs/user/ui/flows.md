@@ -335,6 +335,13 @@ come back the editor offers to restore them; leaving with unpublished changes
 asks first. Drafts are cleared when you sign out. They are not shared and not
 visible to other people or devices.
 
+**Copilot drafts.** The Copilot can plan a whole solution, flow included (see
+[Let the Copilot build a solution](copilot.md#let-the-copilot-build-a-solution)).
+After you apply it, **Open flow in editor** opens the flow here as a
+**Copilot draft**: review it and publish it yourself. The Copilot never
+publishes, starts or archives a flow. If the flow was published again since
+the draft was made, the editor says which version the draft was based on.
+
 ## What you do here
 
 1. Open **Flows**; choose **New flow** or open an existing one and choose
@@ -446,3 +453,4 @@ Agent stages never send the usual run-failed notification on top of it.
 - [How work moves](how-work-moves.md) — Flows vs Handoffs in plain language
 - [Handoffs](handoffs.md)
 - [Departments](departments.md)
+- [Let the Copilot build a solution](copilot.md#let-the-copilot-build-a-solution)
