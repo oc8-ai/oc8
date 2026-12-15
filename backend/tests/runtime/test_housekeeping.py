@@ -43,6 +43,7 @@ def _patch_sweeps(monkeypatch: pytest.MonkeyPatch, calls: list[str], *, failing:
         "purge_all_temporary_chats",
         "fail_all_stale_transcriptions",
         "sweep_all_suites",
+        "sweep_all_finished_triggers",
         "run_source_schedules",
     ):
         monkeypatch.setattr(housekeeping, name, fake(name))
@@ -69,6 +70,7 @@ async def test_tick_runs_every_sweep_in_order(monkeypatch: pytest.MonkeyPatch) -
         "purge_all_temporary_chats",
         "fail_all_stale_transcriptions",
         "sweep_all_suites",
+        "sweep_all_finished_triggers",
         "run_source_schedules",
     ]
 
@@ -79,7 +81,7 @@ async def test_one_failing_sweep_does_not_skip_the_rest(monkeypatch: pytest.Monk
 
     await housekeeping.run_worker_housekeeping()
 
-    assert calls[-8:] == [
+    assert calls[-9:] == [
         "sweep_knowledge_deletions",
         "prune_expired_links",
         "prune_read_notifications",
@@ -87,6 +89,7 @@ async def test_one_failing_sweep_does_not_skip_the_rest(monkeypatch: pytest.Monk
         "purge_all_temporary_chats",
         "fail_all_stale_transcriptions",
         "sweep_all_suites",
+        "sweep_all_finished_triggers",
         "run_source_schedules",
     ]
 

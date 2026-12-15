@@ -26,6 +26,7 @@ from oc8.collab.flow_approval_stage import (
     expire_all_due_flow_approvals,
     sweep_all_flow_approval_stages,
 )
+from oc8.collab.flow_finished import sweep_all_finished_triggers
 from oc8.collab.flow_for_each_stage import sweep_all_flow_for_each_stages
 from oc8.connections.consolidate import consolidate_all_tenants
 from oc8.evidence.sweep import sweep_evidence
@@ -111,7 +112,10 @@ async def run_worker_housekeeping() -> None:
     15. expire flow approval cards past their expiry (the stage counts as
         rejected) and record flow approval stages whose card was decided or
         expired with nobody recording it -- expiry first, so a card expired
-        this tick whose recording was lost is caught on the same tick;
+        this tick whose recording was lost is caught on the same tick; then
+        start the flows whose finished-event trigger's hook was lost
+        (`collab.flow_finished`) -- after 1 and 14, so a run or flow ended
+        this tick is a candidate once its grace is over;
     16. queue the knowledge source syncs and access sweeps that are due
         (`knowledge.schedule`); the ingestion worker runs them;
     17. archive learned lessons no run recalled for 90 days
@@ -141,6 +145,7 @@ async def run_worker_housekeeping() -> None:
     await _run("sweep_flow_for_each_stages", sweep_all_flow_for_each_stages)
     await _run("expire_flow_approvals", expire_all_due_flow_approvals)
     await _run("sweep_flow_approval_stages", sweep_all_flow_approval_stages)
+    await _run("sweep_finished_triggers", sweep_all_finished_triggers)
     await _run("run_source_schedules", run_source_schedules)
     await _run("archive_unused_lessons", archive_all_unused_lessons)
 
