@@ -26,6 +26,9 @@ would start the listening agent with no task). Their poll cursors go with
 them (ON DELETE CASCADE). The runs they started stay; only the two columns
 recording how go.
 
+Re-runnable: every step is guarded (IF NOT EXISTS / DROP IF EXISTS), so an
+upgrade over a database stamped below 0178 converges.
+
 Revision ID: 0178
 Revises: 0177
 """
@@ -52,30 +55,36 @@ _TARGET_CHECK = (
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
-    op.execute("ALTER TABLE trigger ADD COLUMN flow_id uuid")
+    op.execute("ALTER TABLE trigger ADD COLUMN IF NOT EXISTS flow_id uuid")
     op.execute("ALTER TABLE trigger ALTER COLUMN agent_id DROP NOT NULL")
     op.execute("ALTER TABLE trigger ALTER COLUMN task_text DROP NOT NULL")
+    op.execute("ALTER TABLE trigger DROP CONSTRAINT IF EXISTS ck_trigger_target")
     op.execute(f"ALTER TABLE trigger ADD CONSTRAINT ck_trigger_target CHECK ({_TARGET_CHECK})")
-    op.execute("CREATE INDEX ix_trigger_flow_id ON trigger (flow_id) WHERE flow_id IS NOT NULL")
     op.execute(
-        "CREATE INDEX ix_trigger_core_source_agent ON trigger "
+        "CREATE INDEX IF NOT EXISTS ix_trigger_flow_id ON trigger (flow_id) "
+        "WHERE flow_id IS NOT NULL"
+    )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_trigger_core_source_agent ON trigger "
         "((event_config->>'source_agent_id')) "
         "WHERE event_source = 'core' AND event_type = 'agent_run.finished'"
     )
     op.execute(
-        "CREATE INDEX ix_trigger_core_source_flow ON trigger "
+        "CREATE INDEX IF NOT EXISTS ix_trigger_core_source_flow ON trigger "
         "((event_config->>'source_flow_id')) "
         "WHERE event_source = 'core' AND event_type = 'flow_run.finished'"
     )
 
-    op.execute("ALTER TABLE flow_run ADD COLUMN trigger_key text")
-    op.execute("ALTER TABLE flow_run ADD COLUMN started_by_trigger_id uuid")
+    op.execute("ALTER TABLE flow_run ADD COLUMN IF NOT EXISTS trigger_key text")
+    op.execute("ALTER TABLE flow_run ADD COLUMN IF NOT EXISTS started_by_trigger_id uuid")
     op.execute(
-        "CREATE UNIQUE INDEX uq_flow_run_trigger_key ON flow_run (tenant_id, trigger_key) "
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_run_trigger_key "
+        "ON flow_run (tenant_id, trigger_key) "
         "WHERE trigger_key IS NOT NULL"
     )
     op.execute(
-        "CREATE INDEX ix_flow_run_started_by_trigger_id ON flow_run (started_by_trigger_id) "
+        "CREATE INDEX IF NOT EXISTS ix_flow_run_started_by_trigger_id "
+        "ON flow_run (started_by_trigger_id) "
         "WHERE started_by_trigger_id IS NOT NULL"
     )
 
