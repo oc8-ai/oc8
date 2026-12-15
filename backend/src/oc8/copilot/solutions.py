@@ -71,6 +71,7 @@ from oc8.collab.flow_validation import (
     NEW_AGENT_PREFIX,
     NEW_DEPARTMENT_PREFIX,
     FlowIssue,
+    handoff_department_issues,
     validate_flow_spec,
 )
 from oc8.copilot.builder import (
@@ -214,6 +215,9 @@ _HINTS: Final[dict[str, str]] = {
     "unknown_new_agent": "a new:<key> ref must name an agent part of this solution",
     "agent_not_startable": "the flow runs an agent the person may not start",
     "approval_department_unusable": "an approval stage asks a department that cannot decide",
+    "handoff_department_unusable": (
+        "a handoff stage hands to a department that is missing, archived or personal"
+    ),
     "unknown_handoff_type": "use a registered handoff type",
     # The builder's own step codes (`parse_builder_operations`, `check_selections`).
     "missing_create": "an agent part's first operation is agent.create",
@@ -745,6 +749,12 @@ async def _department_name(
     return department.name if department is not None else None
 
 
+def may_view_flows(authority: Authority) -> bool:
+    """`GET /flows`' own gate (`require_permission(flow:view)`): who may see
+    flows -- list them, read one, propose an edit of one, see its diff."""
+    return perm(FLOW, VIEW) in authority.tenant_wide
+
+
 def change_permission(operation: Operation) -> str:
     """The right a change needs in its agent's department, as its REST route
     asks it: a trigger `trigger:manage`; any other agent setting -- assigning a
@@ -949,7 +959,7 @@ async def check_solution(
             principal=principal,
             member=member,
             verdicts=verdicts,
-            sees_flows=perm(FLOW, VIEW) in authority.tenant_wide,
+            sees_flows=may_view_flows(authority),
         )
         issues += flow_issues
         solution = replace(solution, flow=replace(solution.flow, base_semver=base))
@@ -1055,6 +1065,8 @@ async def _check_flow(
         member=member,
         extra_agents={agent.key: agent.department for agent in solution.agents},
     )
+    # Where a handoff goes must be able to receive it, like an approval's.
+    found += await handoff_department_issues(db, flow.spec, principal.tenant_id)
     for issue in found:
         if issue.code == AGENT_NOT_STARTABLE and _is_withheld(issue, verdicts):
             continue

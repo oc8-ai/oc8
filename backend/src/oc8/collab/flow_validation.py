@@ -48,6 +48,7 @@ NEW_DEPARTMENT_PREFIX = "newdept:"
 INVALID_SPEC = "invalid_spec"
 UNKNOWN_NEW_AGENT = "unknown_new_agent"
 DEPARTMENT_UNUSABLE = "approval_department_unusable"
+HANDOFF_DEPARTMENT_UNUSABLE = "handoff_department_unusable"
 AGENT_NOT_STARTABLE = "agent_not_startable"
 UNKNOWN_HANDOFF_TYPE = "unknown_handoff_type"
 
@@ -168,6 +169,39 @@ async def department_issues(
         reason = await _department_refusal(db, dept_id, tenant_id)
         if reason is not None:
             issues.append(FlowIssue(DEPARTMENT_UNUSABLE, stage.id, reason, str(dept_id)))
+    return issues
+
+
+async def handoff_department_issues(
+    db: AsyncSession, spec: Mapping[str, Any], tenant_id: uuid.UUID
+) -> list[FlowIssue]:
+    """A handoff stage handing to a department that does not exist, was
+    archived, or is somebody's personal department -- the approval
+    department's rule. Stricter than publishing, which has never checked a
+    handoff's department (published flows rely on that): the Copilot checks
+    it on what it proposes. Reads the raw spec; a malformed id is the parse's
+    issue, not this one's."""
+    stages = spec.get("stages")
+    issues: list[FlowIssue] = []
+    for stage in stages if isinstance(stages, list) else []:
+        handoff = stage.get("handoff") if isinstance(stage, dict) else None
+        if not isinstance(handoff, dict):
+            continue
+        try:
+            dept_id = uuid.UUID(str(handoff.get("to_department_id")))
+        except ValueError:
+            continue
+        reason = await _department_refusal(db, dept_id, tenant_id)
+        if reason is not None:
+            stage_id = stage.get("id")
+            issues.append(
+                FlowIssue(
+                    HANDOFF_DEPARTMENT_UNUSABLE,
+                    stage_id if isinstance(stage_id, str) else None,
+                    reason,
+                    str(dept_id),
+                )
+            )
     return issues
 
 

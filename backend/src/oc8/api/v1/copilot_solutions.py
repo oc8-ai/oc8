@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from dataclasses import dataclass
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -19,28 +20,37 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agents.hire import hire_is_gated, require_hire_approval
 from oc8.api.deps import DbSession, require_departmental, require_permission
-from oc8.authz.authority import authority_for_principal
-from oc8.authz.permissions import AGENT, COPILOT_USE, FLOW, MANAGE, VIEW, perm
-from oc8.authz.scope import HumanActor
+from oc8.authz.authority import authority_for_principal, tenant_wide_read
+from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, FLOW, MANAGE, VIEW, perm
+from oc8.authz.scope import DepartmentScope, HumanActor
 from oc8.collab.flow_validation import NEW_AGENT_PREFIX
-from oc8.copilot.builder import SOLUTION_KIND, announce_solution, expire_if_due
-from oc8.copilot.builder_ops import BuilderStep
+from oc8.copilot.builder import (
+    SOLUTION_KIND,
+    TRIGGER_NEEDS_LOGIN,
+    announce_solution,
+    expire_if_due,
+)
 from oc8.copilot.capabilities import AgentModelSwitch, AgentSkillAssign, TriggerCreate
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.solutions import (
     FLOW_PART,
     STATE_REFUSALS,
+    AgentPart,
     Solution,
     SolutionInvalid,
     Verdict,
     apply_solution,
     flow_draft,
     load_solution,
+    may_view_flows,
     owned_by,
     solution_verdicts,
     tenant_row,
 )
+from oc8.departments.repo import visible_department
+from oc8.events.sources import polled_event_spec
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
     BuilderTriggerDTO,
@@ -103,15 +113,46 @@ async def _owned(db: AsyncSession, actor: HumanActor, proposal_id: uuid.UUID) ->
     return proposal
 
 
-async def _agent_setup(
-    db: AsyncSession, steps: list[BuilderStep], tenant_id: uuid.UUID
-) -> dict[str, Any]:
+#: A pre-apply warning on an agent part: the tenant's hire gate will hold the
+#: new agent until somebody approves its hire.
+HIRE_APPROVAL: Final = "hire_approval"
+
+
+@dataclass(frozen=True)
+class _Reader:
+    """What the reader of a card may see beyond their own solution."""
+
+    scope: DepartmentScope
+    #: Tenant-wide `department:view`: every standard department's name.
+    sees_departments: bool
+    #: `flow:view`: the edited flow's id, diff and staleness.
+    sees_flows: bool
+
+
+async def _hire_gated(db: AsyncSession, agent: AgentPart, tenant_id: uuid.UUID) -> bool:
+    """Whether the hire gate will hold this new agent (`hire_is_gated`); a
+    department the solution creates is a standard one."""
+    if not isinstance(agent.department, uuid.UUID):
+        return await require_hire_approval(db, tenant_id=tenant_id)
+    department = await tenant_row(db, m.Department, agent.department, tenant_id)
+    return department is not None and await hire_is_gated(
+        db, tenant_id=tenant_id, department=department
+    )
+
+
+async def _agent_setup(db: AsyncSession, agent: AgentPart, tenant_id: uuid.UUID) -> dict[str, Any]:
     """A new agent's model, skills and triggers, as its builder card reads
-    them -- without the trigger's task, which is mission text."""
+    them -- without the trigger's task, which is mission text -- and what
+    applying it will leave to do: a hire approval, or a trigger on a polled
+    event, which a brand-new agent has no login to listen on yet (the builder
+    then creates it without that trigger)."""
     model: str | None = None
     skills: list[str] = []
     triggers: list[BuilderTriggerDTO] = []
-    for step in steps:
+    warnings: list[str] = []
+    if await _hire_gated(db, agent, tenant_id):
+        warnings.append(HIRE_APPROVAL)
+    for step in agent.steps:
         op = step.operation
         if isinstance(op, AgentModelSwitch):
             mc = await tenant_row(db, m.ModelConfig, op.modelConfigId, tenant_id)
@@ -126,6 +167,15 @@ async def _agent_setup(
             if skill is not None:
                 skills.append(skill.name)
         elif isinstance(op, TriggerCreate):
+            if (
+                op.kind == "event"
+                and op.eventSource
+                and op.eventType
+                and TRIGGER_NEEDS_LOGIN not in warnings
+            ):
+                polled = await polled_event_spec(db, op.eventSource, op.eventType)
+                if polled is not None and polled.tool_key is not None:
+                    warnings.append(TRIGGER_NEEDS_LOGIN)
             zone = None
             if op.kind == "cron":
                 zone = op.timezone or await organisation_timezone(db, tenant_id)
@@ -139,19 +189,42 @@ async def _agent_setup(
                     task_text="",
                 )
             )
-    return {"model": model, "skills": skills, "triggers": triggers}
+    return {"model": model, "skills": skills, "triggers": triggers, "warnings": warnings}
+
+
+#: A department the reader may not see, in a stage's target.
+OTHER_DEPARTMENT: Final = "other_department"
 
 
 async def _stage_target(
-    db: AsyncSession, stage: dict[str, Any], new_agents: dict[str, str], tenant_id: uuid.UUID
+    db: AsyncSession,
+    stage: dict[str, Any],
+    new_agents: dict[str, str],
+    tenant_id: uuid.UUID,
+    reader: _Reader,
 ) -> str:
-    """Who a stage asks, by name: a new agent's planned name, never `new:`."""
+    """Who a stage asks, by name: a new agent's planned name, never `new:`;
+    a department -- an approval's, a handoff's receiver -- by name only when
+    the reader may see it, else `OTHER_DEPARTMENT` (the card words it)."""
+
+    def as_id(raw: object) -> uuid.UUID | None:
+        try:
+            return uuid.UUID(str(raw))
+        except ValueError:
+            return None
 
     async def named(model: type[m.Agent] | type[m.Department], raw: object) -> str:
-        try:
-            row_id = uuid.UUID(str(raw))
-        except ValueError:
+        row_id = as_id(raw)
+        if row_id is None:
             return ""
+        if model is m.Department:
+            department = await visible_department(
+                db,
+                scope=reader.scope,
+                tenant_wide=reader.sees_departments,
+                department_id=row_id,
+            )
+            return department.name if department is not None else OTHER_DEPARTMENT
         row = await tenant_row(db, model, row_id, tenant_id)
         return row.name if row is not None else ""
 
@@ -166,9 +239,16 @@ async def _stage_target(
         return await named(m.Agent, ref)
     if kind == "approval":
         return await named(m.Department, body.get("department_id"))
-    receiver = await named(m.Department, body.get("to_department_id"))
-    handoff_type = str(body.get("type") or "")
-    return f"{handoff_type} → {receiver}" if receiver else handoff_type
+    return await named(m.Department, body.get("to_department_id"))
+
+
+def _handoff_type(stage: dict[str, Any]) -> str | None:
+    handoff = stage.get("handoff")
+    kind = stage.get("kind") or "handoff"
+    if kind != "handoff" or not isinstance(handoff, dict):
+        return None
+    name = handoff.get("type")
+    return name if isinstance(name, str) else None
 
 
 def _stages(spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -177,7 +257,7 @@ def _stages(spec: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _flow_extra(
-    db: AsyncSession, solution: Solution, tenant_id: uuid.UUID, *, sees_flows: bool
+    db: AsyncSession, solution: Solution, tenant_id: uuid.UUID, reader: _Reader
 ) -> dict[str, Any]:
     """The flow part's stage list, and for an edit what it changes against
     the version it was planned on, and whether a newer one is out since --
@@ -190,12 +270,13 @@ async def _flow_extra(
             id=str(stage.get("id") or ""),
             kind=str(stage.get("kind") or "handoff"),
             title=stage["title"] if isinstance(stage.get("title"), str) else None,
-            target=await _stage_target(db, stage, new_agents, tenant_id),
+            target=await _stage_target(db, stage, new_agents, tenant_id, reader),
+            handoff_type=_handoff_type(stage),
         )
         for stage in _stages(flow.spec)
     ]
-    extra: dict[str, Any] = {"stages": stages}
-    if flow.flow_id is None or not sees_flows:
+    extra: dict[str, Any] = {"stages": stages, "edits_flow": flow.flow_id is not None}
+    if flow.flow_id is None or not reader.sees_flows:
         return extra
     extra["flow_id"] = str(flow.flow_id)
     existing = await tenant_row(db, m.Flow, flow.flow_id, tenant_id)
@@ -234,8 +315,7 @@ async def _parts(
     solution: Solution,
     verdicts: dict[str, Verdict],
     solution_tenant: uuid.UUID,
-    *,
-    sees_flows: bool,
+    reader: _Reader,
 ) -> list[SolutionPartDTO]:
     parts: list[SolutionPartDTO] = []
 
@@ -267,7 +347,7 @@ async def _parts(
                 create.name,
                 create.roleTitle,
                 new_department=agent.new_department,
-                **await _agent_setup(db, agent.steps, solution_tenant),
+                **await _agent_setup(db, agent, solution_tenant),
             )
         )
     for change in solution.changes:
@@ -283,7 +363,7 @@ async def _parts(
                 FLOW_PART,
                 str(spec.get("id") or ""),
                 f"{len(stages) if isinstance(stages, list) else 0} stages",
-                **await _flow_extra(db, solution, solution_tenant, sees_flows=sees_flows),
+                **await _flow_extra(db, solution, solution_tenant, reader),
             )
         )
     return parts
@@ -330,7 +410,11 @@ async def _dto(
             solution,
             verdicts,
             proposal.tenant_id,
-            sees_flows=perm(FLOW, VIEW) in authority.tenant_wide,
+            _Reader(
+                scope=actor.scope,
+                sees_departments=tenant_wide_read(authority, perm(DEPARTMENT, VIEW)),
+                sees_flows=may_view_flows(authority),
+            ),
         ),
         may_apply=proposal.status == "draft" and any(v.allowed for v in verdicts.values()),
         created=SolutionCreatedDTO(**applied["created"]) if applied else None,

@@ -24,7 +24,6 @@ from oc8.agent.control_tools import ControlOutcome
 from oc8.agents.repo import agent_runnable_in, start_reach, visible_agents
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_member
-from oc8.authz.permissions import FLOW, VIEW, perm
 from oc8.authz.scope import AgentActor
 from oc8.collab.flow_validation import NEW_DEPARTMENT_PREFIX, validate_flow_spec
 from oc8.copilot.builder_tools import (
@@ -43,6 +42,7 @@ from oc8.copilot.solutions import (
     MAX_PAYLOAD_BYTES,
     SolutionInvalid,
     create_solution_proposal,
+    may_view_flows,
 )
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
@@ -208,18 +208,13 @@ async def _agents_text(
     return _render(head, [block], [], budget, tag=TAG)
 
 
-def _may_view_flows(authority: Authority) -> bool:
-    """`GET /flows`' own gate (`require_permission(flow:view)`)."""
-    return perm(FLOW, VIEW) in authority.tenant_wide
-
-
 _NO_FLOWS: Final = "This person may not see flows (flow:view); propose a new flow instead."
 
 
 async def _flows_text(
     db: AsyncSession, *, tenant_id: uuid.UUID, authority: Authority, query: str, budget: int
 ) -> str:
-    if not _may_view_flows(authority):
+    if not may_view_flows(authority):
         return fence(_NO_FLOWS, tag=TAG)
     rows = await db.execute(
         select(
@@ -262,7 +257,7 @@ async def _flow_text(
 ) -> str:
     """One flow's current spec to change it, whole when it fits `budget` and
     a solution may hold it; otherwise its stage outline and where to change it."""
-    if not _may_view_flows(authority):
+    if not may_view_flows(authority):
         return fence(_NO_FLOWS, tag=TAG)
     row = (
         await db.execute(

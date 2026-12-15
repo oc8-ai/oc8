@@ -20,9 +20,11 @@ from oc8 import models as m
 from oc8.auth import Principal, get_identity_provider
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.solutions import create_solution_proposal
+from oc8.events.sources import PollResult
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 from tests.copilot.builder_helpers import BuilderOffice, builder_office
+from tests.events.polled import EVENT_TYPE, FakePoller, Polled, install_capa, register, use_kek
 
 pytestmark = pytest.mark.asyncio
 
@@ -350,14 +352,22 @@ async def test_the_card_describes_each_part(app_session: AppSessionFactory) -> N
     ]
     flow = parts["flow"]
     assert flow["flowId"] is None and flow["diff"] is None and flow["stale"] is False
+    assert flow["editsFlow"] is False
     assert flow["stages"] == [
         {
             "id": "draft",
             "kind": "agent",
             "title": "Angebot schreiben",
             "target": "Angebotsschreiber",
+            "handoffType": None,
         },
-        {"id": "ok", "kind": "approval", "title": None, "target": "Buchhaltung"},
+        {
+            "id": "ok",
+            "kind": "approval",
+            "title": None,
+            "target": "Buchhaltung",
+            "handoffType": None,
+        },
     ]
     assert "new:" not in json.dumps(flow["stages"])
     assert body["notices"] == {}
@@ -517,5 +527,114 @@ async def test_an_edit_shows_its_flow_only_to_who_may_see_flows(
     flow_part = next(p for p in body["parts"] if p["key"] == "flow")
     assert [s["id"] for s in flow_part["stages"]] == ["draft"]
     assert flow_part["flowId"] is None
+    assert flow_part["editsFlow"] is True
     assert flow_part["diff"] is None
     assert flow_part["stale"] is False
+
+
+async def test_a_stage_names_a_department_only_to_who_may_see_it(
+    app_session: AppSessionFactory,
+) -> None:
+    """A lead seated in Buchhaltung alone proposes a handoff to Entwicklung:
+    their card does not name Entwicklung; an admin's would."""
+    tenant = uuid.uuid4()
+    type_name = f"deal.{uuid.uuid4().hex[:6]}"
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        db.add(m.HandoffType(tenant_id=tenant, name=type_name, payload_schema={}))
+        await db.flush()
+        lead = await db.get(m.OrgMember, office.lead.member_id)
+        assert lead is not None
+        spec = _payload(office)["flow"]["spec"]
+        spec["stages"] = [
+            {
+                "id": "send",
+                "kind": "handoff",
+                "handoff": {"type": type_name, "to_department_id": str(office.other_department_id)},
+            }
+        ]
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="lead", tenant_id=tenant, role="member"),
+            member=lead,
+            session_id=office.lead.session_id,
+            payload={"summary": "Übergabe", "flow": {"spec": spec}},
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        pid = proposal.id
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = await c.get(f"/api/v1/copilot/solutions/{pid}", headers=_headers(tenant, "lead"))
+        assert card.status_code == 200, card.text
+    body = card.json()
+    stage = next(p for p in body["parts"] if p["key"] == "flow")["stages"][0]
+    assert stage["target"] == "other_department"
+    assert stage["handoffType"] == type_name
+    assert "Entwicklung" not in json.dumps(body)
+
+
+async def test_a_new_agent_warns_of_its_hire_approval_before_apply(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(
+            m.Organization(
+                id=tenant,
+                slug=f"t{tenant.hex[:6]}",
+                name="T",
+                tier="standard",
+                region="eu",
+                settings={"require_hire_approval": True},
+            )
+        )
+        await db.flush()
+        office = await builder_office(db, tenant)
+        pid = (await _propose(db, office, _described_payload(office))).id
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        admin = _headers(tenant, "admin", "org_admin")
+        body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+    writer = next(p for p in body["parts"] if p["key"] == "writer")
+    assert writer["warnings"] == ["hire_approval"]
+
+
+async def test_a_new_agent_warns_of_a_trigger_that_needs_a_login_before_apply(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A brand-new agent has no login a polled event could listen on: apply
+    leaves that trigger out (`trigger_needs_login`), so the card says so first."""
+    use_kek(monkeypatch)
+    tenant = uuid.uuid4()
+    source = f"src_{uuid.uuid4().hex[:10]}"
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+    await install_capa(app_session, tenant, source, f"{source}_tools")
+    register(
+        Polled(tenant, uuid.uuid4(), uuid.uuid4(), source, f"{source}_tools"),
+        FakePoller(_never_polled),
+    )
+    payload = _payload(office)
+    payload["agents"][0]["operations"].append(
+        {
+            "type": "trigger.create",
+            "agentRef": "$new",
+            "kind": "event",
+            "taskText": "Sortier die neue Post.",
+            "eventSource": source,
+            "eventType": EVENT_TYPE,
+            "eventConfig": {"folder": "Orders"},
+        }
+    )
+    async with app_session(tenant) as db:
+        pid = (await _propose(db, office, payload)).id
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        admin = _headers(tenant, "admin", "org_admin")
+        body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+    writer = next(p for p in body["parts"] if p["key"] == "writer")
+    assert writer["warnings"] == ["trigger_needs_login"]
+
+
+def _never_polled(*_args: Any) -> PollResult:
+    raise AssertionError("not polled in these tests")

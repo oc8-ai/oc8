@@ -866,3 +866,36 @@ async def test_only_who_may_see_flows_may_edit_one(app_session: AppSessionFactor
         assert (
             await db.execute(select(func.count()).select_from(CopilotProposal))
         ).scalar_one() == 0
+
+
+async def test_a_handoff_to_an_unusable_department_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    """Like an approval's department: a handoff to an archived, unknown or
+    personal department is a readable issue, and nothing is stored."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        type_name = f"deal.{uuid.uuid4().hex[:6]}"
+        db.add(m.HandoffType(tenant_id=tenant, name=type_name, payload_schema={}))
+        other = await db.get(m.Department, office.other_department_id)
+        assert other is not None
+        other.deleted_at = NOW
+        await db.flush()
+        for target in (office.other_department_id, uuid.uuid4()):
+            stage = {
+                "id": "send",
+                "kind": "handoff",
+                "handoff": {"type": type_name, "to_department_id": str(target)},
+            }
+            payload = {"summary": "Übergabe", "flow": {"spec": _spec(office, stage)}}
+            with pytest.raises(SolutionInvalid) as caught:
+                await _propose(db, office, payload)
+            issues = caught.value.issues
+            assert [(i.code, i.stage_id) for i in issues] == [
+                ("handoff_department_unusable", "send")
+            ]
+            assert "missing, archived or personal" in issues[0].message
+        assert (
+            await db.execute(select(func.count()).select_from(CopilotProposal))
+        ).scalar_one() == 0

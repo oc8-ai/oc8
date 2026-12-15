@@ -3063,8 +3063,11 @@ class SolutionStageDTO(CamelModel):
     kind: str
     title: str | None = None
     #: Who the stage asks: the agent's name (a new agent's too), the
-    #: approving department's, or the handoff's type and receiving department.
+    #: approving department's, or the handoff's type and receiving department;
+    #: "other_department" for a department the reader may not see.
     target: str = ""
+    #: A handoff stage's type.
+    handoff_type: str | None = None
 
 
 class SolutionFlowDiffDTO(CamelModel):
@@ -3102,8 +3105,15 @@ class SolutionPartDTO(CamelModel):
     model: str | None = None
     skills: list[str] = []
     triggers: list[BuilderTriggerDTO] = []
+    #: What applying a new agent will leave to do, as fixed codes:
+    #: "hire_approval" (the hire gate holds it), "trigger_needs_login" (a
+    #: trigger on a polled event is left out until it has a login).
+    warnings: list[str] = []
     #: The flow part: the flow it edits (none for a new flow), its stages,
     #: what the edit changes, and whether a newer version was published since.
+    #: The flow part edits an existing flow (`flow_id` says which, to who
+    #: may see flows).
+    edits_flow: bool = False
     flow_id: str | None = None
     stages: list[SolutionStageDTO] = []
     diff: SolutionFlowDiffDTO | None = None
