@@ -33,6 +33,16 @@ means for the rule. A field that does not apply to the call is `no_match`.
   loosening condition (`loosens`, the evaluator's call) matches only when
   every element does; a tightening one when one element does. An element
   without a value is doubt.
+- `all_in_domains` (field `recipients`) compares the call's recipient
+  domains as a whole, never split into elements: the value is the sorted
+  list of every recipient's domain (`recipients.recipient_read`), and an
+  unclear read or no recipient at all reaches here as doubt. Both the
+  condition's domains and the call's must already be canonical
+  (`recipients.canonical_domain`; checked, never rewritten), otherwise
+  doubt. Loosening matches only when every domain *equals* one of the set
+  -- a subdomain never loosens; tightening matches when any domain equals
+  one of the set or is a subdomain of one (on a label boundary, as `ends_with
+  "@dom"` does).
 """
 
 from __future__ import annotations
@@ -51,7 +61,7 @@ from oc8.guardrails.addresses import (
     normalised_address,
     parse_addresses,
 )
-from oc8.guardrails.model import RuleCondition
+from oc8.guardrails.model import RuleCondition, is_domain_set
 
 Outcome = Literal["match", "no_match", "doubt"]
 
@@ -338,6 +348,17 @@ def _elements(cond: RuleCondition, value: Any) -> list[Any]:
     return out
 
 
+def _in_domains(cond: RuleCondition, actual: Any, loosens: bool) -> Outcome:
+    """`all_in_domains`: the call's domains (`actual`) against the set."""
+    if not is_domain_set(cond.value) or not is_domain_set(actual):
+        return "doubt"
+    values = frozenset(cond.value)
+    if loosens:
+        return "match" if all(d in values for d in actual) else "no_match"
+    covered = any(d in values or any(d.endswith("." + v) for v in values) for d in actual)
+    return "match" if covered else "no_match"
+
+
 def _one(
     cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None, loosens: bool
 ) -> Outcome:
@@ -362,6 +383,8 @@ def condition_outcome(
         return "no_match"
     if not fv.present or fv.value is None:
         return "doubt"
+    if cond.op == "all_in_domains":
+        return _in_domains(cond, fv.value, loosens)
     elements = _elements(cond, fv.value)
     if not elements:
         return "doubt"

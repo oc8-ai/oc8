@@ -431,3 +431,88 @@ def test_a_tightening_domain_suffix_covers_subdomains() -> None:
     assert outcome(evil, present("x@notevil.com")) == "no_match"
     assert outcome(firma("auto"), present("x@mail.firma.de")) == "no_match"
     assert outcome(firma("auto", value=".firma.de"), present("x@mail.firma.de")) == "match"
+
+
+# --- the recipients domain condition ----------------------------------------
+
+
+def _dom(value: Any) -> RuleCondition:
+    return RuleCondition(
+        field=FieldRef(source="recipients"),
+        type="text",
+        op="all_in_domains",
+        value=value,
+        then="auto",
+    )
+
+
+DOM = _dom(["kunde.de", "partner.de"])
+
+
+def _fv(domains: set[str]) -> FieldValue:
+    return FieldValue(True, True, sorted(domains))
+
+
+def test_loosening_matches_only_when_every_domain_is_in_the_set() -> None:
+    assert condition_outcome(DOM, _fv({"partner.de"}), today=TODAY, loosens=True) == "match"
+    assert (
+        condition_outcome(DOM, _fv({"partner.de", "kunde.de"}), today=TODAY, loosens=True)
+        == "match"
+    )
+    assert (
+        condition_outcome(DOM, _fv({"partner.de", "evil.de"}), today=TODAY, loosens=True)
+        == "no_match"
+    )
+
+
+def test_a_subdomain_never_loosens() -> None:
+    assert condition_outcome(DOM, _fv({"mail.partner.de"}), today=TODAY, loosens=True) == "no_match"
+
+
+def test_tightening_matches_any_domain_and_its_subdomains() -> None:
+    assert (
+        condition_outcome(DOM, _fv({"evil.de", "mail.partner.de"}), today=TODAY, loosens=False)
+        == "match"
+    )
+    assert condition_outcome(DOM, _fv({"evil.de", "kunde.de"}), today=TODAY, loosens=False) == (
+        "match"
+    )
+    assert condition_outcome(DOM, _fv({"evil.de"}), today=TODAY, loosens=False) == "no_match"
+
+
+@pytest.mark.parametrize("loosens", [True, False])
+def test_no_recipients_is_doubt(loosens: bool) -> None:
+    fv = FieldValue(True, False, None)
+    assert condition_outcome(DOM, fv, today=TODAY, loosens=loosens) == "doubt"
+    assert condition_outcome(DOM, _fv(set()), today=TODAY, loosens=loosens) == "doubt"
+
+
+@pytest.mark.parametrize("loosens", [True, False])
+def test_a_call_without_recipient_fields_does_not_match(loosens: bool) -> None:
+    fv = FieldValue(False, False, None)
+    assert condition_outcome(DOM, fv, today=TODAY, loosens=loosens) == "no_match"
+
+
+def test_a_label_suffix_is_not_a_subdomain() -> None:
+    assert condition_outcome(DOM, _fv({"evilpartner.de"}), today=TODAY, loosens=False) == "no_match"
+    assert condition_outcome(DOM, _fv({"evilpartner.de"}), today=TODAY, loosens=True) == (
+        "no_match"
+    )
+
+
+@pytest.mark.parametrize(
+    "value", [["Partner.de"], ["@partner.de"], ["partner.de."], [], [7], ["x.de", "x.de"]]
+)
+@pytest.mark.parametrize("loosens", [True, False])
+def test_a_misfit_value_is_doubt(value: Any, loosens: bool) -> None:
+    c = _dom(value)
+    assert condition_outcome(c, _fv({"partner.de"}), today=TODAY, loosens=loosens) == "doubt"
+
+
+@pytest.mark.parametrize(
+    "actual", ["partner.de", ["Partner.de"], ["a@partner.de"], ["partner.de", None]]
+)
+@pytest.mark.parametrize("loosens", [True, False])
+def test_an_unreadable_call_value_is_doubt(actual: Any, loosens: bool) -> None:
+    fv = FieldValue(True, True, actual)
+    assert condition_outcome(DOM, fv, today=TODAY, loosens=loosens) == "doubt"
