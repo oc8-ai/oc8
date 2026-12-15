@@ -54,7 +54,6 @@ from oc8.authz.permissions import (
     DEPARTMENT,
     FLOW,
     MANAGE,
-    SKILL,
     TRIGGER,
     VIEW,
     perm,
@@ -745,12 +744,10 @@ async def _department_name(
 
 def change_permission(operation: Operation) -> str:
     """The right a change needs in its agent's department, as its REST route
-    asks it: a trigger `trigger:manage`, a skill `skill:manage`, any other
-    agent setting `agent:manage` (the agent-write rule)."""
+    asks it: a trigger `trigger:manage`; any other agent setting -- assigning a
+    skill included (`POST /agents/{id}/skills`) -- the agent-write rule."""
     if operation.type == "trigger.create":
         return perm(TRIGGER, MANAGE)
-    if operation.type == "agent.skill.assign":
-        return perm(SKILL, MANAGE)
     return perm(AGENT, MANAGE)
 
 

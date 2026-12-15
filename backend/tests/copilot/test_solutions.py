@@ -730,7 +730,9 @@ async def test_change_parts_need_the_rights_their_routes_ask(
 ) -> None:
     """The lead may edit agents in Buchhaltung (agent:manage) but holds neither
     trigger:manage nor agent_version:publish: the trigger is skipped with the
-    right it needs, the mission lands in the working copy, unpublished."""
+    right it needs, the mission lands in the working copy, unpublished, and
+    the skill is assigned -- `POST /agents/{id}/skills` asks the agent-write
+    rule alone, not skill:manage."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
@@ -745,6 +747,14 @@ async def test_change_parts_need_the_rights_their_routes_ask(
                         "type": "agent.mission.set",
                         "agentId": str(rater.id),
                         "mission": "Bewertet jede Anfrage.",
+                    },
+                },
+                {
+                    "key": "skill",
+                    "operation": {
+                        "type": "agent.skill.assign",
+                        "agentId": str(rater.id),
+                        "skillVersionId": str(office.skill_version_id),
                     },
                 },
                 {
@@ -766,9 +776,10 @@ async def test_change_parts_need_the_rights_their_routes_ask(
         assert verdicts["mission"]["allowed"] is True
         assert verdicts["mission"]["unpublished"] is True
         assert verdicts["mission"]["message"] == "saved as draft, needs someone who may publish"
+        assert verdicts["skill"]["allowed"] is True and verdicts["skill"]["unpublished"] is False
 
         outcome = await _apply(db, office, proposal.id, seat=office.lead, role="member")
-        assert outcome["created"]["changes"] == ["mission"]
+        assert outcome["created"]["changes"] == ["mission", "skill"]
         (skipped,) = outcome["skipped"]
         assert skipped["part"] == "daily" and skipped["needs"] == perm(TRIGGER, MANAGE)
         assert skipped["message"] == "needs someone with trigger:manage in Buchhaltung"
@@ -786,6 +797,15 @@ async def test_change_parts_need_the_rights_their_routes_ask(
             select(func.count()).select_from(m.Trigger).where(m.Trigger.agent_id == rater.id)
         )
         assert triggers == 0
+        assigned = await db.scalar(
+            select(func.count())
+            .select_from(m.SkillAssignment)
+            .where(
+                m.SkillAssignment.agent_id == rater.id,
+                m.SkillAssignment.skill_version_id == office.skill_version_id,
+            )
+        )
+        assert assigned == 1
 
 
 async def test_a_change_whose_model_was_disabled_since_refuses(
