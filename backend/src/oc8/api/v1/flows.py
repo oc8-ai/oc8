@@ -37,6 +37,7 @@ from oc8.collab.flow_context import (
     REPEAT_KEY,
     STARTER_TOKEN_ROLE_KEY,
     attempt_of,
+    clean_start_data,
     round_of,
     stage_state,
 )
@@ -289,20 +290,6 @@ class FlowDTO(CamelModel):
     archived: bool
 
 
-#: Start-data keys the engine owns; a caller's values for them are dropped.
-_ENGINE_KEYS = frozenset({"stages"})
-
-
-def _start_data(context: dict[str, Any]) -> dict[str, Any]:
-    """The caller's start data without the keys the engine owns: `stages`
-    and every reserved `__` key (the starter's token role among them)."""
-    return {
-        key: value
-        for key, value in context.items()
-        if key not in _ENGINE_KEYS and not key.startswith("__")
-    }
-
-
 async def _caller_member(db: DbSession, principal: Principal) -> m.OrgMember | None:
     """The member behind an operator token; None for any other caller."""
     try:
@@ -480,10 +467,10 @@ async def start(
             *await agent_issues(db, spec, principal=principal, member=member),
         ]
     )
-    context = _start_data(body.context)
+    context = clean_start_data(body.context)
     if member is not None:
         # The starter's own live token role, never the caller's say-so:
-        # `_start_data` dropped any value the caller sent for it.
+        # `clean_start_data` dropped any value the caller sent for it.
         context[STARTER_TOKEN_ROLE_KEY] = principal.role
     try:
         run = await start_flow_run(

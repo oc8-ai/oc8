@@ -18,6 +18,14 @@ FLOW_STAGE_KEY = "flow_stage"
 #: to the reach check: a member without an assigned role holds only what
 #: their token's role grants, and storage cannot answer that.
 STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
+#: Reserved flow-run context keys of a run a trigger started
+#: (`oc8.collab.flow_triggers`): how many finished-runs chained up to it (0
+#: for a schedule, webhook or capa event), and the trigger's id, which its
+#: stage runs carry on.
+TRIGGER_DEPTH_KEY = "__trigger_depth"
+TRIGGER_ID_KEY = "__trigger_id"
+#: Start-data keys the engine owns; a caller's values for them are dropped.
+ENGINE_KEYS = frozenset({"stages"})
 #: Reserved flow-run context keys of repeat rules (engine-internal; start data
 #: cannot set `__` keys): per rule stage its current `round`, `reason` and
 #: `from`; per stage its archived earlier rounds, oldest first.
@@ -31,6 +39,16 @@ MAX_INSTRUCTION_CHARS = 2000
 #: The longest rendered instruction of an agent stage that runs after a
 #: for-each stage: room for the table it reads (`flow_spec.instruction_limit`).
 MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH = 12_000
+
+
+def clean_start_data(context: Mapping[str, Any]) -> dict[str, Any]:
+    """Start data without the keys the engine owns: `stages` and every
+    reserved `__` key (the starter's token role, a trigger's markers)."""
+    return {
+        key: value
+        for key, value in context.items()
+        if key not in ENGINE_KEYS and not key.startswith("__")
+    }
 
 
 def is_engine_path(path: str) -> bool:

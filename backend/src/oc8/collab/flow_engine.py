@@ -666,7 +666,12 @@ async def start_flow_run(
     spec: FlowSpec,
     context: dict[str, Any],
     started_by: uuid.UUID | None = None,
+    trigger_key: str | None = None,
+    started_by_trigger_id: uuid.UUID | None = None,
 ) -> m.FlowRun:
+    """Start a run of `flow_version` and fire its first stages. A trigger's
+    start (`oc8.collab.flow_triggers`) also records its `trigger_key`
+    (unique per tenant) and `started_by_trigger_id`."""
     run = m.FlowRun(
         tenant_id=tenant_id,
         flow_version_id=flow_version.id,
@@ -676,6 +681,8 @@ async def start_flow_run(
         trigger_event=spec.trigger.event,
         current_stages=[],
         started_by=started_by,
+        trigger_key=trigger_key,
+        started_by_trigger_id=started_by_trigger_id,
     )
     db.add(run)
     await db.flush()
