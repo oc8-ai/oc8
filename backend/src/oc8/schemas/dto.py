@@ -3069,6 +3069,7 @@ class NotificationSettingDTO(CamelModel):
         "agent_learned",
         "agent_lesson_proposed",
         "agent_rule_suggested",
+        "trigger.paused",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

@@ -1,0 +1,340 @@
+"""`start_flow_from_trigger`: the one start every flow trigger goes through.
+It refuses an archived or unpublished flow, starts as the trigger's creator
+after re-checking their reach (pausing the trigger and telling the creator
+and the flow's managers when it is lost), caps a trigger's open runs, starts
+each key at most once, and builds the start data from the event."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from typing import Any
+
+import pytest
+from sqlalchemy import delete, func, select
+
+from oc8 import models as m
+from oc8.authz.permissions import RUN_START
+from oc8.collab import flow_triggers
+from oc8.collab.flow_context import TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
+from oc8.collab.flow_triggers import (
+    CREATOR_GONE,
+    CREATOR_REACH_LOST,
+    CREATOR_TOKEN_ONLY,
+    DUPLICATE,
+    FLOW_ARCHIVED,
+    FLOW_MISSING,
+    FLOW_NOT_PUBLISHED,
+    MAX_OPEN_RUNS,
+    MAX_TRIGGER_DEPTH,
+    TOO_DEEP,
+    TOO_MANY_OPEN_RUNS,
+    TRIGGER_PAUSED_KIND,
+    Skip,
+    start_flow_from_trigger,
+)
+from tests.collab.test_flow_agent_stage import _agent_stage, _spec, _starter
+from tests.conftest import AppSessionFactory
+from tests.factories import _make_agent
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+
+async def _setup(
+    app_session: AppSessionFactory,
+    *,
+    start_data: dict[str, Any] | None = None,
+    published: bool = True,
+) -> tuple[m.Agent, m.OrgMember, m.Flow, m.Trigger]:
+    """A published agent, a member who may start it, a flow whose one stage
+    runs it, and a schedule on the flow the member created."""
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        flow = m.Flow(tenant_id=agent.tenant_id, name=f"Deals {uuid.uuid4().hex[:6]}")
+        db.add(flow)
+        await db.flush()
+        if published:
+            version = m.FlowVersion(
+                tenant_id=agent.tenant_id,
+                flow_id=flow.id,
+                semver="1.0.0",
+                spec=_spec(agent.department_id, _agent_stage("rate", agent.id)),
+                artifact_hash=b"\x00" * 32,
+            )
+            db.add(version)
+            await db.flush()
+            flow.current_version_id = version.id
+        trigger = m.Trigger(
+            tenant_id=agent.tenant_id,
+            flow_id=flow.id,
+            kind="cron",
+            cron_expression="0 * * * *",
+            created_by_member_id=member.id,
+            event_config={"startData": start_data} if start_data is not None else {},
+        )
+        db.add(trigger)
+        await db.flush()
+    return agent, member, flow, trigger
+
+
+async def _fire(
+    app_session: AppSessionFactory,
+    trigger: m.Trigger,
+    payload: Any = None,
+    key: str | None = None,
+    depth: int = 0,
+) -> m.FlowRun | Skip:
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        return await start_flow_from_trigger(db, row, payload, key, depth)
+
+
+async def _trigger(app_session: AppSessionFactory, trigger: m.Trigger) -> m.Trigger:
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        return row
+
+
+async def _runs(app_session: AppSessionFactory, trigger: m.Trigger) -> list[m.FlowRun]:
+    async with app_session(trigger.tenant_id) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.FlowRun).where(m.FlowRun.started_by_trigger_id == trigger.id)
+                )
+            ).scalars()
+        )
+
+
+# ------------------------------------------------------------------ starting
+
+
+async def test_starts_the_flow_as_the_creator_with_the_event_as_start_data(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, member, _flow, trigger = await _setup(
+        app_session,
+        start_data={"map": {"kunde": "$.event.from"}, "fixed": {"quelle": "mail"}},
+    )
+    run = await _fire(app_session, trigger, {"from": "a@b.de", "subject": "Offer"}, "cron:t:1", 2)
+    assert isinstance(run, m.FlowRun)
+    assert run.started_by == member.id
+    assert run.started_by_trigger_id == trigger.id
+    assert run.trigger_key == "cron:t:1"
+    assert run.context["event"] == {"from": "a@b.de", "subject": "Offer"}
+    assert run.context["kunde"] == "a@b.de"
+    assert run.context["quelle"] == "mail"
+    assert run.context[TRIGGER_DEPTH_KEY] == 2
+    assert run.context[TRIGGER_ID_KEY] == str(trigger.id)
+    fresh = await _trigger(app_session, trigger)
+    assert fresh.last_run_at is not None and fresh.last_skip_reason is None
+    assert fresh.enabled is True
+
+
+async def test_a_skip_reason_is_cleared_by_the_next_real_start(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.last_skip_reason = TOO_MANY_OPEN_RUNS
+    assert isinstance(await _fire(app_session, trigger, {}, None), m.FlowRun)
+    assert (await _trigger(app_session, trigger)).last_skip_reason is None
+
+
+# ------------------------------------------------------------------ the flow
+
+
+async def test_an_archived_flow_is_refused(app_session: AppSessionFactory) -> None:
+    _agent, _member, flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Flow, flow.id)
+        assert row is not None
+        row.archived_at = dt.datetime.now(dt.UTC)
+    assert await _fire(app_session, trigger, {}, "k") == Skip(FLOW_ARCHIVED)
+    assert (await _trigger(app_session, trigger)).last_skip_reason == FLOW_ARCHIVED
+    assert await _runs(app_session, trigger) == []
+
+
+async def test_a_flow_without_a_published_version_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session, published=False)
+    assert await _fire(app_session, trigger, {}, "k") == Skip(FLOW_NOT_PUBLISHED)
+    assert (await _trigger(app_session, trigger)).last_skip_reason == FLOW_NOT_PUBLISHED
+
+
+async def test_a_missing_flow_is_refused(app_session: AppSessionFactory) -> None:
+    _agent, _member, flow, trigger = await _setup(app_session, published=False)
+    async with app_session(trigger.tenant_id) as db:
+        await db.execute(delete(m.Flow).where(m.Flow.id == flow.id))
+    assert await _fire(app_session, trigger, {}, "k") == Skip(FLOW_MISSING)
+
+
+async def test_a_chain_past_the_depth_limit_is_refused(app_session: AppSessionFactory) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    assert isinstance(await _fire(app_session, trigger, {}, None, MAX_TRIGGER_DEPTH), m.FlowRun)
+    assert await _fire(app_session, trigger, {}, None, MAX_TRIGGER_DEPTH + 1) == Skip(TOO_DEEP)
+
+
+# ------------------------------------------------------------------ exactly once
+
+
+async def test_the_same_key_starts_one_run(app_session: AppSessionFactory) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    first = await _fire(app_session, trigger, {"n": 1}, "webhook:t:abc")
+    second = await _fire(app_session, trigger, {"n": 1}, "webhook:t:abc")
+    assert isinstance(first, m.FlowRun)
+    assert second == Skip(DUPLICATE)
+    assert [r.id for r in await _runs(app_session, trigger)] == [first.id]
+    # A duplicate is not news on the trigger.
+    assert (await _trigger(app_session, trigger)).last_skip_reason is None
+
+
+async def test_no_key_never_dedupes(app_session: AppSessionFactory) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    assert isinstance(await _fire(app_session, trigger, {}, None), m.FlowRun)
+    assert isinstance(await _fire(app_session, trigger, {}, None), m.FlowRun)
+    assert len(await _runs(app_session, trigger)) == 2
+
+
+async def test_a_key_taken_after_the_pre_check_is_a_duplicate_in_a_savepoint(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two fires racing past the pre-check: the unique index refuses the
+    second inside its savepoint, and the caller's transaction goes on."""
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    first = await _fire(app_session, trigger, {}, "cron:t:race")
+    assert isinstance(first, m.FlowRun)
+
+    async def _never_taken(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(flow_triggers, "_key_taken", _never_taken)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        assert await start_flow_from_trigger(db, row, {}, "cron:t:race", 0) == Skip(DUPLICATE)
+        # Still usable: the savepoint, not the transaction, was rolled back.
+        assert await db.scalar(select(func.count()).select_from(m.FlowRun)) is not None
+    assert len(await _runs(app_session, trigger)) == 1
+
+
+# ------------------------------------------------------------------ flood cap
+
+
+async def test_a_trigger_starts_at_most_its_cap_of_open_runs(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    for n in range(MAX_OPEN_RUNS):
+        assert isinstance(await _fire(app_session, trigger, {}, f"k{n}"), m.FlowRun)
+    assert await _fire(app_session, trigger, {}, "over") == Skip(TOO_MANY_OPEN_RUNS)
+    assert (await _trigger(app_session, trigger)).last_skip_reason == TOO_MANY_OPEN_RUNS
+    assert (await _trigger(app_session, trigger)).enabled is True
+    # One ends: there is room again.
+    async with app_session(trigger.tenant_id) as db:
+        run = (
+            await db.execute(
+                select(m.FlowRun).where(m.FlowRun.started_by_trigger_id == trigger.id).limit(1)
+            )
+        ).scalar_one()
+        run.status = "completed"
+    assert isinstance(await _fire(app_session, trigger, {}, "again"), m.FlowRun)
+
+
+# ------------------------------------------------------------------ who starts
+
+
+async def _manager(app_session: AppSessionFactory, tenant_id: uuid.UUID, role: str) -> uuid.UUID:
+    """A member without an assigned role, last seen with token role `role`."""
+    async with app_session(tenant_id) as db:
+        member = m.OrgMember(
+            tenant_id=tenant_id,
+            subject=f"s-{uuid.uuid4().hex[:8]}",
+            subject_uuid=uuid.uuid4(),
+            last_token_role=role,
+        )
+        db.add(member)
+        await db.flush()
+        return member.id
+
+
+async def _told(app_session: AppSessionFactory, trigger: m.Trigger) -> set[uuid.UUID]:
+    async with app_session(trigger.tenant_id) as db:
+        return set(
+            (
+                await db.execute(
+                    select(m.MemberNotification.member_id).where(
+                        m.MemberNotification.kind == TRIGGER_PAUSED_KIND,
+                        m.MemberNotification.subject_id == trigger.id,
+                    )
+                )
+            ).scalars()
+        )
+
+
+async def test_lost_reach_skips_pauses_and_tells_the_creator_and_flow_managers(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, member, _flow, trigger = await _setup(app_session)
+    admin = await _manager(app_session, trigger.tenant_id, "org_admin")
+    bystander = await _manager(app_session, trigger.tenant_id, "member")
+    async with app_session(trigger.tenant_id) as db:
+        await db.execute(
+            delete(m.RolePermission).where(
+                m.RolePermission.role_id == member.role_id,
+                m.RolePermission.permission == RUN_START,
+            )
+        )
+    assert await _fire(app_session, trigger, {}, "k") == Skip(CREATOR_REACH_LOST)
+    fresh = await _trigger(app_session, trigger)
+    assert fresh.enabled is False and fresh.last_skip_reason == CREATOR_REACH_LOST
+    told = await _told(app_session, trigger)
+    assert {member.id, admin} <= told and bystander not in told
+    assert await _runs(app_session, trigger) == []
+
+
+async def test_a_creator_who_left_pauses_the_trigger(app_session: AppSessionFactory) -> None:
+    _agent, member, _flow, trigger = await _setup(app_session)
+    admin = await _manager(app_session, trigger.tenant_id, "org_admin")
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.OrgMember, member.id)
+        assert row is not None
+        row.deleted_at = dt.datetime.now(dt.UTC)
+    assert await _fire(app_session, trigger, {}, "k") == Skip(CREATOR_GONE)
+    fresh = await _trigger(app_session, trigger)
+    assert fresh.enabled is False and fresh.last_skip_reason == CREATOR_GONE
+    # The one who left is not told; the managers are.
+    assert await _told(app_session, trigger) == {admin}
+
+
+async def test_a_trigger_without_a_creator_pauses(app_session: AppSessionFactory) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.created_by_member_id = None
+    assert await _fire(app_session, trigger, {}, "k") == Skip(CREATOR_GONE)
+    assert (await _trigger(app_session, trigger)).enabled is False
+
+
+async def test_a_creator_whose_role_is_only_in_a_token_cannot_fire(
+    app_session: AppSessionFactory,
+) -> None:
+    """No token stands behind a trigger's fire: a creator without an assigned
+    role holds nothing here, whatever their last token said."""
+    _agent, member, _flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.OrgMember, member.id)
+        assert row is not None
+        row.role_id = None
+        row.last_token_role = "org_admin"
+    assert await _fire(app_session, trigger, {}, "k") == Skip(CREATOR_TOKEN_ONLY)
+    fresh = await _trigger(app_session, trigger)
+    assert fresh.enabled is False and fresh.last_skip_reason == CREATOR_TOKEN_ONLY
+    assert member.id in await _told(app_session, trigger)

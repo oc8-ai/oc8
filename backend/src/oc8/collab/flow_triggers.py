@@ -1,0 +1,372 @@
+"""Flow triggers: the one start every trigger with a `flow_id` goes through.
+
+A schedule, a webhook, a capa event or a finished agent or flow run starts a
+flow with `start_flow_from_trigger`. It starts the flow's current published
+version as the member who created the trigger, so its agent stages act with
+that member's reach, checked again at every fire, never with a token's.
+
+Start data (`Trigger.event_config["startData"]`, optional)::
+
+    {
+        "map":   {"kunde": "$.event.from"},   # start field <- path into the event
+        "fixed": {"quelle": "mail"},          # start field <- a fixed JSON value
+    }
+
+The run's start data is the event itself under `event` (`{{event.x}}`,
+`$.event.x`), then each `fixed` value, then each `map` field whose path
+resolves in the event (`$.event.a.b` or `event.a.b`; nothing outside `event`
+is readable). A mapped field whose path the event lacks keeps its fixed
+value, if it has one, and is left out otherwise. A field the engine owns
+(`stages`, every `__` key) or `event` itself is never set by either.
+`start_data_refusal` says why a mapping is malformed; a malformed one is
+ignored at fire time, so a stored mistake never stops the event arriving.
+
+Exactly-once: a start with a `key` records it as `FlowRun.trigger_key`,
+unique per tenant. The key is checked first, then the run is inserted in a
+SAVEPOINT, so a race with another fire of the same key ends as `DUPLICATE`
+without touching the caller's transaction. No key never dedupes.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Final
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.auth.principal import Principal
+from oc8.collab.flow_context import (
+    ENGINE_KEYS,
+    TRIGGER_DEPTH_KEY,
+    TRIGGER_ID_KEY,
+    read_path,
+)
+from oc8.collab.flow_engine import CANCELLABLE, FlowError, start_flow_run
+from oc8.collab.flow_spec import parse_flow_spec
+from oc8.collab.flow_validation import AGENT_NOT_STARTABLE, validate_flow_spec
+from oc8.tenants.activity import TenantInactive, tenant_may_run
+
+logger = logging.getLogger(__name__)
+
+#: `Trigger.event_config` key of the start-data mapping (module docstring).
+START_DATA_KEY = "startData"
+#: `event_config` keys of the core finished-events: the agent or flow whose
+#: finished runs a trigger listens to (indexed by migration 0178).
+SOURCE_AGENT_KEY = "source_agent_id"
+SOURCE_FLOW_KEY = "source_flow_id"
+#: The start-data key the event arrives under.
+EVENT_KEY = "event"
+
+#: At most this many runs a trigger started may be open (running or
+#: suspended) at once; a fire above it is skipped.
+MAX_OPEN_RUNS = 5
+#: The deepest chain of finished-triggers a start may be part of: a run a
+#: schedule, webhook or capa event starts is depth 0, one a finished run of
+#: depth d starts is d + 1.
+MAX_TRIGGER_DEPTH = 5
+
+# Why a fire started nothing (`Skip.reason`, and `Trigger.last_skip_reason`
+# for every one but DUPLICATE).
+FLOW_MISSING = "flow_missing"
+FLOW_ARCHIVED = "flow_archived"
+FLOW_NOT_PUBLISHED = "flow_not_published"
+FLOW_NOT_STARTABLE = "flow_not_startable"
+CREATOR_GONE = "creator_gone"
+CREATOR_TOKEN_ONLY = "creator_token_only"
+CREATOR_REACH_LOST = "creator_reach_lost"
+TOO_MANY_OPEN_RUNS = "too_many_open_runs"
+TOO_DEEP = "trigger_depth_exceeded"
+#: The key already started a run: not news, so not recorded on the trigger.
+DUPLICATE = "duplicate"
+
+#: Reasons that pause the trigger (switch it off) and tell the creator and
+#: the flow's managers: no later fire can succeed until a person acts.
+PAUSING: frozenset[str] = frozenset({CREATOR_GONE, CREATOR_TOKEN_ONLY, CREATOR_REACH_LOST})
+
+TRIGGER_PAUSED_KIND: Final = "trigger.paused"
+
+#: The token role of the principal a fire checks the flow with: there is no
+#: token behind a trigger, and an unknown role holds nothing (fail closed).
+_NO_TOKEN_ROLE = ""
+
+
+@dataclass(frozen=True)
+class Skip:
+    """A fire that started no run, and why (one of the reasons above)."""
+
+    reason: str
+
+
+# ------------------------------------------------------------------ start data
+
+
+def _event_path(path: str) -> bool:
+    cleaned = path[2:] if path.startswith("$.") else path
+    return cleaned == EVENT_KEY or cleaned.startswith(f"{EVENT_KEY}.")
+
+
+def _settable(field: str) -> bool:
+    return field != EVENT_KEY and field not in ENGINE_KEYS and not field.startswith("__")
+
+
+def start_data_refusal(value: Any) -> str | None:
+    """Why `value` is not a start-data mapping (module docstring); None when
+    it is one, or is absent."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        return "start data must be an object with 'map' and 'fixed'"
+    unknown = sorted(set(value) - {"map", "fixed"})
+    if unknown:
+        return f"start data takes no {unknown[0]!r}"
+    mapped = value.get("map", {})
+    fixed = value.get("fixed", {})
+    if not isinstance(mapped, Mapping) or not isinstance(fixed, Mapping):
+        return "'map' and 'fixed' must be objects"
+    for field in (*mapped, *fixed):
+        if not isinstance(field, str) or not _settable(field):
+            return f"start field {field!r} is reserved"
+    for field, path in mapped.items():
+        if not isinstance(path, str) or not _event_path(path):
+            return f"start field {field!r} must read a path in the event ($.event...)"
+    return None
+
+
+def build_start_data(event_config: Mapping[str, Any] | None, payload: Any) -> dict[str, Any]:
+    """The start data of a fire carrying `payload` (module docstring). Read
+    field by field: a malformed entry is left out, never the event."""
+    fields: dict[str, Any] = {}
+    mapping = (event_config or {}).get(START_DATA_KEY)
+    if isinstance(mapping, Mapping):
+        fixed = mapping.get("fixed")
+        if isinstance(fixed, Mapping):
+            for field, value in fixed.items():
+                if isinstance(field, str) and _settable(field):
+                    fields[field] = value
+        mapped = mapping.get("map")
+        if isinstance(mapped, Mapping):
+            event_only = {EVENT_KEY: payload}
+            for field, path in mapped.items():
+                if not (isinstance(field, str) and _settable(field)):
+                    continue
+                if not (isinstance(path, str) and _event_path(path)):
+                    continue
+                value = read_path(event_only, path)
+                if value is not None:
+                    fields[field] = value
+    return {**fields, EVENT_KEY: payload}
+
+
+# ------------------------------------------------------------------ the start
+
+
+async def _key_taken(db: AsyncSession, key: str) -> bool:
+    return (
+        await db.scalar(select(m.FlowRun.id).where(m.FlowRun.trigger_key == key).limit(1))
+    ) is not None
+
+
+async def _open_runs(db: AsyncSession, trigger_id: uuid.UUID) -> int:
+    return int(
+        await db.scalar(
+            select(func.count())
+            .select_from(m.FlowRun)
+            .where(
+                m.FlowRun.started_by_trigger_id == trigger_id,
+                m.FlowRun.status.in_(CANCELLABLE),
+            )
+        )
+        or 0
+    )
+
+
+async def _creator_refusal(
+    db: AsyncSession, trigger: m.Trigger, version: m.FlowVersion
+) -> tuple[str, m.OrgMember | None]:
+    """Why the trigger's creator may not start `version` now (`""` when they
+    may), and the creator's live row. Checked as publishing and the start
+    route check it (`validate_flow_spec`), on the creator's stored role only:
+    no token stands behind a fire."""
+    if trigger.created_by_member_id is None:
+        return CREATOR_GONE, None
+    member = await db.get(m.OrgMember, trigger.created_by_member_id, populate_existing=True)
+    if member is None or member.deleted_at is not None or member.tenant_id != trigger.tenant_id:
+        return CREATOR_GONE, None
+    if member.role_id is None:
+        return CREATOR_TOKEN_ONLY, member
+    principal = Principal(subject=member.subject, tenant_id=trigger.tenant_id, role=_NO_TOKEN_ROLE)
+    issues = await validate_flow_spec(db, version.spec, principal=principal, member=member)
+    if any(issue.code == AGENT_NOT_STARTABLE for issue in issues):
+        return CREATOR_REACH_LOST, member
+    if issues:
+        return FLOW_NOT_STARTABLE, member
+    return "", member
+
+
+async def flow_managers(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
+    """The live members holding `flow:manage` tenant-wide: by their assigned
+    role, or, without one, by the role of the last token they were seen with
+    (`OrgMember.last_token_role`) -- whom to tell, never who may act."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.permissions import FLOW, MANAGE, perm
+
+    wanted = perm(FLOW, MANAGE)
+    members = (
+        await db.execute(
+            select(m.OrgMember)
+            .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
+            .order_by(m.OrgMember.id)
+        )
+    ).scalars()
+    out: list[uuid.UUID] = []
+    for member in list(members):
+        authority = await authority_for_member(db, member, token_role=member.last_token_role)
+        if wanted in authority.tenant_wide:
+            out.append(member.id)
+    return out
+
+
+_PAUSE_WHY: dict[str, tuple[str, str]] = {
+    CREATOR_GONE: (
+        "The person who set it up is no longer a member.",
+        "Die Person, die ihn eingerichtet hat, ist kein Mitglied mehr.",
+    ),
+    CREATOR_TOKEN_ONLY: (
+        "The person who set it up has no assigned role, so it cannot act for them.",
+        "Die Person, die ihn eingerichtet hat, hat keine zugewiesene Rolle; "
+        "er kann nicht für sie handeln.",
+    ),
+    CREATOR_REACH_LOST: (
+        "The person who set it up may no longer start every agent of the flow.",
+        "Die Person, die ihn eingerichtet hat, darf nicht mehr jeden Agenten des Flows starten.",
+    ),
+}
+
+
+async def _pause(
+    db: AsyncSession, trigger: m.Trigger, flow: m.Flow, reason: str, creator: m.OrgMember | None
+) -> None:
+    """Switch the trigger off and tell its creator (while a member) and the
+    flow's managers. The notice is written in a SAVEPOINT: a failure to tell
+    is logged and never undoes the pause."""
+    from oc8.notifications.service import notify
+
+    trigger.enabled = False
+    logger.info("flow trigger %s paused: %s", trigger.id, reason)
+    try:
+        async with db.begin_nested():
+            recipients = await flow_managers(db, trigger.tenant_id)
+            if creator is not None:
+                recipients.insert(0, creator.id)
+            await notify(
+                db,
+                tenant_id=trigger.tenant_id,
+                member_ids=recipients,
+                kind=TRIGGER_PAUSED_KIND,
+                subject_id=trigger.id,
+                title=(
+                    f"Trigger of flow '{flow.name}' paused",
+                    f"Auslöser von Flow '{flow.name}' pausiert",
+                ),
+                body=_PAUSE_WHY[reason],
+                link=f"/flows/{flow.id}/edit",
+            )
+    except Exception:
+        logger.warning("flow trigger %s: could not notify about the pause", trigger.id)
+
+
+async def _skip(
+    db: AsyncSession,
+    trigger: m.Trigger,
+    reason: str,
+    *,
+    flow: m.Flow | None = None,
+    creator: m.OrgMember | None = None,
+) -> Skip:
+    trigger.last_skip_reason = reason
+    if reason in PAUSING and flow is not None:
+        await _pause(db, trigger, flow, reason, creator)
+    await db.flush()
+    logger.info("flow trigger %s skipped: %s", trigger.id, reason)
+    return Skip(reason)
+
+
+async def start_flow_from_trigger(
+    db: AsyncSession,
+    trigger: m.Trigger,
+    payload: Any,
+    key: str | None,
+    depth: int = 0,
+) -> m.FlowRun | Skip:
+    """Start the trigger's flow for one event carrying `payload`, or say why
+    not. `key` makes the start exactly-once (None: never deduped); `depth`
+    is the new run's place in a chain of finished-triggers.
+
+    Never commits. The trigger's row is locked for the caller's transaction,
+    so fires of one trigger are counted against its cap one at a time. The
+    run starts as the trigger's creator; a creator who left, holds a role
+    only through a token, or lost the reach to start the flow's agents
+    pauses the trigger (`PAUSING`). Raises `TenantInactive` when the
+    organisation may not run, as the agent intake does."""
+    if trigger.flow_id is None:
+        raise ValueError(f"trigger {trigger.id} starts no flow")
+    if not await tenant_may_run(trigger.tenant_id):
+        raise TenantInactive(trigger.tenant_id)
+    # Serialise this trigger's fires: the cap and the key are checked under it.
+    await db.execute(select(m.Trigger.id).where(m.Trigger.id == trigger.id).with_for_update())
+    if depth > MAX_TRIGGER_DEPTH:
+        return await _skip(db, trigger, TOO_DEEP)
+    if key is not None and await _key_taken(db, key):
+        return Skip(DUPLICATE)
+    flow = await db.get(m.Flow, trigger.flow_id)
+    if flow is None or flow.tenant_id != trigger.tenant_id:
+        return await _skip(db, trigger, FLOW_MISSING)
+    if flow.archived_at is not None:
+        return await _skip(db, trigger, FLOW_ARCHIVED)
+    version = (
+        await db.get(m.FlowVersion, flow.current_version_id)
+        if flow.current_version_id is not None
+        else None
+    )
+    if version is None:
+        return await _skip(db, trigger, FLOW_NOT_PUBLISHED)
+    refusal, creator = await _creator_refusal(db, trigger, version)
+    if refusal:
+        return await _skip(db, trigger, refusal, flow=flow, creator=creator)
+    assert creator is not None
+    if await _open_runs(db, trigger.id) >= MAX_OPEN_RUNS:
+        return await _skip(db, trigger, TOO_MANY_OPEN_RUNS)
+
+    context = build_start_data(trigger.event_config, payload)
+    context[TRIGGER_DEPTH_KEY] = depth
+    context[TRIGGER_ID_KEY] = str(trigger.id)
+    try:
+        async with db.begin_nested():
+            run = await start_flow_run(
+                db,
+                tenant_id=trigger.tenant_id,
+                flow_version=version,
+                spec=parse_flow_spec(version.spec),
+                context=context,
+                started_by=creator.id,
+                trigger_key=key,
+                started_by_trigger_id=trigger.id,
+            )
+    except IntegrityError as exc:
+        if "uq_flow_run_trigger_key" not in str(exc.orig):
+            raise
+        return Skip(DUPLICATE)
+    except FlowError:
+        # A stage the engine cannot fire (a handoff type gone since publishing).
+        return await _skip(db, trigger, FLOW_NOT_STARTABLE)
+    trigger.last_run_at = dt.datetime.now(dt.UTC)
+    trigger.last_skip_reason = None
+    await db.flush()
+    return run
