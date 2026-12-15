@@ -339,3 +339,16 @@ async def test_an_agent_webhook_body_past_the_cap_is_refused_too(
     async with app_session(tenant) as db:
         started = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.agent_id == agent_id))
     assert started is None
+
+
+async def test_a_json_null_webhook_body_starts_with_an_empty_event(
+    app_session: AppSessionFactory,
+) -> None:
+    trigger = await _flow_trigger(app_session, "webhook")
+    assert trigger.webhook_token is not None
+    status, _answer = await _post(
+        trigger.webhook_token, b"null", headers={"Content-Type": "application/json"}
+    )
+    assert status == 202
+    (run,) = await _runs(app_session, trigger)
+    assert run.context["event"] == {}

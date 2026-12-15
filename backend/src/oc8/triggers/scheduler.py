@@ -203,7 +203,7 @@ async def fire_flow_trigger(
     data: Any = event.payload if event is not None else payload
     # Written before the start reads the row again under its lock.
     await db.flush()
-    started = await start_flow_from_trigger(db, trigger, {} if data is None else data, key)
+    started = await start_flow_from_trigger(db, trigger, data, key)
     return isinstance(started, m.FlowRun)
 
 

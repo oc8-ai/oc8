@@ -512,3 +512,13 @@ async def test_a_triggered_flow_never_runs_an_agent_on_a_personal_subscription(
     assert state["status"] == "failed"
     assert "personal ChatGPT subscription" in state["error"]
     assert started == 0
+
+
+@pytest.mark.parametrize("empty", [None, "", b""])
+async def test_an_empty_event_starts_with_an_empty_object(
+    app_session: AppSessionFactory, empty: Any
+) -> None:
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    run = await _fire(app_session, trigger, empty, None)
+    assert isinstance(run, m.FlowRun)
+    assert run.context["event"] == {}

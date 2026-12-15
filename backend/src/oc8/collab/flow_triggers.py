@@ -193,6 +193,15 @@ def _start_data(
     return {**fields, EVENT_KEY: payload}, from_event
 
 
+def normalised_event(payload: Any) -> Any:
+    """The event a start carries: an absent or empty one (no payload, a JSON
+    `null`, an empty body or string) is `{}`, so `{{event.x}}` and `$.event.x`
+    read nothing rather than fail on a scalar."""
+    if payload is None or payload == "" or payload == b"":
+        return {}
+    return payload
+
+
 # ------------------------------------------------------------------ the start
 
 
@@ -392,7 +401,7 @@ async def start_flow_from_trigger(
     if await _open_runs(db, trigger.tenant_id, trigger.id) >= MAX_OPEN_RUNS:
         return await _skip(db, trigger, TOO_MANY_OPEN_RUNS)
 
-    context, from_event = _start_data(trigger.event_config, payload)
+    context, from_event = _start_data(trigger.event_config, normalised_event(payload))
     # Fenced wherever a stage writes them (`flow_context.render`).
     context[EVENT_FIELDS_KEY] = from_event
     context[TRIGGER_DEPTH_KEY] = depth
