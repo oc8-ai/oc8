@@ -413,6 +413,13 @@ const patchers: Record<string, Patcher> = {
     if (!proposalId) return;
     qc.invalidateQueries({ queryKey: ["copilot", "builder", proposalId] });
   },
+  // A solution proposal was applied, refused or replaced (after the
+  // commit). Ids only, to its owner: refetch the card.
+  "copilot.solution": (qc, d) => {
+    const proposalId = d.proposal_id as string | undefined;
+    if (!proposalId) return;
+    qc.invalidateQueries({ queryKey: ["copilot", "solution", proposalId] });
+  },
   // A new turn in a chat this browser's member may open (backend
   // realtime/emit.py publish_chat_message_created). Ids only, delivered per
   // member: refetch rather than patch, so the message arrives with its
