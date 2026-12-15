@@ -14,6 +14,9 @@ msgstr ""
 msgid " — from the last check on {time}: "
 msgstr ""
 
+msgid " (already on its own: {d})"
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr ""
 
@@ -71,6 +74,9 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr ""
 
+msgid "{a} and {b}"
+msgstr ""
+
 msgid "{app} login"
 msgstr ""
 
@@ -93,6 +99,9 @@ msgid "{count} tool selected"
 msgstr ""
 
 msgid "{count} tools selected"
+msgstr ""
+
+msgid "{d} (already on its own)"
 msgstr ""
 
 msgid "{field} is required."
@@ -132,6 +141,9 @@ msgid "{n} selected"
 msgstr ""
 
 msgid "{n} skipped: {reasons}"
+msgstr ""
+
+msgid "{n} to {d}"
 msgstr ""
 
 msgid "{name} configured."
@@ -183,6 +195,9 @@ msgid "/summarise this conversation"
 msgstr ""
 
 msgid "→ chat with it directly"
+msgstr ""
+
+msgid "→ From now on on its own to {d}, to everyone else with approval?"
 msgstr ""
 
 msgid "→ From now on on its own up to {v}, above that with approval?"
@@ -1628,6 +1643,9 @@ msgstr ""
 msgid "Change company"
 msgstr ""
 
+msgid "Change domains"
+msgstr ""
+
 msgid "Change email"
 msgstr ""
 
@@ -1983,6 +2001,9 @@ msgid "Confirm Password"
 msgstr ""
 
 msgid "Confirm rollback"
+msgstr ""
+
+msgid "Confirm that the agent will send without asking first."
 msgstr ""
 
 msgid "Confirm the copy"
@@ -3212,6 +3233,9 @@ msgstr ""
 msgid "Documents"
 msgstr ""
 
+msgid "Domains to keep"
+msgstr ""
+
 msgid "Don't see your app?"
 msgstr ""
 
@@ -4434,6 +4458,9 @@ msgid "just now"
 msgstr ""
 
 msgid "Keep an eye on something for me"
+msgstr ""
+
+msgid "Keep at least one of the suggested domains."
 msgstr ""
 
 msgid "Keep both"
@@ -8507,6 +8534,9 @@ msgstr ""
 msgid "The agent was not created. Try again."
 msgstr ""
 
+msgid "The agent will then send mail to these domains without asking — this can't be undone."
+msgstr ""
+
 msgid "The agent's basic setting asks for approval for this kind of action."
 msgstr ""
 
@@ -9405,6 +9435,9 @@ msgid "This stage cannot end that way; connect one of its own outcomes."
 msgstr ""
 
 msgid "This step used its whole answer budget."
+msgstr ""
+
+msgid "This suggestion has no domains to change."
 msgstr ""
 
 msgid "This suggestion has no limit to change."

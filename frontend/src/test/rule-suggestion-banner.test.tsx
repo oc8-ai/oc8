@@ -3,12 +3,12 @@
 // accepted, changed or declined in place.
 import "./setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentGuardrails } from "@/lib/guardrail-rules";
 import type { RuleSuggestion } from "@/lib/guardrails-api";
-import { MAIL } from "./guardrail-fixtures";
+import { DOMAINS_SUGGESTION, MAIL } from "./guardrail-fixtures";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));
 vi.mock("@/lib/api", async (orig) => {
@@ -61,6 +61,10 @@ const UP_TO: RuleSuggestion = {
     { name: null, you: true, count: 1 },
   ],
   others: 0,
+  domains: [],
+  acceptedDomains: [],
+  domainCounts: [],
+  irreversibleSend: false,
   state: "open",
   ruleId: null,
   published: null,
@@ -365,5 +369,145 @@ describe("RuleSuggestionBanner", () => {
     fireEvent.click(screen.getByRole("radio", { name: /Vorsichtig/ }));
     expect(screen.getByRole("button", { name: "Übernehmen" })).toBeDisabled();
     expect(screen.getByText(/Speichere oder verwirf zuerst/)).toBeInTheDocument();
+  });
+});
+
+describe("RuleSuggestionBanner: domains", () => {
+  const DOMAINS: RuleSuggestion = { ...DOMAINS_SUGGESTION, agentId: AGENT_ID };
+  const OUTWARD_TICK = "Der Agent schickt das dann ohne Rückfrage nach außen.";
+  const IRREVERSIBLE =
+    "Der Agent schickt E-Mails an diese Domains dann ohne Rückfrage — das kann nicht zurückgeholt werden.";
+
+  beforeEach(() => {
+    suggestions = [DOMAINS];
+  });
+
+  it("shows the proposed domains with their counts, never an address", async () => {
+    show();
+    await banner();
+    expect(
+      screen.getByText(
+        "→ Künftig an @kunde.de und @partner.de selbstständig, an alle anderen mit Freigabe?",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Grenze ändern" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\w@\w/);
+  });
+
+  it("lets the person remove domains, never add", async () => {
+    acceptAnswers(true);
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    const boxes = screen.getAllByRole("checkbox", { name: /@(kunde|partner)\.de/ });
+    expect(boxes).toHaveLength(2);
+    for (const box of boxes) expect(box).toBeChecked();
+    expect(screen.getByLabelText("@kunde.de (5×)")).toBeInTheDocument();
+    expect(screen.getByLabelText("@partner.de (7×)")).toBeInTheDocument();
+    const region = screen.getByRole("region", { name: "💡 Vorschlag aus deinen Freigaben" });
+    expect(within(region).queryByRole("textbox")).toBeNull();
+    expect(within(region).queryByRole("spinbutton")).toBeNull();
+    fireEvent.click(screen.getByLabelText("@kunde.de (5×)"));
+    fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-d/accept`, {
+        domains: ["partner.de"],
+        acknowledgeOutward: true,
+      }),
+    );
+  });
+
+  it("sends no domains when none was removed", async () => {
+    acceptAnswers(true);
+    show();
+    await banner();
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-d/accept`, { acknowledgeOutward: true }),
+    );
+  });
+
+  it("disables accept with no domain left", async () => {
+    show();
+    await banner();
+    fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    fireEvent.click(screen.getByLabelText("@kunde.de (5×)"));
+    fireEvent.click(screen.getByLabelText("@partner.de (7×)"));
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeDisabled();
+    expect(screen.getByText(/mindestens eine/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("@partner.de (7×)"));
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeEnabled();
+  });
+
+  it("needs the outward tick for a domains suggestion", async () => {
+    acceptAnswers(true);
+    show();
+    await banner();
+    const accept = screen.getByRole("button", { name: "Übernehmen" });
+    expect(accept).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+    expect(accept).toBeEnabled();
+    fireEvent.click(accept);
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-d/accept`, { acknowledgeOutward: true }),
+    );
+  });
+
+  it("asks the stronger acknowledgement instead of the outward tick on an irreversible send", async () => {
+    suggestions = [{ ...DOMAINS, irreversibleSend: true }];
+    acceptAnswers(true);
+    show();
+    await banner();
+    expect(screen.queryByLabelText(OUTWARD_TICK)).toBeNull();
+    const accept = screen.getByRole("button", { name: "Übernehmen" });
+    expect(accept).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(IRREVERSIBLE));
+    expect(accept).toBeEnabled();
+    fireEvent.click(accept);
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(`${LIST}/s-d/accept`, {
+        acknowledgeIrreversible: true,
+      }),
+    );
+  });
+
+  it("says what the new refusals mean", async () => {
+    for (const [code, words] of [
+      [
+        "irreversible_not_acknowledged",
+        "Bestätige zuerst, dass der Agent dann ohne Rückfrage schickt.",
+      ],
+      ["domains_invalid", "Behalte mindestens eine der vorgeschlagenen Domains."],
+      ["domains_not_allowed", "Bei diesem Vorschlag lassen sich keine Domains ändern."],
+    ] as const) {
+      api.post.mockReset().mockRejectedValue(new ApiError("refused", 422, { detail: { code } }));
+      const view = show();
+      await banner();
+      fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+      fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+      const said = await screen.findByText(words);
+      expect(said.closest("[role=status]")).not.toBeNull();
+      view.clear();
+      cleanup();
+    }
+  });
+
+  it("reads the request's own domains validation as domains_invalid", async () => {
+    api.post.mockRejectedValue(
+      new ApiError("invalid", 422, {
+        detail: [{ loc: ["body", "domains"], msg: "too short", type: "too_short" }],
+      }),
+    );
+    show();
+    await banner();
+    fireEvent.click(screen.getByLabelText(OUTWARD_TICK));
+    fireEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    expect(
+      await screen.findByText("Behalte mindestens eine der vorgeschlagenen Domains."),
+    ).toBeInTheDocument();
   });
 });
