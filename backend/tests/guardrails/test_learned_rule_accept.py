@@ -77,14 +77,6 @@ _WIDE: dict[str, Any] = {
 
 
 @pytest.fixture(autouse=True)
-def _warm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`mail_draft` listed warm with no recipient field in its schema, so
-    its plain approvals can make "always" (a cold or recipient-bearing tool
-    never gets one). A test that needs another listing sets its own."""
-    warm_listing(monkeypatch, "mail_draft")
-
-
-@pytest.fixture(autouse=True)
 def _jobs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Jobs]:
     jobs = Jobs()
     monkeypatch.setattr("oc8.learning.background._spawn", jobs)

@@ -61,7 +61,8 @@ proposed again; the domains of the action's accepted learned rule
 (`learned_rule.accepted_domains`, kept in the union); and whether the action
 bears recipients, which keeps "always" off it -- the capa declares
 recipient paths for the tool, or (undeclared) its schema names a recipient
-field or its listing is cold (fail closed). The signals carry their
+field, or its listing is cold on an outward key (fail closed; a write key's
+cold listing does not count, `_recipient_bearing`). The signals carry their
 recipient domains (`agent_rule_signal.recipient_domains`, read as the
 card's term is: malformed is unclear). Declines count per pattern family: a
 declined "domains" row never blocks "always" or "up to", nor the reverse
@@ -369,17 +370,22 @@ def _schema_names_recipient(schema: Any, depth: int = 0) -> bool:
     return False
 
 
-def _recipient_bearing(conn: ConnectionActions | None, action: ActionEntry | None) -> bool:
+def _recipient_bearing(
+    conn: ConnectionActions | None, action: ActionEntry | None, *, tier: str
+) -> bool:
     """Whether the tool may carry recipients, so "always" is never offered
-    (ruling, fail closed): its capa declares recipient paths for it; or it
-    is undeclared and its schema names a recipient field, or its listing is
-    cold (the schema is unknown). A tool its capa declares without
-    recipients (an empty list) bears none."""
+    (controller ruling, fail closed): its capa declares recipient paths for
+    it; or it is undeclared and its schema names a recipient field, or its
+    listing is cold (the schema unknown) on an outward key. A cold listing
+    on a write key does not count: the background refresh often runs on a
+    cold, process-local listing, and an outward key with a cold listing is
+    refused anyway (`catalog.tiers_refuse_suggestion`). A tool its capa
+    declares without recipients (an empty list) bears none."""
     declared = (conn.recipient_fields or {}).get(action.tool) if conn and action else None
     if declared is not None:
         return bool(declared)
     if action is None or action.input_schema is None:
-        return True
+        return tier == "outward"
     return _schema_names_recipient(action.input_schema)
 
 
@@ -430,7 +436,7 @@ async def _proposal(
         excluded=frozenset(await internal_domains(db, tenant_id=tenant_id)),
         declined=await _declined_domains(db, key),
         accepted=accepted_domains(current, key),
-        recipient_bearing=offers or _recipient_bearing(conn, action),
+        recipient_bearing=offers or _recipient_bearing(conn, action, tier=key.tier),
         domains_only=harm == "irreversible_send",
     )
     signals = await _signals(db, key, marker=marker, now=now)

@@ -27,7 +27,6 @@ from oc8.notifications import delivery, service
 from tests.conftest import AppSessionFactory
 from tests.learning.helpers import Jobs
 from tests.learning.rule_fixtures import (
-    VALUE_EUR,
     Office,
     actor,
     held_card,
@@ -63,14 +62,6 @@ async def delivered(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[dict[
     yield calls
     while service._background_tasks:
         await asyncio.gather(*list(service._background_tasks), return_exceptions=True)
-
-
-@pytest.fixture(autouse=True)
-def _warm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`mail_draft` listed warm with no recipient field in its schema, so
-    its plain approvals can make "always" (a cold or recipient-bearing tool
-    never gets one). A test that needs another listing sets its own."""
-    warm_listing(monkeypatch, "mail_draft")
 
 
 @pytest.fixture(autouse=True)
@@ -781,16 +772,13 @@ async def test_an_open_outward_suggestion_is_superseded_when_its_listing_goes_co
 
 
 async def test_a_write_tool_with_a_cold_listing_still_gets_a_kind_scoped_suggestion(
-    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
 ) -> None:
-    """An "up to"; a cold listing may hide a recipient field, so never an
-    "always" there (ruling, `test_a_cold_write_listing_..._gets_no_always`)."""
-    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
     o = await _office(app_session)
-    await _approve(app_session, o, _jobs, 3)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
     [row] = await _open(app_session, o)
-    assert (row.tier, row.pattern, row.proposal["change"]) == ("write", "up_to", "new_rule")
-    proposal = Proposal("up_to", row.bound, VALUE_EUR, None, Evidence(3, 0, None, None, {}))
+    assert (row.tier, row.proposal["change"]) == ("write", "new_rule")
+    proposal = Proposal("always", None, None, None, Evidence(5, 0, None, None, {}))
     assert learned_rule(rule_suggestions.suggestion_key(row), proposal).scope.kind == "write"
 
 
@@ -1111,23 +1099,47 @@ async def test_always_and_up_to_never_appear_on_an_irreversible_tool(
     assert await _suggestions(app_session, o) == []
 
 
-async def test_a_cold_write_listing_without_declared_recipients_gets_no_always(
+async def test_an_outward_undeclared_key_with_a_cold_listing_never_gets_always(
     app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ruling: an undeclared tool whose schema is unknown may carry recipients:
-    no "always" (fail closed)."""
+    """Ruling: an undeclared outward tool whose schema is unknown may carry
+    recipients, so no "always" (fail closed). The outward gate refuses it too;
+    the bearing check is pinned on its own below."""
+    monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE, tool="mail_send", tier="outward")
+    assert await _suggestions(app_session, o) == []
+    from oc8.guardrails.catalog import ActionEntry, ConnectionActions
+
+    cold = ActionEntry("mail_send", "Senden", "outward", "outward", "modify", ())
+    conn = ConnectionActions("email", "E-Mail", (cold,), (), schema_known=False)
+    assert rule_suggestions._recipient_bearing(conn, cold, tier="outward")
+    assert not rule_suggestions._recipient_bearing(conn, cold, tier="write")
+
+
+async def test_a_write_undeclared_key_with_a_cold_listing_still_gets_always(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The background refresh often sees a cold listing (`warm_tools` is a
+    process-local cache): a write key keeps its "always" then."""
     monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: None)
     o = await _office(app_session)
     await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
-    assert await _suggestions(app_session, o) == []
+    [row] = await _open(app_session, o)
+    assert (row.pattern, row.tier) == ("always", "write")
 
 
-async def test_an_undeclared_tool_with_a_recipient_field_gets_no_always(
-    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("field", ["to", "toRecipients"])
+async def test_an_undeclared_tool_whose_warm_schema_names_a_recipient_never_gets_always(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
 ) -> None:
     from types import SimpleNamespace
 
-    schema = {"type": "object", "properties": {"toRecipients": {"type": "array"}}}
+    schema = {"type": "object", "properties": {field: {"type": "string"}}}
     listing = [SimpleNamespace(name="mail_draft", parameters=schema, annotations=None)]
     monkeypatch.setattr("oc8.agent.mcp_pool.warm_tools", lambda _id: listing)
     o = await _office(app_session)
