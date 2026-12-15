@@ -594,10 +594,10 @@ async def deletes_or_irreversible(
     `irreversible_tools` names it, or its listed annotations say
     `destructiveHint`. Independent of the tier ranking, under which outward
     hides a deleting tier. The config needs no warm listing; with a cold one
-    only the config is read. No learned suggestion is ever made on such a
-    tool by the `always` and `up_to` patterns: `refuses_suggestion` refuses
-    them, and the suggestion path must too. `tool_harm` tells the classes
-    apart, for the `domains` pattern's exception (decision 4)."""
+    only the config is read. No src code calls it any more: `tool_harm`
+    tells the classes apart (for the `domains` pattern's exception, decision
+    4) and the suggestion path reads that. It is kept as the test oracle for
+    `tool_harm != 'none'` (`test_tool_tiers`)."""
     from oc8.agent.mcp_pool import warm_tools
 
     row = await _manifest_row(db, tenant_id, connection)
