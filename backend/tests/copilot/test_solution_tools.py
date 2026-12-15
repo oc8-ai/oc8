@@ -6,6 +6,7 @@ mode checks, and the person's own authority."""
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -828,3 +829,33 @@ async def test_a_cut_list_names_the_tool_that_narrows_it(app_session: AppSession
         outcome = await _call(db, office, run, task, "solution_options", section="agents")
         assert "more: call solution_options with query" in outcome.output, outcome.output[-300:]
         assert "builder_options" not in outcome.output
+
+
+@pytest.mark.asyncio
+async def test_check_flow_names_a_handoff_department_propose_would_refuse(
+    app_session: AppSessionFactory,
+) -> None:
+    """check_flow reports what propose_solution refuses beyond publishing: a
+    handoff to an archived department, so the model fixes it first."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        type_name = f"deal.{uuid.uuid4().hex[:6]}"
+        db.add(m.HandoffType(tenant_id=tenant, name=type_name, payload_schema={}))
+        other = await db.get(m.Department, office.other_department_id)
+        assert other is not None
+        other.deleted_at = datetime.now(tz=UTC)
+        await db.flush()
+        spec = flow_spec(
+            office,
+            {
+                "id": "send",
+                "kind": "handoff",
+                "handoff": {"type": type_name, "to_department_id": str(other.id)},
+            },
+        )
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        outcome = await _call(db, office, run, task, "check_flow", spec=spec)
+        assert "would refuse" in outcome.output, outcome.output
+        assert "handoff_department_unusable: stage 'send'" in outcome.output
+        assert "was archived" in outcome.output

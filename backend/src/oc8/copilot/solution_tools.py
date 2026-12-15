@@ -25,7 +25,11 @@ from oc8.agents.repo import agent_runnable_in, start_reach, visible_agents
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_member
 from oc8.authz.scope import AgentActor
-from oc8.collab.flow_validation import NEW_DEPARTMENT_PREFIX, validate_flow_spec
+from oc8.collab.flow_validation import (
+    NEW_DEPARTMENT_PREFIX,
+    handoff_department_issues,
+    validate_flow_spec,
+)
 from oc8.copilot.builder_tools import (
     OPTIONS_BUDGET,
     _Block,
@@ -373,7 +377,8 @@ async def check_flow_text(
     arguments: Mapping[str, Any],
 ) -> str:
     """`validate_flow_spec` for the member behind the chat: the verdict
-    publishing would give, issue for issue, plus the solution's stage limit."""
+    publishing would give, issue for issue, plus what propose_solution checks
+    beyond it: the stage limit and a handoff's department."""
     spec = arguments.get("spec")
     if not isinstance(spec, dict):
         return "ERROR: spec is the flow spec as an object"
@@ -393,6 +398,13 @@ async def check_flow_text(
         extra_agents=declared,
     )
     lines = [f"- {issue.code}: {issue.message}" for issue in issues]
+    # Stricter than publishing, as propose_solution is: where a handoff goes
+    # must be able to receive it.
+    lines += [
+        f"- {issue.code}: stage '{issue.stage_id}': {issue.message} "
+        "(propose_solution refuses a handoff to a missing, archived or personal department)"
+        for issue in await handoff_department_issues(db, spec, tenant_id)
+    ]
     stages = spec.get("stages")
     if isinstance(stages, list) and len(stages) > MAX_FLOW_STAGES:
         lines.append(f"- too_many_stages: a solution's flow has at most {MAX_FLOW_STAGES} stages")
