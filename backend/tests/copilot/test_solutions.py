@@ -838,3 +838,31 @@ async def test_a_change_whose_model_was_disabled_since_refuses(
             await _apply(db, office, proposal.id)
         assert caught.value.code == "model_not_allowed"
         assert proposal.result["failedPart"] == "model"
+
+
+async def test_only_who_may_see_flows_may_edit_one(app_session: AppSessionFactory) -> None:
+    """The card shows an edited flow's stages: proposing an edit of a flow
+    needs `flow:view`, as `GET /flows` does -- whether or not it exists."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _grant(db, office, office.lead, perm(FLOW, MANAGE), RUN_START)
+        flow = m.Flow(tenant_id=tenant, name="angebote")
+        db.add(flow)
+        await db.flush()
+        for flow_id in (flow.id, uuid.uuid4()):
+            payload = {
+                "summary": "Freigabe ergänzen",
+                "agents": [_agent_part(office, "a", str(office.department_id), "Agent A")],
+                "flow": {
+                    "spec": _spec(office, _agent_stage("one", "new:a")),
+                    "flowId": str(flow_id),
+                },
+            }
+            with pytest.raises(SolutionInvalid) as caught:
+                await _propose(db, office, payload, seat=office.lead, role="member")
+            assert [issue.code for issue in caught.value.issues] == ["flow_not_visible"]
+            assert "flow:view" in caught.value.issues[0].message
+        assert (
+            await db.execute(select(func.count()).select_from(CopilotProposal))
+        ).scalar_one() == 0

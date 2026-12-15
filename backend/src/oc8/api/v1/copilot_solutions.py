@@ -176,9 +176,12 @@ def _stages(spec: dict[str, Any]) -> list[dict[str, Any]]:
     return [s for s in stages if isinstance(s, dict)] if isinstance(stages, list) else []
 
 
-async def _flow_extra(db: AsyncSession, solution: Solution, tenant_id: uuid.UUID) -> dict[str, Any]:
+async def _flow_extra(
+    db: AsyncSession, solution: Solution, tenant_id: uuid.UUID, *, sees_flows: bool
+) -> dict[str, Any]:
     """The flow part's stage list, and for an edit what it changes against
-    the version it was planned on, and whether a newer one is out since."""
+    the version it was planned on, and whether a newer one is out since --
+    the edited flow's own details only for who may see flows (`flow:view`)."""
     flow = solution.flow
     assert flow is not None
     new_agents = {agent.key: agent.create.name for agent in solution.agents}
@@ -192,7 +195,7 @@ async def _flow_extra(db: AsyncSession, solution: Solution, tenant_id: uuid.UUID
         for stage in _stages(flow.spec)
     ]
     extra: dict[str, Any] = {"stages": stages}
-    if flow.flow_id is None:
+    if flow.flow_id is None or not sees_flows:
         return extra
     extra["flow_id"] = str(flow.flow_id)
     existing = await tenant_row(db, m.Flow, flow.flow_id, tenant_id)
@@ -231,6 +234,8 @@ async def _parts(
     solution: Solution,
     verdicts: dict[str, Verdict],
     solution_tenant: uuid.UUID,
+    *,
+    sees_flows: bool,
 ) -> list[SolutionPartDTO]:
     parts: list[SolutionPartDTO] = []
 
@@ -278,7 +283,7 @@ async def _parts(
                 FLOW_PART,
                 str(spec.get("id") or ""),
                 f"{len(stages) if isinstance(stages, list) else 0} stages",
-                **await _flow_extra(db, solution, solution_tenant),
+                **await _flow_extra(db, solution, solution_tenant, sees_flows=sees_flows),
             )
         )
     return parts
@@ -320,7 +325,13 @@ async def _dto(
         summary=solution.summary,
         rationale=solution.rationale,
         expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
-        parts=await _parts(db, solution, verdicts, proposal.tenant_id),
+        parts=await _parts(
+            db,
+            solution,
+            verdicts,
+            proposal.tenant_id,
+            sees_flows=perm(FLOW, VIEW) in authority.tenant_wide,
+        ),
         may_apply=proposal.status == "draft" and any(v.allowed for v in verdicts.values()),
         created=SolutionCreatedDTO(**applied["created"]) if applied else None,
         skipped=[SolutionSkippedDTO(**entry) for entry in applied["skipped"]] if applied else [],

@@ -14,6 +14,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete
 
 from oc8 import models as m
 from oc8.auth import Principal, get_identity_provider
@@ -471,3 +472,50 @@ async def test_the_owners_other_tabs_hear_of_an_apply_and_a_replacement(
     assert {"proposal_id": str(pid), "session_id": str(office.admin.session_id)} in [
         e[2] for e in told
     ]
+
+
+async def test_an_edit_shows_its_flow_only_to_who_may_see_flows(
+    app_session: AppSessionFactory,
+) -> None:
+    """The diff and staleness read the edited flow: a reader who lost
+    `flow:view` since proposing sees the stages, not the flow's own."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        flow = await _published_flow(db, office, "1.0.0")
+        lead = await db.get(m.OrgMember, office.lead.member_id)
+        assert lead is not None and lead.role_id is not None
+        grant = m.RolePermission(tenant_id=tenant, role_id=lead.role_id, permission="flow:view")
+        db.add(grant)
+        await db.flush()
+        payload = _payload(office)
+        payload["flow"]["flowId"] = str(flow.id)
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="lead", tenant_id=tenant, role="member"),
+            member=lead,
+            session_id=office.lead.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        pid = proposal.id
+    lead_headers = _headers(tenant, "lead")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=lead_headers)).json()
+        flow_part = next(p for p in body["parts"] if p["key"] == "flow")
+        assert flow_part["flowId"] == str(flow.id)
+        assert flow_part["diff"] is not None
+    async with app_session(tenant) as db:
+        await db.execute(
+            delete(m.RolePermission).where(
+                m.RolePermission.tenant_id == tenant, m.RolePermission.permission == "flow:view"
+            )
+        )
+    async with LifespanManager(app), _client(app) as c:
+        body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=lead_headers)).json()
+    flow_part = next(p for p in body["parts"] if p["key"] == "flow")
+    assert [s["id"] for s in flow_part["stages"]] == ["draft"]
+    assert flow_part["flowId"] is None
+    assert flow_part["diff"] is None
+    assert flow_part["stale"] is False

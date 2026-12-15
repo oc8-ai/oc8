@@ -208,6 +208,7 @@ _HINTS: Final[dict[str, str]] = {
     "skill_not_allowed": "use a current skill version from builder_options",
     "connection_not_allowed": "use a system the agent's department can use",
     "flow_unknown": "no such flow to change",
+    "flow_not_visible": ("this person may not see flows (flow:view); propose a new flow instead"),
     "invalid_flow": "the flow part needs a spec object",
     "invalid_spec": "fix the flow spec as the message says",
     "unknown_new_agent": "a new:<key> ref must name an agent part of this solution",
@@ -943,7 +944,12 @@ async def check_solution(
     )
     if solution.flow is not None:
         flow_issues, base = await _check_flow(
-            db, solution, principal=principal, member=member, verdicts=verdicts
+            db,
+            solution,
+            principal=principal,
+            member=member,
+            verdicts=verdicts,
+            sees_flows=perm(FLOW, VIEW) in authority.tenant_wide,
         )
         issues += flow_issues
         solution = replace(solution, flow=replace(solution.flow, base_semver=base))
@@ -1015,20 +1021,25 @@ async def _check_flow(
     principal: Principal,
     member: m.OrgMember,
     verdicts: Mapping[str, Verdict],
+    sees_flows: bool,
 ) -> tuple[list[SolutionIssue], str | None]:
     """The flow dry run (`validate_flow_spec`) with the agent parts as its
     placeholders, and the flow it changes. That the person may not create a
     placeholder's agent is that part's verdict, not an issue of the flow.
     Also returns the semver of the changed flow's current version: the base
     the draft is an edit of, so the editor can tell when somebody published
-    since. The server's reading, never the model's."""
+    since. The server's reading, never the model's. Only who may see flows
+    (`flow:view`, `GET /flows`' gate) may edit one: the card would show the
+    flow's stages."""
     flow = solution.flow
     assert flow is not None
     issues: list[SolutionIssue] = []
     base: str | None = None
     if any(carries_secret_value(text) for text in leaf_texts(flow.spec)):
         issues.append(_issue("secret_value", FLOW_PART))
-    if flow.flow_id is not None:
+    if flow.flow_id is not None and not sees_flows:
+        issues.append(_issue("flow_not_visible", FLOW_PART))
+    elif flow.flow_id is not None:
         existing = await tenant_row(db, m.Flow, flow.flow_id, principal.tenant_id)
         if existing is None or existing.archived_at is not None:
             issues.append(_issue("flow_unknown", FLOW_PART))
