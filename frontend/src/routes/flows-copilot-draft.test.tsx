@@ -402,4 +402,32 @@ describe("a Copilot flow draft in the editor", () => {
     expect(body.spec.stages.map((s) => s.id)).toEqual(["draft", "finance", "legal"]);
     expect(Object.keys(body.layout).sort()).toEqual(["draft", "finance", "legal"]);
   });
+
+  it("keeps an opened draft when someone else published meanwhile", async () => {
+    drafts.d2 = { id: "d2", spec: editSpec, flowId: "f1", baseSemver: "1.0.0" };
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" draftId="d2" />, { wrapper });
+    await screen.findByTestId("graph-stage-legal");
+    // Someone else's 1.0.1 is in: the flows list has moved on.
+    const get = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) =>
+      path === "/flows" ? [{ ...flow, semver: "1.0.1", versionCount: 2 }] : get(path),
+    );
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError("flow version 1.0.1 already exists", 400, {
+        detail: "flow version 1.0.1 already exists",
+      }),
+    );
+    const publish = screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    fireEvent.click(publish);
+    expect(
+      await screen.findByText(
+        "This flow was changed by someone else — reload to see the new version",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId("graph-stage-legal")).toBeTruthy();
+    expect(lastBlocker().disabled).toBe(false);
+    expect(localStorage.getItem(flowDraftKey("t1", "u1", "f1")!)).toContain("legal");
+  });
 });
