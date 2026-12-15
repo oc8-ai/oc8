@@ -922,6 +922,7 @@ def _gate(
     *,
     tool: str = "mail_send",
     declared: Mapping[str, tuple[str, ...]] | None = DECLARED,
+    right: str = "modify",
 ) -> Any:
     """The B gate's own path: the call's facts from its arguments, then
     `decide_connection_call`."""
@@ -936,7 +937,7 @@ def _gate(
         guardrails=ctx,
         connection_key="mail",
         tier=tier,
-        right="modify",
+        right=right,
         input_schema={"type": "object", "properties": {"to": {"type": "string"}}},
         skill_thresholds=(),
         value_spec=None,
@@ -1012,3 +1013,36 @@ def test_a_domain_rule_never_lifts_the_risk_floor() -> None:
     ctx = ctx_of(payload(tool_wide, basic="selbststaendig"))
     d = _gate(ctx, {"to": "a@partner.de"}, tier="irreversible")
     assert d.effect is Effect.REQUIRE_APPROVAL
+
+
+def test_a_tightening_domain_rule_never_holds_a_read() -> None:
+    never = rule(
+        "n", {"connection": "mail"}, "auto", conditions=[_domains_cond(["evil.de"], "never")]
+    )
+    ctx = ctx_of(payload(never, basic="selbststaendig"))
+    query = {"query": "from:x@evil.de"}
+    # A generic connection's read tool.
+    d = _gate(ctx, query, "read", tool="mail_search", declared=None, right="read")
+    assert d.effect is Effect.ALLOW
+    # A capa connection's read the capa leaves out.
+    d = _gate(ctx, query, "read", tool="mail_get", right="read")
+    assert d.effect is Effect.ALLOW
+    # An undeclared write is still held, generic or capa.
+    for declared in (None, DECLARED):
+        d = _gate(ctx, {"to": "a@partner.de"}, "write", tool="mail_reply", declared=declared)
+        assert d.effect is Effect.DENY, declared
+
+
+def test_an_unclassified_tool_is_held_by_a_tightening_domain_rule() -> None:
+    """A tool no scope names resolves to a write (`required_right`), so a
+    tightening domain rule holds it when undeclared."""
+    from oc8.authz.pdp import required_right
+
+    never = rule(
+        "n", {"connection": "mail"}, "auto", conditions=[_domains_cond(["evil.de"], "never")]
+    )
+    ctx = ctx_of(payload(never, basic="selbststaendig"))
+    right = required_right("mystery_tool", {"read": ["mail_search"], "modify": ["mail_send"]})
+    assert right != "read"
+    d = _gate(ctx, {"q": "x"}, "write", tool="mystery_tool", declared=None, right=right)
+    assert d.effect is Effect.DENY

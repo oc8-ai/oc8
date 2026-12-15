@@ -18,11 +18,13 @@ Precedence, as the owner approved it:
 6. Doubt never loosens. A condition in doubt (its field has no readable
    value) that would loosen the rule counts as not matched; one that would
    tighten it counts as matched with its `then`. Every recipient of the
-   call (`recipients`, `all_in_domains`) is doubt on a tool the capa does
-   not declare recipient paths for, when any recipient is unclear, when an
-   address sits outside the declared paths, and when the call names no
-   recipient at all (`facts`); so a domain rule that says `auto` runs a
-   call only when every recipient's domain is one of its set. A rule that
+   call (`recipients`, `all_in_domains`) is doubt on a non-read tool the
+   capa does not declare recipient paths for, when any recipient is
+   unclear, when an address sits outside the declared paths, and when the
+   call names no recipient at all; a read, or a tool declared without
+   recipients, is not applicable (`facts`). So a domain rule that says
+   `auto` runs a call only when every recipient's domain is one of its
+   set. A rule that
    is not in effect (unaccepted, unchecked, uncheckable or stale) and could
    tighten (a text-only rule could say anything, so it could) floors the
    result at approval (or `never`) whatever its specificity; one that

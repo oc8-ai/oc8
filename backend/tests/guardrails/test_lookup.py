@@ -438,9 +438,8 @@ def test_permitted_for_a_plain_read() -> None:
 
 
 def test_a_lookup_reads_the_recipients_as_the_gate_does(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A tightening recipients rule on the connection holds an undeclared
-    read (doubt), and does not apply to one the capa declares without
-    recipients."""
+    """A tightening recipients rule on the connection does not apply to a
+    read, declared or not: a read reaches nobody."""
     from oc8.guardrails import lookup
 
     cond = {
@@ -467,7 +466,7 @@ def test_a_lookup_reads_the_recipients_as_the_gate_does(monkeypatch: pytest.Monk
         )
 
     monkeypatch.setattr(lookup, "declared_recipient_fields", lambda _cfg: None)
-    assert not permitted()
+    assert permitted()
     monkeypatch.setattr(lookup, "declared_recipient_fields", lambda _cfg: {"get_record": ()})
     assert permitted()
 

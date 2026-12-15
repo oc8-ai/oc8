@@ -433,6 +433,7 @@ _ADDRESS_ARGS = {
     "organizer",
     "chatMembers",
     "externalMembers",
+    "replyTo",
 }
 
 

@@ -376,3 +376,25 @@ def test_recipients_carry_domains_only() -> None:
     f = facts([RECIPIENTS], {"to": "Anna Beispiel <anna@partner.de>", "subject": "Geheim"})
     dumped = repr(f)
     assert "anna" not in dumped.lower() and "Geheim" not in dumped
+
+
+def test_an_undeclared_read_does_not_apply() -> None:
+    """A read reaches nobody; anything that can send (an unclassified tool
+    resolves to a write) stays doubt when undeclared."""
+    for right, expected in (
+        ("read", FieldValue(False, False, None)),
+        ("modify", FieldValue(True, False, None)),
+        ("write", FieldValue(True, False, None)),
+    ):
+        f = call_facts(
+            connection="mail",
+            tool="mail_search",
+            tier="read" if right == "read" else "write",
+            right=right,
+            arguments={"query": "from:x@evil.de"},
+            input_schema=None,
+            value_spec=None,
+            attribute_specs=(),
+            refs=[RECIPIENTS],
+        )
+        assert value(f, RECIPIENTS) == expected, right

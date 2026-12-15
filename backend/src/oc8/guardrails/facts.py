@@ -30,8 +30,11 @@ an address): through the paths the capa declares for the tool
 (`recipient_fields`, `CallFacts.recipient_fields`), or by argument name on
 a tool without them. Only a declared read is trusted: on an undeclared tool
 (a generic connection's, or one the capa leaves out) the field is doubt, so
-a loosening domain condition never loosens and a tightening one holds. A
-tool the capa declares without recipients (`[]`) is not applicable. On a
+a loosening domain condition never loosens and a tightening one holds,
+unless the call is a read: a read reaches nobody, so an undeclared read is
+not applicable (an unclassified tool resolves to a write, so anything that
+can send stays doubt). A tool the capa declares without recipients (`[]`)
+is not applicable either. On a
 declared tool the value is the sorted, distinct domains when the read is
 clear; an unclear read, or one without any domain, is doubt.
 
@@ -221,9 +224,11 @@ def _record(fv: FieldValue | None) -> FieldValue:
     return fv
 
 
-def _recipients(read: RecipientRead | None, fields: tuple[str, ...] | None) -> FieldValue:
+def _recipients(
+    read: RecipientRead | None, fields: tuple[str, ...] | None, *, right: str
+) -> FieldValue:
     """Every recipient's domain, sorted and distinct; see the module docstring."""
-    if fields == ():
+    if fields == () or (fields is None and right == "read"):
         return FieldValue(applicable=False, present=False, value=None)
     if fields is None or read is None or not read.clear:
         return FieldValue(applicable=True, present=False, value=None)
@@ -263,7 +268,7 @@ def call_facts(
         elif ref.source == "capa" and ref.key:
             values[key] = _attribute(ref.key, tool, arguments, input_schema, attribute_specs)
         elif ref.source == "recipients":
-            values[key] = _recipients(recipients, fields)
+            values[key] = _recipients(recipients, fields, right=right)
         elif ref.source == "record" and ref.check_path is not None:
             values[key] = _record(record_values.get(key))
         else:
