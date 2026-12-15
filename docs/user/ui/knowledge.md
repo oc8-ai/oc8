@@ -45,6 +45,14 @@ A SharePoint or OneDrive source can **follow source permissions**, so each
 document reaches only the people SharePoint lets read it. See
 [Source permissions](knowledge-source-access.md).
 
+Every data source and knowledge base has a **Logs** (“Protokoll”) section in
+its drawer: each sync and permissions check, newest first, with when it ran,
+whether the schedule or a person started it, its status, how long it took and
+what it counted. A failed run shows its error, a partial one its warning, and
+the header says when the schedule runs next (organisation timezone) or that the
+source has no schedule. A base's log covers its own syncs and the permission
+checks of the sources that feed it.
+
 ## Where work goes next
 
 | Situation | Next |
@@ -52,6 +60,7 @@ document reaches only the people SharePoint lets read it. See
 | Source needs a connector | [Capas](capas.md) / [Integrations](../integrations/index.md) |
 | Agent should use the KB | Agent Configuration / Memory |
 | Retrieval looks wrong | Activity / Live Log for the run |
+| A scheduled sync seems not to run | The source's **Logs** section |
 
 ## Related
 
