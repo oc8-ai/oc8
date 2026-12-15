@@ -22,6 +22,9 @@ msgstr ""
 msgid " — from the last check on {time}: "
 msgstr " — sinds de laatste controle op {time}: "
 
+msgid " (already on its own: {d})"
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr " (opent in een nieuw tabblad)"
 
@@ -81,6 +84,9 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr "(vereist settings:manage)"
 
+msgid "{a} and {b}"
+msgstr ""
+
 msgid "{app} login"
 msgstr "Inloggegevens voor {app}"
 
@@ -104,6 +110,14 @@ msgstr "{count} hulpmiddel geselecteerd"
 
 msgid "{count} tools selected"
 msgstr "{count} hulpmiddelen geselecteerd"
+
+msgid "{d} (already on its own)"
+msgstr ""
+
+#, fuzzy
+#| msgid "The new chat could not be created. Try again."
+msgid "{d} is taken out of the rule and won't be suggested again."
+msgstr "De nieuwe chat kon niet worden aangemaakt. Probeer het opnieuw."
 
 msgid "{field} is required."
 msgstr "{field} is verplicht."
@@ -149,6 +163,9 @@ msgstr "{n} geselecteerd"
 
 msgid "{n} skipped: {reasons}"
 msgstr "{n} overgeslagen: {reasons}"
+
+msgid "{n} to {d}"
+msgstr ""
 
 msgid "{name} configured."
 msgstr "{name} geconfigureerd."
@@ -199,6 +216,9 @@ msgid "/summarise this conversation"
 msgstr "/summarise deze conversatie"
 
 msgid "→ chat with it directly"
+msgstr ""
+
+msgid "→ From now on on its own to {d}, to everyone else with approval?"
 msgstr ""
 
 msgid "→ From now on on its own up to {v}, above that with approval?"
@@ -294,6 +314,9 @@ msgstr "Een Capa is alles wat je in oc8 kunt installeren — een agentsjabloon, 
 #| msgid "At least 8 characters"
 msgid "A cell has more than 2,000 characters."
 msgstr "Minstens 8 tekens"
+
+msgid "A condition on every recipient only works for exactly one action"
+msgstr ""
 
 #, fuzzy
 #| msgid "From the template “{template}”: name, role and instructions are filled in — change them as you like."
@@ -925,6 +948,9 @@ msgstr "Zet ook de {count} agents die deze skill gebruiken over op de meegelever
 
 msgid "Also require approval for a specific tool (optional)"
 msgstr "Vereis ook goedkeuring voor een specifiek hulpmiddel (optioneel)"
+
+msgid "Also their subdomains"
+msgstr ""
 
 msgid "Also update the {count} agents that use this skill"
 msgstr "Werk ook de {count} agents bij die deze skill gebruiken"
@@ -1778,6 +1804,11 @@ msgstr "Kleur wijzigen"
 msgid "Change company"
 msgstr "Bedrijf wijzigen"
 
+#, fuzzy
+#| msgid "Change company"
+msgid "Change domains"
+msgstr "Bedrijf wijzigen"
+
 msgid "Change email"
 msgstr "E-mailadres wijzigen"
 
@@ -2158,6 +2189,9 @@ msgstr "Bevestig wachtwoord"
 
 msgid "Confirm rollback"
 msgstr "Rollback bevestigen"
+
+msgid "Confirm that the agent will send without asking first."
+msgstr ""
 
 #, fuzzy
 #| msgid "Confirm"
@@ -3466,6 +3500,9 @@ msgstr "Documenten"
 msgid "Documents"
 msgstr "Documenten"
 
+msgid "Domains to keep"
+msgstr ""
+
 msgid "Don't see your app?"
 msgstr "Zie je je app niet?"
 
@@ -3873,6 +3910,9 @@ msgstr "Elk lid moet er binnen de respijtperiode een opzetten."
 
 msgid "Every minute"
 msgstr "Elke minuut"
+
+msgid "every recipient at"
+msgstr ""
 
 msgid "Every save is kept — nothing is pruned."
 msgstr "Elke opslag wordt bewaard — er wordt niets opgeschoond."
@@ -4802,6 +4842,11 @@ msgstr "zojuist"
 
 msgid "Keep an eye on something for me"
 msgstr "Houd iets voor me in de gaten"
+
+#, fuzzy
+#| msgid "The new chat could not be created. Try again."
+msgid "Keep at least one of the suggested domains."
+msgstr "De nieuwe chat kon niet worden aangemaakt. Probeer het opnieuw."
 
 #, fuzzy
 #| msgid "Keep it"
@@ -6432,6 +6477,9 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr "Hier telt alleen een verbinding van de organisatie. Een gegevensbron voedt kennis die iedereen in de organisatie gebruikt, daarom worden je persoonlijke inloggegevens er nooit voor gebruikt."
 
+msgid "Only exactly these domains, no subdomains"
+msgstr ""
+
 msgid "Only for me"
 msgstr "Alleen voor mij"
 
@@ -6737,6 +6785,9 @@ msgstr "Pagina's"
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr "Pagina's, apps en diagrammen die de assistent maakt, worden naast de chat geopend in een afgeschermde omgeving zonder netwerktoegang en zonder hun scripts. Als deze instelling aanstaat, kun je de scripts van een voorbeeld uitvoeren met Scripts uitvoeren. Als de instelling uitstaat, blijven voorbeelden altijd zonder scripts en kan Python niet worden uitgevoerd."
+
+msgid "partner.de, kunde.de"
+msgstr ""
 
 msgid "Passed"
 msgstr "Geslaagd"
@@ -9190,6 +9241,9 @@ msgstr "De agent is aangemaakt zonder e-mailtrigger. Selecteer het postvak in de
 msgid "The agent was not created. Try again."
 msgstr "De agent is niet aangemaakt. Probeer het opnieuw."
 
+msgid "The agent will then send mail to these domains without asking — this can't be undone."
+msgstr ""
+
 msgid "The agent's basic setting asks for approval for this kind of action."
 msgstr ""
 
@@ -9782,6 +9836,9 @@ msgstr "Laatste actie"
 msgid "This action deletes or cannot be undone. Really without approval?"
 msgstr ""
 
+msgid "This action does not declare where its recipients are: a rule that loosens for certain recipients can never apply here"
+msgstr ""
+
 msgid "This action is blocked by an OC8 security policy."
 msgstr "Deze actie is geblokkeerd door een oc8-beveiligingsbeleid."
 
@@ -10158,6 +10215,11 @@ msgstr ""
 
 msgid "This step used its whole answer budget."
 msgstr "Deze stap heeft het hele antwoordbudget gebruikt."
+
+#, fuzzy
+#| msgid "This dashboard was already saved."
+msgid "This suggestion has no domains to change."
+msgstr "Dit dashboard is al opgeslagen."
 
 #, fuzzy
 #| msgid "This dashboard was already saved."

@@ -16,6 +16,9 @@ msgstr ""
 msgid " — from the last check on {time}: "
 msgstr ""
 
+msgid " (already on its own: {d})"
+msgstr ""
+
 #, fuzzy
 msgid " (opens in a new tab)"
 msgstr " (s'ouvre dans un nouvel onglet)"
@@ -84,6 +87,9 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr "(nécessite settings:manage)"
 
+msgid "{a} and {b}"
+msgstr ""
+
 #, fuzzy
 msgid "{app} login"
 msgstr "Sans connexion"
@@ -111,6 +117,13 @@ msgstr "Tout : sélectionné"
 #, fuzzy
 msgid "{count} tools selected"
 msgstr "Tout : sélectionné"
+
+msgid "{d} (already on its own)"
+msgstr ""
+
+#, fuzzy
+msgid "{d} is taken out of the rule and won't be suggested again."
+msgstr "Le nouveau chat n'a pas pu être créé. Réessayez."
 
 #, fuzzy
 msgid "{field} is required."
@@ -157,6 +170,9 @@ msgstr "Tout : sélectionné"
 #, fuzzy
 msgid "{n} skipped: {reasons}"
 msgstr "{n} ignorés : {reasons}"
+
+msgid "{n} to {d}"
+msgstr ""
 
 #, fuzzy
 msgid "{name} configured."
@@ -210,6 +226,9 @@ msgid "/summarise this conversation"
 msgstr "/summarise résumer cette conversation"
 
 msgid "→ chat with it directly"
+msgstr ""
+
+msgid "→ From now on on its own to {d}, to everyone else with approval?"
 msgstr ""
 
 msgid "→ From now on on its own up to {v}, above that with approval?"
@@ -312,6 +331,9 @@ msgstr "Une Capa est tout ce qui s'installe dans oc8 : un modèle d'agent, un p
 #, fuzzy
 msgid "A cell has more than 2,000 characters."
 msgstr "Au moins 8 caractères"
+
+msgid "A condition on every recipient only works for exactly one action"
+msgstr ""
 
 msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
 msgstr ""
@@ -1038,6 +1060,9 @@ msgstr ""
 #, fuzzy
 msgid "Also require approval for a specific tool (optional)"
 msgstr "Exiger aussi une approbation pour un outil précis (facultatif)"
+
+msgid "Also their subdomains"
+msgstr ""
 
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
@@ -2015,6 +2040,10 @@ msgid "Change company"
 msgstr "Changer d'entreprise"
 
 #, fuzzy
+msgid "Change domains"
+msgstr "Changer d'entreprise"
+
+#, fuzzy
 msgid "Change email"
 msgstr "Modifier l'e-mail"
 
@@ -2472,6 +2501,9 @@ msgstr "Confirmer le mot de passe"
 #, fuzzy
 msgid "Confirm rollback"
 msgstr "Confirmer la restauration"
+
+msgid "Confirm that the agent will send without asking first."
+msgstr ""
 
 #, fuzzy
 msgid "Confirm the copy"
@@ -4082,6 +4114,9 @@ msgstr "Documents"
 msgid "Documents"
 msgstr "Documents"
 
+msgid "Domains to keep"
+msgstr ""
+
 #, fuzzy
 msgid "Don't see your app?"
 msgstr "Vous ne voyez pas votre application ?"
@@ -4566,6 +4601,9 @@ msgstr ""
 #, fuzzy
 msgid "Every minute"
 msgstr "Toutes les minutes"
+
+msgid "every recipient at"
+msgstr ""
 
 #, fuzzy
 msgid "Every save is kept — nothing is pruned."
@@ -5632,6 +5670,10 @@ msgstr "Tester maintenant"
 #, fuzzy
 msgid "Keep an eye on something for me"
 msgstr "Surveiller quelque chose pour moi"
+
+#, fuzzy
+msgid "Keep at least one of the suggested domains."
+msgstr "Le nouveau chat n'a pas pu être créé. Réessayez."
 
 #, fuzzy
 msgid "Keep both"
@@ -7575,6 +7617,9 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr "Seule une connexion de l'organisation compte ici. Une source de données alimente des connaissances utilisées par toute l'organisation, ta connexion personnelle n'est donc jamais utilisée."
 
+msgid "Only exactly these domains, no subdomains"
+msgstr ""
+
 #, fuzzy
 msgid "Only for me"
 msgstr "Pour moi uniquement"
@@ -7911,6 +7956,9 @@ msgid "Pages"
 msgstr "Page "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partner.de, kunde.de"
 msgstr ""
 
 #, fuzzy
@@ -10794,6 +10842,9 @@ msgstr ""
 msgid "The agent was not created. Try again."
 msgstr "L'agent n'a pas été créé. Réessayez."
 
+msgid "The agent will then send mail to these domains without asking — this can't be undone."
+msgstr ""
+
 msgid "The agent's basic setting asks for approval for this kind of action."
 msgstr ""
 
@@ -11470,6 +11521,9 @@ msgstr "Dernière action"
 msgid "This action deletes or cannot be undone. Really without approval?"
 msgstr ""
 
+msgid "This action does not declare where its recipients are: a rule that loosens for certain recipients can never apply here"
+msgstr ""
+
 #, fuzzy
 msgid "This action is blocked by an OC8 security policy."
 msgstr "Cette action est bloquée par la politique de sécurité d'oc8."
@@ -11908,6 +11962,10 @@ msgstr ""
 #, fuzzy
 msgid "This step used its whole answer budget."
 msgstr "Cette étape a consommé tout le budget de la réponse."
+
+#, fuzzy
+msgid "This suggestion has no domains to change."
+msgstr "Cet agent est déjà créé."
 
 #, fuzzy
 msgid "This suggestion has no limit to change."

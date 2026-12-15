@@ -16,6 +16,9 @@ msgstr ""
 msgid " — from the last check on {time}: "
 msgstr ""
 
+msgid " (already on its own: {d})"
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr ""
 
@@ -77,6 +80,9 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr "(kræver settings:manage)"
 
+msgid "{a} and {b}"
+msgstr ""
+
 #, fuzzy
 #| msgid "Login"
 msgid "{app} login"
@@ -108,6 +114,14 @@ msgstr "vælg ingen"
 #| msgid "select none"
 msgid "{count} tools selected"
 msgstr "vælg ingen"
+
+msgid "{d} (already on its own)"
+msgstr ""
+
+#, fuzzy
+#| msgid "Could not create user. Try again."
+msgid "{d} is taken out of the rule and won't be suggested again."
+msgstr "Kunne ikke oprette bruger. Prøv igen."
 
 #, fuzzy
 #| msgid "Provider is required"
@@ -158,6 +172,9 @@ msgid "{n} selected"
 msgstr "vælg ingen"
 
 msgid "{n} skipped: {reasons}"
+msgstr ""
+
+msgid "{n} to {d}"
 msgstr ""
 
 #, fuzzy
@@ -211,6 +228,9 @@ msgid "/summarise this conversation"
 msgstr ""
 
 msgid "→ chat with it directly"
+msgstr ""
+
+msgid "→ From now on on its own to {d}, to everyone else with approval?"
 msgstr ""
 
 msgid "→ From now on on its own up to {v}, above that with approval?"
@@ -312,6 +332,9 @@ msgstr "En Capa er alt, der kan installeres i oc8 — en agentskabelon, en MCP-t
 #| msgid "At least 8 characters"
 msgid "A cell has more than 2,000 characters."
 msgstr "Mindst 8 tegn"
+
+msgid "A condition on every recipient only works for exactly one action"
+msgstr ""
 
 msgid "A copy of “{agent}”: name, role and instructions come from its published version — change them as you like. Its logins, memory and history stay with it."
 msgstr ""
@@ -997,6 +1020,9 @@ msgstr ""
 
 msgid "Also require approval for a specific tool (optional)"
 msgstr "Kræv også godkendelse for et bestemt tool (valgfrit)"
+
+msgid "Also their subdomains"
+msgstr ""
 
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
@@ -1914,6 +1940,11 @@ msgstr "Skift farve"
 msgid "Change company"
 msgstr "Skift virksomhed"
 
+#, fuzzy
+#| msgid "Change company"
+msgid "Change domains"
+msgstr "Skift virksomhed"
+
 msgid "Change email"
 msgstr "Skift e-mail"
 
@@ -2366,6 +2397,9 @@ msgstr "Bekræft adgangskode"
 #| msgid "Confirm"
 msgid "Confirm rollback"
 msgstr "Bekræft"
+
+msgid "Confirm that the agent will send without asking first."
+msgstr ""
 
 #, fuzzy
 #| msgid "Confirm"
@@ -3908,6 +3942,9 @@ msgstr "Dokumenter"
 msgid "Documents"
 msgstr "Dokumenter"
 
+msgid "Domains to keep"
+msgstr ""
+
 msgid "Don't see your app?"
 msgstr ""
 
@@ -4347,6 +4384,9 @@ msgstr ""
 #| msgid "Every department"
 msgid "Every minute"
 msgstr "Hver afdeling"
+
+msgid "every recipient at"
+msgstr ""
 
 msgid "Every save is kept — nothing is pruned."
 msgstr "Hver lagring bevares — intet slettes."
@@ -5352,6 +5392,11 @@ msgstr "Kør nu"
 
 msgid "Keep an eye on something for me"
 msgstr ""
+
+#, fuzzy
+#| msgid "Could not create user. Try again."
+msgid "Keep at least one of the suggested domains."
+msgstr "Kunne ikke oprette bruger. Prøv igen."
 
 msgid "Keep both"
 msgstr ""
@@ -7186,6 +7231,9 @@ msgstr ""
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr ""
 
+msgid "Only exactly these domains, no subdomains"
+msgstr ""
+
 msgid "Only for me"
 msgstr "Kun for mig"
 
@@ -7530,6 +7578,9 @@ msgid "Pages"
 msgstr "Side "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partner.de, kunde.de"
 msgstr ""
 
 #, fuzzy
@@ -10294,6 +10345,9 @@ msgstr ""
 msgid "The agent was not created. Try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
 
+msgid "The agent will then send mail to these domains without asking — this can't be undone."
+msgstr ""
+
 msgid "The agent's basic setting asks for approval for this kind of action."
 msgstr ""
 
@@ -10932,6 +10986,9 @@ msgstr "Sidste handling"
 msgid "This action deletes or cannot be undone. Really without approval?"
 msgstr ""
 
+msgid "This action does not declare where its recipients are: a rule that loosens for certain recipients can never apply here"
+msgstr ""
+
 msgid "This action is blocked by an OC8 security policy."
 msgstr "Denne handling er blokeret af en OC8-sikkerhedspolitik."
 
@@ -11364,6 +11421,11 @@ msgstr ""
 
 msgid "This step used its whole answer budget."
 msgstr ""
+
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "This suggestion has no domains to change."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
 
 #, fuzzy
 #| msgid "This agent hasn't written any memories yet."
