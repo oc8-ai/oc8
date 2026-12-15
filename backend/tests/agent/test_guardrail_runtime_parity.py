@@ -46,6 +46,7 @@ SCHEMA = {
     "properties": {
         "amount": {"type": "number"},
         "to": {"type": "string"},
+        "cc": {"type": "string"},
         "model": {"type": "string"},
         "record_id": {"type": "integer"},
     },
@@ -401,6 +402,78 @@ CASES += [
     ),
 ]
 
+#: The capa's declared recipient paths for `mail_send` (`recipient_fields`),
+#: merged into the connection's config: the `_declared_recipients` fixture
+#: reads them off it, in every runtime, as off a capa's manifest.
+MAIL_RECIPIENTS: dict[str, Any] = {"recipient_fields": {"mail_send": ["to", "cc"]}}
+#: A learned domain rule: `mail_send` runs on its own when every recipient
+#: is at partner.de, under a basic setting that holds every write.
+DOMAIN_RULE = _rule(
+    "d1",
+    {"connection": "mail", "tool": "mail_send", "kind": "outward"},
+    None,
+    conditions=[
+        {
+            "field": {"source": "recipients"},
+            "type": "text",
+            "op": "all_in_domains",
+            "value": ["partner.de"],
+            "then": "auto",
+        }
+    ],
+    yields_to_conditions=True,
+)
+
+CASES += [
+    Case(
+        "domain_rule_inside",
+        [DOMAIN_RULE],
+        ("mail_send", {"to": "a@partner.de", "cc": "b@partner.de"}),
+        "run",
+        offered=True,
+        basic="vorsichtig",
+        config=MAIL_RECIPIENTS,
+    ),
+    Case(
+        "domain_rule_outside",
+        [DOMAIN_RULE],
+        ("mail_send", {"to": "a@partner.de", "cc": "b@evil.de"}),
+        "park",
+        offered=True,
+        basic="vorsichtig",
+        config=MAIL_RECIPIENTS,
+    ),
+    Case(
+        # A subdomain is another domain: it never loosens.
+        "domain_rule_subdomain",
+        [DOMAIN_RULE],
+        ("mail_send", {"to": "a@mail.partner.de"}),
+        "park",
+        offered=True,
+        basic="vorsichtig",
+        config=MAIL_RECIPIENTS,
+    ),
+    Case(
+        "domain_rule_unclear",
+        [DOMAIN_RULE],
+        ("mail_send", {"to": "a+x@partner.de"}),
+        "park",
+        offered=True,
+        basic="vorsichtig",
+        config=MAIL_RECIPIENTS,
+    ),
+    Case(
+        # No declared recipient paths: the read is never trusted, so the rule
+        # never loosens and the card keeps no recipients to learn from.
+        "domain_rule_undeclared",
+        [DOMAIN_RULE],
+        ("mail_send", {"to": "a@partner.de"}),
+        "park",
+        offered=True,
+        basic="vorsichtig",
+    ),
+]
+
 PERSONAL = Case(
     "personal_admin_floor",
     [_rule("a1", {"connection": "mail", "tool": "mail_send"}, "auto")],
@@ -555,6 +628,26 @@ def _tool_server(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Server)
     monkeypatch.setattr("oc8.agent.mcp_pool.call", _pool_call)
     monkeypatch.setattr("oc8.agent.mcp_pool.tools", _pool_tools)
+
+
+@pytest.fixture(autouse=True)
+def _declared_recipients(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A case's declared recipient paths come off its connection's config
+    (`MAIL_RECIPIENTS`), as a capa's come off its manifest, at every site
+    that reads them: the connection here is no capa's."""
+    from oc8.guardrails.recipients import recipient_fields_spec
+
+    def _declared(config: Any) -> dict[str, tuple[str, ...]] | None:
+        return recipient_fields_spec(config if isinstance(config, dict) else None)
+
+    for target in (
+        "oc8.agent.mcp_auth.declared_recipient_fields",
+        "oc8.agent.engine._declared_recipient_fields",
+        "oc8.api.v1.internal_agent._declared_recipient_fields",
+        "oc8.api.mcp_gateway._declared_recipient_fields",
+        "oc8.guardrails.lookup.declared_recipient_fields",
+    ):
+        monkeypatch.setattr(target, _declared)
 
 
 # --------------------------------------------------------------- the engine
@@ -858,6 +951,7 @@ def _learn(payload: dict[str, Any]) -> tuple[Any, ...]:
         g.get("source"),
         g.get("compared"),
         g.get("own_actions"),
+        g.get("recipients"),
     )
 
 
@@ -873,6 +967,13 @@ COMPARED: dict[str, Any] = {
 }
 #: What each parked case's cards name as the own actions the call is.
 OWN_ACTIONS: dict[str, Any] = {"own_action_approval": [OWN_ACTION["id"]]}
+#: What each parked case's cards keep of its recipients: only on a tool with
+#: declared recipient paths, so none of the undeclared mail cases.
+RECIPIENTS: dict[str, Any] = {
+    "domain_rule_outside": {"domains": ["evil.de", "partner.de"]},
+    "domain_rule_subdomain": {"domains": ["mail.partner.de"]},
+    "domain_rule_unclear": {"unclear": True},
+}
 
 
 @pytest.mark.parametrize("case", _PARKED, ids=[c.id for c in _PARKED])
@@ -893,6 +994,7 @@ async def test_cards_store_the_learning_terms_alike(
     assert _learn(engine_card) == _learn(isolated_card) == _learn(gateway_card)
     assert _learn(engine_card)[3] == COMPARED.get(case.id)
     assert _learn(engine_card)[4] == OWN_ACTIONS.get(case.id)
+    assert _learn(engine_card)[-1] == RECIPIENTS.get(case.id)
     assert _learn(engine_card)[1] is True
 
 
@@ -937,7 +1039,10 @@ async def _held_rerun_card(
 
 
 _RERUN = [
-    c for c in CASES if c.id in {"record_over", "plain_outward_with_amount", "own_action_approval"}
+    c
+    for c in CASES
+    if c.id
+    in {"record_over", "plain_outward_with_amount", "own_action_approval", "domain_rule_outside"}
 ]
 
 
@@ -952,8 +1057,9 @@ async def test_the_held_rerun_card_stores_the_learning_terms(
     await _isolated(app_session, case, isolated_cards)
     (isolated_card,) = isolated_cards
     assert _learn(card) == _learn(isolated_card)
-    assert _learn(card)[3] == COMPARED[case.id]
+    assert _learn(card)[3] == COMPARED.get(case.id)
     assert _learn(card)[4] == OWN_ACTIONS.get(case.id)
+    assert _learn(card)[-1] == RECIPIENTS.get(case.id)
     assert card["guardrail"]["connection"] == "mail" and card["guardrail"]["tool"] == case.call[0]
 
 
@@ -1016,12 +1122,14 @@ async def test_a_held_core_tool_card_names_no_connection_in_the_gateway(
     assert "guardrail" not in card
 
 
+@pytest.mark.parametrize("case_id", ["record_over", "domain_rule_outside"])
 async def test_the_card_carries_only_the_one_compared_value(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, case_id: str
 ) -> None:
-    """D1: the card's guardrail terms hold the compared value only, never
-    another argument or the looked-up record."""
-    case = next(c for c in CASES if c.id == "record_over")
+    """D1: the card's guardrail terms hold the compared value and the
+    recipients' domains only, never another argument, an address or the
+    looked-up record."""
+    case = next(c for c in CASES if c.id == case_id)
     cards: list[dict[str, Any]] = []
     await _engine(app_session, monkeypatch, case, cards)
     await _isolated(app_session, case, cards)
@@ -1038,8 +1146,14 @@ async def test_the_card_carries_only_the_one_compared_value(
             "tool",
             "compared",
             "own_actions",
+            "recipients",
         }, card["guardrail"]
-        assert set(card["guardrail"]["compared"]) == {"field", "value"}
+        if "compared" in card["guardrail"]:
+            assert set(card["guardrail"]["compared"]) == {"field", "value"}
+        if "recipients" in card["guardrail"]:
+            assert set(card["guardrail"]["recipients"]) <= {"domains", "unclear"}
+            assert "@" not in json.dumps(card["guardrail"])
+    assert any("compared" in c["guardrail"] or "recipients" in c["guardrail"] for c in cards)
 
 
 async def _gateway(
@@ -1102,6 +1216,11 @@ GATEWAY_CASES = [
         "from_call_tighten_untested",
         "from_call_loosen_tested",
         "from_call_loosen_untested",
+        "domain_rule_inside",
+        "domain_rule_outside",
+        "domain_rule_subdomain",
+        "domain_rule_unclear",
+        "domain_rule_undeclared",
     }
 ]
 

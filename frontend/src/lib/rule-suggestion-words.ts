@@ -3,7 +3,9 @@
 // approved. The proposal mirrors the backend's
 // `copilot/guardrail_words.suggestion_words`. Only `valueKind` "eur" is
 // money ("1.940 €"); every other value is a plain number ("1.940"), as the
-// rules' own test evidence (`formatTestEvidence`).
+// rules' own test evidence (`formatTestEvidence`). A "domains" suggestion
+// names recipient domains (`@`-prefixed) and their counts, never an
+// address (D1).
 import { euro, formatNumber } from "@/lib/guardrail-rules";
 import type { RuleSuggestion } from "@/lib/guardrails-api";
 
@@ -29,6 +31,27 @@ function times(n: number): string {
   return `${n}×`;
 }
 
+/** `@a.de`, `@a.de und @b.de`, `@a.de, @b.de und @c.de` (the backend's
+ *  `guardrail_words._joined`). */
+function joined(domains: string[], t: T): string {
+  const named = domains.map((d) => `@${d}`);
+  if (named.length <= 1) return named.join("");
+  return t("{a} and {b}", "{a} und {b}")
+    .replace("{a}", named.slice(0, -1).join(", "))
+    .replace("{b}", named[named.length - 1]);
+}
+
+/** The new domains' counts, most approved first: "7× an @partner.de". */
+function domainCounts(s: RuleSuggestion, t: T): string[] {
+  return [...s.domainCounts]
+    .sort((a, b) => b.approved - a.approved || a.domain.localeCompare(b.domain))
+    .map((c) =>
+      t("{n} to {d}", "{n} an {d}")
+        .replace("{n}", times(c.approved))
+        .replace("{d}", `@${c.domain}`),
+    );
+}
+
 /** `s` in words. The viewer's own approvals always read "du"/"you", named
  *  or not (`viewerName` is accepted for callers that know it, and not
  *  needed: the server marks them `you`). */
@@ -43,7 +66,10 @@ export function suggestionText(
   const outward = s.tier === "outward" ? ` ${t("(outward)", "(nach außen)")}` : "";
   const what = `${open}${action}${close}${outward} (${s.connectionLabel || s.connection})`;
 
-  let evidence = t("approved {n}", "{n} freigegeben").replace("{n}", times(s.approved));
+  const domains = s.pattern === "domains";
+  const counted = domains ? domainCounts(s, t) : [];
+  const approved = counted.length ? counted.join(", ") : times(s.approved);
+  let evidence = t("approved {n}", "{n} freigegeben").replace("{n}", approved);
   if (s.pattern === "up_to") {
     if (s.highestApproved !== null) {
       evidence += t(", all up to {v}", ", alle bis {v}").replace(
@@ -60,8 +86,18 @@ export function suggestionText(
           : t(" – rejected {n}", " – {n} abgelehnt").replace("{n}", times(s.rejected));
     }
   } else if (s.rejected === 0) {
+    // Always 0 on "domains": pattern 3 counts no rejection as evidence.
     evidence += t(", never rejected", ", nie abgelehnt");
   }
+  if (domains && s.acceptedDomains.length) {
+    evidence += t(" (already on its own: {d})", " (schon selbstständig: {d})").replace(
+      "{d}",
+      joined(s.acceptedDomains, t),
+    );
+  }
+
+  // The card names the most approved domain only.
+  const shortApproved = counted.length ? counted[0] : times(s.approved);
 
   const shortEvidence =
     s.pattern === "up_to" && s.highestApproved !== null
@@ -72,14 +108,16 @@ export function suggestionText(
         ? t(
             "Often approved: {n}, never rejected",
             "Das wird oft freigegeben: {n}, nie abgelehnt",
-          ).replace("{n}", times(s.approved))
-        : t("Often approved: {n}", "Das wird oft freigegeben: {n}").replace(
-            "{n}",
-            times(s.approved),
-          );
+          ).replace("{n}", shortApproved)
+        : t("Often approved: {n}", "Das wird oft freigegeben: {n}").replace("{n}", shortApproved);
 
   let proposal: string;
-  if (s.pattern !== "up_to" || s.bound === null) {
+  if (domains && s.domains.length) {
+    proposal = t(
+      "→ From now on on its own to {d}, to everyone else with approval?",
+      "→ Künftig an {d} selbstständig, an alle anderen mit Freigabe?",
+    ).replace("{d}", joined(s.domains, t));
+  } else if (s.pattern !== "up_to" || s.bound === null) {
     proposal = t("→ From now on on its own?", "→ Künftig selbstständig?");
   } else if (s.change === "raise_bound" && s.oldBound !== null) {
     proposal = t("→ Raise the limit from {old} to {new}?", "→ Grenze von {old} auf {new} anheben?")

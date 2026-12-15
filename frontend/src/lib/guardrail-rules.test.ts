@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   basicState,
+  canonicalDomain,
+  fieldKey,
   offeredOps,
   OPS_BY_TYPE,
   opLabel,
   rowState,
+  ruleContent,
   ruleFromAny,
   ruleForSave,
+  scopeFields,
   scopeWithin,
   currentStatus,
   sameContent,
   statusesOf,
   UI_OPS_BY_TYPE,
+  understoodAs,
   type ActionEntry,
   type BasicSetting,
   type ConnectionActions,
@@ -463,5 +468,166 @@ describe("stage 2 in the browser", () => {
       ],
     });
     expect(back.conditions[0].field.checkPath).toEqual({ ...RECORD_CP, readTool: "get_record" });
+  });
+});
+
+// -- every recipient ("Empfänger (alle)") -------------------------------------------
+
+const RECIPIENTS: FieldOption = {
+  ref: { source: "recipients" },
+  label: "Empfänger (alle)",
+  type: "text",
+  ops: ["all_in_domains"],
+};
+const MAIL_SEND: ActionEntry = {
+  tool: "mail_send",
+  label: "E-Mail senden",
+  kind: "outward",
+  tier: "outward",
+  right: "modify",
+  fields: [RECIPIENTS],
+};
+const MAIL_RECIPIENTS: ConnectionActions = {
+  connection: "mail",
+  label: "Mail",
+  actions: [MAIL_SEND],
+  connectionFields: [],
+  schemaKnown: false,
+};
+
+function domainsRule(
+  domains: string[],
+  then: State = "auto",
+  state: State | null = null,
+  scope: GuardrailRule["scope"] = { connection: "mail", tool: "mail_send", kind: "outward" },
+): GuardrailRule {
+  return rule({
+    id: "learned",
+    scope,
+    state,
+    origin: "learned",
+    yieldsToConditions: true,
+    conditions: [
+      { field: { source: "recipients" }, type: "text", op: "all_in_domains", value: domains, then },
+    ],
+  });
+}
+
+const LEARNED_DOMAINS_2 = domainsRule(["kunde.de", "partner.de"]);
+
+describe("every recipient", () => {
+  it("words a domain rule like the server", () => {
+    expect(understoodAs(LEARNED_DOMAINS_2, [MAIL_RECIPIENTS])).toEqual([
+      "E-Mail senden (Mail): wenn jeder Empfänger bei @kunde.de oder @partner.de ist: selbstständig",
+      "E-Mail senden (Mail): if every recipient is at @kunde.de or @partner.de: on its own",
+    ]);
+    const three = domainsRule(["partner.de", "kunde.de", "b.de"]);
+    expect(understoodAs(three, [MAIL_RECIPIENTS])[0]).toBe(
+      "E-Mail senden (Mail): wenn jeder Empfänger bei @partner.de, @kunde.de oder @b.de ist: selbstständig",
+    );
+    expect(understoodAs(domainsRule(["partner.de"]), [MAIL_RECIPIENTS])[1]).toBe(
+      "E-Mail senden (Mail): if every recipient is at @partner.de: on its own",
+    );
+  });
+
+  it("words a tightening domain rule as any recipient, subdomains too", () => {
+    const deny = domainsRule(["konkurrenz.de", "b.de"], "never", "auto");
+    expect(understoodAs(deny, [MAIL_RECIPIENTS])).toEqual([
+      "E-Mail senden (Mail): wenn ein Empfänger bei @konkurrenz.de oder @b.de ist " +
+        "(auch Subdomains): nie; sonst selbstständig",
+      "E-Mail senden (Mail): if any recipient is at @konkurrenz.de or @b.de " +
+        "(subdomains too): never; otherwise on its own",
+    ]);
+  });
+
+  it("checks a domain rule only on one tool", () => {
+    for (const scope of [
+      { connection: "mail" },
+      { connection: "mail", kind: "outward" as const },
+      {},
+    ]) {
+      expect(checkRule(domainsRule(["kunde.de"], "auto", null, scope), [MAIL_RECIPIENTS])).toEqual({
+        check: "uncheckable",
+        detail: { reason: "recipients_scope_unsupported" },
+      });
+    }
+    const excepting = domainsRule(["kunde.de"], "auto", null, {
+      connection: "mail",
+      tool: "mail_send",
+      exceptTools: ["x"],
+    });
+    expect(checkRule(excepting, [MAIL_RECIPIENTS]).detail.reason).toBe(
+      "recipients_scope_unsupported",
+    );
+  });
+
+  it("says how it checks a domain rule, without waiting for the listing", () => {
+    expect(checkRule(LEARNED_DOMAINS_2, [MAIL_RECIPIENTS])).toEqual({
+      check: "checkable",
+      detail: {
+        how:
+          "Jeder Empfänger aus dem Aufruf (An, Cc, Bcc), jede Adresse einzeln. Adressen in " +
+          "Text oder Betreff zählen nicht als Empfänger; eine Adresse in einem anderen Feld " +
+          "macht den Aufruf unklar",
+        how_en:
+          "Every recipient of the call (to, cc, bcc), each address on its own. Addresses in " +
+          "the body or subject don't count as recipients; an address in any other field " +
+          "makes the call unclear",
+      },
+    });
+  });
+
+  it("offers every recipient only on one tool, with its one comparison", () => {
+    const fields = (scope: GuardrailRule["scope"]) =>
+      scopeFields(scope, [MAIL_RECIPIENTS]).map((f) => f.label);
+    expect(fields({ connection: "mail", tool: "mail_send" })).toEqual(["Empfänger (alle)"]);
+    expect(fields({ connection: "mail" })).toEqual([]);
+    expect(fields({ connection: "mail", kind: "outward" })).toEqual([]);
+    expect(offeredOps(RECIPIENTS, "auto", "approval")).toEqual(["all_in_domains"]);
+    expect(offeredOps(RECIPIENTS, "never", "auto")).toEqual(["all_in_domains"]);
+    expect(OPS_BY_TYPE.text).toContain("all_in_domains");
+    expect(UI_OPS_BY_TYPE.text).not.toContain("all_in_domains");
+    expect(opLabel("all_in_domains", (_en, de) => de)).toBe("jeder Empfänger bei");
+    expect(opLabel("all_in_domains", (en) => en)).toBe("every recipient at");
+  });
+
+  it("canonicalises domains", () => {
+    expect(canonicalDomain("@Partner.DE.")).toBe("partner.de");
+    expect(canonicalDomain(" partner.de ")).toBe("partner.de");
+    expect(canonicalDomain("xn--bcher-kva.de")).toBe("xn--bcher-kva.de");
+    expect(canonicalDomain("a@b.de")).toBeNull();
+    expect(canonicalDomain("bücher.de")).toBeNull();
+    expect(canonicalDomain("localhost")).toBeNull();
+    expect(canonicalDomain("")).toBeNull();
+    expect(canonicalDomain("partner.de..")).toBeNull();
+    expect(canonicalDomain("-a.de")).toBeNull();
+    expect(canonicalDomain("@@a.de")).toBeNull();
+  });
+
+  it("hashes a recipients field like the server", () => {
+    const sent = domainsRule(["kunde.de"]);
+    sent.conditions[0].field = { source: "recipients", path: null, key: null, checkPath: null };
+    const content = ruleContent(sent);
+    expect(content).toContain('"field":{"source":"recipients"}');
+    expect(sameContent(sent, domainsRule(["kunde.de"]))).toBe(true);
+    expect(fieldKey({ source: "recipients" })).toBe("recipients\u0000");
+  });
+
+  it("reads a stored recipients condition back", () => {
+    const back = ruleFromAny({
+      id: "learned",
+      scope: { connection: "mail", tool: "mail_send" },
+      state: null,
+      conditions: [
+        {
+          field: { source: "recipients" },
+          type: "text",
+          op: "all_in_domains",
+          value: ["kunde.de"],
+          then: "auto",
+        },
+      ],
+    });
+    expect(back.conditions[0].field).toEqual({ source: "recipients" });
   });
 });

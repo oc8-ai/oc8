@@ -37,7 +37,7 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
 });
 
 import { HeldCallCard, messageShape } from "@/components/conversation/held-call-card";
-import { UP_TO_SUGGESTION } from "./guardrail-fixtures";
+import { DOMAINS_SUGGESTION, UP_TO_SUGGESTION } from "./guardrail-fixtures";
 
 const base: Approval = {
   id: "ap-1",
@@ -409,5 +409,52 @@ describe("HeldCallCard: the rule suggestion", () => {
     const done = await screen.findByText("Übernommen");
     expect(done.closest("[role=status]")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Übernehmen" })).toBeNull();
+  });
+
+  it("shows a domains suggestion below approve and reject", () => {
+    renderCard({ ...base, ruleSuggestion: DOMAINS_SUGGESTION });
+    const proposal = screen.getByText(
+      "→ Künftig an @kunde.de und @partner.de selbstständig, an alle anderen mit Freigabe?",
+    );
+    expect(proposal.textContent).toContain("Künftig an @kunde.de und @partner.de selbstständig");
+    expect(before(screen.getByRole("button", { name: "Senden" }), proposal)).toBe(true);
+    expect(
+      screen.getByText("Das wird oft freigegeben: 7× an @partner.de, nie abgelehnt"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Domains ändern" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Grenze ändern" })).toBeNull();
+    expect(
+      screen.getByLabelText("Der Agent schickt das dann ohne Rückfrage nach außen."),
+    ).toBeInTheDocument();
+  });
+
+  it("words the card's proposal by the domains kept", () => {
+    renderCard({ ...base, ruleSuggestion: DOMAINS_SUGGESTION });
+    fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));
+    fireEvent.click(screen.getByLabelText("@partner.de (7×)"));
+    expect(
+      screen.getByText("→ Künftig an @kunde.de selbstständig, an alle anderen mit Freigabe?"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the stronger acknowledgement on the card for an irreversible send", async () => {
+    api.post.mockResolvedValue({ ...DOMAINS_SUGGESTION, state: "accepted", published: true });
+    renderCard({ ...base, ruleSuggestion: { ...DOMAINS_SUGGESTION, irreversibleSend: true } });
+    expect(
+      screen.queryByLabelText("Der Agent schickt das dann ohne Rückfrage nach außen."),
+    ).toBeNull();
+    const accept = screen.getByRole("button", { name: "Übernehmen" });
+    expect(accept).toBeDisabled();
+    fireEvent.click(
+      screen.getByLabelText(
+        "Der Agent schickt E-Mails an diese Domains dann ohne Rückfrage — das kann nicht zurückgeholt werden.",
+      ),
+    );
+    fireEvent.click(accept);
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith("/agents/ag-1/rule-suggestions/s-d/accept", {
+        acknowledgeIrreversible: true,
+      }),
+    );
   });
 });

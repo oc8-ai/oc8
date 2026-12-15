@@ -14,6 +14,8 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    StrictBool,
+    StrictStr,
     StringConstraints,
     field_validator,
     model_validator,
@@ -226,11 +228,18 @@ class AcceptRuleSuggestionRequest(CamelModel):
     accept_suggestion`): `bound` is "Grenze ändern" (an "up to" only; any
     positive number of at most 28 integer digits, above the suggested one
     too); `acknowledge_outward` the extra tick an outward one needs ("Der
-    Agent schickt das dann ohne Rückfrage nach außen."), never stored."""
+    Agent schickt das dann ohne Rückfrage nach außen."), never stored;
+    `domains` is "Domains ändern" (a "domains" one only: the domains kept, a
+    non-empty subset of the proposal); `acknowledge_irreversible` the
+    stronger acknowledgement that replaces the outward tick on a tool that
+    sends irreversibly, never stored as such (the server decides whether it
+    is needed; the accepted rule records it as `risk_acknowledged`)."""
 
     #: Exact: a JSON number is read as a decimal, never through a float.
     bound: Decimal | None = Field(default=None, gt=0, lt=Decimal("1e28"), allow_inf_nan=False)
     acknowledge_outward: bool = False
+    domains: list[StrictStr] | None = Field(default=None, min_length=1, max_length=50)
+    acknowledge_irreversible: StrictBool = False
 
 
 class MemoryRecordUpdateRequest(CamelModel):

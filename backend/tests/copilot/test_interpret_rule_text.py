@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
@@ -17,12 +18,11 @@ from oc8.copilot.guardrail_interpret import (
     InterpreterUnavailable,
     interpret_rule_text,
 )
+from oc8.guardrails.catalog import RECIPIENTS_FIELD, ConnectionActions
 from oc8.guardrails.model import RuleScope
 from oc8.modelrouter.types import CompletionResult, ToolCall, Usage
 from tests.conftest import AppSessionFactory
 from tests.guardrails.test_instant import _catalog
-
-pytestmark = pytest.mark.asyncio
 
 TO = {"source": "arg", "path": "to"}
 
@@ -56,7 +56,7 @@ class FakeRouter:
         return self.answer  # type: ignore[no-any-return]
 
 
-def _deny(value: str = "@konkurrenz.de", **over: Any) -> dict[str, Any]:
+def _deny(value: Any = "@konkurrenz.de", **over: Any) -> dict[str, Any]:
     return {
         "scope": {"connection": "email", "tool": "mail_send"},
         "state": "inherit",
@@ -227,7 +227,7 @@ async def _interpret_with(
     *,
     text: str,
     hint: RuleScope | None,
-    catalog: str = "mail",
+    catalog: str | list[ConnectionActions] = "mail",
     members: tuple[str, ...] = (),
 ) -> Any:
     from oc8.authz.scope import subject_uuid_for
@@ -251,7 +251,7 @@ async def _interpret_with(
                 tenant_id=tenant,
                 model_agent=None,
                 text=text,
-                catalog=_catalog(catalog),
+                catalog=_catalog(catalog) if isinstance(catalog, str) else catalog,
                 scope_hint=hint,
             )
     return draft, fake
@@ -417,3 +417,299 @@ async def test_a_non_finite_amount_is_dropped(app_session: AppSessionFactory, va
         await _interpret_with(
             app_session, answer, text="komisch", hint=RuleScope(connection="odoo"), catalog="odoo"
         )
+
+
+# -- every recipient ("Empfänger (alle)") ------------------------------------------
+
+RECIPIENTS = {"source": "recipients"}
+SEND_TEXT = "Mails an partner.de und kunde.de darf er selbst schicken"
+#: One more than `recipients.MAX_DOMAINS`, every one named in its text.
+FIFTY_ONE = [f"d{i}.de" for i in range(51)]
+
+
+def _declared_mail(declared: bool = True) -> list[ConnectionActions]:
+    """The fixture's mail catalog; with `declared`, the capa declares
+    `mail_send`'s recipient paths, so "Empfänger (alle)" is offered there."""
+    [conn] = _catalog("mail")
+    if not declared:
+        return [conn]
+    actions = tuple(
+        replace(a, fields=(*a.fields, RECIPIENTS_FIELD)) if a.tool == "mail_send" else a
+        for a in conn.actions
+    )
+    return [
+        replace(
+            conn, actions=actions, capa=True, recipient_fields={"mail_send": ("to", "cc", "bcc")}
+        )
+    ]
+
+
+def _every_recipient(value: Any, scope: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "scope": {"connection": "email", "tool": "mail_send"} if scope is None else scope,
+        "state": "inherit",
+        "conditions": [
+            {
+                "field": RECIPIENTS,
+                "type": "text",
+                "op": "all_in_domains",
+                "value": value,
+                "then": "auto",
+            }
+        ],
+        "understood_as_de": "x",
+        "understood_as_en": "x",
+    }
+
+
+async def test_the_interpreter_may_propose_every_recipient_in_named_domains(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.guardrails.status import check_rule
+
+    catalog = _declared_mail()
+    draft, _ = await _interpret_with(
+        app_session,
+        _every_recipient(["@Partner.de", "kunde.de"]),
+        text=SEND_TEXT,
+        hint=SEND,
+        catalog=catalog,
+    )
+    [cond] = draft.rule.conditions
+    assert cond.field.source == "recipients"
+    assert (cond.op, cond.value, cond.then) == (
+        "all_in_domains",
+        ["kunde.de", "partner.de"],
+        "auto",
+    )
+    assert draft.rule.accepted is False
+    assert check_rule(draft.rule, catalog).check == "checkable"
+
+
+async def test_a_loosening_set_never_adds_an_unnamed_internal_domain(
+    app_session: AppSessionFactory,
+) -> None:
+    """Auto-send widens only as far as the text says: an internal domain
+    the text does not name is not taken on its own."""
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session,
+            _every_recipient(["firma.de", "partner.de"]),
+            text=SEND_TEXT,
+            hint=SEND,
+            catalog=_declared_mail(),
+            members=("a@firma.de",),
+        )
+    draft, _ = await _interpret_with(
+        app_session,
+        _every_recipient(["firma.de"]),
+        text="an firma.de darf er selbst schicken",
+        hint=SEND,
+        catalog=_declared_mail(),
+        members=("a@firma.de",),
+    )
+    assert draft.rule.conditions[0].value == ["firma.de"]
+
+
+async def test_an_approval_set_on_a_never_rule_loosens_and_needs_named_domains(
+    app_session: AppSessionFactory,
+) -> None:
+    """On a `never` rule a domain condition that says `approval` loosens it,
+    so an internal domain the text does not name is not taken either."""
+    answer = _every_recipient(["firma.de"])
+    answer["state"] = "never"
+    answer["conditions"][0]["then"] = "approval"
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session,
+            answer,
+            text="nie senden, an interne Leute nur mit Freigabe",
+            hint=SEND,
+            catalog=_declared_mail(),
+            members=("a@firma.de",),
+        )
+    draft, _ = await _interpret_with(
+        app_session,
+        answer,
+        text="nie senden, an firma.de nur mit Freigabe",
+        hint=SEND,
+        catalog=_declared_mail(),
+        members=("a@firma.de",),
+    )
+    [cond] = draft.rule.conditions
+    assert (draft.rule.state, cond.value, cond.then) == ("never", ["firma.de"], "approval")
+
+
+@pytest.mark.parametrize("then", ["never", "approval"])
+async def test_a_tightening_set_may_take_an_internal_domain(
+    app_session: AppSessionFactory, then: str
+) -> None:
+    answer = _every_recipient(["firma.de"])
+    answer["conditions"][0]["then"] = then
+    draft, _ = await _interpret_with(
+        app_session,
+        answer,
+        text="an interne Leute nur mit Freigabe",
+        hint=SEND,
+        catalog=_declared_mail(),
+        members=("a@firma.de",),
+    )
+    [cond] = draft.rule.conditions
+    assert (cond.value, cond.then) == (["firma.de"], then)
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "kept"),
+    [
+        pytest.param("an bäcker.de selbst", "cker.de", False, id="umlaut-before"),
+        pytest.param("an müller.de selbst", "ller.de", False, id="umlaut-inside"),
+        pytest.param("an evil_partner.de selbst", "partner.de", False, id="underscore"),
+        pytest.param("an max@partner.de selbst", "partner.de", True, id="after-at"),
+        pytest.param("an PARTNER.DE selbst", "partner.de", True, id="upper-case"),
+        pytest.param("siehe https://partner.de/x", "partner.de", True, id="after-slash"),
+        pytest.param("an partner.de.evil.com", "partner.de", False, id="followed-by-label"),
+    ],
+)
+async def test_a_domain_is_named_only_on_a_unicode_label_boundary(
+    app_session: AppSessionFactory, text: str, value: str, kept: bool
+) -> None:
+    for answer in (_every_recipient([value]), {**_deny(value=f"@{value}"), "state": "approval"}):
+        answer["conditions"][0]["then"] = "auto"
+        if kept:
+            draft, _ = await _interpret_with(
+                app_session, answer, text=text, hint=SEND, catalog=_declared_mail()
+            )
+            assert draft.rule.conditions[0].then == "auto"
+        else:
+            with pytest.raises(GuardrailNotUnderstood):
+                await _interpret_with(
+                    app_session, answer, text=text, hint=SEND, catalog=_declared_mail()
+                )
+
+
+@pytest.mark.parametrize(
+    ("tool", "kept"),
+    [
+        pytest.param("mail_send", True, id="declared-send"),
+        pytest.param("mail_delete", False, id="undeclared-write"),
+        pytest.param("mail_read", False, id="read"),
+    ],
+)
+async def test_a_tightening_set_needs_a_declared_tool(
+    app_session: AppSessionFactory, tool: str, kept: bool
+) -> None:
+    answer = _every_recipient(["partner.de"], {"connection": "email", "tool": tool})
+    answer["conditions"][0]["then"] = "never"
+    hint = RuleScope(connection="email", tool=tool)
+    text = "an partner.de nie"
+    if kept:
+        draft, _ = await _interpret_with(
+            app_session, answer, text=text, hint=hint, catalog=_declared_mail()
+        )
+        assert draft.rule.conditions[0].then == "never"
+    else:
+        with pytest.raises(GuardrailNotUnderstood):
+            await _interpret_with(
+                app_session, answer, text=text, hint=hint, catalog=_declared_mail()
+            )
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        pytest.param(["partner.de", "evil.de"], SEND_TEXT, id="invented-domain"),
+        pytest.param(["gmail.com"], "an meine Kontakte selbst", id="free-mail-not-named"),
+        pytest.param(["ma.de"], "an firma.de selbst", id="not-on-a-label-boundary"),
+        pytest.param(["a@b.de"], "an a@b.de selbst", id="an-address-not-a-domain"),
+        pytest.param(["b"], "an b selbst", id="one-label"),
+        pytest.param(["partner.de", "@Partner.de"], SEND_TEXT, id="twice-once-canonical"),
+        pytest.param([], SEND_TEXT, id="empty"),
+        pytest.param("partner.de", SEND_TEXT, id="not-a-list"),
+        pytest.param(FIFTY_ONE, " ".join(FIFTY_ONE), id="more-than-fifty"),
+    ],
+)
+async def test_an_unfit_domain_set_is_not_understood(
+    app_session: AppSessionFactory, value: Any, text: str
+) -> None:
+    with pytest.raises(GuardrailNotUnderstood) as raised:
+        await _interpret_with(
+            app_session, _every_recipient(value), text=text, hint=SEND, catalog=_declared_mail()
+        )
+    assert not isinstance(raised.value, InterpreterUnavailable)
+
+
+async def test_fifty_named_domains_are_kept(app_session: AppSessionFactory) -> None:
+    draft, _ = await _interpret_with(
+        app_session,
+        _every_recipient(FIFTY_ONE[:50]),
+        text=" ".join(FIFTY_ONE[:50]),
+        hint=SEND,
+        catalog=_declared_mail(),
+    )
+    assert len(draft.rule.conditions[0].value) == 50
+
+
+async def test_free_mail_named_in_the_text_is_kept(app_session: AppSessionFactory) -> None:
+    draft, _ = await _interpret_with(
+        app_session,
+        _every_recipient(["gmail.com"]),
+        text="an gmail.com darf er selbst schicken",
+        hint=SEND,
+        catalog=_declared_mail(),
+    )
+    assert draft.rule.conditions[0].value == ["gmail.com"]
+
+
+@pytest.mark.parametrize(
+    ("catalog", "scope"),
+    [
+        pytest.param(_declared_mail(declared=False), None, id="undeclared-tool"),
+        pytest.param(_declared_mail(), {"connection": "email"}, id="connection-scope"),
+    ],
+)
+async def test_recipients_where_not_offered_is_not_understood(
+    app_session: AppSessionFactory, catalog: list[ConnectionActions], scope: dict[str, Any] | None
+) -> None:
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session,
+            _every_recipient(["partner.de", "kunde.de"], scope),
+            text=SEND_TEXT,
+            hint=RuleScope(connection="email"),
+            catalog=catalog,
+        )
+
+
+async def test_a_recipients_source_with_another_op_is_not_understood(
+    app_session: AppSessionFactory,
+) -> None:
+    answer = _every_recipient("@partner.de")
+    answer["conditions"][0]["op"] = "ends_with"
+    with pytest.raises(GuardrailNotUnderstood):
+        await _interpret_with(
+            app_session, answer, text=SEND_TEXT, hint=SEND, catalog=_declared_mail()
+        )
+
+
+def test_the_tool_lists_the_recipients_source() -> None:
+    tool = gi._build_rule_tool(_declared_mail())
+    condition = tool.parameters["properties"]["conditions"]["items"]["properties"]
+    assert condition["field"]["properties"]["source"]["enum"] == ["arg", "capa", "recipients"]
+    assert "all_in_domains" in condition["op"]["enum"]
+    assert (
+        "For 'all_in_domains' on source=recipients: a list of domains such as 'partner.de'. "
+        "Use it for 'only to …' on an action with several recipient fields."
+    ) in condition["value"]["description"]
+
+
+def test_the_catalog_text_names_the_recipients_field() -> None:
+    assert "field source=recipients text (Empfänger (alle))" in gi._catalog_text(_declared_mail())
+
+
+def test_the_instant_parser_never_reads_every_recipient() -> None:
+    from oc8.guardrails.instant import parse_instant
+
+    assert (
+        parse_instant(SEND_TEXT, catalog=_declared_mail(), scope_hint=SEND, internal_domains=[])
+        is None
+    )

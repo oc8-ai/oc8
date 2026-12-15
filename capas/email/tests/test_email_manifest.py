@@ -49,7 +49,7 @@ def _toml(relative: str) -> dict[str, Any]:
 def test_the_capa_is_a_tool_pack_at_version_one() -> None:
     manifest = _manifest()
     assert manifest.name == "email"
-    assert manifest.version == "1.5.1"
+    assert manifest.version == "1.5.2"
     assert manifest.type == "tool_pack"
     assert manifest.entry_points == {"event_sources": "events.source:register"}
 
@@ -505,3 +505,42 @@ def test_every_shown_string_has_a_german_translation() -> None:
     # German addresses the reader with "du", never "Sie".
     for msgstr in catalog.values():
         assert " Sie " not in f" {msgstr} " and "Ihr" not in msgstr, msgstr
+
+
+#: Tools that reach people the call does not name: left out of
+#: `recipient_fields` on purpose, so a domain condition never loosens them.
+_RECIPIENTS_UNDECLARED = {"mail_reply", "mail_draft"}
+#: Arguments that carry addresses wherever a tool has them.
+_ADDRESS_ARGS = {
+    "to",
+    "cc",
+    "bcc",
+    "recipients",
+    "attendees",
+    "remove_attendees",
+    "organizer",
+    "chatMembers",
+    "externalMembers",
+    "replyTo",
+}
+
+
+def test_recipient_fields_name_every_address_argument(tools: ModuleType) -> None:
+    from oc8.guardrails.recipients import recipient_fields_spec
+
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    conn = manifest.tool_pack.connections[0]
+    fields = conn.config["recipient_fields"]
+    assert recipient_fields_spec(conn.config) is not None, "core refuses the table"
+    schemas = {t.name: t.input_schema for t in tools.TOOLS}
+    assert not set(fields) & _RECIPIENTS_UNDECLARED
+    assert set(fields) | _RECIPIENTS_UNDECLARED == set(schemas)
+    for tool in conn.config["outward_tools"]:
+        assert fields.get(tool) != [], f"{tool} reaches people"
+    for tool, paths in fields.items():
+        props = schemas[tool].get("properties", {})
+        for path in paths:
+            assert path.split(".")[0] in props, (tool, path)
+        if paths:
+            assert _ADDRESS_ARGS & set(props) <= set(paths), tool

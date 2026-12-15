@@ -25,12 +25,20 @@ decisions committing at once leave one open row; the partial unique index
 2. makes no suggestion -- and supersedes an open one -- when:
    - learning is switched off for the agent or tenant (then nothing is
      touched at all);
-   - the tool deletes or cannot be undone (`catalog.deletes_or_irreversible`,
-     or `catalog.tool_tiers` holds a tier of `NO_SUGGESTION_TIERS`), whatever
-     tier the counted calls had;
+   - the pattern's gate refuses it (`catalog.refuses_suggestion`, with
+     `catalog.tool_tiers` and `catalog.tool_harm`), whatever tier the counted
+     calls had. "always" and "up to" never on a tool that deletes or cannot
+     be undone, or whose tiers hold one of `NO_SUGGESTION_TIERS`; "domains"
+     never on a tool that deletes or is irreversible without sending, but on
+     an irreversible send (decision 4) -- there only "domains" is looked for
+     (`DomainContext.domains_only`), and the row says so
+     (`proposal["irreversible_send"]`);
    - the key is outward and `catalog.tool_tiers` is empty (a cold or unknown
      listing): outward hides a deleting tier that only a warm listing shows
-     (`catalog.tiers_refuse_suggestion`);
+     (`catalog.tiers_refuse_suggestion`); an irreversible send needs a warm
+     listing at any tier;
+   - a "domains" pattern on a tool whose capa declares no recipient path
+     (`catalog_offers_recipients`): a domains rule never loosens there;
    - the published set is broken;
    - no pattern fits, or it no longer fits the rules (`suggestion_fits`:
      another rule of the person's names the action, the raised bound's rule
@@ -43,6 +51,29 @@ decisions committing at once leave one open row; the partial unique index
      accepted on the same marker still waits to be published;
 3. keeps the open row when the pattern, bound and proposal are unchanged,
    refreshing only its evidence; otherwise supersedes it and opens a new one.
+   A decided row is never overwritten (every write is guarded on `open`).
+
+Pattern 3 (`rule_patterns.find_pattern`) gets a `DomainContext`: the
+tenant's internal domains (`catalog.internal_domains`, never proposed);
+every domain declined on the action (the new domains of a declined
+"domains" row, any marker) or removed at accept (an accepted row's
+`proposal["removed"]`), never proposed again; the domains of the
+action's accepted learned rule (`learned_rule.accepted_domains`, kept in
+the union); and whether the action
+bears recipients, which keeps "always" off it -- the capa declares
+recipient paths for the tool, or (undeclared) its schema names a recipient
+field, or its listing is cold on an outward key (fail closed; a write key's
+cold listing does not count, `_recipient_bearing`). The signals carry their
+recipient domains (`agent_rule_signal.recipient_domains`, read as the
+card's term is: malformed is unclear). Declines count per pattern family: a
+declined "domains" row never blocks "always" or "up to", nor the reverse
+(`_declines`).
+
+The locks: the action's advisory lock (`lock_action`), then the suggestion
+rows by guarded updates; the refresh never locks the agent row. An accept or
+decline takes the agent row, then the same advisory lock, then the
+suggestion row (`learned_rule._decidable`), so it never interleaves with a
+refresh of its action.
 
 Every new suggestion is audited (`AUDIT_CREATED`, by the system), told to the
 agent's editors (`notify.announce_rule_suggestion`, once per window) and
@@ -50,7 +81,9 @@ announced live after commit (`EVENT`, ids only). A superseded one is audited
 (`AUDIT_SUPERSEDED`, `reason` "evidence" or "rules_changed").
 
 What travels: the row's evidence holds counts, member ids and the highest
-approved / lowest rejected value -- the one compared value per signal (D1).
+approved / lowest rejected value -- the one compared value per signal --
+and, for "domains", the count per newly proposed domain; the proposal holds
+domains, never an address (D1).
 Audits, notifications and events carry no member names, no compared values
 and no other record data; the audit's bound is the suggested rule's own
 number. Bounds are written as plain decimals (`format(b, "f")`), never in
@@ -74,24 +107,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit.chain import append_event
 from oc8.guardrails.catalog import (
+    RECIPIENTS_FIELD,
+    ActionEntry,
+    ConnectionActions,
+    ToolHarm,
     action_catalog,
     admin_frame_of,
     admin_rule_ids,
-    deletes_or_irreversible,
-    tiers_refuse_suggestion,
+    internal_domains,
+    refuses_suggestion,
+    tool_harm,
     tool_tiers,
 )
+from oc8.guardrails.facts import _MAX_DEPTH
 from oc8.guardrails.learned_rule import (
     ActionKey,
     LearnedTier,
+    accepted_domains,
     action_marker,
     raise_targets,
     suggestion_fits,
 )
 from oc8.guardrails.model import GuardrailSet, parse_guardrails, rule_hash
+from oc8.guardrails.recipients import is_recipient_name
 from oc8.learning.rule_patterns import (
     SIGNAL_RETENTION,
     Declined,
+    DomainContext,
     Evidence,
     Proposal,
     Signal,
@@ -137,6 +179,7 @@ def suggestion_row_words(row: m.RuleSuggestion) -> dict[str, str]:
         value_kind="eur"
         if isinstance(field, Mapping) and field.get("key") == "value_eur"
         else "number",
+        domains=[d for d in proposal.get("domains") or [] if isinstance(d, str)],
     )
 
 
@@ -155,9 +198,11 @@ def _key_filter(model: type[m.RuleSignal] | type[m.RuleSuggestion], key: ActionK
     ]
 
 
-async def _lock(db: AsyncSession, key: ActionKey) -> None:
+async def lock_action(db: AsyncSession, key: ActionKey) -> None:
     """A transaction advisory lock on the action: refreshes of one action
-    run one after the other, each seeing the other's commit."""
+    run one after the other, each seeing the other's commit, and an accept
+    or decline (`learned_rule._decidable`, between the agent row and the
+    suggestion row) never interleaves with a refresh of its action."""
     raw = json.dumps([str(key.agent_id), key.connection, key.tool, key.own_action, key.tier])
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtext('rule-suggestion:' || :key))"),
@@ -177,18 +222,32 @@ async def _signals(
             )
         )
     ).scalars()
-    return [
-        Signal(
-            decision=cast(Any, row.decision),
-            hold=cast(Any, row.hold),
-            decided_by=row.decided_by,
-            decided_at=row.decided_at,
-            value=row.value,
-            value_field=row.value_field,
-            rule_id=row.rule_id,
+    out: list[Signal] = []
+    for row in rows:
+        domains, unclear = _recipients_of_row(row.recipient_domains)
+        out.append(
+            Signal(
+                decision=cast(Any, row.decision),
+                hold=cast(Any, row.hold),
+                decided_by=row.decided_by,
+                decided_at=row.decided_at,
+                value=row.value,
+                value_field=row.value_field,
+                rule_id=row.rule_id,
+                domains=domains,
+                unclear=unclear,
+            )
         )
-        for row in rows
-    ]
+    return out
+
+
+def _recipients_of_row(stored: Any) -> tuple[tuple[str, ...] | None, bool]:
+    """A signal's `recipient_domains` column as `(domains, unclear)`, read
+    as the card's term is (`rule_signals.recipients_of`): a malformed value
+    is unclear (fail closed), NULL is no recipient term."""
+    from oc8.learning.rule_signals import recipients_of
+
+    return recipients_of({"recipients": stored})
 
 
 async def _rows(
@@ -206,9 +265,21 @@ async def _rows(
     )
 
 
-def _proposal_json(proposal: Proposal) -> dict[str, Any]:
+def _proposal_json(proposal: Proposal, *, harm: ToolHarm = "none") -> dict[str, Any]:
+    """The row's proposal. A "domains" one also carries its domains, those
+    the learned rule already holds, and whether the tool sends irreversibly
+    (`harm`): a changed class is a changed proposal, so the refresh
+    supersedes the row."""
     target = proposal.target
+    extra: dict[str, Any] = {}
+    if proposal.pattern == "domains":
+        extra = {
+            "domains": list(proposal.domains),
+            "accepted": list(proposal.accepted),
+            "irreversible_send": harm == "irreversible_send",
+        }
     return {
+        **extra,
         "change": "raise_bound" if target is not None else "new_rule",
         "field": dict(proposal.field) if proposal.field is not None else None,
         "target": (
@@ -225,20 +296,31 @@ def _proposal_json(proposal: Proposal) -> dict[str, Any]:
 
 
 def _evidence_json(evidence: Evidence) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "approved": evidence.approved,
         "rejected": evidence.rejected,
         "highest_approved": _plain(evidence.highest_approved),
         "lowest_rejected": _plain(evidence.lowest_rejected),
         "approvers": dict(evidence.approvers),
     }
+    if evidence.domains:
+        out["domains"] = dict(evidence.domains)
+    return out
 
 
 def _declines(rows: Sequence[m.RuleSuggestion], proposal: Proposal) -> list[Declined]:
-    """The declines that bear on `proposal`: every one for "always"; for an
-    "up to", an "always" decline and those on the same field."""
+    """The declines that bear on `proposal`: every one but a "domains" one
+    for "always"; for an "up to", an "always" decline and those on the same
+    field; for a "domains" one only "domains" declines (whose domains
+    `DomainContext.declined` already leaves out). Declines are per pattern
+    family."""
     out: list[Declined] = []
     for row in rows:
+        if (row.pattern == "domains") != (proposal.pattern == "domains"):
+            continue
+        if proposal.pattern == "domains":
+            out.append(Declined(pattern="domains", bound=None))
+            continue
         field = (row.proposal or {}).get("field")
         if (
             proposal.pattern == "always"
@@ -249,13 +331,100 @@ def _declines(rows: Sequence[m.RuleSuggestion], proposal: Proposal) -> list[Decl
     return out
 
 
+async def _catalog_entry(
+    db: AsyncSession, agent: m.Agent, key: ActionKey
+) -> tuple[ConnectionActions | None, ActionEntry | None]:
+    """The key's connection and tool, as the action catalog gives them."""
+    for conn in await action_catalog(db, tenant_id=agent.tenant_id, connections=[key.connection]):
+        return conn, next((a for a in conn.actions if a.tool == key.tool), None)
+    return None, None
+
+
 async def catalog_tier(db: AsyncSession, agent: m.Agent, key: ActionKey) -> str | None:
     """The tool's static tier, as the action catalog gives it."""
-    for conn in await action_catalog(db, tenant_id=agent.tenant_id, connections=[key.connection]):
-        for action in conn.actions:
-            if action.tool == key.tool:
-                return str(action.tier)
-    return None
+    _, action = await _catalog_entry(db, agent, key)
+    return str(action.tier) if action is not None else None
+
+
+def _offers(action: ActionEntry | None) -> bool:
+    """Whether the catalog entry's fields hold `RECIPIENTS_FIELD`: its capa
+    declares a recipient path for the tool, the only place a domains rule
+    ever loosens."""
+    return action is not None and RECIPIENTS_FIELD in action.fields
+
+
+async def catalog_offers_recipients(db: AsyncSession, agent: m.Agent, key: ActionKey) -> bool:
+    """`_offers` for the action's catalog entry."""
+    _, action = await _catalog_entry(db, agent, key)
+    return _offers(action)
+
+
+#: How deep a tool's input schema is searched for a recipient-named field:
+#: as deep as a call's arguments are read (`facts._MAX_DEPTH`).
+_SCHEMA_DEPTH: Final = _MAX_DEPTH
+
+
+def _schema_names_recipient(schema: Any, depth: int = 0) -> bool:
+    """Whether an input schema has a recipient-named property
+    (`recipients.is_recipient_name`) at any depth; too deep counts (fail
+    closed)."""
+    if depth > _SCHEMA_DEPTH:
+        return True
+    if isinstance(schema, Mapping):
+        props = schema.get("properties")
+        if isinstance(props, Mapping) and any(
+            isinstance(k, str) and is_recipient_name(k) for k in props
+        ):
+            return True
+        return any(_schema_names_recipient(v, depth + 1) for v in schema.values())
+    if isinstance(schema, list):
+        return any(_schema_names_recipient(v, depth + 1) for v in schema)
+    return False
+
+
+def _recipient_bearing(
+    conn: ConnectionActions | None, action: ActionEntry | None, *, tier: str
+) -> bool:
+    """Whether the tool may carry recipients, so "always" is never offered
+    (controller ruling, fail closed): its capa declares recipient paths for
+    it; or it is undeclared and its schema names a recipient field, or its
+    listing is cold (the schema unknown) on an outward key. A cold listing
+    on a write key does not count: the background refresh often runs on a
+    cold, process-local listing, and an outward key with a cold listing is
+    refused anyway (`catalog.tiers_refuse_suggestion`). A tool its capa
+    declares without recipients (an empty list) bears none."""
+    declared = (conn.recipient_fields or {}).get(action.tool) if conn and action else None
+    if declared is not None:
+        return bool(declared)
+    if action is None or action.input_schema is None:
+        return tier == "outward"
+    return _schema_names_recipient(action.input_schema)
+
+
+async def _declined_domains(db: AsyncSession, key: ActionKey) -> frozenset[str]:
+    """Every domain a person declined on the action (the new domains of a
+    declined "domains" row, any marker) or removed at accept (an accepted
+    row's `removed`): never proposed again. A declined union declines only
+    what it added: its `accepted` domains were already in the rule and stay
+    in the next union."""
+    out: set[str] = set()
+    for row in await _rows(
+        db,
+        key,
+        m.RuleSuggestion.pattern == "domains",
+        m.RuleSuggestion.state.in_(("declined", "accepted")),
+    ):
+        proposal = row.proposal if isinstance(row.proposal, Mapping) else {}
+        if row.state == "declined":
+            out.update(_strings(proposal.get("domains")) - _strings(proposal.get("accepted")))
+        else:
+            out.update(_strings(proposal.get("removed")))
+    return frozenset(out)
+
+
+def _strings(raw: object) -> set[str]:
+    """The strings of a stored list, or none."""
+    return {d for d in raw if isinstance(d, str)} if isinstance(raw, list) else set()
 
 
 async def _proposal(
@@ -266,26 +435,44 @@ async def _proposal(
     current: GuardrailSet,
     marker: str,
     now: dt.datetime,
-) -> Proposal | None:
-    """What the counted decisions support on the published rules, or None
-    (module docstring, step 2)."""
+) -> tuple[Proposal, ToolHarm] | None:
+    """What the counted decisions support on the published rules, with the
+    tool's harm class, or None (module docstring, step 2)."""
     tenant_id = agent.tenant_id
     if current.broken:
         return None
     tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
-    if tiers_refuse_suggestion(tiers, tier=key.tier) or await deletes_or_irreversible(
-        db, tenant_id=tenant_id, connection=key.connection, tool=key.tool
-    ):
+    harm = await tool_harm(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
+    # The most permissive gate first: a tool no pattern is open to.
+    if refuses_suggestion(tiers, harm, tier=key.tier, pattern="domains"):
         return None
     dept = await db.get(m.Department, agent.department_id)
     targets = raise_targets(
         current, key, tool_tiers=tiers, locked=admin_rule_ids(current, admin_frame_of(dept))
     )
+    conn, action = await _catalog_entry(db, agent, key)
+    offers = _offers(action)
+    context = DomainContext(
+        excluded=frozenset(await internal_domains(db, tenant_id=tenant_id)),
+        declined=await _declined_domains(db, key),
+        accepted=accepted_domains(current, key),
+        recipient_bearing=offers or _recipient_bearing(conn, action, tier=key.tier),
+        domains_only=harm == "irreversible_send",
+    )
     signals = await _signals(db, key, marker=marker, now=now)
-    proposal = find_pattern(signals, now=now, targets=targets)
-    if proposal is None or not suggestion_fits(current, key, proposal, tool_tiers=tiers):
+    proposal = find_pattern(signals, now=now, targets=targets, domains=context)
+    if proposal is None:
         return None
-    if key.own_action is not None and await catalog_tier(db, agent, key) != key.tier:
+    # Each pattern's own gate: "always" and "up to" never on a tool that
+    # deletes or cannot be undone; "domains" only where the capa declares
+    # the tool's recipients (a domains rule never loosens elsewhere).
+    if refuses_suggestion(tiers, harm, tier=key.tier, pattern=proposal.pattern):
+        return None
+    if proposal.pattern == "domains" and not offers:
+        return None
+    if not suggestion_fits(current, key, proposal, tool_tiers=tiers):
+        return None
+    if key.own_action is not None and (str(action.tier) if action else None) != key.tier:
         return None
     if blocked(
         proposal, _declines(await _rows(db, key, m.RuleSuggestion.state == "declined"), proposal)
@@ -298,7 +485,7 @@ async def _proposal(
         m.RuleSuggestion.published.is_not(True),
         m.RuleSuggestion.marker == marker,
     )
-    return None if waiting else proposal
+    return None if waiting else (proposal, harm)
 
 
 def _resource(row: m.RuleSuggestion, **extra: Any) -> dict[str, Any]:
@@ -366,6 +553,7 @@ async def _create(
     agent: m.Agent,
     key: ActionKey,
     proposal: Proposal,
+    harm: ToolHarm,
     marker: str,
     now: dt.datetime,
 ) -> m.RuleSuggestion | None:
@@ -386,7 +574,7 @@ async def _create(
                 pattern=proposal.pattern,
                 state="open",
                 bound=proposal.bound,
-                proposal=_proposal_json(proposal),
+                proposal=_proposal_json(proposal, harm=harm),
                 evidence=_evidence_json(proposal.evidence),
                 marker=marker,
                 created_at=now,
@@ -447,14 +635,18 @@ async def refresh_suggestion(
     if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
         return None
     now = now or dt.datetime.now(dt.UTC)
-    await _lock(db, key)
+    await lock_action(db, key)
     await db.refresh(agent, ["current_version_id"])
     published = await version_rules(db, agent, agent.current_version_id)
     if published is None:
         return None
     current = published
     marker = action_marker(current, key)
-    proposal = await _proposal(db, agent=agent, key=key, current=current, marker=marker, now=now)
+    found = await _proposal(db, agent=agent, key=key, current=current, marker=marker, now=now)
+    proposal: Proposal | None = None
+    harm: ToolHarm = "none"
+    if found is not None:
+        proposal, harm = found
     changed = False
     for row in await _rows(db, key, m.RuleSuggestion.state == "open"):
         if (
@@ -462,7 +654,7 @@ async def refresh_suggestion(
             and row.marker == marker
             and row.pattern == proposal.pattern
             and row.bound == proposal.bound
-            and row.proposal == _proposal_json(proposal)
+            and row.proposal == _proposal_json(proposal, harm=harm)
         ):
             # The same suggestion on fresher evidence: no audit, no notice.
             updated = (
@@ -486,7 +678,9 @@ async def refresh_suggestion(
         changed = True
     created = None
     if proposal is not None:
-        created = await _create(db, agent=agent, key=key, proposal=proposal, marker=marker, now=now)
+        created = await _create(
+            db, agent=agent, key=key, proposal=proposal, harm=harm, marker=marker, now=now
+        )
         changed = changed or created is not None
     if changed:
         announce_live(db, agent)
@@ -604,8 +798,10 @@ __all__ = [
     "EVENT",
     "after_publish",
     "announce_live",
+    "catalog_offers_recipients",
     "catalog_tier",
     "guarded_refresh",
+    "lock_action",
     "open_suggestions",
     "refresh_suggestion",
     "suggestion_key",

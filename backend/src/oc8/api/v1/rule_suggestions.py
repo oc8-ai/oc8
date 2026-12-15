@@ -18,7 +18,12 @@ The rows are hidden, not superseded.
 
 What a suggestion shows (`RuleSuggestionDTO`, D1): the proposal (pattern,
 bound, compared field, a raise's old bound), the counts, and the highest
-approved / lowest rejected compared value -- no other record data. Who
+approved / lowest rejected compared value -- no other record data. A
+"domains" one adds its recipient domains, those the learned rule already
+holds, each new domain's approval count, and whether the tool sends
+irreversibly (`irreversible_send`: the accept then needs
+`acknowledgeIrreversible` instead of the outward tick) -- domains and counts
+only, never an address. Who
 approved (ruling G6): an approver is named when the viewer holds
 `member:view` tenant-wide or the approver belongs to the agent's department
 (`departments.repo.departments_of_members`, read once per request;
@@ -29,7 +34,8 @@ sent as JSON numbers.
 
 Errors: `SuggestionRefused` -> 409 `{"code": ...}` (`not_open`, `stale`,
 `rule_exists`, `learning_off`, `not_converted`, `unreadable`) or 422
-(`outward_not_acknowledged`, `bound_not_allowed`, `bound_invalid`);
+(`outward_not_acknowledged`, `bound_not_allowed`, `bound_invalid`,
+`domains_not_allowed`, `domains_invalid`, `irreversible_not_acknowledged`);
 `RuleRefused` -> `agents_write.refuse_rule`; `NotEligible` -> 404. A `stale`
 accept superseded its row: the route commits that before answering, since
 the request session rolls back on an error. Accept and decline announce the
@@ -70,7 +76,7 @@ from oc8.guardrails.validate import RuleRefused
 from oc8.learning.calls import learning_switched_on
 from oc8.learning.rule_signals import card_key
 from oc8.learning.rule_suggestions import announce_live, open_suggestions, suggestion_key
-from oc8.schemas.dto import RuleSuggestionDTO, SuggestionApproverDTO
+from oc8.schemas.dto import DomainCountDTO, RuleSuggestionDTO, SuggestionApproverDTO
 from oc8.schemas.requests import AcceptRuleSuggestionRequest
 
 router = APIRouter()
@@ -78,7 +84,14 @@ router = APIRouter()
 #: The refusals that are the person's input (422); every other one is the
 #: suggestion's or the agent's state (409).
 _INPUT_REFUSALS: Final = frozenset(
-    {"outward_not_acknowledged", "bound_not_allowed", "bound_invalid"}
+    {
+        "outward_not_acknowledged",
+        "bound_not_allowed",
+        "bound_invalid",
+        "domains_not_allowed",
+        "domains_invalid",
+        "irreversible_not_acknowledged",
+    }
 )
 #: The one compared value shown as money.
 _VALUE_EUR: Final = {"source": "capa", "key": "value_eur"}
@@ -117,6 +130,21 @@ def _field_label(
     if ref.check_path is not None:
         return ref.check_path.field or None
     return ref.key or ref.path
+
+
+def _domains(value: Any) -> list[str]:
+    """A stored domain list: its strings, sorted."""
+    return sorted(d for d in value if isinstance(d, str)) if isinstance(value, list) else []
+
+
+def _domain_counts(evidence: Mapping[str, Any]) -> list[DomainCountDTO]:
+    """The new domains' approval counts (`Evidence.domains`), by domain."""
+    raw = evidence.get("domains")
+    out: list[DomainCountDTO] = []
+    for domain, n in raw.items() if isinstance(raw, Mapping) else ():
+        if isinstance(domain, str) and isinstance(n, int) and not isinstance(n, bool):
+            out.append(DomainCountDTO(domain=domain, approved=n))
+    return sorted(out, key=lambda c: c.domain)
 
 
 def _counts(row: m.RuleSuggestion) -> dict[uuid.UUID, int]:
@@ -253,6 +281,10 @@ async def suggestion_dto(
         lowest_rejected=_number(evidence.get("lowest_rejected")),
         approvers=approvers,
         others=others,
+        domains=_domains(proposal.get("domains")),
+        accepted_domains=_domains(proposal.get("accepted")),
+        domain_counts=_domain_counts(evidence),
+        irreversible_send=proposal.get("irreversible_send") is True,
         state=cast(Any, row.state),
         rule_id=row.rule_id,
         published=row.published,
@@ -401,7 +433,9 @@ async def accept_rule_suggestion(
     """Accept the suggestion (`learned_rule.accept_suggestion`): published
     when the working copy had no other change and the caller may publish
     (`agent_version:publish` for the agent's department), else waiting in
-    the working copy (`published` false)."""
+    the working copy (`published` false). `domains` keeps a subset of a
+    "domains" proposal; `acknowledgeIrreversible` is required, and checked
+    by the server, only on a tool that sends irreversibly."""
     agent = await _editable_agent(db, request, actor, agent_id)
     may_publish = await may_publish_agent(request, db, actor, agent)
     try:
@@ -414,6 +448,8 @@ async def accept_rule_suggestion(
             may_publish=may_publish,
             bound=body.bound,
             outward_acknowledged=body.acknowledge_outward,
+            domains=body.domains,
+            irreversible_acknowledged=body.acknowledge_irreversible,
         )
     except SuggestionRefused as exc:
         if exc.code == "stale":

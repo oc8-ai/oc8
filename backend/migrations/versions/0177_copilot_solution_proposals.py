@@ -11,8 +11,8 @@ steps would be applied by a path that does not know its parts. What an
 applied solution created (departments, agents, changes) stays; only the
 proposal record and its stored flow draft go.
 
-Revision ID: 0176
-Revises: 0175
+Revision ID: 0177
+Revises: 0176
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0176"
-down_revision: str | None = "0175"
+revision: str = "0177"
+down_revision: str | None = "0176"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

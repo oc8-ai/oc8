@@ -112,6 +112,8 @@ _CARD_OPERATORS: dict[str, str] = {
     "neq": "!=",
     "one_of": "in",
     "not_one_of": "not_in",
+    # Every recipient's domain is one of the set.
+    "all_in_domains": "in",
 }
 
 #: Every (tier, right) a connection's tools can be called with.
@@ -387,8 +389,11 @@ def _is_threshold(cond: RuleCondition) -> bool:
 
 def _attribute(cond: RuleCondition) -> str:
     """The name the approval card shows for a condition's field: the
-    argument path, the capa key, or the record field a check path compares."""
+    argument path, the capa key, the record field a check path compares, or
+    the call's recipients."""
     ref = cond.field
+    if ref.source == "recipients":
+        return "recipients"
     if ref.check_path is not None:
         return ref.check_path.field
     return ref.key or ref.path or ""
@@ -449,9 +454,10 @@ def _learning_terms(
     cond: RuleCondition | None,
 ) -> dict[str, Any]:
     """What a held call's card keeps for learning from its decision
-    (`context["guardrail"]`): the compared value (`_compared`) and the own
-    actions the call is. For the person's card only: the decision's reason,
-    which the model reads, never carries either."""
+    (`context["guardrail"]`): the compared value (`_compared`), the own
+    actions the call is, and its recipients (`_recipient_term`). For the
+    person's card only: the decision's reason, which the model reads, never
+    carries any of them."""
     if verdict.state != "approval":
         return {}
     terms: dict[str, Any] = {}
@@ -460,7 +466,24 @@ def _learning_terms(
         terms["compared"] = compared
     if facts.own_actions:
         terms["own_actions"] = sorted(facts.own_actions)
+    recipients = _recipient_term(facts)
+    if recipients is not None:
+        terms["recipients"] = recipients
     return terms
+
+
+def _recipient_term(facts: CallFacts) -> dict[str, Any] | None:
+    """A held call's recipients, from the read its decision used
+    (`CallFacts.recipients`): the sorted domains when the read is clear,
+    else only that it is unclear -- never an address (D1). Only on a tool
+    the capa declares recipient paths for: an undeclared tool's read is
+    never trusted, so nothing is learned from it, and a tool declared
+    without recipients has none."""
+    if not facts.recipient_fields or facts.recipients is None:
+        return None
+    if facts.recipients.clear:
+        return {"domains": sorted(facts.recipients.domains)}
+    return {"unclear": True}
 
 
 #: Why a verdict was reached, in words for a person and the model -- never

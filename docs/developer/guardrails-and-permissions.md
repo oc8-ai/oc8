@@ -112,6 +112,53 @@ as not matched, one that would tighten counts as matched. Address values are
 compared as lowercase ASCII addr-specs (`addresses.py`, `compare.py`);
 anything else about an address is doubt.
 
+### The recipients field
+
+On a tool whose capa declares its recipient paths, the catalog also offers
+"Empfänger (alle)": `FieldRef(source="recipients")` with the op
+`all_in_domains` (`type` `"text"`; the two only ever appear together). Its
+value is a non-empty list of at most `MAX_DOMAINS` (50) distinct lowercase
+ASCII domains. `recipients.py` is the one reader for the condition and for
+the learning signal (`recipient_read`); it keeps domains, never addresses.
+
+- **Capa-declared `recipient_fields` (ruling R1).** A capa lists, per tool,
+  every argument that can carry an address, in its `tool_pack.toml` (see
+  [Manifest Reference](manifest-reference.md#recipient_fields-which-arguments-carry-an-address)).
+  Core reads them live from the manifest (`recipient_fields_spec`). A path
+  is dotted and maps over lists (`message.toRecipients.emailAddress.address`).
+  `[]` says the tool reaches nobody.
+- **Undeclared means unknown.** A tool the capa leaves out, and every tool of
+  a connection without the table (generic MCP connections included), is
+  undeclared. The catalog does not offer the field there, the interpreter
+  refuses it, no domains suggestion is made, and a loosening domain
+  condition is doubt: it never lets a call run on its own. A *tightening*
+  one holds an undeclared tool, except that an undeclared tool with
+  `right=read` is not applicable (ruling R1c: a read cannot send, and an
+  unclassified tool resolves to write, so it is still held).
+- **No other address may hide (R1).** On a declared tool the read is unclear
+  (doubt) when any other string of the arguments looks like an address, or a
+  key does, at any depth. **Free text is ignored (R1b):** a string that is
+  itself the value of `body`, `content`, `text`, `html`, `message`,
+  `subject` or `note` is skipped, because signatures and quoted mail would
+  hold every call; an address there is not a recipient. An object or list
+  under such a name is still scanned. Also unclear: an address that does not
+  parse, a `+tag`, `%` or `!` routing local part, a value that is not a
+  string or list of strings, and nesting deeper than `facts._MAX_DEPTH`.
+- **Semantics.** Loosening (`then` loosens): matches only when every
+  recipient's domain *equals* one of the set; a subdomain never matches, so a
+  rule written for `partner.de` does not open `mail.partner.de`. Tightening:
+  matches when any recipient is at, or below, one of the domains (the same as
+  `ends_with "@dom"`). Doubt (an unclear recipient, no recipient, an
+  unreadable value, more than `MAX_DOMAINS` recipient domains in one call)
+  never loosens.
+- **Interpreter.** The rule interpreter puts into a loosening domain set
+  (`evaluate.condition_loosens`) only domains the person named in the text;
+  an unnamed internal domain is taken only into a tightening one.
+- **Parity.** A held card carries the term `guardrail["recipients"]`; the
+  engine, `/tool`, the held re-run and the gateway read the declared fields
+  through the same `declared_recipient_fields`. `test_guardrail_runtime_parity`
+  covers it.
+
 ### Record lookups
 
 `FieldRef.source = "record"` is a value read from the record the call is
@@ -265,6 +312,9 @@ Audit events: `agent.guardrails.updated`, `agent.guardrails.set` (Copilot),
 On a destructive or irreversible call no rule says `auto` unless it is a
 tool row with `risk_acknowledged`; the basic setting never does.
 
+A `recipients` condition is evaluated by `compare.py` from `CallFacts.recipients`
+(see "The recipients field"); doubt never loosens it.
+
 `floor_verdict` is the outer floor no rule loosens: a closed (personal)
 admin frame and the active skills' `value_threshold`s. `combine` takes the
 stricter of rules and floor.
@@ -404,6 +454,31 @@ committing at once leave one open row. A suggestion is `open`, `accepted`,
   1,900) and strictly below the lowest rejected value; a rejection below the
   highest approved value makes the pattern ambiguous, and nothing is
   suggested. Pattern 2 wins when both fit.
+- **Pattern 3, "domains":** a domain is proposed when it appears in at least
+  `PATTERN3_MIN_APPROVALS` (5) approvals within `PATTERN3_WINDOW` (30 days)
+  under the current marker, counting only approvals of **plain** holds whose
+  every recipient's domain lies outside R, the set of every domain of a
+  rejection in the window. A domain in R is never proposed. Several domains
+  can be proposed together when each reaches the threshold on its own. It
+  suggests `auto` for calls whose every recipient is in the set.
+  - **Fail closed:** a rejection in the window whose `recipient_domains` is
+    not a clear domain set (unclear, or none) blocks pattern 3 for the
+    action. An unclear approval counts for no domain.
+  - **Never proposed:** free mail (`addresses.is_free_mail`), the tenant's
+    internal domains (`catalog.internal_domains`), a tool that deletes, and
+    any tool whose capa declares no `recipient_fields`.
+  - **Precedence:** up to > domains > always. Declines are per pattern: a
+    declined domains suggestion never blocks the others, and a declined or
+    removed domain is never proposed again. Declining a union declines only
+    its new domains, not the accepted ones it kept. No "always" is offered on a
+    recipient-bearing action (`DomainContext.recipient_bearing`): a declared
+    non-empty `recipient_fields`, or an undeclared tool whose schema has a
+    recipient-named field, or an outward key on a cold listing.
+  - **Union:** after an accept, a later suggestion proposes the learned
+    rule's accepted domains minus any now in R, plus the new ones. The
+    never-proposed filters (declined, free mail, internal) apply to the new
+    domains only, so an accepted domain the person chose stays. It is
+    offered only when at least one is new and the union lists at most `recipients.MAX_DOMAINS` (50) domains.
 - **Declines:** a declined suggestion is kept with its pattern and bound
   (`rule_patterns.blocked`) and not offered again, except an "up to" whose
   bound differs from the declined one by at least `REOFFER_FACTOR` (2).
@@ -436,6 +511,14 @@ condition of another rule still holds, a `write` rule never lets the same
 tool's outward calls run, the risk floor still holds deletes, and a `never`
 and the admin floor win.
 
+A domains rule (`learned_rule(..., domains=)`) has one condition
+`{field: {source: recipients}, type: text, op: all_in_domains, value:
+<sorted domains>, then: auto}`, `state=None`, and the same scope, id and
+origin. Calls to other recipients are decided by the other rules and the basic
+setting exactly as before. "Domains ändern" can only remove: the result must
+be a non-empty subset of the proposal (`domains_invalid` otherwise), and
+removed domains are recorded as declined.
+
 **Decision 5, raising a bound.** When the held calls were held by the
 person's own number condition (`gt`/`gte` → approval) on the compared
 value, on an accepted rule scoped exactly to the action and not
@@ -467,6 +550,30 @@ row first, then the suggestion. Accepting needs:
   of at most `MAX_BOUND_DIGITS` (28) integer digits, above the suggested one
   too, sent as an exact decimal string. An accept that would change nothing
   is refused (`bound_invalid`).
+
+**Irreversible-send exception (decision 4).** `catalog.tool_harm` sorts every
+tool into `deletes`, `irreversible_send` (named in both `irreversible_tools`
+and `outward_tools`, not deleting), `irreversible` or `none`. `domains`
+suggestions are allowed on `none` and `irreversible_send`; `always` and
+`up_to` keep the old gate, so never on any irreversible tool, and nothing
+is ever suggested on a deleting tool. On an irreversible-send tool only
+pattern 3 runs (`DomainContext.domains_only`), but its signals are recorded.
+The accept replaces the outward tick by the stronger
+`acknowledgeIrreversible` ("Der Agent schickt E-Mails an diese Domains dann
+ohne Rückfrage — das kann nicht zurückgeholt werden."); without it the
+accept is refused as `irreversible_not_acknowledged`. The rule is then
+stored with `risk_acknowledged=True` (what a hand-made tool row on such a
+tool needs), and runs inside its domains while other recipients hold. The
+tool's class is re-read at accept; a changed class supersedes the row as
+`stale`.
+
+**Fail-closed rules.** A malformed `destructive_tools` or `irreversible_tools`
+config (not a list) counts as deleting. A cold listing refuses a domains
+suggestion on an irreversible-send tool whatever the tier. A malformed
+`recipient_fields` table is ignored with a warning, so every tool is
+undeclared and nothing loosens. A signal that carries both domains and
+`unclear` counts for no domain as an approval, and as a rejection it blocks
+pattern 3.
 
 The write is its own path, not a save (`parse_for_save` refuses `learned`),
 with the save's checks: a converted, readable working copy, no other rule

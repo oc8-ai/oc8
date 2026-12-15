@@ -54,7 +54,7 @@ RULE_DECISIONS = ("approved", "rejected")
 #: Why the call was held: a plain hold, or a condition on the compared value.
 RULE_HOLDS = ("plain", "condition")
 #: "always approved" (pattern 1) and "up to X" (pattern 2).
-SUGGESTION_PATTERNS = ("always", "up_to")
+SUGGESTION_PATTERNS = ("always", "up_to", "domains")
 SUGGESTION_STATES = ("open", "accepted", "declined", "superseded")
 
 
@@ -112,6 +112,9 @@ class RuleSignal(Base, PkMixin, TenantMixin):
     value_field: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     #: The one compared value; None without one.
     value: Mapped[Decimal | None] = mapped_column(Numeric)
+    #: Lowercased recipient domains of the call, never an address:
+    #: {"domains": [...]} or {"unclear": true}; None when the card had no recipients.
+    recipient_domains: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     decided_by: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     #: The marker of the published rules for the action when it was decided.
     marker: Mapped[str] = mapped_column(Text, nullable=False)

@@ -12,10 +12,13 @@ import { useLang, useT } from "@/lib/i18n";
 import { reasonWords, refusalWords } from "@/lib/guardrail-words";
 import { setupError, useRetestRule } from "@/lib/guardrails-api";
 import {
+  canonicalDomain,
   fieldKey,
   formatTestEvidence,
   isMoneyField,
   isOneTool,
+  loosens,
+  MAX_DOMAINS,
   offeredOps,
   opLabel,
   scopeFields,
@@ -72,17 +75,37 @@ function toText(value: unknown): string {
 
 function draftOf(cond: RuleCondition, ruleState: State | null): Draft {
   const between = cond.op === "between" && Array.isArray(cond.value);
+  const domains = cond.op === "all_in_domains";
   return {
     key: key(),
     field: fieldKey(cond.field),
     op: cond.op,
-    value: between ? toText((cond.value as unknown[])[0]) : toText(cond.value),
+    value: between
+      ? toText((cond.value as unknown[])[0])
+      : domains && Array.isArray(cond.value)
+        ? cond.value.map((d) => String(d).replace(/^@/, "")).join(", ")
+        : toText(cond.value),
     value2: between ? toText((cond.value as unknown[])[1]) : "",
     then: cond.then ?? ruleState ?? "approval",
-    legacy: UI_OPS_BY_TYPE[cond.type].includes(cond.op)
-      ? undefined
-      : { op: cond.op, field: fieldKey(cond.field) },
+    // Every recipient's one comparison is offered (`offeredOps`), not legacy.
+    legacy:
+      domains || UI_OPS_BY_TYPE[cond.type].includes(cond.op)
+        ? undefined
+        : { op: cond.op, field: fieldKey(cond.field) },
   };
+}
+
+/** The typed domains, split on commas, semicolons or whitespace, each canonical
+ *  (`canonicalDomain`) and once; undefined when one is not a domain, none
+ *  is left, or there are more than `MAX_DOMAINS`. */
+function domainsValue(text: string): string[] | undefined {
+  const out: string[] = [];
+  for (const raw of text.split(/[\s,;]+/).filter(Boolean)) {
+    const domain = canonicalDomain(raw);
+    if (domain === null) return undefined;
+    if (!out.includes(domain)) out.push(domain);
+  }
+  return out.length > 0 && out.length <= MAX_DOMAINS ? out : undefined;
 }
 
 /** Whether row `d` may keep its comparison: one the form offers for its
@@ -101,6 +124,7 @@ function conditionValue(d: Draft, field: FieldOption): unknown {
     const n = Number(s.trim().replace(",", "."));
     return s.trim() !== "" && Number.isFinite(n) ? n : undefined;
   };
+  if (d.op === "all_in_domains") return domainsValue(d.value);
   if (d.op === "within_days") {
     const n = num(d.value);
     return n !== undefined && Number.isInteger(n) && n >= 0 ? n : undefined;
@@ -395,6 +419,18 @@ export function RuleEditForm({
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden />
               </button>
+              {field && d.op === "all_in_domains" && (
+                <span className="basis-full text-[11px] text-muted-foreground sm:pl-[7.5rem]">
+                  {/* A loosening match needs each domain exactly; a holding
+                      one also catches subdomains (`compare`). */}
+                  {loosens(d.then, state)
+                    ? t(
+                        "Only exactly these domains, no subdomains",
+                        "Nur genau diese Domains, keine Subdomains",
+                      )
+                    : t("Also their subdomains", "Auch ihre Subdomains")}
+                </span>
+              )}
               {field && !opAllowed(d, field, state) && (
                 <span
                   className="basis-full text-[11px] sm:pl-[7.5rem]"
@@ -596,7 +632,11 @@ function ValueInput({
   }
   const type = field.type === "number" ? "number" : field.type === "date" ? "date" : "text";
   const placeholder =
-    draft.op === "one_of" && field.enumValues?.length ? field.enumValues.join(", ") : undefined;
+    draft.op === "all_in_domains"
+      ? t("partner.de, kunde.de", "partner.de, kunde.de")
+      : draft.op === "one_of" && field.enumValues?.length
+        ? field.enumValues.join(", ")
+        : undefined;
   if (draft.op === "between") {
     return (
       <span className="inline-flex items-center gap-1">

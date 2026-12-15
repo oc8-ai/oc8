@@ -171,8 +171,37 @@ export const UP_TO_SUGGESTION: RuleSuggestion = {
     { name: null, you: true, count: 1 },
   ],
   others: 0,
+  domains: [],
+  acceptedDomains: [],
+  domainCounts: [],
+  irreversibleSend: false,
   state: "open",
   ruleId: null,
   published: null,
   createdAt: "2026-12-12T09:00:00Z",
+};
+
+/** An open "domains" suggestion on an outward mail tool: two proposed
+ *  recipient domains, never an address. */
+export const DOMAINS_SUGGESTION: RuleSuggestion = {
+  ...UP_TO_SUGGESTION,
+  id: "s-d",
+  connection: "mail",
+  connectionLabel: "Mail",
+  tool: "mail_send",
+  toolLabel: "E-Mail senden",
+  tier: "outward",
+  pattern: "domains",
+  bound: null,
+  valueKind: "number",
+  fieldLabel: null,
+  approved: 12,
+  rejected: 0,
+  highestApproved: null,
+  lowestRejected: null,
+  domains: ["kunde.de", "partner.de"],
+  domainCounts: [
+    { domain: "kunde.de", approved: 5 },
+    { domain: "partner.de", approved: 7 },
+  ],
 };

@@ -92,6 +92,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import UsageHold, reserve_usage
+from oc8.agent.mcp_auth import declared_recipient_fields
 from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.authz import pdp
 from oc8.authz.pdp import Effect
@@ -390,6 +391,8 @@ def lookup_permitted(
         # lookup for a lookup), so a tightening one refuses it.
         refs=[cond.field for rule in gs.rules for cond in rule.conditions],
         own_actions=gs.own_actions,
+        # The capa's declared recipient paths, as the gate reads the call.
+        recipient_fields=(declared_recipient_fields(cfg) or {}).get(read_tool),
     )
     decision = decide_connection_call(
         ctx,

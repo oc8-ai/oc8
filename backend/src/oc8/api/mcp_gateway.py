@@ -63,6 +63,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_limit_reason,
 )
 from oc8.agent.http_tools import resolve_http_login
+from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_pool import never_reached_the_tool
 from oc8.agent.mcp_requirements import wrap_with_requirements
@@ -1529,6 +1530,7 @@ async def _call_tool(
         tool_scopes=scopes,
         value_spec=value_spec,
         guardrail_attribute_specs=attribute_specs,
+        recipient_fields=_declared_recipient_fields(conn.config if conn is not None else None),
         chat_mode=mode_from_context(run.context),
         edition_offer=edition,
         routed=routed,

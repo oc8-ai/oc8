@@ -1058,10 +1058,10 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.72.0:** the Copilot plans whole solutions. **Migration
-  0176** widens the `copilot_proposal.kind` CHECK to allow `solution`
+- **Upgrading to 0.73.0:** the Copilot plans whole solutions. **Migration
+  0177** widens the `copilot_proposal.kind` CHECK to allow `solution`
   (constraint only, no table rewrite, under a 5 s lock wait); it follows
-  0.70.0's migration 0175 and runs through the `migrate` service on the next
+  0.72.0's migration 0176 and runs through the `migrate` service on the next
   `up`. Its **downgrade deletes every solution proposal** and its steps; what an
   applied solution created (departments, agents, changes) stays. New endpoints:
   `GET /api/v1/copilot/solutions/{id}` (the card, owner only),
@@ -1074,6 +1074,20 @@ connections themselves.
   `solution_options` and `check_flow` (reads) and `propose_solution` (stores a
   card; it never publishes, starts or archives a flow). No new environment
   variables.
+- **Upgrading to 0.72.0:** learning from approvals by recipient domain.
+  **Migration `0176`** adds the nullable `agent_rule_signal.recipient_domains`
+  (JSONB, domains only) and widens `ck_agent_rule_suggestion_pattern` with
+  `domains`. Catalogue-only, no table rewrite; `VALIDATE` scans
+  `agent_rule_suggestion` once. No new environment variables. The new rule
+  condition is the "Empfänger (alle)" field (every recipient) on actions
+  whose capa declares `recipient_fields` (email 1.5.2, microsoft365 1.12.1,
+  google_workspace 1.7.1). Helm chart 0.24.0, `appVersion` 0.72.0.
+  **Rolling back to 0.71.0:** run `alembic downgrade 0175` first. It deletes
+  open and decided `domains` suggestions, which 0.71's API cannot read. A
+  rule with the recipients condition fails lenient parsing on 0.71: the
+  set is read as broken and every call needs approval (fails closed, no
+  other rule is lost). To keep the other rules running, remove such rules
+  before rolling back.
 - **Upgrading to 0.71.0:** a reworked flow editor. **No migration**, no new
   environment variables. A flow stage may carry an optional `title` (1 to 80
   characters, trimmed), shown instead of its id in the editor and the run view;

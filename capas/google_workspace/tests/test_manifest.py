@@ -366,7 +366,7 @@ def test_guardrail_only_lists_reference_real_tool_names() -> None:
 
 
 def test_the_capa_version() -> None:
-    assert _manifest().version == "1.7.0"
+    assert _manifest().version == "1.7.1"
 
 
 def test_it_declares_mail_received_as_a_polled_event_on_the_default_mailbox() -> None:
@@ -446,3 +446,48 @@ def test_the_download_tool_is_a_read_and_in_every_preset_that_reads_files() -> N
             listing += 1
             assert "drive_download" in only, f"guardrails/{path.name} lacks drive_download"
     assert listing == 5
+
+
+#: Tools that reach people the call does not name: left out of
+#: `recipient_fields` on purpose, so a domain condition never loosens them.
+_RECIPIENTS_UNDECLARED = {
+    "calendar_update_event",
+    "calendar_cancel_event",
+    "calendar_respond_to_invite",
+}
+#: Arguments that carry addresses wherever a tool has them.
+_ADDRESS_ARGS = {
+    "to",
+    "cc",
+    "bcc",
+    "recipients",
+    "attendees",
+    "remove_attendees",
+    "organizer",
+    "chatMembers",
+    "externalMembers",
+    "replyTo",
+}
+
+
+def test_recipient_fields_name_every_address_argument() -> None:
+    from mcp_bridge.__main__ import ALL_TOOLS
+
+    from oc8.guardrails.recipients import recipient_fields_spec
+
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    conn = manifest.tool_pack.connections[0]
+    fields = conn.config["recipient_fields"]
+    assert recipient_fields_spec(conn.config) is not None, "core refuses the table"
+    schemas = {t.name: t.input_schema for t in ALL_TOOLS}
+    assert not set(fields) & _RECIPIENTS_UNDECLARED
+    assert set(fields) | _RECIPIENTS_UNDECLARED == set(schemas)
+    for tool in conn.config["outward_tools"]:
+        assert fields.get(tool) != [], f"{tool} reaches people"
+    for tool, paths in fields.items():
+        props = schemas[tool].get("properties", {})
+        for path in paths:
+            assert path.split(".")[0] in props, (tool, path)
+        if paths:
+            assert _ADDRESS_ARGS & set(props) <= set(paths), tool

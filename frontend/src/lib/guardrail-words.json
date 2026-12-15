@@ -54,6 +54,14 @@
       "de": "Die Leseaktion gibt es bei dieser Verbindung nicht, oder sie tut mehr als lesen",
       "en": "That read action is not offered on this connection, or it does more than read"
     },
+    "recipients_scope_unsupported": {
+      "de": "Eine Bedingung auf alle Empfänger geht nur bei genau einer Aktion",
+      "en": "A condition on every recipient only works for exactly one action"
+    },
+    "recipients_undeclared": {
+      "de": "Bei dieser Aktion ist nicht angegeben, wo ihre Empfänger stehen: eine Regel, die für bestimmte Empfänger lockert, kann hier nie greifen",
+      "en": "This action does not declare where its recipients are: a rule that loosens for certain recipients can never apply here"
+    },
     "record_path_mismatch": {
       "de": "Feld und Datensatz-Nummer stammen nicht aus demselben Datensatz",
       "en": "The field and the record number do not come from the same record"

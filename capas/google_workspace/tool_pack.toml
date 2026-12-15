@@ -128,6 +128,47 @@ thread = ["item:threadId", "arg:threadId"]
 [connections.config.env]
 PYTHONPATH = "/app/capas/google_workspace"
 
+# Every argument that can carry an address, per tool (core's
+# `recipient_fields`): a domain condition ("every recipient at @partner.de")
+# reads exactly these, and any other address in a call (outside free text such
+# as `body` or `subject`) leaves it in doubt. `[]`: the tool reaches nobody.
+# A tool left out is undeclared, so such a condition never lets it run on its
+# own and a stricter one holds it: updating, cancelling or answering an event
+# reaches attendees or the organizer the call does not name. Gmail sends to
+# exactly `to` and `cc`. `mailbox` (the mailbox acted on) is no recipient and
+# is not declared: a call that names one is in doubt.
+[connections.config.recipient_fields]
+gmail_search = []
+gmail_get = []
+gmail_get_attachment = []
+gmail_list_labels = []
+calendar_list_events = []
+calendar_get_event = []
+calendar_check_free_busy = []
+drive_list = []
+drive_get_content = []
+drive_download = []
+drive_search = []
+docs_get_text = []
+sheets_read_range = []
+sheets_list_worksheets = []
+slides_get_text = []
+gmail_send = ["to", "cc"]
+gmail_reply = ["to", "cc"]
+gmail_create_draft = ["to", "cc"]
+gmail_modify_labels = []
+calendar_create_event = ["attendees"]
+calendar_create_meet_link = ["attendees"]
+drive_upload = []
+drive_update_content = []
+drive_delete = []
+docs_replace_text = []
+docs_create_from_template = []
+sheets_write_range = []
+sheets_append_row = []
+slides_replace_placeholder_text = []
+slides_create_from_template = []
+
 # Self-identity token (Shared Drive access, Docs/Sheets/Slides, the setup-time
 # consent probe) -- minted fresh per bridge launch via the existing "oauth:"
 # convention (agent/mcp_env.py). Delegated per-mailbox Gmail/Calendar tokens

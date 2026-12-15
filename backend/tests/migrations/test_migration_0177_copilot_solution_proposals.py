@@ -1,4 +1,4 @@
-"""0176: `copilot_proposal.kind` admits 'solution'."""
+"""0177: `copilot_proposal.kind` admits 'solution'."""
 
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ def _kind_check(dsn: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def test_0176_upgrade_downgrade(pg_url: str) -> None:
+def test_0177_upgrade_downgrade(pg_url: str) -> None:
     dsn = pg_url.replace("+psycopg", "")
     cfg = _cfg()
-    command.downgrade(cfg, "0175")
+    command.downgrade(cfg, "0176")
     try:
         check = _kind_check(dsn)
         assert check is not None and "solution" not in check
@@ -35,7 +35,7 @@ def test_0176_upgrade_downgrade(pg_url: str) -> None:
     assert check is not None and "'solution'" in check and "'agent_builder'" in check
 
 
-def test_0176_downgrade_removes_solution_rows(pg_url: str) -> None:
+def test_0177_downgrade_removes_solution_rows(pg_url: str) -> None:
     """A solution row (and its step) cannot survive the old CHECK: downgrade
     deletes them and leaves every other proposal alone."""
     import uuid
@@ -62,7 +62,7 @@ def test_0176_downgrade_removes_solution_rows(pg_url: str) -> None:
             (step, tenant, solution),
         )
     cfg = _cfg()
-    command.downgrade(cfg, "0175")
+    command.downgrade(cfg, "0176")
     try:
         with psycopg.connect(dsn) as conn:
             kinds = {
@@ -80,13 +80,13 @@ def test_0176_downgrade_removes_solution_rows(pg_url: str) -> None:
         command.upgrade(cfg, "head")
 
 
-def test_0176_bounds_its_lock_wait() -> None:
+def test_0177_bounds_its_lock_wait() -> None:
     import importlib.util
     import inspect
 
     versions = Path(__file__).resolve().parents[2] / "migrations" / "versions"
-    path = versions / "0176_copilot_solution_proposals.py"
-    spec = importlib.util.spec_from_file_location("m0176", path)
+    path = versions / "0177_copilot_solution_proposals.py"
+    spec = importlib.util.spec_from_file_location("m0177", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

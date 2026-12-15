@@ -248,3 +248,114 @@ def test_not_without_approval_is_approval() -> None:
         internal_domains=[],
     )
     assert draft is not None and draft.rule.state == "approval"
+
+
+# -- every recipient ("Empfänger (alle)") ------------------------------------------
+
+
+def _domains_rule(domains: list[str], then: str = "auto", state: Any = None) -> Any:
+    from oc8.guardrails.model import GuardrailRule
+
+    return GuardrailRule.model_validate(
+        {
+            "id": "learned",
+            "scope": {"connection": "mail", "tool": "mail_send", "kind": "outward"},
+            "state": state,
+            "accepted": True,
+            "origin": "learned",
+            "yields_to_conditions": True,
+            "conditions": [
+                {
+                    "field": {"source": "recipients"},
+                    "type": "text",
+                    "op": "all_in_domains",
+                    "value": domains,
+                    "then": then,
+                }
+            ],
+        }
+    )
+
+
+LEARNED_DOMAINS_2 = _domains_rule(["kunde.de", "partner.de"])
+
+
+def _mail_catalog() -> list[ConnectionActions]:
+    from oc8.guardrails.catalog import RECIPIENTS_FIELD
+
+    send = ActionEntry(
+        tool="mail_send",
+        label="E-Mail senden",
+        kind="outward",
+        tier="outward",
+        right="modify",
+        fields=(RECIPIENTS_FIELD,),
+    )
+    return [
+        ConnectionActions(
+            connection="mail",
+            label="Mail",
+            actions=(send,),
+            connection_fields=(),
+            schema_known=False,
+            recipient_fields={"mail_send": ("to", "cc", "bcc")},
+        )
+    ]
+
+
+def test_understood_as_words_a_domain_rule() -> None:
+    from oc8.guardrails.instant import understood_as
+
+    assert understood_as(LEARNED_DOMAINS_2, _mail_catalog()) == (
+        "E-Mail senden (Mail): wenn jeder Empfänger bei @kunde.de oder @partner.de ist: "
+        "selbstständig",
+        "E-Mail senden (Mail): if every recipient is at @kunde.de or @partner.de: on its own",
+    )
+
+
+@pytest.mark.parametrize(
+    ("domains", "de", "en"),
+    [
+        pytest.param(["partner.de"], "@partner.de", "@partner.de", id="one"),
+        pytest.param(
+            ["partner.de", "kunde.de", "b.de"],
+            "@partner.de, @kunde.de oder @b.de",
+            "@partner.de, @kunde.de or @b.de",
+            id="three-in-rule-order",
+        ),
+    ],
+)
+def test_understood_as_lists_the_domains_in_rule_order(
+    domains: list[str], de: str, en: str
+) -> None:
+    from oc8.guardrails.instant import understood_as
+
+    said_de, said_en = understood_as(_domains_rule(domains), _mail_catalog())
+    assert said_de == f"E-Mail senden (Mail): wenn jeder Empfänger bei {de} ist: selbstständig"
+    assert said_en == f"E-Mail senden (Mail): if every recipient is at {en}: on its own"
+
+
+def test_understood_as_words_a_tightening_domain_rule_as_any_recipient() -> None:
+    """A tightening condition holds when any one recipient is in the set or
+    a subdomain of it (`compare`), so it says so, not "every"."""
+    from oc8.guardrails.instant import understood_as
+
+    rule = _domains_rule(["konkurrenz.de", "b.de"], "never", "auto")
+    assert understood_as(rule, _mail_catalog()) == (
+        "E-Mail senden (Mail): wenn ein Empfänger bei @konkurrenz.de oder @b.de ist "
+        "(auch Subdomains): nie; sonst selbstständig",
+        "E-Mail senden (Mail): if any recipient is at @konkurrenz.de or @b.de "
+        "(subdomains too): never; otherwise on its own",
+    )
+
+
+def test_the_parser_never_writes_a_domain_rule() -> None:
+    """The instant parser reads address rules onto argument fields only; a
+    scope offering every recipient gives it no address field to use."""
+    draft = parse_instant(
+        "E-Mails an @partner.de selbstständig senden",
+        catalog=_mail_catalog(),
+        scope_hint=RuleScope(connection="mail", tool="mail_send"),
+        internal_domains=[],
+    )
+    assert draft is None or all(c.field.source != "recipients" for c in draft.rule.conditions)

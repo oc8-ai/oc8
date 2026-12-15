@@ -133,6 +133,7 @@ from oc8.agent.harness.wrap_up import (
 )
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import McpAuth as _McpAuth
+from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
 from oc8.agent.mcp_auth import mcp_auth as _mcp_auth
 from oc8.agent.mcp_client import open_tool_session, resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
@@ -1094,6 +1095,7 @@ async def run_agent(
             focus_spec: dict[str, Any] | None = None
             outward_tools: list[str] | None = None
             guardrail_attribute_specs: list[dict[str, Any]] = []
+            recipient_fields: dict[str, tuple[str, ...]] | None = None
         elif extra_conns:
             auth = _mcp_auth(extra_conns[0])
             connection_key = auth.connection_key
@@ -1105,6 +1107,7 @@ async def run_agent(
             focus_spec = auth.focus_spec
             outward_tools = auth.outward_tools
             guardrail_attribute_specs = auth.guardrail_attribute_specs
+            recipient_fields = auth.recipient_fields
         else:
             connection_config = {}
             connection_key = None
@@ -1113,6 +1116,7 @@ async def run_agent(
             focus_spec = None
             outward_tools = None
             guardrail_attribute_specs = []
+            recipient_fields = None
 
         async def _link_ctx(connection_name: str | None) -> LinkContext | None:
             # The connection that owns the tool, with its RESOLVED env: a
@@ -1920,6 +1924,7 @@ async def run_agent(
                     | frozenset(str(n) for n in stored.get("skill_tool_names") or []),
                     value_spec=held_value_spec,
                     guardrail_attribute_specs=guardrails,
+                    recipient_fields=_declared_recipient_fields(config),
                     narrowing=pinned["narrowing"] or {},
                     is_team_lead=bool(pinned["is_team_lead"]),
                     skill_thresholds=tuple(gt for gt, _metric in guards),
@@ -3407,6 +3412,7 @@ async def run_agent(
                             skill_tool_names=skill_tool_names,
                             value_spec=call_value_spec,
                             guardrail_attribute_specs=guardrail_attribute_specs,
+                            recipient_fields=recipient_fields,
                             skill_thresholds=tuple(
                                 g.gt
                                 for s in active_skills
@@ -3503,6 +3509,7 @@ async def run_agent(
                     call_key = connection_key
                     call_scopes = tool_scopes
                     call_guardrails = guardrail_attribute_specs
+                    call_recipients = recipient_fields
                     per_value = value_spec
                     call_focus = focus_spec
                     call_outward = outward_tools
@@ -3515,6 +3522,7 @@ async def run_agent(
                                 call_key = bundle.connection_key
                                 call_scopes = bundle.tool_scopes
                                 call_guardrails = bundle.guardrail_attribute_specs
+                                call_recipients = bundle.recipient_fields
                                 per_value = bundle.value_spec
                                 call_focus = bundle.focus_spec
                                 call_outward = bundle.outward_tools
@@ -3601,6 +3609,7 @@ async def run_agent(
                         skill_tool_names=skill_tool_names,
                         value_spec=call_value_spec,
                         guardrail_attribute_specs=call_guardrails,
+                        recipient_fields=call_recipients,
                         narrowing=pinned["narrowing"] or {},
                         is_team_lead=bool(pinned["is_team_lead"]),
                         skill_thresholds=tuple(

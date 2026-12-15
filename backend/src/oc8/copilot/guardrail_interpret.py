@@ -23,6 +23,14 @@ no amount above `instant.MAX_AMOUNT`, every address domain one of the
 tenant's internal domains (`catalog.internal_domains`, public providers
 excluded) or one the person's text names -- with none known, "nur interne
 Empfänger" is declined -- and the rule `checkable` (`status.check_rule`).
+That holds for an every-recipient condition too (`recipients` with
+`all_in_domains`): its domains are canonicalised (`recipients.
+canonical_domain`; anything else is not understood), sorted, at most
+`recipients.MAX_DOMAINS`, each named in the text -- or, when the condition
+tightens (`evaluate.condition_loosens` is false), internal; free mail only
+when named -- and the field is offered only on a tool whose capa declares
+its recipients, so anywhere else the rule is not understood. The instant
+parser never produces that condition.
 Anything else raises `GuardrailNotUnderstood` and is dropped. The draft is
 never accepted, and "Verstanden als …" is worded from the validated rule
 (`instant.understood_as`), never from the model's prose, so the person
@@ -64,7 +72,7 @@ from oc8.config import get_settings
 from oc8.copilot.redaction import redact_text
 from oc8.guardrails.addresses import ascii_lower
 from oc8.guardrails.catalog import ActionEntry, ConnectionActions, internal_domains, scope_fields
-from oc8.guardrails.evaluate import kinds_of
+from oc8.guardrails.evaluate import condition_loosens, kinds_of
 from oc8.guardrails.instant import (
     MAX_AMOUNT,
     RuleDraft,
@@ -77,10 +85,12 @@ from oc8.guardrails.model import (
     OPS_BY_TYPE,
     GuardrailRule,
     OwnAction,
+    RuleCondition,
     RuleScope,
     own_action_id,
     parse_guardrails,
 )
+from oc8.guardrails.recipients import canonical_domain
 from oc8.modelrouter.fallback import complete_with_fallback
 from oc8.modelrouter.router import get_model_router
 from oc8.modelrouter.types import ModelParams, NeutralMessage, NeutralTool
@@ -131,6 +141,8 @@ def _catalog_text(catalog: Sequence[ConnectionActions]) -> str:
 def _ref_text(ref: Any) -> str:
     if ref.source == "arg":
         return f"source=arg path={ref.path!r}"
+    if ref.source == "recipients":
+        return "source=recipients"
     return f"source={ref.source} key={ref.key!r}"
 
 
@@ -145,7 +157,7 @@ def _build_rule_tool(catalog: Sequence[ConnectionActions]) -> NeutralTool:
             "field": {
                 "type": "object",
                 "properties": {
-                    "source": {"type": "string", "enum": ["arg", "capa"]},
+                    "source": {"type": "string", "enum": ["arg", "capa", "recipients"]},
                     "path": {"type": "string", "description": "For source=arg."},
                     "key": {"type": "string", "description": "For source=capa."},
                 },
@@ -162,7 +174,9 @@ def _build_rule_tool(catalog: Sequence[ConnectionActions]) -> NeutralTool:
                 "description": (
                     "A number, a text, a two-element list for 'between', a list for "
                     "'one_of'/'not_one_of', a day count for 'within_days'. A recipient "
-                    "domain is written '@domain'."
+                    "domain is written '@domain'. For 'all_in_domains' on "
+                    "source=recipients: a list of domains such as 'partner.de'. Use it "
+                    "for 'only to …' on an action with several recipient fields."
                 )
             },
             "then": {"type": "string", "enum": list(_STATES)},
@@ -259,7 +273,21 @@ def _clean_ref(raw: Any) -> dict[str, Any]:
         return {"source": "arg", "path": raw.get("path")}
     if source == "capa":
         return {"source": "capa", "key": raw.get("key")}
+    if source == "recipients":
+        return {"source": "recipients"}
     raise GuardrailNotUnderstood()
+
+
+def _domain_set(value: Any) -> list[str]:
+    """An `all_in_domains` value as canonical domains, sorted like every
+    stored domain set; raises `GuardrailNotUnderstood` on anything that is
+    not a domain. Size and duplicates are the rule model's to refuse."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise GuardrailNotUnderstood()
+    domains = [canonical_domain(v) for v in value]
+    if any(d is None for d in domains):
+        raise GuardrailNotUnderstood()
+    return sorted(d for d in domains if d is not None)
 
 
 def _rule_from_call(arguments: dict[str, Any], text: str) -> GuardrailRule:
@@ -281,7 +309,9 @@ def _rule_from_call(arguments: dict[str, Any], text: str) -> GuardrailRule:
                 "field": _clean_ref(raw.get("field")),
                 "type": raw.get("type"),
                 "op": raw.get("op"),
-                "value": raw.get("value"),
+                "value": _domain_set(raw.get("value"))
+                if raw.get("op") == "all_in_domains"
+                else raw.get("value"),
                 "then": _state(raw.get("then")),
             }
         )
@@ -336,8 +366,12 @@ def _numbers(value: Any) -> list[float]:
     return [v for v in items if isinstance(v, int | float) and not isinstance(v, bool)]
 
 
-def _domains(value: Any) -> list[str]:
-    items = value if isinstance(value, list) else [value]
+def _domains(cond: RuleCondition) -> list[str]:
+    """Every domain `cond` names: bare ones of an `all_in_domains` set,
+    else the part after `@` of each text."""
+    items = cond.value if isinstance(cond.value, list) else [cond.value]
+    if cond.op == "all_in_domains":
+        return [v for v in items if isinstance(v, str)]
     return [
         ascii_lower(v.rsplit("@", 1)[1]).removesuffix(".")
         for v in items
@@ -347,8 +381,9 @@ def _domains(value: Any) -> list[str]:
 
 def _names_domain(text: str, domain: str) -> bool:
     """Whether `text` names `domain` whole: on a label boundary, so
-    "firma.de" does not name "ma.de"."""
-    pattern = rf"(?<![a-z0-9.\-]){re.escape(domain)}(?![a-z0-9\-]|\.[a-z0-9])"
+    "firma.de" does not name "ma.de". Any letter or digit (umlauts
+    included) and `_` continue a label; `@`, white space and `/` end one."""
+    pattern = rf"(?<![\w.\-]){re.escape(domain)}(?![\w\-]|\.\w)"
     return re.search(pattern, text) is not None
 
 
@@ -376,8 +411,12 @@ def _validated(
     for cond in rule.conditions:
         if any(not abs(n) <= MAX_AMOUNT for n in _numbers(cond.value)):
             raise GuardrailNotUnderstood()  # NaN and infinity included
-        for domain in _domains(cond.value):
-            if domain not in internal and not _names_domain(said, domain):
+        # A loosening domain set (`auto`, or less strict than the rule's
+        # own state) widens only as far as the text says: an internal
+        # domain counts only when named there too.
+        named_only = cond.op == "all_in_domains" and condition_loosens(cond, rule)
+        for domain in _domains(cond):
+            if (named_only or domain not in internal) and not _names_domain(said, domain):
                 raise GuardrailNotUnderstood()  # a domain the model invented
     offered = {(f.ref.source, f.ref.path, f.ref.key) for f in scope_fields(rule.scope, catalog)}
     for cond in rule.conditions:

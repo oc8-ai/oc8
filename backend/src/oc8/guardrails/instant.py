@@ -97,6 +97,7 @@ from oc8.guardrails.addresses import (
     normalised_address,
 )
 from oc8.guardrails.catalog import ConnectionActions, FieldOption, scope_actions, scope_fields
+from oc8.guardrails.evaluate import condition_loosens
 from oc8.guardrails.facts import VALUE_EUR
 from oc8.guardrails.model import (
     STATE_RANK,
@@ -110,6 +111,7 @@ from oc8.guardrails.model import (
     RuleStatus,
     State,
 )
+from oc8.guardrails.recipients import RECIPIENT_PATHS
 
 #: The hint on a deny of a whole address (decision 7).
 EXACT_ADDRESS_DENY = "exact_address_deny"
@@ -229,10 +231,6 @@ _AUTO_WORDS = re.compile(
     _I,
 )
 
-#: The arg fields that carry recipients; an allow-list needs exactly one.
-_RECIPIENT_PATHS: frozenset[str] = frozenset(
-    {"to", "recipient", "recipients", "email", "cc", "bcc"}
-)
 _RECIPIENT_DOMAIN_KEY = "recipient_domain"
 
 
@@ -634,7 +632,7 @@ def _recipient_fields(fields: Sequence[FieldOption]) -> list[FieldOption] | None
     for f in fields:
         if f.ref.source == "capa" and f.ref.key == _RECIPIENT_DOMAIN_KEY:
             return None
-        if f.ref.source == "arg" and (f.ref.path or "").lower() in _RECIPIENT_PATHS:
+        if f.ref.source == "arg" and (f.ref.path or "").lower() in RECIPIENT_PATHS:
             if f.type != "text":
                 return None
             out.append(f)
@@ -658,6 +656,7 @@ _OP_DE: dict[str, str] = {
     "not_one_of": "ist keiner von",
     "before": "vor",
     "after": "nach",
+    "all_in_domains": "bei",
 }
 _OP_EN: dict[str, str] = {
     "gt": "over",
@@ -672,6 +671,7 @@ _OP_EN: dict[str, str] = {
     "not_one_of": "is none of",
     "before": "before",
     "after": "after",
+    "all_in_domains": "at",
 }
 _KIND_DE: dict[ActionKind, str] = {
     "read": "Alles, was liest",
@@ -717,6 +717,23 @@ def _value(cond: RuleCondition, *, de: bool) -> str:
         listed = one(cond.value)
     word = (_OP_DE if de else _OP_EN)[cond.op]
     return f"{word} {listed}"
+
+
+def _domains_text(cond: RuleCondition, rule: GuardrailRule, *, de: bool) -> str:
+    """An `all_in_domains` condition: its domains with `@`, in rule order. A
+    loosening one needs every recipient in them; a holding one any one, or
+    a subdomain (`compare`), so it says that."""
+    domains = [f"@{d}" for d in cond.value] if isinstance(cond.value, list) else [str(cond.value)]
+    last = " oder " if de else " or "
+    listed = ", ".join(domains[:-1]) + last + domains[-1] if len(domains) > 1 else "".join(domains)
+    word = (_OP_DE if de else _OP_EN)[cond.op]
+    if condition_loosens(cond, rule):
+        return (
+            f"jeder Empfänger {word} {listed} ist" if de else f"every recipient is {word} {listed}"
+        )
+    if de:
+        return f"ein Empfänger {word} {listed} ist (auch Subdomains)"
+    return f"any recipient is {word} {listed} (subdomains too)"
 
 
 def _scope_text(
@@ -784,10 +801,13 @@ def understood_as(
         states = _STATE_DE if de else _STATE_EN
         parts: list[str] = []
         for cond in rule.conditions:
-            label = _field_label(cond, labels)
             then = cond.then or rule.state
             said = states[then] if then is not None else ("wie bisher" if de else "as before")
-            parts.append(f"{'wenn' if de else 'if'} {label} {_value(cond, de=de)}: {said}")
+            if cond.op == "all_in_domains":
+                what = _domains_text(cond, rule, de=de)
+            else:
+                what = f"{_field_label(cond, labels)} {_value(cond, de=de)}"
+            parts.append(f"{'wenn' if de else 'if'} {what}: {said}")
         if rule.limit is not None:
             per = {"day": ("Tag", "day"), "hour": ("Stunde", "hour")}[rule.limit.per]
             tools = f" ({', '.join(rule.limit.tools)})" if rule.limit.tools else ""

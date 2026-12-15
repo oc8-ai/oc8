@@ -54,6 +54,16 @@ export const REASON_WORDS: Readonly<Record<string, Words>> = {
       "A field of the record only works for exactly one action",
       "Ein Feld aus dem Datensatz geht nur bei genau einer Aktion",
     ),
+  recipients_scope_unsupported: (t) =>
+    t(
+      "A condition on every recipient only works for exactly one action",
+      "Eine Bedingung auf alle Empfänger geht nur bei genau einer Aktion",
+    ),
+  recipients_undeclared: (t) =>
+    t(
+      "This action does not declare where its recipients are: a rule that loosens for certain recipients can never apply here",
+      "Bei dieser Aktion ist nicht angegeben, wo ihre Empfänger stehen: eine Regel, die für bestimmte Empfänger lockert, kann hier nie greifen",
+    ),
   test_pending: (t) =>
     t(
       "Being tested … on a real record; until then it needs approval",

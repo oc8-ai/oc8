@@ -3,6 +3,7 @@ save checks that read them."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,12 +11,15 @@ import pytest
 
 from oc8 import models as m
 from oc8.guardrails.catalog import (
+    RECIPIENTS_FIELD,
+    RECIPIENTS_LABEL,
     VALUE_EUR_LABEL,
     AdminRow,
     admin_frame_of,
     admin_rows,
     admin_rule_ids,
     build_connection_actions,
+    scope_fields,
 )
 from oc8.guardrails.legacy import rules_from_legacy
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope
@@ -346,3 +350,80 @@ def test_any_closed_department_frame_is_the_admins() -> None:
     assert admin_frame_of(dept) == closed
     assert admin_frame_of(m.Department(name="Offen", frame={})) is None
     assert admin_frame_of(None) is None
+
+
+# -- every recipient ("Empfänger (alle)") ------------------------------------------
+
+#: A capa's declared recipient paths (`recipients.recipient_fields_spec`).
+DECLARED: dict[str, tuple[str, ...]] = {"mail_send": ("to", "cc", "bcc"), "mail_read": ()}
+
+
+def _declared(
+    recipient_fields: Mapping[str, tuple[str, ...]] | None = DECLARED, listing: Any = LISTING
+) -> Any:
+    return build_connection_actions(
+        "mail",
+        label="Mail",
+        scopes=SCOPES,
+        config={},
+        tool_labels={},
+        guardrail_attributes=[],
+        value_spec=False,
+        listing=listing,
+        capa=recipient_fields is not None,
+        recipient_fields=recipient_fields,
+    )
+
+
+def test_the_recipients_field_is_every_recipient_compared_by_domain() -> None:
+    assert RECIPIENTS_LABEL == "Empfänger (alle)"
+    assert RECIPIENTS_FIELD.ref.source == "recipients"
+    assert (RECIPIENTS_FIELD.label, RECIPIENTS_FIELD.type) == ("Empfänger (alle)", "text")
+    assert RECIPIENTS_FIELD.ops == ("all_in_domains",)
+
+
+def test_an_action_with_recipient_arguments_offers_every_recipient() -> None:
+    catalog = _declared()
+    by_tool = {a.tool: a for a in catalog.actions}
+    assert by_tool["mail_send"].fields[-1] == RECIPIENTS_FIELD
+    assert RECIPIENTS_FIELD not in catalog.connection_fields
+    # Declared to reach nobody, or not declared at all: not offered.
+    assert RECIPIENTS_FIELD not in by_tool["mail_read"].fields
+    assert RECIPIENTS_FIELD not in by_tool["mail_delete"].fields
+
+
+def test_an_undeclared_tool_offers_no_recipients_field() -> None:
+    """The schema's `to` is only a guess at the recipients: without the
+    capa's declaration a domain rule could never loosen there (R1)."""
+    undeclared: list[Mapping[str, tuple[str, ...]] | None] = [None, {"mail_read": ()}]
+    for declared in undeclared:
+        send = next(a for a in _declared(declared).actions if a.tool == "mail_send")
+        assert RECIPIENTS_FIELD not in send.fields
+        assert ("arg", "to") in [(f.ref.source, f.ref.path) for f in send.fields]
+
+
+def test_a_declared_tool_offers_every_recipient_without_a_listing() -> None:
+    """The declaration is the capa's manifest, not the warm listing, and it
+    may name nested paths the schema's top level does not show."""
+    declared: dict[str, tuple[str, ...]] = {
+        "mail_send": ("message.toRecipients.emailAddress.address",)
+    }
+    send = next(a for a in _declared(declared, listing=None).actions if a.tool == "mail_send")
+    assert send.fields == (RECIPIENTS_FIELD,)
+
+
+@pytest.mark.parametrize(
+    ("scope", "offered"),
+    [
+        pytest.param({"connection": "mail", "tool": "mail_send"}, True, id="one-tool"),
+        pytest.param(
+            {"connection": "mail", "tool": "mail_send", "kind": "write"}, True, id="tool-kind"
+        ),
+        pytest.param({"connection": "mail"}, False, id="connection"),
+        pytest.param({"connection": "mail", "kind": "write"}, False, id="kind"),
+        pytest.param({}, False, id="everything"),
+    ],
+)
+def test_every_recipient_is_offered_only_on_one_tool(scope: dict[str, Any], offered: bool) -> None:
+    fields = scope_fields(RuleScope.model_validate(scope), [_declared()])
+    assert (RECIPIENTS_FIELD in fields) is offered

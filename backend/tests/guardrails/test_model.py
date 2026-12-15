@@ -4,10 +4,12 @@ parsing, and the rule hash that rule check statuses are keyed by."""
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import logging
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from oc8.guardrails import model as gm
 from oc8.guardrails.model import (
@@ -19,6 +21,7 @@ from oc8.guardrails.model import (
     GuardrailSet,
     JsonScalar,
     OwnAction,
+    RuleCondition,
     RuleScope,
     RuleStatus,
     own_action_id,
@@ -847,3 +850,149 @@ def test_rule_status_is_frozen() -> None:
     status = RuleStatus(rule_hash="h", check="pending", detail={})
     with pytest.raises(AttributeError):
         status.check = "checkable"  # type: ignore[misc]
+
+
+# --- the recipients domain condition ----------------------------------------
+
+DOMAINS_RULE: dict[str, Any] = {
+    "id": "dom",
+    "scope": {"connection": "mail", "tool": "send_mail"},
+    "state": None,
+    "conditions": [
+        {
+            "field": {"source": "recipients"},
+            "type": "text",
+            "op": "all_in_domains",
+            "value": ["kunde.de", "partner.de"],
+            "then": "auto",
+        }
+    ],
+    "accepted": True,
+    "origin": "learned",
+}
+
+
+def _domains_set(**condition: Any) -> dict[str, Any]:
+    raw = copy.deepcopy(DOMAINS_RULE)
+    raw["conditions"][0].update(condition)
+    return {"schema_version": 1, "basic": "ausgewogen", "rules": [raw]}
+
+
+def test_a_domains_rule_parses_strictly() -> None:
+    gs = parse_guardrails(_domains_set(), strict=True)
+    assert gs.rules[0].conditions[0].field == FieldRef(source="recipients")
+
+
+def test_recipients_field_needs_all_in_domains_and_back() -> None:
+    with pytest.raises(ValueError, match="all_in_domains"):
+        parse_guardrails(_domains_set(op="ends_with", value="@partner.de"), strict=True)
+    with pytest.raises(ValueError, match="all_in_domains"):
+        parse_guardrails(_domains_set(field={"source": "arg", "path": "to"}), strict=True)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"source": "recipients", "path": "to"},
+        {"source": "recipients", "key": "to"},
+        {
+            "source": "recipients",
+            "check_path": {
+                "read_tool": "r",
+                "from_call": {"id": "id"},
+                "id_arg": "id",
+                "response_id": "id",
+                "field": "to",
+            },
+        },
+    ],
+)
+def test_recipients_ref_has_no_path_or_key(field: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        FieldRef.model_validate(field)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        ["@partner.de"],
+        ["Partner.de"],
+        ["a@b.de"],
+        ["x.de", "x.de"],
+        "x.de",
+        ["partner"],
+        ["partner.de."],
+        [7],
+        [f"d{i}.de" for i in range(51)],
+    ],
+)
+def test_all_in_domains_value_must_be_canonical_domains(value: Any) -> None:
+    # a non-list is refused by the model ("needs a list value"), the rest by its misfit check
+    with pytest.raises(ValueError, match="all_in_domains"):
+        parse_guardrails(_domains_set(value=value), strict=True)
+
+
+def test_a_misfit_domain_value_is_worded_for_its_op() -> None:
+    with pytest.raises(ValueError, match=r"'Partner\.de'.*does not fit all_in_domains on a text"):
+        parse_guardrails(_domains_set(value=["Partner.de"]), strict=True)
+    gs = parse_guardrails(_domains_set(value=["Partner.de"]), strict=False)
+    assert not gs.broken and gm.rule_misfits(gs.rules[0])
+
+
+def test_all_in_domains_takes_up_to_fifty_domains() -> None:
+    gs = parse_guardrails(_domains_set(value=[f"d{i}.de" for i in range(50)]), strict=True)
+    assert len(gs.rules[0].conditions[0].value) == 50
+
+
+def test_all_in_domains_is_not_a_form_op() -> None:
+    assert "all_in_domains" in OPS_BY_TYPE["text"]
+    assert "all_in_domains" not in gm.UI_OPS_BY_TYPE["text"]
+    assert all("all_in_domains" not in ops for t, ops in OPS_BY_TYPE.items() if t != "text")
+
+
+def test_recipients_condition_hash_is_stable() -> None:
+    a = GuardrailRule.model_validate(copy.deepcopy(DOMAINS_RULE))
+    b = GuardrailRule.model_validate(copy.deepcopy(DOMAINS_RULE))
+    assert rule_hash(a) == rule_hash(b)
+    dumped = gm._hash_input(a)["conditions"][0]
+    assert dumped["field"] == {"source": "recipients"}
+    other = GuardrailRule.model_validate(_domains_set(value=["kunde.de"])["rules"][0])
+    assert rule_hash(other) != rule_hash(a)
+
+
+def test_an_older_release_reads_a_recipients_rule_as_broken_not_looser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A release before the domain condition knows neither the `recipients`
+    source nor the `all_in_domains` op: it drops the rule and marks the set
+    broken, so every call needs approval -- never auto."""
+    from typing import Literal
+
+    from oc8.guardrails.evaluate import evaluate_rules
+    from oc8.guardrails.facts import CallFacts
+
+    old_op = Literal[tuple(o for o in gm.Op.__args__ if o != "all_in_domains")]  # type: ignore[attr-defined,valid-type]
+    old_source = Literal["arg", "capa", "record"]
+    monkeypatch.setattr(FieldRef.model_fields["source"], "annotation", old_source)
+    monkeypatch.setattr(RuleCondition.model_fields["op"], "annotation", old_op)
+
+    def rebuild() -> None:
+        for m in (FieldRef, RuleCondition, GuardrailRule, GuardrailSet):
+            m.model_rebuild(force=True)
+
+    try:
+        rebuild()
+        with pytest.raises(ValidationError):
+            FieldRef.model_validate({"source": "recipients"})
+        gs = parse_guardrails(_domains_set(), strict=False)
+        assert gs.broken and gs.rules == []
+        facts = CallFacts(
+            connection="mail", tool="send_mail", tier="outward", right="modify", values={}
+        )
+        verdict = evaluate_rules(gs, {}, facts, today=dt.date(2026, 12, 15))
+        assert (verdict.state, verdict.source) == ("approval", "broken")
+    finally:
+        monkeypatch.undo()
+        rebuild()
+    assert not parse_guardrails(_domains_set(), strict=False).broken
