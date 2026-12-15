@@ -1046,3 +1046,70 @@ def test_an_unclassified_tool_is_held_by_a_tightening_domain_rule() -> None:
     assert right != "read"
     d = _gate(ctx, {"q": "x"}, "write", tool="mystery_tool", declared=None, right=right)
     assert d.effect is Effect.DENY
+
+
+# --- a held call's recipient domains on its card ---------------------------------
+
+
+def test_a_held_call_records_its_recipient_domains() -> None:
+    ctx = ctx_of(payload(basic="vorsichtig"))
+    d = _gate(ctx, {"to": "A <a@Partner.de>", "cc": "b@kunde.de"})
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.context["guardrail"]["recipients"] == {"domains": ["kunde.de", "partner.de"]}
+
+
+def test_unclear_recipients_are_recorded_as_unclear() -> None:
+    ctx = ctx_of(payload(basic="vorsichtig"))
+    for args in (
+        {"to": "ceo+x@partner.de"},
+        {"to": "a@partner.de", "replyTo": "x@evil.de"},
+        {"subject": "no recipient at all"},
+    ):
+        d = _gate(ctx, args)
+        assert d.effect is Effect.REQUIRE_APPROVAL
+        assert d.context["guardrail"]["recipients"] == {"unclear": True}, args
+
+
+def test_a_call_without_recipients_records_none() -> None:
+    """Only a tool the capa declares recipient paths for carries the term:
+    an undeclared tool's read is never trusted, so nothing is learned from
+    it; a tool declared without recipients has none."""
+    ctx = ctx_of(payload(basic="vorsichtig"))
+    for tool, declared in (
+        ("mail_send", None),
+        ("mail_send", {"mail_search": ()}),
+        ("mail_search", DECLARED),
+    ):
+        d = _gate(ctx, {"to": "a@partner.de"}, "write", tool=tool, declared=declared)
+        assert d.effect is Effect.REQUIRE_APPROVAL
+        assert "recipients" not in d.context["guardrail"], (tool, declared)
+
+
+def test_auto_records_no_recipients() -> None:
+    ctx = ctx_of(payload(basic="selbststaendig"))
+    d = _gate(ctx, {"to": "a@partner.de"})
+    assert d.effect is Effect.ALLOW
+    assert "recipients" not in d.context["guardrail"]
+
+
+def test_the_reason_never_names_a_domain() -> None:
+    ctx = ctx_of(payload(basic="vorsichtig"))
+    d = _gate(ctx, {"to": "a@partner.de"})
+    assert d.context["guardrail"]["recipients"] == {"domains": ["partner.de"]}
+    assert "partner.de" not in d.reason
+
+
+def test_a_matched_domain_condition_names_recipients_on_the_card() -> None:
+    tighten = rule(
+        "t", {"connection": "mail"}, "auto", conditions=[_domains_cond(["partner.de"], "approval")]
+    )
+    ctx = ctx_of(payload(tighten, basic="selbststaendig"))
+    d = _gate(ctx, {"to": "a@mail.partner.de"})
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.reason_code == "condition_matched"
+    assert d.context["attribute"] == "recipients"
+    assert d.context["operator"] == "in"
+    assert d.context["threshold"] == ["partner.de"]
+    assert d.context["actual"] == ["mail.partner.de"]
+    assert d.context["guardrail"]["recipients"] == {"domains": ["mail.partner.de"]}
+    assert "partner.de" not in d.reason
