@@ -4,7 +4,7 @@
 // in the feed's colours, how long it took and what it counted. A failed run
 // shows its error, a partial one its warning. The header says when the
 // schedule fires next.
-import { useState } from "react";
+import { Panel } from "@/components/app-shell";
 import { formatMs } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import {
@@ -14,12 +14,9 @@ import {
   type SyncRunScope,
 } from "@/lib/knowledge-connector-hooks";
 
-const PAGE_SIZE = 20;
-
 export function SyncLog({ scope }: { scope: SyncRunScope }) {
   const t = useT();
-  const [limit, setLimit] = useState(PAGE_SIZE);
-  const runs = useSyncRuns(scope, limit);
+  const runs = useSyncRuns(scope);
   if (!runs.data) {
     return (
       <SyncLogFrame>
@@ -35,7 +32,7 @@ export function SyncLog({ scope }: { scope: SyncRunScope }) {
     <SyncLogView
       page={runs.data}
       showSource={"kbId" in scope}
-      onLoadMore={() => setLimit((n) => n + PAGE_SIZE)}
+      onLoadMore={runs.hasMore ? () => void runs.loadMore() : undefined}
       loading={runs.isFetching}
     />
   );
@@ -69,7 +66,7 @@ export function SyncLogView({
   const more = onLoadMore && page.items.length < page.totalCount;
   return (
     <SyncLogFrame>
-      <div className="rounded-md border border-border bg-panel/60 p-4">
+      <Panel className="p-4">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>
             {page.nextRunAt
@@ -110,7 +107,7 @@ export function SyncLogView({
             )}
           </>
         )}
-      </div>
+      </Panel>
     </SyncLogFrame>
   );
 }
@@ -183,6 +180,8 @@ function SyncRunRow({ run, showSource }: { run: SyncRun; showSource: boolean }) 
           }}
         >
           {run.error}
+          {run.errorOmitted > 0 &&
+            "… (+" + run.errorOmitted + " " + t("more characters", "weitere Zeichen") + ")"}
         </p>
       )}
     </li>
@@ -202,7 +201,10 @@ function countSummary(
     ["skipped", t("skipped", "übersprungen")],
     ["deleted", t("deleted", "gelöscht")],
     ["chunks", t("chunks", "Chunks")],
+    ["deferred", t("deferred", "zurückgestellt")],
+    ["suppressed", t("suppressed", "unterdrückt")],
     ["swept", t("checked", "geprüft")],
+    ["errors", t("errors", "Fehler")],
   ];
   return labels
     .filter(([key]) => (counts[key] ?? 0) > 0)

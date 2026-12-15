@@ -3014,6 +3014,9 @@ msgstr ""
 msgid "Default: the organisation's access"
 msgstr ""
 
+msgid "deferred"
+msgstr ""
+
 msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
@@ -3630,6 +3633,9 @@ msgid "Error"
 msgstr ""
 
 msgid "Error at {time}: {error}"
+msgstr ""
+
+msgid "errors"
 msgstr ""
 
 msgid "Errors"
@@ -5091,6 +5097,9 @@ msgid "More"
 msgstr ""
 
 msgid "More actions"
+msgstr ""
+
+msgid "more characters"
 msgstr ""
 
 msgid "More entries exist – search more specifically"
@@ -8349,6 +8358,9 @@ msgid "supervises →"
 msgstr ""
 
 msgid "Supervisor updated"
+msgstr ""
+
+msgid "suppressed"
 msgstr ""
 
 msgid "Suspended"
