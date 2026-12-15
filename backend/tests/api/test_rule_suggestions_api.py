@@ -33,9 +33,12 @@ from tests.learning.rule_fixtures import (
     MAIL,
     Office,
     actor,
+    configure,
     held_card,
     held_run,
+    mail_capa,
     office,
+    to_domains,
     warm_listing,
 )
 
@@ -645,3 +648,205 @@ async def test_a_decided_card_carries_the_suggestion_it_reached(
     by_id = {a["id"]: a for a in r.json()}
     assert by_id[str(cards[-1])]["ruleSuggestion"]["id"] == str(row.id)
     assert by_id[str(cards[-1])]["ruleSuggestion"]["approved"] == 5
+
+
+# -- pattern 3: a domains suggestion -------------------------------------------------
+
+
+async def _open_domains(
+    app_session: AppSessionFactory,
+    jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tool: str = "mail_draft",
+    tier: str = "write",
+    irreversible: bool = False,
+) -> tuple[Office, m.RuleSuggestion]:
+    """A domains suggestion for kunde.de (5 approvals) and partner.de (6):
+    on `mail_draft` (write), or on `mail_send` (outward), sending
+    irreversibly if told."""
+    warm_listing(monkeypatch, tool)
+    o = await _office(app_session)
+    await mail_capa(app_session, o, monkeypatch)
+    if irreversible:
+        await configure(app_session, o, irreversible_tools=[tool])
+    await _approve(
+        app_session, o, jobs, 3, tool=tool, tier=tier, **to_domains("kunde.de", "partner.de")
+    )
+    await _approve(app_session, o, jobs, 3, tool=tool, tier=tier, **to_domains("partner.de"))
+    await _approve(app_session, o, jobs, 2, tool=tool, tier=tier, **to_domains("kunde.de"))
+    row = await _open_one(app_session, o)
+    assert row.pattern == "domains"
+    return o, row
+
+
+async def test_a_domains_suggestion_is_listed_with_its_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    async with _http() as c:
+        r = await c.get(_url(o), headers=_editor(o))
+    assert r.status_code == 200, r.text
+    [item] = r.json()
+    assert item["id"] == str(row.id) and item["pattern"] == "domains"
+    assert item["domains"] == ["kunde.de", "partner.de"]
+    assert item["acceptedDomains"] == []
+    assert item["domainCounts"] == [
+        {"domain": "kunde.de", "approved": 5},
+        {"domain": "partner.de", "approved": 6},
+    ]
+    assert item["approved"] == 8 and item["rejected"] == 0
+    assert item["bound"] is None and item["irreversibleSend"] is False
+    # D1: domains and counts only, never an address or an approver id.
+    assert "@" not in str(item) and str(o.approver) not in str(item)
+
+
+async def test_accept_with_fewer_domains(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch, tool="mail_send", tier="outward")
+    async with _http() as c:
+        r = await c.post(
+            _url(o, f"/{row.id}/accept"),
+            headers=_editor(o),
+            json={"domains": ["partner.de"], "acknowledgeOutward": True},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "accepted" and r.json()["published"] is True
+    async with app_session(o.tenant) as db:
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        [rule] = agent.guardrails["rules"]
+    assert rule["id"] == r.json()["ruleId"]
+    assert [c["value"] for c in rule["conditions"]] == [["partner.de"]]
+    assert rule.get("risk_acknowledged", False) is False
+    assert (await _row(app_session, o, row.id)).proposal["removed"] == ["kunde.de"]
+
+
+async def test_accept_with_a_new_domain_is_422(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    async with _http() as c:
+        for domains in (["evil.de"], ["partner.de", "evil.de"]):
+            r = await c.post(
+                _url(o, f"/{row.id}/accept"), headers=_editor(o), json={"domains": domains}
+            )
+            assert r.status_code == 422, (domains, r.text)
+            assert r.json()["detail"] == {"code": "domains_invalid"}
+    assert (await _row(app_session, o, row.id)).state == "open"
+
+
+async def test_the_domains_request_is_strict(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    too_many = [f"d{i}.de" for i in range(51)]
+    async with _http() as c:
+        for bad in ([], "partner.de", [1], [None], too_many):
+            r = await c.post(
+                _url(o, f"/{row.id}/accept"), headers=_editor(o), json={"domains": bad}
+            )
+            assert r.status_code == 422, (bad, r.text)
+            # Refused by the schema, never reaching the accept.
+            assert not isinstance(r.json()["detail"], dict), (bad, r.text)
+        r = await c.post(
+            _url(o, f"/{row.id}/accept"),
+            headers=_editor(o),
+            json={"acknowledgeIrreversible": "yes please"},
+        )
+        assert r.status_code == 422, r.text
+    assert (await _row(app_session, o, row.id)).state == "open"
+
+
+async def test_domains_on_an_always_suggestion_is_422(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with _http() as c:
+        r = await c.post(
+            _url(o, f"/{row.id}/accept"), headers=_editor(o), json={"domains": ["partner.de"]}
+        )
+    assert r.status_code == 422 and r.json()["detail"] == {"code": "domains_not_allowed"}
+
+
+async def test_an_irreversible_send_suggestion_says_so(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(
+        app_session, _jobs, monkeypatch, tool="mail_send", tier="outward", irreversible=True
+    )
+    async with app_session(o.tenant) as db:
+        card = await held_card(
+            db,
+            o,
+            await held_run(db, o),
+            tool="mail_send",
+            tier="outward",
+            **to_domains("partner.de"),
+        )
+    async with _http() as c:
+        r = await c.get(_url(o), headers=_editor(o))
+        assert r.status_code == 200, r.text
+        [item] = r.json()
+        assert item["irreversibleSend"] is True and item["tier"] == "outward"
+        r = await c.get("/api/v1/approvals", headers=_editor(o))
+    assert r.status_code == 200, r.text
+    by_id = {a["id"]: a for a in r.json()}
+    offered = by_id[str(card.id)]["ruleSuggestion"]
+    assert offered["id"] == str(row.id) and offered["irreversibleSend"] is True
+
+
+async def test_an_irreversible_send_accept_without_the_flag_is_422(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(
+        app_session, _jobs, monkeypatch, tool="mail_send", tier="outward", irreversible=True
+    )
+    async with _http() as c:
+        for body in ({}, {"acknowledgeOutward": True}):
+            r = await c.post(_url(o, f"/{row.id}/accept"), headers=_editor(o), json=body)
+            assert r.status_code == 422, (body, r.text)
+            assert r.json()["detail"] == {"code": "irreversible_not_acknowledged"}
+        assert (await _row(app_session, o, row.id)).state == "open"
+        r = await c.post(
+            _url(o, f"/{row.id}/accept"),
+            headers=_editor(o),
+            json={"acknowledgeIrreversible": True},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "accepted" and r.json()["irreversibleSend"] is True
+    async with app_session(o.tenant) as db:
+        agent = await db.get(m.Agent, o.agent.id)
+        assert agent is not None
+        [rule] = agent.guardrails["rules"]
+    assert rule["risk_acknowledged"] is True
+
+
+async def test_a_non_editor_sees_no_domains_suggestion(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    o, row = await _open_domains(app_session, _jobs, monkeypatch)
+    async with app_session(o.tenant) as db:
+        card = await held_card(db, o, await held_run(db, o), **to_domains("partner.de"))
+    other = await _other_department(app_session, o)
+    await _member(app_session, o, "elsewhere", seat=(other, "dept_viewer", True))
+    accept = {"domains": ["partner.de"], "acknowledgeOutward": True}
+    async with _http() as c:
+        for method, path, body in (
+            ("GET", _url(o), None),
+            ("POST", _url(o, f"/{row.id}/accept"), accept),
+            ("POST", _url(o, f"/{row.id}/decline"), {}),
+        ):
+            r = await c.request(
+                method, path, headers=_h(o.tenant, "elsewhere", "member"), json=body
+            )
+            assert r.status_code == 404, (method, path, r.text)
+        # The approver may decide the card, not edit the agent: no suggestion.
+        r = await c.get("/api/v1/approvals", headers=_h(o.tenant, "ap", "member"))
+    assert r.status_code == 200, r.text
+    by_id = {a["id"]: a for a in r.json()}
+    assert by_id[str(card.id)]["ruleSuggestion"] is None
+    assert (await _row(app_session, o, row.id)).state == "open"

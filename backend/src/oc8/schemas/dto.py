@@ -236,11 +236,20 @@ class SuggestionApproverDTO(CamelModel):
     count: int
 
 
+class DomainCountDTO(CamelModel):
+    """How many approvals counted toward one proposed recipient domain (D1:
+    the domain only, never an address)."""
+
+    domain: str
+    approved: int
+
+
 class RuleSuggestionDTO(CamelModel):
     """A rule the agent's approvals suggest for one action and tier
     (`agent_rule_suggestion`), for whoever may edit the agent only: the
     proposal, the counts and the highest approved / lowest rejected compared
-    value (D1: no other record data)."""
+    value (D1: no other record data; a "domains" one carries recipient
+    domains and their counts, never an address)."""
 
     id: str
     agent_id: str
@@ -251,7 +260,7 @@ class RuleSuggestionDTO(CamelModel):
     own_action: str | None
     own_action_label: str | None
     tier: Literal["write", "outward"]
-    pattern: Literal["always", "up_to"]
+    pattern: Literal["always", "up_to", "domains"]
     #: A new learned rule, or the person's own bound raised (old -> new).
     change: Literal["new_rule", "raise_bound"]
     bound: JsonDecimal | None
@@ -266,6 +275,15 @@ class RuleSuggestionDTO(CamelModel):
     approvers: list[SuggestionApproverDTO]
     #: The approvals of everyone the viewer may not see by name ("weitere").
     others: int
+    #: A "domains" one: the proposed domains, sorted (the accepted ones too).
+    domains: list[str] = []
+    #: Those of `domains` the action's learned rule already holds.
+    accepted_domains: list[str] = []
+    #: The new domains' approval counts, sorted by domain.
+    domain_counts: list[DomainCountDTO] = []
+    #: The tool sends irreversibly: accepting needs `acknowledge_irreversible`
+    #: in place of the outward tick.
+    irreversible_send: bool = False
     state: Literal["open", "accepted", "declined", "superseded"]
     rule_id: str | None
     #: Whether the accepted rule is published; None until accepted.

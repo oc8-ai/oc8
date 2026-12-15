@@ -215,9 +215,11 @@ async def mail_capa(
     monkeypatch: pytest.MonkeyPatch,
     *,
     declared: dict[str, list[str]] | None = None,
+    tool_labels: dict[str, Any] | None = None,
 ) -> None:
     """The connection made by a capa that declares the recipient fields of
-    `mail_draft` and `mail_send` (`recipient_fields`)."""
+    `mail_draft` and `mail_send` (`recipient_fields`), and `tool_labels` if
+    given."""
     from oc8.capas import discovery
 
     manifest = SimpleNamespace(
@@ -228,7 +230,7 @@ async def mail_capa(
             if declared is not None
             else {"mail_draft": SEND_FIELDS, "mail_send": SEND_FIELDS}
         },
-        tool_labels={},
+        tool_labels=tool_labels or {},
         guardrail_attributes=[],
         selbststaendig_suggestions=(),
     )
