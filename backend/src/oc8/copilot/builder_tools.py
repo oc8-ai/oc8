@@ -298,7 +298,7 @@ def _tool_names(names: list[str], limit: int = _TOOLS_SHOWN) -> str:
     return f"{shown} (+{more} more)" if more > 0 else shown
 
 
-def _matches(query: str, *texts: str | None) -> bool:
+def matches_query(query: str, *texts: str | None) -> bool:
     """`query` is a case-insensitive part of one of `texts`; no query matches all."""
     if not query:
         return True
@@ -379,7 +379,7 @@ def _matching_first(items: list[Any], query: str, key: Any = lambda x: x) -> lis
     the person asked for is named even past a list's cap."""
     if not query:
         return items
-    return sorted(items, key=lambda item: not _matches(query, key(item)))
+    return sorted(items, key=lambda item: not matches_query(query, key(item)))
 
 
 def _department_lines(departments: list[_Department], query: str) -> tuple[list[str], list[str]]:
@@ -390,7 +390,9 @@ def _department_lines(departments: list[_Department], query: str) -> tuple[list[
     `_SYSTEMS_SHOWN`, and only the reasons of the systems shown get a number,
     so the legend stays short however many systems a tenant has."""
     listed = [
-        d for d in departments if _matches(query, d.name, *d.usable, *(k for k, _ in d.missing))
+        d
+        for d in departments
+        if matches_query(query, d.name, *d.usable, *(k for k, _ in d.missing))
     ]
     shared_usable: set[str] = set()
     shared_missing: set[tuple[str, str]] = set()
@@ -441,10 +443,10 @@ def _tools_lines(options: _Options, query: str, limit: int) -> list[str]:
     lines = []
     for key in sorted(options.tools):
         reads, changes = options.tools[key]
-        if query and not _matches(query, key):
+        if query and not matches_query(query, key):
             # A query naming a tool keeps the system with the matching tools only.
-            reads = [n for n in reads if _matches(query, n)]
-            changes = [n for n in changes if _matches(query, n)]
+            reads = [n for n in reads if matches_query(query, n)]
+            changes = [n for n in changes if matches_query(query, n)]
             if not reads and not changes:
                 continue
         lines.append(
@@ -454,12 +456,12 @@ def _tools_lines(options: _Options, query: str, limit: int) -> list[str]:
 
 
 #: A titled list in a builder_options text: (header, lines, may be cut).
-_Block = tuple[str, list[str], bool]
+OptionsBlock = tuple[str, list[str], bool]
 
 
-def _render(
+def render_options(
     head: list[str],
-    blocks: list[_Block],
+    blocks: list[OptionsBlock],
     tail: list[str],
     budget: int,
     spare: tuple[str, ...] = (),
@@ -475,7 +477,7 @@ def _render(
     present = [b for b in blocks if b[1] or b[2]]
     frame = len(fence("", tag=tag))
 
-    def fixed_size(blocks_: list[_Block], tail_: list[str]) -> int:
+    def fixed_size(blocks_: list[OptionsBlock], tail_: list[str]) -> int:
         return (
             frame
             + sum(len(line) + 1 for line in head)
@@ -503,7 +505,7 @@ def _render(
     return fence("\n".join(out), tag=tag)
 
 
-def _render_overview(
+def render_overview(
     options: _Options,
     query: str,
     budget: int,
@@ -516,16 +518,18 @@ def _render_overview(
     models = [
         f"- {mid} | {one_line(label, 80)}"
         for mid, label in options.models
-        if _matches(query, label)
+        if matches_query(query, label)
     ]
     skills = [
-        f"- {sid} | {one_line(name, 80)}" for sid, name in options.skills if _matches(query, name)
+        f"- {sid} | {one_line(name, 80)}"
+        for sid, name in options.skills
+        if matches_query(query, name)
     ]
     tools = _tools_lines(options, query, _TOOLS_SHOWN_BRIEF if brief else _TOOLS_SHOWN_OVERVIEW)
     head = [options.new_department, *extra]
     if query:
         head.append(f"Filtered by query: {query}")
-    blocks: list[_Block] = [
+    blocks: list[OptionsBlock] = [
         (
             "Departments (id | name | how | connected systems | not usable yet [why]):",
             departments,
@@ -539,13 +543,13 @@ def _render_overview(
     if tools:
         blocks.append(("Tools per system (system | reads | changes):", tools, True))
     if brief:
-        return _render(head, blocks, [options.schedule, _BRIEF_HINT], budget, tag=tag)
-    return _render(
+        return render_options(head, blocks, [options.schedule, _BRIEF_HINT], budget, tag=tag)
+    return render_options(
         head, blocks, [options.schedule, _FILTER_HINT], budget, (_MISSION_GUIDE,), tag=tag
     )
 
 
-async def _gather_options(
+async def gather_options(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
@@ -554,7 +558,7 @@ async def _gather_options(
     with_tools: bool,
 ) -> _Options:
     departments, _total = await visible_departments(
-        db, scope=actor.scope, tenant_wide=_reads_every_department(authority)
+        db, scope=actor.scope, tenant_wide=reads_every_department(authority)
     )
     if may_create_department(authority):
         how = (
@@ -668,7 +672,7 @@ async def builder_options_text(
         return await _dashboards_text(
             db, tenant_id=tenant_id, actor=actor, authority=authority, query=query, budget=budget
         )
-    options = await _gather_options(
+    options = await gather_options(
         db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
     )
     if section == TOOLS:
@@ -677,8 +681,8 @@ async def builder_options_text(
             head.append(f"Filtered by query: {query}")
         tools = _tools_lines(options, query, _TOOLS_SHOWN)
         block = ("Tools per system (system | reads | changes):", tools, True)
-        return _render(head, [block], [], budget)
-    return _render_overview(options, query, budget, brief=brief)
+        return render_options(head, [block], [], budget)
+    return render_overview(options, query, budget, brief=brief)
 
 
 async def _dashboards_text(
@@ -694,13 +698,14 @@ async def _dashboards_text(
     change -- exactly where they may edit the producing agent (§6.6) -- and
     the spec catalogue. Agents and boards by their own reach, `agent:view`
     tenant-wide (as `api/v1/boards.py`), not the departments'."""
-    tenant_wide = _reads_every_agent(authority)
+    tenant_wide = reads_every_agent(authority)
     agents, _total = await visible_agents(db, scope=actor.scope, tenant_wide=tenant_wide)
     names: dict[uuid.UUID | None, str] = {a.id: a.name for a in agents}
     agent_lines = [
         f"- {a.id} | {one_line(a.name, 80)}"
         for a in sorted(agents, key=lambda a: a.name.lower())
-        if may_create_agent(authority, actor.scope, a.department_id) and _matches(query, a.name)
+        if may_create_agent(authority, actor.scope, a.department_id)
+        and matches_query(query, a.name)
     ]
     boards = await visible_boards(
         db, scope=actor.scope, tenant_wide=tenant_wide, tenant_id=tenant_id
@@ -710,13 +715,13 @@ async def _dashboards_text(
         f"| {b.spec_version}"
         for b in boards
         if may_create_agent(authority, actor.scope, b.department_id)
-        and _matches(query, b.title, names.get(b.agent_id))
+        and matches_query(query, b.title, names.get(b.agent_id))
     ]
     artifact = await tenant_has_capability(tenant_id, ENTERPRISE_CANVAS)
     agents_header = "Agents you may give a dashboard (agentId | name):"
     boards_header = "Dashboards you may change (boardId | title | agent | version):"
     head = [f"Filtered by query: {query}"] if query else []
-    return _render(
+    return render_options(
         head,
         [(agents_header, agent_lines, True), (boards_header, board_lines, True)],
         [_CATALOGUE + (_ARTIFACT_BLOCK if artifact else "") + ". " + _ADDITIVE, _DESIGN],
@@ -724,12 +729,12 @@ async def _dashboards_text(
     )
 
 
-def _reads_every_agent(authority: Authority) -> bool:
+def reads_every_agent(authority: Authority) -> bool:
     """`tenant_wide` for the scoped agent and board repositories (§6.8.2)."""
     return tenant_wide_read(authority, perm(AGENT_RESOURCE, VIEW))
 
 
-def _reads_every_department(authority: Authority) -> bool:
+def reads_every_department(authority: Authority) -> bool:
     """`tenant_wide` for the scoped department repository, as the Copilot's
     department_status tool derives it."""
     return tenant_wide_read(authority, perm(DEPARTMENT, VIEW))
@@ -1080,12 +1085,12 @@ async def execute_builder_tool(
                 tenant_id=tenant_id,
                 member=actor.member,
                 scope=actor.scope,
-                tenant_wide=_reads_every_department(authority),
+                tenant_wide=reads_every_department(authority),
                 session_id=session.id,
                 operations=operations,
                 now=dt.datetime.now(tz=dt.UTC),
                 may_create_departments=may_create_department(authority),
-                boards_tenant_wide=_reads_every_agent(authority),
+                boards_tenant_wide=reads_every_agent(authority),
             )
     except BuilderInvalid as exc:
         return ControlOutcome(output=_refusal(exc))

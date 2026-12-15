@@ -32,14 +32,14 @@ from oc8.collab.flow_validation import (
 )
 from oc8.copilot.builder_tools import (
     OPTIONS_BUDGET,
-    _Block,
-    _gather_options,
-    _matches,
-    _reads_every_agent,
-    _reads_every_department,
-    _render,
-    _render_overview,
+    OptionsBlock,
     builder_options_text,
+    gather_options,
+    matches_query,
+    reads_every_agent,
+    reads_every_department,
+    render_options,
+    render_overview,
 )
 from oc8.copilot.solutions import (
     MAX_FLOW_STAGES,
@@ -136,7 +136,7 @@ async def solution_options_text(
         return await _flows_text(
             db, tenant_id=tenant_id, authority=authority, query=query, budget=budget
         )
-    options = await _gather_options(
+    options = await gather_options(
         db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
     )
     names = list(
@@ -148,12 +148,12 @@ async def solution_options_text(
             )
         ).scalars()
     )
-    shown = [one_line(n, 60) for n in names if _matches(query, n)][:_HANDOFF_TYPES_SHOWN]
+    shown = [one_line(n, 60) for n in names if matches_query(query, n)][:_HANDOFF_TYPES_SHOWN]
     more = len(names) - len(shown)
     handoffs = "Handoff types (handoff stages): " + (", ".join(shown) or "none registered")
     if more > 0 and not query:
         handoffs += f" (+{more} more)"
-    return _render_overview(options, query, budget, tag=TAG, extra=(_SOLUTION_HEAD, handoffs))
+    return render_overview(options, query, budget, tag=TAG, extra=(_SOLUTION_HEAD, handoffs))
 
 
 async def _agents_text(
@@ -164,14 +164,14 @@ async def _agents_text(
     may start it -- the run route's own answer, which a flow's agent stage
     asks again (`agent_runnable_in`)."""
     agents, _total = await visible_agents(
-        db, scope=actor.scope, tenant_wide=_reads_every_agent(authority)
+        db, scope=actor.scope, tenant_wide=reads_every_agent(authority)
     )
     agents = [a for a in agents if not a.is_tenant_assistant]
     reach = await start_reach(db, authority=authority, scope=actor.scope)
     # Department names through the scoped repository: one the member cannot
     # see reads as "-".
     departments, _count = await visible_departments(
-        db, scope=actor.scope, tenant_wide=_reads_every_department(authority)
+        db, scope=actor.scope, tenant_wide=reads_every_department(authority)
     )
     department_names = {dept.id: dept.name for dept in departments}
     skills: dict[uuid.UUID, list[str]] = {}
@@ -193,7 +193,7 @@ async def _agents_text(
     for agent in sorted(agents, key=lambda a: a.name.lower()):
         dept = department_names.get(agent.department_id, "-")
         own = skills.get(agent.id, [])
-        if not _matches(query, agent.name, agent.role_title, dept, *own):
+        if not matches_query(query, agent.name, agent.role_title, dept, *own):
             continue
         listed = ", ".join(own[:_SKILLS_SHOWN]) or "-"
         if len(own) > _SKILLS_SHOWN:
@@ -204,13 +204,13 @@ async def _agents_text(
             f"| {one_line(dept, 80)} | starts: {starts} | skills: {listed}"
         )
     head = [f"Filtered by query: {query}"] if query else []
-    block: _Block = (
+    block: OptionsBlock = (
         "Agents (agentId | name | role | department | may the person start it | skills). "
         "A flow may run only agents with starts: yes:",
         lines,
         True,
     )
-    return _render(head, [block], [], budget, tag=TAG)
+    return render_options(head, [block], [], budget, tag=TAG)
 
 
 _NO_FLOWS: Final = "This person may not see flows (flow:view); propose a new flow instead."
@@ -242,14 +242,14 @@ async def _flows_text(
     )
     lines = []
     for flow_id, name, semver, stages in rows.all():
-        if not _matches(query, name):
+        if not matches_query(query, name):
             continue
         count = f"{stages} stage{'' if stages == 1 else 's'}" if stages is not None else "-"
         lines.append(f"- {flow_id} | {one_line(name, 80)} | {semver or 'no version yet'} | {count}")
     head = [f"Filtered by query: {query}"] if query else []
-    block: _Block = ("Flows (flowId | name | current version | stages):", lines, True)
+    block: OptionsBlock = ("Flows (flowId | name | current version | stages):", lines, True)
     tail = ["To change one, call solution_options with section flows and its flowId."]
-    return _render(head, [block], tail, budget, tag=TAG)
+    return render_options(head, [block], tail, budget, tag=TAG)
 
 
 async def _flow_text(
