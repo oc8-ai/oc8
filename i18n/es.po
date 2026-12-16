@@ -23,6 +23,9 @@ msgstr ""
 msgid " (opens in a new tab)"
 msgstr " (se abre en una pestaña nueva)"
 
+msgid " and "
+msgstr ""
+
 #, fuzzy
 msgid " of "
 msgstr " de "
@@ -289,6 +292,10 @@ msgid "1 to 10; later stages can read them"
 msgstr ""
 
 #, fuzzy
+msgid "1 trigger created, switched off"
+msgstr "Preajuste guardado"
+
+#, fuzzy
 msgid "1 unpublished change"
 msgstr "1 cambio sin publicar"
 
@@ -473,6 +480,9 @@ msgstr "Una ejecución está en pausa y no se preguntó a nadie"
 msgid "A seat is granted per department by an administrator and takes effect on your next request — no new sign-in."
 msgstr "Un administrador concede un puesto por departamento y se aplica en tu siguiente solicitud, sin volver a iniciar sesión."
 
+msgid "A secret URL"
+msgstr ""
+
 #, fuzzy
 msgid "A skill is no longer available."
 msgstr "Una habilidad ya no está disponible."
@@ -513,6 +523,10 @@ msgstr "Puestos del departamento"
 
 msgid "A transcription is already running. Try again in a moment."
 msgstr ""
+
+#, fuzzy
+msgid "A trigger"
+msgstr "Quitar proveedor"
 
 msgid "A trigger is switched off until its settings are complete"
 msgstr ""
@@ -649,6 +663,10 @@ msgid "Add"
 msgstr "Añadir"
 
 #, fuzzy
+msgid "Add a fixed value"
+msgstr "Añadir modelo"
+
+#, fuzzy
 msgid "Add a limit for…"
 msgstr "Añadir límite"
 
@@ -754,6 +772,10 @@ msgstr "Ir a mi trabajo"
 #, fuzzy
 msgid "Add tool"
 msgstr "Añadir herramienta"
+
+#, fuzzy
+msgid "Add trigger"
+msgstr "Añadir otro proveedor"
 
 #, fuzzy
 msgid "Add widget"
@@ -1130,6 +1152,10 @@ msgstr "Importe (USD)"
 msgid "An admin has to install this template."
 msgstr "Pide a tu administrador que lo instale en Capas."
 
+#, fuzzy
+msgid "an agent"
+msgstr "Ejecutar agente"
+
 msgid "An agent can have at most 50 test cases."
 msgstr ""
 
@@ -1198,6 +1224,10 @@ msgstr "Conexiones"
 #, fuzzy
 msgid "another department"
 msgstr "del departamento"
+
+#, fuzzy
+msgid "another flow"
+msgstr "¿Archivar el flujo?"
 
 msgid "Another rule now covers this action."
 msgstr ""
@@ -1270,6 +1300,10 @@ msgstr "Cambiar"
 #, fuzzy
 msgid "Any connection"
 msgstr "Mis conexiones"
+
+#, fuzzy
+msgid "Any ending"
+msgstr "Enviando…"
 
 msgid "Any of them"
 msgstr ""
@@ -1931,6 +1965,9 @@ msgstr "Por agente"
 msgid "By Department"
 msgstr "Por departamento"
 
+msgid "By hand or through the API, and by the triggers below. Each starts the flow as the person who set it up."
+msgstr ""
+
 #, fuzzy
 msgid "By provider"
 msgstr "Por proveedor"
@@ -2013,6 +2050,10 @@ msgstr ""
 #, fuzzy
 msgid "Capa"
 msgstr "Capas"
+
+#, fuzzy
+msgid "Capa event"
+msgstr "evento"
 
 #, fuzzy
 msgid "Capa exported"
@@ -2228,6 +2269,9 @@ msgstr ""
 #, fuzzy
 msgid "Checked oc8 and the plan"
 msgstr "Revisó el departamento"
+
+msgid "Checked on the finished flow's data, as a stage's condition."
+msgstr ""
 
 #, fuzzy
 msgid "Checked the budget"
@@ -2481,6 +2525,10 @@ msgstr "Completa estas comprobaciones en vivo antes de invitar a usuarios piloto
 #, fuzzy
 msgid "Completed"
 msgstr "Completado"
+
+#, fuzzy
+msgid "Completed or failed"
+msgstr "Falló la importación"
 
 #, fuzzy
 msgid "Complexity router — picks among the tier models you configure (fast / balanced / strong)."
@@ -2788,6 +2836,9 @@ msgstr "Copiar enlace"
 msgid "Copy organisation ID"
 msgstr "Copiar ID de la organización"
 
+msgid "Copy the URL now: it is shown only once."
+msgstr ""
+
 #, fuzzy
 msgid "Copy this key now — it will not be shown again."
 msgstr "Copia esta clave ahora: no se volverá a mostrar."
@@ -2831,6 +2882,10 @@ msgstr "No se pudo añadir el puesto."
 #, fuzzy
 msgid "Could not add source."
 msgstr "No se pudo añadir la fuente."
+
+#, fuzzy
+msgid "Could not add the trigger"
+msgstr "No se pudo guardar el preajuste."
 
 #, fuzzy
 msgid "Could not apply the default."
@@ -3024,6 +3079,10 @@ msgid "Could not load this department's tools, so guardrails can't be edited saf
 msgstr "No se pudieron cargar las herramientas de este departamento, por lo que las barreras de protección no se pueden editar aquí de forma segura."
 
 #, fuzzy
+msgid "Could not make a new URL"
+msgstr "No se pudieron guardar los cambios."
+
+#, fuzzy
 msgid "Could not read that source"
 msgstr "No se pudo leer esa fuente"
 
@@ -3070,6 +3129,10 @@ msgstr "No se pudo quitar el puesto."
 #, fuzzy
 msgid "Could not remove the passkey."
 msgstr "No se pudo quitar el puesto."
+
+#, fuzzy
+msgid "Could not remove the trigger"
+msgstr "No se pudo guardar el preajuste."
 
 #, fuzzy
 msgid "Could not remove this login"
@@ -3172,6 +3235,10 @@ msgid "Could not save the skill."
 msgstr "No se pudo restaurar la habilidad."
 
 #, fuzzy
+msgid "Could not save the trigger"
+msgstr "No se pudo guardar el preajuste."
+
+#, fuzzy
 msgid "Could not save web search."
 msgstr "No se pudo guardar el preajuste."
 
@@ -3230,6 +3297,10 @@ msgstr "No se pudo iniciar el inicio de sesión."
 #, fuzzy
 msgid "Could not start the test"
 msgstr "No se pudo iniciar la prueba"
+
+#, fuzzy
+msgid "Could not switch the trigger"
+msgstr "No se pudo guardar el preajuste."
 
 #, fuzzy
 msgid "Could not switch to local transcription."
@@ -3595,6 +3666,14 @@ msgstr "Crear agente"
 #, fuzzy
 msgid "Created record"
 msgstr "Registro creado"
+
+#, fuzzy
+msgid "Created switched off when you publish the flow"
+msgstr "Este agente aún no tiene versiones publicadas."
+
+#, fuzzy
+msgid "Created, switched off"
+msgstr "Preajuste guardado"
 
 #, fuzzy
 msgid "Creating…"
@@ -4992,6 +5071,9 @@ msgstr "Visto por primera vez"
 msgid "fits"
 msgstr "encaja"
 
+msgid "Fixed values"
+msgstr ""
+
 #, fuzzy
 msgid "Floor 1 · Live operations"
 msgstr "Planta 1 · Operaciones en vivo"
@@ -5003,6 +5085,10 @@ msgstr "Flujos"
 #, fuzzy
 msgid "Flow archived"
 msgstr "Flujo archivado"
+
+#, fuzzy
+msgid "Flow finished"
+msgstr "Flujos"
 
 #, fuzzy
 msgid "Flow id"
@@ -5151,6 +5237,10 @@ msgid "from the department"
 msgstr "del departamento"
 
 #, fuzzy
+msgid "From the event"
+msgstr "del departamento"
+
+#, fuzzy
 msgid "from the starting point"
 msgstr "de su inicio de sesión"
 
@@ -5203,6 +5293,9 @@ msgstr "Generar"
 #, fuzzy
 msgid "Generating…"
 msgstr "Generando…"
+
+msgid "Get a URL with New URL"
+msgstr ""
 
 msgid "Get codes by email"
 msgstr ""
@@ -5373,6 +5466,10 @@ msgstr "Límite estricto superado"
 #, fuzzy
 msgid "Hard limit exceeded — new tasks are paused."
 msgstr "Límite estricto superado: las tareas nuevas están en pausa."
+
+#, fuzzy
+msgid "Has not started a run yet"
+msgstr "Aún no hay uso registrado."
 
 #, fuzzy
 msgid "Header"
@@ -5878,6 +5975,10 @@ msgstr "Última ejecución"
 msgid "Last skipped {time}: {reason}"
 msgstr "{n} omitidos: {reasons}"
 
+#, fuzzy
+msgid "Last skipped: "
+msgstr "Detener"
+
 msgid "Last success {time}."
 msgstr ""
 
@@ -6007,6 +6108,10 @@ msgstr ""
 
 msgid "Listening"
 msgstr ""
+
+#, fuzzy
+msgid "Listening agent"
+msgstr "Agentes activos"
 
 #, fuzzy
 msgid "Live"
@@ -6282,6 +6387,10 @@ msgstr "manual"
 #, fuzzy
 msgid "manual sync"
 msgstr "manual"
+
+#, fuzzy
+msgid "Map a field"
+msgstr "Empezar desde"
 
 #, fuzzy
 msgid "Map each complexity tier to an existing model config. At least one is required."
@@ -6793,6 +6902,10 @@ msgid "New trigger"
 msgstr "Quitar proveedor"
 
 #, fuzzy
+msgid "New URL"
+msgstr "URL del token"
+
+#, fuzzy
 msgid "New user"
 msgstr "Usuario nuevo"
 
@@ -6905,6 +7018,10 @@ msgstr "Nada coincide con eso."
 #, fuzzy
 msgid "No budget — nothing is refused for its size"
 msgstr "Sin presupuesto: no se rechaza nada por su tamaño"
+
+#, fuzzy
+msgid "No capa offers an event yet."
+msgstr "Aún no hay departamentos."
 
 #, fuzzy
 msgid "No Capas installed yet."
@@ -7393,6 +7510,9 @@ msgstr "Esta función no está disponible para tu organización."
 msgid "None of the selected parts can be created."
 msgstr ""
 
+msgid "None of this flow's agents has a login for this capa. Give one of them a login for its tools first."
+msgstr ""
+
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
@@ -7426,6 +7546,10 @@ msgstr "No conectado"
 #, fuzzy
 msgid "Not connected"
 msgstr "No conectado"
+
+#, fuzzy
+msgid "Not created"
+msgstr "No activado"
 
 #, fuzzy
 msgid "Not delivered: this run now acts for someone else"
@@ -7775,6 +7899,10 @@ msgstr "Solo para mí"
 
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr ""
+
+#, fuzzy
+msgid "Only if (optional)"
+msgstr "(opcional)"
 
 #, fuzzy
 msgid "Only if: {condition}"
@@ -8184,6 +8312,14 @@ msgstr "En pausa"
 msgid "Paused by a person."
 msgstr "agente sin asignar"
 
+#, fuzzy
+msgid "Paused flow triggers"
+msgstr "Quitar proveedor"
+
+#, fuzzy
+msgid "Paused: "
+msgstr "En pausa"
+
 msgid "Paused: the agent is paused, its budget is used up"
 msgstr ""
 
@@ -8420,6 +8556,9 @@ msgstr "Falló la configuración del plugin."
 msgid "Point at"
 msgstr ""
 
+msgid "POST JSON to it; the body arrives as {{event.…}}. Send an Idempotency-Key header so a retry starts no second run."
+msgstr ""
+
 #, fuzzy
 msgid "Preference router"
 msgstr "Enrutador por preferencias"
@@ -8594,6 +8733,9 @@ msgid "Publish gate"
 msgstr "Publicado"
 
 msgid "Publish the agent before running a batch"
+msgstr ""
+
+msgid "Publish the flow first: triggers start its published version."
 msgstr ""
 
 #, fuzzy
@@ -10431,6 +10573,10 @@ msgid "Start after any of them"
 msgstr "Empezar desde"
 
 #, fuzzy
+msgid "Start data"
+msgstr "Empezar desde"
+
+#, fuzzy
 msgid "Start data field"
 msgstr "Empezar desde"
 
@@ -10449,6 +10595,9 @@ msgstr "Compartido con el equipo"
 msgid "Start without trying"
 msgstr ""
 
+msgid "Started by a trigger that was removed since"
+msgstr ""
+
 #, fuzzy
 msgid "Started by hand"
 msgstr "Iniciado a mano"
@@ -10462,11 +10611,12 @@ msgid "Starting…"
 msgstr "Definiendo…"
 
 #, fuzzy
-msgid "Starts after"
+msgid "Starts"
 msgstr "Empezar desde"
 
-msgid "Starts by hand or through the API"
-msgstr ""
+#, fuzzy
+msgid "Starts after"
+msgstr "Empezar desde"
 
 #, fuzzy
 msgid "State"
@@ -10647,6 +10797,9 @@ msgstr "Cambiar diseño"
 msgid "Switch chat"
 msgstr "Cambiar de chat"
 
+msgid "Switch it on under Starts."
+msgstr ""
+
 #, fuzzy
 msgid "Switch layout"
 msgstr "Cambiar diseño"
@@ -10658,6 +10811,9 @@ msgstr "¿Cambiar el diseño?"
 #, fuzzy
 msgid "Switch schedule off"
 msgstr "Cambiar diseño"
+
+msgid "Switch them on under Starts."
+msgstr ""
 
 #, fuzzy
 msgid "Switch to dark mode"
@@ -11240,6 +11396,16 @@ msgstr "El modelo de embeddings usado para las consultas debe ser de la misma fa
 msgid "The endpoints are saved."
 msgstr "Los endpoints están guardados."
 
+#, fuzzy
+msgid "the event"
+msgstr "otro agente"
+
+msgid "The event arrives as {{event.…}}. Put parts of it into start fields, or set fixed values."
+msgstr ""
+
+msgid "The event is read through this agent's login for the capa."
+msgstr ""
+
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
 
@@ -11287,6 +11453,9 @@ msgid "The file has no header row."
 msgstr "No se pudo hacer la llamada."
 
 msgid "The file is larger than 5 MB."
+msgstr ""
+
+msgid "The finished run's result arrives as {{event.…}}."
 msgstr ""
 
 #, fuzzy
@@ -12493,6 +12662,14 @@ msgid "Trigger conditions"
 msgstr "Conexiones"
 
 #, fuzzy
+msgid "Trigger kind"
+msgstr "Preajuste guardado"
+
+#, fuzzy
+msgid "Trigger name"
+msgstr "Preajuste guardado"
+
+#, fuzzy
 msgid "Trigger removed"
 msgstr "Fuente quitada"
 
@@ -13161,6 +13338,10 @@ msgstr "Webhook"
 msgid "Webhook removed"
 msgstr "Webhook quitado"
 
+#, fuzzy
+msgid "Webhook URL"
+msgstr "Webhook"
+
 msgid "Webhook, with a new address"
 msgstr ""
 
@@ -13268,6 +13449,14 @@ msgstr "¿Qué debe hacer este agente? Se envía con cada ejecución."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "¿Qué debe hacer este agente? Esto se convierte en sus instrucciones permanentes; puedes afinarlas después en la página del propio agente."
 
+#, fuzzy
+msgid "What starts the flow?"
+msgstr "¿Qué puedo hacer?"
+
+#, fuzzy
+msgid "What starts this flow"
+msgstr "Para qué sirve este rol"
+
 msgid "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts."
 msgstr ""
 
@@ -13303,6 +13492,10 @@ msgstr "Cuándo funciona"
 
 #, fuzzy
 msgid "When it works, then go live."
+msgstr "Cuándo funciona"
+
+#, fuzzy
+msgid "When its webhook is called"
 msgstr "Cuándo funciona"
 
 #, fuzzy
@@ -13381,6 +13574,9 @@ msgid "Why this change, for whoever reads the history"
 msgstr "Por qué este cambio, para quien lea el historial"
 
 msgid "Why:"
+msgstr ""
+
+msgid "Will be created switched off; switch them on in the editor after publishing."
 msgstr ""
 
 #, fuzzy
@@ -13596,6 +13792,9 @@ msgstr "No tienes acceso al chat de Copilot."
 #, fuzzy
 msgid "You don't have permission to view this content."
 msgstr "No tienes permiso para ver este contenido."
+
+msgid "You get a secret URL; anyone who has it can start the flow. It is shown once."
+msgstr ""
 
 #, fuzzy
 msgid "You have no access to this Copilot draft."

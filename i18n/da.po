@@ -22,6 +22,9 @@ msgstr ""
 msgid " (opens in a new tab)"
 msgstr ""
 
+msgid " and "
+msgstr ""
+
 msgid " of "
 msgstr " af "
 
@@ -297,6 +300,11 @@ msgstr "Tilføj plads"
 msgid "1 to 10; later stages can read them"
 msgstr ""
 
+#, fuzzy
+#| msgid "Preset saved"
+msgid "1 trigger created, switched off"
+msgstr "Preset gemt"
+
 msgid "1 unpublished change"
 msgstr ""
 
@@ -464,6 +472,9 @@ msgstr ""
 msgid "A seat is granted per department by an administrator and takes effect on your next request — no new sign-in."
 msgstr "En plads tildeles pr. afdeling af en administrator og gælder fra Deres næste forespørgsel — uden nyt login."
 
+msgid "A secret URL"
+msgstr ""
+
 #, fuzzy
 #| msgid "This runtime is no longer available."
 msgid "A skill is no longer available."
@@ -500,6 +511,11 @@ msgstr "Afdelingspladser"
 
 msgid "A transcription is already running. Try again in a moment."
 msgstr ""
+
+#, fuzzy
+#| msgid "Remove provider"
+msgid "A trigger"
+msgstr "Fjern udbyder"
 
 msgid "A trigger is switched off until its settings are complete"
 msgstr ""
@@ -628,6 +644,11 @@ msgid "Add"
 msgstr "Tilføj"
 
 #, fuzzy
+#| msgid "Add model"
+msgid "Add a fixed value"
+msgstr "Tilføj model"
+
+#, fuzzy
 #| msgid "Add limit"
 msgid "Add a limit for…"
 msgstr "Tilføj limit"
@@ -728,6 +749,11 @@ msgstr "Gå til mit arbejde"
 
 msgid "Add tool"
 msgstr "Tilføj tool"
+
+#, fuzzy
+#| msgid "Add another provider"
+msgid "Add trigger"
+msgstr "Tilføj endnu en udbyder"
 
 msgid "Add widget"
 msgstr "Tilføj widget"
@@ -1101,6 +1127,11 @@ msgstr "Beløb (USD)"
 msgid "An admin has to install this template."
 msgstr "Bed en administrator om at installere eller aktivere nye Capas."
 
+#, fuzzy
+#| msgid "Rename agent"
+msgid "an agent"
+msgstr "Omdøb agent"
+
 msgid "An agent can have at most 50 test cases."
 msgstr ""
 
@@ -1172,6 +1203,11 @@ msgstr "Forbindelse"
 msgid "another department"
 msgstr "fra afdelingen"
 
+#, fuzzy
+#| msgid "Archive file"
+msgid "another flow"
+msgstr "Arkivfil"
+
 msgid "Another rule now covers this action."
 msgstr ""
 
@@ -1238,6 +1274,11 @@ msgstr "Ændr"
 #| msgid "MCP Connections"
 msgid "Any connection"
 msgstr "MCP-forbindelser"
+
+#, fuzzy
+#| msgid "Sending…"
+msgid "Any ending"
+msgstr "Sender…"
 
 msgid "Any of them"
 msgstr ""
@@ -1845,6 +1886,9 @@ msgstr "Pr. agent"
 msgid "By Department"
 msgstr "Pr. afdeling"
 
+msgid "By hand or through the API, and by the triggers below. Each starts the flow as the person who set it up."
+msgstr ""
+
 msgid "By provider"
 msgstr "Efter udbyder"
 
@@ -1927,6 +1971,11 @@ msgstr ""
 #| msgid "Capas"
 msgid "Capa"
 msgstr "Capas"
+
+#, fuzzy
+#| msgid "Capa name"
+msgid "Capa event"
+msgstr "Capa-navn"
 
 msgid "Capa exported"
 msgstr "Capa eksporteret"
@@ -2144,6 +2193,9 @@ msgstr ""
 #| msgid "Delete department"
 msgid "Checked oc8 and the plan"
 msgstr "Slet afdeling"
+
+msgid "Checked on the finished flow's data, as a stage's condition."
+msgstr ""
 
 #, fuzzy
 #| msgid "Could not save budget"
@@ -2388,6 +2440,11 @@ msgstr "Gennemfør disse live-tjek, før du inviterer pilotbrugere."
 #| msgid "Components"
 msgid "Completed"
 msgstr "Komponenter"
+
+#, fuzzy
+#| msgid "Import failed"
+msgid "Completed or failed"
+msgstr "Import mislykkedes"
 
 msgid "Complexity router — picks among the tier models you configure (fast / balanced / strong)."
 msgstr ""
@@ -2704,6 +2761,9 @@ msgstr "Kopiér"
 msgid "Copy organisation ID"
 msgstr "Organisation"
 
+msgid "Copy the URL now: it is shown only once."
+msgstr ""
+
 msgid "Copy this key now — it will not be shown again."
 msgstr "Kopiér denne nøgle nu — den vises ikke igen."
 
@@ -2738,6 +2798,11 @@ msgstr "Kunne ikke tilføje plads."
 
 msgid "Could not add source."
 msgstr "Kunne ikke tilføje kilde."
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Could not add the trigger"
+msgstr "Kunne ikke gemme preset."
 
 #, fuzzy
 #| msgid "Could not update seat."
@@ -2917,6 +2982,11 @@ msgstr "Kunne ikke indlæse denne afdelings eksisterende tools, så det er ikke 
 msgid "Could not load this department's tools, so guardrails can't be edited safely here."
 msgstr "Kunne ikke indlæse denne afdelings tools, så guardrails kan ikke redigeres sikkert her."
 
+#, fuzzy
+#| msgid "Could not save changes."
+msgid "Could not make a new URL"
+msgstr "Kunne ikke gemme ændringer."
+
 msgid "Could not read that source"
 msgstr "Kunne ikke læse kilden"
 
@@ -2958,6 +3028,11 @@ msgstr "Kunne ikke fjerne plads."
 #| msgid "Could not remove seat."
 msgid "Could not remove the passkey."
 msgstr "Kunne ikke fjerne plads."
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Could not remove the trigger"
+msgstr "Kunne ikke gemme preset."
 
 #, fuzzy
 #| msgid "Could not remove source."
@@ -3060,6 +3135,11 @@ msgstr "Kunne ikke gendanne skillen."
 
 #, fuzzy
 #| msgid "Could not save the preset."
+msgid "Could not save the trigger"
+msgstr "Kunne ikke gemme preset."
+
+#, fuzzy
+#| msgid "Could not save the preset."
 msgid "Could not save web search."
 msgstr "Kunne ikke gemme preset."
 
@@ -3116,6 +3196,11 @@ msgstr "Kunne ikke starte login."
 #| msgid "Could not run the test"
 msgid "Could not start the test"
 msgstr "Kunne ikke køre testen"
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Could not switch the trigger"
+msgstr "Kunne ikke gemme preset."
 
 #, fuzzy
 #| msgid "Two-factor authentication"
@@ -3484,6 +3569,16 @@ msgstr "Opret agent"
 #| msgid "Create role"
 msgid "Created record"
 msgstr "Opret rolle"
+
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "Created switched off when you publish the flow"
+msgstr "Denne agent har endnu ikke produceret nogen filer."
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Created, switched off"
+msgstr "Preset gemt"
 
 msgid "Creating…"
 msgstr "Opretter…"
@@ -4784,6 +4879,9 @@ msgstr "Først set"
 msgid "fits"
 msgstr "passer"
 
+msgid "Fixed values"
+msgstr ""
+
 msgid "Floor 1 · Live operations"
 msgstr "Etage 1 · Live-drift"
 
@@ -4796,6 +4894,11 @@ msgstr "Flows"
 #| msgid "Show archived"
 msgid "Flow archived"
 msgstr "Vis arkiverede"
+
+#, fuzzy
+#| msgid "Flows"
+msgid "Flow finished"
+msgstr "Flows"
 
 #, fuzzy
 #| msgid "Flows"
@@ -4944,6 +5047,11 @@ msgid "from the department"
 msgstr "fra afdelingen"
 
 #, fuzzy
+#| msgid "from the department"
+msgid "From the event"
+msgstr "fra afdelingen"
+
+#, fuzzy
 #| msgid "from their sign-in"
 msgid "from the starting point"
 msgstr "fra deres login"
@@ -4994,6 +5102,9 @@ msgstr "Generér"
 
 msgid "Generating…"
 msgstr "Genererer…"
+
+msgid "Get a URL with New URL"
+msgstr ""
 
 msgid "Get codes by email"
 msgstr ""
@@ -5155,6 +5266,11 @@ msgstr "Hård limit overskredet"
 
 msgid "Hard limit exceeded — new tasks are paused."
 msgstr "Hård limit overskredet — nye opgaver er sat på pause."
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "Has not started a run yet"
+msgstr "Endnu intet forbrug registreret."
 
 msgid "Header"
 msgstr ""
@@ -5613,6 +5729,11 @@ msgstr "Sidste kørsel"
 msgid "Last skipped {time}: {reason}"
 msgstr ""
 
+#, fuzzy
+#| msgid "Stop"
+msgid "Last skipped: "
+msgstr "Stop"
+
 msgid "Last success {time}."
 msgstr ""
 
@@ -5728,6 +5849,11 @@ msgstr ""
 
 msgid "Listening"
 msgstr ""
+
+#, fuzzy
+#| msgid "Active agents"
+msgid "Listening agent"
+msgstr "Aktive agenter"
 
 msgid "Live"
 msgstr "Live"
@@ -5974,6 +6100,11 @@ msgstr "Indtast manuelt"
 #| msgid "Enter manually"
 msgid "manual sync"
 msgstr "Indtast manuelt"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Map a field"
+msgstr "Skabelon"
 
 msgid "Map each complexity tier to an existing model config. At least one is required."
 msgstr ""
@@ -6459,6 +6590,11 @@ msgstr "Ny opgave"
 msgid "New trigger"
 msgstr "Fjern udbyder"
 
+#, fuzzy
+#| msgid "Tokens"
+msgid "New URL"
+msgstr "Tokens"
+
 msgid "New user"
 msgstr "Ny bruger"
 
@@ -6575,6 +6711,11 @@ msgstr "Endnu ingen afdelinger."
 
 msgid "No budget — nothing is refused for its size"
 msgstr "Intet budget — intet afvises på grund af størrelsen"
+
+#, fuzzy
+#| msgid "No departments yet."
+msgid "No capa offers an event yet."
+msgstr "Endnu ingen afdelinger."
 
 msgid "No Capas installed yet."
 msgstr "Endnu ingen Capas installeret."
@@ -7046,6 +7187,9 @@ msgstr "Administrér brugerroller for Deres organisation."
 msgid "None of the selected parts can be created."
 msgstr ""
 
+msgid "None of this flow's agents has a login for this capa. Give one of them a login for its tools first."
+msgstr ""
+
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
@@ -7084,6 +7228,11 @@ msgstr "Forbundet"
 #| msgid "Connected"
 msgid "Not connected"
 msgstr "Forbundet"
+
+#, fuzzy
+#| msgid "Not enabled"
+msgid "Not created"
+msgstr "Ikke aktiveret"
 
 msgid "Not delivered: this run now acts for someone else"
 msgstr ""
@@ -7420,6 +7569,11 @@ msgstr "Kun for mig"
 
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr ""
+
+#, fuzzy
+#| msgid "(optional)"
+msgid "Only if (optional)"
+msgstr "(valgfri)"
 
 #, fuzzy
 #| msgid "Only for me"
@@ -7833,6 +7987,16 @@ msgstr "pauset"
 msgid "Paused by a person."
 msgstr "utildelt agent"
 
+#, fuzzy
+#| msgid "Remove provider"
+msgid "Paused flow triggers"
+msgstr "Fjern udbyder"
+
+#, fuzzy
+#| msgid "paused"
+msgid "Paused: "
+msgstr "pauset"
+
 msgid "Paused: the agent is paused, its budget is used up"
 msgstr ""
 
@@ -8061,6 +8225,9 @@ msgstr "Plugin-opsætning mislykkedes."
 msgid "Point at"
 msgstr ""
 
+msgid "POST JSON to it; the body arrives as {{event.…}}. Send an Idempotency-Key header so a retry starts no second run."
+msgstr ""
+
 msgid "Preference router"
 msgstr ""
 
@@ -8222,6 +8389,9 @@ msgid "Publish gate"
 msgstr ""
 
 msgid "Publish the agent before running a batch"
+msgstr ""
+
+msgid "Publish the flow first: triggers start its published version."
 msgstr ""
 
 msgid "Published"
@@ -9983,6 +10153,11 @@ msgstr "Skabelon"
 
 #, fuzzy
 #| msgid "Start from"
+msgid "Start data"
+msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Start from"
 msgid "Start data field"
 msgstr "Skabelon"
 
@@ -10002,6 +10177,9 @@ msgstr "Delt med teamet"
 msgid "Start without trying"
 msgstr ""
 
+msgid "Started by a trigger that was removed since"
+msgstr ""
+
 #, fuzzy
 #| msgid "Start chat"
 msgid "Started by hand"
@@ -10019,11 +10197,13 @@ msgstr "Indstiller…"
 
 #, fuzzy
 #| msgid "Start from"
-msgid "Starts after"
+msgid "Starts"
 msgstr "Skabelon"
 
-msgid "Starts by hand or through the API"
-msgstr ""
+#, fuzzy
+#| msgid "Start from"
+msgid "Starts after"
+msgstr "Skabelon"
 
 #, fuzzy
 #| msgid "Status"
@@ -10204,6 +10384,9 @@ msgstr "Skift layout"
 msgid "Switch chat"
 msgstr "Skift layout"
 
+msgid "Switch it on under Starts."
+msgstr ""
+
 msgid "Switch layout"
 msgstr "Skift layout"
 
@@ -10214,6 +10397,9 @@ msgstr "Skift layout?"
 #| msgid "Switch layout"
 msgid "Switch schedule off"
 msgstr "Skift layout"
+
+msgid "Switch them on under Starts."
+msgstr ""
 
 msgid "Switch to dark mode"
 msgstr "Skift til mørk tilstand"
@@ -10767,6 +10953,17 @@ msgstr ""
 msgid "The endpoints are saved."
 msgstr ""
 
+#, fuzzy
+#| msgid "Cost per agent"
+msgid "the event"
+msgstr "Omkostninger pr. agent"
+
+msgid "The event arrives as {{event.…}}. Put parts of it into start fields, or set fixed values."
+msgstr ""
+
+msgid "The event is read through this agent's login for the capa."
+msgstr ""
+
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
 
@@ -10821,6 +11018,9 @@ msgid "The file has no header row."
 msgstr "Rollelisten kunne ikke indlæses."
 
 msgid "The file is larger than 5 MB."
+msgstr ""
+
+msgid "The finished run's result arrives as {{event.…}}."
 msgstr ""
 
 #, fuzzy
@@ -11977,6 +12177,16 @@ msgid "Trigger conditions"
 msgstr "Forbindelse"
 
 #, fuzzy
+#| msgid "Preset saved"
+msgid "Trigger kind"
+msgstr "Preset gemt"
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Trigger name"
+msgstr "Preset gemt"
+
+#, fuzzy
 #| msgid "Source removed"
 msgid "Trigger removed"
 msgstr "Kilde fjernet"
@@ -12646,6 +12856,11 @@ msgstr "Webhook"
 msgid "Webhook removed"
 msgstr "Webhook fjernet"
 
+#, fuzzy
+#| msgid "Webhook"
+msgid "Webhook URL"
+msgstr "Webhook"
+
 msgid "Webhook, with a new address"
 msgstr ""
 
@@ -12743,6 +12958,16 @@ msgstr "Hvad skal denne agent gøre? Sendes med hver kørsel."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Hvad skal denne agent gøre? Dette bliver dens faste instruktioner — du kan forfine dem senere på agentens egen side."
 
+#, fuzzy
+#| msgid "What may I do?"
+msgid "What starts the flow?"
+msgstr "Hvad må jeg?"
+
+#, fuzzy
+#| msgid "What this role is for"
+msgid "What starts this flow"
+msgstr "Hvad denne rolle er til"
+
 msgid "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts."
 msgstr ""
 
@@ -12780,6 +13005,11 @@ msgstr "Åbn mit arbejde"
 #, fuzzy
 #| msgid "Open my work"
 msgid "When it works, then go live."
+msgstr "Åbn mit arbejde"
+
+#, fuzzy
+#| msgid "Open my work"
+msgid "When its webhook is called"
 msgstr "Åbn mit arbejde"
 
 #, fuzzy
@@ -12855,6 +13085,9 @@ msgid "Why this change, for whoever reads the history"
 msgstr ""
 
 msgid "Why:"
+msgstr ""
+
+msgid "Will be created switched off; switch them on in the editor after publishing."
 msgstr ""
 
 #, fuzzy
@@ -13065,6 +13298,9 @@ msgstr "Du har ikke adgang til Copilot-chat."
 
 msgid "You don't have permission to view this content."
 msgstr "De har ikke tilladelse til at se dette indhold."
+
+msgid "You get a secret URL; anyone who has it can start the flow. It is shown once."
+msgstr ""
 
 #, fuzzy
 #| msgid "You don't have access to Copilot chat."
