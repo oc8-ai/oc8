@@ -40,7 +40,11 @@ _MEDIA_HOST_SUFFIXES = ("fbsbx.com", "fbcdn.net", "whatsapp.net")
 #: into a Graph API path.
 _MEDIA_ID = re.compile(r"[0-9A-Za-z_-]{1,128}")
 #: A phone number id or WABA id from the environment: digits only.
-_GRAPH_ID = re.compile(r"[0-9]{1,32}")
+GRAPH_ID = re.compile(r"[0-9]{1,32}")
+#: A customer's WhatsApp number (`wa_id`): E.164 digits, no '+'.
+WA_ID = re.compile(r"[1-9][0-9]{6,14}")
+#: What the connection test reads of the login's phone number.
+PHONE_NUMBER_FIELDS = "display_phone_number,verified_name,quality_rating"
 #: The template list is read page by page, by cursor, up to this many pages.
 _TEMPLATE_PAGES = 10
 _TEMPLATE_PAGE_SIZE = 100
@@ -184,7 +188,7 @@ class Client:
         return {"Authorization": f"Bearer {self._token}"}
 
     def _graph_id(self, value: str) -> str:
-        if not _GRAPH_ID.fullmatch(value):
+        if not GRAPH_ID.fullmatch(value):
             raise fail("auth")
         return value
 
@@ -214,6 +218,12 @@ class Client:
         """`POST /{phone_number_id}/messages`: a message, reaction or read receipt."""
         pnid = self._graph_id(self._phone_number_id)
         return await self._request("POST", f"{API}/{pnid}/messages", json=dict(payload))
+
+    async def phone_number(self) -> dict[str, Any]:
+        """`GET /{phone_number_id}`: the number's display form, verified name
+        and quality rating. Reads only; the connection test's one call."""
+        pnid = self._graph_id(self._phone_number_id)
+        return await self._request("GET", f"{API}/{pnid}", params={"fields": PHONE_NUMBER_FIELDS})
 
     async def upload_media(self, data: bytes, mime: str, name: str) -> str:
         """Upload `data` for sending; returns Meta's media id."""

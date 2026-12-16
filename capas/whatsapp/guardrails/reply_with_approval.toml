@@ -1,0 +1,14 @@
+# The default: reading is free, marking a message read is free, and
+# everything a customer would see -- a message, a template, a reaction --
+# waits for a person to approve it. The approval card shows the tool's
+# arguments: the customer's number and the exact text.
+kind = "preset"
+connection = "primary"
+key = "reply_with_approval"
+label = "Approval before replying"
+summary = "Reads freely. Every message, template and reaction to a customer needs a person's approval first."
+recommended = true
+read = true
+modify = true
+approval_actions = ["whatsapp_send_message", "whatsapp_send_template", "whatsapp_react"]
+approval_eur = ""

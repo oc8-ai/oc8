@@ -44,12 +44,22 @@ def _import_capa() -> dict[str, ModuleType]:
     _evict()
     sys.path.insert(0, str(PLUGIN_ROOT))
     try:
+        import credential
+        import events.source as source
         from mcp_bridge import __main__ as bridge
         from mcp_bridge import client, tools
     finally:
         sys.path.remove(str(PLUGIN_ROOT))
         _evict()
-    return {"client": client, "tools": tools, "bridge": bridge}
+    return {
+        "client": client,
+        "tools": tools,
+        "bridge": bridge,
+        "source": source,
+        "credential": credential,
+        # The copy the core-process modules load by file path.
+        "core_client": source.client,
+    }
 
 
 _CAPA = _import_capa()
@@ -68,6 +78,23 @@ def wa_tools() -> ModuleType:
 @pytest.fixture
 def wa_bridge() -> ModuleType:
     return _CAPA["bridge"]
+
+
+@pytest.fixture
+def wa_source() -> ModuleType:
+    return _CAPA["source"]
+
+
+@pytest.fixture
+def wa_credential() -> ModuleType:
+    return _CAPA["credential"]
+
+
+@pytest.fixture
+def wa_core_client() -> ModuleType:
+    """`mcp_bridge/client.py` as the event source and the connection test
+    load it, by file path under a name of its own."""
+    return _CAPA["core_client"]
 
 
 Responder = Callable[[httpx.Request], httpx.Response]

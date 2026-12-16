@@ -1,0 +1,10 @@
+kind = "preset"
+connection = "primary"
+key = "read_only"
+label = "Read only"
+summary = "Can list the message templates and fetch files customers sent, but sends, reacts and marks nothing."
+recommended = false
+read = true
+modify = false
+approval_actions = []
+approval_eur = ""
