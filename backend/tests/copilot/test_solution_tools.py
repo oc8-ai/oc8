@@ -157,14 +157,21 @@ def test_the_mission_has_a_solutions_section() -> None:
         "check_flow",
         "for_each",
         "5000",
+        "trigger",
     ):
         assert needle in _MISSION, needle
+    assert "flow's triggers" in _MISSION
 
 
 def test_the_propose_solution_description_explains_refs_and_limits() -> None:
     text = CONTROL_TOOL_SCHEMAS["propose_solution"].description
     for needle in ("new:<key>", "newdept:<key>", "30 stages", "10 new agents", "agentChanges"):
         assert needle in text, needle
+    flow = CONTROL_TOOL_SCHEMAS["propose_solution"].parameters["properties"]["flow"]
+    assert "triggers" in flow["properties"]
+    assert "switched off" in flow["properties"]["triggers"]["description"]
+    sections = CONTROL_TOOL_SCHEMAS["solution_options"].parameters["properties"]["section"]
+    assert "triggers" in sections["enum"]
 
 
 # -- Dispatch --------------------------------------------------------------------
@@ -594,6 +601,52 @@ async def test_solution_options_lists_flows_and_shows_one_flows_current_spec(
         )
         hidden = await _call(db, office, run, task, "solution_options", section="flows")
         assert str(flow.id) not in hidden.output, "flows need flow:view"
+
+
+@pytest.mark.asyncio
+async def test_solution_options_lists_trigger_kinds_events_and_sources(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        agent = await _agent(db, office, "Preisprüfer", office.department_id)
+        flow = m.Flow(tenant_id=tenant, name="Angebote")
+        db.add(flow)
+        await db.flush()
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        listing = await _call(db, office, run, task, "solution_options", section="triggers")
+        out = listing.output
+        assert not out.startswith("ERROR"), out
+        for needle in ("cron", "webhook", "agent_run.finished", "flow_run.finished", "off"):
+            assert needle in out, needle
+        assert "signal.received" not in out
+        line = next(row for row in out.splitlines() if str(agent.id) in row)
+        assert "Preisprüfer" in line
+        assert str(flow.id) in out
+        assert '<solution_options nonce="' in out, "tenant data is fenced"
+
+        run, task = await copilot_run(
+            db, office, seat=office.employee, role="member", chat_mode="agent"
+        )
+        hidden = await _call(db, office, run, task, "solution_options", section="triggers")
+        assert str(flow.id) not in hidden.output, "flows need flow:view"
+
+
+@pytest.mark.asyncio
+async def test_propose_solution_names_the_triggers_that_cannot_be_created(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        run, task = await copilot_run(db, office, chat_mode="agent")
+        solution = one_agent_solution(office)
+        solution["flow"]["triggers"] = [{"kind": "cron", "cronExpression": "nie"}]
+        outcome = await _call(db, office, run, task, "propose_solution", **solution)
+        assert not outcome.output.startswith("ERROR"), outcome.output
+        assert "trigger 1 cannot be created" in outcome.output
+        assert "switched off" in outcome.output
 
 
 @pytest.mark.asyncio

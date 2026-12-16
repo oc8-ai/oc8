@@ -41,6 +41,8 @@ from oc8.copilot.builder_tools import (
     render_options,
     render_overview,
 )
+from oc8.copilot.models import CopilotProposal
+from oc8.copilot.solution_triggers import TRIGGER_REFUSALS_KEY
 from oc8.copilot.solutions import (
     MAX_FLOW_STAGES,
     MAX_PAYLOAD_BYTES,
@@ -59,9 +61,10 @@ TAG: Final = "solution_options"
 OVERVIEW: Final = "overview"
 AGENTS: Final = "agents"
 FLOWS: Final = "flows"
+TRIGGERS: Final = "triggers"
 #: builder_options' own sections, answered by it.
 BUILDER_SECTIONS: Final = ("tools", "dashboards")
-SECTIONS: Final = (OVERVIEW, AGENTS, FLOWS, *BUILDER_SECTIONS)
+SECTIONS: Final = (OVERVIEW, AGENTS, FLOWS, TRIGGERS, *BUILDER_SECTIONS)
 
 #: How many handoff types the overview names.
 _HANDOFF_TYPES_SHOWN: Final = 30
@@ -75,7 +78,7 @@ _SOLUTION_HEAD: Final = (
     "newdept:<key> by its agents; a new agent is an agents part, named "
     "new:<key> in a flow. Sections: agents (existing agents, their skills and "
     "whether the person may start them), flows (existing flows; flowId shows "
-    "one's current spec)."
+    "one's current spec), triggers (what may start a flow)."
 )
 
 #: Losing the open-proposal race to a concurrent call is not the model's fault.
@@ -129,6 +132,10 @@ async def solution_options_text(
     query = one_line(query, 80) if query else ""
     if section == AGENTS:
         return await _agents_text(db, actor=actor, authority=authority, query=query, budget=budget)
+    if section == TRIGGERS:
+        return await _triggers_text(
+            db, tenant_id=tenant_id, actor=actor, authority=authority, query=query, budget=budget
+        )
     if section == FLOWS:
         if flow_id is not None:
             return await _flow_text(
@@ -305,6 +312,99 @@ async def _flow_text(
     )
 
 
+_TRIGGER_KINDS: Final = (
+    "A flow part's triggers[] say what starts the flow. Each is created switched "
+    "off: the person switches it on in the flow editor (Starts) after publishing. "
+    "Kinds (fields as the flow trigger API takes them):",
+    "- cron: cronExpression (5 fields), timezone (IANA; the organisation's when left out)",
+    "- webhook: a secret URL the person gets in the editor (New URL)",
+    "- event: eventSource and eventType of a capa event below; agentId is the "
+    "listening agent, one the flow runs (its id or new:<key>); eventConfig its settings",
+    "- agent_run.finished: eventConfig {source_agent_id: an agent below or new:<key>, "
+    "outcome: completed | failed | any}",
+    "- flow_run.finished: eventConfig {source_flow_id: a flow below, never the flow "
+    "itself, status: completed | failed | rejected | any, condition: '$.path op literal'}",
+    "Any trigger may take name and startData {map: {field: '$.event.<path>'}, "
+    "fixed: {field: value}}: the start data the flow gets.",
+)
+
+
+async def _triggers_text(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor: AgentActor,
+    authority: Authority,
+    query: str,
+    budget: int,
+) -> str:
+    """What may start a flow: the trigger kinds, the capa events of this
+    organisation (`GET /trigger-events`' catalogue), the agents whose finished
+    runs the member may read (`run:view` reach, as saving checks) and, for who
+    may see flows, the flows."""
+    from oc8.agents.repo import run_reach, run_reachable_agent_ids
+    from oc8.authz.permissions import RUN, VIEW, perm
+    from oc8.automation import catalogue
+
+    events = []
+    for event in await catalogue.list_installed_automation_events(db):
+        if event.source == "core":
+            continue
+        if not matches_query(query, event.type, event.label, event.source):
+            continue
+        settings = ", ".join(one_line(f.key, 40) for f in event.config) or "-"
+        how = "polled" if event.polled else "pushed" if event.pushed else "event"
+        events.append(
+            f"- {one_line(event.source, 60)} | {one_line(event.type, 80)} | "
+            f"{one_line(event.label, 80)} | {how} | settings: {settings}"
+        )
+    reach = await run_reach(db, authority=authority, scope=actor.scope, permission=perm(RUN, VIEW))
+    rows = (
+        await db.execute(
+            select(m.Agent.id, m.Agent.name)
+            .where(
+                m.Agent.tenant_id == tenant_id,
+                m.Agent.deleted_at.is_(None),
+                m.Agent.is_tenant_assistant.is_(False),
+            )
+            .order_by(m.Agent.name, m.Agent.id)
+        )
+    ).all()
+    seen = await run_reachable_agent_ids(
+        db, reach=reach, tenant_id=tenant_id, agent_ids=[row.id for row in rows]
+    )
+    agents = [
+        f"- {row.id} | {one_line(row.name, 80)}"
+        for row in rows
+        if row.id in seen and matches_query(query, row.name)
+    ]
+    blocks: list[OptionsBlock] = [
+        ("Capa events (eventSource | eventType | label | how | settings):", events, True),
+        ("Agents whose finished runs may start a flow (agentId | name):", agents, True),
+    ]
+    if may_view_flows(authority):
+        flows = (
+            await db.execute(
+                select(m.Flow.id, m.Flow.name)
+                .where(m.Flow.tenant_id == tenant_id, m.Flow.archived_at.is_(None))
+                .order_by(m.Flow.name)
+            )
+        ).all()
+        blocks.append(
+            (
+                "Flows whose finished runs may start a flow (flowId | name):",
+                [
+                    f"- {row.id} | {one_line(row.name, 80)}"
+                    for row in flows
+                    if matches_query(query, row.name)
+                ],
+                True,
+            )
+        )
+    head = [*_TRIGGER_KINDS, *([f"Filtered by query: {query}"] if query else [])]
+    return render_options(head, blocks, [], budget, tag=TAG)
+
+
 def _outline(stages: list[Any], limit: int) -> str:
     """One line per stage: id | kind | agent_id | after | condition, at most
     `limit` characters; the stages left out are counted."""
@@ -476,6 +576,33 @@ async def propose_solution(
             f"Solution {proposal.id} is shown to the person as a card. Nothing is "
             "created until they apply it there; parts they may not apply are marked. "
             "Say in two or three sentences what the solution does and why this "
-            "shape; do not repeat the card."
+            "shape; do not repeat the card." + _trigger_lines(proposal)
         )
     )
+
+
+def _trigger_lines(proposal: CopilotProposal) -> str:
+    """What the model should know of the flow's triggers: they come switched
+    off, and which cannot be created and why -- to fix with another call, or
+    to tell the person."""
+    flow = (proposal.result or {}).get("flow")
+    triggers = flow.get("triggers") if isinstance(flow, dict) else None
+    if not triggers:
+        return ""
+    refusals = (proposal.result or {}).get(TRIGGER_REFUSALS_KEY) or []
+    lines = [
+        f"- trigger {index + 1} cannot be created: {one_line(str(reason), 300)}"
+        for index, reason in enumerate(refusals)
+        if reason
+    ]
+    text = (
+        " The flow's triggers are created switched off; say that the person "
+        "switches them on in the flow editor after publishing."
+    )
+    if lines:
+        text += (
+            " These are listed on the card as cannot be created; fix them with "
+            "another propose_solution call, or tell the person:\n"
+            + fence("\n".join(_issue_lines(lines)), tag="propose_solution")
+        )
+    return text
