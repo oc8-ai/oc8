@@ -20,6 +20,9 @@ msgstr ""
 msgid " (opens in a new tab)"
 msgstr ""
 
+msgid " and "
+msgstr ""
+
 msgid " of "
 msgstr ""
 
@@ -251,6 +254,9 @@ msgstr ""
 msgid "1 to 10; later stages can read them"
 msgstr ""
 
+msgid "1 trigger created, switched off"
+msgstr ""
+
 msgid "1 unpublished change"
 msgstr ""
 
@@ -416,6 +422,9 @@ msgstr ""
 msgid "A seat is granted per department by an administrator and takes effect on your next request — no new sign-in."
 msgstr ""
 
+msgid "A secret URL"
+msgstr ""
+
 msgid "A skill is no longer available."
 msgstr ""
 
@@ -447,6 +456,9 @@ msgid "A template that fits"
 msgstr ""
 
 msgid "A transcription is already running. Try again in a moment."
+msgstr ""
+
+msgid "A trigger"
 msgstr ""
 
 msgid "A trigger is switched off until its settings are complete"
@@ -551,6 +563,9 @@ msgstr ""
 msgid "Add"
 msgstr ""
 
+msgid "Add a fixed value"
+msgstr ""
+
 msgid "Add a limit for…"
 msgstr ""
 
@@ -633,6 +648,9 @@ msgid "Add to My work"
 msgstr ""
 
 msgid "Add tool"
+msgstr ""
+
+msgid "Add trigger"
 msgstr ""
 
 msgid "Add widget"
@@ -929,6 +947,9 @@ msgstr ""
 msgid "An admin has to install this template."
 msgstr ""
 
+msgid "an agent"
+msgstr ""
+
 msgid "An agent can have at most 50 test cases."
 msgstr ""
 
@@ -986,6 +1007,9 @@ msgstr ""
 msgid "another department"
 msgstr ""
 
+msgid "another flow"
+msgstr ""
+
 msgid "Another rule now covers this action."
 msgstr ""
 
@@ -1041,6 +1065,9 @@ msgid "any"
 msgstr ""
 
 msgid "Any connection"
+msgstr ""
+
+msgid "Any ending"
 msgstr ""
 
 msgid "Any of them"
@@ -1559,6 +1586,9 @@ msgstr ""
 msgid "By Department"
 msgstr ""
 
+msgid "By hand or through the API, and by the triggers below. Each starts the flow as the person who set it up."
+msgstr ""
+
 msgid "By provider"
 msgstr ""
 
@@ -1620,6 +1650,9 @@ msgid "Canvas"
 msgstr ""
 
 msgid "Capa"
+msgstr ""
+
+msgid "Capa event"
 msgstr ""
 
 msgid "Capa exported"
@@ -1782,6 +1815,9 @@ msgid "Checked before each run. If the check is unsure or fails, the run starts 
 msgstr ""
 
 msgid "Checked oc8 and the plan"
+msgstr ""
+
+msgid "Checked on the finished flow's data, as a stage's condition."
 msgstr ""
 
 msgid "Checked the budget"
@@ -1977,6 +2013,9 @@ msgid "Complete these live checks before inviting pilot users."
 msgstr ""
 
 msgid "Completed"
+msgstr ""
+
+msgid "Completed or failed"
 msgstr ""
 
 msgid "Complexity router — picks among the tier models you configure (fast / balanced / strong)."
@@ -2216,6 +2255,9 @@ msgstr ""
 msgid "Copy organisation ID"
 msgstr ""
 
+msgid "Copy the URL now: it is shown only once."
+msgstr ""
+
 msgid "Copy this key now — it will not be shown again."
 msgstr ""
 
@@ -2247,6 +2289,9 @@ msgid "Could not add seat."
 msgstr ""
 
 msgid "Could not add source."
+msgstr ""
+
+msgid "Could not add the trigger"
 msgstr ""
 
 msgid "Could not apply the default."
@@ -2390,6 +2435,9 @@ msgstr ""
 msgid "Could not load this department's tools, so guardrails can't be edited safely here."
 msgstr ""
 
+msgid "Could not make a new URL"
+msgstr ""
+
 msgid "Could not read that source"
 msgstr ""
 
@@ -2424,6 +2472,9 @@ msgid "Could not remove the method."
 msgstr ""
 
 msgid "Could not remove the passkey."
+msgstr ""
+
+msgid "Could not remove the trigger"
 msgstr ""
 
 msgid "Could not remove this login"
@@ -2501,6 +2552,9 @@ msgstr ""
 msgid "Could not save the skill."
 msgstr ""
 
+msgid "Could not save the trigger"
+msgstr ""
+
 msgid "Could not save web search."
 msgstr ""
 
@@ -2544,6 +2598,9 @@ msgid "Could not start the sign-in."
 msgstr ""
 
 msgid "Could not start the test"
+msgstr ""
+
+msgid "Could not switch the trigger"
 msgstr ""
 
 msgid "Could not switch to local transcription."
@@ -2820,6 +2877,12 @@ msgid "Created agents"
 msgstr ""
 
 msgid "Created record"
+msgstr ""
+
+msgid "Created switched off when you publish the flow"
+msgstr ""
+
+msgid "Created, switched off"
 msgstr ""
 
 msgid "Creating…"
@@ -3896,6 +3959,9 @@ msgstr ""
 msgid "fits"
 msgstr ""
 
+msgid "Fixed values"
+msgstr ""
+
 msgid "Floor 1 · Live operations"
 msgstr ""
 
@@ -3903,6 +3969,9 @@ msgid "Flow"
 msgstr ""
 
 msgid "Flow archived"
+msgstr ""
+
+msgid "Flow finished"
 msgstr ""
 
 msgid "Flow id"
@@ -4014,6 +4083,9 @@ msgid "From the connection's setup"
 msgstr ""
 
 msgid "from the department"
+msgstr ""
+
+msgid "From the event"
 msgstr ""
 
 msgid "from the starting point"
@@ -4191,6 +4263,9 @@ msgid "Hard limit exceeded"
 msgstr ""
 
 msgid "Hard limit exceeded — new tasks are paused."
+msgstr ""
+
+msgid "Has not started a run yet"
 msgstr ""
 
 msgid "Header"
@@ -4595,6 +4670,9 @@ msgstr ""
 msgid "Last skipped {time}: {reason}"
 msgstr ""
 
+msgid "Last skipped: "
+msgstr ""
+
 msgid "Last success {time}."
 msgstr ""
 
@@ -4701,6 +4779,9 @@ msgid "List"
 msgstr ""
 
 msgid "Listening"
+msgstr ""
+
+msgid "Listening agent"
 msgstr ""
 
 msgid "Live"
@@ -4908,6 +4989,9 @@ msgid "Manual"
 msgstr ""
 
 msgid "manual sync"
+msgstr ""
+
+msgid "Map a field"
 msgstr ""
 
 msgid "Map each complexity tier to an existing model config. At least one is required."
@@ -5303,6 +5387,9 @@ msgstr ""
 msgid "New trigger"
 msgstr ""
 
+msgid "New URL"
+msgstr ""
+
 msgid "New user"
 msgstr ""
 
@@ -5382,6 +5469,9 @@ msgid "No batches yet."
 msgstr ""
 
 msgid "No budget — nothing is refused for its size"
+msgstr ""
+
+msgid "No capa offers an event yet."
 msgstr ""
 
 msgid "No Capas installed yet."
@@ -5756,6 +5846,9 @@ msgstr ""
 msgid "None of the selected parts can be created."
 msgstr ""
 
+msgid "None of this flow's agents has a login for this capa. Give one of them a login for its tools first."
+msgstr ""
+
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
@@ -5781,6 +5874,9 @@ msgid "not connected"
 msgstr ""
 
 msgid "Not connected"
+msgstr ""
+
+msgid "Not created"
 msgstr ""
 
 msgid "Not delivered: this run now acts for someone else"
@@ -6063,6 +6159,9 @@ msgid "Only for me"
 msgstr ""
 
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
+msgstr ""
+
+msgid "Only if (optional)"
 msgstr ""
 
 msgid "Only if: {condition}"
@@ -6392,6 +6491,12 @@ msgstr ""
 msgid "Paused by a person."
 msgstr ""
 
+msgid "Paused flow triggers"
+msgstr ""
+
+msgid "Paused: "
+msgstr ""
+
 msgid "Paused: the agent is paused, its budget is used up"
 msgstr ""
 
@@ -6584,6 +6689,9 @@ msgstr ""
 msgid "Point at"
 msgstr ""
 
+msgid "POST JSON to it; the body arrives as {{event.…}}. Send an Idempotency-Key header so a retry starts no second run."
+msgstr ""
+
 msgid "Preference router"
 msgstr ""
 
@@ -6717,6 +6825,9 @@ msgid "Publish gate"
 msgstr ""
 
 msgid "Publish the agent before running a batch"
+msgstr ""
+
+msgid "Publish the flow first: triggers start its published version."
 msgstr ""
 
 msgid "Published"
@@ -8153,6 +8264,9 @@ msgstr ""
 msgid "Start after any of them"
 msgstr ""
 
+msgid "Start data"
+msgstr ""
+
 msgid "Start data field"
 msgstr ""
 
@@ -8168,6 +8282,9 @@ msgstr ""
 msgid "Start without trying"
 msgstr ""
 
+msgid "Started by a trigger that was removed since"
+msgstr ""
+
 msgid "Started by hand"
 msgstr ""
 
@@ -8177,10 +8294,10 @@ msgstr ""
 msgid "Starting…"
 msgstr ""
 
-msgid "Starts after"
+msgid "Starts"
 msgstr ""
 
-msgid "Starts by hand or through the API"
+msgid "Starts after"
 msgstr ""
 
 msgid "State"
@@ -8318,6 +8435,9 @@ msgstr ""
 msgid "Switch chat"
 msgstr ""
 
+msgid "Switch it on under Starts."
+msgstr ""
+
 msgid "Switch layout"
 msgstr ""
 
@@ -8325,6 +8445,9 @@ msgid "Switch layout?"
 msgstr ""
 
 msgid "Switch schedule off"
+msgstr ""
+
+msgid "Switch them on under Starts."
 msgstr ""
 
 msgid "Switch to dark mode"
@@ -8795,6 +8918,15 @@ msgstr ""
 msgid "The endpoints are saved."
 msgstr ""
 
+msgid "the event"
+msgstr ""
+
+msgid "The event arrives as {{event.…}}. Put parts of it into start fields, or set fixed values."
+msgstr ""
+
+msgid "The event is read through this agent's login for the capa."
+msgstr ""
+
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
 
@@ -8835,6 +8967,9 @@ msgid "The file has no header row."
 msgstr ""
 
 msgid "The file is larger than 5 MB."
+msgstr ""
+
+msgid "The finished run's result arrives as {{event.…}}."
 msgstr ""
 
 msgid "The flow"
@@ -9800,6 +9935,12 @@ msgstr ""
 msgid "Trigger conditions"
 msgstr ""
 
+msgid "Trigger kind"
+msgstr ""
+
+msgid "Trigger name"
+msgstr ""
+
 msgid "Trigger removed"
 msgstr ""
 
@@ -10328,6 +10469,9 @@ msgstr ""
 msgid "Webhook removed"
 msgstr ""
 
+msgid "Webhook URL"
+msgstr ""
+
 msgid "Webhook, with a new address"
 msgstr ""
 
@@ -10415,6 +10559,12 @@ msgstr ""
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr ""
 
+msgid "What starts the flow?"
+msgstr ""
+
+msgid "What starts this flow"
+msgstr ""
+
 msgid "What the agent hands back per item: 1 to 10 result fields, the columns of the stage's table. Later stages read the table and its done, failed and total counts."
 msgstr ""
 
@@ -10446,6 +10596,9 @@ msgid "When it works"
 msgstr ""
 
 msgid "When it works, then go live."
+msgstr ""
+
+msgid "When its webhook is called"
 msgstr ""
 
 msgid "When tests fail"
@@ -10509,6 +10662,9 @@ msgid "Why this change, for whoever reads the history"
 msgstr ""
 
 msgid "Why:"
+msgstr ""
+
+msgid "Will be created switched off; switch them on in the editor after publishing."
 msgstr ""
 
 msgid "Will wait for hiring approval before it can work."
@@ -10680,6 +10836,9 @@ msgid "You don't have access to these settings."
 msgstr ""
 
 msgid "You don't have permission to view this content."
+msgstr ""
+
+msgid "You get a secret URL; anyone who has it can start the flow. It is shown once."
 msgstr ""
 
 msgid "You have no access to this Copilot draft."
