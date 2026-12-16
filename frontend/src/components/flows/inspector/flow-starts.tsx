@@ -116,6 +116,7 @@ export function FlowStarts({ flowId, published }: { flowId: string | null; publi
                   trigger={trigger}
                   canWrite={canWrite}
                   onRevealed={setRevealed}
+                  urlShown={revealed !== null}
                 />
               ))}
             </ul>
@@ -231,16 +232,45 @@ function useTriggerDetail() {
           `${trigger.eventSource}/${trigger.eventType}, heard by ${trigger.listeningAgentName ?? "?"}`,
           `${trigger.eventSource}/${trigger.eventType}, gehört von ${trigger.listeningAgentName ?? "?"}`,
         );
-      case "agent_run":
+      case "agent_run": {
+        const who = trigger.source?.name;
+        const outcome = trigger.eventConfig.outcome;
+        if (outcome === "completed")
+          return t(
+            `When ${who ?? "an agent"} completes a run`,
+            `Wenn ${who ?? "ein Agent"} einen Run abschließt`,
+          );
+        if (outcome === "failed")
+          return t(
+            `When ${who ?? "an agent"} fails a run`,
+            `Wenn bei ${who ?? "einem Agent"} ein Run fehlschlägt`,
+          );
         return t(
-          `When ${trigger.source?.name ?? "an agent"} finishes a run`,
-          `Wenn ${trigger.source?.name ?? "ein Agent"} einen Run beendet`,
+          `When ${who ?? "an agent"} finishes a run`,
+          `Wenn ${who ?? "ein Agent"} einen Run beendet`,
         );
-      case "flow_run":
-        return t(
-          `When ${trigger.source?.name ?? "a flow"} finishes`,
-          `Wenn ${trigger.source?.name ?? "ein Flow"} endet`,
-        );
+      }
+      case "flow_run": {
+        const which = trigger.source?.name;
+        const status = trigger.eventConfig.status;
+        const condition =
+          typeof trigger.eventConfig.condition === "string" ? trigger.eventConfig.condition : "";
+        const base =
+          status === "completed"
+            ? t(
+                `When ${which ?? "a flow"} completes`,
+                `Wenn ${which ?? "ein Flow"} abgeschlossen wird`,
+              )
+            : status === "failed"
+              ? t(`When ${which ?? "a flow"} fails`, `Wenn ${which ?? "ein Flow"} fehlschlägt`)
+              : status === "rejected"
+                ? t(
+                    `When ${which ?? "a flow"} is rejected`,
+                    `Wenn ${which ?? "ein Flow"} abgelehnt wird`,
+                  )
+                : t(`When ${which ?? "a flow"} finishes`, `Wenn ${which ?? "ein Flow"} endet`);
+        return condition ? `${base}${t(`, if ${condition}`, `, falls ${condition}`)}` : base;
+      }
     }
   };
 }
@@ -268,11 +298,13 @@ function TriggerRow({
   trigger,
   canWrite,
   onRevealed,
+  urlShown,
 }: {
   flowId: string;
   trigger: FlowTriggerDTO;
   canWrite: boolean;
   onRevealed: (url: string) => void;
+  urlShown: boolean;
 }) {
   const t = useT();
   const when = useWhen();
@@ -314,6 +346,9 @@ function TriggerRow({
           }
         />
       </div>
+      {trigger.kind === "webhook" && !urlShown && (
+        <span className={HINT}>{t("Get a URL with New URL", "Hol dir eine URL mit Neue URL")}</span>
+      )}
       <span className={HINT}>
         {trigger.lastRunAt
           ? t(

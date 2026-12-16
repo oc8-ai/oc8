@@ -52,7 +52,24 @@ export function PaletteRail({ onAdd }: { onAdd: (kind: FlowStageKind) => void })
   );
 }
 
-export function AddStageMenu({ onAdd }: { onAdd: (kind: FlowStageKind) => void }) {
+/** The canvas's top-left corner: "Add stage" with, beside it, whatever else
+ *  belongs there (the trigger badge), so the two never overlap. */
+export function AddStageMenu({
+  onAdd,
+  children,
+}: {
+  onAdd: (kind: FlowStageKind) => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="absolute left-3 top-3 z-10 flex items-center gap-2">
+      <AddStageDropdown onAdd={onAdd} />
+      {children}
+    </div>
+  );
+}
+
+function AddStageDropdown({ onAdd }: { onAdd: (kind: FlowStageKind) => void }) {
   const t = useT();
   return (
     <DropdownMenu>
@@ -60,7 +77,7 @@ export function AddStageMenu({ onAdd }: { onAdd: (kind: FlowStageKind) => void }
         <button
           type="button"
           aria-label={t("Add stage", "Stufe hinzufügen")}
-          className="absolute left-3 top-3 z-10 inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2.5 py-1.5 text-xs font-medium shadow-sm transition hover:border-primary/50"
+          className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2.5 py-1.5 text-xs font-medium shadow-sm transition hover:border-primary/50"
         >
           <Plus className="h-3.5 w-3.5 text-primary" aria-hidden />
           {t("Add stage", "Stufe hinzufügen")}

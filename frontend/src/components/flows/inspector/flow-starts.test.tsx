@@ -367,4 +367,45 @@ describe("FlowStarts", () => {
     finish(trigger());
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   });
+
+  it("names the outcome filter on agent-run and flow-finished cards", async () => {
+    triggers = [
+      trigger({
+        id: "t-a",
+        kind: "event",
+        eventConfig: { outcome: "completed" },
+        source: { kind: "agent", id: "a-9", name: "Anfrage-Prüfer" },
+        eventSource: "core",
+        eventType: "agent_run.finished",
+      }),
+      trigger({
+        id: "t-b",
+        kind: "event",
+        eventConfig: { outcome: "failed" },
+        source: { kind: "agent", id: "a-9", name: "Anfrage-Prüfer" },
+        eventSource: "core",
+        eventType: "agent_run.finished",
+      }),
+      trigger({
+        id: "t-c",
+        kind: "event",
+        eventConfig: { status: "rejected", condition: "$.amount > 5" },
+        source: { kind: "flow", id: "f-2", name: "angebotsprozess" },
+        eventSource: "core",
+        eventType: "flow_run.finished",
+      }),
+    ];
+    renderStarts();
+    expect(await screen.findByText("When Anfrage-Prüfer completes a run")).toBeInTheDocument();
+    expect(screen.getByText("When Anfrage-Prüfer fails a run")).toBeInTheDocument();
+    expect(
+      screen.getByText("When angebotsprozess is rejected, if $.amount > 5"),
+    ).toBeInTheDocument();
+  });
+
+  it("hints at New URL on a webhook card", async () => {
+    triggers = [trigger({ kind: "webhook", cronExpression: null })];
+    renderStarts();
+    expect(await screen.findByText("Get a URL with New URL")).toBeInTheDocument();
+  });
 });

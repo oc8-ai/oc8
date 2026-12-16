@@ -530,8 +530,12 @@ step that would need the personal account fails instead.
 
 When the [Copilot builds a solution](copilot.md#let-the-copilot-build-a-solution)
 with a flow, it can propose triggers for it. They are created **switched
-off** when the flow is first published; review them in the editor and
-switch them on yourself.
+off**. For a new flow they are created when you first publish it; for an
+edit of a published flow, when the solution is applied. Review them in the
+editor and switch them on yourself.
+
+A webhook the Copilot creates has no URL until someone chooses **New URL**
+on its card (the card says "Get a URL with New URL").
 
 ## Rights
 

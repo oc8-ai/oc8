@@ -1201,4 +1201,20 @@ describe("a published flow's triggers", () => {
       expect(within(inspector()).getByRole("heading", { name: "Starts" })).toBeTruthy(),
     );
   });
+
+  it("keeps the badge and the Add stage button apart, each clickable on its own", async () => {
+    openPublished();
+    const badge = await screen.findByTestId("flow-trigger-badge");
+    const add = screen.getByRole("button", { name: "Add stage" });
+    expect(badge.parentElement).toBe(add.parentElement);
+    expect(badge).not.toHaveClass("absolute");
+    expect(add).not.toHaveClass("absolute");
+    fireEvent.keyDown(add, { key: "Enter" });
+    await waitFor(() => expect(add).toHaveAttribute("aria-expanded", "true"));
+    fireEvent.keyDown(document.activeElement ?? add, { key: "Escape" });
+    fireEvent.click(badge);
+    await waitFor(() =>
+      expect(within(inspector()).getByRole("heading", { name: "Starts" })).toBeTruthy(),
+    );
+  });
 });

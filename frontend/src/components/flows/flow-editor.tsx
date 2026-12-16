@@ -434,23 +434,24 @@ export function FlowEditor({
           />
         </Suspense>
       </ClientOnly>
-      <AddStageMenu onAdd={addStage} />
-      {triggers.length > 0 && (
-        <button
-          type="button"
-          data-testid="flow-trigger-badge"
-          onClick={() => focusField(null, "starts")}
-          aria-label={t(
-            `${triggers.length} trigger(s) start this flow: show them`,
-            `${triggers.length} Auslöser starten diesen Flow: anzeigen`,
-          )}
-          title={t("What starts this flow", "Was diesen Flow startet")}
-          className="absolute left-3 top-3 z-10 inline-flex items-center gap-1 rounded-full border border-border bg-panel px-2 py-0.5 text-xs shadow-sm transition hover:border-primary/50"
-        >
-          <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
-          <span aria-hidden>{triggers.length}</span>
-        </button>
-      )}
+      <AddStageMenu onAdd={addStage}>
+        {triggers.length > 0 && (
+          <button
+            type="button"
+            data-testid="flow-trigger-badge"
+            onClick={() => focusField(null, "starts")}
+            aria-label={t(
+              `${triggers.length} trigger(s) start this flow: show them`,
+              `${triggers.length} Auslöser starten diesen Flow: anzeigen`,
+            )}
+            title={t("What starts this flow", "Was diesen Flow startet")}
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-panel px-2 py-0.5 text-xs shadow-sm transition hover:border-primary/50"
+          >
+            <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
+            <span aria-hidden>{triggers.length}</span>
+          </button>
+        )}
+      </AddStageMenu>
     </div>
   );
 
