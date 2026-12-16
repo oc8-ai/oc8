@@ -289,6 +289,9 @@ msgstr "Medien"
 msgid "media item"
 msgstr "Medium"
 
+msgid "menu item"
+msgstr "Menüeintrag"
+
 msgid "media item {id}"
 msgstr "Medium {id}"
 

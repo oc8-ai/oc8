@@ -24,6 +24,7 @@ HELD = [
     "wordpress_update_published_post",
     "wordpress_reply_comment",
     "wordpress_api_write",
+    "wordpress_update_menu_item",
 ]
 
 

@@ -279,3 +279,82 @@ async def test_upload_media_followup_failure_names_the_new_media_id(
     fake.on("POST", "/wp/v2/media/9", boom)
     with pytest.raises(client.WordPressError, match=r"media id 9.*wordpress_update_media"):
         await media.wordpress_upload_media({"file": _file(), "title": "T"})
+
+
+_COMMENTER = {
+    "id": 31,
+    "post": 7,
+    "author_name": "Ann",
+    "author_email": "ann@example.org",
+    "author_ip": "203.0.113.9",
+    "author_user_agent": "Mozilla/5.0",
+    "content": {"rendered": "<p>Hi</p>"},
+}
+_PII = ("author_email", "author_ip", "author_user_agent")
+
+
+def _no_pii(value: Any) -> None:
+    text = repr(value)
+    for leaked in ("ann@example.org", "203.0.113.9", "Mozilla"):
+        assert leaked not in text, value
+
+
+@pytest.mark.asyncio
+async def test_moderate_comment_drops_commenter_data(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    """WordPress answers a comment update in the edit context, whatever was asked."""
+    fake = fake_wordpress(client)
+    fake.on("POST", "/wp/v2/comments/31", {**_COMMENTER, "status": "approved"})
+    result = await media.wordpress_moderate_comment({"id": 31, "action": "approve"})
+    _no_pii(result)
+    assert result["author_name"] == "Ann" and not set(_PII) & set(result)
+
+
+@pytest.mark.asyncio
+async def test_reply_comment_drops_commenter_data(fake_wordpress: Callable[[Any], Any]) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/comments/31", _COMMENTER)
+    fake.on("POST", "/wp/v2/comments", {**_COMMENTER, "id": 32, "parent": 31})
+    _no_pii(await media.wordpress_reply_comment({"id": 31, "content": "Thanks"}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("force", [True, False])
+async def test_delete_comment_drops_commenter_data(
+    fake_wordpress: Callable[[Any], Any], force: bool
+) -> None:
+    fake = fake_wordpress(client)
+    answer = {"deleted": True, "previous": _COMMENTER} if force else _COMMENTER
+    fake.on("DELETE", "/wp/v2/comments/31", answer)
+    _no_pii(await media.wordpress_delete_comment({"id": 31, "force": force}))
+
+
+@pytest.mark.asyncio
+async def test_list_comments_drops_commenter_data_even_in_edit_context(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/comments", client.Page(data=[_COMMENTER], total=1, total_pages=1))
+    _no_pii(await media.wordpress_list_comments({}))
+
+
+@pytest.mark.asyncio
+async def test_term_tools_refuse_the_menus_taxonomy(
+    fake_wordpress: Callable[[Any], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Menus are a taxonomy (nav_menu, rest_base `menus`) since WordPress 5.9;
+    the term tools must not create, rename or delete them."""
+    monkeypatch.setattr(media, "_term_bases", None)
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/taxonomies", {**_TAXONOMIES, "nav_menu": {"rest_base": "menus"}})
+    for call in (
+        media.wordpress_list_terms({"taxonomy": "menus"}),
+        media.wordpress_create_term({"taxonomy": "menus", "name": "Main"}),
+        media.wordpress_update_term({"taxonomy": "menus", "id": 2, "name": "X"}),
+        media.wordpress_delete_term({"taxonomy": "menus", "id": 2}),
+    ):
+        with pytest.raises(client.WordPressError) as caught:
+            await call
+        assert caught.value.code == "bad_taxonomy"
+    assert [p for _, p, _ in fake.calls] == ["/wp/v2/taxonomies"]

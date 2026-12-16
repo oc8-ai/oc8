@@ -17,6 +17,7 @@ from oc8.credentials.errors import CredentialCheckFailed
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SITE = "https://blog.example.org"
+PUBLIC_IP = "93.184.216.34"
 USER = "oc8-editor"
 PASSWORD = "abcd EFGH ijkl MNOP qrst UVWX"
 TOKEN = base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
@@ -74,10 +75,18 @@ def serve(
                 return httpx.Response(200, json={"name": "Blog", "namespaces": ["wp/v2"]})
             return handler(request)
 
-        monkeypatch.setattr(core_client, "transport", httpx.MockTransport(wrapped))
+        # The check never uses the bridge's module-wide transport: it connects
+        # through core's PinnedTransport, whose inner transport this fakes.
+        monkeypatch.setattr(_CREDENTIAL, "_inner", httpx.MockTransport(wrapped))
+        monkeypatch.setattr(core_client, "transport", httpx.MockTransport(_never))
         return seen
 
+    monkeypatch.setattr(_CREDENTIAL, "_resolve", lambda host: [PUBLIC_IP])
     yield install
+
+
+def _never(request: httpx.Request) -> httpx.Response:
+    raise AssertionError(f"the module-wide transport was used for {request.url}")
 
 
 def _me(request: httpx.Request) -> httpx.Response:
@@ -136,7 +145,9 @@ async def test_a_wrong_password_fails_as_auth_without_the_password(
 
     assert failed.value.reason == "auth"
     detail = failed.value.detail or ""
-    assert "HTTP 401" in detail and "application password" in detail
+    assert "application password" in detail
+    # Fixed wording: WordPress's own message is never echoed.
+    assert "invalid application password" not in detail and USER not in detail
     for secret in (wrong, PASSWORD, base64.b64encode(f"{USER}:{wrong}".encode()).decode()):
         assert secret not in detail
         assert secret not in failed.value.internal
@@ -145,14 +156,13 @@ async def test_a_wrong_password_fails_as_auth_without_the_password(
 
 async def test_an_unreachable_site_is_not_a_bad_password(
     serve: Callable[..., list[httpx.Request]],
-    core_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def down(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError(f"no route for {PASSWORD}")
 
     serve(_me)
-    monkeypatch.setattr(core_client, "transport", httpx.MockTransport(down))
+    monkeypatch.setattr(_CREDENTIAL, "_inner", httpx.MockTransport(down))
 
     with pytest.raises(CredentialCheckFailed) as failed:
         await _CREDENTIAL.validate_wordpress_site(dict(VALUES))
@@ -182,3 +192,90 @@ async def test_an_incomplete_login_is_refused_before_any_call(
 
     assert failed.value.reason == reason
     assert seen == []
+
+
+async def test_the_check_connects_to_the_address_core_checked(
+    serve: Callable[..., list[httpx.Request]],
+) -> None:
+    seen = serve(_me)
+
+    await _CREDENTIAL.validate_wordpress_site(dict(VALUES))
+
+    assert seen and all(r.url.host == PUBLIC_IP for r in seen)
+    assert all(r.headers["Host"] == "blog.example.org" for r in seen)
+    assert all(r.extensions.get("sni_hostname") == "blog.example.org" for r in seen)
+
+
+@pytest.mark.parametrize("address", ["10.0.0.5", "127.0.0.1", "169.254.169.254", "fd00::1"])
+async def test_an_internal_address_is_refused_before_any_call(
+    serve: Callable[..., list[httpx.Request]], monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    seen = serve(_me)
+    monkeypatch.setattr(_CREDENTIAL, "_resolve", lambda host: [PUBLIC_IP, address])
+
+    with pytest.raises(CredentialCheckFailed) as failed:
+        await _CREDENTIAL.validate_wordpress_site(dict(VALUES))
+
+    assert failed.value.reason == "unreachable"
+    assert address not in str(failed.value)
+    assert seen == []
+
+
+async def test_a_local_site_address_is_refused_unless_the_operator_allows_it(
+    serve: Callable[..., list[httpx.Request]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`http://localhost` passes the client's own scheme rule; core's outbound
+    rule still refuses loopback (OC8_OUTBOUND_ALLOWED_PRIVATE opens it)."""
+    seen = serve(_me)
+    monkeypatch.setattr(_CREDENTIAL, "_resolve", lambda host: ["127.0.0.1"])
+
+    with pytest.raises(CredentialCheckFailed) as failed:
+        await _CREDENTIAL.validate_wordpress_site({**VALUES, "url": "http://localhost:8082"})
+
+    assert failed.value.reason == "unreachable"
+    assert seen == []
+
+
+async def test_a_redirect_is_not_followed_and_its_target_not_shown(
+    serve: Callable[..., list[httpx.Request]],
+) -> None:
+    def redirect(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta"})
+
+    seen = serve(redirect)
+
+    with pytest.raises(CredentialCheckFailed) as failed:
+        await _CREDENTIAL.validate_wordpress_site(dict(VALUES))
+
+    text = f"{failed.value} {failed.value.detail} {failed.value.internal}"
+    assert "169.254" not in text and "latest" not in text
+    assert "Site Address" in (failed.value.detail or "")
+    assert [r.url.path for r in seen] == ["/wp-json/", "/wp-json/wp/v2/users/me"]
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 500])
+async def test_an_upstream_message_is_never_echoed(
+    serve: Callable[..., list[httpx.Request]], status: int
+) -> None:
+    def leaky(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status,
+            json={"code": "db_internal_10_1_2_3", "message": "SELECT at db.internal:5432 failed"},
+        )
+
+    serve(leaky)
+
+    with pytest.raises(CredentialCheckFailed) as failed:
+        await _CREDENTIAL.validate_wordpress_site(dict(VALUES))
+
+    text = f"{failed.value} {failed.value.detail} {failed.value.internal}"
+    assert "db.internal" not in text and "db_internal" not in text and "SELECT" not in text
+
+
+async def test_the_client_refuses_a_login_without_a_guarded_transport(
+    core_client: ModuleType,
+) -> None:
+    login = core_client.Login(url=SITE, username=USER, password=PASSWORD)
+    with pytest.raises(core_client.WordPressError) as caught:
+        await core_client.check_login(login)
+    assert caught.value.code == "unguarded"

@@ -22,6 +22,12 @@ _TERM_FIELDS = ("name", "slug", "description", "parent")
 
 #: rest_bases of the taxonomies, from GET /wp/v2/taxonomies; fetched once per process.
 _term_bases: frozenset[str] | None = None
+#: Navigation menus are the `nav_menu` taxonomy (rest_base `menus`, WordPress
+#: 5.9+): the term tools would otherwise create, rename and delete live menus.
+_NOT_TERMS = frozenset({"nav_menu", "menus"})
+#: A commenter's personal data. WordPress answers a comment write in the edit
+#: context whatever was asked, so every comment tool drops these.
+_COMMENTER_FIELDS = frozenset({"author_email", "author_ip", "author_user_agent"})
 
 
 async def _taxonomy_bases() -> frozenset[str]:
@@ -31,7 +37,9 @@ async def _taxonomy_bases() -> frozenset[str]:
         bases: set[str] = set()
         if isinstance(taxonomies, Mapping):
             for slug, item in taxonomies.items():
-                bases.add(str((item or {}).get("rest_base") or slug))
+                base = str((item or {}).get("rest_base") or slug)
+                if str(slug) not in _NOT_TERMS and base not in _NOT_TERMS:
+                    bases.add(base)
         _term_bases = frozenset(bases)
     return _term_bases
 
@@ -93,6 +101,19 @@ def _safe_filename(name: Any) -> str:
 
 def _shape(item: Any) -> Any:
     return shaping.slim(item)
+
+
+def _without_commenter(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _without_commenter(v) for k, v in value.items() if k not in _COMMENTER_FIELDS}
+    if isinstance(value, list | tuple):
+        return [_without_commenter(item) for item in value]
+    return value
+
+
+def _comment(item: Any) -> Any:
+    """A comment without its author's email, IP address and user agent, at any depth."""
+    return _without_commenter(shaping.slim(item))
 
 
 # --- media ----------------------------------------------------------------------
@@ -162,7 +183,7 @@ async def wordpress_list_comments(args: Mapping[str, Any]) -> dict[str, Any]:
         if args.get(name) is not None:
             params[name] = args[name]
     page = await client.request("GET", "/wp/v2/comments", params=params)
-    return _listing(page, _shape)
+    return _listing(page, _comment)
 
 
 async def wordpress_moderate_comment(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -176,7 +197,7 @@ async def wordpress_moderate_comment(args: Mapping[str, Any]) -> dict[str, Any]:
     page = await client.request(
         "POST", f"/wp/v2/comments/{comment_id}", json={"status": _ACTIONS[action]}
     )
-    return _record(_shape(page.data))
+    return _record(_comment(page.data))
 
 
 async def wordpress_reply_comment(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -195,7 +216,7 @@ async def wordpress_reply_comment(args: Mapping[str, Any]) -> dict[str, Any]:
         "/wp/v2/comments",
         json={"post": post, "parent": comment_id, "content": content},
     )
-    return _record(_shape(page.data))
+    return _record(_comment(page.data))
 
 
 async def wordpress_delete_comment(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -206,7 +227,7 @@ async def wordpress_delete_comment(args: Mapping[str, Any]) -> dict[str, Any]:
         f"/wp/v2/comments/{comment_id}",
         params={"force": "true" if force else "false"},
     )
-    return {"deleted": force, "trashed": not force, "comment": _shape(page.data)}
+    return {"deleted": force, "trashed": not force, "comment": _comment(page.data)}
 
 
 # --- terms ----------------------------------------------------------------------

@@ -291,3 +291,16 @@ async def test_custom_type_is_allowed_and_types_are_fetched_once(
     await content.wordpress_get_post({"post_type": "products", "id": 4})
     await content.wordpress_get_post({"post_type": "products", "id": 4})
     assert [p for _, p, _ in fake.calls].count("/wp/v2/types") == 1
+
+
+@pytest.mark.asyncio
+async def test_menu_items_are_not_a_content_type(
+    fake_wordpress: Callable[[Any], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nav_menu_item is a post type with a REST route; its tools are the menu tools."""
+    monkeypatch.setattr(content, "_content_bases", None)
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/types", {**_TYPES, "nav_menu_item": {"rest_base": "menu-items"}})
+    with pytest.raises(client.WordPressError) as caught:
+        await content.wordpress_get_post({"post_type": "menu-items", "id": 4})
+    assert caught.value.code == "bad_post_type"

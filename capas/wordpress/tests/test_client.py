@@ -304,6 +304,99 @@ def test_redact_covers_every_marker(key: str) -> None:
     assert client.redact({key: {"deep": 1}}) == {key: "[redacted]"}
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "passwd",
+        "smtp_pass",
+        "pass",
+        "PWD",
+        "db-pwd",
+        "passphrase",
+        "api_signature",
+        "sandbox_api_signature",
+        "credentials",
+        "oauth.credential",
+        "auth_salt",
+        "nonceSalt",
+        "authToken",
+        "refresh_tokens",
+        "license_key",
+        "licence_key",
+        "LicenseKey",
+        "auth_key",
+        "encryption-key",
+        "client_key",
+        "access_key",
+        "apiKey",
+        "secret_key",
+        "webhook_secret",
+    ],
+)
+def test_redact_matches_secret_tokens(key: str) -> None:
+    assert client.redact({key: "s3cr3t"}) == {key: "[redacted]"}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "key",
+        "meta_key",
+        "slug",
+        "id",
+        "keys",
+        "passive",
+        "bypass",
+        "compass",
+        "keyword",
+        "tokenizer",
+        "author_name",
+        "sort_key",
+        "hotkey",
+    ],
+)
+def test_redact_keeps_ordinary_keys(key: str) -> None:
+    assert client.redact({key: "value"}) == {key: "value"}
+
+
+def test_redact_hides_the_value_of_a_secret_named_setting() -> None:
+    """WooCommerce settings and options name the field in `id`/`key`/`name`/`slug`
+    and carry it in `value`, where a key match cannot see the name."""
+    gateway = {
+        "id": "ppec_paypal",
+        "settings": {
+            "api_signature": {"id": "api_signature", "value": "SIG", "label": "API signature"},
+            "api_username": {"id": "api_username", "value": "merchant"},
+            "title": {"id": "title", "value": "PayPal"},
+        },
+    }
+    # /wc/v3/settings/<group> lists settings as {id, label, value} entries.
+    options = [
+        {"id": "api_signature", "label": "API signature", "value": "SIG"},
+        {"key": "smtp_pass", "value": "pw"},
+        {"name": "license_key", "value": "LK"},
+        {"slug": "stripe_secret_key", "value": "sk_live"},
+        {"key": "meta_key", "value": "keep"},
+        {"id": 3, "value": "keep"},
+    ]
+    shaped = client.redact({"gateway": gateway, "options": options})
+    settings = shaped["gateway"]["settings"]
+    # Keyed by the setting's id, the key match already hides the whole entry.
+    assert settings["api_signature"] == "[redacted]"
+    assert settings["api_username"]["value"] == "merchant"
+    assert settings["title"]["value"] == "PayPal"
+    assert shaped["options"][0]["label"] == "API signature"
+    assert [o["value"] for o in shaped["options"]] == [
+        "[redacted]",
+        "[redacted]",
+        "[redacted]",
+        "[redacted]",
+        "keep",
+        "keep",
+    ]
+    assert shaped["gateway"]["id"] == "ppec_paypal"
+
+
 def _fallback(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     seen: list[httpx.Request] = []
 

@@ -33,15 +33,43 @@ REDACTED = "[redacted]"
 #: Plain http is refused except on hosts that only exist on a developer's
 #: machine: a password sent in clear text to a real site is a leaked password.
 _PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "host.docker.internal"})
-_SECRET_KEYS = (
-    "password",
-    "secret",
-    "token",
-    "consumer_key",
-    "consumer_secret",
-    "api_key",
-    "private_key",
+#: A key is secret when one of its words (split on `_`, `-`, `.`, space and
+#: camelCase) is one of these, or a plural of one.
+_SECRET_WORDS = frozenset(
+    {
+        "password",
+        "passwd",
+        "pass",
+        "pwd",
+        "passphrase",
+        "secret",
+        "token",
+        "signature",
+        "credential",
+        "credentials",
+        "salt",
+    }
 )
+#: ... or when it is a `<word>_key` compound with one of these words: a bare
+#: `key`, `meta_key` or `sort_key` names no secret.
+_KEY_QUALIFIERS = frozenset(
+    {
+        "api",
+        "license",
+        "licence",
+        "private",
+        "secret",
+        "consumer",
+        "access",
+        "auth",
+        "encryption",
+        "client",
+    }
+)
+#: The fields a name/value entry (WooCommerce settings, options) names
+#: itself by; its `value` is redacted when that name is secret.
+_NAME_FIELDS = ("id", "key", "name", "slug")
+_WORDS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 #: Routes no tool may reach: minting application passwords would hand out new
 #: credentials, the file editors would let an agent run arbitrary PHP, and the
 #: batch route (`/batch/v1`) dispatches nested requests whose path and verb come
@@ -101,17 +129,34 @@ class Page:
 
 
 def redact(value: Any) -> Any:
-    """Replace the value of every secret-looking key, at any depth."""
+    """Replace the value of every secret-looking key, at any depth, and the
+    `value` of a name/value entry whose name is secret-looking."""
     if isinstance(value, Mapping):
-        return {key: REDACTED if _is_secret(key) else redact(item) for key, item in value.items()}
+        hidden = "value" in value and any(
+            isinstance(value.get(field), str) and _is_secret(value[field]) for field in _NAME_FIELDS
+        )
+        return {
+            key: REDACTED if _is_secret(key) or (hidden and key == "value") else redact(item)
+            for key, item in value.items()
+        }
     if isinstance(value, list | tuple):
         return [redact(item) for item in value]
     return value
 
 
+def _words(key: str) -> list[str]:
+    return [w.lower() for part in re.split(r"[_\-.\s]+", key) for w in _WORDS.findall(part)]
+
+
 def _is_secret(key: Any) -> bool:
-    lowered = str(key).lower()
-    return any(marker in lowered for marker in _SECRET_KEYS)
+    words = _words(str(key))
+    for word in words:
+        if word in _SECRET_WORDS or (word.endswith("s") and word[:-1] in _SECRET_WORDS):
+            return True
+    return any(
+        word == "key" and index > 0 and words[index - 1] in _KEY_QUALIFIERS
+        for index, word in enumerate(words)
+    )
 
 
 def _layers(path: str) -> list[str]:
@@ -306,6 +351,13 @@ def _checked_credentials(user: tuple[str, str], password: tuple[str, str]) -> tu
     return user[1].strip(), password[1].strip()
 
 
+def checked_login(login: Login) -> Login:
+    """`login` with its address and credentials checked and trimmed, or a
+    `WordPressError` (`no_url`, `bad_url`, `not_configured`)."""
+    url, user, password = _login(login)
+    return Login(url=url, username=user, password=password)
+
+
 def _login(login: Login | None) -> tuple[str, str, str]:
     """The site address, username and password: from `login` when given,
     else from the bridge's environment."""
@@ -358,6 +410,7 @@ async def request(
     content: bytes | None = None,
     headers: Mapping[str, str] | None = None,
     login: Login | None = None,
+    http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> Page:
     """Send one REST call and return its redacted answer with the page totals.
 
@@ -368,7 +421,12 @@ async def request(
     never a form type.
 
     `login` replaces the environment's site and credentials for this one call
-    (the connection test); the API root it finds is then not cached."""
+    (the connection test); the API root it finds is then not cached, and the
+    call goes only through `http_transport`, the caller's guarded transport
+    (core's `PinnedTransport`): a login check runs in the core process, so it
+    must never reach an address core's outbound rule has not checked."""
+    if login is not None and http_transport is None:
+        raise WordPressError("A login check must go through a guarded transport.", code="unguarded")
     route = safe_path(path)
     check_fields(params, "query")
     sent_headers = _check_headers(headers)
@@ -388,7 +446,8 @@ async def request(
     elif json is not None:
         body["json"] = json
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT, transport=transport) as http:
+        through = http_transport if http_transport is not None else transport
+        async with httpx.AsyncClient(timeout=TIMEOUT, transport=through) as http:
             root = await _discover(http, url, cache=login is None)
             if root.endswith(_REST_ROUTE):
                 target = root[: -len(_REST_ROUTE)]
@@ -471,11 +530,19 @@ def _error(response: httpx.Response, secrets: tuple[str, ...]) -> WordPressError
     return WordPressError(_scrub(text, secrets), code=code, status=status)
 
 
-async def check_login(login: Login) -> dict[str, Any]:
+async def check_login(
+    login: Login, *, http_transport: httpx.AsyncBaseTransport | None = None
+) -> dict[str, Any]:
     """Who `login` signs in as: one read of `/wp/v2/users/me` in the edit
     context, so the answer carries the user's roles. It checks the address,
     the REST API and the application password in one call."""
-    page = await request("GET", "/wp/v2/users/me", params={"context": "edit"}, login=login)
+    page = await request(
+        "GET",
+        "/wp/v2/users/me",
+        params={"context": "edit"},
+        login=login,
+        http_transport=http_transport,
+    )
     if not isinstance(page.data, Mapping):
         raise WordPressError(
             "WordPress did not answer /wp/v2/users/me with a user.", code="bad_answer"

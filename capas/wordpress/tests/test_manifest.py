@@ -39,9 +39,10 @@ OUTWARD = [
     "wordpress_update_published_post",
     "wordpress_reply_comment",
     "wordpress_api_write",
+    "wordpress_update_menu_item",
 ]
 IRREVERSIBLE = [
-    *OUTWARD,
+    *OUTWARD[:4],
     *(
         f"wordpress_{n}"
         for n in (
@@ -55,6 +56,7 @@ IRREVERSIBLE = [
             "delete_media",
             "delete_user",
             "delete_plugin",
+            "delete_term",
         )
     ),
 ]
@@ -336,3 +338,18 @@ def test_selbststaendig_suggests_approval_for_outward_tools() -> None:
     assert suggestion.state == "approval"
     assert suggestion.tools == OUTWARD
     assert suggestion.reason_en and suggestion.reason_de
+
+
+def test_every_live_site_change_is_held_beyond_a_plain_write() -> None:
+    """A change visitors see at once is outward, irreversible or destructive,
+    so no basic setting runs it as an ordinary write. Draft work and the free
+    edits the spec allows (media details, terms, moderation) are the rest."""
+    conn = _connection()
+    flagged = (
+        set(conn.config["outward_tools"])
+        | set(conn.config["irreversible_tools"])
+        | set(conn.config["destructive_tools"])
+    )
+    plain = set(conn.scopes["modify"]) - flagged
+    assert plain == DRAFT_WORK
+    assert "wordpress_update_menu_item" in conn.config["outward_tools"]

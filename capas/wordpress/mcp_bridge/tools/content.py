@@ -38,9 +38,10 @@ _content_bases: frozenset[str] | None = None
 
 
 def _is_content_type(slug: str) -> bool:
-    """Media has its own tools; the wp_* types (templates, template parts, global
-    styles, navigation, fonts) are site design, except reusable blocks."""
-    if slug == "attachment":
+    """Media has its own tools, and menu items the menu tools; the wp_* types
+    (templates, template parts, global styles, navigation, fonts) are site
+    design, except reusable blocks."""
+    if slug in ("attachment", "nav_menu_item"):
         return False
     return not slug.startswith("wp_") or slug == "wp_block"
 

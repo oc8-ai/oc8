@@ -34,7 +34,9 @@ what is blocked or hidden, and the limits.
 1. **Create a dedicated user** in WordPress. Its role is the ceiling of what
    the agent can ever do: **Editor** for work on content, **Administrator**
    only when the agent should administer the site (users, plugins, themes,
-   settings).
+   settings). The menu tools also need an **Administrator** login: WordPress
+   lets only users who may edit theme options change menus, so an Editor login
+   gets "not allowed" from them.
 2. **Create an application password.** Users → Profile → Application
    Passwords: add one named `oc8` and copy it. (WordPress offers application
    passwords over HTTPS, and not at all if a security plugin switches them
@@ -65,8 +67,8 @@ drafting run freely and hold only the step that reaches readers.
 ### With the "Selbstständig" setting
 
 If you give an agent the basic setting **Selbstständig**, oc8 proposes a rule
-you can keep or delete: publishing, editing live posts, replying to comments
-and the generic write still need approval. Deletes and administrative changes
+you can keep or delete: publishing, editing live posts, replying to comments,
+editing a menu item and the generic write still need approval. Deletes and administrative changes
 (users, plugins, themes, settings) always need approval.
 
 ## What the generic tools reach
@@ -86,9 +88,22 @@ cover the rest. Guard rails around them:
 
 ## What is redacted or never done
 
-- Values that look like secrets (keys, tokens, passwords) are redacted from
-  what the agent reads.
-- A comment's author email and IP address are never returned.
+- Secret-looking values are redacted from everything the agent reads, at any
+  depth. A field counts as secret when a word of its name is `password`,
+  `passwd`, `pass`, `pwd`, `passphrase`, `secret`, `token`, `signature`,
+  `credential(s)` or `salt`, or when its name is a `…_key` such as `api_key`,
+  `license_key`, `auth_key`, `access_key` or `consumer_key`. Plain `key`,
+  `meta_key`, `slug` and `id` are kept. In settings lists that name a field in
+  `id`, `key`, `name` or `slug` and carry it in `value` (WooCommerce
+  settings and options), the `value` of a secret-looking name is redacted.
+  A secret stored under a name that matches none of these is not recognised,
+  so give an agent that may read plugin settings a login without access to
+  them where you can.
+- The comment tools never return a commenter's email address, IP address or
+  browser (user agent). The generic `wordpress_api_get` returns what
+  WordPress returns for the route it reads.
+- The category and tag tools do not reach menus, and the post tools do not
+  reach menu items: menus change only through the menu tools.
 - `wordpress_create_user` never takes a password. The new person sets one
   with "Lost your password?" on the login page.
 - `wordpress_install_plugin` installs a plugin **inactive**. Activating it is

@@ -47,17 +47,22 @@ args = ["-m", "mcp_bridge"]
 # public, capped at one call per target per task. Publishing, editing a live
 # post and replying to a comment all reach readers the moment they run; the
 # generic write can do the same on any route. Text that readers have seen
-# cannot be recalled, so all four are also irreversible. Editing a draft
-# (update_post) is not outward: update_post refuses a published target.
+# cannot be recalled, so those four are also irreversible. A menu item edit
+# changes the live navigation every visitor sees (and a link can point
+# anywhere); it can be edited back, so it is outward but not irreversible.
+# Editing a draft (update_post) is not outward: update_post refuses a
+# published target. The generic write names no record, so its cap is one
+# unattended call per task, not one per route.
 outward_tools = [
     "wordpress_publish_post", "wordpress_update_published_post",
     "wordpress_reply_comment", "wordpress_api_write",
+    "wordpress_update_menu_item",
 ]
-# Irreversible beyond the outward four: create_user can make WordPress send
+# Irreversible beyond the first four outward tools: create_user can make WordPress send
 # its new-user mail; update_user can change a role; plugin installs and
 # (de)activations run plugin code and hooks; a theme switch and a settings
-# change alter the live site at once. Media, users and plugins are deleted
-# for good (no trash), so those deletes are irreversible as well.
+# change alter the live site at once. Media, users, plugins and terms are
+# deleted for good (no trash), so those deletes are irreversible as well.
 irreversible_tools = [
     "wordpress_publish_post", "wordpress_update_published_post",
     "wordpress_reply_comment", "wordpress_api_write",
@@ -66,6 +71,7 @@ irreversible_tools = [
     "wordpress_deactivate_plugin", "wordpress_activate_theme",
     "wordpress_update_settings",
     "wordpress_delete_media", "wordpress_delete_user", "wordpress_delete_plugin",
+    "wordpress_delete_term",
 ]
 # Every delete, the generic delete, and the generic write: WooCommerce batch
 # routes delete through POST.
@@ -114,6 +120,7 @@ media = "media item"
 comment = "comment"
 term = "term"
 user = "user"
+menu_item = "menu item"
 
 [connections.config.focus_spec.tool_entities]
 wordpress_list_posts = "post"
@@ -137,6 +144,7 @@ wordpress_update_term = "term"
 wordpress_delete_term = "term"
 wordpress_update_user = "user"
 wordpress_delete_user = "user"
+wordpress_update_menu_item = "menu_item"
 
 [connections.config.focus_spec.verbs]
 wordpress_update_post = "Edits"
@@ -152,6 +160,7 @@ wordpress_update_term = "Updates"
 wordpress_delete_term = "Deletes"
 wordpress_update_user = "Updates"
 wordpress_delete_user = "Deletes"
+wordpress_update_menu_item = "Updates"
 
 # NEUTRAL SEAM (record_url): where a post, media item, comment or user lives
 # in wp-admin, so an approval links straight to its edit screen. Pages, custom
@@ -373,15 +382,16 @@ running = "Deleting {path}"
 # (core's `SelbststaendigSuggestion`). Selbstständig runs outward calls on its
 # own, and outward ranks above irreversible and destructive in core's risk
 # tier, so without these rules publishing, editing a live post, replying to a
-# comment and the generic write (which can delete through WooCommerce batch
-# routes) would reach readers unattended. Approval, not never: the agent may
-# still do all four, with a person deciding each time.
+# comment, editing a menu item and the generic write (which can delete
+# through WooCommerce batch routes) would reach readers unattended. Approval,
+# not never: the agent may still do all five, with a person deciding each time.
 [[connections.selbststaendig_suggestions]]
 key = "publish_with_approval"
 state = "approval"
 tools = [
     "wordpress_publish_post", "wordpress_update_published_post",
     "wordpress_reply_comment", "wordpress_api_write",
+    "wordpress_update_menu_item",
 ]
 reason_en = "So nothing goes live on the site without a person approving it"
 reason_de = "Damit nichts ohne Freigabe einer Person auf der Website erscheint"
