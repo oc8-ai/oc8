@@ -3554,6 +3554,9 @@ msgstr ""
 msgid "Edit this memory"
 msgstr ""
 
+msgid "Edit trigger"
+msgstr ""
+
 msgid "Edit: {name}"
 msgstr ""
 
@@ -4593,6 +4596,12 @@ msgid "Its email trigger needs a login first: the agent is created without it, t
 msgstr ""
 
 msgid "Its instructions, persona, tools and triggers, its rules as far as they fit this department, the skills you may use and the knowledge you may read. Every login is optional: without one, the tools of that system stay unbound."
+msgstr ""
+
+msgid "Its kind and event stay: to start on another event, remove it and add a new trigger."
+msgstr ""
+
+msgid "Its kind stays: for another kind, remove it and add a new trigger."
 msgstr ""
 
 msgid "its model configuration"
@@ -8771,6 +8780,9 @@ msgstr ""
 msgid "The agent does not have this connection"
 msgstr ""
 
+msgid "The agent has no fixed login for the capa's tools."
+msgstr ""
+
 msgid "The agent is paused because of its budget — raise the budget to resume it."
 msgstr ""
 
@@ -8823,6 +8835,9 @@ msgid "The agent's guardrails never allow this action."
 msgstr ""
 
 msgid "The agent's guardrails require approval for this action."
+msgstr ""
+
+msgid "The agent's login changed: saving listens on this one."
 msgstr ""
 
 msgid "The agent's runtime cannot run skills."
@@ -10109,10 +10124,16 @@ msgstr ""
 msgid "Unknown"
 msgstr ""
 
+msgid "Unknown agent"
+msgstr ""
+
 msgid "Unknown columns"
 msgstr ""
 
 msgid "unknown error"
+msgstr ""
+
+msgid "Unknown flow"
 msgstr ""
 
 msgid "Unknown person"
