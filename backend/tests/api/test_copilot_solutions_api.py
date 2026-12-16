@@ -702,7 +702,8 @@ async def test_a_new_flows_triggers_are_created_switched_off_on_its_first_publis
             await c.post(f"/api/v1/copilot/solutions/{pid}/apply", headers=admin, json={})
         ).json()
         flow = next(p for p in applied["parts"] if p["key"] == "flow")
-        assert [t["status"] for t in flow["flowTriggers"]] == ["on_publish", "refused", "on_publish"]
+        statuses = [t["status"] for t in flow["flowTriggers"]]
+        assert statuses == ["on_publish", "refused", "on_publish"]
         draft = (await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=admin)).json()
         assert [t["kind"] for t in draft["triggers"]] == ["cron", "event"]
 
@@ -714,9 +715,7 @@ async def test_a_new_flows_triggers_are_created_switched_off_on_its_first_publis
         assert published.status_code == 201, published.text
         body = published.json()
         assert [t["status"] for t in body["copilotTriggers"]] == ["created", "created"]
-        triggers = (
-            await c.get(f"/api/v1/flows/{body['flowId']}/triggers", headers=admin)
-        ).json()
+        triggers = (await c.get(f"/api/v1/flows/{body['flowId']}/triggers", headers=admin)).json()
         assert len(triggers) == 2 and not any(t["enabled"] for t in triggers)
         writer = applied["created"]["agents"]["writer"]
         finished = next(t for t in triggers if t["kind"] == "event")
