@@ -71,3 +71,65 @@ async def test_no_installation_override_falls_back_to_the_manifest_default(
             db, tenant_id=tenant, manifest=manifest, installation_config={}
         )
     assert resolved["phone_number_id"] == ""
+
+
+async def test_a_named_secret_ref_resolves_into_its_own_key(
+    app_session: AppSessionFactory,
+) -> None:
+    """`<key>_secret_ref` in the manifest's config resolves into `<key>`: a
+    channel with more than one secret (WhatsApp's verify token) gets each
+    from the tenant store, and the references never leave this module."""
+    tenant = uuid.uuid4()
+    manifest = {
+        "config": {
+            "secret_ref": "whatsapp/access_token",
+            "verify_token_secret_ref": "whatsapp/verify_token",
+            "phone_number_id": "",
+        }
+    }
+    async with app_session(tenant) as db:
+        await store_secret(db, tenant_id=tenant, name="whatsapp/access_token", value="tok-123")
+        await store_secret(db, tenant_id=tenant, name="whatsapp/verify_token", value="vt-456")
+        resolved = await _resolved_config(
+            db, tenant_id=tenant, manifest=manifest, installation_config={}
+        )
+
+    assert resolved["bot_token"] == "tok-123"
+    assert resolved["verify_token"] == "vt-456"
+    assert not any(key.endswith("secret_ref") for key in resolved)
+
+
+async def test_an_unset_named_secret_is_left_absent(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    manifest = {"config": {"verify_token_secret_ref": "whatsapp/verify_token"}}
+    async with app_session(tenant) as db:
+        resolved = await _resolved_config(
+            db, tenant_id=tenant, manifest=manifest, installation_config={}
+        )
+    assert "verify_token" not in resolved
+    assert "verify_token_secret_ref" not in resolved
+
+
+async def test_a_tenant_value_cannot_point_a_secret_ref_elsewhere(
+    app_session: AppSessionFactory,
+) -> None:
+    """Only the plugin's own manifest names where its secrets live: a value
+    saved through the setup form cannot redirect one to another secret of the
+    organisation."""
+    tenant = uuid.uuid4()
+    manifest = {"config": {"verify_token_secret_ref": "whatsapp/verify_token"}}
+    async with app_session(tenant) as db:
+        await store_secret(db, tenant_id=tenant, name="whatsapp/verify_token", value="vt-456")
+        await store_secret(db, tenant_id=tenant, name="other/secret", value="not-yours")
+        resolved = await _resolved_config(
+            db,
+            tenant_id=tenant,
+            manifest=manifest,
+            installation_config={
+                "verify_token_secret_ref": "other/secret",
+                "app_secret_secret_ref": "other/secret",
+            },
+        )
+    assert resolved["verify_token"] == "vt-456"
+    assert "app_secret" not in resolved
+    assert not any(key.endswith("secret_ref") for key in resolved)

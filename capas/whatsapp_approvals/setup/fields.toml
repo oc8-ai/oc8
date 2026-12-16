@@ -15,3 +15,15 @@ credential_type = "whatsapp_api"
 required = true
 help = "From the Meta Business account, App > WhatsApp > API Setup."
 secret_ref = "whatsapp/access_token"
+
+# Typed by the person, not generated: the same value goes into Meta's webhook
+# setup, whose `GET` check `channel.handshake` answers. Stored in the tenant
+# store under the ref `[plugin.config] verify_token_secret_ref` names. Not
+# required, so saving the form again keeps the token already stored.
+[[fields]]
+key = "verify_token"
+label = "Webhook verify token"
+kind = "password"
+required = false
+secret_ref = "whatsapp/verify_token"
+help = "Make up a long random string (a password generator works) and enter the same value as the verify token in Meta, App > WhatsApp > Configuration, with the callback URL https://<your oc8 address>/api/v1/channels/whatsapp/webhook/<your organisation id>."

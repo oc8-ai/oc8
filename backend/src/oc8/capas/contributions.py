@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
     from oc8.channels.base import ChannelFactory
     from oc8.events.sources import Poller, RegisteredPoller
-    from oc8.events.webhooks import Parse, Route, Verify, WebhookSource
+    from oc8.events.webhooks import Handshake, Parse, Route, Verify, WebhookSource
     from oc8.knowledge.access import AccessVerifier, PrincipalResolver
     from oc8.knowledge.connectors.base import Connector
     from oc8.knowledge.vector_indexes.base import VectorIndex
@@ -227,6 +227,7 @@ class PluginContributions:
         check: Callable[..., Any] | None = None,
         routing_field: str = "",
         route: Route | None = None,
+        handshake: Handshake | None = None,
     ) -> None:
         """A source for an event this plugin declares as a webhook in its
         manifest (`[[plugin.triggers]]` with `webhook = true`): the outside
@@ -254,7 +255,16 @@ class PluginContributions:
         and summary a poller would yield. `merge`, `match` and `check` mean
         what they mean for `add_poller`: a trigger listens on the login that
         verified, and each event goes to the first of an agent's triggers
-        whose settings `match` it."""
+        whose settings `match` it.
+
+        `handshake(query, credential) -> str | None` (sync or async) answers
+        the platform's `GET` subscription check on the same path (Meta's
+        `hub.mode`, `hub.verify_token`, `hub.challenge`): the challenge to
+        echo when the check's query string is one the login `credential`
+        agrees to, else None. Core asks the organisation's logins of
+        `credential_type` in turn and echoes the first challenge; compare
+        the token in constant time (`hmac.compare_digest`). Without it such
+        a check is not found."""
         from oc8.events.webhooks import make_source
 
         if not event_type:
@@ -268,6 +278,7 @@ class PluginContributions:
             check=check,
             routing_field=routing_field,
             route=route,
+            handshake=handshake,
         )
 
     def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:

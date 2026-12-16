@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 #: credential. The VALUE is resolved by core and passed as `bot_token`-style
 #: plain config; the reference itself never leaves this module.
 SECRET_REF = "secret_ref"
+#: A further secret: `[plugin.config] <key>_secret_ref = "<ref>"` is resolved
+#: into plain config `<key>` (WhatsApp's `verify_token`). Read from the
+#: manifest only, never from a value a tenant saved, so the setup form cannot
+#: point one at another secret of the organisation.
+NAMED_SECRET_REF_SUFFIX = "_secret_ref"
 
 
 async def channels_for_tenant(
@@ -124,20 +129,41 @@ async def _resolved_config(
     (§13, CapaInstallation.config) -- wins over the manifest's own static
     `[plugin.config]`: the manifest is one shared file on disk, the wizard is
     what makes a value like a WhatsApp phone number different per tenant.
+
+    A further secret the plugin needs is named `<key>_secret_ref` in the
+    manifest's config and resolved into `<key>` (`NAMED_SECRET_REF_SUFFIX`);
+    one not set yet is left absent, and the plugin decides what that means.
     """
+    from oc8.secrets.service import SecretNotFound, resolve_secret
+
     manifest_config = manifest.get("config")
-    raw = {
-        **(manifest_config if isinstance(manifest_config, dict) else {}),
-        **installation_config,
+    shipped = manifest_config if isinstance(manifest_config, dict) else {}
+    raw = {**shipped, **installation_config}
+    config: dict[str, str] = {
+        str(k): str(v)
+        for k, v in raw.items()
+        if v is not None and not str(k).endswith(NAMED_SECRET_REF_SUFFIX)
     }
-    config: dict[str, str] = {str(k): str(v) for k, v in raw.items() if v is not None}
+    named = {
+        str(k)[: -len(NAMED_SECRET_REF_SUFFIX)]: str(v)
+        for k, v in shipped.items()
+        if str(k).endswith(NAMED_SECRET_REF_SUFFIX) and str(k) != SECRET_REF and v
+    }
+    for key, named_ref in named.items():
+        config.pop(key, None)
+        try:
+            config[key] = await resolve_secret(db, tenant_id=tenant_id, ref=named_ref)
+        except SecretNotFound:
+            pass
+        except Exception:
+            logger.warning(
+                "secret %r for an approval channel did not resolve", named_ref, exc_info=True
+            )
 
     ref = config.pop(SECRET_REF, "")
     if not ref:
         return config
     try:
-        from oc8.secrets.service import resolve_secret
-
         config["bot_token"] = await resolve_secret(db, tenant_id=tenant_id, ref=ref)
     except Exception:
         # Left absent rather than empty: the factory refuses to build a channel
