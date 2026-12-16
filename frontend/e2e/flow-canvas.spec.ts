@@ -130,7 +130,8 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   const to = approval.locator(".react-flow__handle.target");
   const a = (await from.boundingBox())!;
   const b = (await to.boundingBox())!;
-  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  // The grab starts 8 px beside the dot, inside its invisible hit area.
+  await page.mouse.move(a.x + a.width / 2 + 8, a.y + a.height / 2);
   await page.mouse.down();
   await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2 + 4, { steps: 12 });
   await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 4 });

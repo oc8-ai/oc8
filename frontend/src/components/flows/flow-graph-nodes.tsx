@@ -18,6 +18,7 @@ import {
   EditorControlsContext,
   edgeColor,
   handleLeft,
+  hitArea,
   type OutcomeEdge,
   type StageNode,
 } from "@/components/flows/flow-graph-shared";
@@ -164,8 +165,10 @@ export function StageNodeView({ id, data, isConnectable }: NodeProps<StageNode>)
           }
           isConnectable={isConnectable}
           isConnectableEnd={false}
+          className="oc8-outcome-handle"
           style={{
             left: handleLeft(i, data.outcomes.length),
+            ...hitArea(data.outcomes.length),
             ...(o.problem ? { background: "var(--status-error)" } : {}),
           }}
         />
@@ -211,6 +214,7 @@ export function OutcomeEdgeView({
         id={id}
         path={path}
         markerEnd={markerEnd}
+        interactionWidth={20}
         style={{
           stroke: color,
           strokeWidth: selected ? 2.5 : 1.5,

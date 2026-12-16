@@ -60,6 +60,13 @@ export const edgeColor = (kind: EdgeData["kind"]) =>
 /** Where an outcome's handle sits along the node's bottom edge. */
 export const handleLeft = (i: number, n: number) => `${((i + 1) / (n + 1)) * 100}%`;
 
+/** The invisible grab area around an outcome's dot (CSS `::before` of
+ *  `.oc8-outcome-handle`): 24 px, narrowed to the gap between neighbours so
+ *  a close outcome is not grabbed by mistake. It never moves the anchor. */
+export const HIT_SIZE = 24;
+export const hitArea = (n: number) =>
+  ({ "--oc8-hit-w": `${Math.min(HIT_SIZE, NODE_WIDTH / (n + 1))}px` }) as CSSProperties;
+
 /** A handle's box: React Flow reads where edges meet a node from these
  *  until (and whether or not) it has measured the node itself. */
 const HANDLE_SIZE = 8;

@@ -1250,3 +1250,35 @@
     animation: none;
   }
 }
+
+/* An outcome's handle: a small dot with an invisible 24 px grab area around
+   it (width clamped by --oc8-hit-w), so a drag needn't start on the dot. The
+   area is a pseudo-element, so the dot and the edge anchor stay put. */
+.oc8-outcome-handle {
+  transition:
+    background-color 120ms,
+    box-shadow 120ms;
+}
+.oc8-outcome-handle::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--oc8-hit-w, 24px);
+  height: 24px;
+  transform: translate(-50%, -50%);
+}
+.oc8-outcome-handle:hover,
+.oc8-outcome-handle:focus-visible {
+  background: var(--primary) !important;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 35%, transparent);
+}
+.oc8-outcome-handle:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .oc8-outcome-handle {
+    transition: none;
+  }
+}
