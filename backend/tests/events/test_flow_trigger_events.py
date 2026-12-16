@@ -260,12 +260,12 @@ async def test_an_agent_trigger_and_a_flow_trigger_on_one_event_both_fire(
     assert len(await _agent_runs(app_session, polled.tenant, polled.agent_id)) == 2
 
 
-async def test_a_paused_listening_agent_is_not_held_by_the_poll_but_by_the_flow(
+async def test_a_paused_listening_agent_skips_the_event_and_keeps_the_trigger_on(
     app_session: AppSessionFactory,
 ) -> None:
     """The listener is one of the flow's stages: paused, the event still
-    reaches the flow's start (never held as `agent_paused`), which refuses a
-    flow whose agent cannot start."""
+    reaches the flow's start, which skips it for now as `agent_paused`; the
+    trigger stays on and nobody is told, as for any paused stage agent."""
     polled, trigger = await _polled_listener(app_session)
     await poll_tick()  # baseline
     await _pause(app_session, polled.tenant, polled.agent_id)
@@ -275,7 +275,12 @@ async def test_a_paused_listening_agent_is_not_held_by_the_poll_but_by_the_flow(
     assert await _flow_runs(app_session, trigger) == []
     async with app_session(polled.tenant) as db:
         row = await db.get(m.Trigger, trigger.id)
-        assert row is not None and row.last_skip_reason == "creator_reach_lost"
+        assert row is not None and row.last_skip_reason == "agent_paused"
+        assert row.enabled is True
+        told = await db.scalar(
+            select(m.MemberNotification.id).where(m.MemberNotification.subject_id == trigger.id)
+        )
+        assert told is None
 
 
 # ------------------------------------------------------------------ pushed
@@ -322,7 +327,7 @@ async def test_a_pushed_event_starts_the_agent_and_the_flow_listening_through_it
     assert len(await _agent_runs(app_session, pushed.tenant, pushed.agent_id)) == 1
 
 
-async def test_a_paused_listening_agent_is_not_held_by_the_push_but_by_the_flow(
+async def test_a_paused_listening_agent_skips_the_push_and_keeps_the_trigger_on(
     app_session: AppSessionFactory,
 ) -> None:
     pushed, trigger = await _pushed_listener(app_session)
@@ -332,11 +337,13 @@ async def test_a_paused_listening_agent_is_not_held_by_the_push_but_by_the_flow(
     async with _http() as http:
         await _post(http, _url(pushed), _body({"id": "a-1", "text": "hello"}))
 
-    # The push reached the flow's start, which refuses the paused stage agent.
+    # The push reached the flow's start, which skips it while the agent is
+    # paused: the trigger stays on.
     assert await _flow_runs(app_session, trigger) == []
     async with app_session(pushed.tenant) as db:
         flow_row = await db.get(m.Trigger, trigger.id)
-        assert flow_row is not None and flow_row.last_skip_reason == "creator_reach_lost"
+        assert flow_row is not None and flow_row.last_skip_reason == "agent_paused"
+        assert flow_row.enabled is True
     # The agent's own trigger is held, as before.
     assert await _agent_runs(app_session, pushed.tenant, pushed.agent_id) == []
     async with app_session(pushed.tenant) as db:

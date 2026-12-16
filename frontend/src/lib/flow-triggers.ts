@@ -173,6 +173,10 @@ const SKIP_REASONS: Record<string, [string, string]> = {
     "The listening agent's login changed.",
     "Die Anmeldung des zuhörenden Agenten hat sich geändert.",
   ],
+  agent_paused: [
+    "One of the flow's agents is paused; it starts again once the agent resumes.",
+    "Einer der Agenten des Flows ist pausiert; er startet wieder, sobald der Agent weiterläuft.",
+  ],
   listener_not_in_flow: [
     "The agent it listens through is no longer part of the flow.",
     "Der Agent, über den er zuhört, gehört nicht mehr zum Flow.",

@@ -101,6 +101,10 @@ SOURCE_NOT_VISIBLE = "source_not_visible"
 #: published version runs: it would hear for a flow it is not part of.
 LISTENER_NOT_IN_FLOW = "listener_not_in_flow"
 TOO_MANY_OPEN_RUNS = "too_many_open_runs"
+#: One of the flow's stage agents is paused (by a person or its budget): the
+#: flow cannot run now, but will once it resumes. The event is skipped; the
+#: trigger stays on and nobody is told.
+AGENT_PAUSED = "agent_paused"
 TOO_DEEP = "trigger_depth_exceeded"
 START_DATA_TOO_LARGE = "start_data_too_large"
 #: Not written to the trigger either: it is off (perhaps paused for a reason
@@ -351,8 +355,20 @@ async def start_refusal(db: AsyncSession, trigger: m.Trigger) -> str | None:
         return FLOW_NOT_PUBLISHED
     if listener_left_flow(trigger, version):
         return LISTENER_NOT_IN_FLOW
+    if await _stage_agent_paused(db, version):
+        # Its reach cannot be judged while an agent is paused (a paused agent
+        # starts for nobody); each fire judges it once the agent resumes.
+        return None
     refusal, _creator = await _creator_refusal(db, trigger, version)
     return refusal or None
+
+
+async def _stage_agent_paused(db: AsyncSession, version: m.FlowVersion) -> bool:
+    """Whether an agent the version runs is paused (`agents.pause.is_paused`)."""
+    from oc8.agents.pause import paused_agent_ids
+    from oc8.modelrouter.subscription_guard import spec_agent_ids
+
+    return bool(await paused_agent_ids(db, spec_agent_ids(version.spec)))
 
 
 async def _pause(
@@ -474,6 +490,10 @@ async def start_flow_from_trigger(
         )
         live = creator_row if creator_row is not None and creator_row.deleted_at is None else None
         return await _skip(db, trigger, LISTENER_NOT_IN_FLOW, flow=flow, creator=live)
+    if await _stage_agent_paused(db, version):
+        # Temporary: a paused agent is no lost permission, so this never
+        # pauses the trigger (the reach check below would read it as one).
+        return await _skip(db, trigger, AGENT_PAUSED)
     refusal, creator = await _creator_refusal(db, trigger, version)
     if refusal:
         return await _skip(db, trigger, refusal, flow=flow, creator=creator)

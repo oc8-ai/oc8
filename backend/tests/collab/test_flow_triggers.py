@@ -522,3 +522,26 @@ async def test_an_empty_event_starts_with_an_empty_object(
     run = await _fire(app_session, trigger, empty, None)
     assert isinstance(run, m.FlowRun)
     assert run.context["event"] == {}
+
+
+async def test_a_paused_stage_agent_skips_for_now_and_never_pauses_the_trigger(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.Agent, agent.id)
+        assert row is not None
+        row.pause_reason = "manual"
+        row.paused_at = dt.datetime.now(dt.UTC)
+    skipped = await _fire(app_session, trigger, {}, "k:paused")
+    assert skipped == Skip(flow_triggers.AGENT_PAUSED)
+    fresh = await _trigger(app_session, trigger)
+    assert fresh.enabled is True and fresh.last_skip_reason == flow_triggers.AGENT_PAUSED
+    assert await _told(app_session, trigger) == set()
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.Agent, agent.id)
+        assert row is not None
+        row.pause_reason = None
+        row.paused_at = None
+    run = await _fire(app_session, trigger, {}, "k:resumed")
+    assert isinstance(run, m.FlowRun)
