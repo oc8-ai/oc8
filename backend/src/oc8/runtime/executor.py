@@ -15,7 +15,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.pool import Pool
 
 from oc8 import models as m
@@ -53,7 +53,6 @@ from oc8.connections.tool_connection import (
     tool_connections,
     unconsolidated_connection,
 )
-from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
 from oc8.realtime.emit import keep_off_the_feed, publish_agent_status, record_activity
@@ -69,6 +68,7 @@ from oc8.runtime.agent_status import (
     settle_agent_status,
     take_run_slot,
 )
+from oc8.runtime.busy import holds_run
 from oc8.runtime.cancellation import (
     AGENT_ARCHIVED,
     AGENT_ARCHIVED_OUTPUT,
@@ -2062,27 +2062,18 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # to the end, so a second run of the agent waits rather than defers.
             # (The slot is already taken: see "Claim the run" above.)
             #
-            # A run of a conversation (`triggers.scheduler.fire_trigger`) is
-            # also busy while a run of the SAME conversation is parked
-            # (waiting for an approval or an answer): its reply is held, and
-            # the customer's next message must not start a run that answers
-            # again meanwhile. Any other parked run frees the agent as before.
-            in_flight = m.AgentRun.state == RunState.RUNNING.value
-            if run.coalesce_key and run.coalesce_key.startswith(CONVERSATION_COALESCE_PREFIX):
-                in_flight = in_flight | (
-                    (m.AgentRun.coalesce_key == run.coalesce_key)
-                    & m.AgentRun.state.in_(
-                        (RunState.WAITING_FOR_APPROVAL.value, RunState.WAITING_FOR_INPUT.value)
-                    )
-                )
+            # A run of a conversation also waits for every earlier run of the
+            # same conversation that has not ended -- a held reply, or one
+            # queued again after its approval -- so the customer's next
+            # message never answers first (`runtime.busy`, shared with the
+            # stranded-run sweep).
+            this, other = aliased(m.AgentRun), aliased(m.AgentRun)
             busy = (
                 await db.execute(
-                    select(m.AgentRun.id)
-                    .where(
-                        m.AgentRun.agent_id == run.agent_id,
-                        m.AgentRun.id != run.id,
-                        in_flight,
-                    )
+                    select(other.id)
+                    .select_from(this)
+                    .join(other, holds_run(this, other))
+                    .where(this.id == run.id)
                     .limit(1)
                 )
             ).scalar_one_or_none()

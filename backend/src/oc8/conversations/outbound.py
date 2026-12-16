@@ -7,8 +7,9 @@ Every place that records a tool call on a run (`append_tool_call`: the
 in-process engine and the isolated runtime's step endpoint, the parked
 approval path included) hands the entry here, so a declared call that ran
 is logged as an `out` row of its conversation, with the arguments actually
-executed (after an approver's edit). The next run of that conversation then
-sees what was answered.
+executed (after an approver's edit), and the platform's id of the message
+from the call's whole output (`MESSAGE_ID_KEY`, `message_id_of`). The next
+run of that conversation then sees what was answered.
 
 The row's login is the one the run resolved for the tool's connection
 (`connections.access.resolve_tool_access`, the resolution the bridge's
@@ -22,8 +23,8 @@ savepoint, so the caller's transaction stays usable.
 
 from __future__ import annotations
 
+import json
 import logging
-import re
 import uuid
 from collections.abc import Mapping
 from typing import Any, Final
@@ -43,17 +44,38 @@ logger = logging.getLogger(__name__)
 #: module): a tool name two connections share is advertised qualified.
 _ROUTE_SEPARATOR: Final = "__"
 
-#: The platform's id of the (first) message a call sent, as a tool result
-#: names it: `"message_ids": ["…"]` or `"message_id": "…"`. Read off the
-#: recorded (possibly cut) result text, so not parsed as JSON.
-_MESSAGE_ID: Final = re.compile(r'"message_ids?"\s*:\s*\[?\s*"([^"\\]{1,256})"')
+#: The entry key a call record carries the platform's id of the message it
+#: sent under (`message_id_of`, set by the call sites from the full output).
+MESSAGE_ID_KEY: Final = "messageId"
+
+_MESSAGE_ID_MAX: Final = 256
 
 
-def _message_id(result: Any) -> str | None:
-    if not isinstance(result, str):
+def _first_id(value: Any) -> str | None:
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if isinstance(value, str) and 0 < len(value) <= _MESSAGE_ID_MAX:
+        return value
+    return None
+
+
+def message_id_of(output: Any) -> str | None:
+    """The platform's id of the (first) message a tool call sent, as its
+    whole (uncut) output names it: a JSON object with `"message_ids": [...]`
+    or `"message_id": "..."`. None for any other output."""
+    if not isinstance(output, str) or "message_id" not in output:
         return None
-    found = _MESSAGE_ID.search(result)
-    return found.group(1) if found else None
+    decoder = json.JSONDecoder()
+    start = output.find("{")
+    while start >= 0:
+        try:
+            parsed, _end = decoder.raw_decode(output, start)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            return _first_id(parsed.get("message_ids")) or _first_id(parsed.get("message_id"))
+        start = output.find("{", start + 1)
+    return None
 
 
 def _text(arguments: Mapping[str, Any], spec: ConversationToolSpec) -> str:
@@ -127,7 +149,7 @@ async def _record_outbound(db: AsyncSession, run: m.AgentRun, entry: Mapping[str
             key=key.strip(),
             text=_text(arguments, spec),
             kind="template" if "template" in tool else "text",
-            external_id=_message_id(entry.get("result")),
+            external_id=_first_id(entry.get(MESSAGE_ID_KEY)),
         ),
         direction="out",
         run_id=run.id,

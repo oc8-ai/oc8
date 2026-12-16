@@ -188,7 +188,7 @@ from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import McpLaunchEnv, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
-from oc8.conversations.outbound import record_outbound_call
+from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.edition.tools import edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
@@ -5131,6 +5131,9 @@ async def _dispatch_one_tool(
         "connection": conn.name if conn is not None else None,
         "state": call_state_for(_tool_call_output_for_state, dispatched=dispatched),
     }
+    if (sent_id := message_id_of(_tool_call_output_for_state)) is not None:
+        # From the whole output: `result` is cut.
+        live_call[MESSAGE_ID_KEY] = sent_id
     if dispatched:
         live_call["startedAt"] = started_at.isoformat()
         live_call["durationMs"] = duration_ms

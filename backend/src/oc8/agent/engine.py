@@ -205,7 +205,7 @@ from oc8.connections.runtime_env import (
 )
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import direct_connection
-from oc8.conversations.outbound import record_outbound_call
+from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.edition.tools import edition_offer
@@ -2482,6 +2482,8 @@ async def run_agent(
                             "connection": held_route[0],
                             "state": call_state_for(str(finished), dispatched=held_dispatched),
                         }
+                        if (held_id := message_id_of(str(finished))) is not None:
+                            held_entry[MESSAGE_ID_KEY] = held_id
                         if held_sim is not None:
                             held_entry = mark_simulated({**held_entry, "state": "done"}, held_sim)
                         tool_trace.append(held_entry)
@@ -3768,7 +3770,7 @@ async def run_agent(
                                     "arguments": tc.arguments,
                                     "result": output[:300],
                                     "step": steps,
-                                    "connection": connection_key,
+                                    "connection": call_key,
                                     # A plugin hook refusing the call is a
                                     # denial, not a failure: nothing was
                                     # attempted, so the timeline must not
@@ -4169,7 +4171,7 @@ async def run_agent(
                                     # timeline reads.
                                     "decision": "require_approval",
                                     "step": steps,
-                                    "connection": connection_key,
+                                    "connection": call_key,
                                     "state": "awaiting_approval",
                                     "reason": decision.reason,
                                 }
@@ -4977,6 +4979,9 @@ async def run_agent(
                                 _tool_call_output_for_state, dispatched=_tool_call_dispatched
                             ),
                         }
+                        if (sent_id := message_id_of(_tool_call_output_for_state)) is not None:
+                            # From the whole output: `result` is cut.
+                            _tool_call_entry[MESSAGE_ID_KEY] = sent_id
                         if _tool_call_dispatched:
                             _tool_call_entry["startedAt"] = _tool_call_started_at.isoformat()
                             _tool_call_entry["durationMs"] = (

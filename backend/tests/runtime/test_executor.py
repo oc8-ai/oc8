@@ -2321,3 +2321,37 @@ async def test_a_waiting_run_does_not_defer_a_run_of_no_conversation(
         run = await s.get(m.AgentRun, run_id)
         assert run is not None
         assert run.state == RunState.DONE.value
+
+
+async def test_a_conversation_run_queued_again_after_its_approval_still_goes_first(
+    app_session: AppSessionFactory,
+) -> None:
+    """Approved, the held run is `queued` again until a worker starts it: the
+    newer run of the conversation must not slip into that gap and answer
+    first. The earlier run itself starts."""
+    from oc8.runtime.executor import RunDeferred
+
+    tenant, agent_id = await _agent_with_waiting_run(
+        app_session, coalesce_key=_CONVERSATION, state=RunState.WAITING_FOR_APPROVAL
+    )
+    newer = await _queued(app_session, tenant, agent_id, _CONVERSATION)
+    async with app_session(tenant) as s:
+        earlier = (
+            await s.execute(
+                select(m.AgentRun.id).where(m.AgentRun.agent_id == agent_id, m.AgentRun.id != newer)
+            )
+        ).scalar_one()
+        held = await s.get(m.AgentRun, earlier)
+        assert held is not None
+        await RunRepository(s).transition(held, RunState.QUEUED)
+
+    with pytest.raises(RunDeferred):
+        await _execute(tenant, newer)
+    await _execute(tenant, earlier)
+    # The earlier run has ended: the newer one starts now.
+    await _execute(tenant, newer)
+    async with app_session(tenant) as s:
+        for run_id in (earlier, newer):
+            run = await s.get(m.AgentRun, run_id)
+            assert run is not None
+            assert run.state == RunState.DONE.value

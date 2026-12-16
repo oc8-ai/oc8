@@ -86,8 +86,15 @@ async def _run(
     *,
     state: str = "queued",
     age: dt.timedelta = STRANDED_FOR,
+    coalesce_key: str | None = None,
 ) -> uuid.UUID:
-    run = m.AgentRun(tenant_id=tenant, agent_id=agent_id, state=state, context={"task": "x"})
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent_id,
+        state=state,
+        context={"task": "x"},
+        coalesce_key=coalesce_key,
+    )
     db.add(run)
     await db.flush()
     # Explicit value, or the column's onupdate would stamp now() over it.
@@ -438,3 +445,65 @@ async def test_a_run_waiting_behind_its_agents_running_run_is_not_republished(
     for _ in range(3):
         assert run_id not in await recover_stranded_runs()
     assert _mine(await _drain(queue), run_id) == []
+
+
+_CONVERSATION = "conversation:00000000-0000-0000-0000-000000000001:login:4915112345678"
+
+
+@pytest.mark.parametrize("earlier", ["waiting_for_approval", "waiting_for_input"])
+async def test_a_conversation_run_held_behind_an_earlier_one_is_not_republished(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier: str,
+) -> None:
+    """The executor holds a conversation's run behind the earlier one whose
+    reply waits (`runtime.busy`): republished, it would only defer again, and
+    pending entries would pile up for as long as the approval is open."""
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _agent(db, tenant)
+        await _run(db, tenant, agent.id, state=earlier, coalesce_key=_CONVERSATION)
+    async with app_session(tenant) as db:
+        run_id = await _run(db, tenant, agent.id, coalesce_key=_CONVERSATION)
+
+    for _ in range(3):
+        assert run_id not in await recover_stranded_runs()
+    assert _mine(await _drain(queue), run_id) == []
+
+
+async def test_only_the_first_of_a_conversations_stranded_runs_is_republished(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both stranded in `queued` (the earlier one again after its approval):
+    the earlier one goes first, the later waits behind it."""
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _agent(db, tenant)
+        first = await _run(db, tenant, agent.id, coalesce_key=_CONVERSATION)
+    async with app_session(tenant) as db:
+        second = await _run(db, tenant, agent.id, coalesce_key=_CONVERSATION)
+
+    recovered = await recover_stranded_runs()
+    assert first in recovered and second not in recovered
+    drained = await _drain(queue)
+    assert len(_mine(drained, first)) == 1
+    assert _mine(drained, second) == []
+
+
+async def test_another_conversations_stranded_run_is_republished(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = await _agent(db, tenant)
+        await _run(db, tenant, agent.id, state="waiting_for_approval", coalesce_key=_CONVERSATION)
+    async with app_session(tenant) as db:
+        other = _CONVERSATION.replace("4915112345678", "4917000000000")
+        run_id = await _run(db, tenant, agent.id, coalesce_key=other)
+
+    assert run_id in await recover_stranded_runs()
+    assert len(_mine(await _drain(queue), run_id)) == 1

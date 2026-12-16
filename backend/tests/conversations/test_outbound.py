@@ -22,7 +22,7 @@ from oc8 import models as m
 from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.capas.manifest import CredentialTypeSpec, SetupFieldSpec
 from oc8.conversations.log import ConversationRef, recent, record
-from oc8.conversations.outbound import record_outbound_call
+from oc8.conversations.outbound import message_id_of, record_outbound_call
 from oc8.credentials import registry
 from oc8.credentials.enablement import set_departments
 from tests.api.test_internal_agent import _post_tool
@@ -180,7 +180,8 @@ def _entry(**overrides: Any) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "tool": "chat_send",
         "arguments": {"to": CUSTOMER, "text": "Hallo"},
-        "result": '{"ok": true, "message_ids": ["wamid.9", "wamid.10"]}',
+        "result": "sent",
+        "messageId": "wamid.9",
         "step": 1,
         "connection": KEY,
         "state": "done",
@@ -244,7 +245,7 @@ async def test_a_template_call_is_logged_as_a_template_by_its_name(
         _entry(
             tool="chat_send_template",
             arguments={"to": CUSTOMER, "name": "order_update", "files": []},
-            result='{"message_id": "wamid.t1"}',
+            messageId="wamid.t1",
         ),
     )
     [row] = await _rows(app_session, tenant)
@@ -255,8 +256,12 @@ async def test_a_result_without_a_message_id_logs_no_external_id(
     app_session: AppSessionFactory,
 ) -> None:
     tenant, _agent, run_id, _login = await _world(app_session)
-    await _record(app_session, tenant, run_id, _entry(result="sent"))
-    await _record(app_session, tenant, run_id, _entry(result="sent again"))
+    await _record(app_session, tenant, run_id, _entry(messageId=None))
+    # The cut result is never parsed: only the id the call site took from the
+    # whole output counts.
+    entry = _entry(result='{"message_ids": ["wamid.cut"]}')
+    entry.pop("messageId")
+    await _record(app_session, tenant, run_id, entry)
     rows = await _rows(app_session, tenant)
     assert [r.external_id for r in rows] == [None, None]
 
@@ -588,3 +593,108 @@ async def test_a_routed_send_is_logged_on_its_own_connection(
     assert [c["connection"] for c in calls] == [KEY]
     [row] = await _rows(app_session, tenant)
     assert (row.text, row.login_id) == ("Von hier.", login_id)
+
+
+def test_message_id_of_reads_the_whole_output() -> None:
+    long_tail = "x" * 1000
+    assert message_id_of(f'{{"ok": true, "note": "{long_tail}", "message_ids": ["wamid.L"]}}') == (
+        "wamid.L"
+    )
+    assert message_id_of('[step 2/40 · 10:00 UTC] {"message_id": "wamid.S"}') == "wamid.S"
+    assert message_id_of('{"message_ids": []}') is None
+    assert message_id_of("sent, message_id unknown") is None
+    assert message_id_of('{"message_id": 7}') is None
+    assert message_id_of(None) is None
+
+
+async def test_the_engine_logs_the_edited_text_of_an_approved_send(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, bridge: type[_Bridge]
+) -> None:
+    """In process: the send is held, the approver edits it, and the resumed
+    leg's call -- the edited one the model re-issues -- is what is logged."""
+    from oc8.agent.engine import run_agent
+    from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
+    from oc8.runtime.approval_resume import live_decisions, resolve_tool_approval
+
+    def turn(*calls: ToolCall) -> CompletionResult:
+        return CompletionResult(
+            text="" if calls else "Done.",
+            tool_calls=list(calls),
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="tool_use" if calls else "stop",
+            provider="fake",
+            model="fake",
+        )
+
+    held = {"to": CUSTOMER, "text": "Guten Tag", "justification": "answer the customer"}
+    edited = {"to": CUSTOMER, "text": "Guten Tag, Ihr Paket ist unterwegs."}
+    script = [
+        turn(ToolCall(id="c1", name="chat_send", arguments=dict(held))),
+        turn(ToolCall(id="c2", name="chat_send", arguments=dict(edited))),
+        turn(),
+    ]
+
+    def stream(*_a: Any, **_kw: Any) -> Any:
+        async def gen() -> Any:
+            yield chunk_from_result(script.pop(0))
+
+        return gen()
+
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
+    tenant, agent_id, run_id, login_id = await _world(
+        app_session, conn_config={"destructive_tools": ["chat_send"]}
+    )
+
+    async def leg() -> Any:
+        async with app_session(tenant) as db:
+            agent = await db.get(m.Agent, agent_id)
+            run = await db.get(m.AgentRun, run_id)
+            assert agent is not None and run is not None
+            conn = (
+                await db.execute(select(m.McpConnection).where(m.McpConnection.name == KEY))
+            ).scalar_one()
+            decided = await live_decisions(
+                db, context=run.context, tenant_id=tenant, task_id=run.task_id
+            )
+            return await run_agent(
+                db,
+                agent=agent,
+                task_text="answer",
+                tenant_id=tenant,
+                run_id=run_id,
+                mcp_conn=conn,
+                pre_decided=decided,
+            )
+
+    first = await leg()
+    assert first.status == "waiting_for_approval", first
+    assert bridge.sent == []
+    assert await _rows(app_session, tenant) == []
+
+    async with app_session(tenant) as db:
+        approval = (
+            await db.execute(
+                select(m.ApprovalRequest).where(m.ApprovalRequest.task_id.is_not(None))
+            )
+        ).scalar_one()
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.state = "waiting_for_approval"
+        await db.flush()
+        await resolve_tool_approval(
+            db, approval=approval, decision="approve", edited_arguments=edited
+        )
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.state = "running"
+
+    second = await leg()
+    assert second.status == "done", second
+    assert bridge.sent == [edited]
+    [row] = await _rows(app_session, tenant)
+    assert (row.direction, row.text, row.login_id, row.external_id) == (
+        "out",
+        "Guten Tag, Ihr Paket ist unterwegs.",
+        login_id,
+        "wamid.out1",
+    )
