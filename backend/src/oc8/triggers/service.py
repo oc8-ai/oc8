@@ -747,6 +747,14 @@ async def update_trigger(
         if enabled and not trigger.enabled and trigger.flow_id is not None:
             # Switching a flow's trigger on starts its agents unattended.
             await assert_flow_manual_only_compatible(db, flow_id=trigger.flow_id)
+            from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
+
+            if trigger.event_source == CORE_SOURCE and trigger.event_type in FINISHED_EVENT_TYPES:
+                # A finished-event switched on again listens from now: the
+                # sweep never catches up what ended while it was off.
+                from oc8.events.sources import reset_cursor
+
+                await reset_cursor(db, trigger)
         trigger.enabled = enabled
     if trigger.kind == "cron" and (cron_expression is not None or timezone):
         expression = cron_expression if cron_expression is not None else trigger.cron_expression

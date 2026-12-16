@@ -838,3 +838,162 @@ async def test_an_approval_follow_up_within_the_flow_stays_in_its_tree(
         carried = await _carried_from_asking_run(db, approval, "")
     assert carried[FLOW_ROOT_KEY] == str(started.id)
     assert carried[TRIGGER_DEPTH_KEY] == 1
+
+
+# ------------------------------------------------------------------ the sweep's cursor
+
+
+async def test_an_ending_that_commits_late_is_not_passed_by_the_cursor(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run A ends first but commits late; run B ends and commits after it.
+    The sweep in between must not move past A: once A commits, both start."""
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    _lose_hooks(monkeypatch)
+    async with app_session(agent.tenant_id) as late:
+        repo = RunRepository(late)
+        run_a = await repo.create(
+            tenant_id=agent.tenant_id, agent_id=agent.id, context={"output": "a"}
+        )
+        await late.commit()
+        await _rebind(late, agent.tenant_id)
+        await repo.transition(run_a, RunState.RUNNING)
+        await late.commit()
+        await _rebind(late, agent.tenant_id)
+        await repo.transition(run_a, RunState.DONE)
+        await late.flush()
+        # A is written, not committed. B ends and commits.
+        run_b = await _agent_run(app_session, agent, output="b")
+        assert await _sweep(app_session, agent.tenant_id) == 0
+        assert await _started(app_session, trigger) == []
+    # A commits as its session closes.
+    assert await _sweep(app_session, agent.tenant_id) == 2
+    keys = {r.trigger_key for r in await _started(app_session, trigger)}
+    assert keys == {f"agent_run:{run_a.id}:{trigger.id}", f"agent_run:{run_b.id}:{trigger.id}"}
+
+
+async def test_the_sweep_resumes_however_long_housekeeping_was_down(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent, _member, _target, _source, _trigger = await _setup(app_session)
+    _lose_hooks(monkeypatch)
+    await _agent_run(app_session, agent, output="a")
+    hours_later = dt.datetime.now(dt.UTC) + dt.timedelta(hours=3)
+    assert await _sweep(app_session, agent.tenant_id, now=hours_later) == 1
+
+
+async def test_the_sweep_takes_a_bounded_share_each_tick(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent, _member, _target, _source, _trigger = await _setup(app_session)
+    _lose_hooks(monkeypatch)
+    monkeypatch.setattr(flow_finished, "SWEEP_TRIGGER_LIMIT", 2)
+    for n in range(3):
+        await _agent_run(app_session, agent, output=str(n))
+    # The flood cap (5 open runs) is not reached by 3 runs.
+    assert await _sweep(app_session, agent.tenant_id) == 2
+    assert await _sweep(app_session, agent.tenant_id) == 1
+    assert await _sweep(app_session, agent.tenant_id) == 0
+
+
+async def test_a_later_write_to_a_finished_flow_run_does_not_bring_it_back(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A flow run that ended before the trigger existed, written to again
+    afterwards (its `updated_at` moves on), is not news."""
+    _agent, _member, _target, source, trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    _lose_hooks(monkeypatch)
+    run = await _flow_run(app_session, source)
+    async with app_session(source.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None and live.finished_at is not None
+        finished_at = live.finished_at
+        # Ended a day before the trigger was made; touched again just now.
+        live.finished_at = finished_at - dt.timedelta(days=1)
+        live.context = {**live.context, "note": "seen"}
+    async with app_session(source.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None and live.updated_at > live.finished_at + dt.timedelta(hours=1)
+    assert await _sweep(app_session, source.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+async def test_a_flow_run_records_when_it_finished_once(app_session: AppSessionFactory) -> None:
+    _agent, _member, _target, source, _trigger = await _setup(app_session, FLOW_RUN_FINISHED)
+    run = await _flow_run(app_session, source)
+    async with app_session(source.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None and live.finished_at is not None
+        first = live.finished_at
+        await end_run(db, live, "completed")
+    async with app_session(source.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None and live.finished_at == first
+
+
+async def test_switching_a_finished_trigger_on_again_does_not_catch_up(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.triggers.service import update_trigger
+
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Trigger, trigger.id)
+        assert live is not None
+        live.enabled = False
+    _lose_hooks(monkeypatch)
+    await _agent_run(app_session, agent, output="while off")
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Trigger, trigger.id)
+        assert live is not None
+        await update_trigger(db, live, enabled=True)
+    assert await _sweep(app_session, agent.tenant_id) == 0
+    assert await _started(app_session, trigger) == []
+
+
+@pytest.mark.parametrize("event_type", [AGENT_RUN_FINISHED, FLOW_RUN_FINISHED])
+async def test_the_listener_lookup_matches_the_partial_index(
+    app_session: AppSessionFactory, event_type: str
+) -> None:
+    """The lookup writes the index's key and predicate inline (a bound key
+    or type would never match a partial expression index), and they are the
+    ones migration 0178 indexed. (On a test-sized table the planner may
+    still prefer the tenant index; matching is what makes it usable.)"""
+    from sqlalchemy.dialects import postgresql
+
+    from oc8.collab.flow_finished import _listening
+
+    key, index = (
+        ("source_agent_id", "ix_trigger_core_source_agent")
+        if event_type == AGENT_RUN_FINISHED
+        else ("source_flow_id", "ix_trigger_core_source_flow")
+    )
+    compiled = _listening(event_type, uuid.uuid4()).compile(dialect=postgresql.dialect())
+    inline = {b.value for b in compiled.binds.values() if b.literal_execute}
+    assert {"core", event_type, key} <= inline
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        indexdef = await db.scalar(
+            text("SELECT indexdef FROM pg_indexes WHERE indexname = :n"), {"n": index}
+        )
+    assert indexdef is not None
+    assert f"(event_config ->> '{key}'::text)" in indexdef
+    assert f"(event_source = 'core'::text) AND (event_type = '{event_type}'::text)" in indexdef
+
+
+async def test_a_failing_lookup_never_fails_the_ending(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+
+    async def broken(*_a: Any, **_k: Any) -> bool:
+        raise RuntimeError("lookup broke")
+
+    monkeypatch.setattr(flow_finished, "listened", broken)
+    run = await _agent_run(app_session, agent, output="done")
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentRun, run.id)
+        assert live is not None and live.state == RunState.DONE.value
+    assert await _started(app_session, trigger) == []
+    monkeypatch.undo()
+    assert await _sweep(app_session, agent.tenant_id) == 1

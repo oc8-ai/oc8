@@ -14,7 +14,9 @@ Two core events a flow's trigger may listen on (`kind='event'`,
 * `flow_run.finished` -- a run of `event_config["source_flow_id"]` ended on
   its own (`completed`, `failed`, `rejected`; a cancel never fires). `status`
   filters it, `condition` (a stage condition's form, `$.path op literal`,
-  never an engine `__` key) is checked against the run's final context. The
+  never an engine `__` key) is checked against the run's final context --
+  the whole of it, stage results included, not only what the event carries
+  (`read_path` still refuses every `__` key). The
   event is `{flow_run_id, flow_id, flow_name, status, context, stages}`: the
   context without engine keys and stage states, and each stage's status. A
   context past `CONTEXT_LIMIT` bytes is left out (`context_truncated`).
@@ -29,20 +31,34 @@ Each start is one deeper than the run that ended (`__trigger_depth`), and
 `flow_triggers` stops a chain past `MAX_TRIGGER_DEPTH`.
 
 Delivery. The ending's transaction registers an after-commit hook when an
-enabled trigger listens (`runtime.repository._record_after_commit` with
-`agent_run_listened`; `fire_after_flow_run_commit`); the hook fires in a tenant session of its own,
-never inside the ending's transaction. A process that dies between the commit
-and the hook loses it: housekeeping's `sweep_finished_triggers` reads the
-recorded endings (`RunStateTransition`, finished `FlowRun` rows) since each
-trigger's cursor and fires what is due. Both are exactly-once through
-`FlowRun.trigger_key` (`agent_run:{run}:{trigger}`, `flow_run:{run}:{trigger}`).
+enabled trigger listens (`fire_after_agent_run_commit` from
+`RunRepository.transition`, `fire_after_flow_run_commit` from
+`flow_engine.end_run`), through `realtime.emit.call_after_commit`, so a
+released SAVEPOINT never fires it early; the hook fires in a tenant session
+of its own, never inside the ending's transaction. Its lookup never fails
+the ending: an error is logged and the sweep fires it. A process that dies
+between the commit and the hook loses it: housekeeping's
+`sweep_finished_triggers` reads the recorded endings (`RunStateTransition.at`
+for agent runs, `FlowRun.finished_at` for flows, both written once as the run
+ends) since each trigger's cursor and fires what is due. Both are
+exactly-once through `FlowRun.trigger_key` (`agent_run:{run}:{trigger}`,
+`flow_run:{run}:{trigger}`).
 
 The sweep's cursor is the trigger's `EventSourceCursor` row (`cursor =
-{"at", "id"}`, the last ending it looked at). It looks only at endings older
-than `SWEEP_GRACE` (the hook's turn) and younger than `SWEEP_LOOKBACK`, and
-not before the trigger existed or was last reset, so it never catches up a
-backlog. A fire the hook skipped (`flow_triggers.Skip`, e.g. a full flood cap)
-keeps its key in `skipped_event_keys`, so the sweep does not try it again.
+{"at", "id"}`, the last ending it looked at). It starts where the trigger was
+made or last reset (switched on again), so it never catches up a backlog from
+before, and resumes from the stored cursor however long housekeeping was
+down, `SWEEP_TRIGGER_LIMIT` endings per trigger a tick. It reads only endings
+before `now - SWEEP_GRACE` (the hook's turn) and before the oldest
+transaction still open that has written (`pg_stat_activity.xact_start` with a
+`backend_xid`): an ending's time is taken inside its transaction, after that
+transaction's start, so an ending that commits late is never passed by the
+cursor before it is visible. `pg_stat_activity` shows a session's
+`xact_start` to its own role: the app's sessions share one role, so every
+ending is seen; a session of another role (a migration) is not, and the
+grace covers it. A fire the hook skipped (`flow_triggers.Skip`, e.g. a full
+flood cap) keeps its key in `skipped_event_keys`, so the sweep does not try
+it again.
 """
 
 from __future__ import annotations
@@ -56,7 +72,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import event, literal, select, text, tuple_
+from sqlalchemy import literal, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -116,8 +132,6 @@ MAX_CONDITION_CHARS: Final = 500
 
 #: The sweep leaves endings younger than this to their hook.
 SWEEP_GRACE = dt.timedelta(minutes=2)
-#: The sweep never looks at endings older than this.
-SWEEP_LOOKBACK = dt.timedelta(hours=1)
 #: At most this many endings per trigger, and per tenant, a tick looks at.
 SWEEP_TRIGGER_LIMIT: Final = 50
 SWEEP_TENANT_LIMIT: Final = 200
@@ -405,17 +419,25 @@ def matches(trigger: m.Trigger, finished: Finished) -> bool:
 # ------------------------------------------------------------------ firing
 
 
+def _inline(value: str) -> Any:
+    """`value` written into the statement, not bound: the partial indexes of
+    migration 0178 match only a literal key and a literal predicate."""
+    return literal(value, literal_execute=True)
+
+
 def _listening(event_type: str, source_id: uuid.UUID) -> Any:
-    """The enabled flow triggers listening on `source_id`'s endings (by the
-    partial indexes of migration 0178)."""
+    """The enabled flow triggers listening on `source_id`'s endings, by the
+    partial indexes of migration 0178 (`ix_trigger_core_source_agent`,
+    `ix_trigger_core_source_flow`): `(event_config->>'<key>')` where
+    `event_source = 'core' AND event_type = '<type>'`, all written inline."""
     key = SOURCE_AGENT_KEY if event_type == AGENT_RUN_FINISHED else SOURCE_FLOW_KEY
     return (
         select(m.Trigger.id)
         .where(
+            m.Trigger.event_source == _inline(CORE_SOURCE),
+            m.Trigger.event_type == _inline(event_type),
+            m.Trigger.event_config.op("->>")(_inline(key)) == str(source_id),
             m.Trigger.kind == "event",
-            m.Trigger.event_source == CORE_SOURCE,
-            m.Trigger.event_type == event_type,
-            m.Trigger.event_config[key].astext == str(source_id),
             m.Trigger.flow_id.is_not(None),
             m.Trigger.enabled.is_(True),
         )
@@ -555,36 +577,63 @@ def schedule_fire(*, tenant_id: uuid.UUID, event_type: str, run_id: uuid.UUID) -
     _spawn(_fire_in_own_session(tenant_id, event_type, run_id))
 
 
-async def agent_run_listened(session: AsyncSession, run: m.AgentRun) -> bool:
-    """Whether `run`'s ending may fire and an enabled trigger listens on its
-    agent: only then does its transaction register the hook
-    (`runtime.repository._record_after_commit`)."""
-    if AGENT_OUTCOMES.get(run.state) is None or not counts(run):
-        return False
-    return await listened(session, AGENT_RUN_FINISHED, run.agent_id)
+def _fire_after_commit(
+    session: AsyncSession, tenant_id: uuid.UUID, event_type: str, run_id: uuid.UUID
+) -> None:
+    from oc8.realtime.emit import call_after_commit
+
+    def _fire() -> None:
+        try:
+            schedule_fire(tenant_id=tenant_id, event_type=event_type, run_id=run_id)
+        except RuntimeError:
+            # No running event loop (a synchronous commit): the sweep fires it.
+            logger.warning("run %s: could not schedule firing its %s", run_id, event_type)
+
+    call_after_commit(session, _fire)
+
+
+async def fire_after_agent_run_commit(session: AsyncSession, run: m.AgentRun) -> None:
+    """Called in the transaction that ends the agent `run`
+    (`RunRepository.transition`): once it commits, fire the flow triggers
+    listening on its agent, in a session of their own. Nothing is registered
+    when the ending cannot fire or nothing listens. Never raises: a failed
+    lookup is logged, and the sweep fires what it missed. (No SAVEPOINT
+    around it: its release would fire the caller's plain `after_commit`
+    hooks early. A database error has aborted the transaction either way.)"""
+    try:
+        if AGENT_OUTCOMES.get(run.state) is None or not counts(run):
+            return
+        if not await listened(session, AGENT_RUN_FINISHED, run.agent_id):
+            return
+        _fire_after_commit(session, run.tenant_id, AGENT_RUN_FINISHED, run.id)
+    except Exception:
+        logger.warning(
+            "run %s: could not look up the flow triggers listening on its end; "
+            "the sweep fires them",
+            run.id,
+            exc_info=True,
+        )
 
 
 async def fire_after_flow_run_commit(session: AsyncSession, run: m.FlowRun) -> None:
-    """Called in the transaction that ends the flow `run` (`flow_engine.end_run`):
-    once it commits, fire the flow triggers listening on its flow. Nothing
-    is registered when the ending cannot fire or nothing listens."""
-    if run.status not in FLOW_STATUSES:
-        return
-    flow_id = await session.scalar(
-        select(m.FlowVersion.flow_id).where(m.FlowVersion.id == run.flow_version_id)
-    )
-    if flow_id is None or not await listened(session, FLOW_RUN_FINISHED, flow_id):
-        return
-    tenant_id, run_id = run.tenant_id, run.id
-
-    def _after_commit(_session: object) -> None:
-        try:
-            schedule_fire(tenant_id=tenant_id, event_type=FLOW_RUN_FINISHED, run_id=run_id)
-        except RuntimeError:
-            # No running event loop (a synchronous commit): the sweep fires it.
-            logger.warning("flow run %s: could not schedule its finished-event", run_id)
-
-    event.listen(session.sync_session, "after_commit", _after_commit, once=True)
+    """As `fire_after_agent_run_commit`, for a flow run that ended
+    (`flow_engine.end_run`)."""
+    try:
+        if run.status not in FLOW_STATUSES:
+            return
+        flow_id = await session.scalar(
+            select(m.FlowVersion.flow_id).where(m.FlowVersion.id == run.flow_version_id)
+        )
+        if flow_id is None or not await listened(session, FLOW_RUN_FINISHED, flow_id):
+            return
+        _fire_after_commit(session, run.tenant_id, FLOW_RUN_FINISHED, run.id)
+    except Exception:
+        logger.warning(
+            "flow run %s: could not look up the flow triggers listening on its end; "
+            "the sweep fires them",
+            run.id,
+            exc_info=True,
+        )
 
 
 async def wait_idle() -> None:
@@ -604,15 +653,29 @@ def _position(row: m.EventSourceCursor) -> tuple[dt.datetime, uuid.UUID]:
     return at, last
 
 
+async def _open_since(db: AsyncSession) -> dt.datetime | None:
+    """When the oldest transaction still open that has written began (other
+    than this session's): no ending it may yet commit is older. None when
+    there is none (module docstring)."""
+    oldest: dt.datetime | None = await db.scalar(
+        text(
+            "SELECT min(xact_start) FROM pg_stat_activity "
+            "WHERE backend_xid IS NOT NULL AND datname = current_database() "
+            "AND pid <> pg_backend_pid()"
+        )
+    )
+    return oldest
+
+
 async def _agent_endings(
     db: AsyncSession,
     agent_id: uuid.UUID,
     after: tuple[dt.datetime, uuid.UUID],
-    upto: dt.datetime,
+    before: dt.datetime,
     limit: int,
 ) -> list[tuple[dt.datetime, uuid.UUID, uuid.UUID]]:
     """`(at, transition id, run id)` of the agent's runs that ended done or
-    failed after `after`, up to `upto`, oldest first."""
+    failed after `after` and before `before`, oldest first."""
     t = m.RunStateTransition
     rows = await db.execute(
         select(t.at, t.id, t.run_id)
@@ -621,7 +684,7 @@ async def _agent_endings(
             t.to_state.in_(tuple(AGENT_OUTCOMES)),
             m.AgentRun.agent_id == agent_id,
             tuple_(t.at, t.id) > tuple_(literal(after[0]), literal(after[1])),
-            t.at <= upto,
+            t.at < before,
         )
         .order_by(t.at, t.id)
         .limit(limit)
@@ -633,25 +696,27 @@ async def _flow_endings(
     db: AsyncSession,
     flow_id: uuid.UUID,
     after: tuple[dt.datetime, uuid.UUID],
-    upto: dt.datetime,
+    before: dt.datetime,
     limit: int,
 ) -> list[tuple[dt.datetime, uuid.UUID, uuid.UUID]]:
-    """`(updated_at, id, id)` of the flow's runs that ended on their own,
-    last changed after `after` and up to `upto`, oldest first."""
+    """`(finished_at, id, id)` of the flow's runs that ended on their own
+    after `after` and before `before`, oldest first. `finished_at` is set
+    once as the run ends: a later write to the row never brings it back."""
     r = m.FlowRun
     rows = await db.execute(
-        select(r.updated_at, r.id)
+        select(r.finished_at, r.id)
         .join(m.FlowVersion, m.FlowVersion.id == r.flow_version_id)
         .where(
             m.FlowVersion.flow_id == flow_id,
             r.status.in_(tuple(FLOW_STATUSES)),
-            tuple_(r.updated_at, r.id) > tuple_(literal(after[0]), literal(after[1])),
-            r.updated_at <= upto,
+            r.finished_at.is_not(None),
+            tuple_(r.finished_at, r.id) > tuple_(literal(after[0]), literal(after[1])),
+            r.finished_at < before,
         )
-        .order_by(r.updated_at, r.id)
+        .order_by(r.finished_at, r.id)
         .limit(limit)
     )
-    return [(at, run_id, run_id) for at, run_id in rows.all()]
+    return [(at, run_id, run_id) for at, run_id in rows.all() if at is not None]
 
 
 async def _sweep_trigger(
@@ -668,12 +733,14 @@ async def _sweep_trigger(
     if source is None:
         return 0, 0
     row = await _cursor_row(db, trigger)
-    after = _position(row)
-    floor = now - SWEEP_LOOKBACK
-    if after[0] < floor:
-        after = (floor, uuid.UUID(int=0))
+    # From the stored cursor, however far back (bounded per tick, not by
+    # age); up to the grace and the oldest transaction still open.
+    before = now - SWEEP_GRACE
+    open_since = await _open_since(db)
+    if open_since is not None and open_since < before:
+        before = open_since
     endings = await (_agent_endings if agent else _flow_endings)(
-        db, source, after, now - SWEEP_GRACE, min(budget, SWEEP_TRIGGER_LIMIT)
+        db, source, _position(row), before, min(budget, SWEEP_TRIGGER_LIMIT)
     )
     started = 0
     for at, row_id, run_id in endings:
@@ -759,10 +826,10 @@ __all__ = [
     "FLOW_RUN_FINISHED",
     "Finished",
     "agent_run_finished",
-    "agent_run_listened",
     "creator_sees_source",
     "finished_config_refusal",
     "finished_trigger_refusal",
+    "fire_after_agent_run_commit",
     "fire_after_flow_run_commit",
     "fire_finished",
     "flow_run_finished",
