@@ -7,7 +7,7 @@
 // starts the flow as the person who set it up.
 
 import { Check, Copy, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { CronBuilder } from "@/components/cron-builder";
@@ -41,9 +41,16 @@ import {
   type FlowTriggerDTO,
   type NewFlowTrigger,
   type StartDataMapping,
+  type TriggerLogin,
 } from "@/lib/flow-triggers";
+import { useAgentToolAccess } from "@/lib/connections";
 import { useMay } from "@/lib/governance-hooks";
-import { useFlows, useTriggerEvents, type TriggerEventDTO } from "@/lib/hooks";
+import {
+  useFlows,
+  useTriggerEvents,
+  type TriggerEventDTO,
+  type TriggerSettingValue,
+} from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useOrgTimezone } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
@@ -313,6 +320,8 @@ function TriggerRow({
   const remove = useDeleteFlowTrigger(flowId);
   const rotate = useRotateFlowTriggerWebhook(flowId);
   const [editing, setEditing] = useState(false);
+  // Why the server refused the last save, shown in the edit form.
+  const [refusal, setRefusal] = useState<string | null>(null);
   const choice = choiceOf(trigger);
   const label = trigger.name || choiceLabel(choice, t);
   const fail = (what: string) => (error: unknown) =>
@@ -370,7 +379,10 @@ function TriggerRow({
           <button
             type="button"
             className={BUTTON}
-            onClick={() => setEditing((e) => !e)}
+            onClick={() => {
+              setEditing((e) => !e);
+              setRefusal(null);
+            }}
             aria-expanded={editing}
           >
             <Pencil className="h-3 w-3" aria-hidden /> {t("Edit", "Bearbeiten")}
@@ -413,19 +425,23 @@ function TriggerRow({
       )}
       {editing && (
         <EditTrigger
+          flowId={flowId}
           trigger={trigger}
           pending={update.isPending}
-          onSave={(change) =>
+          refusal={refusal}
+          onSave={(change) => {
+            setRefusal(null);
             update.mutate(
               { id: trigger.id, ...change },
               {
                 onSuccess: () => setEditing(false),
-                onError: fail(
-                  t("Could not save the trigger", "Der Auslöser konnte nicht gespeichert werden"),
-                ),
+                onError: (error) =>
+                  setRefusal(
+                    `${t("Could not save the trigger", "Der Auslöser konnte nicht gespeichert werden")}: ${errorText(error)}`,
+                  ),
               },
-            )
-          }
+            );
+          }}
         />
       )}
     </li>
@@ -448,27 +464,57 @@ function NameInput({ value, onChange }: { value: string; onChange: (v: string) =
   );
 }
 
+/** The edit form: what "Add trigger" asks for this kind, filled with the
+ *  trigger as it is. Its kind and event stay; only what changed is sent. */
 function EditTrigger({
+  flowId,
   trigger,
   pending,
+  refusal,
   onSave,
 }: {
+  flowId: string;
   trigger: FlowTriggerDTO;
   pending: boolean;
+  refusal: string | null;
   onSave: (change: FlowTriggerChange) => void;
 }) {
   const t = useT();
+  const choice = choiceOf(trigger);
   const [name, setName] = useState(trigger.name ?? "");
   const [startData, setStartData] = useState(trigger.startData);
   const [startOk, setStartOk] = useState(true);
   const [cron, setCron] = useState(trigger.cronExpression ?? "");
-  const change = editChange(trigger, { name, startData, cron });
-  const blocked = pending || !startOk || Object.keys(change).length === 0;
+  // What the kind's own part of the form makes of the trigger; `ok` false
+  // while it cannot be saved.
+  const [part, setPart] = useState<KindEdit>({ ok: true });
+  const change = editChange(trigger, { name, startData, cron, ...part });
+  const blocked = pending || !startOk || !part.ok || Object.keys(change).length === 0;
   const save = () => {
     if (!blocked) onSave(change);
   };
   return (
-    <div className="grid gap-2 border-t border-border pt-2">
+    <div
+      className="grid gap-2 border-t border-border pt-2"
+      role="group"
+      aria-label={t("Edit trigger", "Auslöser bearbeiten")}
+    >
+      <p role="note" className={HINT}>
+        {choice === "capa"
+          ? t(
+              "Its kind and event stay: to start on another event, remove it and add a new trigger.",
+              "Art und Ereignis bleiben: Für ein anderes Ereignis entferne ihn und füge einen neuen Auslöser hinzu.",
+            )
+          : t(
+              "Its kind stays: for another kind, remove it and add a new trigger.",
+              "Die Art bleibt: Für eine andere Art entferne ihn und füge einen neuen Auslöser hinzu.",
+            )}
+      </p>
+      {choice === "capa" && <CapaEventEdit flowId={flowId} trigger={trigger} onChange={setPart} />}
+      {choice === "agent_run" && <AgentRunEdit trigger={trigger} onChange={setPart} />}
+      {choice === "flow_run" && (
+        <FlowRunEdit flowId={flowId} trigger={trigger} onChange={setPart} />
+      )}
       <NameInput value={name} onChange={setName} />
       <StartDataEditor
         value={startData}
@@ -478,6 +524,11 @@ function EditTrigger({
         }}
         idPrefix={`start-${trigger.id}`}
       />
+      {refusal && (
+        <p role="alert" className="text-[11px] text-destructive">
+          {refusal}
+        </p>
+      )}
       {trigger.kind === "cron" ? (
         <CronBuilder
           initial={cron}
@@ -497,6 +548,275 @@ function EditTrigger({
         </button>
       )}
     </div>
+  );
+}
+
+/** What the kind's part of the edit form holds, as `editChange` takes it. */
+type KindEdit = {
+  ok: boolean;
+  eventConfig?: Record<string, TriggerSettingValue>;
+  initialConfig?: Record<string, TriggerSettingValue>;
+  agentId?: string;
+  login?: TriggerLogin | null;
+};
+
+/** Reports `edit` to the form whenever it changes. */
+function useReport(edit: KindEdit, onChange: (edit: KindEdit) => void) {
+  const key = JSON.stringify(edit);
+  useEffect(() => {
+    onChange(JSON.parse(key) as KindEdit);
+  }, [key, onChange]);
+}
+
+/** A capa event's listener, the login it listens on and its settings. */
+function CapaEventEdit({
+  flowId,
+  trigger,
+  onChange,
+}: {
+  flowId: string;
+  trigger: FlowTriggerDTO;
+  onChange: (edit: KindEdit) => void;
+}) {
+  const t = useT();
+  const eventLabel = useEventLabel();
+  const { data: events } = useTriggerEvents();
+  const event =
+    events?.find((e) => e.source === trigger.eventSource && e.type === trigger.eventType) ?? null;
+  const { data: listeners } = useFlowTriggerListeners(
+    flowId,
+    trigger.eventSource && trigger.eventType
+      ? { source: trigger.eventSource, type: trigger.eventType }
+      : null,
+  );
+  const [agentId, setAgentId] = useState(trigger.listeningAgentId ?? "");
+  const options = [...(listeners ?? [])];
+  if (trigger.listeningAgentId && !options.some((a) => a.id === trigger.listeningAgentId))
+    options.unshift({
+      id: trigger.listeningAgentId,
+      name: trigger.listeningAgentName ?? t("Unknown agent", "Unbekannter Agent"),
+    });
+  const { data: access } = useAgentToolAccess(agentId);
+  const fixed = event?.toolKey
+    ? access?.find(
+        (row) =>
+          row.toolKey === event.toolKey &&
+          row.mode === "fixed" &&
+          (!!row.credentialId || !!row.oauthConnectionId),
+      )
+    : undefined;
+  const initialConfig = useMemo(
+    () => (event ? initialSettings(event, trigger.eventConfig) : undefined),
+    [event, trigger.eventConfig],
+  );
+  const [settings, setSettings] = useState<TriggerSettings>({});
+  const shown = initialConfig ? { ...initialConfig, ...settings } : undefined;
+  const problems = event && shown ? settingProblems(event, shown, t) : {};
+  const polled = !!(trigger.eventTargetCredentialId || trigger.eventTargetOauthConnectionId);
+  useReport(
+    {
+      ok: !!agentId && Object.keys(problems).length === 0,
+      eventConfig: event && event.config.length > 0 ? shown : undefined,
+      initialConfig,
+      agentId,
+      login:
+        polled && fixed
+          ? { credentialId: fixed.credentialId, oauthConnectionId: fixed.oauthConnectionId }
+          : null,
+    },
+    onChange,
+  );
+  const loginMoved =
+    polled &&
+    !!fixed &&
+    agentId === trigger.listeningAgentId &&
+    ((fixed.credentialId ?? null) !== (trigger.eventTargetCredentialId ?? null) ||
+      (fixed.oauthConnectionId ?? null) !== (trigger.eventTargetOauthConnectionId ?? null));
+  return (
+    <>
+      <div className="grid gap-0.5">
+        <span className="text-[11px]">{t("Event", "Ereignis")}</span>
+        <span className="text-xs">
+          {event ? eventLabel(event) : `${trigger.eventSource}/${trigger.eventType}`}
+        </span>
+      </div>
+      <Select
+        label={t("Listening agent", "Zuhörender Agent")}
+        value={agentId}
+        onChange={setAgentId}
+        options={options.map((a) => ({ value: a.id, label: a.name }))}
+      />
+      <span className={HINT}>
+        {t(
+          "The event is read through this agent's login for the capa.",
+          "Das Ereignis wird über die Anmeldung dieses Agenten für die Capa gelesen.",
+        )}
+      </span>
+      {polled && (
+        <div className="grid gap-0.5" data-testid="trigger-login">
+          <span className="text-[11px]">{t("Login", "Anmeldung")}</span>
+          <span className="text-xs">
+            {fixed
+              ? (fixed.targetLabel ?? fixed.label)
+              : t(
+                  "The agent has no fixed login for the capa's tools.",
+                  "Der Agent hat keine feste Anmeldung für die Werkzeuge der Capa.",
+                )}
+          </span>
+          {loginMoved && (
+            <span className={HINT}>
+              {t(
+                "The agent's login changed: saving listens on this one.",
+                "Die Anmeldung des Agenten hat sich geändert: Beim Speichern hört er auf diese.",
+              )}
+            </span>
+          )}
+        </div>
+      )}
+      {event && shown && event.config.length > 0 && (
+        <TriggerSettingsForm
+          agentId={agentId || undefined}
+          event={event}
+          settings={shown}
+          onChange={setSettings}
+          problems={problems}
+        />
+      )}
+    </>
+  );
+}
+
+const OUTCOMES = (t: (en: string, de: string) => string) => [
+  { value: "any", label: t("Completed or failed", "Abgeschlossen oder fehlgeschlagen") },
+  { value: "completed", label: t("Completed", "Abgeschlossen") },
+  { value: "failed", label: t("Failed", "Fehlgeschlagen") },
+];
+
+const STATUSES = (t: (en: string, de: string) => string) => [
+  { value: "any", label: t("Any ending", "Jedes Ende") },
+  { value: "completed", label: t("Completed", "Abgeschlossen") },
+  { value: "failed", label: t("Failed", "Fehlgeschlagen") },
+  { value: "rejected", label: t("Rejected", "Abgelehnt") },
+];
+
+function configText(value: TriggerSettingValue | undefined, fallback: string): string {
+  return typeof value === "string" && value ? value : fallback;
+}
+
+/** An agent-run-finished trigger's source agent and outcome. */
+function AgentRunEdit({
+  trigger,
+  onChange,
+}: {
+  trigger: FlowTriggerDTO;
+  onChange: (edit: KindEdit) => void;
+}) {
+  const t = useT();
+  const { data: agents } = useFlowTriggerSourceAgents(true);
+  const initialAgent = trigger.source?.id || configText(trigger.eventConfig.source_agent_id, "");
+  const initialOutcome = configText(trigger.eventConfig.outcome, "any");
+  const [agentId, setAgentId] = useState(initialAgent);
+  const [outcome, setOutcome] = useState(initialOutcome);
+  const options = (agents ?? []).map((a) => ({ value: a.id, label: a.name }));
+  if (initialAgent && !options.some((o) => o.value === initialAgent))
+    options.unshift({
+      value: initialAgent,
+      label: trigger.source?.name ?? t("Unknown agent", "Unbekannter Agent"),
+    });
+  useReport(
+    {
+      ok: !!agentId,
+      eventConfig: { source_agent_id: agentId, outcome },
+      initialConfig: { source_agent_id: initialAgent, outcome: initialOutcome },
+    },
+    onChange,
+  );
+  return (
+    <>
+      <Select label={t("Agent", "Agent")} value={agentId} onChange={setAgentId} options={options} />
+      <Select
+        label={t("Outcome", "Ergebnis")}
+        value={outcome}
+        onChange={setOutcome}
+        options={OUTCOMES(t)}
+      />
+    </>
+  );
+}
+
+/** A flow-finished trigger's source flow, status and condition. */
+function FlowRunEdit({
+  flowId,
+  trigger,
+  onChange,
+}: {
+  flowId: string;
+  trigger: FlowTriggerDTO;
+  onChange: (edit: KindEdit) => void;
+}) {
+  const t = useT();
+  const { data: flows } = useFlows();
+  const initialFlow = trigger.source?.id || configText(trigger.eventConfig.source_flow_id, "");
+  const initialStatus = configText(trigger.eventConfig.status, "any");
+  const initialCondition = configText(trigger.eventConfig.condition, "");
+  const [sourceId, setSourceId] = useState(initialFlow);
+  const [status, setStatus] = useState(initialStatus);
+  const [condition, setCondition] = useState(initialCondition);
+  const options = (flows ?? [])
+    .filter((f) => f.id !== flowId)
+    .map((f) => ({ value: f.id, label: f.name }));
+  if (initialFlow && !options.some((o) => o.value === initialFlow))
+    options.unshift({
+      value: initialFlow,
+      label: trigger.source?.name ?? t("Unknown flow", "Unbekannter Flow"),
+    });
+  const config = (flow: string, st: string, cond: string) => ({
+    source_flow_id: flow,
+    status: st,
+    ...(cond.trim() ? { condition: cond.trim() } : {}),
+  });
+  useReport(
+    {
+      ok: !!sourceId,
+      eventConfig: config(sourceId, status, condition),
+      initialConfig: config(initialFlow, initialStatus, initialCondition),
+    },
+    onChange,
+  );
+  return (
+    <>
+      <Select label={t("Flow", "Flow")} value={sourceId} onChange={setSourceId} options={options} />
+      <Select
+        label={t("Status", "Status")}
+        value={status}
+        onChange={setStatus}
+        options={STATUSES(t)}
+      />
+      <ConditionInput value={condition} onChange={setCondition} />
+    </>
+  );
+}
+
+function ConditionInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const t = useT();
+  return (
+    <label className="grid gap-1">
+      <span className="text-[11px]">{t("Only if (optional)", "Nur wenn (optional)")}</span>
+      <input
+        aria-label={t("Condition", "Bedingung")}
+        value={value}
+        placeholder="$.amount > 1000"
+        maxLength={500}
+        onChange={(e) => onChange(e.target.value)}
+        className={`${FIELD} px-2 py-1 font-mono text-[11px]`}
+      />
+      <span className={HINT}>
+        {t(
+          "Checked on the finished flow's data, as a stage's condition.",
+          "Geprüft an den Daten des beendeten Flows, wie die Bedingung einer Stufe.",
+        )}
+      </span>
+    </label>
   );
 }
 
@@ -802,11 +1122,7 @@ function AgentRunForm({ common, pending, onAdd }: FormProps) {
         label={t("Outcome", "Ergebnis")}
         value={outcome}
         onChange={setOutcome}
-        options={[
-          { value: "any", label: t("Completed or failed", "Abgeschlossen oder fehlgeschlagen") },
-          { value: "completed", label: t("Completed", "Abgeschlossen") },
-          { value: "failed", label: t("Failed", "Fehlgeschlagen") },
-        ]}
+        options={OUTCOMES(t)}
       />
       <span className={HINT}>
         {t(
@@ -851,30 +1167,9 @@ function FlowRunForm({ flowId, common, pending, onAdd }: FormProps & { flowId: s
         label={t("Status", "Status")}
         value={status}
         onChange={setStatus}
-        options={[
-          { value: "any", label: t("Any ending", "Jedes Ende") },
-          { value: "completed", label: t("Completed", "Abgeschlossen") },
-          { value: "failed", label: t("Failed", "Fehlgeschlagen") },
-          { value: "rejected", label: t("Rejected", "Abgelehnt") },
-        ]}
+        options={STATUSES(t)}
       />
-      <label className="grid gap-1">
-        <span className="text-[11px]">{t("Only if (optional)", "Nur wenn (optional)")}</span>
-        <input
-          aria-label={t("Condition", "Bedingung")}
-          value={condition}
-          placeholder="$.amount > 1000"
-          maxLength={500}
-          onChange={(e) => setCondition(e.target.value)}
-          className={`${FIELD} px-2 py-1 font-mono text-[11px]`}
-        />
-        <span className={HINT}>
-          {t(
-            "Checked on the finished flow's data, as a stage's condition.",
-            "Geprüft an den Daten des beendeten Flows, wie die Bedingung einer Stufe.",
-          )}
-        </span>
-      </label>
+      <ConditionInput value={condition} onChange={setCondition} />
       {common}
       <AddButton
         disabled={pending || !sourceId}
