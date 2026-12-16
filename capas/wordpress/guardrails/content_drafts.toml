@@ -1,20 +1,24 @@
 # Recommended. Works on drafts, media, terms and comment moderation on its
 # own. Publishing, editing live posts, replying to comments and every delete
-# are deliberately OUT OF REACH here rather than "on approval": a preset's
-# `approval_actions` may only name a right (`GuardrailPreset._actions_are_rights`),
-# so approval cannot be asked for some modify tools and not others. Granting
-# them under approval would mean approval for every draft edit too. An agent
-# that must publish or delete gets `editor_with_approval`, or a per-tool
-# approval rule on top of this preset.
+# stay within reach but are listed by tool key in `approval_actions`, so each
+# of those calls waits for a person while the draft tools beside them do not.
 kind = "preset"
 connection = "primary"
 key = "content_drafts"
 label = "Content drafts"
-summary = "Writes and edits drafts, uploads and describes media, manages categories and tags and moderates comments on its own. Never publishes, edits live posts, replies to comments or deletes anything; never touches users, menus, plugins, themes, settings or the generic write and delete tools."
+summary = "Writes and edits drafts, uploads and describes media, manages categories and tags and moderates comments on its own. Publishing, editing live posts, replying to comments and deleting wait for a person to approve. Never touches users, menus, plugins, themes, settings or the generic write and delete tools."
 recommended = true
 read = true
 modify = true
-approval_actions = []
+approval_actions = [
+    "wordpress_publish_post",
+    "wordpress_update_published_post",
+    "wordpress_reply_comment",
+    "wordpress_delete_post",
+    "wordpress_delete_media",
+    "wordpress_delete_comment",
+    "wordpress_delete_term",
+]
 approval_eur = ""
 only = [
     "wordpress_site_info",
@@ -37,4 +41,11 @@ only = [
     "wordpress_moderate_comment",
     "wordpress_create_term",
     "wordpress_update_term",
+    "wordpress_publish_post",
+    "wordpress_update_published_post",
+    "wordpress_reply_comment",
+    "wordpress_delete_post",
+    "wordpress_delete_media",
+    "wordpress_delete_comment",
+    "wordpress_delete_term",
 ]

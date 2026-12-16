@@ -276,14 +276,14 @@ def test_read_only_grants_no_modify_tool() -> None:
 
 def test_content_drafts_works_drafts_and_never_administers_the_site() -> None:
     preset = _preset("content_drafts")
-    reach = _reach(preset)
-    assert READ | DRAFT_WORK <= reach
-    assert not reach & SITE_ADMIN
-    assert "wordpress_update_menu_item" not in reach
-    # Nothing in reach goes live or deletes without a person: every tool that
-    # publishes, replies or deletes is either out of reach or waits for approval.
-    for tool in CONTENT - DRAFT_WORK:
-        assert tool not in reach or "modify" in preset.approval_actions, tool
+    assert preset.recommended is True
+    assert _reach(preset) == READ | CONTENT
+    assert not _reach(preset) & SITE_ADMIN
+    assert "wordpress_update_menu_item" not in _reach(preset)
+    # Publishing, live edits, replies and deletes wait for a person, one tool
+    # key each; the draft tools beside them do not.
+    assert set(preset.approval_actions) == CONTENT - DRAFT_WORK
+    assert "modify" not in preset.approval_actions
 
 
 def test_editor_with_approval_covers_content_and_menus_only() -> None:
@@ -304,3 +304,26 @@ def test_focus_spec_searches_are_read_tools() -> None:
     assert focus["title_fields"] == ["title", "name", "slug"]
     assert set(focus["search_tools"]) <= READ
     assert set(focus.get("tool_entities", {})) <= _served()
+
+
+def test_every_served_tool_has_a_timeline_label() -> None:
+    assert set(_connection().tool_labels) == _served()
+
+
+def test_record_url_links_to_the_wp_admin_edit_screens() -> None:
+    from oc8.approvals.record_url import resolve_record_url
+
+    conn = _connection()
+    focus = conn.config["focus_spec"]
+    assert conn.record_url is not None
+    assert set(conn.record_url.models) <= set(focus["labels"])
+    assert conn.record_url.base_url_path == ["env", "WP_URL"]
+    cfg = {"env": {"WP_URL": "https://blog.example.org"}}
+    expected = {
+        ("post", "7"): "https://blog.example.org/wp-admin/post.php?post=7&action=edit",
+        ("media", "9"): "https://blog.example.org/wp-admin/post.php?post=9&action=edit",
+        ("comment", "4"): "https://blog.example.org/wp-admin/comment.php?action=editcomment&c=4",
+        ("user", "3"): "https://blog.example.org/wp-admin/user-edit.php?user_id=3",
+    }
+    for (entity, ref), url in expected.items():
+        assert resolve_record_url(conn.record_url, config=cfg, entity=entity, ref=ref) == url

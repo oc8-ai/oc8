@@ -116,6 +116,14 @@ term = "term"
 user = "user"
 
 [connections.config.focus_spec.tool_entities]
+wordpress_list_posts = "post"
+wordpress_get_post = "post"
+wordpress_create_post = "post"
+wordpress_list_media = "media"
+wordpress_upload_media = "media"
+wordpress_list_comments = "comment"
+wordpress_list_users = "user"
+wordpress_create_user = "user"
 wordpress_update_post = "post"
 wordpress_update_published_post = "post"
 wordpress_publish_post = "post"
@@ -144,3 +152,218 @@ wordpress_update_term = "Updates"
 wordpress_delete_term = "Deletes"
 wordpress_update_user = "Updates"
 wordpress_delete_user = "Deletes"
+
+# NEUTRAL SEAM (record_url): where a post, media item, comment or user lives
+# in wp-admin, so an approval links straight to its edit screen. Pages, custom
+# post types and attachments all open through post.php. Terms are left out:
+# their edit link needs the taxonomy, which a result does not always carry.
+[connections.record_url]
+template = "{base_url}/wp-admin/post.php?post={id}&action=edit"
+base_url_path = ["env", "WP_URL"]
+
+[connections.record_url.models]
+post = "post"
+media = "media"
+comment = "comment"
+user = "user"
+
+[connections.record_url.templates]
+comment = "{base_url}/wp-admin/comment.php?action=editcomment&c={id}"
+user = "{base_url}/wp-admin/user-edit.php?user_id={id}"
+
+# NEUTRAL SEAM (tool_labels): how calls read in a run's step timeline.
+
+[connections.tool_labels.wordpress_site_info]
+verb = "Checked"
+object = "the WordPress site"
+running = "Checking the WordPress site"
+
+[connections.tool_labels.wordpress_search]
+verb = "Searched"
+object = "the site for {search}"
+running = "Searching the site"
+
+[connections.tool_labels.wordpress_list_posts]
+verb = "Listed"
+object = "posts"
+running = "Listing posts"
+
+[connections.tool_labels.wordpress_get_post]
+verb = "Read"
+object = "post {id}"
+running = "Reading post {id}"
+
+[connections.tool_labels.wordpress_create_post]
+verb = "Drafted"
+object = "a post"
+running = "Drafting a post"
+
+[connections.tool_labels.wordpress_update_post]
+verb = "Updated"
+object = "draft {id}"
+running = "Updating draft {id}"
+
+[connections.tool_labels.wordpress_update_published_post]
+verb = "Updated"
+object = "live post {id}"
+running = "Updating live post {id}"
+
+[connections.tool_labels.wordpress_publish_post]
+verb = "Published"
+object = "post {id}"
+running = "Publishing post {id}"
+
+[connections.tool_labels.wordpress_delete_post]
+verb = "Deleted"
+object = "post {id}"
+running = "Deleting post {id}"
+
+[connections.tool_labels.wordpress_list_media]
+verb = "Listed"
+object = "media"
+running = "Listing media"
+
+[connections.tool_labels.wordpress_upload_media]
+verb = "Uploaded"
+object = "a media file"
+running = "Uploading a media file"
+
+[connections.tool_labels.wordpress_update_media]
+verb = "Updated"
+object = "media item {id}"
+running = "Updating media item {id}"
+
+[connections.tool_labels.wordpress_delete_media]
+verb = "Deleted"
+object = "media item {id}"
+running = "Deleting media item {id}"
+
+[connections.tool_labels.wordpress_list_comments]
+verb = "Read"
+object = "comments"
+running = "Reading comments"
+
+[connections.tool_labels.wordpress_moderate_comment]
+verb = "Moderated"
+object = "comment {id}"
+running = "Moderating comment {id}"
+
+[connections.tool_labels.wordpress_reply_comment]
+verb = "Replied to"
+object = "comment {id}"
+running = "Replying to comment {id}"
+
+[connections.tool_labels.wordpress_delete_comment]
+verb = "Deleted"
+object = "comment {id}"
+running = "Deleting comment {id}"
+
+[connections.tool_labels.wordpress_list_terms]
+verb = "Listed"
+object = "categories and tags"
+running = "Listing categories and tags"
+
+[connections.tool_labels.wordpress_create_term]
+verb = "Created"
+object = "the term {name}"
+running = "Creating a term"
+
+[connections.tool_labels.wordpress_update_term]
+verb = "Updated"
+object = "term {id}"
+running = "Updating term {id}"
+
+[connections.tool_labels.wordpress_delete_term]
+verb = "Deleted"
+object = "term {id}"
+running = "Deleting term {id}"
+
+[connections.tool_labels.wordpress_list_users]
+verb = "Listed"
+object = "users"
+running = "Listing users"
+
+[connections.tool_labels.wordpress_create_user]
+verb = "Created"
+object = "the user {username}"
+running = "Creating a user"
+
+[connections.tool_labels.wordpress_update_user]
+verb = "Updated"
+object = "user {id}"
+running = "Updating user {id}"
+
+[connections.tool_labels.wordpress_delete_user]
+verb = "Deleted"
+object = "user {id}"
+running = "Deleting user {id}"
+
+[connections.tool_labels.wordpress_list_menus]
+verb = "Listed"
+object = "menus"
+running = "Listing menus"
+
+[connections.tool_labels.wordpress_update_menu_item]
+verb = "Updated"
+object = "menu item {id}"
+running = "Updating menu item {id}"
+
+[connections.tool_labels.wordpress_list_plugins]
+verb = "Listed"
+object = "plugins"
+running = "Listing plugins"
+
+[connections.tool_labels.wordpress_install_plugin]
+verb = "Installed"
+object = "the plugin {slug}"
+running = "Installing the plugin {slug}"
+
+[connections.tool_labels.wordpress_activate_plugin]
+verb = "Activated"
+object = "the plugin {plugin}"
+running = "Activating the plugin {plugin}"
+
+[connections.tool_labels.wordpress_deactivate_plugin]
+verb = "Deactivated"
+object = "the plugin {plugin}"
+running = "Deactivating the plugin {plugin}"
+
+[connections.tool_labels.wordpress_delete_plugin]
+verb = "Deleted"
+object = "the plugin {plugin}"
+running = "Deleting the plugin {plugin}"
+
+[connections.tool_labels.wordpress_list_themes]
+verb = "Listed"
+object = "themes"
+running = "Listing themes"
+
+[connections.tool_labels.wordpress_activate_theme]
+verb = "Activated"
+object = "the theme {stylesheet}"
+running = "Activating the theme {stylesheet}"
+
+[connections.tool_labels.wordpress_get_settings]
+verb = "Read"
+object = "the site settings"
+running = "Reading the site settings"
+
+[connections.tool_labels.wordpress_update_settings]
+verb = "Changed"
+object = "the site settings"
+running = "Changing the site settings"
+
+[connections.tool_labels.wordpress_api_get]
+verb = "Read"
+object = "{path}"
+running = "Reading {path}"
+
+[connections.tool_labels.wordpress_api_write]
+verb = "Wrote to"
+object = "{path}"
+running = "Writing to {path}"
+
+[connections.tool_labels.wordpress_api_delete]
+verb = "Deleted"
+object = "{path}"
+running = "Deleting {path}"
