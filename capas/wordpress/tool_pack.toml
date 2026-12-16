@@ -1,0 +1,146 @@
+# The tool-pack half of the wordpress capa. This file's TOP LEVEL *is* the
+# `tool_pack` table -- there is no `[plugin.tool_pack]` wrapper. Guardrail
+# presets live one file per key in guardrails/.
+
+[[connections]]
+key = "primary"
+name = "wordpress"
+transport = "stdio"
+server_url = ""
+credential_type = "wordpress_site"
+
+# Right classification: exactly the tools mcp_bridge serves (a test asserts it).
+[connections.scopes]
+read = [
+    "wordpress_site_info", "wordpress_search",
+    "wordpress_list_posts", "wordpress_get_post",
+    "wordpress_list_media", "wordpress_list_comments", "wordpress_list_terms",
+    "wordpress_list_users", "wordpress_list_menus",
+    "wordpress_list_plugins", "wordpress_list_themes", "wordpress_get_settings",
+    "wordpress_api_get",
+]
+modify = [
+    "wordpress_create_post", "wordpress_update_post",
+    "wordpress_update_published_post", "wordpress_publish_post", "wordpress_delete_post",
+    "wordpress_upload_media", "wordpress_update_media", "wordpress_delete_media",
+    "wordpress_moderate_comment", "wordpress_reply_comment", "wordpress_delete_comment",
+    "wordpress_create_term", "wordpress_update_term", "wordpress_delete_term",
+    "wordpress_create_user", "wordpress_update_user", "wordpress_delete_user",
+    "wordpress_update_menu_item",
+    "wordpress_install_plugin", "wordpress_activate_plugin",
+    "wordpress_deactivate_plugin", "wordpress_delete_plugin",
+    "wordpress_activate_theme",
+    "wordpress_update_settings",
+    "wordpress_api_write", "wordpress_api_delete",
+]
+
+[connections.credential_env_fields]
+WP_URL = "url"
+WP_USERNAME = "username"
+WP_APP_PASSWORD = "application_password"
+
+[connections.config]
+command = "python"
+args = ["-m", "mcp_bridge"]
+
+# NEUTRAL SEAM (outward_tools): actions that put something in front of the
+# public, capped at one call per target per task. Publishing, editing a live
+# post and replying to a comment all reach readers the moment they run; the
+# generic write can do the same on any route. Text that readers have seen
+# cannot be recalled, so all four are also irreversible. Editing a draft
+# (update_post) is not outward: update_post refuses a published target.
+outward_tools = [
+    "wordpress_publish_post", "wordpress_update_published_post",
+    "wordpress_reply_comment", "wordpress_api_write",
+]
+# Irreversible beyond the outward four: create_user can make WordPress send
+# its new-user mail; update_user can change a role; plugin installs and
+# (de)activations run plugin code and hooks; a theme switch and a settings
+# change alter the live site at once. Media, users and plugins are deleted
+# for good (no trash), so those deletes are irreversible as well.
+irreversible_tools = [
+    "wordpress_publish_post", "wordpress_update_published_post",
+    "wordpress_reply_comment", "wordpress_api_write",
+    "wordpress_create_user", "wordpress_update_user",
+    "wordpress_install_plugin", "wordpress_activate_plugin",
+    "wordpress_deactivate_plugin", "wordpress_activate_theme",
+    "wordpress_update_settings",
+    "wordpress_delete_media", "wordpress_delete_user", "wordpress_delete_plugin",
+]
+# Every delete, the generic delete, and the generic write: WooCommerce batch
+# routes delete through POST.
+destructive_tools = [
+    "wordpress_delete_post", "wordpress_delete_media", "wordpress_delete_comment",
+    "wordpress_delete_term", "wordpress_delete_user", "wordpress_delete_plugin",
+    "wordpress_api_delete", "wordpress_api_write",
+]
+# Off, as in moodle: every preset that grants a risky modify either leaves it
+# out of reach or requires approval for it, and the approval card shows the
+# arguments. The listing tools carry no identity, so core's read-before-write
+# could not be satisfied by them anyway.
+read_before_write = false
+entity_lookup_tools = [
+    "wordpress_search", "wordpress_list_posts", "wordpress_list_users",
+    "wordpress_list_terms",
+]
+
+[connections.config.env]
+PYTHONPATH = "/app/capas/wordpress"
+WP_URL = "http://host.docker.internal:8082"
+
+# Replaced by the setup form's real secret ref on configure.
+[connections.config.secret_env]
+WP_APP_PASSWORD = "wordpress/application_password"
+
+# NEUTRAL SEAM (focus_spec): the entity is implied by the TOOL, as in moodle.
+# Listing tools are searches: they name a kind of record, not one, so two
+# agents reading the same posts never "collide".
+[connections.config.focus_spec]
+id_field = "id"
+title_fields = ["title", "name", "slug"]
+default_verb = "Updates"
+search_label = "Searches"
+search_tools = [
+    "wordpress_site_info", "wordpress_search",
+    "wordpress_list_posts", "wordpress_get_post",
+    "wordpress_list_media", "wordpress_list_comments", "wordpress_list_terms",
+    "wordpress_list_users", "wordpress_list_menus",
+    "wordpress_list_plugins", "wordpress_list_themes", "wordpress_get_settings",
+]
+
+[connections.config.focus_spec.labels]
+post = "post"
+media = "media item"
+comment = "comment"
+term = "term"
+user = "user"
+
+[connections.config.focus_spec.tool_entities]
+wordpress_update_post = "post"
+wordpress_update_published_post = "post"
+wordpress_publish_post = "post"
+wordpress_delete_post = "post"
+wordpress_update_media = "media"
+wordpress_delete_media = "media"
+wordpress_moderate_comment = "comment"
+wordpress_reply_comment = "comment"
+wordpress_delete_comment = "comment"
+wordpress_update_term = "term"
+wordpress_delete_term = "term"
+wordpress_update_user = "user"
+wordpress_delete_user = "user"
+
+[connections.config.focus_spec.verbs]
+wordpress_update_post = "Edits"
+wordpress_update_published_post = "Edits"
+wordpress_publish_post = "Publishes"
+wordpress_delete_post = "Deletes"
+wordpress_update_media = "Updates"
+wordpress_delete_media = "Deletes"
+wordpress_moderate_comment = "Moderates"
+wordpress_reply_comment = "Replies to"
+wordpress_delete_comment = "Deletes"
+wordpress_update_term = "Updates"
+wordpress_delete_term = "Deletes"
+wordpress_update_user = "Updates"
+wordpress_delete_user = "Deletes"

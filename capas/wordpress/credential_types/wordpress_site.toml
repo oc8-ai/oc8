@@ -1,0 +1,25 @@
+# One WordPress site: its address, a user and that user's application
+# password. The password is stored in the secret store; the connection test
+# reads /wp/v2/users/me and changes nothing.
+name = "wordpress_site"
+display_name = "WordPress site"
+validate_entry_point = "credential:validate_wordpress_site"
+
+[[fields]]
+key = "url"
+label = "Site URL"
+kind = "url"
+placeholder = "https://www.example.com"
+help = "The address the site is opened at, such as https://www.example.com — without /wp-admin or any other path."
+
+[[fields]]
+key = "username"
+label = "Username"
+kind = "text"
+help = "The WordPress user oc8 acts as. Use a dedicated user: its role limits what the agent can ever do."
+
+[[fields]]
+key = "application_password"
+label = "Application password"
+kind = "password"
+help = "Users → Profile → Application Passwords: add one named \"oc8\" and paste it here. Not the user's login password."

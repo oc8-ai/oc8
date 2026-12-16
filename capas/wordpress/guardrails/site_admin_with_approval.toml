@@ -1,0 +1,10 @@
+kind = "preset"
+connection = "primary"
+key = "site_admin_with_approval"
+label = "Site administration with approval"
+summary = "Reaches every tool — content, users, plugins, themes, settings and any REST route — and every change waits for a person to approve it. Use with a WordPress Administrator login only for site administration."
+recommended = false
+read = true
+modify = true
+approval_actions = ["modify"]
+approval_eur = ""

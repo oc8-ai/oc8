@@ -41,3 +41,13 @@ def test_moodle_token_maps_onto_its_bridge() -> None:
     moodle = _integration("moodle")
     assert (moodle.label, moodle.kind) == ("Moodle", "credential")
     assert moodle.credential_env_fields == {"MOODLE_URL": "url", "MOODLE_TOKEN": "token"}
+
+
+def test_wordpress_site_maps_onto_its_bridge() -> None:
+    wordpress = _integration("wordpress")
+    assert (wordpress.label, wordpress.kind) == ("WordPress", "credential")
+    assert wordpress.credential_env_fields == {
+        "WP_URL": "url",
+        "WP_USERNAME": "username",
+        "WP_APP_PASSWORD": "application_password",
+    }

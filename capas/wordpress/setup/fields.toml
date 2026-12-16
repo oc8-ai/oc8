@@ -1,0 +1,24 @@
+# Operator setup form, interpreted generically by the core. The site URL, the
+# username and the application password live together in ONE shared
+# credential (wordpress_site): one credential = one WordPress site, reusable
+# across departments.
+title = "Set up WordPress"
+description = "Connect a self-hosted WordPress site (5.6 or newer) through an application password. Users → Profile → Application Passwords; use a dedicated user, Editor for content work, Administrator only for site administration. Step-by-step guide: https://docs.oc8.ai/user/integrations/wordpress"
+submit_label = "Save & test"
+
+[[fields]]
+key = "department"
+label = "Department"
+kind = "department"
+required = false
+help = "Agents in this department will use this connection automatically."
+
+# Required: this one field carries the site URL, the username AND the
+# application password, so leaving it blank on a resubmit would wipe all three
+# from a working connection.
+[[fields]]
+key = "site"
+label = "WordPress site"
+kind = "credential"
+credential_type = "wordpress_site"
+help = "Site URL, username and application password, resolved from the shared credentials store only while the bridge starts."

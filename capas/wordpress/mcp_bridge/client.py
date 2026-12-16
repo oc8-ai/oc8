@@ -81,6 +81,16 @@ class WordPressError(RuntimeError):
         self.status = status
 
 
+@dataclass(frozen=True)
+class Login:
+    """A site login passed in directly instead of read from the environment:
+    the core process's connection test, which must not touch os.environ."""
+
+    url: str
+    username: str
+    password: str
+
+
 @dataclass
 class Page:
     data: Any
@@ -254,34 +264,59 @@ def _check_body(
 
 
 def site_url() -> str:
-    raw = os.environ.get(URL_ENV, "").strip().rstrip("/")
+    return _checked_url(os.environ.get(URL_ENV, ""), URL_ENV)
+
+
+def _checked_url(value: str, name: str) -> str:
+    raw = value.strip().rstrip("/")
     if not raw:
         raise WordPressError(
-            f"{URL_ENV} is not set. Complete the WordPress connection setup in oc8."
+            f"{name} is not set. Complete the WordPress connection setup in oc8.",
+            code="not_configured",
         )
     parts = urlsplit(raw)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise WordPressError(f"{URL_ENV} is not a valid site address.")
+        raise WordPressError(f"{name} is not a valid site address.", code="bad_url")
     shown = f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
     if parts.username is not None or parts.password is not None:
         raise WordPressError(
-            f"{URL_ENV} must not carry a username or password ({shown}). Put them in the "
-            "connection's username and application password fields."
+            f"{name} must not carry a username or password ({shown}). Put them in the "
+            "connection's username and application password fields.",
+            code="bad_url",
         )
     if parts.scheme == "http" and parts.hostname not in _PLAIN_HTTP_HOSTS:
-        raise WordPressError(f"WordPress must be reached over https, not {shown}.")
+        raise WordPressError(f"WordPress must be reached over https, not {shown}.", code="bad_url")
     return raw
 
 
 def _credentials() -> tuple[str, str]:
-    user = os.environ.get(USER_ENV, "").strip()
-    password = os.environ.get(PASSWORD_ENV, "").strip()
-    for name, value in ((USER_ENV, user), (PASSWORD_ENV, password)):
-        if not value:
+    return _checked_credentials(
+        (USER_ENV, os.environ.get(USER_ENV, "")),
+        (PASSWORD_ENV, os.environ.get(PASSWORD_ENV, "")),
+    )
+
+
+def _checked_credentials(user: tuple[str, str], password: tuple[str, str]) -> tuple[str, str]:
+    for name, value in (user, password):
+        if not value.strip():
             raise WordPressError(
-                f"{name} is not set. Complete the WordPress connection setup in oc8."
+                f"{name} is not set. Complete the WordPress connection setup in oc8.",
+                code="not_configured",
             )
-    return user, password
+    return user[1].strip(), password[1].strip()
+
+
+def _login(login: Login | None) -> tuple[str, str, str]:
+    """The site address, username and password: from `login` when given,
+    else from the bridge's environment."""
+    if login is None:
+        user, password = _credentials()
+        return site_url(), user, password
+    url = _checked_url(login.url, "The site address")
+    user, password = _checked_credentials(
+        ("The username", login.username), ("The application password", login.password)
+    )
+    return url, user, password
 
 
 def _scrub(text: str, secrets: tuple[str, ...]) -> str:
@@ -291,13 +326,13 @@ def _scrub(text: str, secrets: tuple[str, ...]) -> str:
     return text
 
 
-async def _discover(http: httpx.AsyncClient, url: str) -> str:
+async def _discover(http: httpx.AsyncClient, url: str, *, cache: bool = True) -> str:
     global _root
-    if _root is not None:
+    if cache and _root is not None:
         return _root
     response = await http.get(f"{url}/wp-json/")
     if 300 <= response.status_code < 400:
-        raise WordPressError(_redirect_text(url, response))
+        raise WordPressError(_redirect_text(url, response), code="redirect")
     pretty = response.status_code != 404
     if pretty:
         try:
@@ -308,7 +343,7 @@ async def _discover(http: httpx.AsyncClient, url: str) -> str:
     # A server error (a 503 maintenance page, say) says nothing about the
     # permalink setting: use the fallback, which works on every site, for this
     # call only and look again next time.
-    if response.status_code < 500:
+    if cache and response.status_code < 500:
         _root = root
     return root
 
@@ -322,6 +357,7 @@ async def request(
     files: Mapping[str, tuple[str, bytes, str]] | None = None,
     content: bytes | None = None,
     headers: Mapping[str, str] | None = None,
+    login: Login | None = None,
 ) -> Page:
     """Send one REST call and return its redacted answer with the page totals.
 
@@ -329,13 +365,15 @@ async def request(
     built by httpx, with a mapping `json` as its form fields), or `content`, a
     raw upload whose `Content-Type` and `Content-Disposition` the caller sets
     in `headers`. A caller `Content-Type` is accepted only with `content`, and
-    never a form type."""
+    never a form type.
+
+    `login` replaces the environment's site and credentials for this one call
+    (the connection test); the API root it finds is then not cached."""
     route = safe_path(path)
     check_fields(params, "query")
     sent_headers = _check_headers(headers)
     _check_body(json, files, content, sent_headers)
-    url = site_url()
-    user, password = _credentials()
+    url, user, password = _login(login)
     token = base64.b64encode(f"{user}:{password}".encode()).decode()
     secrets = (token, password)
     sent_headers["Authorization"] = f"Basic {token}"
@@ -351,7 +389,7 @@ async def request(
         body["json"] = json
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, transport=transport) as http:
-            root = await _discover(http, url)
+            root = await _discover(http, url, cache=login is None)
             if root.endswith(_REST_ROUTE):
                 target = root[: -len(_REST_ROUTE)]
                 query = [*query, ("rest_route", route)]
@@ -362,13 +400,16 @@ async def request(
             )
     except httpx.TimeoutException:
         raise WordPressError(
-            f"WordPress at {url} is not reachable (timed out after {TIMEOUT:g} s)."
+            f"WordPress at {url} is not reachable (timed out after {TIMEOUT:g} s).",
+            code="unreachable",
         ) from None
     except httpx.HTTPError as exc:
         reason = _scrub(f"{type(exc).__name__}: {exc}", secrets)
-        raise WordPressError(f"WordPress at {url} is not reachable ({reason}).") from None
+        raise WordPressError(
+            f"WordPress at {url} is not reachable ({reason}).", code="unreachable"
+        ) from None
     if 300 <= response.status_code < 400:
-        raise WordPressError(_scrub(_redirect_text(url, response), secrets))
+        raise WordPressError(_scrub(_redirect_text(url, response), secrets), code="redirect")
     if response.status_code >= 400:
         raise _error(response, secrets)
     data: Any = None
@@ -428,3 +469,15 @@ def _error(response: httpx.Response, secrets: tuple[str, ...]) -> WordPressError
     if hint:
         text += f" {hint}"
     return WordPressError(_scrub(text, secrets), code=code, status=status)
+
+
+async def check_login(login: Login) -> dict[str, Any]:
+    """Who `login` signs in as: one read of `/wp/v2/users/me` in the edit
+    context, so the answer carries the user's roles. It checks the address,
+    the REST API and the application password in one call."""
+    page = await request("GET", "/wp/v2/users/me", params={"context": "edit"}, login=login)
+    if not isinstance(page.data, Mapping):
+        raise WordPressError(
+            "WordPress did not answer /wp/v2/users/me with a user.", code="bad_answer"
+        )
+    return dict(page.data)

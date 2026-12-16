@@ -1,0 +1,20 @@
+# WordPress over the Model Context Protocol, through this capa's OWN stdio
+# bridge (mcp_bridge/) calling the WordPress REST API with an application
+# password. No third-party MCP server: the tool cut, the read/modify split and
+# the outward marks are what oc8's guardrails gate on, so they are written
+# here, against WordPress core's /wp/v2 routes.
+#
+# This file is the slim core only. The tool pack lives in tool_pack.toml, the
+# guardrail presets in guardrails/<key>.toml, and the setup form in
+# setup/{fields,mcp}.toml.
+
+[plugin]
+name = "wordpress"
+label = "WordPress"
+version = "1.0.0"
+type = "tool_pack"
+trust = "first_party"
+summary = "Connect a self-hosted WordPress site — posts, pages, media, comments, users, plugins, themes, settings and any REST route"
+permissions = ["mcp:connect", "secrets:use"]
+capabilities = ["integration:cms"]
+icon = "icon.svg"

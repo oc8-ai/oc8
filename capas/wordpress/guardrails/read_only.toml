@@ -1,0 +1,10 @@
+kind = "preset"
+connection = "primary"
+key = "read_only"
+label = "Read only"
+summary = "Can look at posts, pages, media, comments, terms, users, menus, plugins, themes and settings, but changes nothing and publishes nothing."
+recommended = false
+read = true
+modify = false
+approval_actions = []
+approval_eur = ""

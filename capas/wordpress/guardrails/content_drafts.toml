@@ -1,0 +1,40 @@
+# Recommended. Works on drafts, media, terms and comment moderation on its
+# own. Publishing, editing live posts, replying to comments and every delete
+# are deliberately OUT OF REACH here rather than "on approval": a preset's
+# `approval_actions` may only name a right (`GuardrailPreset._actions_are_rights`),
+# so approval cannot be asked for some modify tools and not others. Granting
+# them under approval would mean approval for every draft edit too. An agent
+# that must publish or delete gets `editor_with_approval`, or a per-tool
+# approval rule on top of this preset.
+kind = "preset"
+connection = "primary"
+key = "content_drafts"
+label = "Content drafts"
+summary = "Writes and edits drafts, uploads and describes media, manages categories and tags and moderates comments on its own. Never publishes, edits live posts, replies to comments or deletes anything; never touches users, menus, plugins, themes, settings or the generic write and delete tools."
+recommended = true
+read = true
+modify = true
+approval_actions = []
+approval_eur = ""
+only = [
+    "wordpress_site_info",
+    "wordpress_search",
+    "wordpress_list_posts",
+    "wordpress_get_post",
+    "wordpress_list_media",
+    "wordpress_list_comments",
+    "wordpress_list_terms",
+    "wordpress_list_users",
+    "wordpress_list_menus",
+    "wordpress_list_plugins",
+    "wordpress_list_themes",
+    "wordpress_get_settings",
+    "wordpress_api_get",
+    "wordpress_create_post",
+    "wordpress_update_post",
+    "wordpress_upload_media",
+    "wordpress_update_media",
+    "wordpress_moderate_comment",
+    "wordpress_create_term",
+    "wordpress_update_term",
+]
