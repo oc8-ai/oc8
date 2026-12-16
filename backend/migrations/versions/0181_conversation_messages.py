@@ -38,7 +38,7 @@ def upgrade() -> None:
             text text NOT NULL,
             external_id varchar(128),
             run_id uuid,
-            created_at timestamptz NOT NULL DEFAULT now(),
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             CONSTRAINT ck_conversation_messages_direction CHECK (direction IN ('in','out')),
             CONSTRAINT ck_conversation_messages_text_length CHECK (char_length(text) <= 4000)
         )
