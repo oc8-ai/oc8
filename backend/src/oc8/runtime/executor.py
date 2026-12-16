@@ -8,7 +8,7 @@ import contextlib
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from typing import Any, Final, NamedTuple, cast
 
 from sqlalchemy import event, func, select
@@ -40,6 +40,7 @@ from oc8.batches.context import BATCH_SOURCE
 from oc8.chat.digest import build_work_digest
 from oc8.chat.replay import chat_replay_of
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, is_temporary_run
+from oc8.collab.flow_context import flow_tree_keys
 from oc8.connections.acting import (
     NO_ACTING_PERSON,
     ActingPerson,
@@ -598,6 +599,7 @@ async def wake_parent_for(
         restricted=restricted,
         finished_run_id=run.id,
         idempotency_key=idempotency_key,
+        flow_tree=flow_tree_keys(context),
     )
 
 
@@ -1369,6 +1371,7 @@ async def _maybe_wake_parent(
     chat_turn: dict[str, Any] | None = None,
     restricted: bool = False,
     idempotency_key: str | None = None,
+    flow_tree: Mapping[str, Any] | None = None,
 ) -> uuid.UUID | None:
     """Create a follow-up run for the team lead that delegated this sub-run, so
     it can react to the outcome (§7). Returns the new run's id for the caller to
@@ -1457,6 +1460,13 @@ async def _maybe_wake_parent(
         context.update(carried_person(acting))
     if trigger_id:
         context["trigger_id"] = trigger_id
+    # The finished sub-run's flow tree (`flow_context.flow_tree_keys`): a
+    # wake-up within a flow's tree never fires a finished-event. Read off the
+    # sub-run itself when the caller did not hand it over.
+    if flow_tree is None and finished_run_id is not None:
+        finished = await db.get(m.AgentRun, finished_run_id)
+        flow_tree = flow_tree_keys(finished.context) if finished is not None else None
+    context.update(flow_tree_keys(flow_tree))
     # Two reasons the sub-run's connection is withheld from the lead's wake-up,
     # and both end the same way: the lead resolves for itself.
     #
@@ -2513,6 +2523,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                         restricted=bool((run.context or {}).get("contains_restricted")),
                         finished_run_id=run.id,
+                        flow_tree=flow_tree_keys(run.context),
                     )
                     if wake_id is not None:
                         pending_runs.append(wake_id)
@@ -2698,6 +2709,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                                 chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                                 restricted=bool((run.context or {}).get("contains_restricted")),
                                 finished_run_id=run.id,
+                                flow_tree=flow_tree_keys(run.context),
                             )
                             if wake_id is not None:
                                 pending_runs.append(wake_id)
@@ -2862,6 +2874,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             restricted=bool((run.context or {}).get("contains_restricted"))
                             or bool(getattr(result, "contains_restricted", False)),
                             finished_run_id=run.id,
+                            flow_tree=flow_tree_keys(run.context),
                         )
                         if wake_id is not None:
                             pending_runs.append(wake_id)

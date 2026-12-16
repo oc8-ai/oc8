@@ -427,16 +427,24 @@ async def _flow_trigger_keys(db: AsyncSession, batch: m.AgentBatch) -> dict[str,
     """What an item run of a flow a trigger started carries of that trigger,
     as the flow's agent stages' runs do (`flow_agent_stage._run_context`):
     its id, so a person's own account is lent only on the trigger's terms
-    (`connections.access.schedule_confirmed`), and the chain depth. Empty
-    for a flow a person started."""
-    from oc8.collab.flow_context import TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
+    (`connections.access.schedule_confirmed`); and, for every flow batch,
+    the flow-tree marker and the chain depth."""
+    from oc8.collab.flow_context import FLOW_ROOT_KEY, TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
 
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
-    context = (flow_run.context or {}) if flow_run is not None else {}
-    trigger_id = context.get(TRIGGER_ID_KEY)
-    if not (isinstance(trigger_id, str) and trigger_id):
+    if flow_run is None:
         return {}
-    return {"trigger_id": trigger_id, TRIGGER_DEPTH_KEY: context.get(TRIGGER_DEPTH_KEY, 0)}
+    context = flow_run.context or {}
+    # Its flow's tree, whoever started the flow: what an item run leads to
+    # never fires a finished-event (`flow_context.FLOW_ROOT_KEY`).
+    keys: dict[str, Any] = {
+        FLOW_ROOT_KEY: str(flow_run.id),
+        TRIGGER_DEPTH_KEY: context.get(TRIGGER_DEPTH_KEY, 0),
+    }
+    trigger_id = context.get(TRIGGER_ID_KEY)
+    if isinstance(trigger_id, str) and trigger_id:
+        keys["trigger_id"] = trigger_id
+    return keys
 
 
 async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | None:

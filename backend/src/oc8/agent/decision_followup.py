@@ -118,6 +118,11 @@ async def _carried_from_asking_run(
     )
     if trigger_id:
         carried["trigger_id"] = str(trigger_id)
+    # A follow-up of a run within a flow's tree stays within it: it never
+    # fires a finished-event (`flow_context.FLOW_ROOT_KEY`).
+    from oc8.collab.flow_context import flow_tree_keys
+
+    carried.update(flow_tree_keys(ctx))
     return carried
 
 

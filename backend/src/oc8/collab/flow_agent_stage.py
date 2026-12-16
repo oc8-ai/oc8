@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.batches.template import ResultColumnsInvalid, parse_result_columns
 from oc8.collab.flow_context import (
+    FLOW_ROOT_KEY,
     FLOW_SOURCE,
     FLOW_STAGE_KEY,
     STARTER_TOKEN_ROLE_KEY,
@@ -398,6 +399,10 @@ async def _run_context(
         "on_behalf_of": str(member.id),
         RESULT_REQUEST_KEY: request_context(columns, label=label, result_key=RESULT_KEY),
         FLOW_STAGE_KEY: ref,
+        # Its tree: what it delegates, and every wake-up, carries this on, so
+        # none of it fires a finished-event (`flow_context.FLOW_ROOT_KEY`).
+        FLOW_ROOT_KEY: str(run.id),
+        TRIGGER_DEPTH_KEY: run.context.get(TRIGGER_DEPTH_KEY, 0),
     }
     trigger_id = run.context.get(TRIGGER_ID_KEY)
     if isinstance(trigger_id, str) and trigger_id:
@@ -406,7 +411,6 @@ async def _run_context(
         # (`connections.access.schedule_confirmed`), never on the strength of
         # acting as its creator; and its chain depth travels on.
         context["trigger_id"] = trigger_id
-        context[TRIGGER_DEPTH_KEY] = run.context.get(TRIGGER_DEPTH_KEY, 0)
     return context
 
 

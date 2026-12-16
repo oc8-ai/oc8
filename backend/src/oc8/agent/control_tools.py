@@ -3551,6 +3551,11 @@ async def _create_delegation(
             context.update(carried_person(await resolve_acting_person(db, executing_run)))
             if executing_run.context.get("trigger_id"):
                 context["trigger_id"] = executing_run.context["trigger_id"]
+            # A run within a flow's tree hands its marker and chain depth on,
+            # so its sub-run never fires a finished-event either.
+            from oc8.collab.flow_context import flow_tree_keys
+
+            context.update(flow_tree_keys(executing_run.context))
     # Deferred import: oc8.runtime.executor reaches oc8.runtime.adapter, which
     # imports this module's own importer (oc8.agent.engine) at module level, so
     # importing it at the top would be a cycle. Resolved once, at first call.

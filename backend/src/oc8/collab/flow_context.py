@@ -24,6 +24,15 @@ STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
 #: stage runs carry on.
 TRIGGER_DEPTH_KEY = "__trigger_depth"
 TRIGGER_ID_KEY = "__trigger_id"
+#: Agent-run context key marking a run spawned within a flow's tree: a
+#: stage's run, a for-each item's run, and every run they lead to (a
+#: delegated sub-run, a lead's wake-up, an approval's follow-up). Its value
+#: is the flow run's id. Such a run never fires `agent_run.finished`
+#: (`collab.flow_finished.counts`), however many hops down it is.
+FLOW_ROOT_KEY = "__flow_run_root"
+#: The agent-run context keys every run spawned within a flow's tree carries
+#: on (`flow_tree_keys`).
+FLOW_TREE_KEYS = (FLOW_ROOT_KEY, TRIGGER_DEPTH_KEY)
 #: The start-data key a trigger's event arrives under (`{{event.x}}`), and
 #: the reserved key naming the start fields a trigger mapped from it: both
 #: are data from outside, fenced wherever `render` writes them.
@@ -252,3 +261,11 @@ def flow_stage_of(context: Any) -> FlowStageRef | None:
         return FlowStageRef(uuid.UUID(run_id), stage_id, attempt_of(raw), round_of(raw))
     except ValueError:
         return None
+
+
+def flow_tree_keys(context: Any) -> dict[str, Any]:
+    """The flow-tree keys (`FLOW_TREE_KEYS`) of an agent run's `context`, for
+    a run it spawns to carry on: empty for a run outside every flow."""
+    if not isinstance(context, Mapping):
+        return {}
+    return {key: context[key] for key in FLOW_TREE_KEYS if context.get(key) is not None}
