@@ -55,6 +55,7 @@ from oc8.collab.flow_finished import (
 )
 from oc8.collab.flow_triggers import SOURCE_AGENT_KEY, start_data_refusal
 from oc8.collab.flow_validation import NEW_AGENT_PREFIX
+from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly, spec_agent_ids
 from oc8.triggers.service import (
     TRIGGER_NAME_MAX,
@@ -111,15 +112,6 @@ def _new_key(value: object) -> str | None:
     if isinstance(value, str) and value.startswith(NEW_AGENT_PREFIX):
         return value.removeprefix(NEW_AGENT_PREFIX)
     return None
-
-
-def _uuid(value: object) -> uuid.UUID | None:
-    if isinstance(value, uuid.UUID):
-        return value
-    try:
-        return uuid.UUID(str(value))
-    except ValueError:
-        return None
 
 
 def _config(trigger: Mapping[str, Any]) -> dict[str, Any]:
@@ -237,7 +229,7 @@ async def trigger_refusal(
                 return "the listening agent must be one of the agents the flow runs"
             # Its login and the event's settings are judged once it exists.
             return None
-        listener = _uuid(ref)
+        listener = uuid_or_none(ref)
         if listener is None:
             return "agentId is an agent's id or new:<key> of an agent part"
     if is_finished(trigger):
@@ -364,7 +356,7 @@ async def create_switched_off(
             timezone=trigger.get("timezone"),
             event_source=trigger.get("eventSource"),
             event_type=trigger.get("eventType"),
-            agent_id=_uuid(trigger["agentId"]) if trigger.get("agentId") else None,
+            agent_id=uuid_or_none(trigger["agentId"]) if trigger.get("agentId") else None,
             event_config=_config(trigger) or None,
             start_data=dict(trigger["startData"]) if trigger.get("startData") else None,
         )
@@ -415,7 +407,7 @@ async def _waits_for_publish(
     flow = await db.get(m.Flow, flow_id)
     if flow is None or flow.current_version_id is None or flow.archived_at is not None:
         return True
-    listener = _uuid(trigger.get("agentId")) if trigger.get("agentId") else None
+    listener = uuid_or_none(trigger.get("agentId")) if trigger.get("agentId") else None
     if listener is None:
         return False
     version = await db.get(m.FlowVersion, flow.current_version_id)

@@ -63,6 +63,7 @@ from oc8.collab.flow_validation import (
     validate_flow_spec,
 )
 from oc8.copilot.solution_triggers import create_draft_triggers
+from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_flow_manual_only_compatible,
@@ -589,7 +590,7 @@ async def stage_table(
     if run is None or run.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
     state = stage_state(run, stage_id)
-    batch_id = _uuid(state.get("batch_id")) if state.get("kind") == "for_each" else None
+    batch_id = uuid_or_none(state.get("batch_id")) if state.get("kind") == "for_each" else None
     batch = (
         None
         if batch_id is None
@@ -925,13 +926,6 @@ def _failure(value: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) and isinstance(value.get("code"), str) else None
 
 
-def _uuid(value: Any) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(str(value)) if value is not None else None
-    except ValueError:
-        return None
-
-
 @dataclass(frozen=True)
 class _BatchStats:
     agent_id: uuid.UUID
@@ -955,7 +949,7 @@ def _batch_ids(runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, uuid.UUID]:
     out: dict[uuid.UUID, uuid.UUID] = {}
     for run in runs:
         for state in ((run.context or {}).get("stages") or {}).values():
-            batch_id = _uuid(state.get("batch_id")) if isinstance(state, dict) else None
+            batch_id = uuid_or_none(state.get("batch_id")) if isinstance(state, dict) else None
             if batch_id is not None:
                 out[batch_id] = run.id
     return out
@@ -1032,7 +1026,7 @@ def _for_each_fields(
     """A for-each stage's batch, counts, table and pause state: the counts
     live from its batch while it runs (or once it ended without a table),
     from its result once settled."""
-    batch_id = _uuid(state.get("batch_id"))
+    batch_id = uuid_or_none(state.get("batch_id"))
     live = view.stats.get(batch_id) if batch_id is not None else None
     items_count = _count(state.get(ITEMS_COUNT_KEY))
     done: int | None
@@ -1089,7 +1083,7 @@ def _history(
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
             continue
-        card = _uuid(entry.get("approval_id"))
+        card = uuid_or_none(entry.get("approval_id"))
         found = decisions.get(card) if card is not None else None
         source = entry.get("reason_source")
         shown = source == "error" or (source == "approval" and found is not None)
@@ -1256,7 +1250,7 @@ def _card_ids(run: m.FlowRun) -> set[uuid.UUID]:
             states.extend(entries if isinstance(entries, list) else [])
     ids: set[uuid.UUID] = set()
     for state in states:
-        card = _uuid(state.get("approval_id")) if isinstance(state, dict) else None
+        card = uuid_or_none(state.get("approval_id")) if isinstance(state, dict) else None
         if card is not None:
             ids.add(card)
     return ids
@@ -1279,7 +1273,7 @@ def _pending_cards(run: m.FlowRun) -> set[uuid.UUID]:
     ids: set[uuid.UUID] = set()
     for state in stages.values():
         if isinstance(state, dict) and state.get("status") == "waiting":
-            card = _uuid(state.get("approval_id"))
+            card = uuid_or_none(state.get("approval_id"))
             if card is not None:
                 ids.add(card)
     return ids
@@ -1301,7 +1295,7 @@ def _with_card_access(
     open that card (`openable`); every other stage says nothing."""
     out: list[FlowStageDTO] = []
     for stage in stages:
-        card = _uuid(stage.approval_id)
+        card = uuid_or_none(stage.approval_id)
         if stage.kind == "approval" and stage.status == "waiting" and card is not None:
             stage = stage.model_copy(update={"can_open_card": card in openable})
         out.append(stage)

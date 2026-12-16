@@ -97,6 +97,7 @@ from oc8.collab.flow_triggers import (
     pause_trigger,
     start_flow_from_trigger,
 )
+from oc8.ids import uuid_or_none
 from oc8.runtime.states import RunState
 
 logger = logging.getLogger(__name__)
@@ -147,15 +148,6 @@ _FLOW_KEYS = frozenset({SOURCE_FLOW_KEY, STATUS_KEY, CONDITION_KEY, START_DATA_K
 # ------------------------------------------------------------------ settings
 
 
-def _uuid(value: Any) -> uuid.UUID | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return uuid.UUID(value)
-    except ValueError:
-        return None
-
-
 def finished_config_refusal(
     event_type: str, config: Mapping[str, Any] | None, *, flow_id: uuid.UUID | None
 ) -> str | None:
@@ -172,7 +164,7 @@ def finished_config_refusal(
     unknown = sorted(set(config) - allowed)
     if unknown:
         return f"this event takes no setting {unknown[0]!r}"
-    source = _uuid(config.get(source_key))
+    source = uuid_or_none(config.get(source_key))
     if source is None:
         return "choose the agent or flow whose finished runs start the flow"
     if event_type == FLOW_RUN_FINISHED and source == flow_id:
@@ -201,11 +193,11 @@ async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str 
     if refusal is not None:
         return refusal
     if trigger.event_type == AGENT_RUN_FINISHED:
-        agent = await db.get(m.Agent, _uuid(config[SOURCE_AGENT_KEY]))
+        agent = await db.get(m.Agent, uuid_or_none(config[SOURCE_AGENT_KEY]))
         if agent is None or agent.tenant_id != trigger.tenant_id or agent.deleted_at is not None:
             return "the agent does not exist"
     else:
-        flow = await db.get(m.Flow, _uuid(config[SOURCE_FLOW_KEY]))
+        flow = await db.get(m.Flow, uuid_or_none(config[SOURCE_FLOW_KEY]))
         if flow is None or flow.tenant_id != trigger.tenant_id or flow.archived_at is not None:
             return "the flow does not exist"
     creator = await _live_creator(db, trigger)
@@ -241,7 +233,7 @@ async def creator_sees_source(db: AsyncSession, trigger: m.Trigger, member: m.Or
 
     config = trigger.event_config or {}
     if trigger.event_type == AGENT_RUN_FINISHED:
-        agent = await db.get(m.Agent, _uuid(config.get(SOURCE_AGENT_KEY)))
+        agent = await db.get(m.Agent, uuid_or_none(config.get(SOURCE_AGENT_KEY)))
         if agent is None or agent.tenant_id != trigger.tenant_id:
             return False
         return await member_reaches_agent_runs(db, member=member, agent=agent)
@@ -410,11 +402,11 @@ def matches(trigger: m.Trigger, finished: Finished) -> bool:
         return False
     config = trigger.event_config or {}
     if finished.event_type == AGENT_RUN_FINISHED:
-        if _uuid(config.get(SOURCE_AGENT_KEY)) != finished.source_id:
+        if uuid_or_none(config.get(SOURCE_AGENT_KEY)) != finished.source_id:
             return False
         wanted = config.get(OUTCOME_KEY)
         return wanted in (None, "", ANY) or wanted == finished.outcome
-    if _uuid(config.get(SOURCE_FLOW_KEY)) != finished.source_id:
+    if uuid_or_none(config.get(SOURCE_FLOW_KEY)) != finished.source_id:
         return False
     if trigger.flow_id == finished.source_id:
         return False  # never itself, whatever got stored
@@ -665,7 +657,7 @@ async def wait_idle() -> None:
 def _position(row: m.EventSourceCursor) -> tuple[dt.datetime, uuid.UUID]:
     cursor = row.cursor or {}
     at = dt.datetime.fromisoformat(cursor["at"])
-    last = _uuid(cursor.get("id")) or uuid.UUID(int=0)
+    last = uuid_or_none(cursor.get("id")) or uuid.UUID(int=0)
     return at, last
 
 
@@ -745,7 +737,7 @@ async def _sweep_trigger(
         return 0, 0
     config = trigger.event_config or {}
     agent = trigger.event_type == AGENT_RUN_FINISHED
-    source = _uuid(config.get(SOURCE_AGENT_KEY if agent else SOURCE_FLOW_KEY))
+    source = uuid_or_none(config.get(SOURCE_AGENT_KEY if agent else SOURCE_FLOW_KEY))
     if source is None:
         return 0, 0
     row = await _cursor_row(db, trigger)
