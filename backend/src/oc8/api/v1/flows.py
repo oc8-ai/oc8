@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import AfterValidator, Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 
 from oc8 import models as m
 from oc8.agents.repo import (
@@ -50,6 +50,7 @@ from oc8.collab.flow_spec import (
     parse_flow_spec,
     repeat_rule_of,
 )
+from oc8.collab.flow_triggers import FLOW_ARCHIVED
 from oc8.collab.flow_validation import (
     AGENT_NOT_STARTABLE,
     DEPARTMENT_UNUSABLE,
@@ -256,6 +257,14 @@ class FlowRunRoundDTO(CamelModel):
     max_rounds: int
 
 
+class StartedByTriggerDTO(CamelModel):
+    id: str
+    kind: str
+    name: str | None = None
+    event_source: str | None = None
+    event_type: str | None = None
+
+
 class FlowRunDTO(CamelModel):
     id: str
     flow_version_id: str
@@ -266,6 +275,11 @@ class FlowRunDTO(CamelModel):
     context: dict[str, Any] = {}
     trigger_event: str | None = None
     started_by: str | None = None
+    #: The trigger that started the run (`collab.flow_triggers`); None for a
+    #: run started by hand or through the API.
+    started_by_trigger_id: str | None = None
+    #: What that trigger is, to show "Started by ..."; None when it is gone.
+    started_by_trigger: StartedByTriggerDTO | None = None
     stages: list[FlowStageDTO] = []
     #: The repeat rules that sent the run back, by the stage that has the
     #: rule. Why they did shows per stage (`history`), to who may see it.
@@ -620,7 +634,34 @@ async def list_runs(
     openable = await _openable_cards(db, reader, set().union(*(_pending_cards(r) for r in rows)))
     batches = await _batch_view(request, db, reader, rows)
     layouts = await _layouts_of(db, rows)
-    return [await _run_dto(db, r, reader, decisions, batches, openable, layouts) for r in rows]
+    triggers = await _triggers_of(db, rows)
+    return [
+        await _run_dto(db, r, reader, decisions, batches, openable, layouts, triggers) for r in rows
+    ]
+
+
+async def _triggers_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, m.Trigger]:
+    """The triggers that started any of the runs, in one query."""
+    ids = {r.started_by_trigger_id for r in runs if r.started_by_trigger_id is not None}
+    if not ids:
+        return {}
+    rows = (await db.execute(select(m.Trigger).where(m.Trigger.id.in_(ids)))).scalars()
+    return {t.id: t for t in rows}
+
+
+def _started_by_trigger(
+    run: m.FlowRun, triggers: dict[uuid.UUID, m.Trigger]
+) -> StartedByTriggerDTO | None:
+    trigger = triggers.get(run.started_by_trigger_id) if run.started_by_trigger_id else None
+    if trigger is None:
+        return None
+    return StartedByTriggerDTO(
+        id=str(trigger.id),
+        kind=trigger.kind,
+        name=trigger.name,
+        event_source=trigger.event_source,
+        event_type=trigger.event_type,
+    )
 
 
 async def _layouts_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, Any]:
@@ -804,13 +845,20 @@ async def archive_flow(flow_id: uuid.UUID, db: DbSession, principal: CurrentPrin
     The open runs are cancelled in the same request (same path as
     `POST /flow-runs/{id}/cancel`): an archived flow leaves the list, and with
     it the only place its runs could be reached to stop them. Ended runs keep
-    their history. Idempotent."""
+    their history. Its triggers are switched off. Idempotent."""
     flow = await db.get(m.Flow, flow_id)
     if flow is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
     if flow.archived_at is None:
         flow.archived_at = dt.datetime.now(tz=dt.UTC)
         await db.flush()
+    # Its triggers go off with it, showing why; a fire would only skip. The
+    # editor still lists them, to be removed or switched on once it is back.
+    await db.execute(
+        update(m.Trigger)
+        .where(m.Trigger.flow_id == flow.id, m.Trigger.enabled.is_(True))
+        .values(enabled=False, last_skip_reason=FLOW_ARCHIVED)
+    )
     open_runs = (
         (
             await db.execute(
@@ -1258,6 +1306,7 @@ async def _run_dto(
     batches: _BatchView,
     openable: frozenset[uuid.UUID] = frozenset(),
     layouts: dict[uuid.UUID, Any] | None = None,
+    triggers: dict[uuid.UUID, m.Trigger] | None = None,
 ) -> FlowRunDTO:
     """A run as `reader` (`_approval_reader`) sees it, given its cards'
     decisions (`_decisions`), its batches (`_batch_view`) and the pending
@@ -1279,6 +1328,12 @@ async def _run_dto(
         context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
+        started_by_trigger_id=(
+            str(run.started_by_trigger_id) if run.started_by_trigger_id is not None else None
+        ),
+        started_by_trigger=_started_by_trigger(
+            run, triggers if triggers is not None else await _triggers_of(db, [run])
+        ),
         stages=_with_card_access(
             _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
         ),
