@@ -334,3 +334,19 @@ def test_register_declares_the_webhook_source(wa_source: ModuleType) -> None:
         wa_source.match,
         wa_source.check,
     )
+
+
+def test_a_template_quick_reply_is_a_button_or_list_reply(wa_source: ModuleType) -> None:
+    """A tap on a template's quick-reply button arrives as type `button`; the
+    trigger's "Button or list reply" option covers it."""
+    payload = delivery(message("button", button={"text": "Yes, confirm", "payload": "ok"}))
+
+    (event,) = wa_source.parse(raw(payload), dict(FIELDS))
+
+    assert event.payload["type"] == "button"
+    assert event.payload["text"] == "Yes, confirm"
+    assert "> Yes, confirm" in event.summary
+    assert event.conversation.text == "Yes, confirm"
+    assert wa_source.match({"message_types": ["interactive"]}, event.payload) is True
+    assert wa_source.match({"message_types": ["text"]}, event.payload) is False
+    assert wa_source.match({"message_types": ["interactive"], "contains": "confirm"}, event.payload)

@@ -1058,6 +1058,24 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.77.0:** a new capa, `whatsapp`, lets an agent answer
+  customers on WhatsApp (see [WhatsApp](user/integrations/whatsapp.md));
+  nothing changes until an organisation installs it. **Migration 0181** adds
+  the `conversation_messages` table (the log of customer conversations, which
+  hands a run its recent history). **New setting:**
+  `OC8_CONVERSATION_LOG_RETENTION_DAYS` (default 30) says how long those
+  messages are kept. Core has new **GET handshake routes** for webhook
+  subscriptions that need one, `/api/v1/events/{capa}/webhook/{tenant_id}`
+  and `/api/v1/channels/{channel}/webhook/{tenant_id}`; they answer only with
+  a challenge the login's verify token vouches for. **Existing
+  `whatsapp_approvals` installs (capa 1.3.0):** in the capa's setup enter the
+  Meta **App secret** (it was never stored before, so signed deliveries were
+  refused) and a **verify token**, and set the callback of the approvals Meta
+  app to `https://<oc8 host>/api/v1/channels/whatsapp/webhook/<organisation id>`
+  with that token. The approvals channel now ignores deliveries addressed to
+  any other phone number. Customer conversations also appear in run records:
+  consider turning on `OC8_EVIDENCE_RETENTION_DAYS` (off by default, see
+  *Pruning run evidence*).
 - **Upgrading to 0.76.0:** a new capa, `wordpress`, is available under Capas:
   tools for a self-hosted WordPress site (see
   [WordPress](user/integrations/wordpress.md)); nothing changes until an

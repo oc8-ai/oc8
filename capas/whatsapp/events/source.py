@@ -342,7 +342,11 @@ def match(config: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
     if str(payload.get("from") or "") in ignored:
         return False
     types = _listed(config.get("message_types"))
-    if types and payload.get("type") not in types:
+    # A tap on a template's quick-reply button arrives as type `button`; to a
+    # person it is the same as a button or list reply.
+    kind = payload.get("type")
+    kind = "interactive" if kind == "button" else kind
+    if types and kind not in types:
         return False
     wanted = str(config.get("contains") or "").strip().lower()
     if wanted:

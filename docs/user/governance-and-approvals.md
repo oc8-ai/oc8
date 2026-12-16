@@ -391,6 +391,12 @@ Default: **[My work](ui/my-work.md)** in the app (also header badge).
 Optional capas deliver approvals to **Telegram** or **WhatsApp** so on-call
 staff can approve without logging into the UI. The same approval record is used;
 only the notification channel differs.
+For WhatsApp, enter the Meta app secret and a verify token in the capa's setup
+and set the Meta callback to
+`https://<oc8 host>/api/v1/channels/whatsapp/webhook/<organisation id>`; see
+[WhatsApp](integrations/whatsapp.md#existing-whatsapp_approvals-installs). To
+let an agent answer your *customers* on WhatsApp, use the separate `whatsapp`
+capa.
 A linked member can also write or send a voice message to the Assistant
 there; see [Voice messages on Telegram and WhatsApp](ui/copilot.md#voice-messages-on-telegram-and-whatsapp).
 

@@ -115,6 +115,17 @@ document:
   never publish (`publish_post` does); four presets, with `content_drafts`
   holding approval per tool. One `wordpress_site` credential (URL, username,
   application password) per site; no trigger yet.
+- **`whatsapp/`** — a tool-pack capa with its own stdio bridge
+  (`mcp_bridge/`) over Meta's WhatsApp Business Cloud API, for an agent that
+  answers a business's customers: reply, template, react, mark read, fetch
+  media and list templates. It also brings a *webhook trigger*
+  (`whatsapp.message_received`, `events/source.py`): Meta pushes to
+  `/api/v1/events/whatsapp/webhook/{tenant_id}`, the source routes by phone
+  number id, checks the signature with the login's app secret and answers
+  Meta's GET handshake with the login's verify token. Messages are logged in
+  core's conversation log, which hands the run its recent history. One
+  `whatsapp_cloud` credential (number, token, app secret, verify token) per
+  number, with a Meta app of its own; four presets.
 
 - **`email/`**, **`discord/`**, **`slack/`** — tool-pack capas that also
   bring a *trigger*: each has its own stdio bridge, one login type (a
