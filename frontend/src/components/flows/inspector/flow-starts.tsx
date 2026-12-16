@@ -105,7 +105,7 @@ export function FlowStarts({ flowId, published }: { flowId: string | null; publi
       )}
       {live && (
         <>
-          {triggers && triggers.length > 0 && (
+          {Array.isArray(triggers) && triggers.length > 0 && (
             <ul aria-label={t("Triggers", "Auslöser")} className="grid gap-1.5">
               {triggers.map((trigger) => (
                 <TriggerRow

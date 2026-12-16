@@ -30,7 +30,7 @@ import { useEditorLayout } from "@/components/flows/use-editor-layout";
 import { useFlowEditor, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { useFlowPublish, type PublishedBase } from "@/components/flows/use-flow-publish";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { triggerStartData, useFlowTriggers } from "@/lib/flow-triggers";
+import { triggerStartData, useFlowTriggers, type FlowTriggerDTO } from "@/lib/flow-triggers";
 import { useMay } from "@/lib/governance-hooks";
 import {
   useDepartments,
@@ -150,6 +150,7 @@ function typingKey(scope: string): string | undefined {
 }
 
 const NO_IDS: string[] = [];
+const NO_TRIGGERS: FlowTriggerDTO[] = [];
 
 export function FlowEditor({
   initial,
@@ -261,7 +262,8 @@ export function FlowEditor({
   // What starts the flow besides a person: the canvas counts them, and the
   // start fields and event paths they set are data a stage may read.
   const published = !!flowId && !!pub.base.semver;
-  const { data: triggers } = useFlowTriggers(flowId, published && may("flow:view"));
+  const { data: triggerRows } = useFlowTriggers(flowId, published && may("flow:view"));
+  const triggers = Array.isArray(triggerRows) ? triggerRows : NO_TRIGGERS;
   const triggerData = useMemo(() => triggerStartData(triggers), [triggers]);
   useEffect(() => onDirtyChange?.(pub.dirty), [pub.dirty, onDirtyChange]);
 
@@ -433,7 +435,7 @@ export function FlowEditor({
         </Suspense>
       </ClientOnly>
       <AddStageMenu onAdd={addStage} />
-      {triggers && triggers.length > 0 && (
+      {triggers.length > 0 && (
         <button
           type="button"
           data-testid="flow-trigger-badge"
@@ -546,7 +548,7 @@ export function FlowEditor({
                 handoffTypes={handoffTypes}
                 problems={problems.filter((p) => p.stageKey === selectedStage.key)}
                 published={stagePublished}
-                triggerData={triggers && triggers.length > 0 ? triggerData : undefined}
+                triggerData={triggers.length > 0 ? triggerData : undefined}
                 onChange={(next) =>
                   editor.updateStage(selectedStage.key, next, typingKey(selectedStage.key))
                 }
