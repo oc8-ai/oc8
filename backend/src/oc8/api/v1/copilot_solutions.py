@@ -26,6 +26,7 @@ from oc8.api.deps import DbSession, require_departmental, require_permission
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, FLOW, MANAGE, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor
+from oc8.collab.flow_finished import SOURCE_HIDDEN_REFUSALS
 from oc8.collab.flow_triggers import SOURCE_AGENT_KEY, SOURCE_FLOW_KEY
 from oc8.collab.flow_validation import NEW_AGENT_PREFIX
 from oc8.copilot.builder import (
@@ -378,6 +379,9 @@ async def _flow_triggers(
         elif SOURCE_FLOW_KEY in config:
             source = await flow_name(config[SOURCE_FLOW_KEY])
         refusal = refusals[index] if index < len(refusals) else None
+        if refusal in SOURCE_HIDDEN_REFUSALS:
+            # Runs the proposer may not read: the card does not name them.
+            source = None
         outcome = outcomes.get(index) or {}
         needs = reader.trigger_needs if refusal is None and not outcome else None
         out.append(

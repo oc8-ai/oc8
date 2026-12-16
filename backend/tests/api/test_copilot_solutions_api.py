@@ -736,3 +736,80 @@ async def test_a_new_flows_triggers_are_created_switched_off_on_its_first_publis
         card = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
         flow = next(p for p in card["parts"] if p["key"] == "flow")
         assert [t["status"] for t in flow["flowTriggers"]] == ["created", "refused", "created"]
+
+
+async def test_the_card_names_no_source_the_proposer_may_not_read(
+    app_session: AppSessionFactory,
+) -> None:
+    """A finished-event on an agent whose runs the lead may not read is
+    refused for that, and the card does not name the agent."""
+    from oc8.agents.versioning import publish_version
+    from oc8.authz.permissions import FLOW, RUN_START, VIEW, perm
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        lead = await db.get(m.OrgMember, office.lead.member_id)
+        assert lead is not None and lead.role_id is not None
+        for permission in (perm(FLOW, VIEW), RUN_START):
+            db.add(m.RolePermission(tenant_id=tenant, role_id=lead.role_id, permission=permission))
+        rater = m.Agent(
+            tenant_id=tenant, department_id=office.department_id, name="Bewerter", status="idle"
+        )
+        hidden = m.Agent(
+            tenant_id=tenant,
+            department_id=office.other_department_id,
+            name="Geheimagent",
+            status="idle",
+        )
+        db.add_all([rater, hidden])
+        await db.flush()
+        await publish_version(db, rater, origin="system")
+        payload = {
+            "summary": "B",
+            "flow": {
+                "spec": {
+                    "id": f"b-{uuid.uuid4().hex[:6]}",
+                    "version": "1.0.0",
+                    "trigger": {
+                        "event": "deal.opened",
+                        "from_department_id": str(office.department_id),
+                    },
+                    "stages": [
+                        {
+                            "id": "rate",
+                            "kind": "agent",
+                            "agent": {
+                                "agent_id": str(rater.id),
+                                "instruction": "Bewerte",
+                                "result_fields": [{"name": "score", "type": "number"}],
+                            },
+                        }
+                    ],
+                },
+                "triggers": [
+                    {
+                        "kind": "agent_run.finished",
+                        "eventConfig": {"source_agent_id": str(hidden.id)},
+                    }
+                ],
+            },
+        }
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="lead", tenant_id=tenant, role="member"),
+            member=lead,
+            session_id=office.lead.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        pid = proposal.id
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = await c.get(f"/api/v1/copilot/solutions/{pid}", headers=_headers(tenant, "lead"))
+        assert card.status_code == 200, card.text
+        flow = next(p for p in card.json()["parts"] if p["key"] == "flow")
+        (trigger,) = flow["flowTriggers"]
+        assert "may not see" in trigger["refusal"]
+        assert trigger["source"] is None
+        assert "Geheimagent" not in card.text

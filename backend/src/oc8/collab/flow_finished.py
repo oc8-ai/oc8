@@ -138,6 +138,12 @@ SWEEP_TENANT_LIMIT: Final = 200
 #: At most this many skipped keys a trigger keeps (`events.sources` likewise).
 SKIPPED_KEYS_LIMIT: Final = 200
 
+#: The refusals of a source whose runs the creator may not read: whoever
+#: shows them must not name the source either.
+AGENT_RUNS_HIDDEN: Final = "you may not see the runs of that agent"
+FLOW_RUNS_HIDDEN: Final = "you may not see the runs of other flows"
+SOURCE_HIDDEN_REFUSALS: frozenset[str] = frozenset({AGENT_RUNS_HIDDEN, FLOW_RUNS_HIDDEN})
+
 _AGENT_KEYS = frozenset({SOURCE_AGENT_KEY, OUTCOME_KEY, START_DATA_KEY})
 _FLOW_KEYS = frozenset({SOURCE_FLOW_KEY, STATUS_KEY, CONDITION_KEY, START_DATA_KEY})
 
@@ -211,8 +217,8 @@ async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str 
         return "the trigger needs the member who sets it up"
     if not await creator_sees_source(db, trigger, creator):
         if trigger.event_type == AGENT_RUN_FINISHED:
-            return "you may not see the runs of that agent"
-        return "you may not see the runs of other flows"
+            return AGENT_RUNS_HIDDEN
+        return FLOW_RUNS_HIDDEN
     return None
 
 
