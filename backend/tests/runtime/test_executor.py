@@ -2355,3 +2355,32 @@ async def test_a_conversation_run_queued_again_after_its_approval_still_goes_fir
             run = await s.get(m.AgentRun, run_id)
             assert run is not None
             assert run.state == RunState.DONE.value
+
+
+async def test_a_finished_conversation_run_publishes_the_next_one_at_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run held behind it need not wait for its deferred entry to come
+    back: the next queued run of the conversation is published as soon as
+    this one ends. Not another conversation's, nor a non-conversation run's."""
+    published: list[uuid.UUID] = []
+
+    async def capture(*, run_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+        published.append(run_id)
+
+    monkeypatch.setattr("oc8.runtime.executor.publish_run", capture)
+    tenant, agent_id = await _agent_with_waiting_run(
+        app_session, coalesce_key=None, state=RunState.DONE
+    )
+    first = await _queued(app_session, tenant, agent_id, _CONVERSATION)
+    nxt = await _queued(app_session, tenant, agent_id, _CONVERSATION)
+    other = await _queued(
+        app_session, tenant, agent_id, _CONVERSATION.replace("4915112345678", "4917000000000")
+    )
+    await _execute(tenant, first)
+    assert published == [nxt]
+
+    published.clear()
+    plain = await _queued(app_session, tenant, agent_id, "trigger:x")
+    await _execute(tenant, plain)
+    assert other not in published and nxt not in published

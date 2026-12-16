@@ -1073,9 +1073,12 @@ connections themselves.
   refused) and a **verify token**, and set the callback of the approvals Meta
   app to `https://<oc8 host>/api/v1/channels/whatsapp/webhook/<organisation id>`
   with that token. The approvals channel now ignores deliveries addressed to
-  any other phone number. Customer conversations also appear in run records:
-  consider turning on `OC8_EVIDENCE_RETENTION_DAYS` (off by default, see
-  *Pruning run evidence*).
+  any other phone number. Customer conversations also appear in run records
+  (`agent_run.context`, tool calls, approval cards), and those stay until the
+  run is deleted: the 30-day conversation-log limit does not cover them.
+  Evidence pruning (*Pruning run evidence*, which needs both
+  `OC8_EVIDENCE_SWEEP_ENABLED=true` and `OC8_EVIDENCE_RETENTION_DAYS`) only
+  trims the session archive, not those records.
 - **Upgrading to 0.76.0:** a new capa, `wordpress`, is available under Capas:
   tools for a self-hosted WordPress site (see
   [WordPress](user/integrations/wordpress.md)); nothing changes until an

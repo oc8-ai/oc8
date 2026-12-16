@@ -42,8 +42,10 @@ uses.
 One login is one business number. Each organisation keeps its own.
 
 **Handshake lockout.** Repeated wrong verify-token attempts or forged calls
-can temporarily lock the organisation's webhook handshake. If Meta's
-*Verify and save* fails while that is going on, wait a while and try again.
+can temporarily lock the organisation's webhook handshake. While it is
+locked, the handshake is answered with **429 Too Many Requests**; the lock
+lasts **60 seconds**. If Meta's *Verify and save* fails that way, wait a
+minute and try again.
 
 ## What the agent can do
 
@@ -90,6 +92,10 @@ While a reply waits for approval, **that customer's conversation is held**
 until someone decides; there is no time limit. Other customers continue
 normally.
 
+After a decision, the customer's next message is normally picked up as soon
+as the held reply's run ends; if that hand-over is missed, a follow-up
+message can take a few minutes to be picked up after an approval.
+
 ## Ordering and memory
 
 - Messages that arrive while the customer's run is still queued are **folded
@@ -98,10 +104,14 @@ normally.
 - The agent sees the **last 20 messages** of the conversation. They are kept
   **30 days**; change that with `conversation_log_retention_days` (environment
   variable `OC8_CONVERSATION_LOG_RETENTION_DAYS`).
-- The **run records** (what the agent did, step by step) follow the general
-  run retention, `evidence_retention_days`, which is **off by default**. Turn
-  it on so customer conversations in run records do not accumulate forever;
-  see *Pruning run evidence* in [DEPLOY](../../DEPLOY.md).
+- The **run records are not covered by that 30-day limit.** A run keeps the
+  customer's message in its task and transcript (`agent_run.context`), the
+  reply text in its tool calls, and the arguments of each approval card, for
+  as long as the run itself exists -- until the run is deleted.
+- Evidence retention (*Pruning run evidence* in [DEPLOY](../../DEPLOY.md))
+  only trims the on-disk **session archive** of runs, and only runs when both
+  `OC8_EVIDENCE_SWEEP_ENABLED=true` and `OC8_EVIDENCE_RETENTION_DAYS` are set
+  (it is off by default). It does **not** remove the run records above.
 
 ## Voice notes
 

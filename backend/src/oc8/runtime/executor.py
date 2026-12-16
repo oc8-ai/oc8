@@ -68,7 +68,7 @@ from oc8.runtime.agent_status import (
     settle_agent_status,
     take_run_slot,
 )
-from oc8.runtime.busy import has_started, holds_run
+from oc8.runtime.busy import has_started, holds_run, is_conversation_key
 from oc8.runtime.cancellation import (
     AGENT_ARCHIVED,
     AGENT_ARCHIVED_OUTPUT,
@@ -1806,6 +1806,32 @@ async def _resolve_mcp_connection(
     return _ConnectionChoice(legacy, None)
 
 
+async def _nudge_next_of_conversation(tenant_id: uuid.UUID, run: m.AgentRun) -> None:
+    """A conversation's run has ended: publish the conversation's next queued
+    run now. It was held behind this one (`runtime.busy.holds_run`) and its
+    deferred entry would only come back after the redelivery window. A
+    duplicate entry is harmless: only a run found `queued` starts. Never
+    raises; the redelivery still covers a failure here."""
+    if run.state not in {s.value for s in TERMINAL} or not is_conversation_key(run.coalesce_key):
+        return
+    try:
+        async with tenant_session(tenant_id) as db:
+            next_id = await db.scalar(
+                select(m.AgentRun.id)
+                .where(
+                    m.AgentRun.agent_id == run.agent_id,
+                    m.AgentRun.coalesce_key == run.coalesce_key,
+                    m.AgentRun.state == RunState.QUEUED.value,
+                )
+                .order_by(m.AgentRun.created_at, m.AgentRun.id)
+                .limit(1)
+            )
+        if next_id is not None:
+            await publish_run(run_id=next_id, tenant_id=tenant_id)
+    except Exception:
+        logger.warning("run %s: next run of its conversation not nudged", run.id, exc_info=True)
+
+
 async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = None) -> None:
     run_id = uuid.UUID(message["run_id"])
     tenant_id = uuid.UUID(message["tenant_id"])
@@ -3042,6 +3068,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
         # every run row must be durably visible first.
         for pending_id in pending_runs:
             await publish_run(run_id=pending_id, tenant_id=tenant_id)
+        await _nudge_next_of_conversation(tenant_id, run)
 
         if run.source == REHEARSAL_SOURCE and _rehearses_a_suite(run):
             # A test run's ending is graded by the judge -- a model call, so

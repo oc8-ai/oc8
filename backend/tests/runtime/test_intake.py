@@ -606,3 +606,39 @@ async def test_another_key_still_folds_into_a_resumed_run(
         assert (published, again.id) == (False, held.id)
     finally:
         await queue.close()
+
+
+async def test_a_conversation_message_skips_a_run_an_executor_has_claimed(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In process, the executor holds its run locked with an uncommitted
+    RUNNING for the whole run: to anyone else it still reads queued and
+    unstarted. The message must not fold into it (nobody would read it) nor
+    wait on its lock: it gets a run of its own, at once."""
+    import asyncio
+
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    agent = uuid.uuid4()
+    try:
+        claimed, _ = await _enqueue(app_session, tenant, agent, _CONVERSATION)
+        async with app_session(tenant) as executor_db:
+            run = await executor_db.get(
+                m.AgentRun, claimed.id, with_for_update=True, populate_existing=True
+            )
+            assert run is not None
+            await RunRepository(executor_db).transition(run, RunState.RUNNING)
+            await executor_db.flush()
+
+            new, published = await asyncio.wait_for(
+                _enqueue(app_session, tenant, agent, _CONVERSATION), timeout=10
+            )
+            assert published is True
+            assert new.id != claimed.id
+        assert len(await _drain(queue)) == 2
+    finally:
+        await queue.close()
+    async with app_session(tenant) as db:
+        row = await db.get(m.AgentRun, claimed.id)
+        assert row is not None
+        assert row.coalesced_count == 0

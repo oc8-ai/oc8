@@ -49,6 +49,8 @@ _ROUTE_SEPARATOR: Final = "__"
 MESSAGE_ID_KEY: Final = "messageId"
 
 _MESSAGE_ID_MAX: Final = 256
+#: Appended to the logged text of a send that failed part-way.
+PARTLY_DELIVERED: Final = " [partly delivered]"
 #: How much of a tool's output `message_id_of` reads.
 MESSAGE_ID_SCAN_CHARS: Final = 64 * 1024
 #: How many JSON objects `message_id_of` tries to parse: the first `{` and
@@ -129,7 +131,13 @@ async def _login(
 
 
 async def _record_outbound(db: AsyncSession, run: m.AgentRun, entry: Mapping[str, Any]) -> None:
-    if entry.get("state") != "done" or entry.get("simulated"):
+    if entry.get("simulated"):
+        return
+    # A send that failed after some of its messages went out names their ids
+    # in its error (`message_id_of` finds them): the customer read those, so
+    # the call is logged, marked as partly delivered.
+    partly = entry.get("state") == "failed" and _first_id(entry.get(MESSAGE_ID_KEY)) is not None
+    if entry.get("state") != "done" and not partly:
         return
     connection = entry.get("connection")
     tool = entry.get("tool")
@@ -174,7 +182,7 @@ async def _record_outbound(db: AsyncSession, run: m.AgentRun, entry: Mapping[str
         login_id=login_id,
         ref=ConversationRef(
             key=key.strip(),
-            text=_text(arguments, spec),
+            text=_text(arguments, spec) + (PARTLY_DELIVERED if partly else ""),
             kind="template" if "template" in tool else "text",
             external_id=_first_id(entry.get(MESSAGE_ID_KEY)),
         ),

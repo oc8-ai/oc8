@@ -109,38 +109,47 @@ async def enqueue_run(
     #    duplicate run. So skip coalescing entirely and let the savepoint +
     #    partial unique index be the sole dedup, guaranteeing the key is stored.
     if coalesce_key is not None and idempotency_key is None:
-        existing = (
-            await db.execute(
-                select(AgentRun)
-                .where(
-                    AgentRun.agent_id == agent_id,
-                    AgentRun.coalesce_key == coalesce_key,
-                    # `fold_running` widens this to a run already working, and
-                    # only a CRON fire asks for it: a poll that fires while the
-                    # previous poll is still sweeping is the same instruction
-                    # twice, and starting a second container for it gave one
-                    # agent two containers reaching for the same ticket.
-                    #
-                    # An EVENT fire must NOT be folded that way. It fires because
-                    # something specific happened, and a run already past the
-                    # point where it would have noticed will never go back for
-                    # it -- the event would be silently dropped.
-                    AgentRun.state.in_(
-                        [RunState.QUEUED.value, RunState.RUNNING.value]
-                        if fold_running
-                        else [RunState.QUEUED.value]
-                    ),
-                    # A conversation's message folds only into a run that has
-                    # not started yet: one queued again after an approval or
-                    # an answer only finishes the call it was held on, so the
-                    # message gets a run of its own, held behind it
-                    # (`runtime.busy.holds_run`).
-                    *([~has_started(AgentRun.id)] if is_conversation_key(coalesce_key) else []),
-                )
-                .order_by(AgentRun.created_at.desc())
-                .limit(1)
+        conversation = is_conversation_key(coalesce_key)
+        fold = (
+            select(AgentRun)
+            .where(
+                AgentRun.agent_id == agent_id,
+                AgentRun.coalesce_key == coalesce_key,
+                # `fold_running` widens this to a run already working, and
+                # only a CRON fire asks for it: a poll that fires while the
+                # previous poll is still sweeping is the same instruction
+                # twice, and starting a second container for it gave one
+                # agent two containers reaching for the same ticket.
+                #
+                # An EVENT fire must NOT be folded that way. It fires because
+                # something specific happened, and a run already past the
+                # point where it would have noticed will never go back for
+                # it -- the event would be silently dropped.
+                AgentRun.state.in_(
+                    [RunState.QUEUED.value, RunState.RUNNING.value]
+                    if fold_running
+                    else [RunState.QUEUED.value]
+                ),
+                # A conversation's message folds only into a run that has
+                # not started yet: one queued again after an approval or
+                # an answer only finishes the call it was held on, so the
+                # message gets a run of its own, held behind it
+                # (`runtime.busy.holds_run`).
+                *([~has_started(AgentRun.id)] if conversation else []),
             )
-        ).scalar_one_or_none()
+            .order_by(AgentRun.created_at.desc())
+            .limit(1)
+        )
+        if conversation:
+            # A run an executor has claimed is locked for as long as its
+            # claim lasts -- on the in-process runtime the whole run, with its
+            # RUNNING state not yet committed, so it still reads as queued
+            # and unstarted. Folded into, the message would be read by
+            # nobody (the run's history was read at its start) and this
+            # request would wait on the lock until the run ends. Skipped, the
+            # message gets a run of its own, held behind it (`holds_run`).
+            fold = fold.with_for_update(of=AgentRun, skip_locked=True)
+        existing = (await db.execute(fold)).scalar_one_or_none()
         if existing is not None:
             # A statement rather than `+= 1`, and it carries `updated_at`
             # forward unchanged: through the ORM, onupdate would stamp now()

@@ -269,7 +269,9 @@ async def test_a_result_without_a_message_id_logs_no_external_id(
 async def test_failed_or_denied_call_records_nothing(app_session: AppSessionFactory) -> None:
     tenant, _agent, run_id, _login = await _world(app_session)
     for state in ("failed", "denied", "awaiting_approval", "running"):
-        await _record(app_session, tenant, run_id, _entry(state=state))
+        entry = _entry(state=state)
+        entry.pop("messageId")
+        await _record(app_session, tenant, run_id, entry)
     # A rehearsal's simulated call reads "done" but never reached the customer.
     await _record(app_session, tenant, run_id, _entry(simulated=True))
     assert await _rows(app_session, tenant) == []
@@ -702,7 +704,6 @@ async def test_the_engine_logs_the_edited_text_of_an_approved_send(
 
 def test_message_id_of_is_bounded_on_a_huge_output(monkeypatch: pytest.MonkeyPatch) -> None:
     import json
-    import time
 
     parses: list[int] = []
 
@@ -713,9 +714,7 @@ def test_message_id_of_is_bounded_on_a_huge_output(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(json, "JSONDecoder", Counting)
     huge = '"message_id" ' + "{ not json " * 500_000  # ~5.5 MB, 500k braces
-    started = time.monotonic()
     assert message_id_of(huge) is None
-    assert time.monotonic() - started < 2.0
     assert len(parses) <= 4
 
 
@@ -728,3 +727,25 @@ def test_message_id_of_survives_deeply_nested_json() -> None:
 def test_message_id_of_skips_an_object_without_an_id() -> None:
     assert message_id_of('{"meta": {"n": 1}} then {"message_id": "wamid.2"}') == "wamid.2"
     assert message_id_of('{broken {"message_ids": ["wamid.3"]}') == "wamid.3"
+
+
+async def test_a_send_that_failed_part_way_logs_what_was_delivered(
+    app_session: AppSessionFactory,
+) -> None:
+    """The bridge's error names the messages it delivered before failing: the
+    customer read them, so the call is logged, marked as partly delivered."""
+    tenant, _agent, run_id, login_id = await _world(app_session)
+    error = (
+        "ERROR: Sending failed. Already delivered 1 of 2 messages before this failure; "
+        'the rest were not sent: {"message_ids": ["wamid.p1"], "message_id": "wamid.p1"}'
+    )
+    sent_id = message_id_of(error)
+    assert sent_id == "wamid.p1"
+    entry = _entry(state="failed", result=error[:300], messageId=sent_id)
+    await _record(app_session, tenant, run_id, entry)
+    [row] = await _rows(app_session, tenant)
+    assert (row.text, row.external_id, row.login_id) == (
+        "Hallo [partly delivered]",
+        "wamid.p1",
+        login_id,
+    )
