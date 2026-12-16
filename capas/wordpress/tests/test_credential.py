@@ -162,21 +162,23 @@ async def test_an_unreachable_site_is_not_a_bad_password(
 
 
 @pytest.mark.parametrize(
-    ("values", "match"),
+    ("values", "match", "reason"),
     [
-        ({**VALUES, "url": "http://blog.example.org"}, "https"),
-        ({**VALUES, "url": ""}, "site address"),
-        ({**VALUES, "username": " "}, "username"),
-        ({**VALUES, "application_password": ""}, "application password"),
+        ({**VALUES, "url": "http://blog.example.org"}, "https", "invalid"),
+        ({**VALUES, "url": ""}, "site address", "invalid"),
+        ({**VALUES, "url": "  "}, "site address", "invalid"),
+        ({**VALUES, "username": " "}, "username", "auth"),
+        ({**VALUES, "application_password": ""}, "application password", "auth"),
     ],
 )
 async def test_an_incomplete_login_is_refused_before_any_call(
-    serve: Callable[..., list[httpx.Request]], values: dict[str, str], match: str
+    serve: Callable[..., list[httpx.Request]], values: dict[str, str], match: str, reason: str
 ) -> None:
+    """A missing or unusable site address is a URL problem, not a bad login."""
     seen = serve(_me)
 
     with pytest.raises(CredentialCheckFailed, match=match) as failed:
         await _CREDENTIAL.validate_wordpress_site(values)
 
-    assert failed.value.reason in {"invalid", "auth"}
+    assert failed.value.reason == reason
     assert seen == []

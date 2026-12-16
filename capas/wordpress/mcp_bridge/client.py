@@ -272,7 +272,7 @@ def _checked_url(value: str, name: str) -> str:
     if not raw:
         raise WordPressError(
             f"{name} is not set. Complete the WordPress connection setup in oc8.",
-            code="not_configured",
+            code="no_url",
         )
     parts = urlsplit(raw)
     if parts.scheme not in ("http", "https") or not parts.hostname:

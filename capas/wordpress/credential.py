@@ -43,6 +43,9 @@ def _load_client() -> ModuleType:
 
 
 def _reason(code: str | None, status: int | None) -> str:
+    # A missing username or password (`not_configured`) is a login problem;
+    # a missing or unusable site address (`no_url`, `bad_url`) falls through
+    # to "invalid", as a URL problem.
     if status in (401, 403) or code == "not_configured":
         return "auth"
     if code in _UNREACHABLE or (status is not None and status >= 500):

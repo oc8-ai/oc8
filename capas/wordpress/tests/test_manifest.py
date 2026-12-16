@@ -327,3 +327,12 @@ def test_record_url_links_to_the_wp_admin_edit_screens() -> None:
     }
     for (entity, ref), url in expected.items():
         assert resolve_record_url(conn.record_url, config=cfg, entity=entity, ref=ref) == url
+
+
+def test_selbststaendig_suggests_approval_for_outward_tools() -> None:
+    """Outward ranks above irreversible and destructive, and Selbstständig
+    runs outward on its own: these suggestions hold each one for a person."""
+    (suggestion,) = _connection().selbststaendig_suggestions
+    assert suggestion.state == "approval"
+    assert suggestion.tools == OUTWARD
+    assert suggestion.reason_en and suggestion.reason_de
