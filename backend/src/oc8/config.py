@@ -268,6 +268,12 @@ class Settings(BaseSettings):
     reasoning expires. Silently dropping it would turn an auditor's question
     into an unanswerable one with nobody able to say when."""
 
+    conversation_log_retention_days: int = Field(30, ge=1)
+    """How long a messenger conversation's messages are kept
+    (`oc8.conversations.log`). Older ones never reach a run and are deleted
+    by the daily housekeeping prune. What a run did with them stays in its
+    run records, under `evidence_retention_days`."""
+
     # Knowledge deletion reconciliation (P2-7). A document that vanishes upstream
     # stays answerable for ever today: the sync only ever adds. These settings
     # govern the one path that can conclude "gone" from a connector's listing --
