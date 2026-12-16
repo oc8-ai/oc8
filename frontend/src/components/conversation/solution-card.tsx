@@ -18,6 +18,8 @@ import {
 import { useT } from "@/lib/i18n";
 import {
   solutionChangeText,
+  solutionFlowTriggerState,
+  solutionFlowTriggerText,
   solutionNeedsText,
   solutionNoticeText,
   solutionRefusalCode,
@@ -331,6 +333,38 @@ export function SolutionCard({
               <li key={row.label}>{`${row.label}: ${row.ids.join(", ")}`}</li>
             ))}
           </ul>
+        )}
+        {p.flowTriggers.length > 0 && (
+          <div className="space-y-0.5 text-xs">
+            <ul className="space-y-0.5" aria-label={t("Starts", "Startet durch")}>
+              {p.flowTriggers.map((trigger) => {
+                const state = solutionFlowTriggerState(trigger, t);
+                const failed =
+                  !!trigger.refusal ||
+                  !!trigger.needs ||
+                  trigger.status === "refused" ||
+                  trigger.status === "skipped";
+                return (
+                  <li key={trigger.index} className="flex flex-wrap gap-1">
+                    <span>{solutionFlowTriggerText(trigger, t)}</span>
+                    {state && (
+                      <span className={failed ? "text-status-warning" : "text-muted-foreground"}>
+                        {state}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {card.status === "draft" && (
+              <p className="text-muted-foreground">
+                {t(
+                  "Will be created switched off; switch them on in the editor after publishing.",
+                  "Werden ausgeschaltet angelegt; schalte sie nach dem Veröffentlichen im Editor ein.",
+                )}
+              </p>
+            )}
+          </div>
         )}
         {p.stale && (
           <p className="text-xs text-status-warning">
