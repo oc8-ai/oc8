@@ -370,6 +370,26 @@ async def create_switched_off(
         )
 
 
+async def _create_entry(
+    db: AsyncSession,
+    index: int,
+    trigger: Mapping[str, Any],
+    *,
+    tenant_id: uuid.UUID,
+    flow_id: uuid.UUID,
+    member_id: uuid.UUID,
+) -> dict[str, Any]:
+    """`create_switched_off`, as the entry that says what became of it."""
+    try:
+        made = await create_switched_off(
+            db, trigger, tenant_id=tenant_id, flow_id=flow_id, member_id=member_id
+        )
+    except (InvalidTriggerConfig, SubscriptionModelNotManualOnly, SQLAlchemyError) as exc:
+        reason = str(exc) if isinstance(exc, InvalidTriggerConfig) else "it could not be saved"
+        return _entry(index, trigger, REFUSED, reason=reason)
+    return _entry(index, trigger, CREATED, trigger_id=str(made.id))
+
+
 def _entry(index: int, trigger: object, status: str, **extra: Any) -> dict[str, Any]:
     raw = trigger if isinstance(trigger, Mapping) else {}
     name = raw.get("name")
@@ -439,15 +459,11 @@ async def apply_triggers(
             outcomes.append(_entry(index, ready, ON_PUBLISH))
             continue
         assert flow_id is not None  # _waits_for_publish
-        try:
-            made = await create_switched_off(
-                db, ready, tenant_id=tenant_id, flow_id=flow_id, member_id=member_id
+        outcomes.append(
+            await _create_entry(
+                db, index, ready, tenant_id=tenant_id, flow_id=flow_id, member_id=member_id
             )
-        except (InvalidTriggerConfig, SubscriptionModelNotManualOnly, SQLAlchemyError) as exc:
-            reason = str(exc) if isinstance(exc, InvalidTriggerConfig) else "it could not be saved"
-            outcomes.append(_entry(index, ready, REFUSED, reason=reason))
-            continue
-        outcomes.append(_entry(index, ready, CREATED, trigger_id=str(made.id)))
+        )
     return outcomes, pending
 
 
@@ -505,15 +521,11 @@ async def create_draft_triggers(
     for i, trigger in enumerate(draft[TRIGGERS_KEY]):
         index = int(trigger.get("index", i))
         ready = {k: v for k, v in trigger.items() if k != "index"}
-        try:
-            made = await create_switched_off(
-                db, ready, tenant_id=flow.tenant_id, flow_id=flow.id, member_id=member.id
+        outcomes.append(
+            await _create_entry(
+                db, index, ready, tenant_id=flow.tenant_id, flow_id=flow.id, member_id=member.id
             )
-        except (InvalidTriggerConfig, SubscriptionModelNotManualOnly, SQLAlchemyError) as exc:
-            reason = str(exc) if isinstance(exc, InvalidTriggerConfig) else "it could not be saved"
-            outcomes.append(_entry(index, ready, REFUSED, reason=reason))
-            continue
-        outcomes.append(_entry(index, ready, CREATED, trigger_id=str(made.id)))
+        )
     # Once: the draft keeps no waiting triggers, and the card shows the outcome.
     result["flowDraft"] = {**draft, TRIGGERS_KEY: []}
     applied = result.get("applied")

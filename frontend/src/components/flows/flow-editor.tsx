@@ -578,10 +578,6 @@ export function FlowEditor({
   );
 }
 
-/** A kept draft to restore (or to open instead of a Copilot draft), a
- *  Copilot draft not opened or made on an older version, a collision with
- *  someone else's publish, and a refusal: compact strips under the toolbar,
- *  above the canvas. */
 /** The Copilot draft's triggers its publish creates, switched off. */
 function copilotTriggersNote(
   triggers: { index: number; name: string | null }[],
@@ -599,6 +595,10 @@ function copilotTriggersNote(
       );
 }
 
+/** A kept draft to restore (or to open instead of a Copilot draft), a
+ *  Copilot draft not opened or made on an older version, a collision with
+ *  someone else's publish, and a refusal: compact strips under the toolbar,
+ *  above the canvas. */
 function Notices({
   pub,
   notice,
