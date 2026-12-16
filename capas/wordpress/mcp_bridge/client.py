@@ -162,7 +162,7 @@ def _php_name(key: str) -> str:
     return name
 
 
-def _check_fields(fields: Mapping[str, Any] | None, where: str) -> None:
+def check_fields(fields: Mapping[str, Any] | None, where: str) -> None:
     for key in fields or {}:
         raw = str(key)
         name = _php_name(raw)
@@ -213,9 +213,9 @@ def _check_body(
             code="bad_body",
         )
     if isinstance(json, Mapping):
-        _check_fields(json, "form" if files else "body")
+        check_fields(json, "form" if files else "body")
     for name, (_filename, _data, mime) in (files or {}).items():
-        _check_fields({name: None}, "form")
+        check_fields({name: None}, "form")
         if _is_form_type(mime):
             raise WordPressError(
                 f"The file {name!r} may not be sent as {mime}.", code="forbidden_header"
@@ -313,7 +313,7 @@ async def request(
     in `headers`. A caller `Content-Type` is accepted only with `content`, and
     never a form type."""
     route = safe_path(path)
-    _check_fields(params, "query")
+    check_fields(params, "query")
     sent_headers = _check_headers(headers)
     _check_body(json, files, content, sent_headers)
     url = site_url()

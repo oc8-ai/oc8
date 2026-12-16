@@ -311,7 +311,7 @@ async def wordpress_update_settings(args: Mapping[str, Any]) -> dict[str, Any]:
             "settings must be a non-empty object of setting names and values.",
             code="no_settings",
         )
-    client._check_fields(settings, "settings")
+    client.check_fields(settings, "settings")
     page = await client.request("POST", "/wp/v2/settings", json=dict(settings))
     return dict(page.data) if isinstance(page.data, Mapping) else {}
 
