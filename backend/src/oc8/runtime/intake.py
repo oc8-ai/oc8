@@ -15,6 +15,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
 from oc8.models.run import AgentRun
+from oc8.runtime.busy import has_started, is_conversation_key
 from oc8.runtime.queue import get_run_queue
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
@@ -129,6 +130,12 @@ async def enqueue_run(
                         if fold_running
                         else [RunState.QUEUED.value]
                     ),
+                    # A conversation's message folds only into a run that has
+                    # not started yet: one queued again after an approval or
+                    # an answer only finishes the call it was held on, so the
+                    # message gets a run of its own, held behind it
+                    # (`runtime.busy.holds_run`).
+                    *([~has_started(AgentRun.id)] if is_conversation_key(coalesce_key) else []),
                 )
                 .order_by(AgentRun.created_at.desc())
                 .limit(1)

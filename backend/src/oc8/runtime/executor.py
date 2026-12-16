@@ -68,7 +68,7 @@ from oc8.runtime.agent_status import (
     settle_agent_status,
     take_run_slot,
 )
-from oc8.runtime.busy import holds_run
+from oc8.runtime.busy import has_started, holds_run
 from oc8.runtime.cancellation import (
     AGENT_ARCHIVED,
     AGENT_ARCHIVED_OUTPUT,
@@ -424,17 +424,9 @@ AGENT_PAUSED_ACTION: Final = "run.agent_paused"
 
 async def _has_started(db: AsyncSession, run_id: uuid.UUID) -> bool:
     """Whether `run_id` has been running before -- a run parked on an approval
-    or a question and re-queued by the answer, rather than a fresh one."""
-    return (
-        await db.execute(
-            select(m.RunStateTransition.id)
-            .where(
-                m.RunStateTransition.run_id == run_id,
-                m.RunStateTransition.to_state == RunState.RUNNING.value,
-            )
-            .limit(1)
-        )
-    ).first() is not None
+    or a question and re-queued by the answer, rather than a fresh one
+    (`runtime.busy.has_started`)."""
+    return bool(await db.scalar(select(has_started(run_id))))
 
 
 async def _audit_paused_drop(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> None:

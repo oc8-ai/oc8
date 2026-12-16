@@ -49,6 +49,11 @@ _ROUTE_SEPARATOR: Final = "__"
 MESSAGE_ID_KEY: Final = "messageId"
 
 _MESSAGE_ID_MAX: Final = 256
+#: How much of a tool's output `message_id_of` reads.
+MESSAGE_ID_SCAN_CHARS: Final = 64 * 1024
+#: How many JSON objects `message_id_of` tries to parse: the first `{` and
+#: three more.
+MESSAGE_ID_PARSE_TRIES: Final = 4
 
 
 def _first_id(value: Any) -> str | None:
@@ -62,19 +67,41 @@ def _first_id(value: Any) -> str | None:
 def message_id_of(output: Any) -> str | None:
     """The platform's id of the (first) message a tool call sent, as its
     whole (uncut) output names it: a JSON object with `"message_ids": [...]`
-    or `"message_id": "..."`. None for any other output."""
-    if not isinstance(output, str) or "message_id" not in output:
+    or `"message_id": "..."`. None for any other output.
+
+    Bounded, as the output is whatever the tool returned: only the first
+    `MESSAGE_ID_SCAN_CHARS` are read, and at most `MESSAGE_ID_PARSE_TRIES`
+    objects are parsed -- from the first `{`, then past an object without an
+    id or at the next `{` after one that does not parse. Never raises: the
+    call sites record the tool call whatever this returns."""
+    try:
+        return _scan_message_id(output)
+    except Exception:
+        logger.debug("message id not read from a tool output", exc_info=True)
+        return None
+
+
+def _scan_message_id(output: Any) -> str | None:
+    if not isinstance(output, str):
+        return None
+    head = output[:MESSAGE_ID_SCAN_CHARS]
+    if "message_id" not in head:
         return None
     decoder = json.JSONDecoder()
-    start = output.find("{")
-    while start >= 0:
+    start = head.find("{")
+    for _ in range(MESSAGE_ID_PARSE_TRIES):
+        if start < 0:
+            return None
         try:
-            parsed, _end = decoder.raw_decode(output, start)
-        except ValueError:
-            parsed = None
+            parsed, end = decoder.raw_decode(head, start)
+        except (ValueError, RecursionError):
+            start = head.find("{", start + 1)
+            continue
         if isinstance(parsed, dict):
-            return _first_id(parsed.get("message_ids")) or _first_id(parsed.get("message_id"))
-        start = output.find("{", start + 1)
+            found = _first_id(parsed.get("message_ids")) or _first_id(parsed.get("message_id"))
+            if found is not None:
+                return found
+        start = head.find("{", end)
     return None
 
 

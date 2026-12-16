@@ -698,3 +698,33 @@ async def test_the_engine_logs_the_edited_text_of_an_approved_send(
         login_id,
         "wamid.out1",
     )
+
+
+def test_message_id_of_is_bounded_on_a_huge_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import time
+
+    parses: list[int] = []
+
+    class Counting(json.JSONDecoder):
+        def raw_decode(self, s: str, idx: int = 0) -> tuple[Any, int]:
+            parses.append(idx)
+            return super().raw_decode(s, idx)
+
+    monkeypatch.setattr(json, "JSONDecoder", Counting)
+    huge = '"message_id" ' + "{ not json " * 500_000  # ~5.5 MB, 500k braces
+    started = time.monotonic()
+    assert message_id_of(huge) is None
+    assert time.monotonic() - started < 2.0
+    assert len(parses) <= 4
+
+
+def test_message_id_of_survives_deeply_nested_json() -> None:
+    assert message_id_of('"message_id" ' + "[" * 100_000) is None
+    assert message_id_of('{"message_id": ' + "[" * 100_000) is None
+    assert message_id_of('{"message_id": ' + "{" * 100_000) is None
+
+
+def test_message_id_of_skips_an_object_without_an_id() -> None:
+    assert message_id_of('{"meta": {"n": 1}} then {"message_id": "wamid.2"}') == "wamid.2"
+    assert message_id_of('{broken {"message_ids": ["wamid.3"]}') == "wamid.3"
