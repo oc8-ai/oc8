@@ -21,6 +21,9 @@
   tenant (`flow_triggers.start_flow_from_trigger`); NULL never dedupes.
 * `started_by_trigger_id` -- the trigger that started the run; counts a
   trigger's open runs for its flood cap.
+* `finished_at` -- when the run ended (`flow_engine.end_run`, a cancel),
+  never moved by a later write to the row: the stable time the
+  finished-event sweep reads (`collab.flow_finished`), with a partial index.
 
 Downgrade LOSES DATA: every trigger with a `flow_id` is deleted (it cannot
 satisfy NOT NULL `agent_id` / `task_text`, and kept as an agent trigger it
@@ -91,10 +94,18 @@ def upgrade() -> None:
         "ON flow_run (started_by_trigger_id) "
         "WHERE started_by_trigger_id IS NOT NULL"
     )
+    op.execute("ALTER TABLE flow_run ADD COLUMN IF NOT EXISTS finished_at timestamptz")
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_flow_run_finished_at "
+        "ON flow_run (finished_at, id) "
+        "WHERE finished_at IS NOT NULL"
+    )
 
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("DROP INDEX IF EXISTS ix_flow_run_finished_at")
+    op.execute("ALTER TABLE flow_run DROP COLUMN IF EXISTS finished_at")
     op.execute("DROP INDEX IF EXISTS ix_flow_run_started_by_trigger_id")
     op.execute("DROP INDEX IF EXISTS uq_flow_run_trigger_key")
     op.execute("ALTER TABLE flow_run DROP COLUMN IF EXISTS started_by_trigger_id")

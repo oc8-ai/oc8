@@ -64,6 +64,9 @@ class FlowRun(Base, PkMixin, TenantMixin, TimestampMixin):
     trigger_key: Mapped[str | None] = mapped_column(Text)
     #: The trigger that started the run; NULL for a start by hand.
     started_by_trigger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: When the run ended (`flow_engine.end_run`, a cancel); never moved by a
+    #: later write, so the finished-event sweep reads it (`collab.flow_finished`).
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(
@@ -81,5 +84,11 @@ class FlowRun(Base, PkMixin, TenantMixin, TimestampMixin):
             "ix_flow_run_started_by_trigger_id",
             "started_by_trigger_id",
             postgresql_where=text("started_by_trigger_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_flow_run_finished_at",
+            "finished_at",
+            "id",
+            postgresql_where=text("finished_at IS NOT NULL"),
         ),
     )

@@ -89,6 +89,7 @@ def test_0178_upgrade_downgrade(pg_url: str) -> None:
         assert trigger["agent_id"] == "NO" and trigger["task_text"] == "NO"
         run = _columns(dsn, "flow_run")
         assert "trigger_key" not in run and "started_by_trigger_id" not in run
+        assert "finished_at" not in run
     finally:
         command.upgrade(cfg, "head")
     trigger = _columns(dsn, "trigger")
@@ -96,14 +97,17 @@ def test_0178_upgrade_downgrade(pg_url: str) -> None:
     assert trigger["agent_id"] == "YES" and trigger["task_text"] == "YES"
     run = _columns(dsn, "flow_run")
     assert run["trigger_key"] == "YES" and run["started_by_trigger_id"] == "YES"
+    assert run["finished_at"] == "YES"
     assert {
         "ix_trigger_flow_id",
         "ix_trigger_core_source_agent",
         "ix_trigger_core_source_flow",
     } <= _indexes(dsn, "trigger")
-    assert {"uq_flow_run_trigger_key", "ix_flow_run_started_by_trigger_id"} <= _indexes(
-        dsn, "flow_run"
-    )
+    assert {
+        "uq_flow_run_trigger_key",
+        "ix_flow_run_started_by_trigger_id",
+        "ix_flow_run_finished_at",
+    } <= _indexes(dsn, "flow_run")
 
 
 def test_0178_target_check(pg_url: str) -> None:
