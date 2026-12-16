@@ -1087,3 +1087,309 @@ async def test_start_data_inside_event_config_counts_as_a_change(
     assert changed.json()["startData"] == {"map": {}, "fixed": {"quelle": "web"}}
     row = await _row(app_session, world.tenant, made["id"])
     assert row.created_by_member_id == bert
+
+
+# ------------------------------------------------------------------ editing what it listens on
+
+
+async def _two_listeners(app_session: AppSessionFactory) -> tuple[_World, str, Any, uuid.UUID]:
+    """`_capa_flow` whose published version runs a second agent fixed to the
+    same login: either may listen."""
+    from tests.events.polled import agent as fixed_agent
+
+    world, flow_id, polled = await _capa_flow(app_session)
+    second = await fixed_agent(
+        app_session, world.tenant, tool_key=polled.tool_key, credential_id=polled.credential_id
+    )
+    async with app_session(world.tenant) as db:
+        from oc8.agents.versioning import publish_version
+
+        row = await db.get(m.Agent, second)
+        assert row is not None
+        row.department_id = world.department
+        row.name = "Second"
+        await publish_version(db, row, origin="system")
+        flow = await db.get(m.Flow, uuid.UUID(flow_id))
+        assert flow is not None
+        version = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=flow.id,
+            semver="1.0.1",
+            spec=_spec(world, _agent_stage("sort", polled.agent_id), _agent_stage("file", second)),
+            artifact_hash=b"\x04" * 32,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+    return world, flow_id, polled, second
+
+
+async def _capa_trigger(
+    client: AsyncClient, world: _World, flow_id: str, polled: Any, **body: Any
+) -> dict[str, Any]:
+    made = await _add(
+        client,
+        world,
+        flow_id,
+        kind="event",
+        cronExpression=None,
+        eventSource=polled.source,
+        eventType=polled.event_type,
+        agentId=str(polled.agent_id),
+        **body,
+    )
+    assert made.status_code == 201, made.text
+    return dict(made.json())
+
+
+async def _cursor(app_session: AppSessionFactory, world: _World, trigger_id: str) -> Any:
+    async with app_session(world.tenant) as db:
+        return await db.scalar(
+            select(m.EventSourceCursor).where(
+                m.EventSourceCursor.trigger_id == uuid.UUID(trigger_id)
+            )
+        )
+
+
+async def test_a_capa_trigger_gets_another_listener_checked_as_on_create(
+    app_session: AppSessionFactory,
+) -> None:
+    world, flow_id, polled, second = await _two_listeners(app_session)
+    async with _http() as client:
+        made = await _capa_trigger(
+            client, world, flow_id, polled, eventConfig={"folder": "Archive"}
+        )
+        async with app_session(world.tenant) as db:
+            cursor = await db.scalar(
+                select(m.EventSourceCursor).where(
+                    m.EventSourceCursor.trigger_id == uuid.UUID(made["id"])
+                )
+            )
+            assert cursor is not None
+            cursor.cursor = {"pos": 7}
+            row = await db.get(m.Trigger, uuid.UUID(made["id"]))
+            assert row is not None
+            row.access_fingerprint = None
+        not_in_flow = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"agentId": str(world.agent)},
+            headers=_h(world, "root"),
+        )
+        moved = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"agentId": str(second)},
+            headers=_h(world, "root"),
+        )
+    assert not_in_flow.status_code == 422, not_in_flow.text
+    assert "agents the published flow runs" in not_in_flow.json()["detail"]
+    assert moved.status_code == 200, moved.text
+    body = moved.json()
+    assert body["listeningAgentId"] == str(second)
+    assert body["listeningAgentName"] == "Second"
+    assert body["eventConfig"] == {"folder": "Archive"}
+    assert body["eventTargetCredentialId"] == str(polled.credential_id)
+    assert body["eventSource"] == polled.source and body["eventType"] == polled.event_type
+    row = await _row(app_session, world.tenant, made["id"])
+    assert row.agent_id == second
+    # Stamped again, for the new listener as it is.
+    assert row.access_fingerprint is not None
+    # It listens from a fresh baseline.
+    cursor = await _cursor(app_session, world, made["id"])
+    assert cursor is not None and cursor.cursor is None
+
+
+async def test_another_listener_without_a_login_for_the_capa_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    world, flow_id, polled, second = await _two_listeners(app_session)
+    async with app_session(world.tenant) as db:
+        access = await db.scalar(
+            select(m.AgentToolAccess).where(m.AgentToolAccess.agent_id == second)
+        )
+        assert access is not None
+        await db.delete(access)
+    async with _http() as client:
+        made = await _capa_trigger(client, world, flow_id, polled)
+        refused = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"agentId": str(second)},
+            headers=_h(world, "root"),
+        )
+    assert refused.status_code == 422, refused.text
+    row = await _row(app_session, world.tenant, made["id"])
+    assert row.agent_id == polled.agent_id
+
+
+async def test_a_capa_trigger_moves_to_its_listener_s_new_login(
+    app_session: AppSessionFactory,
+) -> None:
+    from tests.events.polled import login
+
+    world, flow_id, polled = await _capa_flow(app_session)
+    async with _http() as client:
+        made = await _capa_trigger(client, world, flow_id, polled)
+        other = await login(app_session, world.tenant, username="bea")
+        not_fixed = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"eventTargetCredentialId": str(other)},
+            headers=_h(world, "root"),
+        )
+        async with app_session(world.tenant) as db:
+            access = await db.scalar(
+                select(m.AgentToolAccess).where(m.AgentToolAccess.agent_id == polled.agent_id)
+            )
+            assert access is not None
+            access.credential_id = other
+            cursor = await db.scalar(
+                select(m.EventSourceCursor).where(
+                    m.EventSourceCursor.trigger_id == uuid.UUID(made["id"])
+                )
+            )
+            assert cursor is not None
+            cursor.cursor = {"pos": 3}
+        moved = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"eventTargetCredentialId": str(other)},
+            headers=_h(world, "root"),
+        )
+    assert not_fixed.status_code == 422, not_fixed.text
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["eventTargetCredentialId"] == str(other)
+    row = await _row(app_session, world.tenant, made["id"])
+    assert row.event_target_credential_id == other
+    cursor = await _cursor(app_session, world, made["id"])
+    assert cursor is not None and cursor.cursor is None
+
+
+async def test_a_finished_trigger_gets_another_source_and_filter(
+    app_session: AppSessionFactory,
+) -> None:
+    world, flow_id = await _flow(app_session)
+    async with _http() as client:
+        other = await client.post(
+            "/api/v1/flows",
+            json={"spec": _spec(world, _agent_stage("rate", world.agent))},
+            headers=_h(world, "root"),
+        )
+        other_id = other.json()["flowId"]
+        made = (
+            await _add(
+                client,
+                world,
+                flow_id,
+                kind="event",
+                cronExpression=None,
+                eventSource="core",
+                eventType="agent_run.finished",
+                eventConfig={"source_agent_id": str(world.agent), "outcome": "any"},
+            )
+        ).json()
+        async with app_session(world.tenant) as db:
+            db.add(
+                m.EventSourceCursor(
+                    tenant_id=world.tenant,
+                    trigger_id=uuid.UUID(made["id"]),
+                    cursor={"after": "x"},
+                )
+            )
+        hidden = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"eventConfig": {"source_agent_id": str(world.private_agent)}},
+            headers=_h(world, "root"),
+        )
+        changed = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"eventConfig": {"source_agent_id": str(world.agent), "outcome": "failed"}},
+            headers=_h(world, "root"),
+        )
+        flow_run = (
+            await _add(
+                client,
+                world,
+                flow_id,
+                kind="event",
+                cronExpression=None,
+                eventSource="core",
+                eventType="flow_run.finished",
+                eventConfig={"source_flow_id": other_id},
+            )
+        ).json()
+        itself = await client.patch(
+            f"/api/v1/flow-triggers/{flow_run['id']}",
+            json={"eventConfig": {"source_flow_id": flow_id, "status": "failed"}},
+            headers=_h(world, "root"),
+        )
+        refiltered = await client.patch(
+            f"/api/v1/flow-triggers/{flow_run['id']}",
+            json={
+                "eventConfig": {
+                    "source_flow_id": other_id,
+                    "status": "rejected",
+                    "condition": "$.amount > 5",
+                }
+            },
+            headers=_h(world, "root"),
+        )
+        no_listener = await client.patch(
+            f"/api/v1/flow-triggers/{flow_run['id']}",
+            json={"agentId": str(world.agent)},
+            headers=_h(world, "root"),
+        )
+    assert hidden.status_code == 422, hidden.text
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["eventConfig"]["outcome"] == "failed"
+    # Another filter listens from now.
+    cursor = await _cursor(app_session, world, made["id"])
+    assert cursor is not None and cursor.cursor is None
+    assert itself.status_code == 422, itself.text
+    assert refiltered.status_code == 200, refiltered.text
+    assert refiltered.json()["eventConfig"] == {
+        "source_flow_id": other_id,
+        "status": "rejected",
+        "condition": "$.amount > 5",
+    }
+    assert no_listener.status_code == 422, no_listener.text
+
+
+async def test_another_member_changing_the_listener_takes_the_trigger_over(
+    app_session: AppSessionFactory,
+) -> None:
+    world, flow_id, polled, second = await _two_listeners(app_session)
+    bert = await _bert(app_session, world)
+    async with _http() as client:
+        made = await _capa_trigger(client, world, flow_id, polled)
+        async with app_session(world.tenant) as db:
+            row = await db.get(m.Trigger, uuid.UUID(made["id"]))
+            assert row is not None
+            row.acts_for_creator = True
+        moved = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"agentId": str(second)},
+            headers=_h(world, "bert"),
+        )
+    assert moved.status_code == 200, moved.text
+    row = await _row(app_session, world.tenant, made["id"])
+    assert row.agent_id == second
+    assert row.created_by_member_id == bert and row.acts_for_creator is False
+
+
+async def test_a_listener_change_that_could_not_start_the_flow_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    """The trigger is on, and the new listener's flow version would not
+    start as its creator: refused, and it stays as it was."""
+    world, flow_id, polled, second = await _two_listeners(app_session)
+    async with _http() as client:
+        made = await _capa_trigger(client, world, flow_id, polled)
+        async with app_session(world.tenant) as db:
+            member = await db.get(m.OrgMember, world.root)
+            assert member is not None
+            member.role_id = None
+        refused = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"agentId": str(second)},
+            headers=_h(world, "root"),
+        )
+    assert refused.status_code == 422, refused.text
+    row = await _row(app_session, world.tenant, made["id"])
+    assert row.agent_id == polled.agent_id
