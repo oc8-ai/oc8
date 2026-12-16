@@ -46,6 +46,7 @@ from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly, s
 from oc8.schemas.base import CamelModel
 from oc8.triggers.service import (
     InvalidTriggerConfig,
+    capa_settings,
     create_flow_trigger,
     delete_trigger,
     flow_creator_refusal,
@@ -204,7 +205,7 @@ async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> li
                 else None
             )
             source = FlowTriggerSourceDTO(kind=kind, id=str(ref_id) if ref_id else "", name=name)
-        settings = {k: v for k, v in (t.event_config or {}).items() if k != START_DATA_KEY}
+        settings = capa_settings(t.event_config)
         out.append(
             FlowTriggerDTO(
                 id=str(t.id),
@@ -374,10 +375,6 @@ def _stored_mapping(value: dict[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in (value or {}).items() if v}
 
 
-def _settings(config: dict[str, Any] | None) -> dict[str, Any]:
-    return {k: v for k, v in (config or {}).items() if k != START_DATA_KEY}
-
-
 def _without_unchanged(trigger: m.Trigger, body: UpdateFlowTriggerRequest) -> None:
     """Leave out of `body` what equals the trigger as it is (compared as
     stored), as the agent route compares (`triggers._changes_what_runs`): a
@@ -399,7 +396,7 @@ def _without_unchanged(trigger: m.Trigger, body: UpdateFlowTriggerRequest) -> No
         (trigger.event_config or {}).get(START_DATA_KEY)
     ):
         body.start_data = None
-    if body.event_config is not None and _settings(body.event_config) == _settings(
+    if body.event_config is not None and capa_settings(body.event_config) == capa_settings(
         trigger.event_config
     ):
         body.event_config = None

@@ -127,16 +127,6 @@ def is_finished(trigger: Mapping[str, Any]) -> bool:
     )
 
 
-def new_agent_keys(trigger: Mapping[str, Any]) -> list[str]:
-    """The agent parts a trigger names: its listener, a finished-event's source."""
-    keys = []
-    for ref in (trigger.get("agentId"), _config(trigger).get(SOURCE_AGENT_KEY)):
-        key = _new_key(ref)
-        if key is not None:
-            keys.append(key)
-    return keys
-
-
 def missing_permissions(authority: Authority) -> str | None:
     """What writing a flow's trigger asks that `authority` lacks, as the
     trigger routes ask it (tenant-wide); None when it holds both."""

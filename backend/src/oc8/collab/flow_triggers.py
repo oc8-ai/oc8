@@ -59,12 +59,11 @@ from oc8.collab.flow_context import (
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, start_flow_run
 from oc8.collab.flow_spec import parse_flow_spec
 from oc8.collab.flow_validation import AGENT_NOT_STARTABLE, validate_flow_spec
+from oc8.models.triggers import START_DATA_KEY
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
 logger = logging.getLogger(__name__)
 
-#: `Trigger.event_config` key of the start-data mapping (module docstring).
-START_DATA_KEY = "startData"
 #: `event_config` keys of the core finished-events: the agent or flow whose
 #: finished runs a trigger listens to (indexed by migration 0178).
 SOURCE_AGENT_KEY = "source_agent_id"
@@ -170,16 +169,12 @@ def start_data_refusal(value: Any) -> str | None:
     return None
 
 
-def build_start_data(event_config: Mapping[str, Any] | None, payload: Any) -> dict[str, Any]:
-    """The start data of a fire carrying `payload` (module docstring). Read
-    field by field: a malformed entry is left out, never the event."""
-    return _start_data(event_config, payload)[0]
-
-
-def _start_data(
+def build_start_data(
     event_config: Mapping[str, Any] | None, payload: Any
 ) -> tuple[dict[str, Any], list[str]]:
-    """`build_start_data`, and the fields whose value came from the event."""
+    """The start data of a fire carrying `payload` (module docstring), and
+    the fields whose value came from the event. Read field by field: a
+    malformed entry is left out, never the event."""
     fields: dict[str, Any] = {}
     from_event: list[str] = []
     mapping = (event_config or {}).get(START_DATA_KEY)
@@ -518,7 +513,7 @@ async def start_flow_from_trigger(
     if await _open_runs(db, trigger.tenant_id, trigger.id) >= MAX_OPEN_RUNS:
         return await _skip(db, trigger, TOO_MANY_OPEN_RUNS)
 
-    context, from_event = _start_data(trigger.event_config, normalised_event(payload))
+    context, from_event = build_start_data(trigger.event_config, normalised_event(payload))
     # Fenced wherever a stage writes them (`flow_context.render`).
     context[EVENT_FIELDS_KEY] = from_event
     context[TRIGGER_DEPTH_KEY] = depth

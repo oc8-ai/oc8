@@ -14,6 +14,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from oc8.db.base import Base, TimestampMixin
 from oc8.models._mixins import PkMixin, TenantMixin
 
+#: `Trigger.event_config` key of a flow trigger's start-data mapping
+#: (`oc8.collab.flow_triggers`): the flow's, not a capa setting.
+START_DATA_KEY = "startData"
+
 
 class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
     """Discriminated union: kind='cron' rows carry cron_expression and

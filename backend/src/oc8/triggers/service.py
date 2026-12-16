@@ -23,7 +23,7 @@ from oc8.modelrouter.subscription_guard import (
 from oc8.models.core import Agent
 from oc8.models.credentials import Credential
 from oc8.models.oauth import OAuthConnection
-from oc8.models.triggers import Trigger
+from oc8.models.triggers import START_DATA_KEY, Trigger
 from oc8.triggers.zones import (
     UnknownTimezone,
     next_fire_utc,
@@ -322,21 +322,17 @@ async def saved_settings(db: AsyncSession, trigger: Trigger) -> dict[str, Any]:
     return stored if refused is not None else config
 
 
-#: `event_config` key of a flow trigger's start-data mapping
-#: (`oc8.collab.flow_triggers.START_DATA_KEY`): the flow's, not a capa setting.
-_START_DATA_KEY = "startData"
-
-
-def _capa_settings(config: dict[str, Any] | None) -> dict[str, Any]:
-    """`config` without a flow trigger's start-data mapping: what the event's
-    declared settings are checked against."""
-    return {k: v for k, v in (config or {}).items() if k != _START_DATA_KEY}
+def capa_settings(config: dict[str, Any] | None) -> dict[str, Any]:
+    """`config` without a flow trigger's start-data mapping (the flow's, not
+    a capa setting): what the event's declared settings are checked against,
+    and what the trigger's editor shows as its settings."""
+    return {k: v for k, v in (config or {}).items() if k != START_DATA_KEY}
 
 
 def _with_start_data(config: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
     """`config` with the start-data mapping `stored` holds, if any, kept."""
-    if stored and _START_DATA_KEY in stored:
-        return {**config, _START_DATA_KEY: stored[_START_DATA_KEY]}
+    if stored and START_DATA_KEY in stored:
+        return {**config, START_DATA_KEY: stored[START_DATA_KEY]}
     return config
 
 
@@ -360,7 +356,7 @@ async def settings_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
             spec,
             agent_id=trigger.agent_id,
             target=target,
-            given=_capa_settings(trigger.event_config),
+            given=capa_settings(trigger.event_config),
         )
     except InvalidTriggerConfig as exc:
         return str(exc)
@@ -709,10 +705,10 @@ def _start_data_config(config: dict[str, Any], start_data: dict[str, Any] | None
     refusal = start_data_refusal(start_data)
     if refusal is not None:
         raise InvalidTriggerConfig(refusal)
-    out = _capa_settings(config)
+    out = capa_settings(config)
     mapping = {k: dict(v) for k, v in (start_data or {}).items() if v}
     if mapping:
-        out[_START_DATA_KEY] = mapping
+        out[START_DATA_KEY] = mapping
     return out
 
 
@@ -820,15 +816,15 @@ async def plan_flow_trigger(
             if spec is not None:
                 assert target is not None  # _check_polled_target
                 config = await _event_config(
-                    db, spec, agent_id=agent_id, target=target, given=_capa_settings(event_config)
+                    db, spec, agent_id=agent_id, target=target, given=capa_settings(event_config)
                 )
-            elif _capa_settings(event_config):
+            elif capa_settings(event_config):
                 raise InvalidTriggerConfig("only a polled event takes settings")
     elif kind != "webhook":
         raise InvalidTriggerConfig(
             f"a flow's trigger is a schedule, a webhook or an event: {kind!r}"
         )
-    if kind != "event" and (agent_id is not None or _capa_settings(event_config)):
+    if kind != "event" and (agent_id is not None or capa_settings(event_config)):
         raise InvalidTriggerConfig("only an event's trigger names an agent or settings")
     return FlowTriggerPlan(
         config=config,
@@ -961,8 +957,8 @@ async def update_flow_trigger(
     capa_config: dict[str, Any] | None = None
     if event_config is not None:
         if finished:
-            settings = _capa_settings(event_config)
-            if settings != _capa_settings(trigger.event_config):
+            settings = capa_settings(event_config)
+            if settings != capa_settings(trigger.event_config):
                 trigger.event_config = _with_start_data(settings, trigger.event_config)
                 refusal = await finished_trigger_refusal(db, trigger)
                 if refusal is not None:
@@ -973,8 +969,8 @@ async def update_flow_trigger(
 
                     await reset_cursor(db, trigger)
         elif trigger.kind == "event":
-            capa_config = _capa_settings(event_config)
-        elif _capa_settings(event_config):
+            capa_config = capa_settings(event_config)
+        elif capa_settings(event_config):
             raise InvalidTriggerConfig("only an event's trigger takes settings")
     if trigger.kind != "cron" and (cron_expression is not None or timezone):
         raise InvalidTriggerConfig("only a schedule has a cron expression and a zone")
@@ -1198,9 +1194,7 @@ async def polled_settings(
             spec,
             agent_id=trigger.agent_id,
             target=new_target,
-            given=_capa_settings(
-                event_config if event_config is not None else trigger.event_config
-            ),
+            given=capa_settings(event_config if event_config is not None else trigger.event_config),
         )
     except IncompleteTriggerSettings as exc:
         # A trigger still waiting for its settings may get another login
@@ -1224,7 +1218,7 @@ async def _update_polled_settings(
     new_target, config = await polled_settings(
         db, trigger, event_config=event_config, target=target
     )
-    if new_target == _saved_target(trigger) and config == _capa_settings(
+    if new_target == _saved_target(trigger) and config == capa_settings(
         await saved_settings(db, trigger)
     ):
         return
