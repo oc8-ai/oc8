@@ -250,3 +250,44 @@ async def test_publish_post_naive_near_date_is_not_called_future(
     fake.on("POST", "/wp/v2/posts/5", _post(5, "publish"))
     await content.wordpress_publish_post({"id": 5, "date": "2001-01-01T09:00:00"})
     assert fake.calls[-1][2]["json"] == {"status": "publish", "date": "2001-01-01T09:00:00"}
+
+
+_TYPES = {
+    "post": {"rest_base": "posts"},
+    "page": {"rest_base": "pages"},
+    "attachment": {"rest_base": "media"},
+    "wp_template": {"rest_base": "templates"},
+    "wp_block": {"rest_base": "blocks"},
+    "product": {"rest_base": "products"},
+}
+
+
+@pytest.fixture(autouse=True)
+def _primed_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(content, "_content_bases", frozenset({"posts", "pages"}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["users", "media", "templates", "settings"])
+async def test_post_type_must_be_a_content_type(
+    fake_wordpress: Callable[[Any], Any], monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    monkeypatch.setattr(content, "_content_bases", None)
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/types", _TYPES)
+    with pytest.raises(client.WordPressError, match="products"):
+        await content.wordpress_delete_post({"post_type": bad, "id": 3, "force": True})
+    assert [m for m, _, _ in fake.calls] == ["GET"]
+
+
+@pytest.mark.asyncio
+async def test_custom_type_is_allowed_and_types_are_fetched_once(
+    fake_wordpress: Callable[[Any], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(content, "_content_bases", None)
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/types", _TYPES)
+    fake.on("GET", "/wp/v2/products/4", _post(4))
+    await content.wordpress_get_post({"post_type": "products", "id": 4})
+    await content.wordpress_get_post({"post_type": "products", "id": 4})
+    assert [p for _, p, _ in fake.calls].count("/wp/v2/types") == 1

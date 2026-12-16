@@ -34,12 +34,44 @@ _WRITE_FIELDS = (
 )
 
 
-def _post_type(args: Mapping[str, Any]) -> str:
+#: rest_bases of the content types, from GET /wp/v2/types; fetched once per process.
+_content_bases: frozenset[str] | None = None
+
+
+def _is_content_type(slug: str) -> bool:
+    """Media has its own tools; the wp_* types (templates, template parts, global
+    styles, navigation, fonts) are site design, except reusable blocks."""
+    if slug == "attachment":
+        return False
+    return not slug.startswith("wp_") or slug == "wp_block"
+
+
+async def _content_rest_bases() -> frozenset[str]:
+    global _content_bases
+    if _content_bases is None:
+        types = (await client.request("GET", "/wp/v2/types")).data
+        bases: set[str] = set()
+        if isinstance(types, Mapping):
+            for slug, item in types.items():
+                if _is_content_type(str(slug)):
+                    bases.add(str((item or {}).get("rest_base") or slug))
+        _content_bases = frozenset(bases)
+    return _content_bases
+
+
+async def _post_type(args: Mapping[str, Any]) -> str:
     value = args.get("post_type", "posts")
     if not isinstance(value, str) or not _POST_TYPE.match(value):
         raise client.WordPressError(
             f"post_type must be a rest_base such as 'posts' or 'pages' (got {value!r}). "
             "wordpress_site_info lists them.",
+            code="bad_post_type",
+        )
+    allowed = await _content_rest_bases()
+    if value not in allowed:
+        raise client.WordPressError(
+            f"post_type {value!r} is not a content type of this site. Allowed rest_bases: "
+            f"{', '.join(sorted(allowed))}.",
             code="bad_post_type",
         )
     return value
@@ -103,7 +135,7 @@ async def wordpress_search(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_list_posts(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type = _post_type(args)
+    post_type = await _post_type(args)
     params: dict[str, Any] = {"context": "edit", **_paging(args)}
     for name in ("status", "search", "author", "after", "before"):
         if args.get(name) is not None:
@@ -118,13 +150,13 @@ async def wordpress_list_posts(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_get_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _post_id(args)
     page = await client.request("GET", f"/wp/v2/{post_type}/{post_id}", params={"context": "edit"})
     return shaping.post(shaping.slim(page.data), full=bool(args.get("full")))
 
 
 async def wordpress_create_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type = _post_type(args)
+    post_type = await _post_type(args)
     body = _write_body(args)
     body.setdefault("status", "draft")
     page = await client.request("POST", f"/wp/v2/{post_type}", json=body)
@@ -137,7 +169,7 @@ async def _current_status(post_type: str, post_id: int) -> str | None:
 
 
 async def _update(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _post_id(args)
     body = _write_body(args)
     if not body:
         raise client.WordPressError("Nothing to update: pass at least one field.", code="no_fields")
@@ -146,7 +178,7 @@ async def _update(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_update_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _post_id(args)
     _write_body(args)  # refuse a bad write before reading anything
     status = await _current_status(post_type, post_id)
     if status in _APPROVED:
@@ -159,7 +191,7 @@ async def wordpress_update_post(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_update_published_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _post_id(args)
     _write_body(args)
     status = await _current_status(post_type, post_id)
     if status not in _APPROVED:
@@ -186,7 +218,7 @@ def _is_future(value: str) -> bool:
 
 
 async def wordpress_publish_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _post_id(args)
     body: dict[str, Any] = {"status": "publish"}
     date = args.get("date")
     if date:
@@ -198,7 +230,7 @@ async def wordpress_publish_post(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_delete_post(args: Mapping[str, Any]) -> Any:
-    post_type, post_id = _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _post_id(args)
     force = bool(args.get("force", False))
     page = await client.request(
         "DELETE",

@@ -29,6 +29,7 @@ from collections.abc import Callable  # noqa: E402
 import mcp.types as types  # noqa: E402
 from mcp_bridge import __main__ as bridge  # noqa: E402
 from mcp_bridge import client  # noqa: E402
+from mcp_bridge.tools import content  # noqa: E402
 
 sys.path.remove(str(PLUGIN_ROOT))
 _evict()
@@ -63,8 +64,12 @@ async def test_list_tools_returns_every_aggregated_tool() -> None:
 
 
 @pytest.mark.asyncio
-async def test_call_tool_returns_redacted_json(fake_wordpress: Callable[[Any], Any]) -> None:
+async def test_call_tool_returns_redacted_json(
+    fake_wordpress: Callable[[Any], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(content, "_content_bases", None)
     fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/types", {"post": {"rest_base": "posts"}})
     fake.on("GET", "/wp/v2/posts/5", {"id": 5, "status": "draft", "title": "t"})
     params = types.CallToolRequestParams(name="wordpress_get_post", arguments={"id": 5})
     result = await bridge._on_call_tool(_NO_CTX, params)
