@@ -1393,3 +1393,20 @@ async def test_a_listener_change_that_could_not_start_the_flow_is_refused(
     assert refused.status_code == 422, refused.text
     row = await _row(app_session, world.tenant, made["id"])
     assert row.agent_id == polled.agent_id
+
+
+async def test_the_login_a_capa_trigger_listens_on_is_shown_only_to_who_may_change_it(
+    app_session: AppSessionFactory,
+) -> None:
+    world, flow_id, polled = await _capa_flow(app_session)
+    async with _http() as client:
+        await _capa_trigger(client, world, flow_id, polled)
+        by_root = await client.get(f"/api/v1/flows/{flow_id}/triggers", headers=_h(world, "root"))
+        by_anna = await client.get(f"/api/v1/flows/{flow_id}/triggers", headers=_h(world, "anna"))
+    assert by_root.status_code == 200 and by_anna.status_code == 200, by_anna.text
+    [writer] = by_root.json()
+    [reader] = by_anna.json()
+    assert writer["eventTargetCredentialId"] == str(polled.credential_id)
+    assert reader["eventTargetCredentialId"] is None
+    assert reader["eventTargetOauthConnectionId"] is None
+

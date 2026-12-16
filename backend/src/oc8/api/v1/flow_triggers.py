@@ -198,10 +198,13 @@ def _start_data(config: dict[str, Any] | None) -> StartDataDTO:
     )
 
 
-async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> list[FlowTriggerDTO]:
+async def _dtos(
+    db: DbSession, rows: list[m.Trigger], names: TriggerNames, *, writer: bool
+) -> list[FlowTriggerDTO]:
     """The triggers as the editor shows them. A source or listener is named
     only when the reader may see it (`TriggerNames`), as the Copilot card
-    names them."""
+    names them; the login a polled one listens on only to a `writer`, who
+    may change it (`_WRITE`)."""
     owners = await _owner_names(db, rows)
     # A finished-event's cursor row is the sweep's, not a poll's.
     cursors = await _poll_statuses(db, [t for t in rows if t.event_source != CORE_SOURCE])
@@ -236,10 +239,10 @@ async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> li
                 listening_agent_id=str(t.agent_id) if t.agent_id else None,
                 listening_agent_name=await names.listener(t.agent_id) if t.agent_id else None,
                 event_target_credential_id=str(t.event_target_credential_id)
-                if t.event_target_credential_id
+                if writer and t.event_target_credential_id
                 else None,
                 event_target_oauth_connection_id=str(t.event_target_oauth_connection_id)
-                if t.event_target_oauth_connection_id
+                if writer and t.event_target_oauth_connection_id
                 else None,
                 event_config=settings,
                 start_data=_start_data(t.event_config),
@@ -255,6 +258,12 @@ async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> li
             )
         )
     return out
+
+
+async def _writer(request: Request, db: DbSession, principal: CurrentPrincipal) -> bool:
+    """Whether the caller holds what every write route needs (`_WRITE`)."""
+    held = (await authority_for_principal(request, db, principal)).tenant_wide
+    return perm(TRIGGER, MANAGE) in held and perm(FLOW, MANAGE) in held
 
 
 async def _names(request: Request, db: DbSession, principal: CurrentPrincipal) -> TriggerNames:
@@ -280,7 +289,12 @@ async def _dto(
     *,
     webhook_url: str | None = None,
 ) -> FlowTriggerDTO:
-    [dto] = await _dtos(db, [t], await _names(request, db, principal))
+    [dto] = await _dtos(
+        db,
+        [t],
+        await _names(request, db, principal),
+        writer=await _writer(request, db, principal),
+    )
     if webhook_url is not None:
         dto.webhook_url = webhook_url
     return dto
@@ -343,7 +357,12 @@ async def list_flow_triggers(
         .scalars()
         .all()
     )
-    return await _dtos(db, list(rows), await _names(request, db, principal))
+    return await _dtos(
+        db,
+        list(rows),
+        await _names(request, db, principal),
+        writer=await _writer(request, db, principal),
+    )
 
 
 @router.post(
