@@ -33,7 +33,8 @@ _PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 
 MAX_TEXT = 4096
 MAX_FILES = 10
-MAX_CAPTION = 1024
+#: One call sends at most this many text messages (40,960 characters).
+MAX_TEXT_MESSAGES = 10
 MAX_TEMPLATE_PARAMETERS = 20
 MAX_TEMPLATE_PARAMETER = 1024
 #: A reaction is one emoji; a ZWJ sequence (a family, a flag) runs to a
@@ -99,7 +100,7 @@ class _File:
 _shared: dict[tuple[str, str, str], Client] = {}
 
 
-def _client() -> Client:
+async def _client() -> Client:
     """The bridge process's one client, so its connection pool is reused
     from call to call (`__main__` closes it when the bridge ends). A new one
     when the login in the environment is another."""
@@ -110,8 +111,8 @@ def _client() -> Client:
     )
     found = _shared.get(key)
     if found is None:
+        await close()
         found = Client()
-        _shared.clear()
         _shared[key] = found
     return found
 
@@ -237,7 +238,6 @@ def _ids(to: str, ids: list[str]) -> dict[str, Any]:
 async def send_message(args: dict[str, Any]) -> dict[str, Any]:
     to = _to(args)
     text = _optional_text(args, "text")
-    caption = _optional_text(args, "caption").strip()
     raw_files = args.get("files") or []
     if not isinstance(raw_files, list):
         raise _refuse("`files` must be a list of run file ids.")
@@ -247,26 +247,22 @@ async def send_message(args: dict[str, Any]) -> dict[str, Any]:
     chunks = _chunks(text) if text.strip() else []
     if not chunks and not files:
         raise _refuse("Give a `text`, one or more `files`, or both.")
-    if caption:
-        if chunks:
-            raise _refuse("Give either `text` or `caption`: with text, files go without a caption.")
-        if not files or files[0].kind == "audio":
-            raise _refuse("A `caption` needs an image, video or document as the first file.")
-        if len(caption) > MAX_CAPTION:
-            raise _refuse(f"`caption` is longer than {MAX_CAPTION} characters.")
-    wa = _client()
+    if len(chunks) > MAX_TEXT_MESSAGES:
+        raise _refuse(
+            f"The text is too long: at most {MAX_TEXT_MESSAGES * MAX_TEXT} characters go in "
+            "one call. Shorten it."
+        )
+    wa = await _client()
     total = len(chunks) + len(files)
     ids: list[str] = []
     try:
         for chunk in chunks:
             payload = {**_base(to), "type": "text", "text": {"body": chunk, "preview_url": False}}
             ids.append(_sent_id(await wa.post_message(payload)))
-        for index, file in enumerate(files):
+        for file in files:
             media: dict[str, Any] = {"id": await wa.upload_media(file.data, file.mime, file.name)}
             if file.kind == "document":
                 media["filename"] = file.name
-            if index == 0 and caption:
-                media["caption"] = caption
             payload = {**_base(to), "type": file.kind, file.kind: media}
             ids.append(_sent_id(await wa.post_message(payload)))
     except WhatsAppError as exc:
@@ -301,6 +297,11 @@ async def send_template(args: dict[str, Any]) -> dict[str, Any]:
     for value in parameters:
         if not isinstance(value, str) or not value.strip():
             raise _refuse("Each template parameter must be a non-empty text.")
+        if "\n" in value or "\t" in value or "     " in value:
+            raise _refuse(
+                "A template parameter may not contain line breaks, tabs or more than four "
+                "spaces in a row; WhatsApp refuses them."
+            )
         if len(value) > MAX_TEMPLATE_PARAMETER:
             raise _refuse(
                 f"A template parameter is longer than {MAX_TEMPLATE_PARAMETER} characters."
@@ -310,7 +311,8 @@ async def send_template(args: dict[str, Any]) -> dict[str, Any]:
         template["components"] = [
             {"type": "body", "parameters": [{"type": "text", "text": p} for p in parameters]}
         ]
-    answer = await _client().post_message({**_base(to), "type": "template", "template": template})
+    wa = await _client()
+    answer = await wa.post_message({**_base(to), "type": "template", "template": template})
     return _ids(to, [_sent_id(answer)])
 
 
@@ -327,13 +329,15 @@ async def react(args: dict[str, Any]) -> dict[str, Any]:
         "type": "reaction",
         "reaction": {"message_id": message_id, "emoji": emoji},
     }
-    await _client().post_message(payload)
+    wa = await _client()
+    await wa.post_message(payload)
     return {"to": to, "reacted_to": message_id, "emoji": emoji, "removed": not emoji}
 
 
 async def mark_read(args: dict[str, Any]) -> dict[str, Any]:
     message_id = _wamid(args)
-    await _client().post_message(
+    wa = await _client()
+    await wa.post_message(
         {"messaging_product": "whatsapp", "status": "read", "message_id": message_id}
     )
     return {"read": True, "message_id": message_id}
@@ -341,7 +345,7 @@ async def mark_read(args: dict[str, Any]) -> dict[str, Any]:
 
 async def get_media(args: dict[str, Any]) -> FileContent:
     media_id = args.get("media_id")
-    wa = _client()
+    wa = await _client()
     info = await wa.media_info(media_id if isinstance(media_id, str) else "")
     size = info.get("file_size")
     if isinstance(size, str) and size.isdigit():
@@ -368,7 +372,8 @@ def _short(value: Any) -> str:
 
 
 async def list_templates(args: dict[str, Any]) -> dict[str, Any]:
-    found = await _client().templates()
+    wa = await _client()
+    found = await wa.templates()
     templates = [
         {
             "name": _short(t.get("name")),
@@ -401,9 +406,10 @@ TOOLS: list[Tool] = [
         name="whatsapp_send_message",
         description=(
             "Send a WhatsApp message to a customer: text (split into 4096-character "
-            "messages) and up to 10 files, each sent as an image, video, audio or document "
-            "by its type. Text goes first, then the files. Works only within 24 hours of "
-            "the customer's last message; outside it, use whatsapp_send_template."
+            "messages, at most 10) and up to 10 files, each sent as an image, video, audio "
+            "or document by its type, without captions. Text goes first, then the files. "
+            "Works only within 24 hours of the customer's last message; outside it, use "
+            "whatsapp_send_template."
         ),
         input_schema={
             "type": "object",
@@ -415,13 +421,6 @@ TOOLS: list[Tool] = [
                     "maxItems": MAX_FILES,
                     "description": "Run file ids to send, at most 25 MiB each.",
                     "items": {"type": "string", "x-oc8-file": True},
-                },
-                "caption": {
-                    "type": "string",
-                    "maxLength": MAX_CAPTION,
-                    "description": (
-                        "A caption for the first file, only when there is no text. Not for audio."
-                    ),
                 },
             },
             "required": ["to"],

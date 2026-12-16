@@ -107,6 +107,8 @@ def is_meta_media_url(url: str) -> bool:
 
 
 def _code_for(response: httpx.Response) -> str:
+    """Our code for a Graph API error answer (already read): Meta's
+    `error.code` when we know it, else the HTTP status."""
     try:
         body = response.json()
     except ValueError:
@@ -117,7 +119,10 @@ def _code_for(response: httpx.Response) -> str:
         found = _META_CODES.get(meta_code)
         if found:
             return found
-    status = response.status_code
+    return _code_for_status(response.status_code)
+
+
+def _code_for_status(status: int) -> str:
     if status in (401, 403):
         return "auth"
     if status == 404:
@@ -170,9 +175,13 @@ class Client:
                 timeout=TIMEOUT,
                 transport=through,
                 follow_redirects=False,
-                headers={"Authorization": f"Bearer {self._token}"},
             )
         return self._http
+
+    def _auth(self) -> dict[str, str]:
+        """The token, per request: it goes only with Graph API calls and the
+        download from an allowlisted media host, never as a client default."""
+        return {"Authorization": f"Bearer {self._token}"}
 
     def _graph_id(self, value: str) -> str:
         if not _GRAPH_ID.fullmatch(value):
@@ -187,7 +196,7 @@ class Client:
     async def _request(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         http = self._client()
         try:
-            response = await http.request(method, url, **kwargs)
+            response = await http.request(method, url, headers=self._auth(), **kwargs)
         except httpx.HTTPError:
             # `from None`: the httpx exception may name the URL or a header.
             raise fail("unreachable") from None
@@ -243,9 +252,11 @@ class Client:
             )
         http = self._client()
         try:
-            async with http.stream("GET", url) as response:
+            async with http.stream("GET", url, headers=self._auth()) as response:
                 if response.status_code != 200:
-                    raise fail(_code_for(response))
+                    # The body is unread (and not Graph's error shape): map by
+                    # status alone, without reading what may be a large answer.
+                    raise fail(_code_for_status(response.status_code))
                 stated = response.headers.get("content-length", "")
                 if stated.isdigit() and int(stated) > MAX_MEDIA_BYTES:
                     raise fail("too_large")

@@ -191,27 +191,57 @@ async def test_file_kind_by_mime(meta: FakeMeta, call: Callable[..., Any]) -> No
     assert b"application/octet-stream" in uploads[5].raw
 
 
+def test_send_message_has_no_caption_argument(wa_tools: ModuleType) -> None:
+    tool = next(t for t in wa_tools.TOOLS if t.name == "whatsapp_send_message")
+    assert set(tool.input_schema["properties"]) == {"to", "text", "files"}
+
+
 @pytest.mark.asyncio
-async def test_caption_goes_on_the_first_file_only_without_text(
+async def test_files_go_without_a_caption_even_without_text(
     meta: FakeMeta, call: Callable[..., Any]
 ) -> None:
     meta.accept_messages()
     meta.accept_uploads()
     files = [run_file("a.jpg", b"jpg", "image/jpeg"), run_file("e.pdf", b"pdf", "application/pdf")]
-    await call("whatsapp_send_message", to=CUSTOMER, caption="Your invoice", files=files)
+    await call("whatsapp_send_message", to=CUSTOMER, files=files)
     sent = meta.messages()
     assert [m["type"] for m in sent] == ["image", "document"]
-    assert sent[0]["image"]["caption"] == "Your invoice"
-    assert "caption" not in sent[1]["document"]
+    assert all("caption" not in m[m["type"]] for m in sent)
 
 
 @pytest.mark.asyncio
-async def test_caption_with_text_is_refused(
+async def test_exactly_10_files_are_sent(meta: FakeMeta, call: Callable[..., Any]) -> None:
+    meta.accept_messages()
+    meta.accept_uploads()
+    files = [run_file(f"{i}.txt", b"x", "text/plain") for i in range(10)]
+    out = await call("whatsapp_send_message", to=CUSTOMER, files=files)
+    assert len(out["message_ids"]) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_file_over_25_mib_refused_before_anything_is_sent(
     wa_tools: ModuleType, meta: FakeMeta, call: Callable[..., Any]
 ) -> None:
-    files = [run_file("a.jpg", b"jpg", "image/jpeg")]
+    files = [
+        run_file("a.txt", b"x", "text/plain"),
+        run_file("big.mp4", b"x" * (25 * 1024 * 1024 + 1), "video/mp4"),
+    ]
+    with pytest.raises(wa_tools.WhatsAppError) as caught:
+        await call("whatsapp_send_message", to=CUSTOMER, text="hi", files=files)
+    assert caught.value.code == "too_large"
+    assert meta.seen == []
+
+
+@pytest.mark.asyncio
+async def test_text_over_10_messages_refused_before_anything_is_sent(
+    wa_tools: ModuleType, meta: FakeMeta, call: Callable[..., Any]
+) -> None:
+    meta.accept_messages()
+    await call("whatsapp_send_message", to=CUSTOMER, text="a" * (10 * 4096))
+    assert len(meta.messages()) == 10
+    meta.seen.clear()
     with pytest.raises(wa_tools.WhatsAppError):
-        await call("whatsapp_send_message", to=CUSTOMER, text="hi", caption="c", files=files)
+        await call("whatsapp_send_message", to=CUSTOMER, text="a" * (10 * 4096 + 1))
     assert meta.seen == []
 
 
@@ -276,7 +306,12 @@ async def test_meta_error_text_never_in_result(
     }
     meta.on("POST", "/messages$", body, status=400)
     meta.on("GET", "/message_templates", body, status=400)
+    meta.on("GET", r"/v21\.0/123", {"url": "https://lookaside.fbsbx.com/x", "file_size": 3})
+    meta.on("GET", "lookaside.fbsbx.com", body, status=400)
+    meta.on("GET", r"/v21\.0/456", body, status=400)
     for name, args in (
+        ("whatsapp_get_media", {"media_id": "123"}),
+        ("whatsapp_get_media", {"media_id": "456"}),
         ("whatsapp_send_message", {"to": CUSTOMER, "text": "Hi"}),
         ("whatsapp_send_template", {"to": CUSTOMER, "name": "hello", "language": "en"}),
         ("whatsapp_react", {"to": CUSTOMER, "message_id": "wamid.X", "emoji": "👍"}),
@@ -313,15 +348,24 @@ async def test_token_never_in_errors_or_results(meta: FakeMeta, wa_bridge: Modul
         texts.append(_text(await wa_bridge._on_call_tool(_NO_CTX, params)))
     meta.on("POST", "/messages$", echo_token)
     meta.on("GET", "/message_templates", explode)
+    meta.on("GET", r"/v21\.0/123", {"url": "https://lookaside.fbsbx.com/x", "file_size": 3})
+    meta.on("GET", "lookaside.fbsbx.com", echo_token)
+    meta.on("GET", r"/v21\.0/789", {"url": "https://lookaside.fbsbx.com/y", "file_size": 3})
+    meta.on("GET", "lookaside.fbsbx.com/y", explode)
     for name, args in (
         ("whatsapp_send_message", {"to": CUSTOMER, "text": "Hi"}),
         ("whatsapp_list_templates", {}),
         ("whatsapp_get_media", {"media_id": "123"}),
+        ("whatsapp_get_media", {"media_id": "789"}),
     ):
         params = types.CallToolRequestParams(name=name, arguments=args)
         result = await wa_bridge._on_call_tool(_NO_CTX, params)
         assert result.is_error is True
         texts.append(_text(result))
+    # Both get_media calls reached the download, which saw the token.
+    downloads = meta.calls("GET", "lookaside.fbsbx.com")
+    assert len(downloads) == 2
+    assert all(d.headers["authorization"] == f"Bearer {TOKEN}" for d in downloads)
     for text in texts:
         assert TOKEN not in text
 
@@ -385,6 +429,9 @@ async def test_send_template_without_parameters_has_no_components(
         {"name": "hello", "language": "en", "parameters": [""]},
         {"name": "hello", "language": "en", "parameters": [3]},
         {"name": "hello", "language": "en", "parameters": "Anna"},
+        {"name": "hello", "language": "en", "parameters": ["two\nlines"]},
+        {"name": "hello", "language": "en", "parameters": ["a\ttab"]},
+        {"name": "hello", "language": "en", "parameters": ["five     spaces"]},
     ],
 )
 async def test_send_template_refuses_bad_arguments(
@@ -444,6 +491,22 @@ async def test_mark_read_posts_the_status(meta: FakeMeta, call: Callable[..., An
         {"messaging_product": "whatsapp", "status": "read", "message_id": "wamid.ABC"}
     ]
     assert out == {"read": True, "message_id": "wamid.ABC"}
+
+
+@pytest.mark.asyncio
+async def test_a_new_login_closes_the_old_client(
+    wa_tools: ModuleType, meta: FakeMeta, call: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    meta.on("POST", f"/{PHONE_NUMBER_ID}/messages$", {"success": True})
+    await call("whatsapp_mark_read", message_id="wamid.A")
+    (old,) = wa_tools._shared.values()
+    old_http = old._http
+    monkeypatch.setenv("WA_ACCESS_TOKEN", "another-token")
+    await call("whatsapp_mark_read", message_id="wamid.B")
+    assert old_http.is_closed
+    assert old not in wa_tools._shared.values()
+    await wa_tools.close()
+    assert wa_tools._shared == {}
 
 
 # --- get_media --------------------------------------------------------------------

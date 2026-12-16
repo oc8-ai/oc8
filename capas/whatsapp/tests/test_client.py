@@ -3,6 +3,7 @@ media downloads and the template list."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from types import ModuleType
 
 import httpx
@@ -193,18 +194,127 @@ async def test_download_refuses_non_meta_hosts(
     assert meta.seen == []
 
 
+class _Streamed(httpx.AsyncByteStream):
+    """A body httpx has not read yet, as on the real network: `MockTransport`
+    hands it over unread, unlike `httpx.Response(content=...)`."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks:
+            yield chunk
+
+
+_MiB = 1024 * 1024
+
+
 @pytest.mark.asyncio
-async def test_download_caps_at_25_mib_while_reading(wa_client: ModuleType, meta: FakeMeta) -> None:
+@pytest.mark.parametrize("headers", [{}, {"content-length": "10"}])
+async def test_download_caps_at_25_mib_while_reading(
+    wa_client: ModuleType, meta: FakeMeta, headers: dict[str, str]
+) -> None:
+    """No stated length, or a lying small one: only the byte counter stops it."""
+    served: list[int] = []
+
+    class Counting(_Streamed):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for _ in range(30):
+                served.append(_MiB)
+                yield b"x" * _MiB
+
     meta.on(
         "GET",
         "lookaside.fbsbx.com",
-        lambda r: httpx.Response(200, content=b"x" * (25 * 1024 * 1024 + 1)),
+        lambda r: httpx.Response(200, headers=headers, stream=Counting([])),
     )
     client = wa_client.Client()
     with pytest.raises(wa_client.WhatsAppError) as caught:
         await client.download("https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1")
     await client.aclose()
     assert caught.value.code == "too_large"
+    # It stopped reading at the cap, not after the whole body.
+    assert len(served) == 26
+
+
+@pytest.mark.asyncio
+async def test_download_refuses_a_stated_length_over_25_mib_before_reading(
+    wa_client: ModuleType, meta: FakeMeta
+) -> None:
+    served: list[bytes] = []
+
+    class Tracking(_Streamed):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            served.append(b"x")
+            yield b"x"
+
+    meta.on(
+        "GET",
+        "lookaside.fbsbx.com",
+        lambda r: httpx.Response(
+            200, headers={"content-length": str(26 * _MiB)}, stream=Tracking([])
+        ),
+    )
+    client = wa_client.Client()
+    with pytest.raises(wa_client.WhatsAppError) as caught:
+        await client.download("https://lookaside.fbsbx.com/x")
+    await client.aclose()
+    assert caught.value.code == "too_large"
+    assert served == []
+
+
+@pytest.mark.asyncio
+async def test_download_returns_a_streamed_body(wa_client: ModuleType, meta: FakeMeta) -> None:
+    meta.on(
+        "GET",
+        "lookaside.fbsbx.com",
+        lambda r: httpx.Response(200, stream=_Streamed([b"ab", b"cd"])),
+    )
+    client = wa_client.Client()
+    assert await client.download("https://lookaside.fbsbx.com/x") == b"abcd"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(404, "not_found"), (401, "auth"), (403, "auth"), (302, "unreachable"), (500, "unreachable")],
+)
+async def test_download_error_answer_maps_by_status_on_an_unread_stream(
+    wa_client: ModuleType, meta: FakeMeta, status: int, code: str
+) -> None:
+    body = b'{"error": {"code": 131047, "message": "secret meta wording"}}'
+    meta.on(
+        "GET",
+        "lookaside.fbsbx.com",
+        lambda r: httpx.Response(
+            status, headers={"location": "https://evil.example/steal"}, stream=_Streamed([body])
+        ),
+    )
+    client = wa_client.Client()
+    with pytest.raises(wa_client.WhatsAppError) as caught:
+        await client.download("https://lookaside.fbsbx.com/x")
+    await client.aclose()
+    assert caught.value.code == code
+    assert "evil.example" not in str(caught.value)
+    assert "meta wording" not in str(caught.value)
+    assert len(meta.seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_token_goes_only_with_graph_and_media_requests(
+    wa_client: ModuleType, meta: FakeMeta
+) -> None:
+    meta.accept_messages()
+    meta.on("GET", "lookaside.fbsbx.com", b"data")
+    client = wa_client.Client()
+    await client.post_message({})
+    await client.download("https://lookaside.fbsbx.com/x")
+    http = client._http
+    assert http is not None
+    assert "authorization" not in http.headers
+    await client.aclose()
+    assert [s.headers["authorization"] for s in meta.seen] == [f"Bearer {TOKEN}"] * 2
 
 
 @pytest.mark.asyncio
