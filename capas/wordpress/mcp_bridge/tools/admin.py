@@ -101,11 +101,17 @@ async def wordpress_create_user(args: Mapping[str, Any]) -> dict[str, Any]:
     for key in ("username", "email"):
         if not isinstance(args.get(key), str) or not args[key].strip():
             raise client.WordPressError(f"{key} is required.", code=f"no_{key}")
+    if "password" in args:
+        raise client.WordPressError(
+            "This tool does not take a password: a random one is set and never shown, and the "
+            "person sets their own through WordPress's 'Lost your password?' link.",
+            code="password_refused",
+        )
     body: dict[str, Any] = {
         k: args[k] for k in ("username", "email", "name", "roles") if args.get(k) is not None
     }
     # A password nobody sees: the new user sets their own through the reset link.
-    body["password"] = args.get("password") or secrets.token_urlsafe(24)
+    body["password"] = secrets.token_urlsafe(24)
     page = await client.request("POST", "/wp/v2/users", json=body)
     return _user(page.data)
 
@@ -153,9 +159,16 @@ def _menu_item(item: Any) -> Any:
     return out
 
 
+def _is_full(page: client.Page, data: Any) -> bool:
+    """True when the 100-item cap may have cut the list."""
+    count = len(data) if isinstance(data, list) else 0
+    return count >= 100 or (page.total_pages or 1) > 1
+
+
 async def wordpress_list_menus(args: Mapping[str, Any]) -> dict[str, Any]:
     try:
-        menus = (await client.request("GET", "/wp/v2/menus", params={"per_page": 100})).data
+        menu_page = await client.request("GET", "/wp/v2/menus", params={"per_page": 100})
+        menus = menu_page.data
     except client.WordPressError as exc:
         if _is_no_route(exc):
             raise client.WordPressError(
@@ -166,20 +179,24 @@ async def wordpress_list_menus(args: Mapping[str, Any]) -> dict[str, Any]:
             ) from exc
         raise
     result = []
+    truncated = _is_full(menu_page, menus)
     for menu in menus if isinstance(menus, list) else []:
         item_page = await client.request(
             "GET", "/wp/v2/menu-items", params={"menus": menu.get("id"), "per_page": 100}
         )
         items = item_page.data if isinstance(item_page.data, list) else []
+        items_full = _is_full(item_page, items)
+        truncated = truncated or items_full
         result.append(
             {
+                **({"truncated": True} if items_full else {}),
                 "id": menu.get("id"),
                 "name": menu.get("name"),
                 "slug": menu.get("slug"),
                 "items": [_menu_item(i) for i in items],
             }
         )
-    return {"menus": result}
+    return {"menus": result, **({"truncated": True} if truncated else {})}
 
 
 async def wordpress_update_menu_item(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -210,8 +227,13 @@ async def wordpress_list_plugins(args: Mapping[str, Any]) -> dict[str, Any]:
 
 async def wordpress_install_plugin(args: Mapping[str, Any]) -> dict[str, Any]:
     slug = _name(args, "slug", "a wordpress.org plugin slug")
-    status = "active" if args.get("activate") else "inactive"
-    page = await client.request("POST", "/wp/v2/plugins", json={"slug": slug, "status": status})
+    if "activate" in args:
+        raise client.WordPressError(
+            "wordpress_install_plugin always installs inactive. Activate it with "
+            "wordpress_activate_plugin as a separate step.",
+            code="activate_refused",
+        )
+    page = await client.request("POST", "/wp/v2/plugins", json={"slug": slug, "status": "inactive"})
     return _plugin(page.data)
 
 
@@ -316,14 +338,13 @@ TOOLS: list[Tool] = [
     Tool(
         name="wordpress_create_user",
         description=(
-            "Create a user. Without a password a random one is set and never shown; the user "
-            "gets in through WordPress's password reset. Passwords are never returned."
+            "Create a user. A random password is set and never shown; the person sets their own "
+            "through WordPress's 'Lost your password?' link. This tool takes no password."
         ),
         input_schema=_schema(
             {
                 "username": {"type": "string"},
                 **_USER_PROPS,
-                "password": {"type": "string", "description": "Optional; never echoed."},
             },
             ["username", "email"],
         ),
@@ -390,13 +411,12 @@ TOOLS: list[Tool] = [
     Tool(
         name="wordpress_install_plugin",
         description=(
-            "Install a plugin from wordpress.org by slug, optionally activating it. It runs "
-            "third-party code on the site."
+            "Install a plugin from wordpress.org by slug. It is always installed inactive; "
+            "activating it is a separate, separately approved step with wordpress_activate_plugin."
         ),
         input_schema=_schema(
             {
                 "slug": {"type": "string", "description": "wordpress.org plugin slug."},
-                "activate": {"type": "boolean", "description": "Activate it (default false)."},
             },
             ["slug"],
         ),
@@ -423,7 +443,11 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="wordpress_activate_theme",
-        description="Switch the site to another installed theme. The whole look changes.",
+        description=(
+            "Switch the site to another installed theme; the whole look changes. WordPress "
+            "core's REST API cannot activate themes: this only works where a plugin adds that "
+            "route, otherwise it returns a readable error."
+        ),
         input_schema=_schema(
             {"stylesheet": {"type": "string", "description": "Theme stylesheet (its folder)."}},
             ["stylesheet"],

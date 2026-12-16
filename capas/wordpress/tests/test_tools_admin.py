@@ -66,16 +66,15 @@ async def test_create_user_never_echoes_a_password(fake_wordpress: Callable[[Any
 
 
 @pytest.mark.asyncio
-async def test_create_user_does_not_echo_a_given_password(
-    fake_wordpress: Callable[[Any], Any],
-) -> None:
+async def test_create_user_refuses_a_password(fake_wordpress: Callable[[Any], Any]) -> None:
     fake = fake_wordpress(client)
-    fake.on("POST", "/wp/v2/users", lambda kw: {"id": 7, "password": kw["json"]["password"]})
-    result = await admin.wordpress_create_user(
-        {"username": "ann", "email": "a@example.com", "password": "S3cret-given"}
-    )
-    assert fake.call("POST", "/wp/v2/users")["json"]["password"] == "S3cret-given"
-    assert "S3cret-given" not in repr(result)
+    with pytest.raises(client.WordPressError, match="Lost your password"):
+        await admin.wordpress_create_user(
+            {"username": "ann", "email": "a@example.com", "password": "S3cret-given"}
+        )
+    assert fake.calls == []
+    schema = next(t for t in admin.TOOLS if t.name == "wordpress_create_user").input_schema
+    assert "password" not in schema["properties"]
 
 
 @pytest.mark.asyncio
@@ -167,8 +166,11 @@ async def test_install_plugin(fake_wordpress: Callable[[Any], Any]) -> None:
     fake.on("POST", "/wp/v2/plugins", {"plugin": "akismet/akismet", "status": "inactive"})
     await admin.wordpress_install_plugin({"slug": "akismet"})
     assert fake.call("POST", "/wp/v2/plugins")["json"] == {"slug": "akismet", "status": "inactive"}
-    await admin.wordpress_install_plugin({"slug": "akismet", "activate": True})
-    assert fake.calls[-1][2]["json"]["status"] == "active"
+    schema = next(t for t in admin.TOOLS if t.name == "wordpress_install_plugin").input_schema
+    assert "activate" not in schema["properties"]
+    with pytest.raises(client.WordPressError, match="wordpress_activate_plugin"):
+        await admin.wordpress_install_plugin({"slug": "akismet", "activate": True})
+    assert len(fake.calls) == 1
     with pytest.raises(client.WordPressError, match="slug"):
         await admin.wordpress_install_plugin({"slug": "../evil"})
 
@@ -295,3 +297,18 @@ async def test_get_settings(fake_wordpress: Callable[[Any], Any]) -> None:
 def test_every_tool_has_a_handler() -> None:
     assert {t.name for t in admin.TOOLS} == set(admin.CALL_HANDLERS)
     assert all(name.startswith("wordpress_") for name in admin.CALL_HANDLERS)
+
+
+@pytest.mark.asyncio
+async def test_list_menus_marks_a_truncated_list(fake_wordpress: Callable[[Any], Any]) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/menus", [{"id": 4, "name": "Main", "slug": "main"}])
+    fake.on(
+        "GET",
+        "/wp/v2/menu-items",
+        client.Page(data=[{"id": i} for i in range(100)], total=130, total_pages=2),
+    )
+    result = await admin.wordpress_list_menus({})
+    assert result["truncated"] is True and result["menus"][0]["truncated"] is True
+    fake.on("GET", "/wp/v2/menu-items", [{"id": 1}])
+    assert "truncated" not in await admin.wordpress_list_menus({})
