@@ -18,7 +18,8 @@ A flow's webhook (`Trigger.flow_id`) starts the flow with the JSON body as
 its event (`oc8.collab.flow_triggers`). An optional
 `Idempotency-Key` header (at most `IDEMPOTENCY_KEY_MAX` characters) makes a
 retry start nothing more: one run per key and trigger. Without the header
-every call starts a run -- nothing is deduped.
+every call starts a run -- nothing is deduped. A call that starts nothing
+answers `{"status": "skipped"}` with no reason; the trigger keeps it.
 """
 
 from __future__ import annotations
@@ -77,9 +78,11 @@ async def _start_flow(
         return {"status": "accepted"}
     if started.reason == TRIGGER_DISABLED:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _UNKNOWN)
-    # Received, and not started for a reason the trigger shows: a 2xx, so
-    # the caller does not retry it into a backlog.
-    return {"status": "skipped", "reason": started.reason}
+    # Received, and not started: a 2xx, so the caller does not retry it into
+    # a backlog. The reason is the trigger's (`last_skip_reason`, shown in
+    # the editor), never told to an anonymous caller: it would say how the
+    # organisation's flow and its people stand.
+    return {"status": "skipped"}
 
 
 @router.post(

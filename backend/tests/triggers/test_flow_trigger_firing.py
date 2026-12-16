@@ -251,7 +251,7 @@ async def test_a_flow_webhook_body_past_the_cap_is_refused(app_session: AppSessi
     assert await _runs(app_session, trigger) == []
 
 
-async def test_a_flow_webhook_that_cannot_start_answers_why(
+async def test_a_flow_webhook_that_cannot_start_tells_the_trigger_not_the_caller_why(
     app_session: AppSessionFactory,
 ) -> None:
     trigger = await _flow_trigger(app_session, "webhook")
@@ -263,7 +263,7 @@ async def test_a_flow_webhook_that_cannot_start_answers_why(
 
     status, answer = await _post(trigger.webhook_token, json={})
 
-    assert (status, answer) == (202, {"status": "skipped", "reason": "flow_archived"})
+    assert (status, answer) == (202, {"status": "skipped"})
     assert (await _row(app_session, trigger)).last_skip_reason == "flow_archived"
 
 
