@@ -25,6 +25,17 @@ def _what_happened(event: InboundEvent) -> dict[str, Any]:
     return {"source": event.source, "type": event.type, "delivery_id": event.delivery_id}
 
 
+def _key(event: InboundEvent, trigger: m.Trigger) -> str | None:
+    """The fire's idempotency key: per trigger for an agent, per flow for a
+    flow's trigger, so two triggers of one flow hearing the same delivery
+    (through two of its agents) start it once. None without a delivery id."""
+    if not event.delivery_id:
+        return None
+    if trigger.flow_id is not None:
+        return f"{event.source}:{event.delivery_id}:flow:{trigger.flow_id}"
+    return f"{event.source}:{event.delivery_id}:{trigger.id}"
+
+
 async def handle_inbound_event(event: InboundEvent) -> None:
     """Each fire opens its own tenant_session -- see scheduler.run_scheduler_tick's
     docstring for why sharing one session across multiple fires is unsafe
@@ -61,11 +72,7 @@ async def handle_inbound_event(event: InboundEvent) -> None:
                         db,
                         trigger,
                         tenant_id=tenant_id,
-                        idempotency_key=(
-                            f"{event.source}:{event.delivery_id}:{trigger_id}"
-                            if event.delivery_id
-                            else None
-                        ),
+                        idempotency_key=_key(event, trigger),
                         # This fan-out is not bound to a tenant: every
                         # organisation with a matching trigger hears the same
                         # event, so its content is never handed on. A flow

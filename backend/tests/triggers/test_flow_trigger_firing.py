@@ -325,6 +325,44 @@ async def test_a_dispatched_event_starts_each_tenants_flow_once_without_its_payl
             assert started is None
 
 
+async def test_two_triggers_of_one_flow_on_one_delivery_start_it_once(
+    app_session: AppSessionFactory,
+) -> None:
+    """Two of a flow's triggers listen on the same pushed event (say through
+    two of its agents): one delivery is one start of the flow."""
+    first = await _flow_trigger(app_session, "event")
+    async with app_session(first.tenant_id) as db:
+        second = m.Trigger(
+            tenant_id=first.tenant_id,
+            flow_id=first.flow_id,
+            kind="event",
+            agent_id=first.agent_id,
+            event_source=first.event_source,
+            event_type=first.event_type,
+            created_by_member_id=first.created_by_member_id,
+            event_config={},
+        )
+        db.add(second)
+        await db.flush()
+    assert first.event_type is not None
+    inbound = InboundEvent(source="github", type=first.event_type, payload={}, delivery_id="d-2")
+
+    await handle_inbound_event(inbound)
+
+    async with app_session(first.tenant_id) as db:
+        runs = list(
+            (
+                await db.execute(
+                    select(m.FlowRun).where(
+                        m.FlowRun.started_by_trigger_id.in_([first.id, second.id])
+                    )
+                )
+            ).scalars()
+        )
+    assert len(runs) == 1
+    assert runs[0].trigger_key == f"github:d-2:flow:{first.flow_id}"
+
+
 async def test_an_agent_webhook_body_past_the_cap_is_refused_too(
     app_session: AppSessionFactory,
 ) -> None:
