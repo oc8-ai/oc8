@@ -53,6 +53,7 @@ from oc8.connections.tool_connection import (
     tool_connections,
     unconsolidated_connection,
 )
+from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
 from oc8.realtime.emit import keep_off_the_feed, publish_agent_status, record_activity
@@ -2060,13 +2061,27 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # transition, RUNNING is its own guard. An in-process run holds it
             # to the end, so a second run of the agent waits rather than defers.
             # (The slot is already taken: see "Claim the run" above.)
+            #
+            # A run of a conversation (`triggers.scheduler.fire_trigger`) is
+            # also busy while a run of the SAME conversation is parked
+            # (waiting for an approval or an answer): its reply is held, and
+            # the customer's next message must not start a run that answers
+            # again meanwhile. Any other parked run frees the agent as before.
+            in_flight = m.AgentRun.state == RunState.RUNNING.value
+            if run.coalesce_key and run.coalesce_key.startswith(CONVERSATION_COALESCE_PREFIX):
+                in_flight = in_flight | (
+                    (m.AgentRun.coalesce_key == run.coalesce_key)
+                    & m.AgentRun.state.in_(
+                        (RunState.WAITING_FOR_APPROVAL.value, RunState.WAITING_FOR_INPUT.value)
+                    )
+                )
             busy = (
                 await db.execute(
                     select(m.AgentRun.id)
                     .where(
                         m.AgentRun.agent_id == run.agent_id,
                         m.AgentRun.id != run.id,
-                        m.AgentRun.state == RunState.RUNNING.value,
+                        in_flight,
                     )
                     .limit(1)
                 )

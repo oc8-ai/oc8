@@ -2206,3 +2206,118 @@ async def test_a_resumed_isolated_legs_live_calls_survive_its_final_write(
         ).scalar_one()
         assert reply.work_digest is not None
         assert "crm_search" in reply.work_digest and "crm_update" in reply.work_digest
+
+
+# ----------------------------------------- a held conversation reply (WhatsApp capa)
+
+
+async def _agent_with_waiting_run(
+    app_session: AppSessionFactory, *, coalesce_key: str | None, state: RunState
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """(tenant, agent) whose one run is parked in `state` under `coalesce_key`."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as s:
+        agent = m.Agent(tenant_id=tenant, department_id=uuid.uuid4(), name="Kundendienst")
+        s.add(agent)
+        await s.flush()
+        run = await RunRepository(s).create(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            context={"task": "answer the customer"},
+            source="webhook",
+            coalesce_key=coalesce_key,
+        )
+        run.state = state.value
+        return tenant, agent.id
+
+
+async def _queued(
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    agent_id: uuid.UUID,
+    coalesce_key: str | None,
+) -> uuid.UUID:
+    async with app_session(tenant) as s:
+        run = await RunRepository(s).create(
+            tenant_id=tenant,
+            agent_id=agent_id,
+            context={"task": "answer the customer"},
+            source="webhook",
+            coalesce_key=coalesce_key,
+        )
+        return run.id
+
+
+async def _done_runner(db: Any, **kw: Any) -> RunResult:
+    return RunResult(
+        task_id=uuid.uuid4(),
+        agent_id=kw["agent"].id,
+        status="done",
+        output="answered",
+        tool_calls=[],
+        steps=1,
+    )
+
+
+async def _execute(tenant: uuid.UUID, run_id: uuid.UUID) -> None:
+    await execute_run(
+        RunMessage(run_id=str(run_id), tenant_id=str(tenant), entry_id="0-0", redelivered=False),
+        runtime=_FnRuntime(_done_runner),
+    )
+
+
+_CONVERSATION = "conversation:00000000-0000-0000-0000-000000000001:login:4915112345678"
+
+
+@pytest.mark.parametrize(
+    "waiting", [RunState.WAITING_FOR_APPROVAL, RunState.WAITING_FOR_INPUT], ids=lambda s: s.value
+)
+async def test_a_waiting_conversation_run_defers_the_next_run_of_that_conversation(
+    app_session: AppSessionFactory, waiting: RunState
+) -> None:
+    """The first reply is held for approval: the customer's next message
+    must not start a run that answers again meanwhile."""
+    from oc8.runtime.executor import RunDeferred
+
+    tenant, agent_id = await _agent_with_waiting_run(
+        app_session, coalesce_key=_CONVERSATION, state=waiting
+    )
+    run_id = await _queued(app_session, tenant, agent_id, _CONVERSATION)
+    with pytest.raises(RunDeferred):
+        await _execute(tenant, run_id)
+    async with app_session(tenant) as s:
+        run = await s.get(m.AgentRun, run_id)
+        assert run is not None
+        assert run.state == RunState.QUEUED.value
+
+
+async def test_a_waiting_run_of_another_conversation_does_not_defer(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = await _agent_with_waiting_run(
+        app_session, coalesce_key=_CONVERSATION, state=RunState.WAITING_FOR_APPROVAL
+    )
+    other = _CONVERSATION.replace("4915112345678", "4917000000000")
+    run_id = await _queued(app_session, tenant, agent_id, other)
+    await _execute(tenant, run_id)
+    async with app_session(tenant) as s:
+        run = await s.get(m.AgentRun, run_id)
+        assert run is not None
+        assert run.state == RunState.DONE.value
+
+
+@pytest.mark.parametrize("key", ["trigger:00000000-0000-0000-0000-000000000001", None])
+async def test_a_waiting_run_does_not_defer_a_run_of_no_conversation(
+    app_session: AppSessionFactory, key: str | None
+) -> None:
+    """Every other run keeps its behaviour: a parked run is not busy, even
+    under the same coalescing key."""
+    tenant, agent_id = await _agent_with_waiting_run(
+        app_session, coalesce_key=key, state=RunState.WAITING_FOR_APPROVAL
+    )
+    run_id = await _queued(app_session, tenant, agent_id, key)
+    await _execute(tenant, run_id)
+    async with app_session(tenant) as s:
+        run = await s.get(m.AgentRun, run_id)
+        assert run is not None
+        assert run.state == RunState.DONE.value

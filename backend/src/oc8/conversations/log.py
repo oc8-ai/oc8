@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 
 #: How many messages a run sees of its conversation.
 HISTORY_LIMIT: Final = 20
+#: How a run of one conversation's coalescing key begins
+#: (`triggers.scheduler.fire_trigger`): such runs never answer side by side
+#: (`runtime.executor`).
+CONVERSATION_COALESCE_PREFIX: Final = "conversation:"
 #: The deployment-wide once-a-day gate of the prune (Redis).
 PRUNE_GATE_KEY: Final = "oc8:conversation_log:prune"
 #: How long the gate holds: one prune a day.

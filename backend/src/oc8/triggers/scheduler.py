@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.pause import clear_paused_skip, is_paused, note_paused_skip
 from oc8.agents.retire import AGENT_MISSING
+from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
@@ -176,7 +177,9 @@ async def fire_trigger(
             "login_id": str(conversation_login_id),
             "key": conversation.key,
         }
-        coalesce_key = f"conversation:{trigger.id}:{conversation_login_id}:{conversation.key}"
+        coalesce_key = (
+            f"{CONVERSATION_COALESCE_PREFIX}{trigger.id}:{conversation_login_id}:{conversation.key}"
+        )
         idempotency_key = None
     await enqueue_run(
         db,
