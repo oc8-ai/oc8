@@ -67,8 +67,13 @@ def _notice(**kw: object) -> ApprovalNotice:
     return ApprovalNotice(**base)  # type: ignore[arg-type]
 
 
+#: The number the channel is configured for; deliveries name it in metadata.
+NUMBER = "106540352242922"
+
+
 def _message(**content: object) -> dict[str, object]:
-    return {"entry": [{"changes": [{"value": {"messages": [{"from": "4915100", **content}]}}]}]}
+    value = {"metadata": {"phone_number_id": NUMBER}, "messages": [{"from": "4915100", **content}]}
+    return {"entry": [{"changes": [{"value": value}]}]}
 
 
 def test_this_channel_admits_it_cannot_always_speak_first() -> None:
@@ -108,7 +113,8 @@ def test_a_button_reply_becomes_a_decision() -> None:
                 "type": "button_reply",
                 "button_reply": {"id": f"{approval}:approve:full", "title": "Voll erstatten"},
             }
-        )
+        ),
+        phone_number_id=NUMBER,
     )
     assert isinstance(parsed, ChannelDecision)
     assert parsed.approval_id == approval
@@ -118,7 +124,7 @@ def test_a_button_reply_becomes_a_decision() -> None:
 
 
 def test_a_single_word_message_is_read_as_a_binding_code() -> None:
-    parsed = parse_reply(_message(text={"body": "abc123"}))
+    parsed = parse_reply(_message(text={"body": "abc123"}), phone_number_id=NUMBER)
     assert isinstance(parsed, ChannelLink)
     assert parsed.code == "abc123" and parsed.external_id == "4915100"
 
@@ -127,9 +133,9 @@ def test_a_delivery_receipt_is_not_an_event_we_care_about() -> None:
     """Meta sends status updates through the same webhook. Returning None has to
     be a normal outcome, not an error."""
     receipt = {"entry": [{"changes": [{"value": {"statuses": [{"status": "read"}]}}]}]}
-    assert parse_reply(receipt) is None
-    assert parse_reply({}) is None
-    assert parse_reply(_message(text={"body": "hallo wie geht es"})) is None
+    assert parse_reply(receipt, phone_number_id=NUMBER) is None
+    assert parse_reply({}, phone_number_id=NUMBER) is None
+    assert parse_reply(_message(text={"body": "hallo wie geht es"}), phone_number_id=NUMBER) is None
 
 
 def test_the_signature_is_checked_against_the_bytes_meta_sent() -> None:

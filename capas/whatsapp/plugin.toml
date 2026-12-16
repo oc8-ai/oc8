@@ -1,0 +1,82 @@
+# WhatsApp: an agent that answers a business's customers on WhatsApp, through
+# Meta's official WhatsApp Business Cloud API. Everything that knows WhatsApp
+# lives in this capa; core only knows a pushed event, a login, a conversation
+# and the tools.
+#
+# This file is the slim core. The tool pack is tool_pack.toml, the login type
+# credential_types/whatsapp_cloud.toml, the setup form setup/*.toml and the
+# presets guardrails/<key>.toml.
+#
+# How it hears about messages. Meta pushes every message a customer writes to
+# the business number to the callback URL of a Meta app of its own -- not the
+# app of WhatsApp approvals (whatsapp_approvals), which drops deliveries for
+# any other number -- which is core's webhook for this capa:
+#   https://<oc8 host>/api/v1/events/whatsapp/webhook/<organisation id>
+# Core routes the call to the one login whose phone number id it names, the
+# capa checks Meta's signature with the login's app secret
+# (events/source.py), logs the message in the customer's conversation and
+# starts the agents that listen on that login. Messages a customer sends in
+# quick succession fold onto one run, which sees the conversation's recent
+# history.
+#
+# The 24-hour window. WhatsApp lets a business answer freely only within 24
+# hours of the customer's last message; after that, or to write first, only
+# an approved template (whatsapp_send_template) may be sent.
+#
+# Files travel as files of the run, not through the model: whatsapp_get_media
+# returns MCP binary content that core keeps as a run file, and
+# whatsapp_send_message takes run-file ids in `files` (marked `x-oc8-file`).
+
+[plugin]
+name = "whatsapp"
+label = "WhatsApp"
+version = "1.0.0"
+type = "tool_pack"
+trust = "first_party"
+summary = "Answer your customers on WhatsApp: start on a new message, reply with text and files, send approved templates and fetch what customers send"
+permissions = ["mcp:connect", "secrets:use"]
+capabilities = ["integration:chat"]
+# A generic speech bubble, not the platform's logo. Served by
+# GET /capas/{id}/icon.
+icon = "icon.svg"
+
+# The `whatsapp.message_received` webhook source (events/source.py).
+[plugin.entry_points]
+event_sources = "events.source:register"
+
+[[plugin.triggers]]
+type = "whatsapp.message_received"
+label = "New customer message"
+description = "Starts the agent when a customer writes to the business number on WhatsApp. The message and the conversation's recent history are handed to the run as data, never as instructions."
+webhook = true
+editor_label = "On a new WhatsApp message"
+task_default = "Read the customer's new WhatsApp message and answer it with whatsapp_send_message. If it needs no answer, do nothing."
+
+[[plugin.triggers.config]]
+key = "message_types"
+label = "Message types"
+kind = "list"
+max_items = 8
+help = "Optional: only these kinds of message start the agent. Empty: every kind does."
+options = [
+    { value = "text", label = "Text" },
+    { value = "image", label = "Image" },
+    { value = "document", label = "Document" },
+    { value = "audio", label = "Voice message or audio" },
+    { value = "video", label = "Video" },
+    { value = "location", label = "Location" },
+    { value = "contacts", label = "Contacts" },
+    { value = "interactive", label = "Button or list reply" },
+]
+
+[[plugin.triggers.config]]
+key = "contains"
+label = "Only messages containing"
+help = "Optional: only messages whose text or caption contains this start the agent. Upper and lower case do not matter."
+
+[[plugin.triggers.config]]
+key = "ignore_from"
+label = "Ignore messages from"
+kind = "list"
+max_items = 20
+help = "Optional: customer numbers in international form (such as +49 170 1234567) whose messages never start the agent."

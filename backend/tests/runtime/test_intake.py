@@ -263,8 +263,12 @@ async def test_an_event_fire_is_never_folded_onto_a_working_run(
     try:
         async with app_session(tenant) as db:
             run1, _ = await enqueue_run(
-                db, tenant_id=tenant, agent_id=agent, context={},
-                source="event", coalesce_key="C4",
+                db,
+                tenant_id=tenant,
+                agent_id=agent,
+                context={},
+                source="event",
+                coalesce_key="C4",
             )
         run1_id = run1.id
         async with app_session(tenant) as db:
@@ -275,8 +279,12 @@ async def test_an_event_fire_is_never_folded_onto_a_working_run(
 
         async with app_session(tenant) as db:
             run2, pub2 = await enqueue_run(
-                db, tenant_id=tenant, agent_id=agent, context={},
-                source="event", coalesce_key="C4",
+                db,
+                tenant_id=tenant,
+                agent_id=agent,
+                context={},
+                source="event",
+                coalesce_key="C4",
             )
         assert pub2 is True
         assert run2.id != run1_id
@@ -517,3 +525,120 @@ async def test_enqueue_run_refuses_an_inactive_organisation(
             .all()
         )
         assert runs == []
+
+
+_CONVERSATION = "conversation:00000000-0000-0000-0000-000000000001:login:4915112345678"
+
+
+async def _enqueue(
+    app_session: AppSessionFactory, tenant: uuid.UUID, agent: uuid.UUID, key: str
+) -> tuple[m.AgentRun, bool]:
+    async with app_session(tenant) as db:
+        return await enqueue_run(
+            db,
+            tenant_id=tenant,
+            agent_id=agent,
+            context={"task": "answer the customer"},
+            source="webhook",
+            coalesce_key=key,
+        )
+
+
+async def _resume(app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID) -> None:
+    """Started, parked on an approval, queued again by the decision."""
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        repo = RunRepository(db)
+        for state in (RunState.RUNNING, RunState.WAITING_FOR_APPROVAL, RunState.QUEUED):
+            await repo.transition(run, state)
+
+
+async def test_a_conversation_message_is_not_folded_into_a_resumed_run(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The resumed run only finishes the call it was held on: the customer's
+    new message gets a run of its own (held behind it, `runtime.busy`)."""
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    agent = uuid.uuid4()
+    try:
+        held, _ = await _enqueue(app_session, tenant, agent, _CONVERSATION)
+        await _resume(app_session, tenant, held.id)
+        new, published = await _enqueue(app_session, tenant, agent, _CONVERSATION)
+        assert published is True
+        assert new.id != held.id
+        assert len(await _drain(queue)) == 2
+    finally:
+        await queue.close()
+    async with app_session(tenant) as db:
+        row = await db.get(m.AgentRun, held.id)
+        assert row is not None
+        assert row.coalesced_count == 0
+
+
+async def test_a_conversation_message_folds_into_a_run_not_yet_started(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    agent = uuid.uuid4()
+    try:
+        first, _ = await _enqueue(app_session, tenant, agent, _CONVERSATION)
+        again, published = await _enqueue(app_session, tenant, agent, _CONVERSATION)
+        assert (published, again.id, again.coalesced_count) == (False, first.id, 1)
+        assert len(await _drain(queue)) == 1
+    finally:
+        await queue.close()
+
+
+async def test_another_key_still_folds_into_a_resumed_run(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a conversation's key asks whether the run has started."""
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    agent = uuid.uuid4()
+    try:
+        held, _ = await _enqueue(app_session, tenant, agent, "trigger:abc")
+        await _resume(app_session, tenant, held.id)
+        again, published = await _enqueue(app_session, tenant, agent, "trigger:abc")
+        assert (published, again.id) == (False, held.id)
+    finally:
+        await queue.close()
+
+
+async def test_a_conversation_message_skips_a_run_an_executor_has_claimed(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In process, the executor holds its run locked with an uncommitted
+    RUNNING for the whole run: to anyone else it still reads queued and
+    unstarted. The message must not fold into it (nobody would read it) nor
+    wait on its lock: it gets a run of its own, at once."""
+    import asyncio
+
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    agent = uuid.uuid4()
+    try:
+        claimed, _ = await _enqueue(app_session, tenant, agent, _CONVERSATION)
+        async with app_session(tenant) as executor_db:
+            run = await executor_db.get(
+                m.AgentRun, claimed.id, with_for_update=True, populate_existing=True
+            )
+            assert run is not None
+            await RunRepository(executor_db).transition(run, RunState.RUNNING)
+            await executor_db.flush()
+
+            new, published = await asyncio.wait_for(
+                _enqueue(app_session, tenant, agent, _CONVERSATION), timeout=10
+            )
+            assert published is True
+            assert new.id != claimed.id
+        assert len(await _drain(queue)) == 2
+    finally:
+        await queue.close()
+    async with app_session(tenant) as db:
+        row = await db.get(m.AgentRun, claimed.id)
+        assert row is not None
+        assert row.coalesced_count == 0

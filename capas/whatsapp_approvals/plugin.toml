@@ -16,12 +16,20 @@
 # arrives like any typed message, and the reply goes back within the same
 # 24-hour window the member's own message opened.
 #
-# Two secrets, both in the tenant store (§12.3): the Cloud API access token and
-# the app secret Meta signs its webhooks with.
+# Three secrets, all in the tenant store (§12.3): the Cloud API access token
+# (`secret_ref` below, resolved as `bot_token`), the app secret Meta signs its
+# webhooks with, and the verify token Meta's webhook handshake must echo. The
+# last two are password fields of the setup form (setup/fields.toml), stored
+# under their own `secret_ref` and resolved by channels/registry.py into
+# `app_secret` and `verify_token`.
+#
+# Only deliveries for the configured `phone_number_id` are read: anything a
+# Meta app sends for another number (the customer number of the `whatsapp`
+# capa) is dropped.
 
 [plugin]
 name = "whatsapp_approvals"
-version = "1.2.0"
+version = "1.3.0"
 type = "approval_channel"
 trust = "first_party"
 summary = "Receive approvals on WhatsApp and chat with the Assistant by text and voice"

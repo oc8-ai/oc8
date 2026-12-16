@@ -1,0 +1,121 @@
+# The tool-pack half of the whatsapp capa. This file's TOP LEVEL *is* the
+# `tool_pack` table -- there is no `[plugin.tool_pack]` wrapper. Guardrail
+# presets live one file per key in guardrails/.
+#
+# The connection's name, `whatsapp`, is the capa's tool key: an agent is fixed
+# to one business number login under it, and the `whatsapp.message_received`
+# trigger listens on that same login (oc8.events.webhooks).
+
+[[connections]]
+key = "primary"
+name = "whatsapp"
+transport = "stdio"
+server_url = ""
+credential_type = "whatsapp_cloud"
+
+# env var name -> whatsapp_cloud field (mcp_bridge/client.py's *_ENV names say
+# the same; a test holds them together). The token travels as the login's own
+# secret ref and is resolved only when the bridge starts, on the control
+# plane. The app secret and the verify token are for the webhook; the bridge
+# reads none of them.
+[connections.credential_env_fields]
+WA_PHONE_NUMBER_ID = "phone_number_id"
+WA_WABA_ID = "waba_id"
+WA_ACCESS_TOKEN = "access_token"
+
+# Exactly the tools mcp_bridge serves (a test asserts it).
+[connections.scopes]
+read = ["whatsapp_get_media", "whatsapp_list_templates"]
+modify = [
+    "whatsapp_send_message", "whatsapp_send_template",
+    "whatsapp_react", "whatsapp_mark_read",
+]
+
+# `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
+# container mount (docker-compose.yml). httpx and the MCP SDK only, both of
+# which the backend already has.
+[connections.config]
+command = "python"
+args = ["-m", "mcp_bridge"]
+
+# These reach a customer. Core allows one per customer per task (focus_spec
+# below keys them by `to`). A long answer is split into several messages
+# inside ONE call, so it still counts once. A sent message or template cannot
+# be recalled; a reaction can be taken back, so it is outward only. Marking
+# a message read only shows the customer blue ticks.
+outward_tools = ["whatsapp_send_message", "whatsapp_send_template", "whatsapp_react"]
+irreversible_tools = ["whatsapp_send_message", "whatsapp_send_template"]
+destructive_tools = []
+# The message a run answers arrives in its task with the conversation's
+# history, so a reply needs no read first.
+read_before_write = false
+# Sent messages are logged in the customer's conversation by core
+# (`oc8.conversations`): the conversation key is the `to` argument, the text
+# logged is the message text -- or, for a template, the template's name.
+conversation_tools = { whatsapp_send_message = { key = "to", text = "text" }, whatsapp_send_template = { key = "to", text = "name" } }
+
+[connections.config.env]
+PYTHONPATH = "/app/capas/whatsapp"
+
+# Which record a call is about: the customer when it names one (every outward
+# tool does), else the message or the media.
+[connections.config.focus_spec]
+id_fields = ["to", "message_id", "media_id"]
+search_tools = ["whatsapp_list_templates"]
+
+[connections.config.focus_spec.labels]
+customer = "customer"
+message = "message"
+media = "media file"
+
+[connections.config.focus_spec.tool_entities]
+whatsapp_send_message = "customer"
+whatsapp_send_template = "customer"
+whatsapp_react = "customer"
+whatsapp_mark_read = "message"
+whatsapp_get_media = "media"
+
+# How calls read in a run's step timeline.
+
+[connections.tool_labels.whatsapp_send_message]
+verb = "Sent"
+object = "a WhatsApp message to +{to}"
+running = "Sending a WhatsApp message to +{to}"
+
+[connections.tool_labels.whatsapp_send_template]
+verb = "Sent"
+object = "the template {name} to +{to}"
+running = "Sending the template {name} to +{to}"
+
+[connections.tool_labels.whatsapp_react]
+verb = "Reacted"
+object = "to a message of +{to}"
+running = "Reacting to a message of +{to}"
+
+[connections.tool_labels.whatsapp_mark_read]
+verb = "Marked"
+object = "a WhatsApp message as read"
+running = "Marking a WhatsApp message as read"
+
+[connections.tool_labels.whatsapp_get_media]
+verb = "Fetched"
+object = "a file a customer sent"
+running = "Fetching a file a customer sent"
+
+[connections.tool_labels.whatsapp_list_templates]
+verb = "Listed"
+object = "message templates"
+running = "Listing message templates"
+
+# When a person gives an agent with this number the "Selbstständig" basic
+# setting, oc8 proposes this as a visible rule the person keeps or deletes
+# (core's `SelbststaendigSuggestion`). Selbstständig runs outward calls on its
+# own, which is what an agent answering customers should do; a template,
+# though, is how a business writes first or after the 24-hour window closed,
+# so it waits for a person. Approval, not never.
+[[connections.selbststaendig_suggestions]]
+key = "templates_with_approval"
+state = "approval"
+tools = ["whatsapp_send_template"]
+reason_en = "So the agent never writes to a customer first without a person approving it"
+reason_de = "Damit der Agent keinen Kunden ohne Freigabe einer Person von sich aus anschreibt"

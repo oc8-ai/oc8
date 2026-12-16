@@ -51,3 +51,13 @@ def test_wordpress_site_maps_onto_its_bridge() -> None:
         "WP_USERNAME": "username",
         "WP_APP_PASSWORD": "application_password",
     }
+
+
+def test_whatsapp_cloud_maps_onto_its_bridge() -> None:
+    whatsapp = _integration("whatsapp")
+    assert (whatsapp.label, whatsapp.kind) == ("WhatsApp", "credential")
+    assert whatsapp.credential_env_fields == {
+        "WA_PHONE_NUMBER_ID": "phone_number_id",
+        "WA_WABA_ID": "waba_id",
+        "WA_ACCESS_TOKEN": "access_token",
+    }

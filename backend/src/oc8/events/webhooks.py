@@ -48,6 +48,13 @@ capa's own check, in this order:
   a worker later. When taking an event in fails, its claim is released and
   the call answered 500, so the sender's retry delivers it.
 
+Some platforms (Meta) register a callback only after a `GET` on the same path
+answers their subscription check. A source that declares a
+`handshake(query, credential)` answers it (`handshake_challenge`): the same
+sender limit and lockout, the same 404 for an unknown organisation or capa --
+and for a source without a handshake -- the same organisation-only logins
+(at most `MAX_CANDIDATES`), and only an `echoable_challenge` is ever echoed.
+
 Process-wide registration, tenant-scoped use, the same split as
 `oc8.capas.contributions`: a source is only ever used for a tenant that has
 its capa enabled and whose manifest declares the event as a webhook.
@@ -59,6 +66,7 @@ import asyncio
 import hashlib
 import inspect
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -129,6 +137,15 @@ Parse = Callable[[bytes, dict[str, str]], "list[PolledEvent] | Awaitable[list[Po
 #: `(headers, body) -> str | None`, sync and quick: the routing value the call
 #: claims (unverified), None when it names none.
 Route = Callable[[Mapping[str, str], bytes], "str | None"]
+#: `(query, credential) -> str | None`, sync or async: the challenge to echo
+#: when the query string is a subscription check the login whose fields
+#: (secrets resolved) are `credential` agrees to, None otherwise.
+Handshake = Callable[[Mapping[str, str], Mapping[str, Any]], "str | Awaitable[str | None] | None"]
+
+#: The most of a handshake's challenge that is ever echoed, and what it may
+#: be made of (`echoable_challenge`).
+MAX_CHALLENGE_CHARS: Final = 128
+_CHALLENGE: Final = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_CHALLENGE_CHARS}}}")
 
 
 @dataclass(frozen=True)
@@ -151,6 +168,10 @@ class WebhookSource:
     #: anything. With both, only the login with that value is verified.
     routing_field: str = ""
     route: Route | None = None
+    #: Answers a platform's `GET` subscription check (Meta's `hub.*`) for one
+    #: of the organisation's logins (`handshake_challenge`); None: the source
+    #: has none, and such a check is not found.
+    handshake: Handshake | None = None
 
     @property
     def shared(self) -> bool:
@@ -199,6 +220,7 @@ def register_webhook_source(
     check: Callable[[dict[str, Any]], str | None] | None = None,
     routing_field: str = "",
     route: Route | None = None,
+    handshake: Handshake | None = None,
 ) -> None:
     if not source or not event_type:
         raise ValueError("a webhook source needs a source and an event type")
@@ -211,6 +233,7 @@ def register_webhook_source(
         check=check,
         routing_field=routing_field,
         route=route,
+        handshake=handshake,
     )
 
 
@@ -224,6 +247,7 @@ def make_source(
     check: Callable[[dict[str, Any]], str | None] | None = None,
     routing_field: str = "",
     route: Route | None = None,
+    handshake: Handshake | None = None,
 ) -> WebhookSource:
     """A checked `WebhookSource`: what `register_webhook_source` and
     `contrib.add_webhook_source` both build."""
@@ -239,7 +263,11 @@ def make_source(
         raise ValueError("a webhook source that routes needs both routing_field and route")
     if route is not None and not callable(route):
         raise ValueError("a webhook source's route must be callable")
-    return WebhookSource(verify, parse, credential_type, merge, match, check, routing_field, route)
+    if handshake is not None and not callable(handshake):
+        raise ValueError("a webhook source's handshake must be callable")
+    return WebhookSource(
+        verify, parse, credential_type, merge, match, check, routing_field, route, handshake
+    )
 
 
 def _sources_of(source: str) -> dict[str, WebhookSource]:
@@ -381,6 +409,13 @@ async def _locked(tenant_id: uuid.UUID) -> bool:
         await client.aclose()
 
 
+async def organisation_locked(tenant_id: uuid.UUID) -> bool:
+    """Whether the organisation is locked after too many failed
+    verifications (`record_failure`). For a path with nothing to route by --
+    an approval channel's handshake -- that alone refuses the call."""
+    return await _locked(tenant_id)
+
+
 def _route_of(source: WebhookSource, headers: Mapping[str, str], body: bytes) -> str | None:
     """The routing value the call claims for `source`, unverified; None when
     the source does not route or the call names none."""
@@ -509,17 +544,20 @@ async def _candidates(
     source: WebhookSource,
     headers: Mapping[str, str],
     body: bytes,
+    *,
+    routed: bool = True,
 ) -> _Candidates:
     """The organisation's own logins `source` may verify the call against,
-    narrowed by its routing value, at most `MAX_CANDIDATES`, their fields read
-    here (in the open session) so verifying needs no session."""
+    narrowed by its routing value (unless not `routed`: a handshake names
+    none), at most `MAX_CANDIDATES`, their fields read here (in the open
+    session) so verifying needs no session."""
     from oc8.events.sources import _credential_fields
 
     stmt = select(m.Credential.id).where(
         m.Credential.credential_type == source.credential_type,
         m.Credential.owner_member_id.is_(None),
     )
-    if source.routing_field:
+    if routed and source.routing_field:
         value = _route_of(source, headers, body)
         if value is None:
             return _Candidates(spec, source, ())
@@ -617,6 +655,78 @@ async def accept(
         await record_failure(tenant_id)
         raise WebhookUnverified
     return Delivery(tenant_id=tenant_id, capa=capa, body=body, verified=tuple(verified))
+
+
+def echoable_challenge(value: object) -> str | None:
+    """`value` when it may be echoed as a handshake's answer -- 1 to
+    `MAX_CHALLENGE_CHARS` of `[A-Za-z0-9_-]`, so the answer can carry no markup
+    and nothing the sender did not choose to be harmless -- else None."""
+    return value if isinstance(value, str) and _CHALLENGE.fullmatch(value) else None
+
+
+async def ask_handshake(fn: Callable[..., Any], *args: Any) -> str | None:
+    """A capa's or channel's handshake answer, failing closed like
+    `_verifies`: an error, a timeout or anything but an echoable challenge
+    (`echoable_challenge`) is None. What it raised is logged by class only."""
+    try:
+        answer = await _call(fn, *args)
+    except Exception as exc:
+        logger.warning("a webhook handshake failed (%s); refusing it", type(exc).__name__)
+        return None
+    return echoable_challenge(answer)
+
+
+async def handshake_challenge(capa: str, tenant_id: uuid.UUID, query: Mapping[str, str]) -> str:
+    """The challenge to answer a platform's `GET` subscription check on
+    `capa`'s webhook path with (Meta's `hub.mode`/`hub.verify_token`/
+    `hub.challenge`).
+
+    The organisation and its enabled capa are resolved as in `accept`; then
+    each webhook source of the capa that has a `handshake` is asked with the
+    organisation's own logins of its type (never a person's, at most
+    `MAX_CANDIDATES`, oldest first -- a check names no routing value), and the
+    first echoable challenge wins. Raises `WebhookNotFound` (also when no
+    source has a handshake), `WebhookUnavailable`, or `WebhookUnverified` when
+    no login agrees -- which counts as a failed verification
+    (`record_failure`)."""
+    from oc8.events.sources import polled_event_spec
+    from oc8.tenants.activity import tenant_may_run
+
+    if not await _tenant_known(tenant_id) or not await tenant_may_run(tenant_id):
+        raise WebhookNotFound
+    async with tenant_session(tenant_id) as db:
+        declared = await _declared_webhook_events(db, capa)
+        if not declared:
+            raise WebhookNotFound
+        found: list[_Candidates] = []
+        missing = False
+        for event_type in declared:
+            spec = await polled_event_spec(db, capa, event_type)
+            if spec is None or not spec.webhook:
+                continue
+            if not isinstance(spec.registered, WebhookSource):
+                missing = True
+                continue
+            if spec.registered.handshake is None:
+                continue
+            found.append(
+                await _candidates(db, tenant_id, spec, spec.registered, {}, b"", routed=False)
+            )
+        if not found:
+            if missing:
+                raise WebhookUnavailable
+            raise WebhookNotFound
+    # The session is closed, as in `accept`.
+    asked = dict(query)
+    for candidates in found:
+        handshake = candidates.source.handshake
+        assert handshake is not None
+        for _credential_id, fields in candidates.logins:
+            answer = await ask_handshake(handshake, dict(asked), dict(fields))
+            if answer is not None:
+                return answer
+    await record_failure(tenant_id)
+    raise WebhookUnverified
 
 
 async def routing_fields_for(
@@ -851,7 +961,16 @@ async def _dispatch(
             await _record_skips(tenant_id, route.skipped, key)
         if route.chosen is None:
             continue
-        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is Fired.STARTED:
+        fired = await _fire(
+            tenant_id,
+            route.chosen,
+            key,
+            event,
+            label,
+            screen=False,
+            conversation_login_id=verified.credential_id if event.conversation else None,
+        )
+        if fired is Fired.STARTED:
             started += 1
     return started
 
@@ -896,6 +1015,27 @@ async def _events_of(
     return events[:MAX_EVENTS_PER_CALL]
 
 
+async def _log_inbound(tenant_id: uuid.UUID, verified: Verified, event: PolledEvent) -> None:
+    """A message of a conversation goes into the conversation log before it
+    is dispatched, committed on its own: it stays logged when the dispatch
+    fails, and the sender's retry finds it there (idempotent on its
+    `external_id`). Logged whether or not a trigger wants it, so a later run
+    sees the whole conversation."""
+    if event.conversation is None:
+        return
+    from oc8.conversations.log import record
+
+    async with tenant_session(tenant_id) as db:
+        await record(
+            db,
+            tenant_id=tenant_id,
+            source=verified.spec.source,
+            login_id=verified.credential_id,
+            ref=event.conversation,
+            direction="in",
+        )
+
+
 async def deliver(delivery: Delivery) -> int:
     """Take the verified call's events in before it is answered: parse them,
     claim each one not seen before, and queue its runs (committed; a worker
@@ -913,6 +1053,7 @@ async def deliver(delivery: Delivery) -> int:
             if not await _claim(key):
                 continue
             try:
+                await _log_inbound(delivery.tenant_id, verified, event)
                 started += await _dispatch(delivery.tenant_id, verified, event, deadline=deadline)
             except Exception as exc:
                 await _release(key)

@@ -1,0 +1,20 @@
+# Operator setup form, interpreted generically by core. The number lives
+# entirely in the shared credentials store (one login = one business number
+# and its Meta app); this form only chooses it.
+title = "Set up WhatsApp"
+description = "Connect a business number through Meta's WhatsApp Business Cloud API. Use a separate Meta app for it, not the one WhatsApp approvals uses: a Meta app has one webhook. 1. In Meta for Developers create an app of type Business and add the WhatsApp product; add the business number under WhatsApp → API Setup. 2. In Meta Business Settings create a system user, give it the app and the WhatsApp Business Account, and generate a permanent token with the whatsapp_business_messaging and whatsapp_business_management permissions. 3. Save the phone number ID, the WhatsApp Business Account ID, the token, the app secret (App settings → Basic) and a verify token you make up as a login here. 4. Under WhatsApp → Configuration set the callback URL to https://<oc8 host>/api/v1/events/whatsapp/webhook/<organisation id> with the same verify token, and subscribe to the messages field. Customers' messages then start the agents that use this number."
+submit_label = "Save & test"
+
+[[fields]]
+key = "department"
+label = "Department"
+kind = "department"
+required = false
+help = "The chosen number is enabled for this department; leave it empty to enable it for all departments."
+
+[[fields]]
+key = "account"
+label = "Business number"
+kind = "credential"
+credential_type = "whatsapp_cloud"
+help = "The login is only chosen here, never copied: its values are read from the login each time the tools start, so replacing the token takes effect everywhere."

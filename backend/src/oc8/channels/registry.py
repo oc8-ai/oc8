@@ -106,6 +106,21 @@ async def channels_for_tenant(
     return built
 
 
+def _password_field_refs(manifest: dict[str, Any]) -> dict[str, str]:
+    """Setup field key -> the `secret_ref` it is stored under, for every
+    `kind = "password"` field of the manifest's setup that names one."""
+    setup = manifest.get("setup")
+    fields = setup.get("fields") if isinstance(setup, dict) else None
+    refs: dict[str, str] = {}
+    for field in fields if isinstance(fields, list) else []:
+        if not isinstance(field, dict) or field.get("kind") != "password":
+            continue
+        key, ref = field.get("key"), field.get("secret_ref")
+        if isinstance(key, str) and key and isinstance(ref, str) and ref:
+            refs[key] = ref
+    return refs
+
+
 async def _resolved_config(
     db: AsyncSession,
     *,
@@ -124,20 +139,35 @@ async def _resolved_config(
     (§13, CapaInstallation.config) -- wins over the manifest's own static
     `[plugin.config]`: the manifest is one shared file on disk, the wizard is
     what makes a value like a WhatsApp phone number different per tenant.
+
+    A further secret is a `kind = "password"` setup field that names its
+    `secret_ref` (WhatsApp's `app_secret`, `verify_token`): the setup form
+    stores it there (`api.v1.capas.configure_plugin`) and it is resolved here
+    into config `<field key>` -- one declaration, read from the stored
+    manifest only, so a value a tenant saved can never point it elsewhere.
+    One not set yet is left absent; the plugin decides what that means.
     """
+    from oc8.secrets.service import SecretNotFound, resolve_secret
+
     manifest_config = manifest.get("config")
-    raw = {
-        **(manifest_config if isinstance(manifest_config, dict) else {}),
-        **installation_config,
-    }
+    shipped = manifest_config if isinstance(manifest_config, dict) else {}
+    raw = {**shipped, **installation_config}
     config: dict[str, str] = {str(k): str(v) for k, v in raw.items() if v is not None}
+    for key, named_ref in _password_field_refs(manifest).items():
+        config.pop(key, None)
+        try:
+            config[key] = await resolve_secret(db, tenant_id=tenant_id, ref=named_ref)
+        except SecretNotFound:
+            pass
+        except Exception:
+            logger.warning(
+                "secret %r for an approval channel did not resolve", named_ref, exc_info=True
+            )
 
     ref = config.pop(SECRET_REF, "")
     if not ref:
         return config
     try:
-        from oc8.secrets.service import resolve_secret
-
         config["bot_token"] = await resolve_secret(db, tenant_id=tenant_id, ref=ref)
     except Exception:
         # Left absent rather than empty: the factory refuses to build a channel

@@ -203,7 +203,8 @@ async def test_a_strangers_voice_note_is_never_fetched(
 
 def _text(body: str, *, sender: str = SENDER) -> dict[str, Any]:
     message = {"from": sender, "id": "wamid.t", "type": "text", "text": {"body": body}}
-    return {"entry": [{"changes": [{"value": {"messages": [message]}}]}]}
+    value = {"metadata": {"phone_number_id": "106540352242922"}, "messages": [message]}
+    return {"entry": [{"changes": [{"value": value}]}]}
 
 
 async def test_a_linked_members_one_word_reaches_the_assistant(

@@ -1,0 +1,49 @@
+# One WhatsApp business number on Meta's Cloud API, with the Meta app whose
+# webhook delivers its customers' messages. Not the `whatsapp_api` type of
+# whatsapp_approvals: credential type names are one namespace, and this login
+# carries the webhook's own secrets as well. Each organisation keeps its own.
+#
+# `phone_number_id` is the routing field of the webhook (events/source.py): a
+# delivery names the number it is for, and core verifies only the login with
+# that id. It is unique among an organisation's logins of this type.
+#
+# The access token reaches the bridge as WA_ACCESS_TOKEN (tool_pack.toml's
+# credential_env_fields). The app secret and the verify token are what the
+# webhook checks, in the core process; the bridge has no use for them.
+name = "whatsapp_cloud"
+display_name = "WhatsApp business number"
+validate_entry_point = "credential:validate_whatsapp_cloud"
+
+[[fields]]
+key = "phone_number_id"
+label = "Phone number ID"
+kind = "text"
+required = true
+placeholder = "106540352242922"
+help = "Meta's id for the business number (not the number itself): Meta app → WhatsApp → API Setup."
+
+[[fields]]
+key = "waba_id"
+label = "WhatsApp Business Account ID"
+kind = "text"
+required = true
+placeholder = "102290129340398"
+help = "Meta app → WhatsApp → API Setup. The message templates are read from this account."
+
+[[fields]]
+key = "access_token"
+label = "Access token"
+kind = "password"
+help = "A permanent token of a system user (Meta Business Settings → System users) with the whatsapp_business_messaging and whatsapp_business_management permissions. Anyone with it can write as your business: paste it only here."
+
+[[fields]]
+key = "app_secret"
+label = "App secret"
+kind = "password"
+help = "Meta app → App settings → Basic → App secret. Meta signs every webhook call with it; without it no customer message is accepted."
+
+[[fields]]
+key = "verify_token"
+label = "Webhook verify token"
+kind = "password"
+help = "Make up a long random string (a password generator works) and enter the same value as the verify token in Meta app → WhatsApp → Configuration, with the callback URL https://<oc8 host>/api/v1/events/whatsapp/webhook/<organisation id>."

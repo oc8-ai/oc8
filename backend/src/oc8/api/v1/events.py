@@ -5,7 +5,9 @@
 source (`oc8.events.webhooks`): like `/channels/{channel}/webhook/{tenant_id}`
 it is called by that system, not by a user, so it carries no oc8 token and
 the capa's own signature check is its whole authentication. The tenant is in
-the path so nothing here reads across organisations.
+the path so nothing here reads across organisations. A `GET` on the same path
+is the platform's subscription check (Meta's verification handshake),
+answered only by a source that declares a handshake.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from oc8.api.deps import client_address, unguarded
@@ -130,3 +133,41 @@ async def ingest_pushed(capa: str, tenant_id: uuid.UUID, request: Request) -> Pu
             status.HTTP_500_INTERNAL_SERVER_ERROR, "not taken in, try again"
         ) from None
     return PushedAck()
+
+
+@router.get(
+    "/events/{capa}/webhook/{tenant_id}",
+    response_class=PlainTextResponse,
+    dependencies=[
+        Depends(
+            unguarded(
+                "a platform's subscription check, answered only when the capa's handshake "
+                "accepts it for one of the organisation's logins, not by an operator role"
+            )
+        )
+    ],
+)
+async def handshake_pushed(capa: str, tenant_id: uuid.UUID, request: Request) -> PlainTextResponse:
+    """Meta's verification handshake for a capa's webhook source
+    (`webhooks.handshake_challenge`): `200 text/plain` with the challenge,
+    else the same 404 for every refusal -- an unknown organisation or capa, a
+    source without a handshake, a wrong token, a challenge not fit to echo.
+
+    Held to the same per-address limit as the POST, and, while the
+    organisation is locked out, refused like any call its sources cannot
+    route (a check carries no routing value)."""
+    sender = client_address(request)
+    if not await webhooks.within_sender_rate(tenant_id, sender):
+        raise _too_many()
+    if await webhooks.refused_by_lockout(capa, tenant_id, request.headers, b""):
+        raise _too_many()
+    try:
+        challenge = await webhooks.handshake_challenge(capa, tenant_id, dict(request.query_params))
+    except webhooks.WebhookUnavailable:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "try again later") from None
+    except webhooks.WebhookNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+    except webhooks.WebhookUnverified:
+        logger.warning("refused a %s webhook handshake for %s", capa, tenant_id)
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+    return PlainTextResponse(challenge)

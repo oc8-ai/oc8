@@ -1,0 +1,20 @@
+# Like "Answer on its own", but the agent can never send a template: it only
+# ever answers a customer who wrote within the last 24 hours, and never
+# writes first.
+kind = "preset"
+connection = "primary"
+key = "no_templates"
+label = "Answer on its own, never templates"
+summary = "Answers customers on its own within 24 hours of their last message: replies, reactions and read receipts, up to 500 messages a day per agent. It can never send a template, so it never writes to a customer first."
+recommended = false
+read = true
+modify = true
+approval_actions = []
+approval_eur = ""
+only = [
+    "whatsapp_get_media", "whatsapp_list_templates",
+    "whatsapp_send_message", "whatsapp_react", "whatsapp_mark_read",
+]
+limits = [
+    { tools = ["whatsapp_send_message"], max = 500, per = "day" },
+]

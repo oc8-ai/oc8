@@ -354,3 +354,30 @@ def test_a_zero_threshold_survives_the_empty_string_normalisation() -> None:
     mf = parse_manifest(_tool_pack_manifest(conn))
     assert mf.tool_pack is not None
     assert mf.tool_pack.connections[0].guardrail_presets[0].approval_eur == 0
+
+
+def test_conversation_tools_parse_into_their_argument_names() -> None:
+    config = {"conversation_tools": {"svc_publish": {"key": "to", "text": "body"}}}
+    mf = parse_manifest(_tool_pack_manifest(_connection(scopes=_SCOPES, config=config)))
+    assert mf.tool_pack is not None
+    spec = mf.tool_pack.connections[0].conversation_tools["svc_publish"]
+    assert (spec.key, spec.text) == ("to", "body")
+
+
+def test_a_connection_without_conversation_tools_declares_none() -> None:
+    mf = parse_manifest(_tool_pack_manifest(_connection(scopes=_SCOPES)))
+    assert mf.tool_pack is not None
+    assert mf.tool_pack.connections[0].conversation_tools == {}
+
+
+def test_conversation_tools_must_be_served_tools() -> None:
+    config = {"conversation_tools": {"svc_ghost": {"key": "to", "text": "body"}}}
+    with pytest.raises(ManifestError) as exc:
+        parse_manifest(_tool_pack_manifest(_connection(scopes=_SCOPES, config=config)))
+    assert "svc_ghost" in str(exc.value)
+
+
+def test_a_conversation_tool_needs_both_argument_names() -> None:
+    config = {"conversation_tools": {"svc_publish": {"key": "to"}}}
+    with pytest.raises(ManifestError):
+        parse_manifest(_tool_pack_manifest(_connection(scopes=_SCOPES, config=config)))

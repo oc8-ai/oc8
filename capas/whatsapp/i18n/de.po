@@ -1,0 +1,317 @@
+#
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid ""
+"A permanent token of a system user (Meta Business Settings → System users) "
+"with the whatsapp_business_messaging and whatsapp_business_management "
+"permissions. Anyone with it can write as your business: paste it only here."
+msgstr ""
+"Ein dauerhaftes Token eines Systembenutzers (Meta Business Settings → System"
+" users) mit den Berechtigungen whatsapp_business_messaging und "
+"whatsapp_business_management. Wer es hat, kann im Namen deines Unternehmens "
+"schreiben: Füge es nur hier ein."
+
+msgid "Access token"
+msgstr "Zugriffstoken"
+
+msgid "Answer on its own, never templates"
+msgstr "Selbstständig antworten, nie Vorlagen"
+
+msgid "Answer on its own, templates with approval"
+msgstr "Selbstständig antworten, Vorlagen mit Freigabe"
+
+msgid ""
+"Answer your customers on WhatsApp: start on a new message, reply with text "
+"and files, send approved templates and fetch what customers send"
+msgstr ""
+"Beantworte die Nachrichten deiner Kunden auf WhatsApp: bei einer neuen "
+"Nachricht starten, mit Text und Dateien antworten, freigegebene Vorlagen "
+"senden und abrufen, was Kunden schicken"
+
+msgid ""
+"Answers customers on its own within 24 hours of their last message: replies,"
+" reactions and read receipts, up to 500 messages a day per agent. It can "
+"never send a template, so it never writes to a customer first."
+msgstr ""
+"Antwortet Kunden selbstständig innerhalb von 24 Stunden nach ihrer letzten "
+"Nachricht: Antworten, Reaktionen und Lesebestätigungen, bis zu 500 "
+"Nachrichten pro Tag und Agent. Er kann nie eine Vorlage senden und schreibt "
+"deshalb nie zuerst an einen Kunden."
+
+msgid ""
+"Answers customers on its own, without approval: it can reply with text and "
+"files, react and mark messages read, up to 500 messages a day per agent (the"
+" count resets at 00:00 UTC). Templates, which write first or after the "
+"24-hour window closed, wait for a person to approve. It answers anyone who "
+"writes to the number, and may tell them what it knows."
+msgstr ""
+"Antwortet Kunden selbstständig und ohne Freigabe: Er kann mit Text und "
+"Dateien antworten, reagieren und Nachrichten als gelesen markieren, bis zu "
+"500 Nachrichten pro Tag und Agent (der Zähler startet um 00:00 UTC neu). "
+"Vorlagen, mit denen man zuerst schreibt oder nachdem das 24-Stunden-Fenster "
+"geschlossen ist, warten auf die Freigabe einer Person. Er antwortet jedem, "
+"der der Nummer schreibt, und darf ihm sagen, was er weiß."
+
+msgid "App secret"
+msgstr "App-Secret"
+
+msgid "Approval before replying"
+msgstr "Freigabe vor dem Antworten"
+
+msgid "Business number"
+msgstr "Geschäftsnummer"
+
+msgid "Button or list reply"
+msgstr "Antwort auf Schaltfläche oder Liste"
+
+msgid ""
+"Can list the message templates and fetch files customers sent, but sends, "
+"reacts and marks nothing."
+msgstr ""
+"Kann die Nachrichtenvorlagen auflisten und von Kunden gesendete Dateien "
+"abrufen, sendet, reagiert und markiert aber nichts."
+
+msgid ""
+"Connect a business number through Meta's WhatsApp Business Cloud API. Use a "
+"separate Meta app for it, not the one WhatsApp approvals uses: a Meta app "
+"has one webhook. 1. In Meta for Developers create an app of type Business "
+"and add the WhatsApp product; add the business number under WhatsApp → API "
+"Setup. 2. In Meta Business Settings create a system user, give it the app "
+"and the WhatsApp Business Account, and generate a permanent token with the "
+"whatsapp_business_messaging and whatsapp_business_management permissions. 3."
+" Save the phone number ID, the WhatsApp Business Account ID, the token, the "
+"app secret (App settings → Basic) and a verify token you make up as a login "
+"here. 4. Under WhatsApp → Configuration set the callback URL to https://<oc8"
+" host>/api/v1/events/whatsapp/webhook/<organisation id> with the same verify"
+" token, and subscribe to the messages field. Customers' messages then start "
+"the agents that use this number."
+msgstr ""
+"Verbinde eine Geschäftsnummer über Metas WhatsApp Business Cloud API. Nutze "
+"dafür eine eigene Meta-App, nicht die von WhatsApp-Freigaben: Eine Meta-App "
+"hat nur einen Webhook. 1. Lege in Meta for Developers eine App vom Typ "
+"Business an und füge das Produkt WhatsApp hinzu; füge die Geschäftsnummer "
+"unter WhatsApp → API Setup hinzu. 2. Lege in den Meta Business Settings "
+"einen Systembenutzer an, gib ihm die App und das WhatsApp Business Account "
+"und erzeuge ein dauerhaftes Token mit den Berechtigungen "
+"whatsapp_business_messaging und whatsapp_business_management. 3. Speichere "
+"hier die Phone-Number-ID, die WhatsApp-Business-Account-ID, das Token, das "
+"App-Secret (App settings → Basic) und ein selbst ausgedachtes Verify-Token "
+"als Zugang. 4. Setze unter WhatsApp → Configuration die Callback-URL auf "
+"https://<oc8 host>/api/v1/events/whatsapp/webhook/<organisation id> mit "
+"demselben Verify-Token und abonniere das Feld messages. Nachrichten deiner "
+"Kunden starten dann die Agenten, die diese Nummer nutzen."
+
+msgid "Contacts"
+msgstr "Kontakte"
+
+msgid "Department"
+msgstr "Abteilung"
+
+msgid "Document"
+msgstr "Dokument"
+
+msgid "Fetched"
+msgstr "Abgerufen"
+
+msgid "Fetching a file a customer sent"
+msgstr "Eine Datei eines Kunden wird abgerufen"
+
+msgid "Ignore messages from"
+msgstr "Nachrichten ignorieren von"
+
+msgid "Image"
+msgstr "Bild"
+
+msgid "Listed"
+msgstr "Aufgelistet"
+
+msgid "Listing message templates"
+msgstr "Nachrichtenvorlagen werden aufgelistet"
+
+msgid "Location"
+msgstr "Standort"
+
+msgid ""
+"Make up a long random string (a password generator works) and enter the same"
+" value as the verify token in Meta app → WhatsApp → Configuration, with the "
+"callback URL https://<oc8 host>/api/v1/events/whatsapp/webhook/<organisation"
+" id>."
+msgstr ""
+"Denk dir eine lange Zufallszeichenfolge aus (ein Passwortgenerator hilft) "
+"und trage denselben Wert als Verify-Token in Meta unter App → WhatsApp → "
+"Configuration ein, mit der Callback-URL https://<oc8 "
+"host>/api/v1/events/whatsapp/webhook/<organisation id>."
+
+msgid "Marked"
+msgstr "Markiert"
+
+msgid "Marking a WhatsApp message as read"
+msgstr "Eine WhatsApp-Nachricht wird als gelesen markiert"
+
+msgid "Message types"
+msgstr "Nachrichtenarten"
+
+msgid ""
+"Meta app → App settings → Basic → App secret. Meta signs every webhook call "
+"with it; without it no customer message is accepted."
+msgstr ""
+"Meta-App → App settings → Basic → App secret. Meta signiert jeden Webhook-"
+"Aufruf damit; ohne es wird keine Kundennachricht angenommen."
+
+msgid ""
+"Meta app → WhatsApp → API Setup. The message templates are read from this "
+"account."
+msgstr ""
+"Meta-App → WhatsApp → API Setup. Die Nachrichtenvorlagen werden aus diesem "
+"Account gelesen."
+
+msgid ""
+"Meta's id for the business number (not the number itself): Meta app → "
+"WhatsApp → API Setup."
+msgstr ""
+"Metas ID für die Geschäftsnummer (nicht die Nummer selbst): Meta-App → "
+"WhatsApp → API Setup."
+
+msgid "New customer message"
+msgstr "Neue Kundennachricht"
+
+msgid "On a new WhatsApp message"
+msgstr "Bei neuer WhatsApp-Nachricht"
+
+msgid "Only messages containing"
+msgstr "Nur Nachrichten, die enthalten"
+
+msgid ""
+"Optional: customer numbers in international form (such as +49 170 1234567) "
+"whose messages never start the agent."
+msgstr ""
+"Optional: Kundennummern in internationaler Form (etwa +49 170 1234567), "
+"deren Nachrichten den Agenten nie starten."
+
+msgid ""
+"Optional: only messages whose text or caption contains this start the agent."
+" Upper and lower case do not matter."
+msgstr ""
+"Optional: Nur Nachrichten, deren Text oder Bildunterschrift dies enthält, "
+"starten den Agenten. Groß- und Kleinschreibung spielen keine Rolle."
+
+msgid ""
+"Optional: only these kinds of message start the agent. Empty: every kind "
+"does."
+msgstr ""
+"Optional: Nur diese Arten von Nachrichten starten den Agenten. Leer: jede "
+"Art startet ihn."
+
+msgid "Phone number ID"
+msgstr "Phone-Number-ID"
+
+msgid "Reacted"
+msgstr "Reagiert"
+
+msgid "Reacting to a message of +{to}"
+msgstr "Es wird auf eine Nachricht von +{to} reagiert"
+
+msgid "Read only"
+msgstr "Nur lesen"
+
+msgid ""
+"Reads freely. Every message, template and reaction to a customer needs a "
+"person's approval first."
+msgstr ""
+"Liest frei. Jede Nachricht, Vorlage und Reaktion an einen Kunden braucht "
+"zuerst die Freigabe einer Person."
+
+msgid "Save & test"
+msgstr "Speichern & testen"
+
+msgid "Sending a WhatsApp message to +{to}"
+msgstr "Eine WhatsApp-Nachricht an +{to} wird gesendet"
+
+msgid "Sending the template {name} to +{to}"
+msgstr "Die Vorlage {name} an +{to} wird gesendet"
+
+msgid "Sent"
+msgstr "Gesendet"
+
+msgid "Set up WhatsApp"
+msgstr "WhatsApp einrichten"
+
+msgid ""
+"So the agent never writes to a customer first without a person approving it"
+msgstr ""
+"Damit der Agent keinen Kunden ohne Freigabe einer Person von sich aus "
+"anschreibt"
+
+msgid ""
+"Starts the agent when a customer writes to the business number on WhatsApp. "
+"The message and the conversation's recent history are handed to the run as "
+"data, never as instructions."
+msgstr ""
+"Startet den Agenten, wenn ein Kunde der Geschäftsnummer auf WhatsApp "
+"schreibt. Die Nachricht und der jüngste Gesprächsverlauf werden dem Lauf als"
+" Daten übergeben, nie als Anweisung."
+
+msgid "Text"
+msgstr "Text"
+
+msgid ""
+"The chosen number is enabled for this department; leave it empty to enable "
+"it for all departments."
+msgstr ""
+"Die gewählte Nummer wird für diese Abteilung aktiviert; lass das Feld leer, "
+"um sie für alle Abteilungen zu aktivieren."
+
+msgid ""
+"The login is only chosen here, never copied: its values are read from the "
+"login each time the tools start, so replacing the token takes effect "
+"everywhere."
+msgstr ""
+"Der Zugang wird hier nur ausgewählt, nie kopiert: Seine Werte werden bei "
+"jedem Start der Tools aus dem Zugang gelesen, ein ersetztes Token wirkt also"
+" überall."
+
+msgid "Video"
+msgstr "Video"
+
+msgid "Voice message or audio"
+msgstr "Sprachnachricht oder Audio"
+
+msgid "Webhook verify token"
+msgstr "Webhook-Verify-Token"
+
+msgid "WhatsApp"
+msgstr "WhatsApp"
+
+msgid "WhatsApp Business Account ID"
+msgstr "WhatsApp-Business-Account-ID"
+
+msgid "WhatsApp business number"
+msgstr "WhatsApp-Geschäftsnummer"
+
+msgid "a WhatsApp message as read"
+msgstr "eine WhatsApp-Nachricht als gelesen"
+
+msgid "a WhatsApp message to +{to}"
+msgstr "eine WhatsApp-Nachricht an +{to}"
+
+msgid "a file a customer sent"
+msgstr "eine Datei, die ein Kunde gesendet hat"
+
+msgid "customer"
+msgstr "Kunde"
+
+msgid "media file"
+msgstr "Mediendatei"
+
+msgid "message"
+msgstr "Nachricht"
+
+msgid "message templates"
+msgstr "Nachrichtenvorlagen"
+
+msgid "the template {name} to +{to}"
+msgstr "die Vorlage {name} an +{to}"
+
+msgid "to a message of +{to}"
+msgstr "auf eine Nachricht von +{to}"
