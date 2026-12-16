@@ -184,3 +184,69 @@ async def test_bad_post_type_is_refused(fake_wordpress: Callable[[Any], Any], ba
     with pytest.raises(client.WordPressError, match="post_type"):
         await content.wordpress_get_post({"post_type": bad, "id": 1})
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["wordpress_create_post", "wordpress_update_post"])
+async def test_write_tools_refuse_future_and_publish(
+    fake_wordpress: Callable[[Any], Any], tool: str
+) -> None:
+    fake = fake_wordpress(client)
+    handler = content.CALL_HANDLERS[tool]
+    with pytest.raises(client.WordPressError, match="wordpress_publish_post"):
+        await handler({"id": 5, "title": "t", "status": "future", "date": "2001-01-01T00:00:00"})
+    with pytest.raises(client.WordPressError, match="wordpress_publish_post"):
+        await handler({"id": 5, "title": "t", "status": "publish"})
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_update_published_post_refuses_bad_statuses(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    for status in ("publish", "future", "trash"):
+        with pytest.raises(client.WordPressError):
+            await content.wordpress_update_published_post({"id": 5, "status": status})
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_update_post_refuses_a_scheduled_target(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/posts/5", _post(5, "future"))
+    with pytest.raises(client.WordPressError, match="wordpress_update_published_post"):
+        await content.wordpress_update_post({"id": 5, "date": "2001-01-01T00:00:00"})
+    assert [m for m, _, _ in fake.calls] == ["GET"]
+
+
+@pytest.mark.asyncio
+async def test_update_published_post_accepts_a_scheduled_target(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/posts/5", _post(5, "future"))
+    fake.on("POST", "/wp/v2/posts/5", _post(5, "future"))
+    await content.wordpress_update_published_post({"id": 5, "title": "new"})
+    assert fake.call("POST", "/wp/v2/posts/5")["json"] == {"title": "new"}
+
+
+@pytest.mark.asyncio
+async def test_update_published_post_can_unpublish(fake_wordpress: Callable[[Any], Any]) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/posts/5", _post(5, "publish"))
+    fake.on("POST", "/wp/v2/posts/5", _post(5, "draft"))
+    await content.wordpress_update_published_post({"id": 5, "status": "draft"})
+    assert fake.call("POST", "/wp/v2/posts/5")["json"] == {"status": "draft"}
+
+
+@pytest.mark.asyncio
+async def test_publish_post_naive_near_date_is_not_called_future(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("POST", "/wp/v2/posts/5", _post(5, "publish"))
+    await content.wordpress_publish_post({"id": 5, "date": "2001-01-01T09:00:00"})
+    assert fake.calls[-1][2]["json"] == {"status": "publish", "date": "2001-01-01T09:00:00"}

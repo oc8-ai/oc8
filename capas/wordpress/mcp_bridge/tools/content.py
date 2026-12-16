@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from mcp.types import Tool
@@ -12,7 +12,9 @@ from mcp.types import Tool
 from .. import client, shaping
 
 _POST_TYPE = re.compile(r"^[a-z0-9_-]+$")
-_DRAFT_STATUSES = ("draft", "pending", "private", "future")
+_DRAFT_STATUSES = ("draft", "pending", "private")
+#: statuses of an approved publication: live, or scheduled to go live
+_APPROVED = ("publish", "future")
 _LIST_STATUSES = ("publish", "future", "draft", "pending", "private", "trash", "any")
 _DEFAULT_PER_PAGE = 20
 _MAX_PER_PAGE = 100
@@ -68,13 +70,17 @@ def _write_body(args: Mapping[str, Any]) -> dict[str, Any]:
             "This tool never publishes. Save a draft, then publish it with wordpress_publish_post.",
             code="publish_refused",
         )
+    if status == "future":
+        raise client.WordPressError(
+            "This tool never schedules. Schedule a post with wordpress_publish_post and a "
+            "future date.",
+            code="schedule_refused",
+        )
     if status is not None and status not in _DRAFT_STATUSES:
         raise client.WordPressError(
             f"status must be one of {', '.join(_DRAFT_STATUSES)} (got {status!r}).",
             code="bad_status",
         )
-    if status == "future" and not body.get("date"):
-        raise client.WordPressError("status 'future' needs a date.", code="date_required")
     return body
 
 
@@ -142,9 +148,10 @@ async def _update(args: Mapping[str, Any]) -> dict[str, Any]:
 async def wordpress_update_post(args: Mapping[str, Any]) -> dict[str, Any]:
     post_type, post_id = _post_type(args), _post_id(args)
     _write_body(args)  # refuse a bad write before reading anything
-    if await _current_status(post_type, post_id) == "publish":
+    status = await _current_status(post_type, post_id)
+    if status in _APPROVED:
         raise client.WordPressError(
-            f"Post {post_id} is published and live. Edit it with "
+            f"Post {post_id} is {status} (live or scheduled). Edit it with "
             "wordpress_update_published_post instead.",
             code="published_target",
         )
@@ -155,9 +162,9 @@ async def wordpress_update_published_post(args: Mapping[str, Any]) -> dict[str, 
     post_type, post_id = _post_type(args), _post_id(args)
     _write_body(args)
     status = await _current_status(post_type, post_id)
-    if status != "publish":
+    if status not in _APPROVED:
         raise client.WordPressError(
-            f"Post {post_id} is not published (status {status!r}). Edit it with "
+            f"Post {post_id} is not published or scheduled (status {status!r}). Edit it with "
             "wordpress_update_post instead.",
             code="not_published",
         )
@@ -172,7 +179,9 @@ def _is_future(value: str) -> bool:
             f"date must be an ISO 8601 date-time (got {value!r}).", code="bad_date"
         ) from None
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
+        # WordPress reads a naive date in the site's time zone, which is not
+        # known here: call it future only if it is future in every zone.
+        return moment > datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=14)
     return moment > datetime.now(UTC)
 
 
@@ -222,7 +231,7 @@ _WRITE_PROPS: dict[str, Any] = {
     "status": {
         "type": "string",
         "enum": list(_DRAFT_STATUSES),
-        "description": "draft, pending, private or future (future needs date). Never publish.",
+        "description": "draft, pending or private. Never publish or future.",
     },
     "date": {"type": "string", "description": "ISO 8601 date-time, e.g. 2026-09-01T09:00:00."},
     "slug": {"type": "string"},
@@ -298,24 +307,26 @@ TOOLS: list[Tool] = [
         name="wordpress_create_post",
         description=(
             "Create a post or page. It creates a draft; publish with wordpress_publish_post. Status"
-            " may be draft, pending, private or future (with date), never publish."
+            " may be draft, pending or private, never publish or future (schedule with "
+            "wordpress_publish_post and a future date)."
         ),
         input_schema=_schema({"post_type": _POST_TYPE_PROP, **_WRITE_PROPS}, ["title"]),
     ),
     Tool(
         name="wordpress_update_post",
         description=(
-            "Edit a post that is NOT published (draft, pending, private, future). Only the fields "
-            "you pass change. Refuses a live post: use wordpress_update_published_post for that."
+            "Edit a post that is NOT published or scheduled (draft, pending, private). Only the "
+            "fields you pass change. Refuses a live or scheduled post: use "
+            "wordpress_update_published_post for that."
         ),
         input_schema=_schema({"post_type": _POST_TYPE_PROP, "id": _ID, **_WRITE_PROPS}, ["id"]),
     ),
     Tool(
         name="wordpress_update_published_post",
         description=(
-            "Edit a post that is already published, which changes the live site at once. Only the "
-            "fields you pass change. Refuses a post that is not published: use "
-            "wordpress_update_post for that."
+            "Edit a post that is published or scheduled, which changes the live site. Only the "
+            "fields you pass change. Setting status to draft, pending or private takes the post "
+            "offline. Refuses a post that is neither: use wordpress_update_post for that."
         ),
         input_schema=_schema({"post_type": _POST_TYPE_PROP, "id": _ID, **_WRITE_PROPS}, ["id"]),
     ),
@@ -323,7 +334,8 @@ TOOLS: list[Tool] = [
         name="wordpress_publish_post",
         description=(
             "Publish a post now, or schedule it when date is in the future (status becomes future)."
-            " This makes content public."
+            " This makes content public. Send date as an ISO 8601 date-time in the site's local "
+            "time (WordPress reads it in the site time zone)."
         ),
         input_schema=_schema(
             {
