@@ -30,6 +30,7 @@ export function NotificationSettings() {
       "Agents, die etwas dazulernen möchten",
     ),
     agent_rule_suggested: t("A rule suggestion from approvals", "Ein Regelvorschlag aus Freigaben"),
+    "trigger.paused": t("Paused flow triggers", "Pausierte Flow-Auslöser"),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>
