@@ -184,6 +184,8 @@ def _shape_refusal(trigger: object) -> str | None:
     for name in _OBJECT_FIELDS:
         if trigger.get(name) is not None and not isinstance(trigger[name], Mapping):
             return f"'{name}' is an object"
+    if trigger.get("agentId") is not None and trigger["kind"] != "event":
+        return "only an event's trigger names a listening agent (agentId)"
     name = trigger.get("name")
     if isinstance(name, str) and len(name.strip()) > TRIGGER_NAME_MAX:
         return f"a name has at most {TRIGGER_NAME_MAX} characters"

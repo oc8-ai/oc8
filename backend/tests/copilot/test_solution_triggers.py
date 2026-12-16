@@ -203,6 +203,7 @@ async def test_an_invalid_trigger_refuses_only_itself(app_session: AppSessionFac
                         {"kind": "cron", "cronExpression": "jeden Morgen"},
                         CRON,
                         {"kind": "webhook", "startData": {"map": {"__x": "$.event.a"}}},
+                        {"kind": "cron", "cronExpression": "0 7 * * *", "agentId": str(rater.id)},
                         {
                             "kind": "event",
                             "eventSource": "testcapa",
@@ -217,11 +218,13 @@ async def test_an_invalid_trigger_refuses_only_itself(app_session: AppSessionFac
         assert refusals[0] is not None and "cron" in refusals[0]
         assert refusals[1] is None
         assert refusals[2] is not None and "reserved" in refusals[2]
-        assert refusals[3] is not None and "listening agent" in refusals[3]
+        assert refusals[3] is not None and "only an event" in refusals[3]
+        assert refusals[4] is not None and "listening agent" in refusals[4]
         outcome = await _apply(db, office, proposal.id)
         assert [t["status"] for t in outcome["triggers"]] == [
             "refused",
             "created",
+            "refused",
             "refused",
             "refused",
         ]
