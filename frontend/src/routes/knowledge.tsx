@@ -44,6 +44,7 @@ import {
 } from "@/lib/hooks";
 import { CredentialPicker } from "@/components/credential-picker";
 import { ScopePicker, type ScopeItem } from "@/components/knowledge/scope-picker";
+import { SyncLog } from "@/components/knowledge/sync-log";
 import {
   FollowSourceAccessToggle,
   OrgWideWithoutSignInToggle,
@@ -739,6 +740,9 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
           {saveError}
         </div>
       )}
+      <div className="mt-6">
+        <SyncLog scope={{ sourceId: source.id }} />
+      </div>
       {ConfirmDialog}
     </DetailSheet>
   );
@@ -1334,6 +1338,8 @@ export function KbDetailDrawer({ kbId, onClose }: { kbId: string; onClose: () =>
         <Pipeline updating={!!activeJob} />
         {activeJob && <SyncProgress className="mt-3" />}
       </section>
+
+      <SyncLog scope={{ kbId: kb.id }} />
 
       {/* Governance */}
       <section>

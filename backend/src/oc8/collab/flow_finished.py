@@ -429,13 +429,13 @@ def matches(trigger: m.Trigger, finished: Finished) -> bool:
 
 def _inline(value: str) -> Any:
     """`value` written into the statement, not bound: the partial indexes of
-    migration 0178 match only a literal key and a literal predicate."""
+    migration 0180 match only a literal key and a literal predicate."""
     return literal(value, literal_execute=True)
 
 
 def _listening(event_type: str, source_id: uuid.UUID) -> Any:
     """The enabled flow triggers listening on `source_id`'s endings, by the
-    partial indexes of migration 0178 (`ix_trigger_core_source_agent`,
+    partial indexes of migration 0180 (`ix_trigger_core_source_agent`,
     `ix_trigger_core_source_flow`): `(event_config->>'<key>')` where
     `event_source = 'core' AND event_type = '<type>'`, all written inline."""
     key = SOURCE_AGENT_KEY if event_type == AGENT_RUN_FINISHED else SOURCE_FLOW_KEY

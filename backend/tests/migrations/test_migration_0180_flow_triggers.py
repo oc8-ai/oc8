@@ -1,4 +1,4 @@
-"""0178: a trigger may target a flow (`trigger.flow_id`), and a flow run
+"""0180: a trigger may target a flow (`trigger.flow_id`), and a flow run
 records the trigger that started it (`flow_run.trigger_key`,
 `flow_run.started_by_trigger_id`)."""
 
@@ -79,10 +79,10 @@ def _insert_trigger(
     return trigger
 
 
-def test_0178_upgrade_downgrade(pg_url: str) -> None:
+def test_0180_upgrade_downgrade(pg_url: str) -> None:
     dsn = _dsn(pg_url)
     cfg = _cfg()
-    command.downgrade(cfg, "0177")
+    command.downgrade(cfg, "0179")
     try:
         trigger = _columns(dsn, "trigger")
         assert "flow_id" not in trigger
@@ -110,7 +110,7 @@ def test_0178_upgrade_downgrade(pg_url: str) -> None:
     } <= _indexes(dsn, "flow_run")
 
 
-def test_0178_target_check(pg_url: str) -> None:
+def test_0180_target_check(pg_url: str) -> None:
     """Exactly one target for a schedule or a webhook; a capa event trigger
     always names its (listening) agent, a flow's core finished-event names
     none and no login; an agent trigger keeps its task text."""
@@ -158,7 +158,7 @@ def test_0178_target_check(pg_url: str) -> None:
             conn.rollback()
 
 
-def test_0178_trigger_key_unique_per_tenant(pg_url: str) -> None:
+def test_0180_trigger_key_unique_per_tenant(pg_url: str) -> None:
     dsn = _dsn(pg_url)
     with psycopg.connect(dsn) as conn:
         first, second = _tenant(conn), _tenant(conn)
@@ -191,7 +191,7 @@ def test_0178_trigger_key_unique_per_tenant(pg_url: str) -> None:
         conn.rollback()
 
 
-def test_0178_downgrade_removes_flow_triggers(pg_url: str) -> None:
+def test_0180_downgrade_removes_flow_triggers(pg_url: str) -> None:
     """A flow trigger cannot survive NOT NULL `agent_id` / `task_text`:
     downgrade deletes it and leaves every agent trigger alone."""
     dsn = _dsn(pg_url)
@@ -204,7 +204,7 @@ def test_0178_downgrade_removes_flow_triggers(pg_url: str) -> None:
         _insert_trigger(conn, tenant, kind="webhook", agent_id=None, flow_id=flow)
         _insert_trigger(conn, tenant, kind="event", agent_id=agent, flow_id=flow)
     cfg = _cfg()
-    command.downgrade(cfg, "0177")
+    command.downgrade(cfg, "0179")
     try:
         with psycopg.connect(dsn) as conn:
             ids = {
@@ -218,13 +218,13 @@ def test_0178_downgrade_removes_flow_triggers(pg_url: str) -> None:
         command.upgrade(cfg, "head")
 
 
-def test_0178_bounds_its_lock_wait() -> None:
+def test_0180_bounds_its_lock_wait() -> None:
     import importlib.util
     import inspect
 
     versions = Path(__file__).resolve().parents[2] / "migrations" / "versions"
-    path = versions / "0178_flow_triggers.py"
-    spec = importlib.util.spec_from_file_location("m0178", path)
+    path = versions / "0180_flow_triggers.py"
+    spec = importlib.util.spec_from_file_location("m0180", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

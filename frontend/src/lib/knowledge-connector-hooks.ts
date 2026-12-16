@@ -6,7 +6,7 @@
 // after create/sync.
 
 import { useCallback, useEffect } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { resolveTranslation, useLang, type Lang } from "@/lib/i18n";
 import type { SourceAccessHint } from "@/lib/mock-data";
@@ -356,6 +356,96 @@ export function useIngestionJob(jobId: string | null) {
     }
   }, [jobId, status, qc]);
   return query;
+}
+
+// One sync or access sweep in a source's or base's run log (GET
+// /knowledge/sources/{id}/runs, /knowledge/bases/{id}/runs).
+export interface SyncRun {
+  id: string;
+  dataSourceId: string;
+  dataSourceName: string;
+  // null for an access sweep: it covers every base the source feeds.
+  kbId: string | null;
+  kbName: string | null;
+  kind: "sync" | "access_sweep";
+  // null on a run from before the log recorded it (0.74.0).
+  trigger: "scheduled" | "manual" | "access_sweep" | null;
+  status: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  counts: Record<string, number>;
+  // Cut at 1500 characters by the server; `errorOmitted` says how many more.
+  error: string | null;
+  errorOmitted: number;
+}
+
+export interface SyncRunPage {
+  items: SyncRun[];
+  totalCount: number;
+  // When the content schedule (and the access sweep) fires next, in UTC.
+  nextRunAt: string | null;
+  nextAccessSweepAt: string | null;
+}
+
+export type SyncRunScope = { sourceId: string } | { kbId: string };
+
+const RUN_PAGE_SIZE = 20;
+// A run still queued this long ago most likely lost its queue entry: the
+// scheduler fails it (`knowledge.schedule.STALE_QUEUED`). Polling for it
+// would go on for ever.
+const RUN_STALE_AFTER_MS = 15 * 60 * 1000;
+
+// Poll while a run that started recently is still queued or running.
+export function shouldPollRuns(items: SyncRun[], now: number): boolean {
+  return items.some(
+    (run) =>
+      !JOB_TERMINAL_STATUSES.has(run.status) &&
+      now - Date.parse(run.createdAt) < RUN_STALE_AFTER_MS,
+  );
+}
+
+// The runs newest first, a page of 20 at a time by offset ("Load more" adds
+// the next page, as the audit log does). The head of the log -- the total
+// and the next scheduled run -- comes from the first page.
+export function useSyncRuns(scope: SyncRunScope) {
+  const path =
+    "sourceId" in scope
+      ? `/knowledge/sources/${scope.sourceId}/runs`
+      : `/knowledge/bases/${scope.kbId}/runs`;
+  const query = useInfiniteQuery({
+    queryKey: ["knowledge", "runs", path] as const,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      api.get<SyncRunPage>(`${path}?limit=${RUN_PAGE_SIZE}&offset=${pageParam}`),
+    getNextPageParam: (last: SyncRunPage, pages: SyncRunPage[]) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return last.items.length > 0 && loaded < last.totalCount ? loaded : undefined;
+    },
+    refetchInterval: (q) =>
+      shouldPollRuns(q.state.data?.pages.flatMap((p) => p.items) ?? [], Date.now()) ? 5000 : false,
+  });
+  const pages = query.data?.pages;
+  const data: SyncRunPage | undefined = pages?.length
+    ? {
+        items: pages.flatMap((p) => p.items),
+        totalCount: pages[pages.length - 1].totalCount,
+        nextRunAt: pages[0].nextRunAt,
+        nextAccessSweepAt: pages[0].nextAccessSweepAt,
+      }
+    : undefined;
+  const { fetchNextPage } = query;
+  const loadMore = useCallback(async () => {
+    await fetchNextPage();
+  }, [fetchNextPage]);
+  return {
+    data,
+    isError: query.isError,
+    isFetching: query.isFetching,
+    hasMore: query.hasNextPage,
+    loadMore,
+  };
 }
 
 export function usePreviewSource() {

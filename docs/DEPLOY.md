@@ -1058,8 +1058,8 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.74.0:** flows start on their own (schedule, webhook, capa
-  event, an agent run or another flow finishing). **Migration 0178** adds
+- **Upgrading to 0.75.0:** flows start on their own (schedule, webhook, capa
+  event, an agent run or another flow finishing). **Migration 0180** adds
   `trigger.flow_id`, makes `trigger.agent_id` and `trigger.task_text`
   nullable, replaces the target CHECK with `ck_trigger_target` (exactly one
   of agent and flow; a flow's core finished-event has no listening agent),
@@ -1087,6 +1087,23 @@ connections themselves.
   A new notification kind, `trigger.paused`, goes to a trigger's creator
   and the `flow:manage` members when a trigger pauses because its creator
   lost reach. No new environment variables.
+- **Upgrading to 0.74.0:** a run log for knowledge sources and bases.
+  **Migration `0178`** adds the nullable `ingestion_job.trigger` (`scheduled`,
+  `manual` or `access_sweep`), `started_at` and `finished_at`, and the CHECK
+  `ck_ingestion_job_trigger`. Catalogue-only, no table rewrite; `VALIDATE`
+  scans `ingestion_job` once. Existing jobs keep NULL there and show their
+  trigger as unknown. **Migration `0179`** builds two indexes on
+  `ingestion_job`, `ix_ingestion_job_source_created` (tenant, source, newest
+  first) and `ix_ingestion_job_kb_created` (tenant, base, newest first),
+  `CONCURRENTLY` outside the migration transaction and without a statement
+  timeout, so writers are not blocked; an INVALID leftover of a failed build
+  is dropped and rebuilt. No new environment variables. New read-only routes
+  `GET /knowledge/sources/{id}/runs` and `GET /knowledge/bases/{id}/runs`
+  (permission `knowledge:view`, paged by `limit` up to 200 and `offset`).
+  Helm chart 0.25.0, `appVersion` 0.74.0.
+  **Rolling back to 0.73.0:** run `alembic downgrade 0177` first; it drops
+  the two indexes (concurrently) and the three columns, so the recorded
+  triggers and run times are lost.
 - **Upgrading to 0.73.0:** the Copilot plans whole solutions. **Migration
   0177** widens the `copilot_proposal.kind` CHECK to allow `solution`
   (constraint only, no table rewrite, under a 5 s lock wait); it follows

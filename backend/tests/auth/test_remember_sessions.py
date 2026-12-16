@@ -836,6 +836,27 @@ async def test_refresh_from_a_foreign_origin_is_refused(
     assert (await _refresh(client, raw)).status_code == 200
 
 
+async def test_a_malformed_allowed_origin_does_not_break_the_refresh(
+    client: AsyncClient, org_in_db: m.Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A configured origin `urlsplit` cannot read (an unclosed `[`) is
+    skipped, not a 500 on every refresh, which signed every device out."""
+    raw = _remember(await _setup_admin(client))
+    monkeypatch.setattr(get_settings(), "cors_origins", "https://[oc8.example,http://ok.example")
+    monkeypatch.setattr(get_settings(), "frontend_base_url", "http://[broken")
+    r = await _refresh(client, raw)
+    assert r.status_code == 200, r.text
+
+
+async def test_a_malformed_origin_header_is_refused_not_a_server_error(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    raw = _remember(await _setup_admin(client))
+    r = await _refresh(client, raw, headers={"X-OC8-Auth": "1", "Origin": "http://[test"})
+    assert r.status_code == 403
+    assert (await _refresh(client, raw)).status_code == 200  # not spent
+
+
 async def test_sign_out_needs_the_csrf_proof_too(
     client: AsyncClient, org_in_db: m.Organization
 ) -> None:

@@ -418,7 +418,14 @@ def _origin(scheme: str, host: str) -> str:
 
 
 def _origin_of(url: str) -> str | None:
-    parts = urlsplit(url.strip())
+    """The origin of `url`, or None when it is no http(s) URL. A value
+    `urlsplit` cannot read (an unclosed `[`) is None too: a malformed
+    configured origin must not turn every refresh into a 500, and a
+    malformed `Origin` header is simply not an allowed one."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return None
     return _origin(parts.scheme, parts.netloc)

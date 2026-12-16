@@ -32,10 +32,10 @@ them (ON DELETE CASCADE). The runs they started stay; only the two columns
 recording how go.
 
 Re-runnable: every step is guarded (IF NOT EXISTS / DROP IF EXISTS), so an
-upgrade over a database stamped below 0178 converges.
+upgrade over a database stamped below 0180 converges.
 
-Revision ID: 0178
-Revises: 0177
+Revision ID: 0180
+Revises: 0179
 """
 
 from __future__ import annotations
@@ -44,8 +44,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0178"
-down_revision: str | None = "0177"
+revision: str = "0180"
+down_revision: str | None = "0179"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

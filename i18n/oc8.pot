@@ -491,6 +491,9 @@ msgstr ""
 msgid "Access & roles"
 msgstr ""
 
+msgid "Access check"
+msgstr ""
+
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
 msgstr ""
 
@@ -504,6 +507,9 @@ msgid "Access follows the source's permissions; content changes apply within {in
 msgstr ""
 
 msgid "Access saved."
+msgstr ""
+
+msgid "Access turned on"
 msgstr ""
 
 msgid "Account"
@@ -1808,6 +1814,9 @@ msgstr ""
 msgid "checkable"
 msgstr ""
 
+msgid "checked"
+msgstr ""
+
 msgid "Checked a colleague"
 msgstr ""
 
@@ -1905,6 +1914,9 @@ msgid "Choose the model it thinks with and, if more than one is installed, the r
 msgstr ""
 
 msgid "Choose…"
+msgstr ""
+
+msgid "chunks"
 msgstr ""
 
 msgid "Chunks · "
@@ -2427,6 +2439,9 @@ msgid "Could not load the default frame."
 msgstr ""
 
 msgid "Could not load the personal departments."
+msgstr ""
+
+msgid "Could not load the runs."
 msgstr ""
 
 msgid "Could not load this department's existing tools, so it isn't safe to continue -- saving now could delete tools it already has."
@@ -3062,6 +3077,9 @@ msgstr ""
 msgid "Default: the organisation's access"
 msgstr ""
 
+msgid "deferred"
+msgstr ""
+
 msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
@@ -3159,6 +3177,9 @@ msgid "Delete user"
 msgstr ""
 
 msgid "Delete…"
+msgstr ""
+
+msgid "deleted"
 msgstr ""
 
 msgid "Deleted"
@@ -3677,6 +3698,9 @@ msgstr ""
 msgid "Error at {time}: {error}"
 msgstr ""
 
+msgid "errors"
+msgstr ""
+
 msgid "Errors"
 msgstr ""
 
@@ -4038,6 +4062,9 @@ msgid "Former member"
 msgstr ""
 
 msgid "Forwarded verbatim to the provider after every named field above -- for knobs oc8 has no dedicated field for (e.g. OpenRouter's provider/top_p). Not validated here; the provider decides what it accepts."
+msgstr ""
+
+msgid "found"
 msgstr ""
 
 msgid "Frame"
@@ -4428,6 +4455,9 @@ msgid "Info"
 msgstr ""
 
 msgid "Ingest sources into oc8"
+msgstr ""
+
+msgid "ingested"
 msgstr ""
 
 msgid "Inherited"
@@ -4919,6 +4949,9 @@ msgstr ""
 msgid "Logins"
 msgstr ""
 
+msgid "Logs"
+msgstr ""
+
 msgid "Look"
 msgstr ""
 
@@ -5148,6 +5181,9 @@ msgid "More"
 msgstr ""
 
 msgid "More actions"
+msgstr ""
+
+msgid "more characters"
 msgstr ""
 
 msgid "More entries exist – search more specifically"
@@ -5402,6 +5438,9 @@ msgstr ""
 msgid "Next"
 msgstr ""
 
+msgid "Next access check:"
+msgstr ""
+
 msgid "Next answer"
 msgstr ""
 
@@ -5415,6 +5454,9 @@ msgid "Next question"
 msgstr ""
 
 msgid "Next run"
+msgstr ""
+
+msgid "Next scheduled run:"
 msgstr ""
 
 msgid "Next step"
@@ -5726,7 +5768,13 @@ msgstr ""
 msgid "No run recalls these any more. Restore one to use it again."
 msgstr ""
 
+msgid "No runs yet."
+msgstr ""
+
 msgid "No runtimes are available right now."
+msgstr ""
+
+msgid "No schedule"
 msgstr ""
 
 msgid "No similar chunks for this one yet."
@@ -6438,6 +6486,9 @@ msgid "Pages"
 msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "partial"
 msgstr ""
 
 msgid "partner.de, kunde.de"
@@ -8132,6 +8183,9 @@ msgstr ""
 msgid "Skip for now"
 msgstr ""
 
+msgid "skipped"
+msgstr ""
+
 msgid "Skipped"
 msgstr ""
 
@@ -8393,6 +8447,9 @@ msgstr ""
 msgid "Subject"
 msgstr ""
 
+msgid "succeeded"
+msgstr ""
+
 msgid "success"
 msgstr ""
 
@@ -8418,6 +8475,9 @@ msgid "supervises →"
 msgstr ""
 
 msgid "Supervisor updated"
+msgstr ""
+
+msgid "suppressed"
 msgstr ""
 
 msgid "Suspended"
@@ -10022,6 +10082,9 @@ msgstr ""
 msgid "unassigned agent"
 msgstr ""
 
+msgid "unchanged"
+msgstr ""
+
 msgid "Unchanged settings"
 msgstr ""
 
@@ -10038,6 +10101,9 @@ msgid "Undo"
 msgstr ""
 
 msgid "unknown"
+msgstr ""
+
+msgid "Unknown"
 msgstr ""
 
 msgid "Unknown columns"

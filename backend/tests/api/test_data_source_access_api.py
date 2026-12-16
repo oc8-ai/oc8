@@ -453,6 +453,8 @@ async def test_turning_it_on_reads_the_permissions_of_what_the_source_holds(
         (held_id, kb_id, "queued", {}),
     ]
     assert sorted(queue.enqueued) == sorted(j.id for j in jobs)
+    # Both queued because the source started following access (run log).
+    assert {j.trigger for j in jobs} == {"access_sweep"}
 
 
 async def test_access_schedule_cron_round_trips(

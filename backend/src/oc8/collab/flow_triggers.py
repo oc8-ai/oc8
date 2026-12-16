@@ -65,7 +65,7 @@ from oc8.tenants.activity import TenantInactive, tenant_may_run
 logger = logging.getLogger(__name__)
 
 #: `event_config` keys of the core finished-events: the agent or flow whose
-#: finished runs a trigger listens to (indexed by migration 0178).
+#: finished runs a trigger listens to (indexed by migration 0180).
 SOURCE_AGENT_KEY = "source_agent_id"
 SOURCE_FLOW_KEY = "source_flow_id"
 #: The start-data key the event arrives under (`flow_context.EVENT_KEY`).

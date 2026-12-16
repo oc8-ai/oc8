@@ -977,7 +977,7 @@ async def test_the_listener_lookup_matches_the_partial_index(
 ) -> None:
     """The lookup writes the index's key and predicate inline (a bound key
     or type would never match a partial expression index), and they are the
-    ones migration 0178 indexed. (On a test-sized table the planner may
+    ones migration 0180 indexed. (On a test-sized table the planner may
     still prefer the tenant index; matching is what makes it usable.)"""
     from sqlalchemy.dialects import postgresql
 
