@@ -11,13 +11,14 @@ writes `read/write/send/approval_eur/approval_actions/only` into a department
 frame, exactly as `GuardrailPreset` (`plugins/manifest.py`) does today.
 `authz/pdp.py` never learns that a guardrail library exists.
 
-Unlike `GuardrailPreset.approval_actions`, this model's `approval_actions` is
+Like `GuardrailPreset.approval_actions`, this model's `approval_actions` is
 NOT restricted to `RIGHTS` -- Task 1 (`authz/pdp.py::authorize_tool`) taught
 the PDP to match `approval_actions` against a tool key as well as a right, so
 an entry naming a plugin-defined tool (e.g. "post_message") is legitimate
-here. This parser has no access to the plugin's real tool list, so it stays
-permissive on the string itself; it only rejects the empty string, which can
-never name anything.
+here. Unlike a preset (checked against its connection's scopes in
+`ToolPackConnection`), a library entry is bound to no connection, so this
+parser stays permissive on the string itself; it only rejects the empty
+string, which can never name anything.
 """
 
 from __future__ import annotations
