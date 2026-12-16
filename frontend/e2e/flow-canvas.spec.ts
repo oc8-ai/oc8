@@ -29,13 +29,28 @@ type Published = {
 
 /** Signs in with every right the editor asks for and answers the lists it
  *  reads; `published` fills in once the flow is posted. */
-async function openWithMockApi(page: import("@playwright/test").Page) {
-  const state: { published: Published | null } = { published: null };
+async function openWithMockApi(
+  page: import("@playwright/test").Page,
+  {
+    published = null,
+    extra = {},
+  }: { published?: Published | null; extra?: Parameters<typeof signedInWithMockApi>[1] } = {},
+) {
+  const state: { published: Published | null } = { published };
+  const rights = [
+    "flow:manage",
+    "flow:view",
+    "agent:view",
+    "department:view",
+    "trigger:manage",
+    "trigger:view",
+  ];
   await signedInWithMockApi(page, {
+    ...extra,
     "/governance": {
       ...(defaultFixtures()["/governance"] as object),
-      permissions: ["flow:manage", "flow:view", "agent:view", "department:view"],
-      callerPermissions: ["flow:manage", "flow:view", "agent:view", "department:view"],
+      permissions: rights,
+      callerPermissions: rights,
     },
     "/departments": { items: [DEPARTMENT], totalCount: 1 },
     "/agents": { items: [], totalCount: 0 },
@@ -127,7 +142,10 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   const panel = page.getByTestId("flow-panel");
   await panel.getByLabel("Flow id").fill(FLOW_ID);
   await panel.getByLabel("From department").selectOption({ label: DEPARTMENT.name });
-  await expect(panel).toContainText("Starts by hand or through the API");
+  // Nothing starts a flow that was never published.
+  await expect(panel.getByRole("heading", { name: "Starts" })).toBeVisible();
+  await expect(panel).toContainText("Publish the flow first");
+  await expect(panel.getByRole("button", { name: "Add trigger" })).toBeDisabled();
 
   await expect(page.getByRole("button", { name: "Nothing to fix" })).toBeVisible();
 
@@ -154,6 +172,65 @@ test("builds a flow by dragging, connecting and publishing it", async ({ page })
   expect(Object.keys(layout).sort()).toEqual(["stage-1", "stage-2"]);
   // The published flow opens again, its stages where they were put.
   await expect(page.getByTestId("graph-stage-stage-2")).toBeVisible();
+});
+
+test("the canvas counts a published flow's triggers and opens its Starts section", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWithMockApi(page, {
+    published: {
+      spec: {
+        id: FLOW_ID,
+        version: "1.0.0",
+        trigger: { from_department_id: DEPARTMENT.id, event: "work.requested" },
+        stages: [{ id: "check", kind: "agent", agent: { agent_id: AGENT.id, instruction: "Go" } }],
+      },
+      layout: { check: { x: 80, y: 80 } },
+    },
+    extra: {
+      [`/flows/${FLOW_ID}/triggers`]: [
+        {
+          id: "t-1",
+          flowId: FLOW_ID,
+          kind: "cron",
+          name: "Weekday mornings",
+          enabled: true,
+          status: "active",
+          cronExpression: "0 7 * * 1-5",
+          timezone: "Europe/Berlin",
+          nextRunAt: null,
+          lastRunAt: null,
+          lastSkipReason: null,
+          eventSource: null,
+          eventType: null,
+          listeningAgentId: null,
+          listeningAgentName: null,
+          eventConfig: {},
+          startData: { map: {}, fixed: {} },
+          source: null,
+          webhookUrl: null,
+          createdByMemberId: null,
+          createdByName: "E2E",
+          actsForCreator: false,
+          pollStatus: null,
+        },
+      ],
+    },
+  });
+  await page.goto(`/flows/${FLOW_ID}/edit`);
+  const badge = page.getByTestId("flow-trigger-badge");
+  await expect(badge).toBeVisible();
+  await expect(badge).toHaveText("1");
+  await badge.click();
+  const panel = page.getByTestId("flow-panel");
+  await expect(panel.getByRole("heading", { name: "Starts" })).toBeVisible();
+  const row = panel.getByTestId("flow-trigger");
+  await expect(row).toContainText("Weekday mornings");
+  await expect(row.getByRole("switch", { name: "Weekday mornings: on" })).toBeChecked();
+  await panel.getByRole("button", { name: "Add trigger" }).click();
+  await expect(panel.getByRole("radiogroup", { name: "Trigger kind" })).toBeVisible();
+  await expect(panel.getByRole("radio", { name: "Webhook" })).toBeVisible();
 });
 
 test("a Copilot draft opens in a new flow with its stages placed", async ({ page }) => {
