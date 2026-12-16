@@ -188,6 +188,7 @@ from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import McpLaunchEnv, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
+from oc8.conversations.outbound import record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.edition.tools import edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
@@ -4410,6 +4411,8 @@ async def _dispatch_one_tool(
             "reason": decision.reason,
         }
         await append_tool_call(db, run, parked_call)
+        # Parked, not sent: logged once the approved call runs (a no-op here).
+        await record_outbound_call(db, run, parked_call)
         # Decided while the tenant is still bound (the commit unbinds it, and
         # the card's department is read under RLS), sent once it commits.
         await publish_created(db, ar, after_commit=True)
@@ -5156,6 +5159,7 @@ async def _dispatch_one_tool(
             detail=control.result_detail if control is not None else None,
         )
     await append_tool_call(db, run, live_call)
+    await record_outbound_call(db, run, live_call)
     await db.commit()
     await publish_run_tool_call(
         run.tenant_id, run_id=run.id, agent_id=run.agent_id, db=db, call=live_call

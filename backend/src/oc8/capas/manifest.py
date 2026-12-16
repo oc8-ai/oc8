@@ -689,6 +689,18 @@ class RecordUrlTemplate(BaseModel):
         return self
 
 
+class ConversationToolSpec(BaseModel):
+    """A tool that sends a message into a conversation
+    (`[connections.config] conversation_tools`): the names of its arguments
+    holding the conversation's key (the recipient) and the text logged for
+    it. A call of it that ran is logged as an outgoing message
+    (`conversations.outbound`)."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
 class ToolPackConnection(BaseModel):
     """An MCP server a tool pack describes. It is materialised DISCONNECTED --
     a manifest may describe a server, but only an operator may declare it
@@ -737,6 +749,51 @@ class ToolPackConnection(BaseModel):
     #: label, and a label needing one falls back rather than printing the raw
     #: vendor identifier at a user.
     model_labels: dict[str, str] = {}
+
+    @property
+    def conversation_tools(self) -> dict[str, ConversationToolSpec]:
+        """The tools of this connection that send into a conversation
+        (`config.conversation_tools`), checked at parse."""
+        raw = self.config.get("conversation_tools")
+        if not isinstance(raw, Mapping):
+            return {}
+        return {str(tool): ConversationToolSpec.model_validate(spec) for tool, spec in raw.items()}
+
+    @model_validator(mode="after")
+    def _conversation_tools_are_served(self) -> ToolPackConnection:
+        """Every `conversation_tools` entry names a tool this connection
+        serves (its scopes) and both argument names: a typo would otherwise
+        silently log nothing."""
+        raw = self.config.get("conversation_tools")
+        if raw is None:
+            return self
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"connection '{self.key}' conversation_tools must be a table of tools")
+        if isinstance(self.scopes, dict):
+            served = {
+                name
+                for names in self.scopes.values()
+                if isinstance(names, list)
+                for name in names
+                if isinstance(name, str)
+            }
+        else:
+            served = {name for name in self.scopes if isinstance(name, str)}
+        unknown = sorted(str(tool) for tool in raw if tool not in served)
+        if unknown:
+            raise ValueError(
+                f"connection '{self.key}' declares conversation_tools for tool(s) it does "
+                f"not serve: {', '.join(unknown)}"
+            )
+        for tool, spec in raw.items():
+            try:
+                ConversationToolSpec.model_validate(spec)
+            except ValidationError as exc:
+                raise ValueError(
+                    f"connection '{self.key}' conversation_tools entry '{tool}' needs the "
+                    f"argument names 'key' and 'text': {exc.errors()[0]['msg']}"
+                ) from None
+        return self
 
     @model_validator(mode="after")
     def _http_api_classification(self) -> ToolPackConnection:

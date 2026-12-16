@@ -205,6 +205,7 @@ from oc8.connections.runtime_env import (
 )
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import direct_connection
+from oc8.conversations.outbound import record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.edition.tools import edition_offer
@@ -1370,6 +1371,8 @@ async def run_agent(
             if run_id is None or run_row is None:
                 return
             await append_tool_call(db, run_row, entry)
+            # A message sent into a conversation goes into its log.
+            await record_outbound_call(db, run_row, entry)
             await publish_run_tool_call(
                 tenant_id, run_id=run_id, agent_id=agent.id, call=entry, db=db
             )
@@ -4969,7 +4972,7 @@ async def run_agent(
                             "arguments": tc.arguments,
                             "result": output[:300],
                             "step": steps,
-                            "connection": connection_key,
+                            "connection": call_key,
                             "state": call_state_for(
                                 _tool_call_output_for_state, dispatched=_tool_call_dispatched
                             ),

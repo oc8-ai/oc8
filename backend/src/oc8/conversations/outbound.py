@@ -1,0 +1,150 @@
+"""Messages a run sends into a conversation, logged as they are sent.
+
+A connection declares which of its tools send a message into a conversation
+(`[connections.config] conversation_tools`, `capas.manifest.ConversationToolSpec`):
+the argument naming the conversation (its key) and the one holding the text.
+Every place that records a tool call on a run (`append_tool_call`: the
+in-process engine and the isolated runtime's step endpoint, the parked
+approval path included) hands the entry here, so a declared call that ran
+is logged as an `out` row of its conversation, with the arguments actually
+executed (after an approver's edit). The next run of that conversation then
+sees what was answered.
+
+The row's login is the one the run resolved for the tool's connection
+(`connections.access.resolve_tool_access`, the resolution the bridge's
+environment is built from) -- never the login of the conversation that
+started the run: a reply sent through another login belongs to that login's
+conversation. No login resolves: nothing is logged.
+
+Never raises into the tool path: a failure is logged and swallowed, inside a
+savepoint, so the caller's transaction stays usable.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from collections.abc import Mapping
+from typing import Any, Final
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.capas.discovery import resolve_tool_pack_connection
+from oc8.capas.manifest import ConversationToolSpec
+from oc8.connections.access import ConnectionRequired, resolve_tool_access
+from oc8.connections.tool_connection import tool_connection
+from oc8.conversations.log import ConversationRef, record
+
+logger = logging.getLogger(__name__)
+
+#: `oc8.agent.tool_routing.SEPARATOR` (not imported: the engine imports this
+#: module): a tool name two connections share is advertised qualified.
+_ROUTE_SEPARATOR: Final = "__"
+
+#: The platform's id of the (first) message a call sent, as a tool result
+#: names it: `"message_ids": ["…"]` or `"message_id": "…"`. Read off the
+#: recorded (possibly cut) result text, so not parsed as JSON.
+_MESSAGE_ID: Final = re.compile(r'"message_ids?"\s*:\s*\[?\s*"([^"\\]{1,256})"')
+
+
+def _message_id(result: Any) -> str | None:
+    if not isinstance(result, str):
+        return None
+    found = _MESSAGE_ID.search(result)
+    return found.group(1) if found else None
+
+
+def _text(arguments: Mapping[str, Any], spec: ConversationToolSpec) -> str:
+    raw = arguments.get(spec.text)
+    text = raw if isinstance(raw, str) else ""
+    files = arguments.get("files")
+    if isinstance(files, list) and files:
+        text = f"{text} [{len(files)} files]".lstrip()
+    return text
+
+
+async def _login(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, conn: m.McpConnection, tool: str
+) -> uuid.UUID | None:
+    """The login the run resolved for `conn`, as the bridge's environment
+    is built from it (`connections.runtime_env.run_mcp_env`)."""
+    try:
+        access = await resolve_tool_access(db, run=run, agent=agent, conn=conn, tool=tool)
+    except ConnectionRequired:
+        return None
+    if access.kind != "credential" or access.credential is None:
+        return None
+    return access.credential.id
+
+
+async def _record_outbound(db: AsyncSession, run: m.AgentRun, entry: Mapping[str, Any]) -> None:
+    if entry.get("state") != "done" or entry.get("simulated"):
+        return
+    connection = entry.get("connection")
+    tool = entry.get("tool")
+    arguments = entry.get("arguments")
+    if not (isinstance(connection, str) and connection and isinstance(tool, str)):
+        return
+    if not isinstance(arguments, Mapping):
+        return
+    tool = tool.removeprefix(f"{connection}{_ROUTE_SEPARATOR}")
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
+        return
+    conn = await tool_connection(
+        db, name=connection, department_id=agent.department_id, connected_only=False
+    )
+    if conn is None:
+        return
+    cfg = conn.config if isinstance(conn.config, dict) else {}
+    source = str(cfg.get("_plugin_name") or "")
+    declared = resolve_tool_pack_connection(source, str(cfg.get("_connection_key") or ""))
+    spec = declared.conversation_tools.get(tool) if declared is not None else None
+    if spec is None:
+        return
+    key = arguments.get(spec.key)
+    if isinstance(key, int) and not isinstance(key, bool):
+        key = str(key)
+    if not isinstance(key, str) or not key.strip():
+        return
+    login_id = await _login(db, run, agent, conn, tool)
+    if login_id is None:
+        logger.debug(
+            "run %s: no login resolved for %s on %s; outgoing message not logged",
+            run.id,
+            tool,
+            connection,
+        )
+        return
+    await record(
+        db,
+        tenant_id=run.tenant_id,
+        source=source,
+        login_id=login_id,
+        ref=ConversationRef(
+            key=key.strip(),
+            text=_text(arguments, spec),
+            kind="template" if "template" in tool else "text",
+            external_id=_message_id(entry.get("result")),
+        ),
+        direction="out",
+        run_id=run.id,
+    )
+
+
+async def record_outbound_call(db: AsyncSession, run: m.AgentRun, entry: Mapping[str, Any]) -> None:
+    """Log `entry` (a tool-call record, as `append_tool_call` stores it) as
+    an outgoing message of its conversation when it is a call that ran of a
+    tool its connection declares in `conversation_tools`. Never raises."""
+    try:
+        async with db.begin_nested():
+            await _record_outbound(db, run, entry)
+    except Exception:
+        logger.warning(
+            "run %s: outgoing message of %s not logged",
+            getattr(run, "id", None),
+            entry.get("tool") if isinstance(entry, Mapping) else None,
+            exc_info=True,
+        )
