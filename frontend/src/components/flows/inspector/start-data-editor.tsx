@@ -50,13 +50,28 @@ function mappingOf(mapped: Pair[], fixed: Pair[]): StartDataMapping {
   return { map, fixed: values };
 }
 
+/** The start fields named more than once across both lists. */
+function duplicates(mapped: Pair[], fixed: Pair[]): Set<string> {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const r of [...mapped, ...fixed]) {
+    const field = r.field.trim();
+    if (!field) continue;
+    if (seen.has(field)) twice.add(field);
+    seen.add(field);
+  }
+  return twice;
+}
+
+/** `onChange` gets the mapping and whether it may be saved: a start field
+ *  named twice may not (only one value would count). */
 export function StartDataEditor({
   value,
   onChange,
   idPrefix = "start-data",
 }: {
   value: StartDataMapping;
-  onChange: (next: StartDataMapping) => void;
+  onChange: (next: StartDataMapping, valid: boolean) => void;
   idPrefix?: string;
 }) {
   const t = useT();
@@ -69,8 +84,9 @@ export function StartDataEditor({
   const edit = (nextMapped: Pair[], nextFixed: Pair[]) => {
     setMapped(nextMapped);
     setFixed(nextFixed);
-    onChange(mappingOf(nextMapped, nextFixed));
+    onChange(mappingOf(nextMapped, nextFixed), duplicates(nextMapped, nextFixed).size === 0);
   };
+  const twice = duplicates(mapped, fixed);
   const row = (
     rows: Pair[],
     i: number,
@@ -91,6 +107,7 @@ export function StartDataEditor({
       <li key={`${kind}-${i}`} className="flex min-w-0 items-center gap-1">
         <input
           aria-label={labels.field}
+          aria-invalid={twice.has(rows[i].field.trim()) || undefined}
           value={rows[i].field}
           placeholder={t("field", "Feld")}
           onChange={(e) => set({ field: e.target.value })}
@@ -137,6 +154,14 @@ export function StartDataEditor({
           "Das Ereignis kommt als {{event.…}} an. Übernimm Teile davon in Startfelder oder setze feste Werte.",
         )}
       </span>
+      {twice.size > 0 && (
+        <span role="alert" className="text-[11px] text-[color:var(--status-error)]">
+          {t(
+            `Each start field once: ${[...twice].join(", ")} is named twice.`,
+            `Jedes Startfeld nur einmal: ${[...twice].join(", ")} kommt doppelt vor.`,
+          )}
+        </span>
+      )}
       <span className="text-[11px] font-medium">{t("From the event", "Aus dem Ereignis")}</span>
       <ul className="grid gap-1">
         {mapped.map((_, i) =>

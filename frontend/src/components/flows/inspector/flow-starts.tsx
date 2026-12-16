@@ -7,7 +7,7 @@
 // starts the flow as the person who set it up.
 
 import { Check, Copy, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { CronBuilder } from "@/components/cron-builder";
@@ -26,6 +26,7 @@ import {
   choiceLabel,
   choiceOf,
   CORE_SOURCE,
+  editChange,
   FLOW_RUN_FINISHED,
   skipReasonLabel,
   useCreateFlowTrigger,
@@ -35,6 +36,7 @@ import {
   useFlowTriggerSourceAgents,
   useRotateFlowTriggerWebhook,
   useUpdateFlowTrigger,
+  type FlowTriggerChange,
   type FlowTriggerChoice,
   type FlowTriggerDTO,
   type NewFlowTrigger,
@@ -75,7 +77,7 @@ export function FlowStarts({ flowId, published }: { flowId: string | null; publi
   const live = !!flowId && published;
   const { data: triggers } = useFlowTriggers(flowId, live);
   const [adding, setAdding] = useState(false);
-  const [revealed, setRevealed] = useState<{ id: string; url: string } | null>(null);
+  const [revealed, setRevealed] = useState<string | null>(null);
   return (
     <section
       data-field-key="starts"
@@ -113,12 +115,12 @@ export function FlowStarts({ flowId, published }: { flowId: string | null; publi
                   flowId={flowId}
                   trigger={trigger}
                   canWrite={canWrite}
-                  onRevealed={(url) => setRevealed({ id: trigger.id, url })}
+                  onRevealed={setRevealed}
                 />
               ))}
             </ul>
           )}
-          {revealed && <WebhookReveal url={revealed.url} onDone={() => setRevealed(null)} />}
+          {revealed && <WebhookReveal url={revealed} onDone={() => setRevealed(null)} />}
           {canWrite &&
             (adding ? (
               <AddTrigger
@@ -126,7 +128,7 @@ export function FlowStarts({ flowId, published }: { flowId: string | null; publi
                 onCancel={() => setAdding(false)}
                 onAdded={(made) => {
                   setAdding(false);
-                  if (made.webhookUrl) setRevealed({ id: made.id, url: made.webhookUrl });
+                  if (made.webhookUrl) setRevealed(made.webhookUrl);
                 }}
               />
             ) : (
@@ -418,18 +420,29 @@ function EditTrigger({
 }: {
   trigger: FlowTriggerDTO;
   pending: boolean;
-  onSave: (change: { name: string; startData: StartDataMapping; cronExpression?: string }) => void;
+  onSave: (change: FlowTriggerChange) => void;
 }) {
   const t = useT();
   const [name, setName] = useState(trigger.name ?? "");
   const [startData, setStartData] = useState(trigger.startData);
+  const [startOk, setStartOk] = useState(true);
   const [cron, setCron] = useState(trigger.cronExpression ?? "");
-  const save = () =>
-    onSave({ name, startData, ...(trigger.kind === "cron" ? { cronExpression: cron } : {}) });
+  const change = editChange(trigger, { name, startData, cron });
+  const blocked = pending || !startOk || Object.keys(change).length === 0;
+  const save = () => {
+    if (!blocked) onSave(change);
+  };
   return (
     <div className="grid gap-2 border-t border-border pt-2">
       <NameInput value={name} onChange={setName} />
-      <StartDataEditor value={startData} onChange={setStartData} idPrefix={`start-${trigger.id}`} />
+      <StartDataEditor
+        value={startData}
+        onChange={(next, ok) => {
+          setStartData(next);
+          setStartOk(ok);
+        }}
+        idPrefix={`start-${trigger.id}`}
+      />
       {trigger.kind === "cron" ? (
         <CronBuilder
           initial={cron}
@@ -441,7 +454,7 @@ function EditTrigger({
       ) : (
         <button
           type="button"
-          disabled={pending}
+          disabled={blocked}
           onClick={save}
           className={cn(PRIMARY, "self-start")}
         >
@@ -465,11 +478,21 @@ function AddTrigger({
   const [choice, setChoice] = useState<FlowTriggerChoice | null>(null);
   const [name, setName] = useState("");
   const [startData, setStartData] = useState<StartDataMapping>(EMPTY_START);
+  const [startOk, setStartOk] = useState(true);
   const create = useCreateFlowTrigger(flowId);
-  const add = (body: NewFlowTrigger) =>
+  // Set at the click, before the mutation's state renders: a double click
+  // adds one trigger.
+  const sending = useRef(false);
+  const pending = create.isPending || !startOk;
+  const add = (body: NewFlowTrigger) => {
+    if (sending.current || !startOk) return;
+    sending.current = true;
     create.mutate(
       { ...body, name: name.trim() || undefined, startData },
       {
+        onSettled: () => {
+          sending.current = false;
+        },
         onSuccess: onAdded,
         onError: (error) =>
           toast.error(
@@ -480,10 +503,18 @@ function AddTrigger({
           ),
       },
     );
+  };
   const common = (
     <>
       <NameInput value={name} onChange={setName} />
-      <StartDataEditor value={startData} onChange={setStartData} idPrefix="start-new" />
+      <StartDataEditor
+        value={startData}
+        onChange={(next, ok) => {
+          setStartData(next);
+          setStartOk(ok);
+        }}
+        idPrefix="start-new"
+      />
     </>
   );
   return (
@@ -515,11 +546,11 @@ function AddTrigger({
           ))}
         </div>
       </fieldset>
-      {choice === "cron" && <ScheduleForm common={common} pending={create.isPending} onAdd={add} />}
+      {choice === "cron" && <ScheduleForm common={common} pending={pending} onAdd={add} />}
       {choice === "webhook" && (
         <SimpleForm
           common={common}
-          pending={create.isPending}
+          pending={pending}
           hint={t(
             "You get a secret URL; anyone who has it can start the flow. It is shown once.",
             "Du bekommst eine geheime URL; wer sie hat, kann den Flow starten. Sie wird einmal angezeigt.",
@@ -528,13 +559,11 @@ function AddTrigger({
         />
       )}
       {choice === "capa" && (
-        <CapaEventForm flowId={flowId} common={common} pending={create.isPending} onAdd={add} />
+        <CapaEventForm flowId={flowId} common={common} pending={pending} onAdd={add} />
       )}
-      {choice === "agent_run" && (
-        <AgentRunForm common={common} pending={create.isPending} onAdd={add} />
-      )}
+      {choice === "agent_run" && <AgentRunForm common={common} pending={pending} onAdd={add} />}
       {choice === "flow_run" && (
-        <FlowRunForm flowId={flowId} common={common} pending={create.isPending} onAdd={add} />
+        <FlowRunForm flowId={flowId} common={common} pending={pending} onAdd={add} />
       )}
       <button type="button" onClick={onCancel} className={cn(BUTTON, "self-start")}>
         {t("Cancel", "Abbrechen")}
@@ -559,7 +588,7 @@ function AddButton({ disabled, onClick }: { disabled: boolean; onClick: () => vo
   );
 }
 
-function ScheduleForm({ common, onAdd }: FormProps) {
+function ScheduleForm({ common, pending, onAdd }: FormProps) {
   const t = useT();
   const orgZone = useOrgTimezone();
   const [cron, setCron] = useState("0 9 * * 1-5");
@@ -571,7 +600,9 @@ function ScheduleForm({ common, onAdd }: FormProps) {
       <CronBuilder
         initial="0 9 * * 1-5"
         onChange={setCron}
-        onSave={() => onAdd({ kind: "cron", cronExpression: cron, timezone })}
+        onSave={() => {
+          if (!pending) onAdd({ kind: "cron", cronExpression: cron, timezone });
+        }}
         saveLabel={t("Add trigger", "Auslöser hinzufügen")}
         timezone={timezone}
         onTimezoneChange={setZone}

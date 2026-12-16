@@ -173,6 +173,10 @@ const SKIP_REASONS: Record<string, [string, string]> = {
     "The listening agent's login changed.",
     "Die Anmeldung des zuhörenden Agenten hat sich geändert.",
   ],
+  listener_not_in_flow: [
+    "The agent it listens through is no longer part of the flow.",
+    "Der Agent, über den er zuhört, gehört nicht mehr zum Flow.",
+  ],
   settings_incomplete: [
     "Its settings are not complete yet.",
     "Seine Einstellungen sind noch nicht vollständig.",
@@ -276,4 +280,18 @@ export function useFlowTriggerSourceAgents(enabled: boolean) {
     enabled,
     staleTime: 30_000,
   });
+}
+
+/** What an edit changes: only the fields that differ from the trigger. */
+export function editChange(
+  trigger: Pick<FlowTriggerDTO, "name" | "startData" | "cronExpression" | "kind">,
+  edited: { name: string; startData: StartDataMapping; cron: string },
+): FlowTriggerChange {
+  const change: FlowTriggerChange = {};
+  if (edited.name.trim() !== (trigger.name ?? "")) change.name = edited.name.trim();
+  if (JSON.stringify(edited.startData) !== JSON.stringify(trigger.startData))
+    change.startData = edited.startData;
+  if (trigger.kind === "cron" && edited.cron.trim() !== (trigger.cronExpression ?? ""))
+    change.cronExpression = edited.cron.trim();
+  return change;
 }

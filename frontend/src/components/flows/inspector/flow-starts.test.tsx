@@ -321,7 +321,50 @@ describe("FlowStarts", () => {
     await waitFor(() => expect(api.patch).toHaveBeenCalled());
     expect(vi.mocked(api.patch).mock.calls[0]).toEqual([
       "/flow-triggers/t-1",
-      { name: "", startData: { map: { kunde: "$.event.sender.mail" }, fixed: {} } },
+      { startData: { map: { kunde: "$.event.sender.mail" }, fixed: {} } },
     ]);
+  });
+
+  it("saves only what an edit changed, and nothing unchanged", async () => {
+    triggers = [trigger({ name: "Alt" })];
+    vi.mocked(api.patch).mockResolvedValue(triggers[0]);
+    renderStarts();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Trigger name"), { target: { value: "Neu" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalled());
+    // The schedule is left alone: a rename does not move its next start.
+    expect(vi.mocked(api.patch).mock.calls[0]).toEqual(["/flow-triggers/t-1", { name: "Neu" }]);
+  });
+
+  it("flags a start field named twice and adds nothing until it is fixed", async () => {
+    vi.mocked(api.post).mockResolvedValue(trigger({ kind: "webhook" }));
+    renderStarts();
+    await openAdd("Webhook");
+    fireEvent.click(screen.getByRole("button", { name: "Map a field" }));
+    fireEvent.change(screen.getByLabelText("Start field 1"), { target: { value: "kunde" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add a fixed value" }));
+    fireEvent.change(screen.getByLabelText("Fixed field 1"), { target: { value: "kunde" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("kunde is named twice");
+    expect(screen.getByLabelText("Fixed field 1")).toHaveAttribute("aria-invalid", "true");
+    const add = screen.getAllByRole("button", { name: "Add trigger" }).at(-1)!;
+    expect(add).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Fixed field 1"), { target: { value: "quelle" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(add).toBeEnabled();
+  });
+
+  it("adds one schedule on a double click", async () => {
+    let finish: (v: FlowTriggerDTO) => void = () => {};
+    vi.mocked(api.post).mockImplementation(
+      () => new Promise<FlowTriggerDTO>((resolve) => (finish = resolve)),
+    );
+    renderStarts();
+    await openAdd("Schedule");
+    const add = screen.getAllByRole("button", { name: "Add trigger" }).at(-1)!;
+    fireEvent.click(add);
+    fireEvent.click(add);
+    finish(trigger());
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   });
 });
