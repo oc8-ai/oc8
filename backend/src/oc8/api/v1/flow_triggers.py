@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.api.v1._trigger_names import TriggerNames
 from oc8.api.v1.triggers import (
     _caller_member_id,
     _owner_names,
@@ -25,7 +26,9 @@ from oc8.api.v1.triggers import (
     _poll_statuses,
     _webhook_url,
 )
+from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import FLOW, MANAGE, RUN, TRIGGER, VIEW, perm
+from oc8.authz.scope import scope_for_principal
 from oc8.collab.flow_finished import (
     AGENT_RUN_FINISHED,
     CORE_SOURCE,
@@ -38,6 +41,7 @@ from oc8.connections.confirmation import (
     stamp_trigger,
     trigger_held,
 )
+from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly, spec_agent_ids
 from oc8.schemas.base import CamelModel
 from oc8.triggers.service import (
@@ -153,13 +157,6 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def _uuid(value: Any) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(str(value))
-    except ValueError:
-        return None
-
-
 def _finished(t: m.Trigger) -> bool:
     return t.event_source == CORE_SOURCE and t.event_type in FINISHED_EVENT_TYPES
 
@@ -169,8 +166,8 @@ def _source_ref(t: m.Trigger) -> tuple[Literal["agent", "flow"], uuid.UUID | Non
         return None
     config = t.event_config or {}
     if t.event_type == AGENT_RUN_FINISHED:
-        return "agent", _uuid(config.get(SOURCE_AGENT_KEY))
-    return "flow", _uuid(config.get(SOURCE_FLOW_KEY))
+        return "agent", uuid_or_none(config.get(SOURCE_AGENT_KEY))
+    return "flow", uuid_or_none(config.get(SOURCE_FLOW_KEY))
 
 
 def _start_data(config: dict[str, Any] | None) -> StartDataDTO:
@@ -187,36 +184,25 @@ def _start_data(config: dict[str, Any] | None) -> StartDataDTO:
     )
 
 
-async def _dtos(db: DbSession, rows: list[m.Trigger]) -> list[FlowTriggerDTO]:
-    """The triggers as the editor shows them, every name read at once."""
-    names = await _owner_names(db, rows)
+async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> list[FlowTriggerDTO]:
+    """The triggers as the editor shows them. A source or listener is named
+    only when the reader may see it (`TriggerNames`), as the Copilot card
+    names them."""
+    owners = await _owner_names(db, rows)
     # A finished-event's cursor row is the sweep's, not a poll's.
     cursors = await _poll_statuses(db, [t for t in rows if t.event_source != CORE_SOURCE])
-    agent_ids = {t.agent_id for t in rows if t.agent_id is not None}
-    flow_ids: set[uuid.UUID] = set()
-    for t in rows:
-        ref = _source_ref(t)
-        if ref is not None and ref[1] is not None:
-            (agent_ids if ref[0] == "agent" else flow_ids).add(ref[1])
-    agents: dict[uuid.UUID, str] = {}
-    if agent_ids:
-        found = await db.execute(select(m.Agent.id, m.Agent.name).where(m.Agent.id.in_(agent_ids)))
-        agents = {row.id: row.name for row in found}
-    flows: dict[uuid.UUID, str] = {}
-    if flow_ids:
-        named = await db.execute(select(m.Flow.id, m.Flow.name).where(m.Flow.id.in_(flow_ids)))
-        flows = {row.id: row.name for row in named}
     out: list[FlowTriggerDTO] = []
     for t in rows:
         ref = _source_ref(t)
         source = None
         if ref is not None:
             kind, ref_id = ref
-            source = FlowTriggerSourceDTO(
-                kind=kind,
-                id=str(ref_id) if ref_id else "",
-                name=(agents if kind == "agent" else flows).get(ref_id) if ref_id else None,
+            name = (
+                await (names.source_agent if kind == "agent" else names.flow)(ref_id)
+                if ref_id
+                else None
             )
+            source = FlowTriggerSourceDTO(kind=kind, id=str(ref_id) if ref_id else "", name=name)
         settings = {k: v for k, v in (t.event_config or {}).items() if k != START_DATA_KEY}
         out.append(
             FlowTriggerDTO(
@@ -234,14 +220,14 @@ async def _dtos(db: DbSession, rows: list[m.Trigger]) -> list[FlowTriggerDTO]:
                 event_source=t.event_source,
                 event_type=t.event_type,
                 listening_agent_id=str(t.agent_id) if t.agent_id else None,
-                listening_agent_name=agents.get(t.agent_id) if t.agent_id else None,
+                listening_agent_name=await names.listener(t.agent_id) if t.agent_id else None,
                 event_config=settings,
                 start_data=_start_data(t.event_config),
                 source=source,
                 created_by_member_id=str(t.created_by_member_id)
                 if t.created_by_member_id
                 else None,
-                created_by_name=names.get(t.created_by_member_id)
+                created_by_name=owners.get(t.created_by_member_id)
                 if t.created_by_member_id
                 else None,
                 acts_for_creator=t.acts_for_creator,
@@ -251,8 +237,30 @@ async def _dtos(db: DbSession, rows: list[m.Trigger]) -> list[FlowTriggerDTO]:
     return out
 
 
-async def _dto(db: DbSession, t: m.Trigger, *, webhook_url: str | None = None) -> FlowTriggerDTO:
-    [dto] = await _dtos(db, [t])
+async def _names(request: Request, db: DbSession, principal: CurrentPrincipal) -> TriggerNames:
+    """What the caller may see of trigger sources and listeners; nothing
+    when they hold no seat to see from."""
+    try:
+        _member, scope = await scope_for_principal(db, principal)
+    except PermissionError:
+        scope = None
+    return await TriggerNames.for_reader(
+        db,
+        tenant_id=principal.tenant_id,
+        scope=scope,
+        authority=await authority_for_principal(request, db, principal),
+    )
+
+
+async def _dto(
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    t: m.Trigger,
+    *,
+    webhook_url: str | None = None,
+) -> FlowTriggerDTO:
+    [dto] = await _dtos(db, [t], await _names(request, db, principal))
     if webhook_url is not None:
         dto.webhook_url = webhook_url
     return dto
@@ -299,7 +307,7 @@ def _refused(exc: Exception) -> HTTPException:
 
 @router.get("/flows/{flow_id}/triggers", response_model=list[FlowTriggerDTO], dependencies=_VIEW)
 async def list_flow_triggers(
-    flow_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+    flow_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
 ) -> list[FlowTriggerDTO]:
     """The flow's triggers, oldest first. An archived flow's are listed too:
     they were switched off with it."""
@@ -315,7 +323,7 @@ async def list_flow_triggers(
         .scalars()
         .all()
     )
-    return await _dtos(db, list(rows))
+    return await _dtos(db, list(rows), await _names(request, db, principal))
 
 
 @router.post(
@@ -325,7 +333,11 @@ async def list_flow_triggers(
     dependencies=_WRITE,
 )
 async def create_flow_trigger_route(
-    flow_id: uuid.UUID, body: CreateFlowTriggerRequest, db: DbSession, principal: CurrentPrincipal
+    flow_id: uuid.UUID,
+    body: CreateFlowTriggerRequest,
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
 ) -> FlowTriggerDTO:
     """Add a trigger, as the caller: the flow starts as them at every fire. A
     webhook's URL is in this answer only."""
@@ -353,7 +365,7 @@ async def create_flow_trigger_route(
     except (InvalidTriggerConfig, SubscriptionModelNotManualOnly) as exc:
         raise _refused(exc) from exc
     url = _webhook_url(trigger.webhook_token) if trigger.webhook_token else None
-    return await _dto(db, trigger, webhook_url=url)
+    return await _dto(request, db, principal, trigger, webhook_url=url)
 
 
 def _stored_mapping(value: dict[str, Any] | None) -> dict[str, Any]:
@@ -421,6 +433,7 @@ async def _take_over(db: DbSession, trigger: m.Trigger, caller: uuid.UUID | None
 async def update_flow_trigger_route(
     trigger_id: uuid.UUID,
     body: UpdateFlowTriggerRequest,
+    request: Request,
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> FlowTriggerDTO:
@@ -469,7 +482,7 @@ async def update_flow_trigger_route(
         elif held is None or owner != caller:
             clear_trigger_stamp(updated)
         await db.flush()
-    return await _dto(db, updated)
+    return await _dto(request, db, principal, updated)
 
 
 @router.delete(
@@ -487,7 +500,7 @@ async def delete_flow_trigger_route(
     dependencies=_WRITE,
 )
 async def rotate_flow_trigger_webhook(
-    trigger_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+    trigger_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
 ) -> FlowTriggerDTO:
     """A new secret URL for a webhook trigger, shown in this answer only; the
     old one stops working at once. Whoever rotates it holds the URL, so the
@@ -501,7 +514,7 @@ async def rotate_flow_trigger_webhook(
         token = await rotate_webhook_token(db, trigger)
     except InvalidTriggerConfig as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    return await _dto(db, trigger, webhook_url=_webhook_url(token))
+    return await _dto(request, db, principal, trigger, webhook_url=_webhook_url(token))
 
 
 @router.get(
@@ -570,8 +583,6 @@ async def list_trigger_source_agents(
     """The agents whose finished runs may start a flow: the live ones whose
     runs the caller may read (`run:view` reach), as saving checks again."""
     from oc8.agents.repo import run_reach, run_reachable_agent_ids
-    from oc8.authz.authority import authority_for_principal
-    from oc8.authz.scope import scope_for_principal
 
     try:
         _member, scope = await scope_for_principal(db, principal)

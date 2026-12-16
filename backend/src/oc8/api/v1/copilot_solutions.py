@@ -22,10 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.hire import hire_is_gated, require_hire_approval
-from oc8.agents.repo import run_reach, run_reachable_agent, visible_agent
 from oc8.api.deps import DbSession, require_departmental, require_permission
+from oc8.api.v1._trigger_names import TriggerNames
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
-from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, FLOW, MANAGE, RUN, VIEW, perm
+from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, FLOW, MANAGE, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor
 from oc8.collab.flow_triggers import SOURCE_AGENT_KEY, SOURCE_FLOW_KEY
 from oc8.collab.flow_validation import NEW_AGENT_PREFIX
@@ -349,54 +349,19 @@ async def _flow_triggers(
         if isinstance(entry, dict)
     }
 
-    authority = reader.authority
-    reach = (
-        await run_reach(db, authority=authority, scope=reader.scope, permission=perm(RUN, VIEW))
-        if authority is not None
-        else None
+    names = await TriggerNames.for_reader(
+        db, tenant_id=tenant_id, scope=reader.scope, authority=reader.authority
     )
 
-    def as_id(ref: object) -> uuid.UUID | None:
-        try:
-            return uuid.UUID(str(ref))
-        except ValueError:
-            return None
-
     async def source_agent_name(ref: object) -> str | None:
-        """A source agent's name, only when the reader may read its runs
-        (`run:view` reach, as the trigger's own save judges its creator)."""
         if isinstance(ref, str) and ref.startswith(NEW_AGENT_PREFIX):
             return new_agents.get(ref.removeprefix(NEW_AGENT_PREFIX))
-        agent_id = as_id(ref)
-        if agent_id is None or reach is None:
-            return None
-        row = await run_reachable_agent(db, reach=reach, tenant_id=tenant_id, agent_id=agent_id)
-        return row.name if row is not None else None
+        return await names.source_agent(ref)
 
     async def listener_name(ref: object) -> str | None:
-        """A listening agent's name, only when the reader may see the agent."""
         if isinstance(ref, str) and ref.startswith(NEW_AGENT_PREFIX):
             return new_agents.get(ref.removeprefix(NEW_AGENT_PREFIX))
-        agent_id = as_id(ref)
-        if agent_id is None or authority is None:
-            return None
-        row = await visible_agent(
-            db,
-            scope=reader.scope,
-            tenant_wide=tenant_wide_read(authority, perm(AGENT, VIEW)),
-            agent_id=agent_id,
-            include_archived=True,
-        )
-        return row.name if row is not None else None
-
-    async def flow_name(ref: object) -> str | None:
-        if not reader.sees_flows:
-            return None
-        try:
-            row = await tenant_row(db, m.Flow, uuid.UUID(str(ref)), tenant_id)
-        except ValueError:
-            return None
-        return row.name if row is not None else None
+        return await names.listener(ref)
 
     def text(trigger: Mapping[str, Any], key: str) -> str | None:
         value = trigger.get(key)
@@ -410,7 +375,7 @@ async def _flow_triggers(
         if SOURCE_AGENT_KEY in config:
             source = await source_agent_name(config[SOURCE_AGENT_KEY])
         elif SOURCE_FLOW_KEY in config:
-            source = await flow_name(config[SOURCE_FLOW_KEY])
+            source = await names.flow(config[SOURCE_FLOW_KEY])
         refusal = refusals[index] if index < len(refusals) else None
         outcome = outcomes.get(index) or {}
         needs = reader.trigger_needs if refusal is None and not outcome else None

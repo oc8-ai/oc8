@@ -455,6 +455,60 @@ async def test_an_agent_run_finished_trigger_names_its_source(
     assert row.event_config["startData"] == {"map": {"ergebnis": "$.event.text"}}
 
 
+async def test_sources_and_listeners_are_named_only_to_who_may_see_them(
+    app_session: AppSessionFactory,
+) -> None:
+    """Stored before the reader lost sight of them (or set up by someone who
+    sees more): root cannot reach the runs of an agent in Anna's personal
+    department, nor see it, so neither its name as a source nor as a
+    listener is shown; another flow is named to who holds flow:view."""
+    world, flow_id = await _flow(app_session)
+    async with app_session(world.tenant) as db:
+        other = m.Flow(tenant_id=world.tenant, name="Quellflow")
+        db.add(other)
+        await db.flush()
+        common = {
+            "tenant_id": world.tenant,
+            "flow_id": uuid.UUID(flow_id),
+            "kind": "event",
+            "created_by_member_id": world.root,
+            "enabled": False,
+        }
+        db.add_all(
+            [
+                m.Trigger(
+                    **common,
+                    event_source="core",
+                    event_type="agent_run.finished",
+                    event_config={"source_agent_id": str(world.private_agent)},
+                ),
+                m.Trigger(
+                    **common,
+                    event_source="core",
+                    event_type="flow_run.finished",
+                    event_config={"source_flow_id": str(other.id)},
+                ),
+                m.Trigger(
+                    **common,
+                    agent_id=world.private_agent,
+                    event_source="acme",
+                    event_type="deal.opened",
+                    event_config={},
+                ),
+            ]
+        )
+    async with _http() as client:
+        listed = await client.get(f"/api/v1/flows/{flow_id}/triggers", headers=_h(world, "root"))
+    assert listed.status_code == 200, listed.text
+    by_type = {t["eventType"]: t for t in listed.json()}
+    hidden = by_type["agent_run.finished"]["source"]
+    assert hidden == {"kind": "agent", "id": str(world.private_agent), "name": None}
+    assert by_type["flow_run.finished"]["source"]["name"] == "Quellflow"
+    listener = by_type["deal.opened"]
+    assert listener["listeningAgentId"] == str(world.private_agent)
+    assert listener["listeningAgentName"] is None
+
+
 async def test_a_flow_finished_trigger_refuses_itself_and_checks_its_condition(
     app_session: AppSessionFactory,
 ) -> None:
