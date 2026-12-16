@@ -331,6 +331,18 @@ def test_redact_covers_every_marker(key: str) -> None:
         "apiKey",
         "secret_key",
         "webhook_secret",
+        "smtppassword",
+        "userpassword",
+        "clientsecret",
+        "webhooksecret",
+        "accesstoken",
+        "refreshtoken",
+        "authtoken",
+        "secretkey",
+        "apikey",
+        "APIKEY",
+        "privatekey",
+        "licensekey",
     ],
 )
 def test_redact_matches_secret_tokens(key: str) -> None:

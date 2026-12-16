@@ -68,8 +68,9 @@ drafting run freely and hold only the step that reaches readers.
 
 If you give an agent the basic setting **Selbstständig**, oc8 proposes a rule
 you can keep or delete: publishing, editing live posts, replying to comments,
-editing a menu item and the generic write still need approval. Deletes and administrative changes
-(users, plugins, themes, settings) always need approval.
+editing a menu item and the generic write still need approval. Deletes and
+administrative changes (users, plugins, themes, settings) always need
+approval.
 
 ## What the generic tools reach
 

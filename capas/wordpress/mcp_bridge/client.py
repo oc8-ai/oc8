@@ -69,6 +69,24 @@ _KEY_QUALIFIERS = frozenset(
 #: The fields a name/value entry (WooCommerce settings, options) names
 #: itself by; its `value` is redacted when that name is secret.
 _NAME_FIELDS = ("id", "key", "name", "slug")
+#: For a key written as one word ("clientsecret", "apikey"): its lowercased
+#: form without separators is secret when it contains one of these ...
+_JOINED_PARTS = ("password", "passwd", "passphrase", "secret")
+#: ... ends with one of these ...
+_JOINED_ENDS = ("token", "tokens")
+#: ... or contains one of these compound key names.
+_JOINED_KEYS = (
+    "apikey",
+    "privatekey",
+    "secretkey",
+    "accesskey",
+    "authkey",
+    "licensekey",
+    "licencekey",
+    "consumerkey",
+    "clientkey",
+    "encryptionkey",
+)
 _WORDS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 #: Routes no tool may reach: minting application passwords would hand out new
 #: credentials, the file editors would let an agent run arbitrary PHP, and the
@@ -149,6 +167,13 @@ def _words(key: str) -> list[str]:
 
 
 def _is_secret(key: Any) -> bool:
+    joined = re.sub(r"[_\-.\s]+", "", str(key)).lower()
+    if (
+        any(part in joined for part in _JOINED_PARTS)
+        or joined.endswith(_JOINED_ENDS)
+        or any(name in joined for name in _JOINED_KEYS)
+    ):
+        return True
     words = _words(str(key))
     for word in words:
         if word in _SECRET_WORDS or (word.endswith("s") and word[:-1] in _SECRET_WORDS):
