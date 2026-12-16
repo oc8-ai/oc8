@@ -813,3 +813,111 @@ async def test_the_card_names_no_source_the_proposer_may_not_read(
         assert "may not see" in trigger["refusal"]
         assert trigger["source"] is None
         assert "Geheimagent" not in card.text
+
+
+async def test_the_card_names_trigger_sources_only_to_who_may_see_them(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proposed by an org admin, nothing refused; read once the same person
+    holds only copilot:use: no source agent, source flow or listener is
+    named -- by the reader's own reach, whatever the stored refusals say."""
+    from oc8.agents.versioning import publish_version
+    from oc8.authz.permissions import COPILOT_USE
+    from oc8.automation import catalogue
+    from tests.copilot.test_solution_triggers import CAPA_EVENT, _admin_role
+
+    real = catalogue.list_installed_automation_events
+
+    async def with_capa(db: Any) -> list[Any]:
+        return [*await real(db), CAPA_EVENT]
+
+    monkeypatch.setattr(catalogue, "list_installed_automation_events", with_capa)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _admin_role(db, office)
+        listener = m.Agent(
+            tenant_id=tenant,
+            department_id=office.other_department_id,
+            name="Horcher",
+            status="idle",
+        )
+        source = m.Agent(
+            tenant_id=tenant,
+            department_id=office.other_department_id,
+            name="Quellagent",
+            status="idle",
+        )
+        db.add_all([listener, source])
+        other_flow = m.Flow(tenant_id=tenant, name="Quellflow")
+        db.add(other_flow)
+        await db.flush()
+        await publish_version(db, listener, origin="system")
+        payload = {
+            "summary": "B",
+            "flow": {
+                "spec": {
+                    "id": f"b-{uuid.uuid4().hex[:6]}",
+                    "version": "1.0.0",
+                    "trigger": {
+                        "event": "deal.opened",
+                        "from_department_id": str(office.department_id),
+                    },
+                    "stages": [
+                        {
+                            "id": "hear",
+                            "kind": "agent",
+                            "agent": {
+                                "agent_id": str(listener.id),
+                                "instruction": "Hör zu",
+                                "result_fields": [{"name": "score", "type": "number"}],
+                            },
+                        }
+                    ],
+                },
+                "triggers": [
+                    {
+                        "kind": "agent_run.finished",
+                        "eventConfig": {"source_agent_id": str(source.id)},
+                    },
+                    {
+                        "kind": "flow_run.finished",
+                        "eventConfig": {"source_flow_id": str(other_flow.id)},
+                    },
+                    {
+                        "kind": "event",
+                        "eventSource": CAPA_EVENT.source,
+                        "eventType": CAPA_EVENT.type,
+                        "agentId": str(listener.id),
+                    },
+                ],
+            },
+        }
+        member = await db.get(m.OrgMember, office.admin.member_id)
+        assert member is not None
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="admin", tenant_id=tenant, role="org_admin"),
+            member=member,
+            session_id=office.admin.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        assert proposal.result["flowTriggerRefusals"] == [None, None, None]
+        pid = proposal.id
+        # The admin now holds a role with nothing but the Copilot.
+        role = m.Role(tenant_id=tenant, name=f"only-copilot-{pid.hex[:6]}", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=tenant, role_id=role.id, permission=COPILOT_USE))
+        member.role_id = role.id
+    admin = _headers(tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)
+        assert card.status_code == 200, card.text
+        flow = next(p for p in card.json()["parts"] if p["key"] == "flow")
+        triggers = flow["flowTriggers"]
+        assert [t["refusal"] for t in triggers] == [None, None, None]
+        assert [t["source"] for t in triggers] == [None, None, None]
+        assert [t["listener"] for t in triggers] == [None, None, None]
