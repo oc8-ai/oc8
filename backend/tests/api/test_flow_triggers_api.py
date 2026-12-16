@@ -835,6 +835,45 @@ async def test_rotating_someone_elses_webhook_takes_it_over(
     assert row.created_by_member_id == bert and row.acts_for_creator is False
 
 
+async def test_taking_over_a_trigger_that_is_on_checks_the_new_creator_s_reach(
+    app_session: AppSessionFactory,
+) -> None:
+    """Bert edits root's schedule, which is on: it would start the flow as
+    him, who may not start the agent its published version now runs (Anna's
+    own). Refused, and the trigger stays root's, as it was."""
+    world, flow_id = await _flow(app_session)
+    await _bert(app_session, world)
+    async with _http() as client:
+        made = (await _add(client, world, flow_id)).json()
+    async with app_session(world.tenant) as db:
+        row = await db.get(m.Trigger, uuid.UUID(made["id"]))
+        assert row is not None
+        row.enabled = True
+        flow = await db.get(m.Flow, uuid.UUID(flow_id))
+        assert flow is not None
+        version = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=flow.id,
+            semver="1.0.1",
+            spec=_spec(world, _agent_stage("rate", world.private_agent)),
+            artifact_hash=b"\x03" * 32,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+    async with _http() as client:
+        edit = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"cronExpression": "0 8 * * *"},
+            headers=_h(world, "bert"),
+        )
+    assert edit.status_code == 422, edit.text
+    assert "may no longer start" in edit.json()["detail"]
+    row = await _row(app_session, world.tenant, made["id"])
+    assert row.created_by_member_id == world.root
+    assert row.cron_expression == "0 7 * * 1-5" and row.enabled is True
+
+
 @pytest.mark.parametrize(
     "change",
     [

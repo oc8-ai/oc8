@@ -665,6 +665,22 @@ async def _start_refusal_text(db: AsyncSession, trigger: Trigger) -> str | None:
     return pause_why(reason) or f"the flow cannot start now ({reason})"
 
 
+async def flow_trigger_on_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
+    """Why the flow's trigger may not be on as it stands (switched on, or
+    taken over while on), readable; None when it may: a published, live
+    flow, started as a member it can start as, and a finished-event that
+    still stands (its source, and that the creator may read its runs)."""
+    from oc8.collab.flow_finished import finished_trigger_refusal
+
+    assert trigger.flow_id is not None
+    return (
+        await _flow_live_refusal(db, trigger.flow_id)
+        or await flow_creator_refusal(db, trigger.created_by_member_id)
+        or await _start_refusal_text(db, trigger)
+        or await finished_trigger_refusal(db, trigger)
+    )
+
+
 async def flow_creator_refusal(db: AsyncSession, member_id: uuid.UUID | None) -> str | None:
     """Why `member_id` cannot be the member a flow's trigger starts it as;
     None when they can. A fire starts the flow with the creator's assigned
@@ -1093,23 +1109,11 @@ async def update_trigger(
             trigger.last_skip_reason = None
     if enabled is not None:
         if enabled and not trigger.enabled and trigger.flow_id is not None:
-            from oc8.collab.flow_finished import (
-                CORE_SOURCE,
-                FINISHED_EVENT_TYPES,
-                finished_trigger_refusal,
-            )
+            from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
 
             # Switching a flow's trigger on starts its agents unattended.
             await assert_flow_manual_only_compatible(db, flow_id=trigger.flow_id)
-            # Only a published, live flow, started as a member it can start
-            # as, and a finished-event that still stands (its source, and
-            # that the creator may read its runs).
-            refusal = (
-                await _flow_live_refusal(db, trigger.flow_id)
-                or await flow_creator_refusal(db, trigger.created_by_member_id)
-                or await _start_refusal_text(db, trigger)
-                or await finished_trigger_refusal(db, trigger)
-            )
+            refusal = await flow_trigger_on_refusal(db, trigger)
             if refusal is not None:
                 raise InvalidTriggerConfig(refusal)
             # Whatever paused it was dealt with by whoever switches it on.

@@ -49,6 +49,7 @@ from oc8.triggers.service import (
     create_flow_trigger,
     delete_trigger,
     flow_creator_refusal,
+    flow_trigger_on_refusal,
     rotate_webhook_token,
     update_flow_trigger,
 )
@@ -419,12 +420,19 @@ def _changes_what_runs(body: UpdateFlowTriggerRequest) -> bool:
     )
 
 
-async def _take_over(db: DbSession, trigger: m.Trigger, caller: uuid.UUID | None) -> None:
+async def _take_over(
+    db: DbSession, trigger: m.Trigger, caller: uuid.UUID | None, *, stays_on: bool
+) -> None:
     """`caller` becomes the member the flow starts as; the trigger no longer
-    acts through the previous creator's account. 422 when they cannot be."""
+    acts through the previous creator's account. 422 when they cannot be,
+    and, for a trigger that `stays_on`, when it could not be on as theirs
+    (`flow_trigger_on_refusal`, as switching it on judges it): the request
+    rolls back, so the trigger is left as it was."""
     trigger.created_by_member_id = caller
     trigger.acts_for_creator = False
     refusal = await flow_creator_refusal(db, caller)
+    if refusal is None and stays_on:
+        refusal = await flow_trigger_on_refusal(db, trigger)
     if refusal is not None:
         raise _refused(ValueError(refusal))
 
@@ -456,7 +464,10 @@ async def update_flow_trigger_route(
             raise _refused(ValueError("only a capa's event can act through your account"))
     _without_unchanged(trigger, body)
     if owner is None or (caller != owner and _changes_what_runs(body)):
-        await _take_over(db, trigger, caller)
+        # Switched on by this request, `update_trigger` judges it; switched
+        # off, nothing will fire.
+        stays_on = trigger.enabled and body.enabled is None
+        await _take_over(db, trigger, caller, stays_on=stays_on)
     if body.acts_for_creator is not None:
         trigger.acts_for_creator = (
             body.acts_for_creator
@@ -509,7 +520,7 @@ async def rotate_flow_trigger_webhook(
     if trigger.kind == "webhook":
         caller = await _caller_member_id(db, principal)
         if trigger.created_by_member_id is None or caller != trigger.created_by_member_id:
-            await _take_over(db, trigger, caller)
+            await _take_over(db, trigger, caller, stays_on=trigger.enabled)
     try:
         token = await rotate_webhook_token(db, trigger)
     except InvalidTriggerConfig as exc:
