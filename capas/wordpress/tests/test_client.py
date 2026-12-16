@@ -514,6 +514,97 @@ async def test_only_allowlisted_headers_pass(monkeypatch: pytest.MonkeyPatch, he
 async def test_allowlisted_headers_pass_in_any_case(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
     await client.request(
-        "POST", "/wp/v2/posts", json={"title": "x"}, headers={"CONTENT-TYPE": "application/json"}
+        "POST",
+        "/wp/v2/media",
+        content=b"\x89PNG",
+        headers={"CONTENT-TYPE": "image/png", "content-disposition": "attachment; filename=a.png"},
     )
+    request = _api(seen)[0]
+    assert request.headers["Content-Type"] == "image/png"
+    assert request.content == b"\x89PNG"
+
+
+@pytest.mark.parametrize("content_type", ["application/json", "image/png", "text/plain"])
+@pytest.mark.asyncio
+async def test_json_with_a_caller_content_type_is_refused(
+    monkeypatch: pytest.MonkeyPatch, content_type: str
+) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request(
+            "POST", "/wp/v2/posts", json={"title": "x"}, headers={"Content-Type": content_type}
+        )
+    assert caught.value.code == "forbidden_header"
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_content_type_without_a_raw_body_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    for body in ({}, {"files": {"file": ("a.png", b"x", "image/png")}}):
+        with pytest.raises(client.WordPressError) as caught:
+            await client.request(
+                "POST", "/wp/v2/media", headers={"Content-Type": "image/png"}, **body
+            )
+        assert caught.value.code == "forbidden_header"
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/x-www-form-urlencoded",
+        "Application/X-WWW-Form-Urlencoded; charset=utf-8",
+        "multipart/form-data; boundary=x",
+        "MULTIPART/mixed",
+        " multipart/form-data",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_raw_body_with_a_form_content_type_is_refused(
+    monkeypatch: pytest.MonkeyPatch, content_type: str
+) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request(
+            "POST",
+            "/wp/v2/media",
+            content=b"rest_route=/wp/v2/users/me/application-passwords",
+            headers={"Content-Type": content_type},
+        )
+    assert caught.value.code == "forbidden_header"
+    with pytest.raises(client.WordPressError):
+        await client.request(
+            "POST", "/wp/v2/media", files={"file": ("a.txt", b"rest_route=x", content_type)}
+        )
+    assert seen == []
+
+
+@pytest.mark.parametrize("key", ["rest_route", "rest.route", "_method"])
+@pytest.mark.asyncio
+async def test_a_json_body_with_a_route_or_verb_key_is_refused(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("POST", "/wp/v2/posts", json={key: "/wp/v2/users/me"})
+    assert caught.value.code == "forbidden_param"
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_bodies_are_exclusive(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("POST", "/wp/v2/media", json={"title": "x"}, content=b"x")
+    assert caught.value.code == "bad_body"
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_json_is_sent_as_application_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    await client.request("POST", "/wp/v2/posts", json={"title": "x"})
     assert _api(seen)[0].headers["Content-Type"] == "application/json"

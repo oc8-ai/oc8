@@ -187,6 +187,54 @@ def _check_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
     return sent
 
 
+def _is_form_type(content_type: str) -> bool:
+    """True for the media types PHP parses into $_POST, where WordPress would
+    read a `rest_route` or `_method` field."""
+    media = content_type.split(";", 1)[0].strip().lower()
+    return media == "application/x-www-form-urlencoded" or media.startswith("multipart/")
+
+
+def _check_body(
+    json: Any,
+    files: Mapping[str, tuple[str, bytes, str]] | None,
+    content: bytes | None,
+    headers: Mapping[str, str],
+) -> None:
+    """Allow exactly one body shape and only the Content-Type that fits it, so
+    no caller can hand WordPress a form body it would read route or verb
+    fields from."""
+    if content is not None and (json is not None or files):
+        raise WordPressError(
+            "Send either a raw upload (content), JSON or files, not several.", code="bad_body"
+        )
+    if files and json is not None and not isinstance(json, Mapping):
+        raise WordPressError(
+            "With a file upload the other fields must be a mapping of form fields.",
+            code="bad_body",
+        )
+    if isinstance(json, Mapping):
+        _check_fields(json, "form" if files else "body")
+    for name, (_filename, _data, mime) in (files or {}).items():
+        _check_fields({name: None}, "form")
+        if _is_form_type(mime):
+            raise WordPressError(
+                f"The file {name!r} may not be sent as {mime}.", code="forbidden_header"
+            )
+    for key, value in headers.items():
+        if key.lower() != "content-type":
+            continue
+        if content is None:
+            raise WordPressError(
+                "Content-Type may only be set for a raw upload (content=); the client "
+                "sets it for JSON and file uploads itself.",
+                code="forbidden_header",
+            )
+        if _is_form_type(value):
+            raise WordPressError(
+                f"A raw upload may not be sent as {value}.", code="forbidden_header"
+            )
+
+
 def site_url() -> str:
     raw = os.environ.get(URL_ENV, "").strip().rstrip("/")
     if not raw:
@@ -254,19 +302,20 @@ async def request(
     params: Mapping[str, Any] | None = None,
     json: Any = None,
     files: Mapping[str, tuple[str, bytes, str]] | None = None,
+    content: bytes | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> Page:
-    """Send one REST call and return its redacted answer with the page totals."""
+    """Send one REST call and return its redacted answer with the page totals.
+
+    The body is one of: `json` (sent as application/json), `files` (multipart
+    built by httpx, with a mapping `json` as its form fields), or `content`, a
+    raw upload whose `Content-Type` and `Content-Disposition` the caller sets
+    in `headers`. A caller `Content-Type` is accepted only with `content`, and
+    never a form type."""
     route = safe_path(path)
     _check_fields(params, "query")
-    if files:
-        if json is not None and not isinstance(json, Mapping):
-            raise WordPressError(
-                "With a file upload the other fields must be a mapping of form fields.",
-                code="bad_body",
-            )
-        _check_fields(json, "form")
     sent_headers = _check_headers(headers)
+    _check_body(json, files, content, sent_headers)
     url = site_url()
     user, password = _credentials()
     token = base64.b64encode(f"{user}:{password}".encode()).decode()
@@ -278,6 +327,8 @@ async def request(
         body["files"] = dict(files)
         if isinstance(json, Mapping):
             body["data"] = dict(json)
+    elif content is not None:
+        body["content"] = content
     elif json is not None:
         body["json"] = json
     try:
