@@ -545,3 +545,82 @@ async def test_a_paused_stage_agent_skips_for_now_and_never_pauses_the_trigger(
         row.paused_at = None
     run = await _fire(app_session, trigger, {}, "k:resumed")
     assert isinstance(run, m.FlowRun)
+
+
+async def _two_stage_setup(
+    app_session: AppSessionFactory,
+) -> tuple[m.Agent, m.Trigger]:
+    """`_setup`, with a second stage running an agent of another department,
+    where the creator holds no seat (no reach); returns the first agent."""
+    agent, _member, flow, trigger = await _setup(app_session)
+    other = await _make_agent(app_session, tenant_id=agent.tenant_id, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        version = m.FlowVersion(
+            tenant_id=agent.tenant_id,
+            flow_id=flow.id,
+            semver="1.0.1",
+            spec=_spec(
+                agent.department_id,
+                _agent_stage("rate", agent.id),
+                {**_agent_stage("check", other.id), "after": "rate.completed"},
+            ),
+            artifact_hash=b"\x01" * 32,
+        )
+        db.add(version)
+        await db.flush()
+        row = await db.get(m.Flow, flow.id)
+        assert row is not None
+        row.current_version_id = version.id
+        paused = await db.get(m.Agent, agent.id)
+        assert paused is not None
+        paused.pause_reason = "manual"
+        paused.paused_at = dt.datetime.now(dt.UTC)
+    return agent, trigger
+
+
+async def test_a_paused_agent_never_hides_lost_reach_to_another_at_fire(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, trigger = await _two_stage_setup(app_session)
+    skipped = await _fire(app_session, trigger, {}, "k:lost")
+    assert skipped == Skip(CREATOR_REACH_LOST)
+    fresh = await _trigger(app_session, trigger)
+    assert fresh.enabled is False and fresh.last_skip_reason == CREATOR_REACH_LOST
+
+
+async def test_a_paused_agent_never_hides_lost_reach_to_another_at_enable(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.triggers.service import InvalidTriggerConfig, update_trigger
+
+    _agent, trigger = await _two_stage_setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.enabled = False
+    with pytest.raises(InvalidTriggerConfig, match="may no longer start"):
+        async with app_session(trigger.tenant_id) as db:
+            row = await db.get(m.Trigger, trigger.id)
+            assert row is not None
+            await update_trigger(db, row, enabled=True)
+    assert (await _trigger(app_session, trigger)).enabled is False
+
+
+async def test_a_trigger_waiting_only_on_a_paused_agent_may_be_switched_on(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.triggers.service import update_trigger
+
+    agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(agent.tenant_id) as db:
+        paused = await db.get(m.Agent, agent.id)
+        assert paused is not None
+        paused.pause_reason = "manual"
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.enabled = False
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        await update_trigger(db, row, enabled=True)
+    assert (await _trigger(app_session, trigger)).enabled is True

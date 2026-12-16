@@ -976,3 +976,21 @@ async def test_a_listener_no_longer_in_the_flow_pauses_its_trigger_once(
         )
     assert enable.status_code == 422, enable.text
     assert "no longer part of the flow" in enable.json()["detail"]
+
+
+async def test_start_data_inside_event_config_counts_as_a_change(
+    app_session: AppSessionFactory,
+) -> None:
+    world, flow_id = await _flow(app_session)
+    bert = await _bert(app_session, world)
+    async with _http() as client:
+        made = (await _add(client, world, flow_id, kind="webhook", cronExpression=None)).json()
+        changed = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"eventConfig": {"startData": {"fixed": {"quelle": "web"}}}},
+            headers=_h(world, "bert"),
+        )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["startData"] == {"map": {}, "fixed": {"quelle": "web"}}
+    row = await _row(app_session, world.tenant, made["id"])
+    assert row.created_by_member_id == bert

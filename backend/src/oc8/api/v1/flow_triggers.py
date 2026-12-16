@@ -368,7 +368,14 @@ def _settings(config: dict[str, Any] | None) -> dict[str, Any]:
 def _without_unchanged(trigger: m.Trigger, body: UpdateFlowTriggerRequest) -> None:
     """Leave out of `body` what equals the trigger as it is (compared as
     stored), as the agent route compares (`triggers._changes_what_runs`): a
-    rename alone neither takes the trigger over nor redraws its schedule."""
+    rename alone neither takes the trigger over nor redraws its schedule. A
+    start-data mapping sent inside `event_config` counts as `start_data`."""
+    if body.event_config is not None and START_DATA_KEY in body.event_config:
+        settings = dict(body.event_config)
+        mapping = settings.pop(START_DATA_KEY)
+        if body.start_data is None:
+            body.start_data = mapping if isinstance(mapping, dict) else {}
+        body.event_config = settings
     if body.cron_expression is not None and body.cron_expression.strip() == (
         trigger.cron_expression or ""
     ):

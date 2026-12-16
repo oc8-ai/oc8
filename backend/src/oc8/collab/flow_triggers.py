@@ -243,7 +243,11 @@ async def _open_runs(db: AsyncSession, tenant_id: uuid.UUID, trigger_id: uuid.UU
 
 
 async def _creator_refusal(
-    db: AsyncSession, trigger: m.Trigger, version: m.FlowVersion
+    db: AsyncSession,
+    trigger: m.Trigger,
+    version: m.FlowVersion,
+    *,
+    paused: frozenset[uuid.UUID] = frozenset(),
 ) -> tuple[str, m.OrgMember | None]:
     """Why the trigger's creator may not start `version` now (`""` when they
     may), and the creator's live row. Checked on the creator's stored role
@@ -262,12 +266,25 @@ async def _creator_refusal(
     if member.role_id is None:
         return CREATOR_TOKEN_ONLY, member
     principal = Principal(subject=member.subject, tenant_id=trigger.tenant_id, role=_NO_TOKEN_ROLE)
-    issues = await validate_flow_spec(db, version.spec, principal=principal, member=member)
+    issues = [
+        issue
+        for issue in await validate_flow_spec(db, version.spec, principal=principal, member=member)
+        # A paused agent starts for nobody: no lost reach, only a wait
+        # (`AGENT_PAUSED`), judged again once it resumes.
+        if not (issue.code == AGENT_NOT_STARTABLE and _ref_id(issue.ref) in paused)
+    ]
     if any(issue.code == AGENT_NOT_STARTABLE for issue in issues):
         return CREATOR_REACH_LOST, member
     if issues:
         return FLOW_NOT_STARTABLE, member
     return "", member
+
+
+def _ref_id(ref: object) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(ref))
+    except ValueError:
+        return None
 
 
 async def flow_managers(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
@@ -355,20 +372,19 @@ async def start_refusal(db: AsyncSession, trigger: m.Trigger) -> str | None:
         return FLOW_NOT_PUBLISHED
     if listener_left_flow(trigger, version):
         return LISTENER_NOT_IN_FLOW
-    if await _stage_agent_paused(db, version):
-        # Its reach cannot be judged while an agent is paused (a paused agent
-        # starts for nobody); each fire judges it once the agent resumes.
-        return None
-    refusal, _creator = await _creator_refusal(db, trigger, version)
+    # A paused agent is no refusal: switched on, the trigger waits for it.
+    refusal, _creator = await _creator_refusal(
+        db, trigger, version, paused=await _paused_stage_agents(db, version)
+    )
     return refusal or None
 
 
-async def _stage_agent_paused(db: AsyncSession, version: m.FlowVersion) -> bool:
-    """Whether an agent the version runs is paused (`agents.pause.is_paused`)."""
+async def _paused_stage_agents(db: AsyncSession, version: m.FlowVersion) -> frozenset[uuid.UUID]:
+    """The agents the version runs that are paused (`agents.pause.is_paused`)."""
     from oc8.agents.pause import paused_agent_ids
     from oc8.modelrouter.subscription_guard import spec_agent_ids
 
-    return bool(await paused_agent_ids(db, spec_agent_ids(version.spec)))
+    return frozenset(await paused_agent_ids(db, spec_agent_ids(version.spec)))
 
 
 async def _pause(
@@ -490,13 +506,14 @@ async def start_flow_from_trigger(
         )
         live = creator_row if creator_row is not None and creator_row.deleted_at is None else None
         return await _skip(db, trigger, LISTENER_NOT_IN_FLOW, flow=flow, creator=live)
-    if await _stage_agent_paused(db, version):
-        # Temporary: a paused agent is no lost permission, so this never
-        # pauses the trigger (the reach check below would read it as one).
-        return await _skip(db, trigger, AGENT_PAUSED)
-    refusal, creator = await _creator_refusal(db, trigger, version)
+    paused = await _paused_stage_agents(db, version)
+    refusal, creator = await _creator_refusal(db, trigger, version, paused=paused)
     if refusal:
         return await _skip(db, trigger, refusal, flow=flow, creator=creator)
+    if paused:
+        # Temporary, and nothing else stands in the way: skip this event,
+        # but never pause the trigger or tell anyone.
+        return await _skip(db, trigger, AGENT_PAUSED)
     assert creator is not None
     if await _open_runs(db, trigger.tenant_id, trigger.id) >= MAX_OPEN_RUNS:
         return await _skip(db, trigger, TOO_MANY_OPEN_RUNS)
