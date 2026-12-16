@@ -680,3 +680,161 @@ async def test_a_chat_run_with_the_agent_never_fires(app_session: AppSessionFact
     assert await _started(app_session, trigger) == []
     assert await _sweep(app_session, agent.tenant_id) == 0
     assert await _started(app_session, trigger) == []
+
+
+# ------------------------------------------------------------------ a flow's tree
+
+
+async def _finish(app_session: AppSessionFactory, run: m.AgentRun, **context: Any) -> None:
+    """Take a queued run to done through the repository, as the executor does."""
+    async with app_session(run.tenant_id) as db:
+        live = await db.get(m.AgentRun, run.id)
+        assert live is not None
+        if context:
+            await db.execute(
+                update(m.AgentRun)
+                .where(m.AgentRun.id == run.id)
+                .values(context={**(live.context or {}), **context})
+            )
+        repo = RunRepository(db)
+        for state in (RunState.RUNNING, RunState.DONE):
+            await repo.transition(live, state)
+            await db.commit()
+            await _rebind(db, run.tenant_id)
+    await _settle()
+
+
+async def _stage_run_of(app_session: AppSessionFactory, flow_run: m.FlowRun) -> m.AgentRun:
+    async with app_session(flow_run.tenant_id) as db:
+        fresh = await db.get(m.FlowRun, flow_run.id)
+        assert fresh is not None
+        run_id = stage_state(fresh, "rate").get("run_id")
+        assert run_id is not None
+        stage_run = await db.get(m.AgentRun, uuid.UUID(run_id))
+        assert stage_run is not None
+        return stage_run
+
+
+async def _task_of(db: Any, run: m.AgentRun, agent: m.Agent) -> m.Task:
+    task = m.Task(
+        tenant_id=run.tenant_id,
+        department_id=agent.department_id,
+        assigned_agent_id=agent.id,
+        title="Rate",
+    )
+    db.add(task)
+    await db.flush()
+    return task
+
+
+async def test_review_focus_2_a_delegated_sub_run_of_the_listened_agent_does_not_restart_the_flow(
+    app_session: AppSessionFactory,
+) -> None:
+    """Flow A listens on X and runs Y; Y delegates to X; X's sub-run ends:
+    A is not started again, by the hook nor by the sweep."""
+    from oc8.agent.control_tools import _create_delegation
+
+    x = await _make_agent(app_session, status="idle")
+    y = await _make_agent(app_session, status="idle", tenant_id=x.tenant_id, name="Helper")
+    async with app_session(x.tenant_id) as db:
+        member = await _reader(db, x)
+        target = await _flow(db, y, "Target")
+        trigger = _trigger_row(x, member, target, AGENT_RUN_FINISHED, source_agent_id=str(x.id))
+        await add_flow_trigger(db, trigger)
+    await _agent_run(app_session, x, result={"amount": 1})
+    [started] = await _started(app_session, trigger)
+    stage_run = await _stage_run_of(app_session, started)
+    assert stage_run.agent_id == y.id
+    async with app_session(x.tenant_id) as db:
+        delegating = await db.get(m.AgentRun, stage_run.id)
+        assert delegating is not None
+        live_x = await db.get(m.Agent, x.id)
+        assert live_x is not None
+        sub = await _create_delegation(
+            db,
+            tenant_id=x.tenant_id,
+            task=await _task_of(db, delegating, y),
+            executing_run=delegating,
+            target=live_x,
+            task_text="Look it up",
+            mcp_conn=None,
+        )
+    assert sub.source == "delegation"
+    await _finish(app_session, sub, result={"amount": 2})
+    assert len(await _started(app_session, trigger)) == 1
+    await _sweep(app_session, x.tenant_id)
+    assert len(await _started(app_session, trigger)) == 1
+
+
+async def test_review_focus_2_a_wake_up_within_the_flow_does_not_restart_it(
+    app_session: AppSessionFactory,
+) -> None:
+    """A's stage run of X delegates to Y; Y ends and X is woken; the wake-up
+    is a run of X that ends: A is not started again."""
+    from oc8.agent.control_tools import _create_delegation
+    from oc8.runtime.executor import _maybe_wake_parent
+
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    helper = await _make_agent(app_session, status="idle", tenant_id=agent.tenant_id, name="Helper")
+    await _agent_run(app_session, agent, result={"amount": 1})
+    [started] = await _started(app_session, trigger)
+    stage_run = await _stage_run_of(app_session, started)
+    async with app_session(agent.tenant_id) as db:
+        delegating = await db.get(m.AgentRun, stage_run.id)
+        live_helper = await db.get(m.Agent, helper.id)
+        assert delegating is not None and live_helper is not None
+        task = await _task_of(db, delegating, agent)
+        sub = await _create_delegation(
+            db,
+            tenant_id=agent.tenant_id,
+            task=task,
+            executing_run=delegating,
+            target=live_helper,
+            task_text="Look it up",
+            mcp_conn=None,
+        )
+        # The executor's wake-up, here without the keys handed over: it reads
+        # them off the finished sub-run.
+        wake_id = await _maybe_wake_parent(
+            db,
+            repo=RunRepository(db),
+            tenant_id=agent.tenant_id,
+            parent_task_id=task.id,
+            delegation_depth=1,
+            finished_agent_id=helper.id,
+            sub_task_label="Look it up",
+            output="found",
+            succeeded=True,
+            mcp_conn=None,
+            finished_run_id=sub.id,
+        )
+        assert wake_id is not None
+        wake = await db.get(m.AgentRun, wake_id)
+        assert wake is not None and wake.agent_id == agent.id
+    await _finish(app_session, wake, result={"amount": 3})
+    assert len(await _started(app_session, trigger)) == 1
+    await _sweep(app_session, agent.tenant_id)
+    assert len(await _started(app_session, trigger)) == 1
+
+
+async def test_an_approval_follow_up_within_the_flow_stays_in_its_tree(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.agent.decision_followup import _carried_from_asking_run
+    from oc8.collab.flow_context import FLOW_ROOT_KEY
+
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    await _agent_run(app_session, agent, result={"amount": 1})
+    [started] = await _started(app_session, trigger)
+    stage_run = await _stage_run_of(app_session, started)
+    assert stage_run.context[FLOW_ROOT_KEY] == str(started.id)
+    async with app_session(agent.tenant_id) as db:
+        approval = m.ApprovalRequest(
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            action_type="choice",
+            payload={"run_id": str(stage_run.id)},
+        )
+        carried = await _carried_from_asking_run(db, approval, "")
+    assert carried[FLOW_ROOT_KEY] == str(started.id)
+    assert carried[TRIGGER_DEPTH_KEY] == 1

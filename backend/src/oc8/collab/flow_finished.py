@@ -63,6 +63,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.collab.flow_context import (
     ENGINE_KEYS,
+    FLOW_ROOT_KEY,
     FLOW_SOURCE,
     TRIGGER_DEPTH_KEY,
     flow_stage_of,
@@ -267,8 +268,10 @@ def _encoded_size(value: Any) -> int:
 
 def counts(run: m.AgentRun) -> bool:
     """Whether `run`'s ending may fire `agent_run.finished` at all: a run
-    that is no rehearsal, batch row or flow stage (module docstring), and no
-    turn of a chat. A chat is its member's own conversation, which run reach
+    that is no rehearsal, batch row or flow stage (module docstring), nor
+    anything spawned within a flow's tree (a stage run's delegated sub-run,
+    a lead's wake-up, an approval's follow-up: `flow_context.FLOW_ROOT_KEY`),
+    and no turn of a chat. A chat is its member's own conversation, which run reach
     on the agent does not open to a colleague (`chat.reach`), so it never
     feeds anybody's flow."""
     from oc8.agent.rehearsal import REHEARSAL_SOURCE
@@ -278,6 +281,7 @@ def counts(run: m.AgentRun) -> bool:
     return (
         run.source not in (REHEARSAL_SOURCE, BATCH_SOURCE, FLOW_SOURCE, CHAT_SOURCE)
         and not ctx.get("chat_session_id")
+        and not ctx.get(FLOW_ROOT_KEY)
         and batch_of(run.context) is None
         and flow_stage_of(run.context) is None
     )
