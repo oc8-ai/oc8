@@ -196,6 +196,10 @@ async def end_run(
     ending = run.status != status
     run.status = status
     run.current_stages = []
+    if ending and status not in CANCELLABLE:
+        # Once, as it ends: a later write to the row never moves it
+        # (`collab.flow_finished` reads it).
+        run.finished_at = dt.datetime.now(dt.UTC)
     await db.flush()
     from oc8.realtime.bus import get_event_bus
 
@@ -905,6 +909,7 @@ async def cancel_flow_run(
         raise FlowError(f"flow run is already {run.status}")
     run.status = "cancelled"
     run.current_stages = []
+    run.finished_at = dt.datetime.now(dt.UTC)
     stages = (run.context or {}).get("stages") or {}
     for stage_id, state in stages.items():
         if isinstance(state, dict) and state.get("status") in OPEN:
