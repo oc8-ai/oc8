@@ -280,9 +280,17 @@ async def webhook_handshake(
     or channel, a channel without a handshake, a wrong token, a challenge not
     fit to echo (`webhooks.echoable_challenge`).
 
-    Held to the per-address limit of the pushed-event webhooks
-    (`webhooks.within_sender_rate`), before anything is read."""
+    Held to the per-address limit of the pushed-event webhooks before
+    anything is read (`webhooks.within_sender_rate` -- the same bucket as
+    `/events/{capa}/webhook/{tenant_id}`, so a platform's egress counts once
+    across both). A refused check counts towards the organisation's lockout
+    (`webhooks.record_failure`), and while it is locked every check is
+    refused with 429, as the events handshake refuses one it cannot route:
+    guessing the verify token is held to the same budget as forging a
+    signature."""
     if not await webhooks.within_sender_rate(tenant_id, client_address(request)):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many requests")
+    if await webhooks.organisation_locked(tenant_id):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many requests")
     async with tenant_session(tenant_id) as db:
         channels = await channels_for_tenant(db, tenant_id=tenant_id)
@@ -292,6 +300,7 @@ async def webhook_handshake(
     challenge = await webhooks.ask_handshake(handshake, dict(request.query_params))
     if challenge is None:
         logger.warning("refused a %s webhook handshake for %s", channel, tenant_id)
+        await webhooks.record_failure(tenant_id)
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
     return PlainTextResponse(challenge)
 

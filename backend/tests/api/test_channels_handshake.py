@@ -204,3 +204,27 @@ async def test_get_handshake_rate_limited(monkeypatch: pytest.MonkeyPatch) -> No
     assert first.status_code == 404
     assert second.status_code == 429
     assert elsewhere.status_code == 200
+
+
+async def test_repeated_wrong_tokens_lock_the_channel_handshake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guessing the verify token counts towards the organisation's lockout,
+    the same counter as the pushed-event webhooks; once locked, even the
+    right token is refused with 429 before the channel is asked."""
+    tenant = uuid.uuid4()
+    impl = FakeChannel()
+    _serve(monkeypatch, impl, tenant)
+    monkeypatch.setattr(webhooks, "FAILED_VERIFY_PER_MINUTE", 2)
+    async with _http() as http:
+        guesses = [
+            await _get(http, tenant, token=f"guess-{n}", sender=f"203.0.113.{n + 1}")
+            for n in range(3)
+        ]
+        asked_before = len(impl.asked)
+        right = await _get(http, tenant, sender="203.0.113.99")
+
+    assert [g.status_code for g in guesses] == [404, 404, 404]
+    assert await webhooks.organisation_locked(tenant)
+    assert right.status_code == 429
+    assert len(impl.asked) == asked_before, "a locked organisation's channel is not asked"

@@ -16,10 +16,23 @@ required = true
 help = "From the Meta Business account, App > WhatsApp > API Setup."
 secret_ref = "whatsapp/access_token"
 
+# Meta signs every webhook call with it (X-Hub-Signature-256); without it the
+# channel refuses every delivery. Stored in the tenant store under its
+# `secret_ref` and resolved into `app_secret` (channels/registry.py). Not
+# required, so saving the form again keeps the secret already stored.
+[[fields]]
+key = "app_secret"
+label = "App secret"
+kind = "password"
+required = false
+secret_ref = "whatsapp/app_secret"
+help = "From the Meta app, App settings > Basic > App secret. Meta signs every webhook call with it; without it no reply from WhatsApp is accepted."
+
 # Typed by the person, not generated: the same value goes into Meta's webhook
 # setup, whose `GET` check `channel.handshake` answers. Stored in the tenant
-# store under the ref `[plugin.config] verify_token_secret_ref` names. Not
-# required, so saving the form again keeps the token already stored.
+# store under its `secret_ref` and resolved into `verify_token`
+# (channels/registry.py). Not required, so saving the form again keeps the
+# token already stored.
 [[fields]]
 key = "verify_token"
 label = "Webhook verify token"

@@ -409,6 +409,13 @@ async def _locked(tenant_id: uuid.UUID) -> bool:
         await client.aclose()
 
 
+async def organisation_locked(tenant_id: uuid.UUID) -> bool:
+    """Whether the organisation is locked after too many failed
+    verifications (`record_failure`). For a path with nothing to route by --
+    an approval channel's handshake -- that alone refuses the call."""
+    return await _locked(tenant_id)
+
+
 def _route_of(source: WebhookSource, headers: Mapping[str, str], body: bytes) -> str | None:
     """The routing value the call claims for `source`, unverified; None when
     the source does not route or the call names none."""

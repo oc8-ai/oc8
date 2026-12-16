@@ -16,10 +16,12 @@
 # arrives like any typed message, and the reply goes back within the same
 # 24-hour window the member's own message opened.
 #
-# Secrets live in the tenant store (§12.3): the Cloud API access token and the
-# verify token Meta's webhook handshake must echo (typed into the setup form and
-# into Meta). The app secret Meta signs its webhooks with is read as
-# `app_secret` from the config.
+# Three secrets, all in the tenant store (§12.3): the Cloud API access token
+# (`secret_ref` below, resolved as `bot_token`), the app secret Meta signs its
+# webhooks with, and the verify token Meta's webhook handshake must echo. The
+# last two are password fields of the setup form (setup/fields.toml), stored
+# under their own `secret_ref` and resolved by channels/registry.py into
+# `app_secret` and `verify_token`.
 #
 # Only deliveries for the configured `phone_number_id` are read: anything a
 # Meta app sends for another number (the customer number of the `whatsapp`
@@ -38,9 +40,6 @@ channels = "channel.channel:register"
 
 [plugin.config]
 secret_ref = "whatsapp/access_token"
-# Resolved by channels/registry.py into `verify_token` (`<key>_secret_ref`);
-# the setup field `verify_token` writes it.
-verify_token_secret_ref = "whatsapp/verify_token"
 max_classification = "public"
 # Set per tenant through the setup wizard above (channels/registry.py merges
 # PluginInstallation.config over this); the empty default here is deliberate --

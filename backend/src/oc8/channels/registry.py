@@ -28,11 +28,6 @@ logger = logging.getLogger(__name__)
 #: credential. The VALUE is resolved by core and passed as `bot_token`-style
 #: plain config; the reference itself never leaves this module.
 SECRET_REF = "secret_ref"
-#: A further secret: `[plugin.config] <key>_secret_ref = "<ref>"` is resolved
-#: into plain config `<key>` (WhatsApp's `verify_token`). Read from the
-#: manifest only, never from a value a tenant saved, so the setup form cannot
-#: point one at another secret of the organisation.
-NAMED_SECRET_REF_SUFFIX = "_secret_ref"
 
 
 async def channels_for_tenant(
@@ -111,6 +106,21 @@ async def channels_for_tenant(
     return built
 
 
+def _password_field_refs(manifest: dict[str, Any]) -> dict[str, str]:
+    """Setup field key -> the `secret_ref` it is stored under, for every
+    `kind = "password"` field of the manifest's setup that names one."""
+    setup = manifest.get("setup")
+    fields = setup.get("fields") if isinstance(setup, dict) else None
+    refs: dict[str, str] = {}
+    for field in fields if isinstance(fields, list) else []:
+        if not isinstance(field, dict) or field.get("kind") != "password":
+            continue
+        key, ref = field.get("key"), field.get("secret_ref")
+        if isinstance(key, str) and key and isinstance(ref, str) and ref:
+            refs[key] = ref
+    return refs
+
+
 async def _resolved_config(
     db: AsyncSession,
     *,
@@ -130,26 +140,20 @@ async def _resolved_config(
     `[plugin.config]`: the manifest is one shared file on disk, the wizard is
     what makes a value like a WhatsApp phone number different per tenant.
 
-    A further secret the plugin needs is named `<key>_secret_ref` in the
-    manifest's config and resolved into `<key>` (`NAMED_SECRET_REF_SUFFIX`);
-    one not set yet is left absent, and the plugin decides what that means.
+    A further secret is a `kind = "password"` setup field that names its
+    `secret_ref` (WhatsApp's `app_secret`, `verify_token`): the setup form
+    stores it there (`api.v1.capas.configure_plugin`) and it is resolved here
+    into config `<field key>` -- one declaration, read from the stored
+    manifest only, so a value a tenant saved can never point it elsewhere.
+    One not set yet is left absent; the plugin decides what that means.
     """
     from oc8.secrets.service import SecretNotFound, resolve_secret
 
     manifest_config = manifest.get("config")
     shipped = manifest_config if isinstance(manifest_config, dict) else {}
     raw = {**shipped, **installation_config}
-    config: dict[str, str] = {
-        str(k): str(v)
-        for k, v in raw.items()
-        if v is not None and not str(k).endswith(NAMED_SECRET_REF_SUFFIX)
-    }
-    named = {
-        str(k)[: -len(NAMED_SECRET_REF_SUFFIX)]: str(v)
-        for k, v in shipped.items()
-        if str(k).endswith(NAMED_SECRET_REF_SUFFIX) and str(k) != SECRET_REF and v
-    }
-    for key, named_ref in named.items():
+    config: dict[str, str] = {str(k): str(v) for k, v in raw.items() if v is not None}
+    for key, named_ref in _password_field_refs(manifest).items():
         config.pop(key, None)
         try:
             config[key] = await resolve_secret(db, tenant_id=tenant_id, ref=named_ref)

@@ -275,3 +275,33 @@ async def test_a_handshake_must_be_callable() -> None:
             credential_type=CREDENTIAL_TYPE,
             handshake="not callable",  # type: ignore[arg-type]
         )
+
+
+async def test_a_locked_organisation_refuses_the_handshake_of_a_routed_source(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check names no routing value, so while the organisation is locked a
+    capa whose sources all route refuses it like any unroutable call."""
+    tenant = uuid.uuid4()
+    await organisation(app_session, tenant)
+    source = f"push_{uuid.uuid4().hex[:10]}"
+    await _install(app_session, tenant, source)
+    await login(app_session, tenant)
+    webhooks.register_webhook_source(
+        source,
+        EVENT_TYPE,
+        lambda headers, body, credential: False,
+        lambda body, credential: [],
+        credential_type=CREDENTIAL_TYPE,
+        routing_field="username",
+        route=lambda headers, body: headers.get("x-test-route"),
+        handshake=handshake,
+    )
+    monkeypatch.setattr(webhooks, "FAILED_VERIFY_PER_MINUTE", 1)
+    async with _http() as http:
+        before = await _get(http, source, tenant)
+        for n in range(2):
+            await _get(http, source, tenant, token="guess", sender=f"203.0.113.{n + 1}")
+        locked = await _get(http, source, tenant, sender="203.0.113.50")
+    assert before.status_code == 200
+    assert locked.status_code == 429
