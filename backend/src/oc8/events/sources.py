@@ -82,6 +82,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.conversations.log import ConversationRef
 from oc8.db.session import tenant_session
 from oc8.decide.slots import decision_slots
 from oc8.tenants.activity import TenantInactive
@@ -138,11 +139,17 @@ _PUSHED_RECHECK_SECONDS: Final = 86400
 class PolledEvent:
     """One thing that happened. `delivery_id` is stable for the source, so the
     same event polled twice fires once; `payload` is stored on the run as it
-    is; `summary` is the capa's plain-text rendering for the model."""
+    is; `summary` is the capa's plain-text rendering for the model.
+
+    `conversation`: the event is one message of a conversation with a person
+    outside the organisation (a messenger). Pushed through a webhook, core
+    logs it (`oc8.conversations.log`) before dispatching it, and the runs of
+    one conversation fold onto one queued run (`scheduler.fire_trigger`)."""
 
     delivery_id: str
     payload: dict[str, Any]
     summary: str
+    conversation: ConversationRef | None = None
 
 
 @dataclass(frozen=True)
@@ -1198,6 +1205,7 @@ async def _fire(
     label: str,
     *,
     screen: bool = True,
+    conversation_login_id: uuid.UUID | None = None,
 ) -> Fired | None:
     """None, firing nothing, when the trigger is gone or was switched off
     since the poll began. `Fired.NOT_STARTED` when its agent is paused (or
@@ -1205,7 +1213,9 @@ async def _fire(
     `Fired.SKIPPED` when its precondition does not
     hold (`precondition_holds`): the event is handled, and the caller, which
     may hold the trigger's cursor row, records the skip. `screen=False`: the
-    precondition was judged already (`_routes`), or ran out of time; fire."""
+    precondition was judged already (`_routes`), or ran out of time; fire.
+    `conversation_login_id`: the login a pushed conversation message came in
+    on (`scheduler.fire_trigger`)."""
     from oc8.triggers import scheduler
 
     async with tenant_session(tenant_id) as db:
@@ -1220,6 +1230,7 @@ async def _fire(
                 idempotency_key=key,
                 event=event,
                 event_label=label,
+                conversation_login_id=conversation_login_id,
             )
             return Fired.STARTED if started else Fired.NOT_STARTED
     if await _screened_out(tenant_id, trigger_id, event, key):
@@ -1229,7 +1240,13 @@ async def _fire(
         if trigger is None or not trigger.enabled:
             return None
         started = await scheduler.fire_trigger(
-            db, trigger, tenant_id=tenant_id, idempotency_key=key, event=event, event_label=label
+            db,
+            trigger,
+            tenant_id=tenant_id,
+            idempotency_key=key,
+            event=event,
+            event_label=label,
+            conversation_login_id=conversation_login_id,
         )
         return Fired.STARTED if started else Fired.NOT_STARTED
 

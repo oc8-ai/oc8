@@ -62,6 +62,7 @@ from oc8.chat.replay import (
 from oc8.chat.turn_context import flattened_task_text_for_model
 from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
+from oc8.conversations.log import recent, render_history
 from oc8.copilot.member_skills import member_loaded_skills
 from oc8.copilot.notes import member_behind_run_task
 from oc8.guardrails.runtime import reachable_of
@@ -97,6 +98,37 @@ _ORIGIN_LABELS: dict[str, str] = {
     # A batch row is a run a member started over a spreadsheet row.
     "batch": "batch run",
 }
+
+
+async def _conversation_history(
+    db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun | None
+) -> str:
+    """The conversation a run was started for (`context["conversation"]`,
+    `triggers.scheduler.fire_trigger`) so far, read now that the run starts:
+    every message logged up to this moment, the ones that started it and
+    were folded into it included. "" for a run of no conversation, or when it
+    cannot be read: the run goes on without it."""
+    ref = (run.context or {}).get("conversation") if run is not None else None
+    if not isinstance(ref, dict):
+        return ""
+    try:
+        # A savepoint, so a failed read leaves the run's transaction usable.
+        async with db.begin_nested():
+            rows = await recent(
+                db,
+                tenant_id=tenant_id,
+                source=str(ref["source"]),
+                login_id=uuid.UUID(str(ref["login_id"])),
+                key=str(ref["key"]),
+            )
+    except Exception:
+        logger.warning(
+            "conversation history for run %s unreadable; starting without it",
+            run.id if run is not None else None,
+            exc_info=True,
+        )
+        return ""
+    return render_history(rows)
 
 
 async def _origin_label(db: AsyncSession, *, run: m.AgentRun | None) -> str:
@@ -627,6 +659,7 @@ async def build_run_preamble(
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     acting_for = await _acting_for(db, actor=actor, run=run, task=task)
     origin = await _origin_label(db, run=run)
+    history = await _conversation_history(db, tenant_id=tenant_id, run=run)
 
     turns: list[NeutralMessage] | None = None
     query_text = task_text
@@ -909,6 +942,9 @@ async def build_run_preamble(
         task_attachment_count=len(task_images) if task_images else 0,
         connection_details=connection_details or None,
     )
+    if history:
+        # The conversation so far right above the task it led to.
+        task_text = f"{history}\n\n{task_text}"
     if turns is not None:
         # Cache breakpoints (spec §5.2): the end of the stable system prefix,
         # and the end of the replayed turns, which only grow turn by turn.

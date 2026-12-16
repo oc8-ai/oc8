@@ -851,7 +851,16 @@ async def _dispatch(
             await _record_skips(tenant_id, route.skipped, key)
         if route.chosen is None:
             continue
-        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is Fired.STARTED:
+        fired = await _fire(
+            tenant_id,
+            route.chosen,
+            key,
+            event,
+            label,
+            screen=False,
+            conversation_login_id=verified.credential_id if event.conversation else None,
+        )
+        if fired is Fired.STARTED:
             started += 1
     return started
 
@@ -896,6 +905,27 @@ async def _events_of(
     return events[:MAX_EVENTS_PER_CALL]
 
 
+async def _log_inbound(tenant_id: uuid.UUID, verified: Verified, event: PolledEvent) -> None:
+    """A message of a conversation goes into the conversation log before it
+    is dispatched, committed on its own: it stays logged when the dispatch
+    fails, and the sender's retry finds it there (idempotent on its
+    `external_id`). Logged whether or not a trigger wants it, so a later run
+    sees the whole conversation."""
+    if event.conversation is None:
+        return
+    from oc8.conversations.log import record
+
+    async with tenant_session(tenant_id) as db:
+        await record(
+            db,
+            tenant_id=tenant_id,
+            source=verified.spec.source,
+            login_id=verified.credential_id,
+            ref=event.conversation,
+            direction="in",
+        )
+
+
 async def deliver(delivery: Delivery) -> int:
     """Take the verified call's events in before it is answered: parse them,
     claim each one not seen before, and queue its runs (committed; a worker
@@ -913,6 +943,7 @@ async def deliver(delivery: Delivery) -> int:
             if not await _claim(key):
                 continue
             try:
+                await _log_inbound(delivery.tenant_id, verified, event)
                 started += await _dispatch(delivery.tenant_id, verified, event, deadline=deadline)
             except Exception as exc:
                 await _release(key)
