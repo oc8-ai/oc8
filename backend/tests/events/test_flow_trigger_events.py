@@ -84,12 +84,26 @@ def _behind_a_trusted_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "trusted_proxy_hops", 1)
 
 
-async def _flow(app_session: AppSessionFactory, tenant: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+async def _flow(
+    app_session: AppSessionFactory, tenant: uuid.UUID, listener: uuid.UUID | None = None
+) -> tuple[uuid.UUID, uuid.UUID]:
     """A published flow in `tenant` whose stage runs an agent its creator may
-    start; (flow id, creator id)."""
+    start, and a second stage running `listener` (a capa event's listening
+    agent is one of the flow's agents), moved into that agent's department
+    and published; (flow id, creator id)."""
     stage_agent = await _make_agent(app_session, tenant_id=tenant, status="idle")
     async with app_session(tenant) as db:
         member = await _starter(db, stage_agent)
+        stages = [_agent_stage("rate", stage_agent.id)]
+        if listener is not None:
+            from oc8.agents.versioning import publish_version
+
+            row = await db.get(m.Agent, listener)
+            assert row is not None
+            row.department_id = stage_agent.department_id
+            if row.current_version_id is None:
+                await publish_version(db, row, origin="system")
+            stages.append({**_agent_stage("hear", listener), "after": "rate.completed"})
         flow = m.Flow(tenant_id=tenant, name=f"Mail {uuid.uuid4().hex[:6]}")
         db.add(flow)
         await db.flush()
@@ -97,7 +111,7 @@ async def _flow(app_session: AppSessionFactory, tenant: uuid.UUID) -> tuple[uuid
             tenant_id=tenant,
             flow_id=flow.id,
             semver="1.0.0",
-            spec=_spec(stage_agent.department_id, _agent_stage("rate", stage_agent.id)),
+            spec=_spec(stage_agent.department_id, *stages),
             artifact_hash=b"\x00" * 32,
         )
         db.add(version)
@@ -118,7 +132,7 @@ async def _flow_listener(
 ) -> m.Trigger:
     """A flow trigger listening through `agent_id`'s login, as the flow's
     trigger routes will create it."""
-    flow_id, creator = await _flow(app_session, tenant)
+    flow_id, creator = await _flow(app_session, tenant, listener=agent_id)
     async with app_session(tenant) as db:
         trigger = await create_trigger(
             db,
@@ -246,19 +260,22 @@ async def test_an_agent_trigger_and_a_flow_trigger_on_one_event_both_fire(
     assert len(await _agent_runs(app_session, polled.tenant, polled.agent_id)) == 2
 
 
-async def test_a_paused_listening_agent_still_lets_a_polled_event_start_the_flow(
+async def test_a_paused_listening_agent_is_not_held_by_the_poll_but_by_the_flow(
     app_session: AppSessionFactory,
 ) -> None:
+    """The listener is one of the flow's stages: paused, the event still
+    reaches the flow's start (never held as `agent_paused`), which refuses a
+    flow whose agent cannot start."""
     polled, trigger = await _polled_listener(app_session)
     await poll_tick()  # baseline
     await _pause(app_session, polled.tenant, polled.agent_id)
     await _due(app_session, polled.tenant, trigger.id)
     await poll_tick()
 
-    assert len(await _flow_runs(app_session, trigger)) == 2
+    assert await _flow_runs(app_session, trigger) == []
     async with app_session(polled.tenant) as db:
         row = await db.get(m.Trigger, trigger.id)
-        assert row is not None and row.last_skip_reason is None
+        assert row is not None and row.last_skip_reason == "creator_reach_lost"
 
 
 # ------------------------------------------------------------------ pushed
@@ -305,7 +322,7 @@ async def test_a_pushed_event_starts_the_agent_and_the_flow_listening_through_it
     assert len(await _agent_runs(app_session, pushed.tenant, pushed.agent_id)) == 1
 
 
-async def test_a_paused_listening_agent_still_lets_a_pushed_event_start_the_flow(
+async def test_a_paused_listening_agent_is_not_held_by_the_push_but_by_the_flow(
     app_session: AppSessionFactory,
 ) -> None:
     pushed, trigger = await _pushed_listener(app_session)
@@ -315,7 +332,11 @@ async def test_a_paused_listening_agent_still_lets_a_pushed_event_start_the_flow
     async with _http() as http:
         await _post(http, _url(pushed), _body({"id": "a-1", "text": "hello"}))
 
-    assert len(await _flow_runs(app_session, trigger)) == 1
+    # The push reached the flow's start, which refuses the paused stage agent.
+    assert await _flow_runs(app_session, trigger) == []
+    async with app_session(pushed.tenant) as db:
+        flow_row = await db.get(m.Trigger, trigger.id)
+        assert flow_row is not None and flow_row.last_skip_reason == "creator_reach_lost"
     # The agent's own trigger is held, as before.
     assert await _agent_runs(app_session, pushed.tenant, pushed.agent_id) == []
     async with app_session(pushed.tenant) as db:

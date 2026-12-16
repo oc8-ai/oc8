@@ -97,6 +97,9 @@ CREATOR_REACH_LOST = "creator_reach_lost"
 #: The creator may no longer read the runs a finished-event listens on
 #: (`collab.flow_finished`): the event would hand them what they cannot see.
 SOURCE_NOT_VISIBLE = "source_not_visible"
+#: A capa event's listening agent is no longer one of the agents the flow's
+#: published version runs: it would hear for a flow it is not part of.
+LISTENER_NOT_IN_FLOW = "listener_not_in_flow"
 TOO_MANY_OPEN_RUNS = "too_many_open_runs"
 TOO_DEEP = "trigger_depth_exceeded"
 START_DATA_TOO_LARGE = "start_data_too_large"
@@ -109,7 +112,7 @@ DUPLICATE = "duplicate"
 #: Reasons that pause the trigger (switch it off) and tell the creator and
 #: the flow's managers: no later fire can succeed until a person acts.
 PAUSING: frozenset[str] = frozenset(
-    {CREATOR_GONE, CREATOR_TOKEN_ONLY, CREATOR_REACH_LOST, SOURCE_NOT_VISIBLE}
+    {CREATOR_GONE, CREATOR_TOKEN_ONLY, CREATOR_REACH_LOST, SOURCE_NOT_VISIBLE, LISTENER_NOT_IN_FLOW}
 )
 
 TRIGGER_PAUSED_KIND: Final = "trigger.paused"
@@ -304,7 +307,52 @@ _PAUSE_WHY: dict[str, tuple[str, str]] = {
         "The person who set it up may no longer see the runs it listens to.",
         "Die Person, die ihn eingerichtet hat, darf die Läufe nicht mehr sehen, auf die er hört.",
     ),
+    LISTENER_NOT_IN_FLOW: (
+        "The agent it listens through is no longer part of the flow.",
+        "Der Agent, über den er zuhört, gehört nicht mehr zum Flow.",
+    ),
 }
+
+
+def pause_why(reason: str) -> str | None:
+    """Why `reason` pauses a trigger, in English; None for any other."""
+    why = _PAUSE_WHY.get(reason)
+    return why[0] if why else None
+
+
+def listener_left_flow(trigger: m.Trigger, version: m.FlowVersion) -> bool:
+    """Whether a capa event's listening agent is no longer one of the
+    agents `version` runs."""
+    from oc8.modelrouter.subscription_guard import spec_agent_ids
+
+    return (
+        trigger.kind == "event"
+        and trigger.agent_id is not None
+        and trigger.agent_id not in spec_agent_ids(version.spec)
+    )
+
+
+async def start_refusal(db: AsyncSession, trigger: m.Trigger) -> str | None:
+    """Why the trigger could not start its flow now, as a fire would judge
+    it (a reason of this module), checked before switching it on; None when
+    it could: the flow live and published, its listener still part of it,
+    and its creator able to start the published version."""
+    flow = await db.get(m.Flow, trigger.flow_id) if trigger.flow_id is not None else None
+    if flow is None or flow.tenant_id != trigger.tenant_id:
+        return FLOW_MISSING
+    if flow.archived_at is not None:
+        return FLOW_ARCHIVED
+    version = (
+        await db.get(m.FlowVersion, flow.current_version_id)
+        if flow.current_version_id is not None
+        else None
+    )
+    if version is None:
+        return FLOW_NOT_PUBLISHED
+    if listener_left_flow(trigger, version):
+        return LISTENER_NOT_IN_FLOW
+    refusal, _creator = await _creator_refusal(db, trigger, version)
+    return refusal or None
 
 
 async def _pause(
@@ -418,6 +466,14 @@ async def start_flow_from_trigger(
     )
     if version is None:
         return await _skip(db, trigger, FLOW_NOT_PUBLISHED)
+    if listener_left_flow(trigger, version):
+        creator_row = (
+            await db.get(m.OrgMember, trigger.created_by_member_id)
+            if trigger.created_by_member_id is not None
+            else None
+        )
+        live = creator_row if creator_row is not None and creator_row.deleted_at is None else None
+        return await _skip(db, trigger, LISTENER_NOT_IN_FLOW, flow=flow, creator=live)
     refusal, creator = await _creator_refusal(db, trigger, version)
     if refusal:
         return await _skip(db, trigger, refusal, flow=flow, creator=creator)
