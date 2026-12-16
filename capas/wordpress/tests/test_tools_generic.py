@@ -399,3 +399,134 @@ async def test_api_write_sends_json_to_the_site_root(wire: list[httpx.Request]) 
     assert json.loads(sent.content) == {"name": "Mug"}
     assert "x-http-method-override" not in sent.headers
     assert result["status"] == 201
+
+
+# --- gate parity with the dedicated tools ----------------------------------------
+
+_GATED = [
+    ("/wp/v2/users", "wordpress_create_user"),
+    ("/wp/v2/users/7", "wordpress_update_user"),
+    ("/wp/v2/users/me", "wordpress_update_user"),
+    ("/WP/V2/Users/7", "wordpress_update_user"),
+    ("/wp/v2/users/", "wordpress_create_user"),
+    ("/wp/v2/plugins", "wordpress_install_plugin"),
+    ("/wp/v2/plugins/akismet/akismet", "wordpress_activate_plugin"),
+    ("/wp/v2/%70lugins/akismet/akismet", "wordpress_activate_plugin"),
+    ("/wp/v2/themes/twentytwentyfour", "wordpress_activate_theme"),
+    ("/wp/v2/settings", "wordpress_update_settings"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["wordpress_api_write", "wordpress_api_delete"])
+@pytest.mark.parametrize(("path", "dedicated"), _GATED)
+async def test_generic_writes_refuse_routes_with_dedicated_tools(
+    fake_wordpress: Callable[[Any], Any], tool: str, path: str, dedicated: str
+) -> None:
+    fake = fake_wordpress(client)
+    with pytest.raises(client.WordPressError) as caught:
+        await _HANDLERS[tool](path, body={"name": "x"})
+    text = str(caught.value)
+    assert caught.value.code == "use_dedicated_tool"
+    assert tool in text
+    assert dedicated in text
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["/wp/v2/users2", "/wp/v2/users-extra/1", "/wp/v2/pluginsx", "/wp/v2/settingsx"]
+)
+async def test_generic_write_gate_matches_at_segment_boundaries(
+    fake_wordpress: Callable[[Any], Any], path: str
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("POST", path, {"ok": True})
+    fake.on("DELETE", path, {"ok": True})
+    await generic.wordpress_api_write({"path": path, "method": "POST", "body": {"a": 1}})
+    await generic.wordpress_api_delete({"path": path})
+    assert [m for m, _p, _k in fake.calls] == ["POST", "DELETE"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    ["/wp/v2/users", "/wp/v2/users/me", "/wp/v2/plugins", "/wp/v2/themes", "/wp/v2/settings"],
+)
+async def test_api_get_may_read_gated_routes(
+    fake_wordpress: Callable[[Any], Any], path: str
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", path, [])
+    await generic.wordpress_api_get({"path": path})
+    assert fake.calls[0][:2] == ("GET", path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"email": "a@example.com", "password": "x"},
+        {"customer": {"Password": "x"}},
+        {"billing": {"meta": [{"key": "a", "user_pass": 1}, {"new_PASSWORD_2": "x"}]}},
+        [{"id": 1}, {"password_confirm": "x"}],
+        [[{"deep": [{"PASSWORD": None}]}]],
+    ],
+)
+async def test_api_write_refuses_password_keys_at_any_depth(
+    fake_wordpress: Callable[[Any], Any], body: Any
+) -> None:
+    fake = fake_wordpress(client)
+    with pytest.raises(client.WordPressError, match="wordpress_api_write") as caught:
+        await generic.wordpress_api_write(
+            {"path": "/wc/v3/customers", "method": "POST", "body": body}
+        )
+    assert caught.value.code == "password_field"
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["wordpress_api_write", "wordpress_api_delete"])
+async def test_generic_writes_refuse_password_params(
+    fake_wordpress: Callable[[Any], Any], tool: str
+) -> None:
+    """WordPress merges query params into the request, so a password could ride there."""
+    fake = fake_wordpress(client)
+    with pytest.raises(client.WordPressError) as caught:
+        await _HANDLERS[tool]("/wc/v3/customers/3", params={"Password": "x"})
+    assert caught.value.code == "password_field"
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_password_values_without_password_keys_pass(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("POST", "/wc/v3/products", {"id": 1})
+    await generic.wordpress_api_write(
+        {"path": "/wc/v3/products", "method": "POST", "body": {"name": "password reset kit"}}
+    )
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_is_refused_by_api_write_before_any_request(
+    wire: list[httpx.Request],
+) -> None:
+    with pytest.raises(client.WordPressError, match="wordpress_api_write") as caught:
+        await generic.wordpress_api_write(
+            {
+                "path": "/batch/v1",
+                "method": "POST",
+                "body": {"requests": [{"method": "DELETE", "path": "/wp/v2/posts/1"}]},
+            }
+        )
+    assert caught.value.code == "blocked_route"
+    assert wire == []
+
+
+@pytest.mark.asyncio
+async def test_api_get_list_params_reach_the_wire_as_arrays(wire: list[httpx.Request]) -> None:
+    await generic.wordpress_api_get({"path": "/wp/v2/posts", "params": {"include": [1, 2, 3]}})
+    assert wire[-1].url.params.get_list("include[]") == ["1", "2", "3"]

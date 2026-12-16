@@ -10,7 +10,11 @@ each one checks its own arguments before the client checks them again:
 - params are a flat object of scalars or lists of scalars, and neither params
   nor the body may carry WordPress's route or verb fields;
 - the body is a JSON object or array, never a string, so no raw form body can
-  be smuggled in; no headers or raw content are ever passed.
+  be smuggled in; no headers or raw content are ever passed;
+- writes and deletes stay off the routes a dedicated tool owns (users,
+  plugins, themes, settings), so the rules those tools add (no caller
+  password, plugins install inactive) cannot be undone here, and no write
+  sets a password-like field at any depth.
 
 Answers are slimmed and redacted like every other tool's.
 """
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+from urllib.parse import unquote
 
 from mcp.types import Tool
 
@@ -27,6 +32,21 @@ from ._common import _schema
 
 _WRITE_METHODS = ("POST", "PUT", "PATCH")
 _SCALARS = (str, int, float, bool)
+#: Routes the generic writes leave to the dedicated tools, which carry extra
+#: rules; matched on the decoded, lowercased path at a segment boundary.
+_DEDICATED = (
+    (
+        "/wp/v2/users",
+        "wordpress_create_user, wordpress_update_user or wordpress_delete_user",
+    ),
+    (
+        "/wp/v2/plugins",
+        "wordpress_install_plugin, wordpress_activate_plugin, wordpress_deactivate_plugin "
+        "or wordpress_delete_plugin",
+    ),
+    ("/wp/v2/themes", "wordpress_activate_theme"),
+    ("/wp/v2/settings", "wordpress_update_settings"),
+)
 
 
 def _refuse(tool: str, error: client.WordPressError) -> client.WordPressError:
@@ -44,6 +64,56 @@ def _path(tool: str, args: Mapping[str, Any]) -> str:
         return client.safe_path(path)
     except client.WordPressError as exc:
         raise _refuse(tool, exc) from None
+
+
+def _route(path: str) -> str:
+    """The path as WordPress will match it: decoded (safe_path has already
+    bounded the layers and refused encoded slashes), lowercased, without a
+    trailing '/'."""
+    route = path
+    while (decoded := unquote(route)) != route:
+        route = decoded
+    route = route.lower()
+    return route[:-1] if len(route) > 1 and route.endswith("/") else route
+
+
+def _gate(tool: str, path: str) -> None:
+    route = _route(path)
+    for prefix, dedicated in _DEDICATED:
+        if route == prefix or route.startswith(prefix + "/"):
+            raise client.WordPressError(
+                f"{tool}: {prefix} is changed only through its dedicated tools "
+                f"({dedicated}), which keep their own safety rules. "
+                "wordpress_api_get may still read it.",
+                code="use_dedicated_tool",
+            )
+
+
+def _password_key(value: Any) -> str | None:
+    """The first key containing 'password' at any depth, or None."""
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if "password" in str(key).lower():
+                return str(key)
+            found = _password_key(item)
+            if found is not None:
+                return found
+    elif isinstance(value, list | tuple):
+        for item in value:
+            found = _password_key(item)
+            if found is not None:
+                return found
+    return None
+
+
+def _no_passwords(tool: str, value: Any, where: str) -> None:
+    key = _password_key(value)
+    if key is not None:
+        raise client.WordPressError(
+            f"{tool}: the {where} field {key!r} is not allowed: the generic tools never "
+            "set a password. Users reset their own through 'Lost your password?'.",
+            code="password_field",
+        )
 
 
 def _is_scalar(value: Any) -> bool:
@@ -120,15 +190,20 @@ async def wordpress_api_write(args: Mapping[str, Any]) -> dict[str, Any]:
             code="bad_method",
         )
     path = _path(tool, args)
+    _gate(tool, path)
     params = _params(tool, args)
+    _no_passwords(tool, params, "query")
     body = _body(tool, args)
+    _no_passwords(tool, body, "body")
     return _result(await client.request(verb, path, params=params, json=body))
 
 
 async def wordpress_api_delete(args: Mapping[str, Any]) -> dict[str, Any]:
     tool = "wordpress_api_delete"
     path = _path(tool, args)
+    _gate(tool, path)
     params = _params(tool, args)
+    _no_passwords(tool, params, "query")
     return _result(await client.request("DELETE", path, params=params))
 
 
@@ -154,6 +229,10 @@ _PARAMS = {
         ]
     },
 }
+_OFF_LIMITS = (
+    "Users, plugins, themes and settings are changed only through their dedicated "
+    "wordpress_* tools, and /batch is refused. "
+)
 _RESULT = (
     "Returns {status, data, total, total_pages}; total and total_pages come from the "
     "X-WP-Total headers when the route pages its results. Secret-looking fields are "
@@ -174,7 +253,9 @@ TOOLS: list[Tool] = [
         name="wordpress_api_write",
         description=(
             "Create or change something through any route of the site's REST API with "
-            "POST, PUT or PATCH and a JSON body. Changes are live on the site. " + _RESULT
+            "POST, PUT or PATCH and a JSON body. Changes are live on the site. No password fields. "
+            + _OFF_LIMITS
+            + _RESULT
         ),
         input_schema=_schema(
             {
@@ -193,7 +274,9 @@ TOOLS: list[Tool] = [
         name="wordpress_api_delete",
         description=(
             "Delete something through any route of the site's REST API with DELETE. Many "
-            "routes move to the trash unless params has force=true, which is permanent. " + _RESULT
+            "routes move to the trash unless params has force=true, which is permanent. "
+            + _OFF_LIMITS
+            + _RESULT
         ),
         input_schema=_schema({"path": _PATH, "params": _PARAMS}, ["path"]),
     ),

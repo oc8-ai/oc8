@@ -608,3 +608,63 @@ async def test_json_is_sent_as_application_json(monkeypatch: pytest.MonkeyPatch)
     seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
     await client.request("POST", "/wp/v2/posts", json={"title": "x"})
     assert _api(seen)[0].headers["Content-Type"] == "application/json"
+
+
+# --- list params and batch ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_params_are_sent_as_php_arrays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PHP keeps only the last of repeated `key=` values; `key[]=` makes an array."""
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json=[]))
+    await client.request(
+        "GET", "/wp/v2/posts", params={"include": [1, 2, 3], "tags[]": [4, 5], "per_page": 10}
+    )
+    url = _api(seen)[0].url
+    assert url.params.get_list("include[]") == ["1", "2", "3"]
+    assert url.params.get_list("tags[]") == ["4", "5"]
+    assert "include" not in url.params
+    assert "tags[][]" not in url.params
+    assert url.params["per_page"] == "10"
+    assert b"include%5B%5D=1&include%5B%5D=2&include%5B%5D=3" in url.raw_path
+
+
+@pytest.mark.asyncio
+async def test_list_params_are_php_arrays_in_rest_route_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/wp-json/":
+            return httpx.Response(404, text="<html>Not Found</html>")
+        return httpx.Response(200, json=[])
+
+    monkeypatch.setattr(client, "transport", httpx.MockTransport(handler))
+    await client.request("GET", "/wp/v2/posts", params={"include": [1, 2], "status": "draft"})
+    url = seen[-1].url
+    assert url.path == "/"
+    assert url.params.get_list("rest_route") == ["/wp/v2/posts"]
+    assert url.params.get_list("include[]") == ["1", "2"]
+    assert "include" not in url.params
+    assert url.params["status"] == "draft"
+
+
+@pytest.mark.parametrize(
+    "path", ["/batch/v1", "/batch", "/batch/", "/BATCH/v1", "/batch/v2/x", "/batch%2Dx/../v1"]
+)
+@pytest.mark.asyncio
+async def test_batch_route_is_blocked(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("POST", path, json={"requests": []})
+    assert caught.value.code in {"blocked_route", "bad_path"}
+    if path != "/batch%2Dx/../v1":
+        assert caught.value.code == "blocked_route"
+    assert seen == []
+
+
+def test_routes_merely_starting_with_batch_are_not_blocked() -> None:
+    assert client.safe_path("/batches/v1") == "/batches/v1"
+    assert client.safe_path("/wc/v3/products/batch") == "/wc/v3/products/batch"

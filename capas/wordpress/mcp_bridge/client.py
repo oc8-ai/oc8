@@ -43,9 +43,12 @@ _SECRET_KEYS = (
     "private_key",
 )
 #: Routes no tool may reach: minting application passwords would hand out new
-#: credentials, and the file editors would let an agent run arbitrary PHP.
+#: credentials, the file editors would let an agent run arbitrary PHP, and the
+#: batch route (`/batch/v1`) dispatches nested requests whose path and verb come
+#: from the body, past `safe_path` and past the verb each tool fixes.
 _BLOCKED = (
     re.compile(r"^/wp/v2/users/[^/]+/application-passwords(?:/|$)"),
+    re.compile(r"^/batch(?:/|$)"),
     re.compile(r"/(?:plugin|theme)-editor(?:/|$)"),
     re.compile(r"^/wp/v2/(?:plugins|themes)/.+/files(?:/|$)"),
 )
@@ -143,8 +146,8 @@ def safe_path(path: str) -> str:
     route = re.sub(r"/{2,}", "/", posixpath.normpath(decoded)).lower()
     if any(rule.search(route) for rule in _BLOCKED):
         raise WordPressError(
-            f"The route {path} is blocked: oc8 never manages application passwords or "
-            "edits plugin and theme files.",
+            f"The route {path} is blocked: oc8 never manages application passwords, "
+            "edits plugin and theme files or sends batch requests.",
             code="blocked_route",
         )
     return path
@@ -174,6 +177,19 @@ def check_fields(fields: Mapping[str, Any] | None, where: str) -> None:
                 "path and the verb from the tool.",
                 code="forbidden_param",
             )
+
+
+def _query(params: Mapping[str, Any] | None) -> list[tuple[str, Any]]:
+    """The query as pairs, a list value sent as repeated `key[]=`: PHP keeps
+    only the last of repeated `key=` values, but reads `key[]=` as an array."""
+    pairs: list[tuple[str, Any]] = []
+    for key, value in (params or {}).items():
+        if isinstance(value, list | tuple):
+            name = key if key.endswith("[]") else f"{key}[]"
+            pairs.extend((name, item) for item in value)
+        else:
+            pairs.append((key, value))
+    return pairs
 
 
 def _check_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
@@ -323,7 +339,7 @@ async def request(
     token = base64.b64encode(f"{user}:{password}".encode()).decode()
     secrets = (token, password)
     sent_headers["Authorization"] = f"Basic {token}"
-    query = dict(params or {})
+    query = _query(params)
     body: dict[str, Any] = {}
     if files:
         body["files"] = dict(files)
@@ -338,7 +354,7 @@ async def request(
             root = await _discover(http, url)
             if root.endswith(_REST_ROUTE):
                 target = root[: -len(_REST_ROUTE)]
-                query = {**query, "rest_route": route}
+                query = [*query, ("rest_route", route)]
             else:
                 target = f"{root}{route}"
             response = await http.request(
