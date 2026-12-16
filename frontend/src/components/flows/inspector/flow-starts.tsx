@@ -612,7 +612,9 @@ function CapaEventEdit({
   const [settings, setSettings] = useState<TriggerSettings>({});
   const shown = initialConfig ? { ...initialConfig, ...settings } : undefined;
   const problems = event && shown ? settingProblems(event, shown, t) : {};
-  const polled = !!(trigger.eventTargetCredentialId || trigger.eventTargetOauthConnectionId);
+  // From the event, not the saved login: a trigger whose login was removed
+  // still listens on a login, and takes the agent's fixed one on saving.
+  const polled = !!event?.polled && !!event.toolKey;
   useReport(
     {
       ok: !!agentId && Object.keys(problems).length === 0,

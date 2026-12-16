@@ -490,6 +490,21 @@ describe("FlowStarts", () => {
       ]);
     });
 
+    it("gives a capa trigger whose login was removed the agent's fixed login", async () => {
+      triggers = [capa()];
+      triggers[0].eventTargetCredentialId = null;
+      vi.mocked(api.patch).mockResolvedValue(triggers[0]);
+      renderStarts();
+      const form = await openEdit();
+      expect(await within(form).findByText("Login c-1")).toBeInTheDocument();
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalled());
+      expect(vi.mocked(api.patch).mock.calls[0]).toEqual([
+        "/flow-triggers/t-1",
+        { eventTargetCredentialId: "c-1" },
+      ]);
+    });
+
     it("fills an agent-run-finished trigger's form and sends its new source", async () => {
       triggers = [
         trigger({
