@@ -227,6 +227,8 @@ async def _triggers_of(
                 select(m.Trigger)
                 .where(
                     m.Trigger.agent_id.in_(agent_ids),
+                    # A flow's trigger listening through the agent is the flow's.
+                    m.Trigger.flow_id.is_(None),
                     m.Trigger.kind.in_(_COPIED_TRIGGER_KINDS),
                     m.Trigger.enabled.is_(True),
                 )
@@ -234,6 +236,7 @@ async def _triggers_of(
             )
         ).scalars()
         for trigger in rows:
+            assert trigger.agent_id is not None  # ck_trigger_target: no flow_id
             found[trigger.agent_id].append(_trigger_prefill(trigger))
     return found
 

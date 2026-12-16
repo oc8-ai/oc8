@@ -6,6 +6,8 @@ import logging
 import random
 import secrets
 import uuid
+from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
@@ -14,11 +16,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.connections.confirmation import save_may_stamp, stamp_trigger
-from oc8.modelrouter.subscription_guard import assert_manual_only_compatible
+from oc8.modelrouter.subscription_guard import (
+    assert_flow_manual_only_compatible,
+    assert_manual_only_compatible,
+)
 from oc8.models.core import Agent
 from oc8.models.credentials import Credential
 from oc8.models.oauth import OAuthConnection
-from oc8.models.triggers import Trigger
+from oc8.models.triggers import START_DATA_KEY, Trigger
 from oc8.triggers.zones import (
     UnknownTimezone,
     next_fire_utc,
@@ -317,6 +322,20 @@ async def saved_settings(db: AsyncSession, trigger: Trigger) -> dict[str, Any]:
     return stored if refused is not None else config
 
 
+def capa_settings(config: dict[str, Any] | None) -> dict[str, Any]:
+    """`config` without a flow trigger's start-data mapping (the flow's, not
+    a capa setting): what the event's declared settings are checked against,
+    and what the trigger's editor shows as its settings."""
+    return {k: v for k, v in (config or {}).items() if k != START_DATA_KEY}
+
+
+def _with_start_data(config: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
+    """`config` with the start-data mapping `stored` holds, if any, kept."""
+    if stored and START_DATA_KEY in stored:
+        return {**config, START_DATA_KEY: stored[START_DATA_KEY]}
+    return config
+
+
 async def settings_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
     """Why the polled trigger's stored settings are not enough to listen
     with, as its event's declaration and its capa's `check` judge them now;
@@ -329,9 +348,15 @@ async def settings_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
     spec = await polled_event_spec(db, trigger.event_source, trigger.event_type)
     if spec is None:
         return None
+    if trigger.agent_id is None:
+        return None  # a flow's core event: no capa settings to judge
     try:
         await _event_config(
-            db, spec, agent_id=trigger.agent_id, target=target, given=trigger.event_config
+            db,
+            spec,
+            agent_id=trigger.agent_id,
+            target=target,
+            given=capa_settings(trigger.event_config),
         )
     except InvalidTriggerConfig as exc:
         return str(exc)
@@ -462,6 +487,11 @@ async def create_trigger(
     elif kind == "event":
         if event_source is None or event_type is None:
             raise InvalidTriggerConfig("event_source and event_type are required for kind='event'")
+        from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
+
+        if event_source == CORE_SOURCE and event_type in FINISHED_EVENT_TYPES:
+            # Only a flow listens on another run's end (`collab.flow_finished`).
+            raise InvalidTriggerConfig("only a flow's trigger can start when a run finishes")
         if declared_events is not None and (event_source, event_type) not in declared_events:
             raise InvalidTriggerConfig("event_source and event_type must name a declared event")
         spec = await _check_polled_target(
@@ -578,11 +608,400 @@ async def create_trigger(
     return trigger
 
 
+async def add_flow_trigger(db: AsyncSession, trigger: Trigger) -> Trigger:
+    """The one funnel a flow's trigger (`flow_id`) is created through, as
+    `create_trigger` is for an agent's: the flow's trigger routes and any
+    other creator build the row and add it here. An enabled one is checked
+    against the manual-only guard (`assert_flow_manual_only_compatible`)
+    after the flush, as `create_trigger` does; the caller's transaction rolls
+    back on the raise. A finished-event's settings are checked first
+    (`InvalidTriggerConfig`). Switching one on later goes through `update_trigger`,
+    which checks the same."""
+    from oc8.collab.flow_finished import finished_trigger_refusal
+
+    if trigger.flow_id is None:
+        raise ValueError("a flow's trigger names its flow")
+    # A finished-event's settings: its source, filters and condition, and
+    # never the flow itself (`collab.flow_finished`).
+    refusal = await finished_trigger_refusal(db, trigger)
+    if refusal is not None:
+        raise InvalidTriggerConfig(refusal)
+    db.add(trigger)
+    await db.flush()
+    if trigger.enabled:
+        await assert_flow_manual_only_compatible(db, flow_id=trigger.flow_id)
+    return trigger
+
+
+#: Why a flow's trigger may not be switched on while its flow has no
+#: published version (or is archived): a fire would only skip.
+_FLOW_NOT_LIVE = "publish the flow before switching a trigger on"
+
+
+async def _flow_live_refusal(db: AsyncSession, flow_id: uuid.UUID) -> str | None:
+    """Why a trigger of `flow_id` may not be on now; None when it may."""
+    from oc8.models.flow import Flow
+
+    flow = await db.get(Flow, flow_id)
+    if flow is None or flow.archived_at is not None or flow.current_version_id is None:
+        return _FLOW_NOT_LIVE
+    return None
+
+
+async def _start_refusal_text(db: AsyncSession, trigger: Trigger) -> str | None:
+    """Why a fire of the trigger would start nothing now, the way a fire
+    judges it (`collab.flow_triggers.start_refusal`: the listener still part
+    of the flow, the creator still able to start its published version),
+    readable; None when it would start."""
+    from oc8.collab.flow_triggers import pause_why, start_refusal
+
+    reason = await start_refusal(db, trigger)
+    if reason is None:
+        return None
+    return pause_why(reason) or f"the flow cannot start now ({reason})"
+
+
+async def flow_trigger_on_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
+    """Why the flow's trigger may not be on as it stands (switched on, or
+    taken over while on), readable; None when it may: a published, live
+    flow, started as a member it can start as, and a finished-event that
+    still stands (its source, and that the creator may read its runs)."""
+    from oc8.collab.flow_finished import finished_trigger_refusal
+
+    assert trigger.flow_id is not None
+    return (
+        await _flow_live_refusal(db, trigger.flow_id)
+        or await flow_creator_refusal(db, trigger.created_by_member_id)
+        or await _start_refusal_text(db, trigger)
+        or await finished_trigger_refusal(db, trigger)
+    )
+
+
+async def flow_creator_refusal(db: AsyncSession, member_id: uuid.UUID | None) -> str | None:
+    """Why `member_id` cannot be the member a flow's trigger starts it as;
+    None when they can. A fire starts the flow with the creator's assigned
+    role only (`collab.flow_triggers`): without one it could never start."""
+    from oc8.models.identity import OrgMember
+
+    if member_id is None:
+        return "a flow's trigger needs the member who sets it up"
+    member = await db.get(OrgMember, member_id)
+    if member is None or member.deleted_at is not None:
+        return "a flow's trigger needs the member who sets it up"
+    if member.role_id is None:
+        return (
+            "you have no assigned role, so a trigger you set up could never start the "
+            "flow: ask an administrator to assign you one"
+        )
+    return None
+
+
+def _start_data_config(config: dict[str, Any], start_data: dict[str, Any] | None) -> dict[str, Any]:
+    """`config` with the start-data mapping `start_data` (checked by
+    `start_data_refusal`): an empty one, with neither field nor value, is
+    stored as none."""
+    from oc8.collab.flow_triggers import start_data_refusal
+
+    refusal = start_data_refusal(start_data)
+    if refusal is not None:
+        raise InvalidTriggerConfig(refusal)
+    out = capa_settings(config)
+    mapping = {k: dict(v) for k, v in (start_data or {}).items() if v}
+    if mapping:
+        out[START_DATA_KEY] = mapping
+    return out
+
+
+@dataclass(frozen=True)
+class FlowTriggerPlan:
+    """What a flow's trigger is, checked (`plan_flow_trigger`), before its row
+    is built: its settings, schedule and the login a polled event listens on."""
+
+    config: dict[str, Any]
+    zone: str | None
+    next_run_at: datetime | None
+    target: LoginTarget | None
+    polled: bool
+    agent_id: uuid.UUID | None
+    acts_for_creator: bool
+
+
+async def plan_flow_trigger(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    flow_id: uuid.UUID | None,
+    kind: str,
+    created_by_member_id: uuid.UUID | None,
+    cron_expression: str | None = None,
+    timezone: str | None = None,
+    event_source: str | None = None,
+    event_type: str | None = None,
+    agent_id: uuid.UUID | None = None,
+    event_config: dict[str, Any] | None = None,
+    acts_for_creator: bool = False,
+    jitter_seconds: int = 60,
+    listeners: Collection[uuid.UUID] | None = None,
+) -> FlowTriggerPlan:
+    """The kind's own checks of a flow's trigger (`create_flow_trigger`'s),
+    raising `InvalidTriggerConfig`. `listeners` are the agents a capa's event
+    may listen through; None reads them from the flow's published version.
+    The Copilot passes the agents of the spec it proposes (`copilot.solutions`)."""
+    from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
+    from oc8.modelrouter.subscription_guard import spec_agent_ids
+    from oc8.models.flow import Flow, FlowVersion
+
+    config: dict[str, Any] = {}
+    zone: str | None = None
+    next_run_at = None
+    target: LoginTarget | None = None
+    polled = False
+    if kind == "cron":
+        if cron_expression is None:
+            raise InvalidTriggerConfig("cron_expression is required for kind='cron'")
+        zone = await _cron_timezone(db, tenant_id, timezone)
+        next_run_at = compute_next_run(
+            cron_expression,
+            after=datetime.now(tz=UTC),
+            timezone=zone,
+            jitter_seconds=jitter_seconds,
+        )
+    elif kind == "event":
+        if event_source is None or event_type is None:
+            raise InvalidTriggerConfig("event_source and event_type are required for kind='event'")
+        if event_source == CORE_SOURCE:
+            if event_type not in FINISHED_EVENT_TYPES:
+                raise InvalidTriggerConfig(
+                    "a flow starts on a capa's event or when another run finishes"
+                )
+            # The source and filters are checked by `add_flow_trigger`.
+            config = dict(event_config or {})
+            agent_id = None
+            acts_for_creator = False
+        else:
+            if agent_id is None:
+                raise InvalidTriggerConfig(
+                    "a capa's event listens through one of the flow's agents"
+                )
+            if listeners is None:
+                flow = await db.get(Flow, flow_id) if flow_id is not None else None
+                version = (
+                    await db.get(FlowVersion, flow.current_version_id)
+                    if flow is not None and flow.current_version_id is not None
+                    else None
+                )
+                listeners = spec_agent_ids(version.spec) if version is not None else set()
+            if agent_id not in listeners:
+                raise InvalidTriggerConfig(
+                    "the listening agent must be one of the agents the published flow runs"
+                )
+            acts = acts_for_creator and created_by_member_id is not None
+            target = await polled_event_target(
+                db,
+                agent_id=agent_id,
+                event_source=event_source,
+                event_type=event_type,
+                creator=created_by_member_id,
+            )
+            spec = await _check_polled_target(
+                db,
+                agent_id=agent_id,
+                event_source=event_source,
+                event_type=event_type,
+                target=target,
+                creator=created_by_member_id,
+                acts_for_creator=acts,
+            )
+            polled = spec is not None
+            if spec is not None:
+                assert target is not None  # _check_polled_target
+                config = await _event_config(
+                    db, spec, agent_id=agent_id, target=target, given=capa_settings(event_config)
+                )
+            elif capa_settings(event_config):
+                raise InvalidTriggerConfig("only a polled event takes settings")
+    elif kind != "webhook":
+        raise InvalidTriggerConfig(
+            f"a flow's trigger is a schedule, a webhook or an event: {kind!r}"
+        )
+    if kind != "event" and (agent_id is not None or capa_settings(event_config)):
+        raise InvalidTriggerConfig("only an event's trigger names an agent or settings")
+    return FlowTriggerPlan(
+        config=config,
+        zone=zone,
+        next_run_at=next_run_at,
+        target=target,
+        polled=polled,
+        agent_id=agent_id,
+        acts_for_creator=acts_for_creator and kind == "event" and agent_id is not None,
+    )
+
+
+async def create_flow_trigger(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    flow_id: uuid.UUID,
+    kind: str,
+    created_by_member_id: uuid.UUID | None,
+    name: str | None = None,
+    enabled: bool = True,
+    cron_expression: str | None = None,
+    timezone: str | None = None,
+    event_source: str | None = None,
+    event_type: str | None = None,
+    agent_id: uuid.UUID | None = None,
+    event_config: dict[str, Any] | None = None,
+    start_data: dict[str, Any] | None = None,
+    acts_for_creator: bool = False,
+    jitter_seconds: int = 60,
+) -> Trigger:
+    """A flow's trigger, checked and added through `add_flow_trigger`.
+
+    - cron: a schedule in `timezone` (the organisation's when None);
+    - webhook: a fresh secret URL token, never the caller's;
+    - event on `core`: a finished-event (`collab.flow_finished`), with no agent;
+    - event of a capa: `agent_id` is the listening agent, one of the agents
+      the flow's current version runs; a polled event listens on its fixed
+      login, with the capa's settings (as `create_trigger` checks them), and
+      is stamped so that acting for its creator can hold.
+
+    `start_data` is the start-data mapping (`collab.flow_triggers`). The
+    creator must have an assigned role; an enabled trigger needs a published,
+    live flow."""
+    refusal = await flow_creator_refusal(db, created_by_member_id)
+    if refusal is not None:
+        raise InvalidTriggerConfig(refusal)
+    if enabled and (refusal := await _flow_live_refusal(db, flow_id)) is not None:
+        raise InvalidTriggerConfig(refusal)
+    plan = await plan_flow_trigger(
+        db,
+        tenant_id=tenant_id,
+        flow_id=flow_id,
+        kind=kind,
+        created_by_member_id=created_by_member_id,
+        cron_expression=cron_expression,
+        timezone=timezone,
+        event_source=event_source,
+        event_type=event_type,
+        agent_id=agent_id,
+        event_config=event_config,
+        acts_for_creator=acts_for_creator,
+        jitter_seconds=jitter_seconds,
+    )
+    agent_id = plan.agent_id
+    may_stamp = False
+    if kind == "event" and agent_id is not None:
+        agent = await db.get(Agent, agent_id)
+        may_stamp = agent is not None and await save_may_stamp(db, agent, held=None)
+    trigger = Trigger(
+        tenant_id=tenant_id,
+        flow_id=flow_id,
+        agent_id=agent_id,
+        created_by_member_id=created_by_member_id,
+        acts_for_creator=plan.acts_for_creator,
+        kind=kind,
+        task_text=None,
+        name=_name(name),
+        enabled=enabled,
+        cron_expression=cron_expression if kind == "cron" else None,
+        timezone=plan.zone,
+        next_run_at=plan.next_run_at,
+        event_source=event_source if kind == "event" else None,
+        event_type=event_type if kind == "event" else None,
+        webhook_token=(secrets.token_urlsafe(_WEBHOOK_TOKEN_BYTES) if kind == "webhook" else None),
+        event_config=_start_data_config(plan.config, start_data),
+    )
+    if plan.target is not None:
+        plan.target.put_on(trigger)
+    await add_flow_trigger(db, trigger)
+    if plan.polled and enabled:
+        from oc8.events.sources import reset_cursor
+
+        # The first poll only records where the source is now.
+        await reset_cursor(db, trigger)
+    if may_stamp:
+        # As an agent's event trigger: the creator's own account may serve
+        # its runs only while the listening agent stays as they saw it.
+        await stamp_trigger(db, trigger, confirmed_by=created_by_member_id)
+    return trigger
+
+
+async def update_flow_trigger(
+    db: AsyncSession,
+    trigger: Trigger,
+    *,
+    enabled: bool | None = None,
+    name: str | None = None,
+    cron_expression: str | None = None,
+    timezone: str | None = None,
+    event_config: dict[str, Any] | None = None,
+    start_data: dict[str, Any] | None = None,
+) -> Trigger:
+    """Change a flow's trigger: `start_data` replaces its mapping; a
+    finished-event's `event_config` is checked again
+    (`finished_trigger_refusal`) and listens from now; a capa's settings are
+    checked as `update_trigger` checks an agent's. Switching it on goes
+    through `update_trigger`. None keeps each."""
+    from oc8.collab.flow_finished import (
+        CORE_SOURCE,
+        FINISHED_EVENT_TYPES,
+        finished_trigger_refusal,
+    )
+
+    if trigger.flow_id is None:
+        raise ValueError("not a flow's trigger")
+    finished = trigger.event_source == CORE_SOURCE and trigger.event_type in FINISHED_EVENT_TYPES
+    if start_data is not None:
+        trigger.event_config = _start_data_config(dict(trigger.event_config or {}), start_data)
+    capa_config: dict[str, Any] | None = None
+    if event_config is not None:
+        if finished:
+            settings = capa_settings(event_config)
+            if settings != capa_settings(trigger.event_config):
+                trigger.event_config = _with_start_data(settings, trigger.event_config)
+                refusal = await finished_trigger_refusal(db, trigger)
+                if refusal is not None:
+                    raise InvalidTriggerConfig(refusal)
+                if trigger.enabled:
+                    # Another source or filter listens from now on.
+                    from oc8.events.sources import reset_cursor
+
+                    await reset_cursor(db, trigger)
+        elif trigger.kind == "event":
+            capa_config = capa_settings(event_config)
+        elif capa_settings(event_config):
+            raise InvalidTriggerConfig("only an event's trigger takes settings")
+    if trigger.kind != "cron" and (cron_expression is not None or timezone):
+        raise InvalidTriggerConfig("only a schedule has a cron expression and a zone")
+    return await update_trigger(
+        db,
+        trigger,
+        enabled=enabled,
+        name=name,
+        cron_expression=cron_expression,
+        timezone=timezone,
+        event_config=capa_config,
+    )
+
+
+async def rotate_webhook_token(db: AsyncSession, trigger: Trigger) -> str:
+    """A new secret URL token for a webhook trigger; the old URL stops
+    working at once. Returns the new token, shown to the caller once."""
+    if trigger.kind != "webhook":
+        raise InvalidTriggerConfig("only a webhook has a URL")
+    trigger.webhook_token = secrets.token_urlsafe(_WEBHOOK_TOKEN_BYTES)
+    await db.flush()
+    return trigger.webhook_token
+
+
 async def get_trigger(db: AsyncSession, *, trigger_id: uuid.UUID) -> Trigger | None:
-    """None for a Copilot follow-up (chat_session_id set): those belong to one
-    member and are managed only through /copilot/followups."""
+    """An agent's trigger. None for a Copilot follow-up (chat_session_id set):
+    those belong to one member and are managed only through /copilot/followups;
+    and None for a flow's trigger (`flow_id` set), which the flow's own
+    routes manage."""
     trigger = await db.get(Trigger, trigger_id)
-    if trigger is None or trigger.chat_session_id is not None:
+    if trigger is None or trigger.chat_session_id is not None or trigger.flow_id is not None:
         return None
     return trigger
 
@@ -600,9 +1019,14 @@ async def get_trigger_by_webhook_token(db: AsyncSession, *, token: str) -> Trigg
 
 
 async def list_triggers_for_agent(db: AsyncSession, *, agent_id: uuid.UUID) -> list[Trigger]:
-    # Copilot follow-ups are a member's own and never listed here (get_trigger).
+    # Copilot follow-ups are a member's own and never listed here (get_trigger),
+    # nor is a flow's trigger listening through the agent: it is the flow's.
     result = await db.execute(
-        select(Trigger).where(Trigger.agent_id == agent_id, Trigger.chat_session_id.is_(None))
+        select(Trigger).where(
+            Trigger.agent_id == agent_id,
+            Trigger.chat_session_id.is_(None),
+            Trigger.flow_id.is_(None),
+        )
     )
     return list(result.scalars().all())
 
@@ -660,6 +1084,7 @@ async def update_trigger(
         and trigger.kind == "event"
         and trigger.event_source is not None
         and trigger.event_type is not None
+        and trigger.agent_id is not None
         and await _check_polled_target(
             db,
             agent_id=trigger.agent_id,
@@ -679,6 +1104,26 @@ async def update_trigger(
         if trigger.last_skip_reason == EVENT_TARGET_CHANGED:
             trigger.last_skip_reason = None
     if enabled is not None:
+        if enabled and not trigger.enabled and trigger.flow_id is not None:
+            from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
+
+            # Switching a flow's trigger on starts its agents unattended.
+            await assert_flow_manual_only_compatible(db, flow_id=trigger.flow_id)
+            refusal = await flow_trigger_on_refusal(db, trigger)
+            if refusal is not None:
+                raise InvalidTriggerConfig(refusal)
+            # Whatever paused it was dealt with by whoever switches it on.
+            trigger.last_skip_reason = None
+
+            if trigger.event_source == CORE_SOURCE and trigger.event_type in FINISHED_EVENT_TYPES:
+                # A finished-event switched on again listens from now: the
+                # sweep never catches up what ended while it was off.
+                from oc8.events.sources import reset_cursor
+
+                await reset_cursor(db, trigger)
+        elif not enabled and trigger.enabled and trigger.flow_id is not None:
+            # A person switched it off: an older skip says nothing any more.
+            trigger.last_skip_reason = None
         trigger.enabled = enabled
     if trigger.kind == "cron" and (cron_expression is not None or timezone):
         expression = cron_expression if cron_expression is not None else trigger.cron_expression
@@ -730,6 +1175,8 @@ async def polled_settings(
             raise InvalidTriggerConfig("a polled event needs the login it listens on")
     new_target = target if target is not None else saved
     assert new_target is not None
+    if trigger.agent_id is None:
+        raise InvalidTriggerConfig("only a polled event listens on a login")
     spec = await _check_polled_target(
         db,
         agent_id=trigger.agent_id,
@@ -747,7 +1194,7 @@ async def polled_settings(
             spec,
             agent_id=trigger.agent_id,
             target=new_target,
-            given=event_config if event_config is not None else trigger.event_config,
+            given=capa_settings(event_config if event_config is not None else trigger.event_config),
         )
     except IncompleteTriggerSettings as exc:
         # A trigger still waiting for its settings may get another login
@@ -771,12 +1218,14 @@ async def _update_polled_settings(
     new_target, config = await polled_settings(
         db, trigger, event_config=event_config, target=target
     )
-    if new_target == _saved_target(trigger) and config == await saved_settings(db, trigger):
+    if new_target == _saved_target(trigger) and config == capa_settings(
+        await saved_settings(db, trigger)
+    ):
         return
     if new_target != _saved_target(trigger) and trigger.last_skip_reason == EVENT_TARGET_CHANGED:
         trigger.last_skip_reason = None  # it listens on the agent's login again
     new_target.put_on(trigger)
-    trigger.event_config = config
+    trigger.event_config = _with_start_data(config, trigger.event_config)
     await reset_cursor(db, trigger)
 
 

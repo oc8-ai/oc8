@@ -2992,6 +2992,17 @@ export interface FlowRunDTO {
   context: Record<string, unknown>;
   triggerEvent?: string | null;
   startedBy?: string | null;
+  /** The trigger that started the run; null for one started by hand or
+   *  through the API. */
+  startedByTriggerId?: string | null;
+  /** What that trigger is; null when it was removed since. */
+  startedByTrigger?: {
+    id: string;
+    kind: string;
+    name: string | null;
+    eventSource: string | null;
+    eventType: string | null;
+  } | null;
   /** Every stage of the run's spec, in spec order. */
   stages: FlowStageDTO[];
   /** The repeats that sent the run back, by the stage with the rule: its
@@ -3259,6 +3270,14 @@ export interface FlowVersionDTO {
   flowId: string;
   name: string;
   semver: string;
+  /** The Copilot draft's triggers this publish created, switched off. */
+  copilotTriggers?: {
+    index: number;
+    name: string | null;
+    status: string | null;
+    reason: string | null;
+    message?: string | null;
+  }[];
 }
 
 /** Publish a flow version, with where its stages sit. The flows list is
@@ -3270,9 +3289,13 @@ export function usePublishFlow() {
       spec,
       layout,
       flowId,
+      copilotDraftId,
     }: {
       spec: Record<string, unknown>;
       layout?: FlowLayout;
+      /** The Copilot draft this publishes: its first publish creates the
+       *  triggers it waits with, switched off. */
+      copilotDraftId?: string;
       /** The flow a new version goes onto. A flow is not always named after
        *  its spec id (seeded and plugin flows carry a display name), so
        *  without it the server would make another flow named after the id. */
@@ -3282,6 +3305,7 @@ export function usePublishFlow() {
         spec,
         ...(layout ? { layout } : {}),
         ...(flowId ? { flowId } : {}),
+        ...(copilotDraftId ? { copilotDraftId } : {}),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["flows"] }),
   });
@@ -3498,6 +3522,8 @@ export interface TriggerEventDTO {
   //: The task text the editor suggests for a new trigger on it.
   taskDefault?: string;
   taskDefaultTranslations?: Record<string, string>;
+  //: Only a flow's trigger listens on it (an agent run or flow finishing).
+  flowOnly?: boolean;
 }
 
 /** A login a trigger's choices are read through before its agent exists:

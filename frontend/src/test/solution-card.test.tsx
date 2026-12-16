@@ -2,7 +2,12 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
-import { solutionNeedsText, type SolutionDTO, type SolutionPartDTO } from "@/lib/solution-api";
+import {
+  solutionNeedsText,
+  type SolutionDTO,
+  type SolutionFlowTriggerDTO,
+  type SolutionPartDTO,
+} from "@/lib/solution-api";
 
 const m = vi.hoisted(() => ({
   card: undefined as unknown,
@@ -61,9 +66,33 @@ function part(
     stages: [],
     diff: null,
     stale: false,
+    flowTriggers: [],
     ...p,
   };
 }
+
+function flowTrigger(
+  tr: Partial<SolutionFlowTriggerDTO> & Pick<SolutionFlowTriggerDTO, "index" | "kind">,
+): SolutionFlowTriggerDTO {
+  return {
+    name: null,
+    cronExpression: null,
+    timezone: null,
+    eventSource: null,
+    eventType: null,
+    listener: null,
+    source: null,
+    refusal: null,
+    needs: null,
+    message: null,
+    status: null,
+    reason: null,
+    ...tr,
+  };
+}
+
+const withTriggers = (triggers: SolutionFlowTriggerDTO[]): SolutionPartDTO[] =>
+  parts.map((p) => (p.key === "flow" ? { ...p, flowTriggers: triggers } : p));
 
 const parts: SolutionPartDTO[] = [
   part({ key: "sales", kind: "department", title: "Vertrieb", detail: "Verkauft" }),
@@ -493,6 +522,81 @@ describe("SolutionCard", () => {
     };
     render(<SolutionCard proposalId="p1" />);
     expect(screen.queryByRole("link", { name: "Open flow in editor" })).toBeNull();
+  });
+});
+
+describe("SolutionCard flow triggers", () => {
+  const proposed = [
+    flowTrigger({
+      index: 0,
+      kind: "cron",
+      name: "Morgens",
+      cronExpression: "0 7 * * 1-5",
+      timezone: "Europe/Berlin",
+    }),
+    flowTrigger({
+      index: 1,
+      kind: "event",
+      eventSource: "core",
+      eventType: "agent_run.finished",
+      source: "Angebotsschreiber",
+    }),
+    flowTrigger({
+      index: 2,
+      kind: "event",
+      eventSource: "mail",
+      eventType: "mail.received",
+      listener: "Sortierer",
+    }),
+    flowTrigger({ index: 3, kind: "cron", refusal: "invalid cron expression: nie" }),
+    flowTrigger({ index: 4, kind: "webhook", needs: "trigger:manage" }),
+  ];
+
+  it("lists what starts the flow, created switched off, and what cannot be created", () => {
+    m.card = { ...draft, parts: withTriggers(proposed) };
+    render(<SolutionCard proposalId="p1" />);
+    const flow = screen.getByRole("region", { name: "Flow" });
+    const list = within(flow).getByRole("list", { name: "Starts" });
+    expect(
+      within(list).getByText("Morgens: Every weekday at 7:00 (Europe/Berlin)"),
+    ).toBeInTheDocument();
+    expect(within(list).getByText("When Angebotsschreiber finishes a run")).toBeInTheDocument();
+    expect(
+      within(list).getByText("When mail reports mail.received (listens: Sortierer)"),
+    ).toBeInTheDocument();
+    expect(
+      within(list).getByText("Cannot be created: invalid cron expression: nie"),
+    ).toBeInTheDocument();
+    expect(
+      within(list).getByText("Not created: needs someone who may manage triggers"),
+    ).toBeInTheDocument();
+    expect(
+      within(flow).getByText(
+        "Will be created switched off; switch them on in the editor after publishing.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says after apply which triggers exist and which wait for the first publish", () => {
+    m.card = {
+      ...draft,
+      status: "applied",
+      mayApply: false,
+      created: { departments: {}, agents: {}, changes: [] },
+      flowDraftId: "p1",
+      parts: withTriggers([
+        { ...proposed[0], status: "created" },
+        { ...proposed[1], status: "on_publish" },
+        { ...proposed[3], status: "refused", reason: "invalid cron expression: nie" },
+      ]),
+    };
+    render(<SolutionCard proposalId="p1" />);
+    const list = screen.getByRole("list", { name: "Starts" });
+    expect(within(list).getByText("Created, switched off")).toBeInTheDocument();
+    expect(
+      within(list).getByText("Created switched off when you publish the flow"),
+    ).toBeInTheDocument();
+    expect(within(list).getByText("Not created: invalid cron expression: nie")).toBeInTheDocument();
   });
 });
 

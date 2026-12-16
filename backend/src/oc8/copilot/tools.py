@@ -34,6 +34,7 @@ from oc8.copilot.responsibilities import (
     update_responsibility,
 )
 from oc8.copilot.schedule import FollowupRejected, validate_followup
+from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.realtime.emit import publish_copilot_changed
 
@@ -66,14 +67,6 @@ def _flag(args: dict[str, Any], key: str) -> bool:
     if isinstance(raw, str) and raw.strip().lower() in ("true", "false"):
         return raw.strip().lower() == "true"
     raise _BadArgument(f"{key} must be true or false")
-
-
-def uuid_or_none(raw: Any) -> uuid.UUID | None:
-    """An id the model or a run's context handed over, or None when it is not one."""
-    try:
-        return uuid.UUID(str(raw))
-    except (ValueError, TypeError):
-        return None
 
 
 def _channel(context: dict[str, Any]) -> str | None:

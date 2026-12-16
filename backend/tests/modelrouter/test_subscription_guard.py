@@ -19,6 +19,7 @@ from oc8.credentials.service import create_credential
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_credential_bind_safe,
+    assert_flow_manual_only_compatible,
     assert_manual_only_compatible,
 )
 from tests.conftest import AppSessionFactory
@@ -551,3 +552,141 @@ async def test_bind_safe_allows_unbinding_and_api_key_credentials(
         await db.flush()
         await assert_credential_bind_safe(db, model_config_id=mc.id, credential_id=None)
         await assert_credential_bind_safe(db, model_config_id=mc.id, credential_id=api_key.id)
+
+
+# ------------------------------------------------------------------ flow triggers
+
+
+async def _scheduled_flow(
+    db: AsyncSession, tenant: uuid.UUID, agent_id: uuid.UUID, *, enabled: bool = True
+) -> m.Flow:
+    """A flow whose published version runs `agent_id` in a for-each stage,
+    started by an enabled (or not) schedule: its stage agents run unattended."""
+    flow = m.Flow(tenant_id=tenant, name=f"f-{uuid.uuid4().hex[:6]}")
+    db.add(flow)
+    await db.flush()
+    version = m.FlowVersion(
+        tenant_id=tenant,
+        flow_id=flow.id,
+        semver="1.0.0",
+        spec={
+            "id": "f",
+            "version": "1.0.0",
+            "trigger": {"event": "x", "from_department_id": str(uuid.uuid4())},
+            "stages": [
+                {
+                    "id": "each",
+                    "kind": "for_each",
+                    "for_each": {
+                        "agent_id": str(agent_id),
+                        "items": "rows",
+                        "instruction": "Do {{item}}",
+                        "result_fields": [],
+                    },
+                }
+            ],
+        },
+        artifact_hash=b"\x00" * 32,
+    )
+    db.add(version)
+    await db.flush()
+    flow.current_version_id = version.id
+    db.add(
+        m.Trigger(
+            tenant_id=tenant,
+            flow_id=flow.id,
+            kind="cron",
+            cron_expression="0 * * * *",
+            enabled=enabled,
+        )
+    )
+    await db.flush()
+    return flow
+
+
+async def test_an_agent_a_scheduled_flow_runs_counts_as_unattended(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = uuid.uuid4(), uuid.uuid4()
+    async with app_session(tenant) as db:
+        mc = await _subscription_model(db, tenant)
+        await _scheduled_flow(db, tenant, agent_id)
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await assert_manual_only_compatible(db, agent_id=agent_id, model_config_id=mc.id)
+        # Another agent is not in the flow.
+        await assert_manual_only_compatible(db, agent_id=uuid.uuid4(), model_config_id=mc.id)
+
+
+async def test_a_flow_with_only_disabled_triggers_does_not_count(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, agent_id = uuid.uuid4(), uuid.uuid4()
+    async with app_session(tenant) as db:
+        mc = await _subscription_model(db, tenant)
+        await _scheduled_flow(db, tenant, agent_id, enabled=False)
+        await assert_manual_only_compatible(db, agent_id=agent_id, model_config_id=mc.id)
+
+
+async def test_bind_safe_counts_an_agent_a_scheduled_flow_runs(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        mc = m.ModelConfig(tenant_id=tenant, provider="openai_chatgpt", model="gpt-5")
+        db.add(mc)
+        await db.flush()
+        agent = await _agent(db, tenant, model_config_id=mc.id)
+        await _scheduled_flow(db, tenant, agent.id)
+        cred = await _subscription_credential(db, tenant)
+        await db.flush()
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await assert_credential_bind_safe(db, model_config_id=mc.id, credential_id=cred.id)
+
+
+async def test_a_flow_trigger_is_refused_while_a_stage_agent_is_on_a_subscription(
+    app_session: AppSessionFactory,
+) -> None:
+    """The other direction, for the flow's trigger routes: switching on a
+    trigger of a flow one of whose agents runs on a subscription."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        mc = await _subscription_model(db, tenant)
+        on_subscription = await _agent(db, tenant, model_config_id=mc.id)
+        on_api_key = await _agent(db, tenant, model_config_id=(await _api_key_model(db, tenant)).id)
+        flow = await _scheduled_flow(db, tenant, on_subscription.id, enabled=False)
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await assert_flow_manual_only_compatible(db, flow_id=flow.id)
+        other = await _scheduled_flow(db, tenant, on_api_key.id, enabled=False)
+        await assert_flow_manual_only_compatible(db, flow_id=other.id)
+
+
+async def test_creating_or_switching_on_a_flow_trigger_is_refused_for_a_subscription_agent(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.triggers.service import add_flow_trigger, update_trigger
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        mc = await _subscription_model(db, tenant)
+        agent = await _agent(db, tenant, model_config_id=mc.id)
+        flow = await _scheduled_flow(db, tenant, agent.id, enabled=False)
+        # Created switched off: fine; it starts nothing.
+        off = await add_flow_trigger(
+            db,
+            m.Trigger(
+                tenant_id=tenant,
+                flow_id=flow.id,
+                kind="cron",
+                cron_expression="0 * * * *",
+                enabled=False,
+            ),
+        )
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await update_trigger(db, off, enabled=True)
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await add_flow_trigger(
+                db,
+                m.Trigger(
+                    tenant_id=tenant, flow_id=flow.id, kind="cron", cron_expression="0 * * * *"
+                ),
+            )

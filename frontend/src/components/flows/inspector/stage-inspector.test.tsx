@@ -1136,3 +1136,85 @@ describe("Stage inspector: problems at their fields", () => {
     ).toBeTruthy();
   });
 });
+
+describe("a published flow's triggers", () => {
+  const spec = {
+    id: "offer",
+    version: "1.0.0",
+    trigger: { from_department_id: "d-sales", event: "work.requested" },
+    stages: [
+      {
+        id: "rate",
+        kind: "agent",
+        agent: { agent_id: "a-ready", instruction: "Rate {{region}}", result_fields: [] },
+      },
+    ],
+  };
+  const mapped = {
+    id: "t-1",
+    flowId: "f1",
+    kind: "webhook",
+    name: null,
+    enabled: true,
+    status: "active",
+    startData: { map: { kunde: "$.event.from" }, fixed: { quelle: "web" } },
+  };
+
+  function openPublished() {
+    const plain = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/governance")
+        return { callerPermissions: ["flow:view"], permissions: ["flow:view"] };
+      if (path === "/flows/f1/triggers") return [mapped];
+      return plain(path);
+    });
+    render(
+      <FlowEditor
+        initial={editorDraftFromSpec(spec, null)}
+        flowId="f1"
+        semver="1.0.0"
+        versionCount={1}
+        publishedIds={["rate"]}
+      />,
+      { wrapper },
+    );
+  }
+
+  it("offers the fields they map and the event in Available data", async () => {
+    openPublished();
+    await select("rate");
+    await waitFor(() => expect(chipFor("Start › kunde")).toBeTruthy());
+    expect(chipFor("Start › quelle")).toBeTruthy();
+    expect(chipFor("Start › region")).toBeTruthy();
+    expect(chipFor("Event › from")).toBeTruthy();
+    fireEvent.click(chipFor("Event › from")!);
+    expect((field("Instruction") as HTMLTextAreaElement).value).toContain("{{event.from}}");
+  });
+
+  it("counts them at the start of the canvas and opens the Starts section", async () => {
+    openPublished();
+    const badge = await screen.findByTestId("flow-trigger-badge");
+    expect(badge).toHaveTextContent("1");
+    expect(badge).toHaveAccessibleName("1 trigger(s) start this flow: show them");
+    fireEvent.click(badge);
+    await waitFor(() =>
+      expect(within(inspector()).getByRole("heading", { name: "Starts" })).toBeTruthy(),
+    );
+  });
+
+  it("keeps the badge and the Add stage button apart, each clickable on its own", async () => {
+    openPublished();
+    const badge = await screen.findByTestId("flow-trigger-badge");
+    const add = screen.getByRole("button", { name: "Add stage" });
+    expect(badge.parentElement).toBe(add.parentElement);
+    expect(badge).not.toHaveClass("absolute");
+    expect(add).not.toHaveClass("absolute");
+    fireEvent.keyDown(add, { key: "Enter" });
+    await waitFor(() => expect(add).toHaveAttribute("aria-expanded", "true"));
+    fireEvent.keyDown(document.activeElement ?? add, { key: "Escape" });
+    fireEvent.click(badge);
+    await waitFor(() =>
+      expect(within(inspector()).getByRole("heading", { name: "Starts" })).toBeTruthy(),
+    );
+  });
+});

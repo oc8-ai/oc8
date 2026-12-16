@@ -91,7 +91,14 @@ async def retire_agent(
     """
     own_triggers = (m.Trigger.agent_id == agent_id, m.Trigger.chat_session_id.is_(None))
     if hard_delete:
-        await db.execute(delete(m.Trigger).where(*own_triggers))
+        # A flow's trigger listening through the agent is the flow's: it is
+        # switched off, not deleted, for the flow's editor to re-point.
+        await db.execute(delete(m.Trigger).where(*own_triggers, m.Trigger.flow_id.is_(None)))
+        await db.execute(
+            update(m.Trigger)
+            .where(*own_triggers, m.Trigger.flow_id.is_not(None), m.Trigger.enabled.is_(True))
+            .values(enabled=False, last_skip_reason=AGENT_MISSING)
+        )
         return
     # Triggers FIRST: the UPDATE holds their rows until this transaction
     # commits, so a scheduler (SKIP LOCKED) or a webhook/event fire cannot

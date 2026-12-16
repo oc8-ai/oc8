@@ -406,6 +406,137 @@ the draft was made, the editor says which version the draft was based on.
 - Cancelling the run cancels the batch; the stage ends `skipped` and keeps the
   table so far (its counts and the rows done before the cancel).
 
+## Start flows automatically
+
+A published flow can start on its own. In the flow editor, open the start
+of the flow; under **Starts** (*Startet durch*) choose **Add trigger**
+(*Auslöser hinzufügen*). A flow may have several triggers. Each one shows
+whether it is **On**, **Paused** (with the reason) or **Off**, and the last
+time it was skipped and why.
+
+You need permission to manage triggers and to manage flows, both for the
+whole organisation, to add, change or remove a trigger. Anyone who may view
+flows sees them. A trigger can only be switched on while the flow has a
+published version; archiving the flow switches its triggers off.
+
+### The kinds of trigger
+
+**Schedule** (*Zeitplan*). A cron expression and a time zone (your
+organisation's unless you pick one). Example: `0 7 * * 1-5` starts the flow
+at 07:00 every weekday. Each due time starts one run, even if two schedulers
+see it at once.
+
+**Webhook.** The flow gets a secret URL, shown once when you add the trigger
+and once each time you choose **New URL** (the old URL stops working at
+once). Anyone who has the URL can start the flow, so treat it like a
+password. The JSON body becomes the event:
+
+```bash
+curl -X POST "https://oc8.example.com/api/v1/webhooks/<token>" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-4711" \
+  -d '{"order": "4711", "customer": "ACME"}'
+```
+
+- `Idempotency-Key` makes a retry safe: the same key starts at most one run
+  of this trigger. It must be 1 to 200 characters (otherwise `400`).
+- **Without the header, nothing is deduplicated**: every call starts a run.
+  Send a key if the sender may retry.
+- The body may be at most **256 KiB** (otherwise `413`). A body that is not
+  JSON is passed on as text under `_raw`.
+- The answer is `202` with `{"status": "accepted"}` when a run started (or
+  the key was already used), and `{"status": "skipped"}` when it did not. The
+  caller is not told why; the reason is shown on the trigger in the editor.
+  An unknown or switched-off URL answers `404`.
+
+**Capa event** (*Ereignis*). An event a capa offers, for example a new
+e-mail in a mailbox. Pick the event and the **listening agent**
+(*Zuhörender Agent*): one of the agents the flow's published version runs
+that has a login for that capa. The event is heard through that agent's
+login, and its settings (for example the folder) are the capa's. If the
+listening agent is no longer part of the published flow, the trigger pauses.
+
+**Agent run finished** (*Agent-Run beendet*). The flow starts when a run of
+an agent ends. Pick the agent (only agents whose runs you may read are
+offered) and whether a **completed** run, a **failed** run or either counts.
+The event is the run's structured result if it has one, otherwise
+`{run_id, agent_id, state, text}` with the answer (or the error) cut to
+4,000 characters. Example: when the "Anfrage-Prüfer" agent completes, start
+the offer process with `$.event.category` as the start field `kategorie`.
+
+**Flow finished** (*Flow beendet*). The flow starts when another flow's run
+ends: **completed**, **failed**, **rejected** or any of them (a cancelled run
+never counts). An optional condition (*Nur wenn*) is checked against the
+ended run's final context, in the same form as a stage condition. Example:
+start customer onboarding when the offer process completes and
+`$.offer.accepted == true`. The event is
+`{flow_run_id, flow_id, flow_name, status, context, stages}`: the run's
+context (left out above 32 KiB), and the status of each stage.
+
+A flow never listens to itself.
+
+### Start data
+
+The event is in the run's context as `event`. Stages read it like any other
+value: `{{event.customer}}` in an instruction, `$.event.customer` in a
+condition. Under **Start data** (*Startdaten*) you can also fill start fields:
+
+- **From the event:** a start field gets the value at a path in the event,
+  for example `kunde` ← `$.event.customer`. A path that is missing leaves the
+  field out.
+- **Fixed values:** a start field gets a value you type, for example
+  `quelle` = `webhook` (up to 20).
+
+The start data may be at most 64 KiB; a larger event skips the start.
+
+### Who the flow runs as
+
+The flow runs as the **member who set up the trigger**, with that member's
+assigned role. This is checked again at every start: if they can no longer
+start the flow (they left, lost the right to start one of its agents, or may
+no longer read the runs a finished-trigger listens to), the trigger is
+**paused** and they and everyone who may manage flows get a notification
+(`trigger.paused`). Someone else who changes what the trigger starts,
+switches it on or makes a new webhook URL takes the trigger over: from then
+on it runs as them, and only if they may start the flow.
+
+The flow's agents act through their own logins. They act through the
+trigger creator's **personal account** (for example their own mailbox) only
+if the creator explicitly agreed to it for that trigger and the agent's
+access has not changed since. The editor does not set this; without it, a
+step that would need the personal account fails instead.
+
+### Safety rules
+
+- **One run per event.** The same schedule slot, webhook key, capa event or
+  finished run starts the flow once, even after a crash or a retry.
+- **At most 5 open runs per trigger.** Further events are skipped until one
+  ends.
+- **Chains stop at depth 5.** A flow started by a finished run that was
+  itself started this way counts one deeper; the sixth link is skipped.
+- **A flow does not trigger itself.** The flow's own stage runs (and
+  anything they delegate or wake), rehearsals, batch rows and chat
+  conversations never count as a finished agent run.
+- **Restricted runs pass on no content.** A run that read restricted material
+  only passes `{run_id, agent_id, state, restricted: true}`, so the flow can
+  branch on it without seeing what the run read.
+- **A paused agent means skip.** While an agent of the flow is paused, events
+  are skipped (not queued) and the trigger stays on.
+- **Lost reach means pause.** See *Who the flow runs as* above.
+- **Handoffs cannot loop.** A handoff stage waits for a person to accept it,
+  so a chain through handoffs never runs on its own.
+
+### Triggers from the Copilot
+
+When the [Copilot builds a solution](copilot.md#let-the-copilot-build-a-solution)
+with a flow, it can propose triggers for it. They are created **switched
+off**. For a new flow they are created when you first publish it; for an
+edit of a published flow, when the solution is applied. Review them in the
+editor and switch them on yourself.
+
+A webhook the Copilot creates has no URL until someone chooses **New URL**
+on its card (the card says "Get a URL with New URL").
+
 ## Rights
 
 - **Publishing** needs permission to manage flows, plus your own right to start

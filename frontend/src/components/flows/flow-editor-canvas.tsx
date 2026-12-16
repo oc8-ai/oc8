@@ -275,7 +275,7 @@ function FlowEditorCanvas({
           }}
           elementsSelectable={false}
           deleteKeyCode={null}
-          connectionRadius={40}
+          connectionRadius={60}
           fitView={fitOnLoad}
           fitViewOptions={{
             maxZoom: 1,

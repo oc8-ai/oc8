@@ -137,6 +137,8 @@ async def also_active_trigger_kinds(
             m.Trigger.agent_id == agent_id,
             m.Trigger.enabled.is_(True),
             m.Trigger.chat_session_id.is_(None),
+            # A flow listening through the agent does not start the agent.
+            m.Trigger.flow_id.is_(None),
             m.Trigger.kind.in_(tuple(_TRIGGER_KIND_NAMES)),
             m.Trigger.kind != kind,
         )

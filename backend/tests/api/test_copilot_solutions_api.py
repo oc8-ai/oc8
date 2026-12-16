@@ -654,3 +654,270 @@ async def test_a_new_agent_warns_of_a_trigger_that_needs_a_login_before_apply(
 
 def _never_polled(*_args: Any) -> PollResult:
     raise AssertionError("not polled in these tests")
+
+
+async def test_a_new_flows_triggers_are_created_switched_off_on_its_first_publish(
+    app_session: AppSessionFactory,
+) -> None:
+    """The card lists the flow's triggers (one that cannot be created with its
+    reason); apply keeps them in the draft; the editor's first publish of the
+    draft (`copilotDraftId`) creates them switched off, once."""
+    from tests.copilot.test_solution_triggers import _admin_role
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _admin_role(db, office)
+        member = await db.get(m.OrgMember, office.admin.member_id)
+        assert member is not None
+        payload = _payload(office)
+        payload["flow"]["triggers"] = [
+            {"kind": "cron", "name": "Morgens", "cronExpression": "0 7 * * 1-5"},
+            {"kind": "cron", "cronExpression": "nie"},
+            {"kind": "agent_run.finished", "eventConfig": {"source_agent_id": "new:writer"}},
+        ]
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="admin", tenant_id=tenant, role="org_admin"),
+            member=member,
+            session_id=office.admin.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        pid = proposal.id
+    admin = _headers(tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+        flow = next(p for p in card["parts"] if p["key"] == "flow")
+        listed = flow["flowTriggers"]
+        assert [t["kind"] for t in listed] == ["cron", "cron", "event"]
+        assert listed[0]["name"] == "Morgens" and listed[0]["refusal"] is None
+        assert "cron" in listed[1]["refusal"]
+        assert listed[2]["eventType"] == "agent_run.finished"
+        assert listed[2]["source"] == "Angebotsschreiber"
+        assert all(t["needs"] is None for t in listed)
+
+        applied = (
+            await c.post(f"/api/v1/copilot/solutions/{pid}/apply", headers=admin, json={})
+        ).json()
+        flow = next(p for p in applied["parts"] if p["key"] == "flow")
+        statuses = [t["status"] for t in flow["flowTriggers"]]
+        assert statuses == ["on_publish", "refused", "on_publish"]
+        draft = (await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=admin)).json()
+        assert [t["kind"] for t in draft["triggers"]] == ["cron", "event"]
+
+        published = await c.post(
+            "/api/v1/flows",
+            json={"spec": draft["spec"], "copilotDraftId": str(pid)},
+            headers=admin,
+        )
+        assert published.status_code == 201, published.text
+        body = published.json()
+        assert [t["status"] for t in body["copilotTriggers"]] == ["created", "created"]
+        triggers = (await c.get(f"/api/v1/flows/{body['flowId']}/triggers", headers=admin)).json()
+        assert len(triggers) == 2 and not any(t["enabled"] for t in triggers)
+        writer = applied["created"]["agents"]["writer"]
+        finished = next(t for t in triggers if t["kind"] == "event")
+        assert finished["source"]["id"] == writer
+
+        # A later publish of the same draft adds none.
+        again = await c.post(
+            "/api/v1/flows",
+            json={
+                "spec": {**draft["spec"], "version": "1.0.1"},
+                "flowId": body["flowId"],
+                "copilotDraftId": str(pid),
+            },
+            headers=admin,
+        )
+        assert again.status_code == 201, again.text
+        assert again.json()["copilotTriggers"] == []
+        card = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+        flow = next(p for p in card["parts"] if p["key"] == "flow")
+        assert [t["status"] for t in flow["flowTriggers"]] == ["created", "refused", "created"]
+
+
+async def test_the_card_names_no_source_the_proposer_may_not_read(
+    app_session: AppSessionFactory,
+) -> None:
+    """A finished-event on an agent whose runs the lead may not read is
+    refused for that, and the card does not name the agent."""
+    from oc8.agents.versioning import publish_version
+    from oc8.authz.permissions import FLOW, RUN_START, VIEW, perm
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        lead = await db.get(m.OrgMember, office.lead.member_id)
+        assert lead is not None and lead.role_id is not None
+        for permission in (perm(FLOW, VIEW), RUN_START):
+            db.add(m.RolePermission(tenant_id=tenant, role_id=lead.role_id, permission=permission))
+        rater = m.Agent(
+            tenant_id=tenant, department_id=office.department_id, name="Bewerter", status="idle"
+        )
+        hidden = m.Agent(
+            tenant_id=tenant,
+            department_id=office.other_department_id,
+            name="Geheimagent",
+            status="idle",
+        )
+        db.add_all([rater, hidden])
+        await db.flush()
+        await publish_version(db, rater, origin="system")
+        payload = {
+            "summary": "B",
+            "flow": {
+                "spec": {
+                    "id": f"b-{uuid.uuid4().hex[:6]}",
+                    "version": "1.0.0",
+                    "trigger": {
+                        "event": "deal.opened",
+                        "from_department_id": str(office.department_id),
+                    },
+                    "stages": [
+                        {
+                            "id": "rate",
+                            "kind": "agent",
+                            "agent": {
+                                "agent_id": str(rater.id),
+                                "instruction": "Bewerte",
+                                "result_fields": [{"name": "score", "type": "number"}],
+                            },
+                        }
+                    ],
+                },
+                "triggers": [
+                    {
+                        "kind": "agent_run.finished",
+                        "eventConfig": {"source_agent_id": str(hidden.id)},
+                    }
+                ],
+            },
+        }
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="lead", tenant_id=tenant, role="member"),
+            member=lead,
+            session_id=office.lead.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        pid = proposal.id
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = await c.get(f"/api/v1/copilot/solutions/{pid}", headers=_headers(tenant, "lead"))
+        assert card.status_code == 200, card.text
+        flow = next(p for p in card.json()["parts"] if p["key"] == "flow")
+        (trigger,) = flow["flowTriggers"]
+        assert "may not see" in trigger["refusal"]
+        assert trigger["source"] is None
+        assert "Geheimagent" not in card.text
+
+
+async def test_the_card_names_trigger_sources_only_to_who_may_see_them(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proposed by an org admin, nothing refused; read once the same person
+    holds only copilot:use: no source agent, source flow or listener is
+    named -- by the reader's own reach, whatever the stored refusals say."""
+    from oc8.agents.versioning import publish_version
+    from oc8.authz.permissions import COPILOT_USE
+    from oc8.automation import catalogue
+    from tests.copilot.test_solution_triggers import CAPA_EVENT, _admin_role
+
+    real = catalogue.list_installed_automation_events
+
+    async def with_capa(db: Any) -> list[Any]:
+        return [*await real(db), CAPA_EVENT]
+
+    monkeypatch.setattr(catalogue, "list_installed_automation_events", with_capa)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _admin_role(db, office)
+        listener = m.Agent(
+            tenant_id=tenant,
+            department_id=office.other_department_id,
+            name="Horcher",
+            status="idle",
+        )
+        source = m.Agent(
+            tenant_id=tenant,
+            department_id=office.other_department_id,
+            name="Quellagent",
+            status="idle",
+        )
+        db.add_all([listener, source])
+        other_flow = m.Flow(tenant_id=tenant, name="Quellflow")
+        db.add(other_flow)
+        await db.flush()
+        await publish_version(db, listener, origin="system")
+        payload = {
+            "summary": "B",
+            "flow": {
+                "spec": {
+                    "id": f"b-{uuid.uuid4().hex[:6]}",
+                    "version": "1.0.0",
+                    "trigger": {
+                        "event": "deal.opened",
+                        "from_department_id": str(office.department_id),
+                    },
+                    "stages": [
+                        {
+                            "id": "hear",
+                            "kind": "agent",
+                            "agent": {
+                                "agent_id": str(listener.id),
+                                "instruction": "Hör zu",
+                                "result_fields": [{"name": "score", "type": "number"}],
+                            },
+                        }
+                    ],
+                },
+                "triggers": [
+                    {
+                        "kind": "agent_run.finished",
+                        "eventConfig": {"source_agent_id": str(source.id)},
+                    },
+                    {
+                        "kind": "flow_run.finished",
+                        "eventConfig": {"source_flow_id": str(other_flow.id)},
+                    },
+                    {
+                        "kind": "event",
+                        "eventSource": CAPA_EVENT.source,
+                        "eventType": CAPA_EVENT.type,
+                        "agentId": str(listener.id),
+                    },
+                ],
+            },
+        }
+        member = await db.get(m.OrgMember, office.admin.member_id)
+        assert member is not None
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="admin", tenant_id=tenant, role="org_admin"),
+            member=member,
+            session_id=office.admin.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        assert proposal.result["flowTriggerRefusals"] == [None, None, None]
+        pid = proposal.id
+        # The admin now holds a role with nothing but the Copilot.
+        role = m.Role(tenant_id=tenant, name=f"only-copilot-{pid.hex[:6]}", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=tenant, role_id=role.id, permission=COPILOT_USE))
+        member.role_id = role.id
+    admin = _headers(tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)
+        assert card.status_code == 200, card.text
+        flow = next(p for p in card.json()["parts"] if p["key"] == "flow")
+        triggers = flow["flowTriggers"]
+        assert [t["refusal"] for t in triggers] == [None, None, None]
+        assert [t["source"] for t in triggers] == [None, None, None]
+        assert [t["listener"] for t in triggers] == [None, None, None]

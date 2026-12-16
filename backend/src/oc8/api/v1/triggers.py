@@ -21,7 +21,7 @@ from oc8.api.deps import (
 )
 from oc8.authz.permissions import DEPARTMENT_OWN, MANAGE, TRIGGER, VIEW, perm
 from oc8.authz.scope import scope_for_principal
-from oc8.automation.catalogue import list_installed_automation_events
+from oc8.automation.catalogue import CORE_I18N, list_installed_automation_events
 from oc8.capas.i18n import translations_for
 from oc8.config import get_settings
 from oc8.connections.confirmation import (
@@ -295,7 +295,7 @@ async def list_trigger_events(db: DbSession, principal: CurrentPrincipal) -> lis
             found = find_plugin(event.source) if event.source != "core" else None
             label = (found.manifest or {}).get("label") if found is not None else None
             catalogs[event.source] = (
-                dict(found.i18n) if found is not None else {},
+                CORE_I18N if event.source == "core" else dict(found.i18n) if found else {},
                 label if isinstance(label, str) and label else event.source,
             )
         i18n, source_label = catalogs[event.source]
@@ -320,6 +320,7 @@ async def list_trigger_events(db: DbSession, principal: CurrentPrincipal) -> lis
                 task_default_translations=_translations(i18n, event.task_default),
                 source_label=source_label,
                 source_label_translations=_translations(i18n, source_label),
+                flow_only=event.flow_only,
                 config=[
                     TriggerEventConfigFieldDTO(
                         key=field.key,
@@ -696,6 +697,8 @@ async def update_agent_trigger(
     # tenant_session's rollback-on-exception, so a rejected enable is never
     # committed.
     if body.enabled is True:
+        # `get_trigger` serves agent triggers only (ck_trigger_target).
+        assert updated.agent_id is not None
         agent = await db.get(m.Agent, updated.agent_id)
         model_config_id = agent.model_config_id if agent is not None else None
         try:

@@ -676,6 +676,8 @@ async def stamp_binding(
 
 
 async def _trigger_agent(db: AsyncSession, trigger: m.Trigger) -> m.Agent | None:
+    if trigger.agent_id is None:
+        return None  # a flow's schedule or webhook: no agent to confirm
     agent = await db.get(m.Agent, trigger.agent_id)
     if agent is None or agent.tenant_id != trigger.tenant_id:
         return None

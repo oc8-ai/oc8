@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ApiError, retryUnlessRefused } from "@/lib/api";
 import type { BuilderTriggerDTO } from "@/lib/agent-builder-api";
+import { describeSchedule } from "@/lib/describe-cron";
 import type { Translate } from "@/lib/tool-labels";
 
 export type SolutionStatus = "draft" | "applied" | "expired" | "superseded";
@@ -26,6 +27,30 @@ export interface SolutionFlowDiffDTO {
   added: string[];
   changed: string[];
   removed: string[];
+}
+
+/** One trigger of a solution's flow. Every one is created switched off. */
+export interface SolutionFlowTriggerDTO {
+  index: number;
+  /** cron | webhook | event */
+  kind: string | null;
+  name: string | null;
+  cronExpression: string | null;
+  timezone: string | null;
+  eventSource: string | null;
+  eventType: string | null;
+  /** A capa event's listening agent, by name. */
+  listener: string | null;
+  /** A finished-event's source agent or flow, by name. */
+  source: string | null;
+  /** Why it cannot be created; null when it can. */
+  refusal: string | null;
+  /** The right the reader lacks to create it. */
+  needs: string | null;
+  message: string | null;
+  /** After apply: created | on_publish | refused | skipped. */
+  status: string | null;
+  reason: string | null;
 }
 
 export interface SolutionPartDTO {
@@ -63,6 +88,8 @@ export interface SolutionPartDTO {
   diff: SolutionFlowDiffDTO | null;
   /** A newer version of the edited flow was published since. */
   stale: boolean;
+  /** The flow part's triggers, created switched off. */
+  flowTriggers: SolutionFlowTriggerDTO[];
 }
 
 export interface SolutionSkippedDTO {
@@ -126,6 +153,8 @@ export interface FlowDraftDTO {
   /** The flow's version the edit was made on. */
   baseSemver: string | null;
   expiresAt: string | null;
+  /** The triggers its first publish creates, switched off. */
+  triggers?: SolutionFlowTriggerDTO[];
 }
 
 /** The flow draft `draftId` (404 once gone, 410 once expired, 403 without
@@ -226,6 +255,77 @@ export function solutionNeedsText(
     default:
       return t(`someone with ${needs}${where}`, `jemanden mit ${needs}${where}`);
   }
+}
+
+/** When a flow trigger starts the flow, named first when it has a name. */
+export function solutionFlowTriggerText(trigger: SolutionFlowTriggerDTO, t: Translate): string {
+  let when: string;
+  if (trigger.kind === "cron" && trigger.cronExpression) {
+    when = describeSchedule(trigger.cronExpression, trigger.timezone, t);
+  } else if (trigger.kind === "webhook") {
+    when = t("When its webhook is called", "Wenn sein Webhook aufgerufen wird");
+  } else if (trigger.eventSource === "core" && trigger.eventType === "agent_run.finished") {
+    const who = trigger.source ?? t("an agent", "ein Agent");
+    when = t(`When ${who} finishes a run`, `Wenn ${who} einen Lauf beendet`);
+  } else if (trigger.eventSource === "core" && trigger.eventType === "flow_run.finished") {
+    const which = trigger.source ?? t("another flow", "ein anderer Flow");
+    when = t(`When ${which} finishes`, `Wenn ${which} endet`);
+  } else if (trigger.kind === "event") {
+    const listens = trigger.listener
+      ? t(` (listens: ${trigger.listener})`, ` (hört: ${trigger.listener})`)
+      : "";
+    when = t(
+      `When ${trigger.eventSource ?? ""} reports ${trigger.eventType ?? ""}${listens}`,
+      `Wenn ${trigger.eventSource ?? ""} ${trigger.eventType ?? ""} meldet${listens}`,
+    );
+  } else {
+    when = t("A trigger", "Ein Auslöser");
+  }
+  return trigger.name ? `${trigger.name}: ${when}` : when;
+}
+
+/** What became of a flow trigger, or why it cannot be; null when it simply
+ *  will be created. */
+export function solutionFlowTriggerState(
+  trigger: SolutionFlowTriggerDTO,
+  t: Translate,
+): string | null {
+  const needs = (list: string) =>
+    list
+      .split(", ")
+      .map((one) => solutionNeedsText(one, null, t))
+      .join(t(" and ", " und "));
+  switch (trigger.status) {
+    case "created":
+      return t("Created, switched off", "Angelegt, ausgeschaltet");
+    case "on_publish":
+      return t(
+        "Created switched off when you publish the flow",
+        "Wird beim Veröffentlichen des Flows ausgeschaltet angelegt",
+      );
+    case "refused":
+      return t(`Not created: ${trigger.reason ?? ""}`, `Nicht angelegt: ${trigger.reason ?? ""}`);
+    case "skipped":
+      return trigger.needs
+        ? t(
+            `Not created: needs ${needs(trigger.needs)}`,
+            `Nicht angelegt: braucht ${needs(trigger.needs)}`,
+          )
+        : t("Not created", "Nicht angelegt");
+  }
+  if (trigger.refusal) {
+    return t(
+      `Cannot be created: ${trigger.refusal}`,
+      `Kann nicht angelegt werden: ${trigger.refusal}`,
+    );
+  }
+  if (trigger.needs) {
+    return t(
+      `Not created: needs ${needs(trigger.needs)}`,
+      `Wird nicht angelegt: braucht ${needs(trigger.needs)}`,
+    );
+  }
+  return null;
 }
 
 /** A stage's target as the server names it: a department the reader may

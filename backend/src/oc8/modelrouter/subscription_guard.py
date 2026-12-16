@@ -31,6 +31,11 @@ Two things widen the check beyond the obvious:
 * Every trigger `kind` counts, not just `cron`: `event` and `webhook` rows
   fire without a human present too, which is exactly what the licence
   excludes.
+* A flow's trigger counts for every agent the flow runs: an enabled trigger
+  on a flow starts the agents of its published version's agent and for-each
+  stages unattended, though it names none of them (`Trigger.flow_id`).
+  `assert_flow_manual_only_compatible` is the third direction: switching on
+  a flow's trigger, or publishing a version of a flow that has one.
 * The model side is the whole FALLBACK CHAIN, not just the bound model.
   `oc8.modelrouter.fallback` falls through from a primary to each entry of
   `ModelConfig.fallbacks` on a retryable 5xx/429/timeout, resolving each
@@ -129,16 +134,97 @@ async def _uses_subscription_credential(db: AsyncSession, configs: list[m.ModelC
     return (await db.execute(stmt)).first() is not None
 
 
+def spec_agent_ids(spec: object) -> set[uuid.UUID]:
+    """The agents a stored flow spec runs: its agent and for-each stages'.
+    Read from the raw JSON, entry by entry: a malformed one names nobody."""
+    found: set[uuid.UUID] = set()
+    stages = spec.get("stages") if isinstance(spec, dict) else None
+    for stage in stages if isinstance(stages, list) else []:
+        if not isinstance(stage, dict):
+            continue
+        for kind in ("agent", "for_each"):
+            body = stage.get(kind)
+            if isinstance(body, dict) and (agent_id := _as_uuid(body.get("agent_id"))):
+                found.add(agent_id)
+    return found
+
+
+async def _unattended_flow_agent_ids(db: AsyncSession) -> set[uuid.UUID]:
+    """Every agent a flow with an enabled trigger runs (its current published
+    version's stages). RLS scopes it to the tenant."""
+    specs = await db.execute(
+        select(m.FlowVersion.spec)
+        .join(m.Flow, m.Flow.current_version_id == m.FlowVersion.id)
+        .where(
+            m.Flow.id.in_(
+                select(m.Trigger.flow_id).where(
+                    m.Trigger.flow_id.is_not(None), m.Trigger.enabled.is_(True)
+                )
+            )
+        )
+    )
+    found: set[uuid.UUID] = set()
+    for (spec,) in specs:
+        found |= spec_agent_ids(spec)
+    return found
+
+
 async def _agent_has_enabled_trigger(db: AsyncSession, agent_id: uuid.UUID) -> bool:
     # Any kind -- cron, event and webhook all mean "runs with nobody watching".
     # Tenant scoping comes from RLS on the `trigger` table, the same way every
-    # other agent-scoped query in this package gets it.
+    # other agent-scoped query in this package gets it. A flow listening
+    # through the agent names it too, but only as its login: what it runs
+    # counts below.
     stmt = (
         select(m.Trigger.id)
-        .where(m.Trigger.agent_id == agent_id, m.Trigger.enabled.is_(True))
+        .where(
+            m.Trigger.agent_id == agent_id,
+            m.Trigger.flow_id.is_(None),
+            m.Trigger.enabled.is_(True),
+        )
         .limit(1)
     )
-    return (await db.execute(stmt)).first() is not None
+    if (await db.execute(stmt)).first() is not None:
+        return True
+    return agent_id in await _unattended_flow_agent_ids(db)
+
+
+async def agent_on_subscription(db: AsyncSession, agent: m.Agent) -> bool:
+    """Whether a completion of `agent` could run on a ChatGPT-subscription
+    credential (its model's whole fallback chain)."""
+    if agent.model_config_id is None:
+        return False
+    return await _uses_subscription_credential(db, await _chain_configs(db, agent.model_config_id))
+
+
+async def flow_has_enabled_trigger(db: AsyncSession, flow_id: uuid.UUID) -> bool:
+    """Whether a trigger may start `flow_id` unattended."""
+    found = await db.scalar(
+        select(m.Trigger.id)
+        .where(m.Trigger.flow_id == flow_id, m.Trigger.enabled.is_(True))
+        .limit(1)
+    )
+    return found is not None
+
+
+async def assert_flow_manual_only_compatible(
+    db: AsyncSession, *, flow_id: uuid.UUID, spec: object | None = None
+) -> None:
+    """Raise `SubscriptionModelNotManualOnly` if an agent the flow runs could
+    run on a ChatGPT-subscription credential -- the check before a flow's
+    trigger is switched on, or (with `spec`, the version about to be
+    published) before a flow with an enabled trigger gets new stages.
+    Without `spec`, the flow's current published version."""
+    if spec is None:
+        spec = await db.scalar(
+            select(m.FlowVersion.spec)
+            .join(m.Flow, m.Flow.current_version_id == m.FlowVersion.id)
+            .where(m.Flow.id == flow_id)
+        )
+    for agent_id in sorted(spec_agent_ids(spec)):
+        agent = await db.get(m.Agent, agent_id)
+        if agent is not None and await agent_on_subscription(db, agent):
+            raise SubscriptionModelNotManualOnly
 
 
 async def assert_manual_only_compatible(
@@ -244,9 +330,19 @@ async def assert_credential_bind_safe(
         .join(m.Agent, m.Agent.id == m.Trigger.agent_id)
         .where(
             m.Trigger.enabled.is_(True),
+            m.Trigger.flow_id.is_(None),
             m.Agent.model_config_id.in_(reaching),
         )
         .limit(1)
     )
     if (await db.execute(stmt)).first() is not None:
         raise SubscriptionModelNotManualOnly
+    flow_agents = await _unattended_flow_agent_ids(db)
+    if flow_agents:
+        stmt = (
+            select(m.Agent.id)
+            .where(m.Agent.id.in_(flow_agents), m.Agent.model_config_id.in_(reaching))
+            .limit(1)
+        )
+        if (await db.execute(stmt)).first() is not None:
+            raise SubscriptionModelNotManualOnly

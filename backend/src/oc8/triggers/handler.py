@@ -6,6 +6,7 @@ session. Registered once, as a single wildcard handler, at app startup."""
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from sqlalchemy import exists, select
 
@@ -16,6 +17,23 @@ from oc8.tenants.activity import TenantInactive
 from oc8.triggers.scheduler import fire_trigger, list_runnable_tenant_ids
 
 logger = logging.getLogger(__name__)
+
+
+def _what_happened(event: InboundEvent) -> dict[str, Any]:
+    """A flow's event from this fan-out: which event it was, never its
+    payload, which another organisation's trigger may have been sent."""
+    return {"source": event.source, "type": event.type, "delivery_id": event.delivery_id}
+
+
+def _key(event: InboundEvent, trigger: m.Trigger) -> str | None:
+    """The fire's idempotency key: per trigger for an agent, per flow for a
+    flow's trigger, so two triggers of one flow hearing the same delivery
+    (through two of its agents) start it once. None without a delivery id."""
+    if not event.delivery_id:
+        return None
+    if trigger.flow_id is not None:
+        return f"{event.source}:{event.delivery_id}:flow:{trigger.flow_id}"
+    return f"{event.source}:{event.delivery_id}:{trigger.id}"
 
 
 async def handle_inbound_event(event: InboundEvent) -> None:
@@ -35,6 +53,8 @@ async def handle_inbound_event(event: InboundEvent) -> None:
                         # poll (oc8.events.sources), never from a push.
                         m.Trigger.event_target_credential_id.is_(None),
                         m.Trigger.event_target_oauth_connection_id.is_(None),
+                        # A flow's core event has no agent to start here.
+                        m.Trigger.agent_id.is_not(None),
                         ~exists().where(m.EventSourceCursor.trigger_id == m.Trigger.id),
                     )
                 )
@@ -52,11 +72,13 @@ async def handle_inbound_event(event: InboundEvent) -> None:
                         db,
                         trigger,
                         tenant_id=tenant_id,
-                        idempotency_key=(
-                            f"{event.source}:{event.delivery_id}:{trigger_id}"
-                            if event.delivery_id
-                            else None
-                        ),
+                        idempotency_key=_key(event, trigger),
+                        # This fan-out is not bound to a tenant: every
+                        # organisation with a matching trigger hears the same
+                        # event, so its content is never handed on. A flow
+                        # learns only what happened; an agent's task stays as
+                        # it was.
+                        payload=_what_happened(event) if trigger.flow_id is not None else None,
                     )
             except TenantInactive:
                 # The organisation stopped being allowed to run after it was

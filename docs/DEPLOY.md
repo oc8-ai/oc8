@@ -1058,6 +1058,35 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.75.0:** flows start on their own (schedule, webhook, capa
+  event, an agent run or another flow finishing). **Migration 0180** adds
+  `trigger.flow_id`, makes `trigger.agent_id` and `trigger.task_text`
+  nullable, replaces the target CHECK with `ck_trigger_target` (exactly one
+  of agent and flow; a flow's core finished-event has no listening agent),
+  and adds partial indexes on a flow's triggers and on the finished-events'
+  sources. On `flow_run` it adds `trigger_key` (unique per tenant, the
+  exactly-once key), `started_by_trigger_id` (indexed, for the cap of 5 open
+  runs per trigger) and `finished_at` (indexed). It follows 0.73.0's
+  migration 0177 and runs through the `migrate` service on the next `up`.
+  Its **downgrade deletes every flow trigger** (and their poll cursors); the
+  runs they started stay. New endpoints: `GET`/`POST
+  /api/v1/flows/{id}/triggers` (read with `flow:view`; write with
+  `trigger:manage` and `flow:manage`, both tenant-wide),
+  `PATCH`/`DELETE /api/v1/flow-triggers/{id}`,
+  `POST /api/v1/flow-triggers/{id}/webhook-token` (a new secret URL, shown
+  once), `GET /api/v1/flows/{id}/trigger-listeners` and
+  `GET /api/v1/flow-trigger-sources/agents`. `POST /api/v1/webhooks/{token}`
+  of a flow takes an optional `Idempotency-Key` header (1 to 200 characters;
+  one run per key and trigger, no deduplication without it) and answers
+  `{"status": "skipped"}` without a reason when it starts nothing. Every
+  webhook body, **agent webhooks included**, is now capped at **256 KiB**
+  (`413` above it), read before a database session opens: check senders that
+  post larger bodies to an agent's webhook. Worker housekeeping runs a new
+  sweep, `sweep_finished_triggers`, which starts any finished-event trigger
+  whose after-commit start was lost (for example in a crash), exactly once.
+  A new notification kind, `trigger.paused`, goes to a trigger's creator
+  and the `flow:manage` members when a trigger pauses because its creator
+  lost reach. No new environment variables.
 - **Upgrading to 0.74.0:** a run log for knowledge sources and bases.
   **Migration `0178`** adds the nullable `ingestion_job.trigger` (`scheduled`,
   `manual` or `access_sweep`), `started_at` and `finished_at`, and the CHECK

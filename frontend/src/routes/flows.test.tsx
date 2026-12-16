@@ -350,6 +350,63 @@ describe("FlowsPage", () => {
     expect(screen.getAllByText("Rejected").length).toBeGreaterThan(0);
   });
 
+  it("says which trigger started a run", async () => {
+    const run = (id: string, over: Record<string, unknown>) => ({
+      id,
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "completed",
+      currentStages: [],
+      context: {},
+      startedBy: "m1",
+      stages: [],
+      ...over,
+    });
+    const runs = [
+      run("run-1", {
+        startedByTriggerId: "t-1",
+        startedByTrigger: {
+          id: "t-1",
+          kind: "event",
+          name: null,
+          eventSource: "core",
+          eventType: "flow_run.finished",
+        },
+      }),
+      run("run-2", { startedByTriggerId: "t-2", startedByTrigger: null }),
+      run("run-3", {}),
+    ];
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Lead check",
+            semver: "1.0.0",
+            versionId: "v1",
+            spec: { trigger: { from_department_id: "d-sales" }, stages: [] },
+            runCount: 3,
+          },
+        ];
+      if (path === "/flow-runs") return runs;
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows.index");
+    const { unmount } = render(<FlowsPage initialRunId="run-1" />, { wrapper });
+    expect(await screen.findByTestId("run-origin")).toHaveTextContent("Started by: Flow finished");
+    unmount();
+    const removed = render(<FlowsPage initialRunId="run-2" />, { wrapper });
+    expect(await screen.findByTestId("run-origin")).toHaveTextContent(
+      "Started by a trigger that was removed since",
+    );
+    removed.unmount();
+    render(<FlowsPage initialRunId="run-3" />, { wrapper });
+    await screen.findAllByText("Lead check");
+    expect(screen.queryByTestId("run-origin")).not.toBeInTheDocument();
+  });
+
   it("shows a stage's repeat rule on the canvas and in the YAML", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/flows")

@@ -119,7 +119,15 @@ async def fire_trigger(
     on to its next time.
     Deleting an agent retires its triggers (`oc8.agents.retire`); this catches
     the ones left behind before it did, and anything that got past it.
+
+    A flow's trigger (`flow_id`) never starts an agent run, not even its
+    listening agent's: it starts its flow (`fire_flow_trigger`).
     """
+    if trigger.flow_id is not None:
+        return await fire_flow_trigger(
+            db, trigger, idempotency_key=idempotency_key, payload=payload, event=event
+        )
+    assert trigger.agent_id is not None  # ck_trigger_target: no flow_id
     agent = await db.get(m.Agent, trigger.agent_id)
     if agent is None or agent.deleted_at is not None:
         trigger.enabled = False
@@ -165,6 +173,38 @@ async def fire_trigger(
         fold_running=trigger.kind == "cron",
     )
     return True
+
+
+async def fire_flow_trigger(
+    db: AsyncSession,
+    trigger: m.Trigger,
+    *,
+    idempotency_key: str | None = None,
+    payload: Any = None,
+    event: PolledEvent | None = None,
+) -> bool:
+    """Start the flow of `trigger` (`oc8.collab.flow_triggers`); True when a
+    run started. A schedule moves on first, whatever happens, and its fire
+    is keyed by the slot it was due at (`cron:{trigger}:{slot}`), so a
+    second scheduler that read the same slot as due starts nothing more.
+    Any other kind fires under `idempotency_key` (None: never deduped), with
+    the polled event's payload or the caller's `payload` as the event.
+    Raises `TenantInactive` as the agent intake does."""
+    from oc8.collab.flow_triggers import start_flow_from_trigger
+
+    key = idempotency_key
+    if trigger.kind == "cron":
+        slot = trigger.next_run_at
+        key = f"cron:{trigger.id}:{slot.astimezone(UTC).isoformat()}" if slot else None
+        if trigger.cron_expression is not None:
+            trigger.next_run_at = compute_next_run(
+                trigger.cron_expression, after=datetime.now(tz=UTC), timezone=trigger.timezone
+            )
+    data: Any = event.payload if event is not None else payload
+    # Written before the start reads the row again under its lock.
+    await db.flush()
+    started = await start_flow_from_trigger(db, trigger, data, key)
+    return isinstance(started, m.FlowRun)
 
 
 async def run_scheduler_tick() -> int:

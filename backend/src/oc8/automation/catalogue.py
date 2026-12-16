@@ -55,6 +55,9 @@ class AutomationEventDescriptor:
     editor_label: str = ""
     #: The task text the editor suggests for a new trigger on it.
     task_default: str = ""
+    #: Only a flow's trigger may listen on it (`collab.flow_finished`); an
+    #: agent's trigger editor leaves it out.
+    flow_only: bool = False
 
 
 class DuplicateAutomationEvent(ValueError):
@@ -68,7 +71,106 @@ _BUILTIN_EVENTS: tuple[AutomationEventDescriptor, ...] = (
         label="Signal received",
         description="Run when a generic system signal is received.",
     ),
+    # The finished-events (`oc8.collab.flow_finished`): a flow starts when
+    # another run ends. Keys and choices are the ones the fire reads.
+    AutomationEventDescriptor(
+        source="core",
+        type="agent_run.finished",
+        label="Agent run finished",
+        description="Start when a run of an agent ends, completed or failed.",
+        flow_only=True,
+        config=(
+            AutomationEventConfigField(
+                key="source_agent_id",
+                label="Agent",
+                kind="select",
+                required=True,
+                options_from="core.agents",
+                help="Whose finished runs start the flow.",
+            ),
+            AutomationEventConfigField(
+                key="outcome",
+                label="Outcome",
+                kind="select",
+                default="any",
+                options=(
+                    ("any", "Completed or failed"),
+                    ("completed", "Completed"),
+                    ("failed", "Failed"),
+                ),
+            ),
+        ),
+    ),
+    AutomationEventDescriptor(
+        source="core",
+        type="flow_run.finished",
+        label="Flow finished",
+        description="Start when a run of another flow ends.",
+        flow_only=True,
+        config=(
+            AutomationEventConfigField(
+                key="source_flow_id",
+                label="Flow",
+                kind="select",
+                required=True,
+                options_from="core.flows",
+                help="Whose finished runs start this flow; never this flow itself.",
+            ),
+            AutomationEventConfigField(
+                key="status",
+                label="Status",
+                kind="select",
+                default="any",
+                options=(
+                    ("any", "Any ending"),
+                    ("completed", "Completed"),
+                    ("failed", "Failed"),
+                    ("rejected", "Rejected"),
+                ),
+            ),
+            AutomationEventConfigField(
+                key="condition",
+                label="Only if",
+                help="A condition on the finished run's data, e.g. "
+                "$.stages.review.result.score > 3",
+            ),
+        ),
+    ),
 )
+
+
+#: The translations of the core events' texts, in a capa's i18n shape
+#: (`{locale: {msgid: msgstr}}`, `capas.i18n.translations_for`).
+CORE_I18N: dict[str, dict[str, str]] = {
+    "de": {
+        "Agent run finished": "Agentenlauf beendet",
+        "Start when a run of an agent ends, completed or failed.": (
+            "Starten, wenn ein Lauf eines Agenten endet, abgeschlossen oder fehlgeschlagen."
+        ),
+        "Agent": "Agent",
+        "Whose finished runs start the flow.": "Wessen beendete Läufe den Flow starten.",
+        "Outcome": "Ergebnis",
+        "Completed or failed": "Abgeschlossen oder fehlgeschlagen",
+        "Completed": "Abgeschlossen",
+        "Failed": "Fehlgeschlagen",
+        "Flow finished": "Flow beendet",
+        "Start when a run of another flow ends.": (
+            "Starten, wenn ein Lauf eines anderen Flows endet."
+        ),
+        "Flow": "Flow",
+        "Whose finished runs start this flow; never this flow itself.": (
+            "Wessen beendete Läufe diesen Flow starten; nie dieser Flow selbst."
+        ),
+        "Status": "Status",
+        "Any ending": "Jedes Ende",
+        "Rejected": "Abgelehnt",
+        "Only if": "Nur wenn",
+        "A condition on the finished run's data, e.g. $.stages.review.result.score > 3": (
+            "Eine Bedingung auf die Daten des beendeten Laufs, z. B. "
+            "$.stages.review.result.score > 3"
+        ),
+    }
+}
 
 
 def list_automation_events(

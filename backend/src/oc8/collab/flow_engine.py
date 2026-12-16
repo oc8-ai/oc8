@@ -196,6 +196,10 @@ async def end_run(
     ending = run.status != status
     run.status = status
     run.current_stages = []
+    if ending and status not in CANCELLABLE:
+        # Once, as it ends: a later write to the row never moves it
+        # (`collab.flow_finished` reads it).
+        run.finished_at = dt.datetime.now(dt.UTC)
     await db.flush()
     from oc8.realtime.bus import get_event_bus
 
@@ -207,6 +211,10 @@ async def end_run(
     )
     if ending and status in FINISHED:
         await _notify_finished(db, run, spec)
+        # A flow trigger listening on this flow starts once this commits.
+        from oc8.collab.flow_finished import fire_after_flow_run_commit
+
+        await fire_after_flow_run_commit(db, run)
 
 
 def _ending_stage(run: m.FlowRun, spec: FlowSpec | None) -> str | None:
@@ -666,7 +674,12 @@ async def start_flow_run(
     spec: FlowSpec,
     context: dict[str, Any],
     started_by: uuid.UUID | None = None,
+    trigger_key: str | None = None,
+    started_by_trigger_id: uuid.UUID | None = None,
 ) -> m.FlowRun:
+    """Start a run of `flow_version` and fire its first stages. A trigger's
+    start (`oc8.collab.flow_triggers`) also records its `trigger_key`
+    (unique per tenant) and `started_by_trigger_id`."""
     run = m.FlowRun(
         tenant_id=tenant_id,
         flow_version_id=flow_version.id,
@@ -676,6 +689,8 @@ async def start_flow_run(
         trigger_event=spec.trigger.event,
         current_stages=[],
         started_by=started_by,
+        trigger_key=trigger_key,
+        started_by_trigger_id=started_by_trigger_id,
     )
     db.add(run)
     await db.flush()
@@ -894,6 +909,7 @@ async def cancel_flow_run(
         raise FlowError(f"flow run is already {run.status}")
     run.status = "cancelled"
     run.current_stages = []
+    run.finished_at = dt.datetime.now(dt.UTC)
     stages = (run.context or {}).get("stages") or {}
     for stage_id, state in stages.items():
         if isinstance(state, dict) and state.get("status") in OPEN:

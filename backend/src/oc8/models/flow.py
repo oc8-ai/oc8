@@ -6,7 +6,16 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, LargeBinary, Text, UniqueConstraint, Uuid
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Index,
+    LargeBinary,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,10 +59,36 @@ class FlowRun(Base, PkMixin, TenantMixin, TimestampMixin):
     trigger_event: Mapped[str | None] = mapped_column(Text)
     #: The member who started the run; agent stages re-check their reach.
     started_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: What makes a trigger's start exactly-once (`oc8.collab.flow_triggers`),
+    #: unique per tenant; NULL (a start by hand) is never deduped.
+    trigger_key: Mapped[str | None] = mapped_column(Text)
+    #: The trigger that started the run; NULL for a start by hand.
+    started_by_trigger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: When the run ended (`flow_engine.end_run`, a cancel); never moved by a
+    #: later write, so the finished-event sweep reads it (`collab.flow_finished`).
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(
             "status IN ('running','completed','failed','suspended','cancelled','rejected')",
             name="ck_flow_run_status",
+        ),
+        Index(
+            "uq_flow_run_trigger_key",
+            "tenant_id",
+            "trigger_key",
+            unique=True,
+            postgresql_where=text("trigger_key IS NOT NULL"),
+        ),
+        Index(
+            "ix_flow_run_started_by_trigger_id",
+            "started_by_trigger_id",
+            postgresql_where=text("started_by_trigger_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_flow_run_finished_at",
+            "finished_at",
+            "id",
+            postgresql_where=text("finished_at IS NOT NULL"),
         ),
     )

@@ -10,6 +10,7 @@ import {
   ShieldQuestionMark,
   Table2,
   Workflow,
+  ZapOff,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -42,6 +43,8 @@ const KIND_ICON = {
   agent_lesson_proposed: ShieldQuestionMark,
   // Links to the agent's "Tools & Zugriff" tab (`?tab=guardrails`).
   agent_rule_suggested: Lightbulb,
+  // A flow trigger switched off (`collab.flow_triggers`): links to the editor.
+  "trigger.paused": ZapOff,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

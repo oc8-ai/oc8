@@ -24,7 +24,7 @@ import datetime as dt
 import logging
 import uuid
 from collections.abc import Collection
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import delete, event, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -377,6 +377,7 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
         context = context | {
             "originating_operator": member.subject,
             "on_behalf_of": str(member.id),
+            **(await _flow_trigger_keys(db, batch) if is_flow_batch(batch) else {}),
         }
         source = BATCH_SOURCE
     row.status = "running"
@@ -422,13 +423,39 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
     return True
 
 
+async def _flow_trigger_keys(db: AsyncSession, batch: m.AgentBatch) -> dict[str, Any]:
+    """What an item run of a flow a trigger started carries of that trigger,
+    as the flow's agent stages' runs do (`flow_agent_stage._run_context`):
+    its id, so a person's own account is lent only on the trigger's terms
+    (`connections.access.schedule_confirmed`); and, for every flow batch,
+    the flow-tree marker and the chain depth."""
+    from oc8.collab.flow_context import FLOW_ROOT_KEY, TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
+
+    flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
+    if flow_run is None:
+        return {}
+    context = flow_run.context or {}
+    # Its flow's tree, whoever started the flow: what an item run leads to
+    # never fires a finished-event (`flow_context.FLOW_ROOT_KEY`).
+    keys: dict[str, Any] = {
+        FLOW_ROOT_KEY: str(flow_run.id),
+        TRIGGER_DEPTH_KEY: context.get(TRIGGER_DEPTH_KEY, 0),
+    }
+    trigger_id = context.get(TRIGGER_ID_KEY)
+    if isinstance(trigger_id, str) and trigger_id:
+        keys["trigger_id"] = trigger_id
+    return keys
+
+
 async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | None:
     """Why the member who started a flow batch's flow may no longer start its
     agent, or None. Asked before each row of the batch starts, as the flow's
     agent stages ask before each attempt: a for-each never runs more than
     its starter could run by hand. The starter's token role captured at the
-    flow's start answers what storage cannot."""
-    from oc8.collab.flow_agent_stage import check_start_reach
+    flow's start answers what storage cannot. A flow a trigger started also
+    never runs an item on a personal ChatGPT subscription, however late the
+    model was bound (`flow_agent_stage.trigger_refusal`)."""
+    from oc8.collab.flow_agent_stage import check_start_reach, trigger_refusal
     from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY
 
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
@@ -439,7 +466,12 @@ async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | No
         agent_ids=[batch.agent_id],
         token_role=token_role if isinstance(token_role, str) else None,
     )
-    return reasons[0] if reasons else None
+    if reasons:
+        return reasons[0]
+    agent = await db.get(m.Agent, batch.agent_id, populate_existing=True)
+    if flow_run is not None and agent is not None:
+        return await trigger_refusal(db, flow_run, agent)
+    return None
 
 
 async def _put_back(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) -> bool:

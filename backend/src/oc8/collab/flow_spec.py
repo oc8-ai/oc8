@@ -617,6 +617,28 @@ def _is_literal(raw: str) -> bool:
     return not raw.startswith("$") and not any(ch in raw for ch in " \t'\"")
 
 
+def condition_form_refusal(condition: str) -> str | None:
+    """Why `condition` is not of the form a stage condition takes
+    (`<$.path> <operator> <literal>`), judged without a spec: for a condition
+    on a finished run's context (`collab.flow_finished`). None when it is."""
+    parts = condition.split(maxsplit=2)
+    if len(parts) != 3:
+        return f"a condition must look like {CONDITION_FORM}"
+    path, op, raw = parts
+    if op not in CONDITION_OPS:
+        return f"unknown operator '{op}'; use one of {', '.join(CONDITION_OPS)}"
+    if not path.startswith("$.") or len(path) == 2:
+        return "the path must start with '$.'"
+    if any(part.startswith("__") for part in path[2:].split(".")):
+        return "the path may not read an engine key ('__...')"
+    if not _is_literal(raw):
+        return (
+            "the value must be a literal (a number, a quoted text or a single word), "
+            "not a path or several words"
+        )
+    return None
+
+
 def _check_condition(
     stage_id: str,
     condition: str,

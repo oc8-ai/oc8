@@ -193,8 +193,12 @@ def _acting_subject(cols: RunColumns) -> ColumnElement[str]:
             m.Trigger.id == _as_uuid(trigger_raw),
             m.Trigger.tenant_id == tenant,
             # Anyone who reaches a webhook's URL fires it: it borrows its
-            # creator's account only when the creator said so.
-            or_(m.Trigger.kind.not_in(("webhook", "event")), m.Trigger.acts_for_creator),
+            # creator's account only when the creator said so -- as does
+            # every flow's trigger (`connections.acting.needs_say_so`).
+            or_(
+                and_(m.Trigger.flow_id.is_(None), m.Trigger.kind.not_in(("webhook", "event"))),
+                m.Trigger.acts_for_creator,
+            ),
             *active,
         )
         .scalar_subquery()

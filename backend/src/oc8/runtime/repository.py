@@ -275,6 +275,12 @@ class RunRepository:
         if dst in TERMINAL or dst in (RunState.WAITING_FOR_APPROVAL, RunState.WAITING_FOR_INPUT):
             _record_after_commit(self._s, run, dst)
         if dst in TERMINAL:
+            # A flow trigger listening on this run's agent starts once this
+            # commits, never inside it (`collab.flow_finished`); a lookup that
+            # fails only logs, and the sweep fires it.
+            from oc8.collab.flow_finished import fire_after_agent_run_commit
+
+            await fire_after_agent_run_commit(self._s, run)
             # Whatever records this run was working, it is no longer working
             # them. Released HERE because this is the single funnel every run
             # passes through on its way to an end -- releasing at the end of the

@@ -686,10 +686,19 @@ async def _release(key: str) -> None:
 
 
 def pushed_event_key(
-    source: str, delivery_id: str, agent_id: uuid.UUID, target: LoginTarget
+    source: str,
+    delivery_id: str,
+    agent_id: uuid.UUID,
+    target: LoginTarget,
+    *,
+    flow_id: uuid.UUID | None = None,
 ) -> str:
     """The idempotency key of a pushed event fired for an agent: one run per
-    agent, login and event, whichever of the agent's triggers wants it."""
+    agent, login and event, whichever of the agent's triggers wants it. With
+    `flow_id`, for a flow listening through the agent: one run per flow,
+    login and event, never the agent's own key (`sources.event_key`)."""
+    if flow_id is not None:
+        return f"{source}:{delivery_id}:flow:{flow_id}:{target.kind}:{target.id}:pushed"
     return f"{source}:{delivery_id}:agent:{agent_id}:{target.kind}:{target.id}:pushed"
 
 
@@ -771,9 +780,12 @@ async def _dispatch(
 ) -> int:
     """Fire `event` once for each agent listening on the verified login: the
     agent's first trigger that wants it, or the next when a precondition
-    skips it. The agents' preconditions are judged at once until `deadline`
-    (loop time; else `OC8_DECISION_PUSH_BUDGET_S` from now), after which the
-    rest fire unscreened. Returns how many runs it started."""
+    skips it. A flow listening through an agent fires once of its own, the
+    same way among the flow's triggers; a paused agent holds only its own
+    triggers, never a flow's, which runs stages of its own. The
+    preconditions are judged at once until `deadline` (loop time; else
+    `OC8_DECISION_PUSH_BUDGET_S` from now), after which the rest fire
+    unscreened. Returns how many runs it started."""
     from oc8.agents.pause import note_paused_skip, paused_agent_ids
     from oc8.events.sources import Fired, _deadline, _event_label, _fire, _routes, _survey
 
@@ -782,35 +794,43 @@ async def _dispatch(
     async with tenant_session(tenant_id) as db:
         found = (
             await db.execute(
-                select(m.Trigger.id, m.Trigger.agent_id)
+                select(m.Trigger.id, m.Trigger.agent_id, m.Trigger.flow_id)
                 .where(
                     m.Trigger.kind == "event",
                     m.Trigger.enabled.is_(True),
                     m.Trigger.event_source == spec.source,
                     m.Trigger.event_type == spec.event_type,
                     m.Trigger.event_target_credential_id == verified.credential_id,
+                    # Only a trigger with a listening agent is fired here.
+                    m.Trigger.agent_id.is_not(None),
                 )
                 .order_by(m.Trigger.created_at, m.Trigger.id)
             )
         ).all()
-        rows = [(trigger_id, agent_id) for trigger_id, agent_id in found]
+        rows = [(trigger_id, agent_id, flow_id) for trigger_id, agent_id, flow_id in found]
         label = await _event_label(db, spec, target) if rows else ""
-        # A paused agent's triggers are left out before anything is judged:
-        # the event is dropped for it, not kept for after the resume.
-        paused = await paused_agent_ids(db, [agent_id for _t, agent_id in rows])
+        # A paused agent's own triggers are left out before anything is
+        # judged: the event is dropped for it, not kept for after the resume.
+        paused = await paused_agent_ids(db, [agent_id for _t, agent_id, _f in rows])
         if paused:
-            for trigger_id, agent_id in rows:
-                if agent_id in paused and (held := await db.get(m.Trigger, trigger_id)):
+            for trigger_id, agent_id, flow_id in rows:
+                if (
+                    flow_id is None
+                    and agent_id in paused
+                    and (held := await db.get(m.Trigger, trigger_id))
+                ):
                     note_paused_skip(held)
-            rows = [(t, a) for t, a in rows if a not in paused]
-    by_agent: dict[uuid.UUID, list[uuid.UUID]] = {}
-    for trigger_id, agent_id in rows:
-        by_agent.setdefault(agent_id, []).append(trigger_id)
+            rows = [(t, a, f) for t, a, f in rows if f is not None or a not in paused]
+    by_target: dict[tuple[uuid.UUID, uuid.UUID | None], list[uuid.UUID]] = {}
+    for trigger_id, agent_id, flow_id in rows:
+        by_target.setdefault((agent_id, flow_id), []).append(trigger_id)
     wanted: list[tuple[str, list[uuid.UUID], PolledEvent]] = []
-    for agent_id, trigger_ids in by_agent.items():
+    for (agent_id, flow_id), trigger_ids in by_target.items():
         wanting = await _choose(tenant_id, verified, trigger_ids, event)
         if wanting:
-            key = pushed_event_key(spec.source, event.delivery_id, agent_id, target)
+            key = pushed_event_key(
+                spec.source, event.delivery_id, agent_id, target, flow_id=flow_id
+            )
             wanted.append((key, wanting, event))
     if not wanted:
         return 0

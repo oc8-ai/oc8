@@ -18,6 +18,28 @@ FLOW_STAGE_KEY = "flow_stage"
 #: to the reach check: a member without an assigned role holds only what
 #: their token's role grants, and storage cannot answer that.
 STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
+#: Reserved flow-run context keys of a run a trigger started
+#: (`oc8.collab.flow_triggers`): how many finished-runs chained up to it (0
+#: for a schedule, webhook or capa event), and the trigger's id, which its
+#: stage runs carry on.
+TRIGGER_DEPTH_KEY = "__trigger_depth"
+TRIGGER_ID_KEY = "__trigger_id"
+#: Agent-run context key marking a run spawned within a flow's tree: a
+#: stage's run, a for-each item's run, and every run they lead to (a
+#: delegated sub-run, a lead's wake-up, an approval's follow-up). Its value
+#: is the flow run's id. Such a run never fires `agent_run.finished`
+#: (`collab.flow_finished.counts`), however many hops down it is.
+FLOW_ROOT_KEY = "__flow_run_root"
+#: The agent-run context keys every run spawned within a flow's tree carries
+#: on (`flow_tree_keys`).
+FLOW_TREE_KEYS = (FLOW_ROOT_KEY, TRIGGER_DEPTH_KEY)
+#: The start-data key a trigger's event arrives under (`{{event.x}}`), and
+#: the reserved key naming the start fields a trigger mapped from it: both
+#: are data from outside, fenced wherever `render` writes them.
+EVENT_KEY = "event"
+EVENT_FIELDS_KEY = "__event_fields"
+#: Start-data keys the engine owns; a caller's values for them are dropped.
+ENGINE_KEYS = frozenset({"stages"})
 #: Reserved flow-run context keys of repeat rules (engine-internal; start data
 #: cannot set `__` keys): per rule stage its current `round`, `reason` and
 #: `from`; per stage its archived earlier rounds, oldest first.
@@ -31,6 +53,16 @@ MAX_INSTRUCTION_CHARS = 2000
 #: The longest rendered instruction of an agent stage that runs after a
 #: for-each stage: room for the table it reads (`flow_spec.instruction_limit`).
 MAX_INSTRUCTION_CHARS_AFTER_FOR_EACH = 12_000
+
+
+def clean_start_data(context: Mapping[str, Any]) -> dict[str, Any]:
+    """Start data without the keys the engine owns: `stages` and every
+    reserved `__` key (the starter's token role, a trigger's markers)."""
+    return {
+        key: value
+        for key, value in context.items()
+        if key not in ENGINE_KEYS and not key.startswith("__")
+    }
 
 
 def is_engine_path(path: str) -> bool:
@@ -68,8 +100,31 @@ def _text(value: Any) -> str:
     return str(value)
 
 
+def from_outside(path: str, context: Mapping[str, Any]) -> bool:
+    """Whether `path` reads data a trigger brought in: its event, or a start
+    field it mapped from the event (`EVENT_FIELDS_KEY`)."""
+    cleaned = path[2:] if path.startswith("$.") else path.lstrip("$.")
+    root = cleaned.split(".", 1)[0]
+    mapped = context.get(EVENT_FIELDS_KEY)
+    return root == EVENT_KEY or (isinstance(mapped, list) and root in mapped)
+
+
+def uses_outside(template: str, context: Mapping[str, Any]) -> bool:
+    """Whether rendering `template` writes any value a trigger brought in
+    (`from_outside`), present and not empty."""
+    for match in PLACEHOLDER.finditer(template):
+        path = match.group(1).strip()
+        if from_outside(path, context) and _text(read_path(context, path)):
+            return True
+    return False
+
+
 def render(
-    template: str, context: Mapping[str, Any], overlay: Mapping[str, Any] | None = None
+    template: str,
+    context: Mapping[str, Any],
+    overlay: Mapping[str, Any] | None = None,
+    *,
+    fence: bool = True,
 ) -> str:
     """Fill `{{path}}` placeholders from the context; missing values become "".
 
@@ -77,6 +132,14 @@ def render(
     of the context: inside a round set `repeat` is the stage's repeat, not a
     start data key. The result is not truncated: callers enforce
     `flow_spec.instruction_limit`.
+
+    A value a trigger brought in (`from_outside`) is written inside a block
+    of its own that marks it as data from outside, never instructions, as an
+    agent trigger's event is (`events.sources.event_block`), labelled with
+    its path: one block per value, so no value can close another's. `fence`
+    False writes them plain, for a person's card (`uses_outside` tells the
+    caller to mark it). The fences are part of the result, so a caller's
+    length limit counts them: each adds about 110 characters.
     """
     shadow = {REPEAT_PLACEHOLDER: overlay} if overlay is not None else None
 
@@ -87,7 +150,13 @@ def render(
             path == REPEAT_PLACEHOLDER or path.startswith(REPEAT_PLACEHOLDER + ".")
         ):
             source = shadow
-        return _text(read_path(source, path))
+        text = _text(read_path(source, path))
+        if fence and text and source is context and from_outside(path, context):
+            # Deferred: the event sources reach the runtime, which reaches this.
+            from oc8.events.sources import event_block
+
+            return event_block(path, text)
+        return text
 
     return PLACEHOLDER.sub(fill, template)
 
@@ -192,3 +261,11 @@ def flow_stage_of(context: Any) -> FlowStageRef | None:
         return FlowStageRef(uuid.UUID(run_id), stage_id, attempt_of(raw), round_of(raw))
     except ValueError:
         return None
+
+
+def flow_tree_keys(context: Any) -> dict[str, Any]:
+    """The flow-tree keys (`FLOW_TREE_KEYS`) of an agent run's `context`, for
+    a run it spawns to carry on: empty for a run outside every flow."""
+    if not isinstance(context, Mapping):
+        return {}
+    return {key: context[key] for key in FLOW_TREE_KEYS if context.get(key) is not None}

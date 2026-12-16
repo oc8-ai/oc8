@@ -320,7 +320,8 @@ class _Stamps:
         for trigger in (
             await db.execute(select(m.Trigger).where(m.Trigger.access_fingerprint.is_not(None)))
         ).scalars():
-            agent = agents.get(trigger.agent_id)
+            # A flow's schedule or webhook has no agent to confirm.
+            agent = agents.get(trigger.agent_id) if trigger.agent_id is not None else None
             if agent is None:
                 continue
             accepted = {await trigger_fingerprint(db, trigger)}
@@ -372,6 +373,7 @@ class _Stamps:
         wrote) again; each change is audited (system, ids only)."""
         count = 0
         for trigger in self.triggers:
+            assert trigger.agent_id is not None  # collected only with its agent
             agent = await db.get(m.Agent, trigger.agent_id)
             if agent is None or agent.tenant_id != trigger.tenant_id:
                 continue  # its agent is gone: leave the stamp as it was

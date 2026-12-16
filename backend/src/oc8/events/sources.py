@@ -897,6 +897,9 @@ async def _due_trigger_ids(tenant_id: uuid.UUID) -> list[uuid.UUID]:
             .where(
                 m.Trigger.kind == "event",
                 m.Trigger.enabled.is_(True),
+                # Only a trigger with a listening agent is polled (a flow's
+                # core finished-event has none).
+                m.Trigger.agent_id.is_not(None),
                 # A polled trigger whose login row was deleted outright lost
                 # its target (ON DELETE SET NULL) but keeps its cursor: its
                 # next poll switches it off (`_poll_trigger`).
@@ -919,6 +922,7 @@ def event_key(
     baseline_id: uuid.UUID | None,
     *,
     agent_id: uuid.UUID | None = None,
+    flow_id: uuid.UUID | None = None,
 ) -> str:
     """The idempotency key of `delivery_id` fired for an agent: one incoming
     event starts at most one run per agent, whichever of the agent's triggers
@@ -931,9 +935,17 @@ def event_key(
     Without `agent_id` it is the key of before an agent could have several
     triggers on an event, named by the trigger: `_fire_events` still honours
     it, so nothing fired under it fires again. A cursor that took its baseline
-    before baselines had an id (`baseline_id` None) keeps its oldest form."""
+    before baselines had an id (`baseline_id` None) keeps its oldest form.
+
+    With `flow_id` (a flow's trigger, listening through an agent) it is the
+    flow's form: one run per flow and event, whichever of the flow's
+    triggers on it fires first, and never the key of the listening agent's
+    own fire, so the agent and the flow each start once
+    (`FlowRun.trigger_key`)."""
     if baseline_id is None:
         return f"{source}:{delivery_id}:{trigger_id}"
+    if flow_id is not None:
+        return f"{source}:{delivery_id}:flow:{flow_id}:{target.kind}:{target.id}:{baseline_id}"
     if agent_id is None:
         return f"{source}:{delivery_id}:{trigger_id}:{target.kind}:{target.id}:{baseline_id}"
     return f"{source}:{delivery_id}:agent:{agent_id}:{target.kind}:{target.id}:{baseline_id}"
@@ -965,6 +977,8 @@ async def _baseline_id(db: AsyncSession, trigger: m.Trigger, target: LoginTarget
                 .join(m.Trigger, m.Trigger.id == m.EventSourceCursor.trigger_id)
                 .where(
                     m.Trigger.agent_id == trigger.agent_id,
+                    # A flow's triggers fire under keys of their own.
+                    same_target(trigger),
                     m.Trigger.kind == "event",
                     m.Trigger.event_source == trigger.event_source,
                     m.Trigger.event_type == trigger.event_type,
@@ -989,14 +1003,34 @@ async def _baseline_id(db: AsyncSession, trigger: m.Trigger, target: LoginTarget
     return baseline
 
 
+def same_target(trigger: m.Trigger) -> ColumnElement[bool]:
+    """Triggers that start what `trigger` starts: the agent's own (no flow),
+    or the same flow's. An agent's triggers and a flow's triggers listening
+    through that agent never share a poll, a baseline or a key."""
+    return m.Trigger.flow_id.is_not_distinct_from(trigger.flow_id)
+
+
+async def _key_held(db: AsyncSession, tenant_id: uuid.UUID, key: str) -> bool:
+    """Whether a run holds `key`: an agent's (`AgentRun.idempotency_key`) or
+    a flow's a trigger started (`FlowRun.trigger_key`)."""
+    found = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
+    if found is not None:
+        return True
+    started = await db.scalar(
+        select(m.FlowRun.id)
+        .where(m.FlowRun.tenant_id == tenant_id, m.FlowRun.trigger_key == key)
+        .limit(1)
+    )
+    return started is not None
+
+
 async def _already_fired(
     tenant_id: uuid.UUID, key: str, trigger_id: uuid.UUID | None = None
 ) -> bool:
     """Whether the event under `key` was handled: a run holds the key, or
     `trigger_id`'s precondition skipped it (`record_condition_skip`)."""
     async with tenant_session(tenant_id) as db:
-        found = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
-        if found is not None:
+        if await _key_held(db, tenant_id, key):
             return True
         if trigger_id is None:
             return False
@@ -1228,10 +1262,7 @@ async def _survey(
     surveyed: list[list[tuple[uuid.UUID, bool]] | None] = []
     async with tenant_session(tenant_id) as db:
         for key, candidates, event in items:
-            if check_run and (
-                await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
-                is not None
-            ):
+            if check_run and await _key_held(db, tenant_id, key):
                 surveyed.append(None)
                 continue
             remembered = set(
@@ -1330,6 +1361,7 @@ async def _fire_events(
     target: LoginTarget,
     baseline_id: uuid.UUID | None,
     agent_id: uuid.UUID | None = None,
+    flow_id: uuid.UUID | None = None,
     on_skip: Callable[[str], None] | None = None,
 ) -> bool:
     """Fire every event not fired before, up to the per-tick limit. True when
@@ -1340,7 +1372,13 @@ async def _fire_events(
     capped = False
     for event in events:
         key = event_key(
-            source, event.delivery_id, trigger_id, target, baseline_id, agent_id=agent_id
+            source,
+            event.delivery_id,
+            trigger_id,
+            target,
+            baseline_id,
+            agent_id=agent_id,
+            flow_id=flow_id,
         )
         # Every form the key ever had for this trigger: named by the agent
         # (now), by the trigger, and from before baselines had an id.
@@ -1471,6 +1509,8 @@ async def _ready(
     assert spec.tool_key is not None
     target = LoginTarget.of_trigger(trigger)
     creator = listening_creator(trigger)
+    if trigger.agent_id is None:
+        return None  # no listening agent (a flow's core event): never polled
     if (
         target is None
         or await fixed_login(db, trigger.agent_id, spec.tool_key, creator=creator) != target
@@ -1545,7 +1585,9 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
             return 0
         if await _agent_retired(db, trigger):
             return 0
-        if await _agent_held(db, [trigger], [cursor_row], now, interval):
+        if trigger.flow_id is None and await _agent_held(
+            db, [trigger], [cursor_row], now, interval
+        ):
             return 0
         assert trigger.event_source is not None and trigger.event_type is not None
         spec = await polled_event_spec(db, trigger.event_source, trigger.event_type)
@@ -1598,6 +1640,7 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
                     target=target,
                     baseline_id=cursor_row.baseline_id,
                     agent_id=trigger.agent_id,
+                    flow_id=trigger.flow_id,
                     # The cursor row is held here: the skip is written here.
                     on_skip=lambda key: record_condition_skip(
                         cursor_row, key, datetime.now(tz=UTC)
@@ -1643,7 +1686,10 @@ async def _poll_group(
     tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: float
 ) -> tuple[int, list[uuid.UUID]]:
     """Poll once for every enabled trigger of the agent of `trigger_id` on its
-    event, for a poller that shares a poll (`merge` and `match`). Returns how
+    event -- or, for a flow's trigger, every one of that flow listening
+    through the agent (`same_target`) -- for a poller that shares a poll
+    (`merge` and `match`). A paused agent holds only its own triggers: a
+    flow runs stages of its own. Returns how
     many events the poller handed over, and the triggers this covered.
 
     The triggers listen on one login (the agent's fixed login for the capa's
@@ -1661,7 +1707,7 @@ async def _poll_group(
     locked for the poll; when another replica holds one, nothing is polled."""
     async with tenant_session(tenant_id) as db:
         lead = await db.get(m.Trigger, trigger_id)
-        if lead is None or not lead.enabled:
+        if lead is None or not lead.enabled or lead.agent_id is None:
             return 0, [trigger_id]
         members = list(
             (
@@ -1669,6 +1715,7 @@ async def _poll_group(
                     select(m.Trigger)
                     .where(
                         m.Trigger.agent_id == lead.agent_id,
+                        same_target(lead),
                         m.Trigger.kind == "event",
                         m.Trigger.event_source == lead.event_source,
                         m.Trigger.event_type == lead.event_type,
@@ -1710,7 +1757,9 @@ async def _poll_group(
         retired = [await _agent_retired(db, member) for member in members]
         if any(retired):
             return 0, ids
-        if await _agent_held(db, members, list(rows.values()), now, interval):
+        if lead.flow_id is None and await _agent_held(
+            db, members, list(rows.values()), now, interval
+        ):
             return 0, ids
         spec = await polled_event_spec(db, lead.event_source, lead.event_type)
         if spec is None:
@@ -1790,6 +1839,7 @@ async def _poll_group(
                         target,
                         baseline_id,
                         agent_id=lead.agent_id,
+                        flow_id=lead.flow_id,
                     )
                     wanted.append((key, wanting, event))
                 surveyed = await _survey(tenant_id, wanted)

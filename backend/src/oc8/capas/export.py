@@ -315,7 +315,10 @@ async def build_agent_export(
         (
             await db.execute(
                 select(m.Trigger).where(
-                    m.Trigger.agent_id == agent.id, m.Trigger.chat_session_id.is_(None)
+                    m.Trigger.agent_id == agent.id,
+                    m.Trigger.chat_session_id.is_(None),
+                    # A flow's trigger listening through the agent is the flow's.
+                    m.Trigger.flow_id.is_(None),
                 )
             )
         )
@@ -412,7 +415,9 @@ async def build_department_export(
         (
             await db.execute(
                 select(m.Trigger).where(
-                    m.Trigger.agent_id.in_(agent_ids), m.Trigger.chat_session_id.is_(None)
+                    m.Trigger.agent_id.in_(agent_ids),
+                    m.Trigger.chat_session_id.is_(None),
+                    m.Trigger.flow_id.is_(None),
                 )
             )
         )
@@ -420,6 +425,7 @@ async def build_department_export(
         .all()
     )
     for t in all_triggers:
+        assert t.agent_id is not None  # ck_trigger_target: no flow_id
         triggers_by_agent.setdefault(t.agent_id, []).append(t)
 
     templates: list[TemplateAgent] = []

@@ -25,6 +25,7 @@ const settings = [
   { kind: "agent_learned", pushEnabled: true, messengerEnabled: true },
   { kind: "agent_lesson_proposed", pushEnabled: true, messengerEnabled: true },
   { kind: "agent_rule_suggested", pushEnabled: true, messengerEnabled: true },
+  { kind: "trigger.paused", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -51,6 +52,18 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("Finished batches: Push")).toBeTruthy();
+  });
+
+  it("lists the trigger.paused kind", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("Paused flow triggers: Push")).toBeTruthy();
+    expect(screen.getByLabelText("Paused flow triggers: Messenger")).toBeTruthy();
   });
 
   it("lists the flow.finished kind", async () => {
@@ -101,6 +114,7 @@ describe("NotificationSettings", () => {
       settings[8],
       settings[9],
       settings[10],
+      settings[11],
     ]);
   });
 

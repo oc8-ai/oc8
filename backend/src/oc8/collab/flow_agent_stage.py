@@ -45,9 +45,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.batches.template import ResultColumnsInvalid, parse_result_columns
 from oc8.collab.flow_context import (
+    FLOW_ROOT_KEY,
     FLOW_SOURCE,
     FLOW_STAGE_KEY,
     STARTER_TOKEN_ROLE_KEY,
+    TRIGGER_DEPTH_KEY,
+    TRIGGER_ID_KEY,
     attempt_of,
     flow_stage_of,
     render,
@@ -148,6 +151,26 @@ SeesAgent = Callable[[m.Agent], Awaitable[bool]]
 
 def _agent_words(agent: m.Agent, named: bool) -> str:
     return f"'{agent.name}'" if named else str(agent.id)
+
+
+async def trigger_refusal(db: AsyncSession, run: m.FlowRun, agent: m.Agent) -> str | None:
+    """Why `agent` may not run a stage of `run` because a trigger started it,
+    or None. A personal ChatGPT subscription is licensed for runs a person
+    starts only: the trigger routes refuse such an agent in the flow's
+    current version (`modelrouter.subscription_guard`), and this refuses it
+    in any version a triggered run executes -- an older one included, or a
+    model bound since."""
+    from oc8.modelrouter.subscription_guard import agent_on_subscription
+
+    if not run.context.get(TRIGGER_ID_KEY):
+        return None
+    if await agent_on_subscription(db, agent):
+        return (
+            f"The agent {_agent_words(agent, True)} signs in with a personal ChatGPT "
+            "subscription, which may only serve runs a person starts; a trigger "
+            "started this flow"
+        )
+    return None
 
 
 async def _agent_refusal(
@@ -335,6 +358,9 @@ async def _run_context(
     assert stage.agent is not None
     agent = await db.get(m.Agent, stage.agent.agent_id, populate_existing=True)
     refusal = await _agent_refusal(db, agent, stage.agent.agent_id)
+    if refusal is None:
+        assert agent is not None
+        refusal = await trigger_refusal(db, run, agent)
     if refusal is not None:
         return refusal
     if run.started_by is None:
@@ -367,13 +393,25 @@ async def _run_context(
     if round_no > 1:
         # Round 1 names none, as runs did before repeats existed.
         ref["round"] = round_no
-    return {
+    context: dict[str, Any] = {
         "task": instruction + "\n\n" + FINISH_LINE,
         "originating_operator": member.subject,
         "on_behalf_of": str(member.id),
         RESULT_REQUEST_KEY: request_context(columns, label=label, result_key=RESULT_KEY),
         FLOW_STAGE_KEY: ref,
+        # Its tree: what it delegates, and every wake-up, carries this on, so
+        # none of it fires a finished-event (`flow_context.FLOW_ROOT_KEY`).
+        FLOW_ROOT_KEY: str(run.id),
+        TRIGGER_DEPTH_KEY: run.context.get(TRIGGER_DEPTH_KEY, 0),
     }
+    trigger_id = run.context.get(TRIGGER_ID_KEY)
+    if isinstance(trigger_id, str) and trigger_id:
+        # A trigger started the flow: its stage runs carry it, so a person's
+        # own account is lent only on the trigger's terms
+        # (`connections.access.schedule_confirmed`), never on the strength of
+        # acting as its creator; and its chain depth travels on.
+        context["trigger_id"] = trigger_id
+    return context
 
 
 async def _start_stage(

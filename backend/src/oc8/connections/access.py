@@ -22,7 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.versioning import snapshot_agent
-from oc8.connections.acting import ACTING_PERSON_WITHHELD, ActingPerson, resolve_acting_person
+from oc8.connections.acting import (
+    ACTING_PERSON_WITHHELD,
+    ActingPerson,
+    needs_say_so,
+    resolve_acting_person,
+)
 from oc8.connections.integrations import (
     Integration,
     integration_enabled,
@@ -582,7 +587,10 @@ async def trigger_fingerprint(
 ) -> str | None:
     """What a trigger's creator saw of its agent when they last saved it (the
     binding fingerprint over every tool). `version_id`: the version a run
-    executes; default the agent's published one. None: the agent is gone."""
+    executes; default the agent's published one. None: the agent is gone, or
+    the trigger is a flow's schedule or webhook, which names none."""
+    if trigger.agent_id is None:
+        return None
     agent = await db.get(m.Agent, trigger.agent_id)
     if agent is None or agent.tenant_id != trigger.tenant_id:
         return None
@@ -605,7 +613,9 @@ def _trigger_ids(run: m.AgentRun) -> list[object]:
 async def schedule_confirmed(db: AsyncSession, run: m.AgentRun) -> bool:
     """A run a trigger started may use a person's own account only when it is
     the trigger's own agent and that agent is what its creator last saved
-    (fingerprint stored on the trigger). A trigger saved before fingerprints
+    (fingerprint stored on the trigger). A flow's trigger additionally needs
+    its creator's `acts_for_creator`; its agent is the one it listens
+    through, so a flow's schedule or webhook never qualifies. A trigger saved before fingerprints
     existed (NULL) never is; a delegated sub-run of another agent never is.
     An admin change since that only tightens keeps it (`trigger_confirmed`)."""
     # Deferred: confirmation builds on this module.
@@ -620,6 +630,12 @@ async def schedule_confirmed(db: AsyncSession, run: m.AgentRun) -> bool:
             return False
         if trigger.access_fingerprint is None:
             return False
+        if trigger.flow_id is not None and not trigger.acts_for_creator:
+            # A flow's stage runs carry its trigger, whose creator's account
+            # they reach only when the creator said so -- and then only for
+            # the agent the trigger listens through (below): a flow's
+            # schedule or webhook names none, so it never does.
+            return False
         if run.agent_id != trigger.agent_id:
             # A delegate (or a decision follow-up's agent) is not what the
             # creator saw: their own account stays with the trigger's agent.
@@ -633,7 +649,8 @@ async def _trigger_owner_ok(db: AsyncSession, run: m.AgentRun, owner: uuid.UUID)
     """A run a trigger started (a schedule, a webhook, an event, a Copilot
     follow-up) acts through a person's account only if that person created
     the trigger. A webhook or event trigger, which anyone who reaches it can
-    fire, additionally needs its creator's explicit `acts_for_creator`."""
+    fire, and any flow's trigger additionally need its creator's explicit
+    `acts_for_creator` (`acting.needs_say_so`)."""
     ctx = run.context if isinstance(run.context, dict) else {}
     followup = ctx.get("followup")
     raws = [ctx.get("trigger_id")]
@@ -648,7 +665,7 @@ async def _trigger_owner_ok(db: AsyncSession, run: m.AgentRun, owner: uuid.UUID)
             return False
         if trigger is None or trigger.created_by_member_id != owner:
             return False
-        if trigger.kind in ("webhook", "event") and not trigger.acts_for_creator:
+        if needs_say_so(trigger) and not trigger.acts_for_creator:
             return False
     return True
 

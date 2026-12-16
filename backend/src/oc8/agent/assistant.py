@@ -143,6 +143,9 @@ for_each stage new:pricer prices each one; agent stage new:quoter writes the \
 quote with result field total; approval stage of Finance with condition \
 $.stages.quote.result.total > 5000; handoff stage to customer service after \
 finance.approved or finance.skipped.
+Add a flow's triggers (flow.triggers, solution_options section triggers) only \
+when the person says what should start the flow -- a schedule, a capa event, \
+another run ending or a webhook; they arrive switched off.
 
 Shape of an answer: prose with short headings, lists and markdown tables by \
 default. For structured content call render_component (its description lists \

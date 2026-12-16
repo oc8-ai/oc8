@@ -1,11 +1,12 @@
 // The flow's own fields, shown while no stage is selected: its id (fixed once
 // published; "Save as new flow" forks it under another), the department it
-// starts from; a flow starts by hand or through the API.
+// starts from, and what starts it besides a person (`FlowStarts`).
 
 import { CopyPlus } from "lucide-react";
 import { useState } from "react";
 
 import { DepartmentSelect, FIELD, HINT, type Option } from "@/components/flows/inspector/fields";
+import { FlowStarts } from "@/components/flows/inspector/flow-starts";
 import { useT } from "@/lib/i18n";
 
 /** A flow id as typed: lowercase, words joined by '-'. */
@@ -21,6 +22,8 @@ const trimmed = (id: string) => id.replace(/^-+|-+$/g, "");
 
 export function FlowPanel({
   id,
+  flowId = null,
+  published = false,
   fromDepartmentId,
   isNew,
   departments,
@@ -31,6 +34,10 @@ export function FlowPanel({
   onSaveAsNew,
 }: {
   id: string;
+  /** The flow's id on the server; null for one never published. */
+  flowId?: string | null;
+  /** Whether it has a published version, which its triggers start. */
+  published?: boolean;
   fromDepartmentId: string;
   /** A flow not yet published: its id can still be chosen. */
   isNew: boolean;
@@ -93,9 +100,6 @@ export function FlowPanel({
           departments={departments}
         />
       </label>
-      <p className={HINT}>
-        {t("Starts by hand or through the API", "Startet von Hand oder per API")}
-      </p>
       {onSaveAsNew && (
         <SaveAsNew
           current={id}
@@ -105,6 +109,7 @@ export function FlowPanel({
           onSave={onSaveAsNew}
         />
       )}
+      <FlowStarts flowId={flowId} published={published} />
     </div>
   );
 }

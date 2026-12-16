@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -22,9 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.hire import hire_is_gated, require_hire_approval
 from oc8.api.deps import DbSession, require_departmental, require_permission
-from oc8.authz.authority import authority_for_principal, tenant_wide_read
+from oc8.api.v1._trigger_names import TriggerNames
+from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, FLOW, MANAGE, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor
+from oc8.collab.flow_triggers import SOURCE_AGENT_KEY, SOURCE_FLOW_KEY
 from oc8.collab.flow_validation import NEW_AGENT_PREFIX
 from oc8.copilot.builder import (
     SOLUTION_KIND,
@@ -34,6 +37,13 @@ from oc8.copilot.builder import (
 )
 from oc8.copilot.capabilities import AgentModelSwitch, AgentSkillAssign, TriggerCreate
 from oc8.copilot.models import CopilotProposal
+from oc8.copilot.solution_triggers import (
+    ON_PUBLISH,
+    TRIGGER_REFUSALS_KEY,
+    TRIGGERS_KEY,
+    missing_permissions,
+    needs_message,
+)
 from oc8.copilot.solutions import (
     FLOW_PART,
     STATE_REFUSALS,
@@ -59,6 +69,7 @@ from oc8.schemas.dto import (
     SolutionCreatedDTO,
     SolutionDTO,
     SolutionFlowDiffDTO,
+    SolutionFlowTriggerDTO,
     SolutionIssueDTO,
     SolutionPartDTO,
     SolutionSkippedDTO,
@@ -128,6 +139,12 @@ class _Reader:
     sees_departments: bool
     #: `flow:view`: the edited flow's id, diff and staleness.
     sees_flows: bool
+    #: What creating a flow's trigger asks that the reader lacks.
+    trigger_needs: str | None = None
+    #: The reader's authority: whose trigger sources and listeners they may see.
+    authority: Authority | None = None
+    #: The proposal's stored result: per-trigger refusals, the apply's outcome.
+    result: Mapping[str, Any] = field(default_factory=dict)
 
 
 async def _hire_gated(db: AsyncSession, agent: AgentPart, tenant_id: uuid.UUID) -> bool:
@@ -277,6 +294,8 @@ async def _flow_extra(
         for stage in _stages(flow.spec)
     ]
     extra: dict[str, Any] = {"stages": stages, "edits_flow": flow.flow_id is not None}
+    if flow.triggers:
+        extra["flow_triggers"] = await _flow_triggers(db, solution, tenant_id, reader)
     if flow.flow_id is None or not reader.sees_flows:
         return extra
     extra["flow_id"] = str(flow.flow_id)
@@ -309,6 +328,78 @@ async def _flow_extra(
             removed=[k for k in before if k not in after],
         )
     return extra
+
+
+async def _flow_triggers(
+    db: AsyncSession, solution: Solution, tenant_id: uuid.UUID, reader: _Reader
+) -> list[SolutionFlowTriggerDTO]:
+    """The flow part's triggers as the card lists them: a listener or a
+    finished-event's source by name (a new agent's planned name, a flow's
+    only to who may see flows), whether each can be created, what the reader
+    lacks for it, and what apply did with it."""
+    flow = solution.flow
+    assert flow is not None
+    new_agents = {agent.key: agent.create.name for agent in solution.agents}
+    stored = reader.result.get(TRIGGER_REFUSALS_KEY)
+    refusals = stored if isinstance(stored, list) else []
+    applied = reader.result.get("applied")
+    outcomes = {
+        entry.get("index"): entry
+        for entry in (applied.get("triggers") or [] if isinstance(applied, dict) else [])
+        if isinstance(entry, dict)
+    }
+
+    names = await TriggerNames.for_reader(
+        db, tenant_id=tenant_id, scope=reader.scope, authority=reader.authority
+    )
+
+    async def source_agent_name(ref: object) -> str | None:
+        if isinstance(ref, str) and ref.startswith(NEW_AGENT_PREFIX):
+            return new_agents.get(ref.removeprefix(NEW_AGENT_PREFIX))
+        return await names.source_agent(ref)
+
+    async def listener_name(ref: object) -> str | None:
+        if isinstance(ref, str) and ref.startswith(NEW_AGENT_PREFIX):
+            return new_agents.get(ref.removeprefix(NEW_AGENT_PREFIX))
+        return await names.listener(ref)
+
+    def text(trigger: Mapping[str, Any], key: str) -> str | None:
+        value = trigger.get(key)
+        return value if isinstance(value, str) else None
+
+    out = []
+    for index, trigger in enumerate(flow.triggers):
+        config = trigger.get("eventConfig")
+        config = config if isinstance(config, Mapping) else {}
+        source = None
+        if SOURCE_AGENT_KEY in config:
+            source = await source_agent_name(config[SOURCE_AGENT_KEY])
+        elif SOURCE_FLOW_KEY in config:
+            source = await names.flow(config[SOURCE_FLOW_KEY])
+        refusal = refusals[index] if index < len(refusals) else None
+        outcome = outcomes.get(index) or {}
+        needs = reader.trigger_needs if refusal is None and not outcome else None
+        out.append(
+            SolutionFlowTriggerDTO(
+                index=index,
+                kind=text(trigger, "kind"),
+                name=text(trigger, "name"),
+                cron_expression=text(trigger, "cronExpression"),
+                timezone=text(trigger, "timezone"),
+                event_source=text(trigger, "eventSource"),
+                event_type=text(trigger, "eventType"),
+                listener=(
+                    await listener_name(trigger["agentId"]) if trigger.get("agentId") else None
+                ),
+                source=source,
+                refusal=refusal if isinstance(refusal, str) else None,
+                needs=needs or outcome.get("needs"),
+                message=(needs_message(needs) if needs is not None else outcome.get("message")),
+                status=outcome.get("status"),
+                reason=outcome.get("reason"),
+            )
+        )
+    return out
 
 
 async def _parts(
@@ -415,6 +506,9 @@ async def _dto(
                 scope=actor.scope,
                 sees_departments=tenant_wide_read(authority, perm(DEPARTMENT, VIEW)),
                 sees_flows=may_view_flows(authority),
+                trigger_needs=missing_permissions(authority),
+                authority=authority,
+                result=proposal.result or {},
             ),
         ),
         may_apply=proposal.status == "draft" and any(v.allowed for v in verdicts.values()),
@@ -510,7 +604,19 @@ async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -
     layout = draft.get("layout")
     flow_id = draft.get("flowId")
     base = draft.get("baseSemver")
+    waiting = draft.get(TRIGGERS_KEY)
     return FlowDraftDTO(
+        triggers=[
+            SolutionFlowTriggerDTO(
+                index=int(t.get("index", i)),
+                kind=t.get("kind") if isinstance(t.get("kind"), str) else None,
+                name=t.get("name") if isinstance(t.get("name"), str) else None,
+                event_type=t.get("eventType") if isinstance(t.get("eventType"), str) else None,
+                status=ON_PUBLISH,
+            )
+            for i, t in enumerate(waiting if isinstance(waiting, list) else [])
+            if isinstance(t, dict)
+        ],
         id=str(proposal.id),
         spec=draft["spec"],
         layout=layout if isinstance(layout, dict) else None,

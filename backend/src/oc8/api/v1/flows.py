@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import AfterValidator, Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 
 from oc8 import models as m
 from oc8.agents.repo import (
@@ -37,6 +37,7 @@ from oc8.collab.flow_context import (
     REPEAT_KEY,
     STARTER_TOKEN_ROLE_KEY,
     attempt_of,
+    clean_start_data,
     round_of,
     stage_state,
 )
@@ -49,6 +50,7 @@ from oc8.collab.flow_spec import (
     parse_flow_spec,
     repeat_rule_of,
 )
+from oc8.collab.flow_triggers import FLOW_ARCHIVED
 from oc8.collab.flow_validation import (
     AGENT_NOT_STARTABLE,
     DEPARTMENT_UNUSABLE,
@@ -60,8 +62,16 @@ from oc8.collab.flow_validation import (
     department_issues,
     validate_flow_spec,
 )
+from oc8.copilot.solution_triggers import create_draft_triggers
+from oc8.ids import uuid_or_none
+from oc8.modelrouter.subscription_guard import (
+    SubscriptionModelNotManualOnly,
+    assert_flow_manual_only_compatible,
+    flow_has_enabled_trigger,
+)
 from oc8.runtime.registry import rehearsal_runtime_clause
 from oc8.schemas.base import CamelModel
+from oc8.schemas.dto import SolutionFlowTriggerDTO
 
 router = APIRouter()
 
@@ -106,6 +116,9 @@ class PublishFlowRequest(CamelModel):
     #: a display name), so the name alone cannot find it. Without it the flow is
     #: the one named after the spec id, or a new one.
     flow_id: uuid.UUID | None = None
+    #: The Copilot flow draft this publishes (`GET /copilot/flow-drafts/{id}`):
+    #: its first publish creates the triggers it waits with, switched off.
+    copilot_draft_id: uuid.UUID | None = None
 
 
 class FlowLayoutRequest(CamelModel):
@@ -125,6 +138,9 @@ class FlowVersionDTO(CamelModel):
     flow_id: str
     name: str
     semver: str
+    #: The Copilot draft's triggers this publish created (switched off), or
+    #: why one was not.
+    copilot_triggers: list[SolutionFlowTriggerDTO] = []
 
 
 class FlowStageRepeatDTO(CamelModel):
@@ -250,6 +266,14 @@ class FlowRunRoundDTO(CamelModel):
     max_rounds: int
 
 
+class StartedByTriggerDTO(CamelModel):
+    id: str
+    kind: str
+    name: str | None = None
+    event_source: str | None = None
+    event_type: str | None = None
+
+
 class FlowRunDTO(CamelModel):
     id: str
     flow_version_id: str
@@ -260,6 +284,11 @@ class FlowRunDTO(CamelModel):
     context: dict[str, Any] = {}
     trigger_event: str | None = None
     started_by: str | None = None
+    #: The trigger that started the run (`collab.flow_triggers`); None for a
+    #: run started by hand or through the API.
+    started_by_trigger_id: str | None = None
+    #: What that trigger is, to show "Started by ..."; None when it is gone.
+    started_by_trigger: StartedByTriggerDTO | None = None
     stages: list[FlowStageDTO] = []
     #: The repeat rules that sent the run back, by the stage that has the
     #: rule. Why they did shows per stage (`history`), to who may see it.
@@ -287,20 +316,6 @@ class FlowDTO(CamelModel):
     id: str
     name: str
     archived: bool
-
-
-#: Start-data keys the engine owns; a caller's values for them are dropped.
-_ENGINE_KEYS = frozenset({"stages"})
-
-
-def _start_data(context: dict[str, Any]) -> dict[str, Any]:
-    """The caller's start data without the keys the engine owns: `stages`
-    and every reserved `__` key (the starter's token role among them)."""
-    return {
-        key: value
-        for key, value in context.items()
-        if key not in _ENGINE_KEYS and not key.startswith("__")
-    }
 
 
 async def _caller_member(db: DbSession, principal: Principal) -> m.OrgMember | None:
@@ -419,6 +434,13 @@ async def publish(
         await db.flush()
     if body.layout is not None:
         flow.layout = _layout_for(body.layout, (st.id for st in spec.stages))
+    if await flow_has_enabled_trigger(db, flow.id):
+        # A trigger will start this version unattended: none of its agents
+        # may sign in with a personal ChatGPT subscription.
+        try:
+            await assert_flow_manual_only_compatible(db, flow_id=flow.id, spec=body.spec)
+        except SubscriptionModelNotManualOnly as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
     existing = (
         await db.execute(
@@ -446,9 +468,41 @@ async def publish(
     # unique per tenant, so this is the only way to reuse it.
     flow.archived_at = None
     await db.flush()
+    created: list[SolutionFlowTriggerDTO] = []
+    if body.copilot_draft_id is not None:
+        member = await _caller_member(db, principal)
+        if member is not None:
+            created = [
+                SolutionFlowTriggerDTO(**_snake(entry))
+                for entry in await create_draft_triggers(
+                    db,
+                    principal=principal,
+                    member=member,
+                    proposal_id=body.copilot_draft_id,
+                    flow=flow,
+                    now=dt.datetime.now(tz=dt.UTC),
+                )
+            ]
     return FlowVersionDTO(
-        id=str(version.id), flow_id=str(flow.id), name=flow.name, semver=version.semver
+        id=str(version.id),
+        flow_id=str(flow.id),
+        name=flow.name,
+        semver=version.semver,
+        copilot_triggers=created,
     )
+
+
+def _snake(entry: dict[str, Any]) -> dict[str, Any]:
+    """A `create_draft_triggers` entry as the DTO's fields."""
+    return {
+        "index": entry["index"],
+        "kind": entry.get("kind"),
+        "name": entry.get("name"),
+        "status": entry.get("status"),
+        "reason": entry.get("reason"),
+        "needs": entry.get("needs"),
+        "message": entry.get("message"),
+    }
 
 
 @router.post(
@@ -480,10 +534,10 @@ async def start(
             *await agent_issues(db, spec, principal=principal, member=member),
         ]
     )
-    context = _start_data(body.context)
+    context = clean_start_data(body.context)
     if member is not None:
         # The starter's own live token role, never the caller's say-so:
-        # `_start_data` dropped any value the caller sent for it.
+        # `clean_start_data` dropped any value the caller sent for it.
         context[STARTER_TOKEN_ROLE_KEY] = principal.role
     try:
         run = await start_flow_run(
@@ -536,7 +590,7 @@ async def stage_table(
     if run is None or run.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
     state = stage_state(run, stage_id)
-    batch_id = _uuid(state.get("batch_id")) if state.get("kind") == "for_each" else None
+    batch_id = uuid_or_none(state.get("batch_id")) if state.get("kind") == "for_each" else None
     batch = (
         None
         if batch_id is None
@@ -621,7 +675,34 @@ async def list_runs(
     openable = await _openable_cards(db, reader, set().union(*(_pending_cards(r) for r in rows)))
     batches = await _batch_view(request, db, reader, rows)
     layouts = await _layouts_of(db, rows)
-    return [await _run_dto(db, r, reader, decisions, batches, openable, layouts) for r in rows]
+    triggers = await _triggers_of(db, rows)
+    return [
+        await _run_dto(db, r, reader, decisions, batches, openable, layouts, triggers) for r in rows
+    ]
+
+
+async def _triggers_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, m.Trigger]:
+    """The triggers that started any of the runs, in one query."""
+    ids = {r.started_by_trigger_id for r in runs if r.started_by_trigger_id is not None}
+    if not ids:
+        return {}
+    rows = (await db.execute(select(m.Trigger).where(m.Trigger.id.in_(ids)))).scalars()
+    return {t.id: t for t in rows}
+
+
+def _started_by_trigger(
+    run: m.FlowRun, triggers: dict[uuid.UUID, m.Trigger]
+) -> StartedByTriggerDTO | None:
+    trigger = triggers.get(run.started_by_trigger_id) if run.started_by_trigger_id else None
+    if trigger is None:
+        return None
+    return StartedByTriggerDTO(
+        id=str(trigger.id),
+        kind=trigger.kind,
+        name=trigger.name,
+        event_source=trigger.event_source,
+        event_type=trigger.event_type,
+    )
 
 
 async def _layouts_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, Any]:
@@ -805,13 +886,20 @@ async def archive_flow(flow_id: uuid.UUID, db: DbSession, principal: CurrentPrin
     The open runs are cancelled in the same request (same path as
     `POST /flow-runs/{id}/cancel`): an archived flow leaves the list, and with
     it the only place its runs could be reached to stop them. Ended runs keep
-    their history. Idempotent."""
+    their history. Its triggers are switched off. Idempotent."""
     flow = await db.get(m.Flow, flow_id)
     if flow is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
     if flow.archived_at is None:
         flow.archived_at = dt.datetime.now(tz=dt.UTC)
         await db.flush()
+    # Its triggers go off with it, showing why; a fire would only skip. The
+    # editor still lists them, to be removed or switched on once it is back.
+    await db.execute(
+        update(m.Trigger)
+        .where(m.Trigger.flow_id == flow.id, m.Trigger.enabled.is_(True))
+        .values(enabled=False, last_skip_reason=FLOW_ARCHIVED)
+    )
     open_runs = (
         (
             await db.execute(
@@ -838,13 +926,6 @@ def _failure(value: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) and isinstance(value.get("code"), str) else None
 
 
-def _uuid(value: Any) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(str(value)) if value is not None else None
-    except ValueError:
-        return None
-
-
 @dataclass(frozen=True)
 class _BatchStats:
     agent_id: uuid.UUID
@@ -868,7 +949,7 @@ def _batch_ids(runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, uuid.UUID]:
     out: dict[uuid.UUID, uuid.UUID] = {}
     for run in runs:
         for state in ((run.context or {}).get("stages") or {}).values():
-            batch_id = _uuid(state.get("batch_id")) if isinstance(state, dict) else None
+            batch_id = uuid_or_none(state.get("batch_id")) if isinstance(state, dict) else None
             if batch_id is not None:
                 out[batch_id] = run.id
     return out
@@ -945,7 +1026,7 @@ def _for_each_fields(
     """A for-each stage's batch, counts, table and pause state: the counts
     live from its batch while it runs (or once it ended without a table),
     from its result once settled."""
-    batch_id = _uuid(state.get("batch_id"))
+    batch_id = uuid_or_none(state.get("batch_id"))
     live = view.stats.get(batch_id) if batch_id is not None else None
     items_count = _count(state.get(ITEMS_COUNT_KEY))
     done: int | None
@@ -1002,7 +1083,7 @@ def _history(
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
             continue
-        card = _uuid(entry.get("approval_id"))
+        card = uuid_or_none(entry.get("approval_id"))
         found = decisions.get(card) if card is not None else None
         source = entry.get("reason_source")
         shown = source == "error" or (source == "approval" and found is not None)
@@ -1169,7 +1250,7 @@ def _card_ids(run: m.FlowRun) -> set[uuid.UUID]:
             states.extend(entries if isinstance(entries, list) else [])
     ids: set[uuid.UUID] = set()
     for state in states:
-        card = _uuid(state.get("approval_id")) if isinstance(state, dict) else None
+        card = uuid_or_none(state.get("approval_id")) if isinstance(state, dict) else None
         if card is not None:
             ids.add(card)
     return ids
@@ -1192,7 +1273,7 @@ def _pending_cards(run: m.FlowRun) -> set[uuid.UUID]:
     ids: set[uuid.UUID] = set()
     for state in stages.values():
         if isinstance(state, dict) and state.get("status") == "waiting":
-            card = _uuid(state.get("approval_id"))
+            card = uuid_or_none(state.get("approval_id"))
             if card is not None:
                 ids.add(card)
     return ids
@@ -1214,7 +1295,7 @@ def _with_card_access(
     open that card (`openable`); every other stage says nothing."""
     out: list[FlowStageDTO] = []
     for stage in stages:
-        card = _uuid(stage.approval_id)
+        card = uuid_or_none(stage.approval_id)
         if stage.kind == "approval" and stage.status == "waiting" and card is not None:
             stage = stage.model_copy(update={"can_open_card": card in openable})
         out.append(stage)
@@ -1259,6 +1340,7 @@ async def _run_dto(
     batches: _BatchView,
     openable: frozenset[uuid.UUID] = frozenset(),
     layouts: dict[uuid.UUID, Any] | None = None,
+    triggers: dict[uuid.UUID, m.Trigger] | None = None,
 ) -> FlowRunDTO:
     """A run as `reader` (`_approval_reader`) sees it, given its cards'
     decisions (`_decisions`), its batches (`_batch_view`) and the pending
@@ -1280,6 +1362,12 @@ async def _run_dto(
         context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
+        started_by_trigger_id=(
+            str(run.started_by_trigger_id) if run.started_by_trigger_id is not None else None
+        ),
+        started_by_trigger=_started_by_trigger(
+            run, triggers if triggers is not None else await _triggers_of(db, [run])
+        ),
         stages=_with_card_access(
             _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
         ),

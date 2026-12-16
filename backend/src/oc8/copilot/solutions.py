@@ -9,8 +9,11 @@ A solution (`CopilotProposal.kind = "solution"`) has parts, each with a key:
   department (`department`: its id) or in one of the solution's new ones
   (`newdept:<key>`);
 - `agentChanges[]`: one existing capability operation on an existing agent;
-- `flow` (key "flow"): a flow draft `{spec, flowId?, baseSemver?, layout?}`
-  whose agent stages may run the solution's new agents (`new:<key>`);
+- `flow` (key "flow"): a flow draft `{spec, flowId?, baseSemver?, layout?,
+  triggers?}` whose agent stages may run the solution's new agents
+  (`new:<key>`); its triggers start the flow (`copilot.solution_triggers`),
+  are created switched off, and one that cannot be created refuses only
+  itself;
 - `summary` and `rationale`, the Copilot's words for the card.
 
 `create_solution_proposal` checks every part with the very functions the
@@ -126,6 +129,14 @@ from oc8.copilot.guardrail_rules import RULE_REFUSALS
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import read_operation_rules
 from oc8.copilot.redaction import carries_secret_value
+from oc8.copilot.solution_triggers import (
+    MAX_FLOW_TRIGGERS,
+    TRIGGER_REFUSALS_KEY,
+    TRIGGERS_KEY,
+    apply_triggers,
+    check_triggers,
+    normalized,
+)
 from oc8.db.base import Base
 from oc8.departments.repo import department_visible, visible_department
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -171,7 +182,7 @@ _FIELDS: Final = frozenset(
 _DEPARTMENT_FIELDS: Final = frozenset({"key", "name", "goal", "icon"})
 _AGENT_FIELDS: Final = frozenset({"key", "department", "operations"})
 _CHANGE_FIELDS: Final = frozenset({"key", "operation"})
-_FLOW_FIELDS: Final = frozenset({"spec", "flowId", "baseSemver", "layout"})
+_FLOW_FIELDS: Final = frozenset({"spec", "flowId", "baseSemver", "layout", "triggers"})
 _AGENT_BODIES: Final = ("agent", "for_each")
 #: A notice on an applied solution: its flow runs a new agent the hire gate
 #: holds, so it can be published once the hire is approved.
@@ -198,6 +209,7 @@ _HINTS: Final[dict[str, str]] = {
     "too_many_agents": f"at most {MAX_AGENT_PARTS} new agents; prefer existing agents",
     "too_many_changes": f"at most {MAX_CHANGE_PARTS} changes to existing agents",
     "too_many_stages": f"a flow has at most {MAX_FLOW_STAGES} stages",
+    "too_many_triggers": f"a flow has at most {MAX_FLOW_TRIGGERS} triggers here",
     "type_not_allowed": "this operation type is not allowed here",
     "department_in_step": (
         "name the agent's department on the agent part ('department'), not in agent.create"
@@ -348,6 +360,8 @@ class FlowPart:
     flow_id: uuid.UUID | None = None
     base_semver: str | None = None
     layout: dict[str, Any] | None = None
+    #: What starts the flow, as proposed (`solution_triggers.normalized`).
+    triggers: list[dict[str, Any]] = field(default_factory=list)
 
     def agent_keys(self) -> list[str]:
         """The agent parts the spec runs (`new:<key>`), in stage order."""
@@ -368,6 +382,8 @@ class FlowPart:
             out["baseSemver"] = self.base_semver
         if self.layout is not None:
             out["layout"] = self.layout
+        if self.triggers:
+            out[TRIGGERS_KEY] = self.triggers
         return out
 
 
@@ -675,12 +691,24 @@ def _parse_flow(raw: object) -> tuple[FlowPart | None, list[SolutionIssue]]:
     layout = raw.get("layout")
     if layout is not None and not isinstance(layout, dict):
         issues.append(_issue("invalid", FLOW_PART, detail="'layout' is an object"))
+    raw_triggers = raw.get(TRIGGERS_KEY)
+    triggers: list[dict[str, Any]] = []
+    if raw_triggers is not None:
+        if not isinstance(raw_triggers, list) or not all(
+            isinstance(t, Mapping) for t in raw_triggers
+        ):
+            issues.append(_issue("invalid", FLOW_PART, detail="'triggers' is a list of objects"))
+        elif len(raw_triggers) > MAX_FLOW_TRIGGERS:
+            issues.append(_issue("too_many_triggers", FLOW_PART))
+        else:
+            triggers = [normalized(t) for t in raw_triggers]
     if issues:
         return None, issues
     return FlowPart(
         spec=copy.deepcopy(spec),
         flow_id=flow_id,
         layout=copy.deepcopy(layout) if isinstance(layout, dict) else None,
+        triggers=triggers,
     ), []
 
 
@@ -1108,7 +1136,9 @@ async def _check_flow(
     assert flow is not None
     issues: list[SolutionIssue] = []
     base: str | None = None
-    if any(carries_secret_value(text) for text in leaf_texts(flow.spec)):
+    if any(
+        carries_secret_value(text) for text in (*leaf_texts(flow.spec), *leaf_texts(flow.triggers))
+    ):
         issues.append(_issue("secret_value", FLOW_PART))
     if flow.flow_id is not None and not sees_flows:
         issues.append(_issue("flow_not_visible", FLOW_PART))
@@ -1321,6 +1351,17 @@ async def create_solution_proposal(
     )
     if issues:
         raise SolutionInvalid("invalid", issues)
+    trigger_refusals: list[str | None] = []
+    if solution.flow is not None and solution.flow.triggers:
+        trigger_refusals = await check_triggers(
+            db,
+            solution.flow.triggers,
+            tenant_id=principal.tenant_id,
+            member_id=member.id,
+            flow_id=solution.flow.flow_id,
+            spec=solution.flow.spec,
+            agent_keys=[agent.key for agent in solution.agents],
+        )
     # A builder request awaiting approval in this chat is not replaced, as
     # the builder itself refuses: the person waits for the decision.
     try:
@@ -1340,6 +1381,8 @@ async def create_solution_proposal(
     }
     if solution.flow is not None:
         result["flow"] = solution.flow.as_json()
+    if trigger_refusals:
+        result[TRIGGER_REFUSALS_KEY] = trigger_refusals
     if rules:
         result["rules"] = rules
     in_session = (
@@ -1535,6 +1578,7 @@ async def apply_solution(
     unpublished: list[dict[str, Any]] = []
     notices: dict[str, list[str]] = {}
     draft: dict[str, Any] | None = None
+    triggers: list[dict[str, Any]] = []
     current = keys[0]
     try:
         async with db.begin_nested():
@@ -1616,6 +1660,20 @@ async def apply_solution(
                     refused.issues = [_flow_issue(issue) for issue in found]
                     raise refused
                 draft = {**solution.flow.as_json(), "spec": spec}
+                if solution.flow.triggers:
+                    # Switched off; a new flow's wait for its first publish.
+                    stored = (proposal.result or {}).get(TRIGGER_REFUSALS_KEY)
+                    triggers, waiting = await apply_triggers(
+                        db,
+                        solution.flow.triggers,
+                        stored if isinstance(stored, list) else [],
+                        tenant_id=tenant_id,
+                        member_id=member.id,
+                        flow_id=solution.flow.flow_id,
+                        created_agents=created_agents,
+                        authority=authority,
+                    )
+                    draft[TRIGGERS_KEY] = waiting
     except _PartFailed as failed:
         db.info.pop(AWAITING_PUBLISH_KEY, None)
         raise await _remember(db, proposal, failed) from None
@@ -1639,6 +1697,8 @@ async def apply_solution(
         "unpublished": unpublished,
         "flowDraftId": str(proposal.id) if draft is not None else None,
     }
+    if triggers:
+        outcome["triggers"] = triggers
     kept = {k: v for k, v in (proposal.result or {}).items() if k not in _REFUSAL_KEYS}
     proposal.result = {**kept, "applied": outcome}
     if draft is not None:
