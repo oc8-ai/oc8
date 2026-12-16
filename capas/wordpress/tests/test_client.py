@@ -217,15 +217,21 @@ async def test_caller_headers_cannot_replace_the_authorization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request(
+            "POST", "/wp/v2/posts", json={"title": "x"}, headers={"authorization": "Basic other"}
+        )
+    assert caught.value.code == "forbidden_header"
+    assert _api(seen) == []
     await client.request(
         "POST",
-        "/wp/v2/posts",
-        json={"title": "x"},
-        headers={"authorization": "Basic other", "X-Test": "1"},
+        "/wp/v2/media",
+        files={"file": ("a.png", b"x", "image/png")},
+        headers={"content-disposition": 'attachment; filename="a.png"'},
     )
     request = _api(seen)[0]
     assert request.headers["Authorization"] == f"Basic {TOKEN}"
-    assert request.headers["X-Test"] == "1"
+    assert request.headers["Content-Disposition"] == 'attachment; filename="a.png"'
 
 
 @pytest.mark.parametrize(
@@ -321,7 +327,7 @@ async def test_a_rest_route_param_cannot_retarget_the_request(
     monkeypatch: pytest.MonkeyPatch, key: str, mode: str
 ) -> None:
     if mode == "pretty":
-        seen = _api(_serve(monkeypatch, lambda r: httpx.Response(200, json={})))
+        seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
     else:
         seen = _fallback(monkeypatch)
     blocked = "/wp/v2/users/me/application-passwords"
@@ -358,7 +364,7 @@ async def test_the_checked_route_wins_in_fallback_mode(monkeypatch: pytest.Monke
 async def test_a_method_override_param_is_refused(
     monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
-    seen = _api(_serve(monkeypatch, lambda r: httpx.Response(200, json={})))
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
     with pytest.raises(client.WordPressError) as caught:
         await client.request("GET", "/wp/v2/posts/1", params={key: "DELETE"})
     assert caught.value.code == "forbidden_param"
@@ -380,7 +386,7 @@ async def test_a_method_override_param_is_refused(
 async def test_a_method_override_header_is_refused(
     monkeypatch: pytest.MonkeyPatch, header: str
 ) -> None:
-    seen = _api(_serve(monkeypatch, lambda r: httpx.Response(200, json={})))
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
     with pytest.raises(client.WordPressError) as caught:
         await client.request("GET", "/wp/v2/posts/1", headers={header: "DELETE"})
     assert caught.value.code == "forbidden_header"
@@ -448,3 +454,66 @@ def test_url_errors_do_not_echo_userinfo(monkeypatch: pytest.MonkeyPatch) -> Non
     with pytest.raises(client.WordPressError) as caught:
         client.site_url()
     assert "hunter2" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/%2Fwp/v2/users/me/application-passwords",
+        "/%2fwp/v2/users/me/application-passwords",
+        "/%252Fwp/v2/users/me/application-passwords",
+        "/%25252fwp/v2/users/me/application-passwords",
+        "//wp/v2/users/me/application-passwords",
+        "/wp/v2/posts%2F1",
+    ],
+)
+@pytest.mark.asyncio
+async def test_encoded_slashes_and_empty_segments_are_refused(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError):
+        client.safe_path(path)
+    with pytest.raises(client.WordPressError):
+        await client.request("GET", path)
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["rest_route\x00x", "rest.route", "_method\x00", "rest_routeX", "_methodx", "x\x7f", "a\nb"],
+)
+@pytest.mark.asyncio
+async def test_param_names_php_would_misread_are_refused(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("GET", "/wp/v2/posts", params={key: "x"})
+    assert caught.value.code == "forbidden_param"
+    with pytest.raises(client.WordPressError):
+        await client.request(
+            "POST", "/wp/v2/media", files={"file": ("a.png", b"x", "image/png")}, json={key: "x"}
+        )
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "header", ["X_HTTP_Method_Override", "X-Foo", "Host", "Accept", "Content-Disposition\x00"]
+)
+@pytest.mark.asyncio
+async def test_only_allowlisted_headers_pass(monkeypatch: pytest.MonkeyPatch, header: str) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("GET", "/wp/v2/posts", headers={header: "x"})
+    assert caught.value.code == "forbidden_header"
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_allowlisted_headers_pass_in_any_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    await client.request(
+        "POST", "/wp/v2/posts", json={"title": "x"}, headers={"CONTENT-TYPE": "application/json"}
+    )
+    assert _api(seen)[0].headers["Content-Type"] == "application/json"

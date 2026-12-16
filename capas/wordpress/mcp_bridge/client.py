@@ -54,10 +54,11 @@ _REST_ROUTE = "?rest_route="
 #: (`_method`): a caller could use them to steer around `safe_path` or turn a
 #: GET into a DELETE, so the client refuses them in params and form data.
 _FORBIDDEN_FIELDS = ("rest_route", "_method")
-#: Headers WordPress honours to override the verb; refused for the same reason.
-_FORBIDDEN_HEADERS = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
-#: Headers the client sets itself; a caller's copy is dropped.
-_OWN_HEADERS = frozenset({"authorization", "host"})
+#: The only headers a caller may set (compared case-insensitively). Everything
+#: else is refused: CGI maps `_` to `-` in header names, so a denylist of
+#: verb-override headers is easy to slip past, and the client sets
+#: `Authorization` itself.
+_ALLOWED_HEADERS = frozenset({"content-disposition", "content-type"})
 _TAGS = re.compile(r"<[^>]+>")
 
 #: Swapped for an `httpx.MockTransport` by the tests; None means the real network.
@@ -98,15 +99,17 @@ def _is_secret(key: Any) -> bool:
     return any(marker in lowered for marker in _SECRET_KEYS)
 
 
-def _decode(path: str) -> str:
-    """Percent-decode until stable, so a double-encoded path is judged by
-    what it finally means rather than by its first layer."""
+def _layers(path: str) -> list[str]:
+    """Every percent-decoding layer of `path`, the original first, down to the
+    stable form, so a double-encoded path is judged by what it finally means.
+    Raises when it is still changing after five rounds."""
+    layers = [path]
     for _ in range(5):
-        decoded = unquote(path)
-        if decoded == path:
-            break
-        path = decoded
-    return path
+        decoded = unquote(layers[-1])
+        if decoded == layers[-1]:
+            return layers
+        layers.append(decoded)
+    raise _bad_path(path, "The path is percent-encoded too many times")
 
 
 def _bad_path(path: str, why: str) -> WordPressError:
@@ -121,8 +124,13 @@ def safe_path(path: str) -> str:
     below see the same route WordPress will dispatch to."""
     if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
         raise _bad_path(path, "The path must start with a single '/'")
-    decoded = _decode(path)
+    layers = _layers(path)
+    decoded = layers[-1]
+    if any("%2f" in layer.lower() for layer in layers):
+        raise _bad_path(path, "The path may not contain an encoded '/' (%2F)")
     for candidate in (path, decoded):
+        if "//" in candidate:
+            raise _bad_path(path, "The path must not contain empty segments ('//')")
         if ".." in candidate or "://" in candidate or "\\" in candidate:
             raise _bad_path(path, "The path may not contain '..', '://' or '\\'")
         if any(ch in candidate for ch in "?#") or any(ord(ch) < 0x20 for ch in candidate):
@@ -130,7 +138,7 @@ def safe_path(path: str) -> str:
         trimmed = candidate[:-1] if len(candidate) > 1 and candidate.endswith("/") else candidate
         if "." in trimmed.split("/") or posixpath.normpath(trimmed) != trimmed:
             raise _bad_path(path, "The path must not contain '.' segments or empty segments")
-    route = posixpath.normpath(decoded).lower()
+    route = re.sub(r"/{2,}", "/", posixpath.normpath(decoded)).lower()
     if any(rule.search(route) for rule in _BLOCKED):
         raise WordPressError(
             f"The route {path} is blocked: oc8 never manages application passwords or "
@@ -140,10 +148,15 @@ def safe_path(path: str) -> str:
     return path
 
 
-def _php_name(key: Any) -> str:
-    """A request field name roughly as PHP files it into $_GET/$_POST: leading
-    spaces dropped, `.`, space and `[` read as `_`; lowercased to be safe."""
-    name = str(key).lstrip(" ").lower()
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def _php_name(key: str) -> str:
+    """A request field name as PHP files it into $_GET/$_POST: cut at the first
+    NUL, leading spaces dropped, `.`, space and `[` read as `_`; lowercased to
+    be safe."""
+    name = key.split("\x00", 1)[0].lstrip(" ").lower()
     for ch in ". [":
         name = name.replace(ch, "_")
     return name
@@ -151,27 +164,26 @@ def _php_name(key: Any) -> str:
 
 def _check_fields(fields: Mapping[str, Any] | None, where: str) -> None:
     for key in fields or {}:
-        name = _php_name(key)
-        for forbidden in _FORBIDDEN_FIELDS:
-            if name == forbidden or name.startswith(forbidden + "_"):
-                raise WordPressError(
-                    f"The {where} field {key!r} is not allowed: the route comes from the "
-                    "path and the verb from the tool.",
-                    code="forbidden_param",
-                )
+        raw = str(key)
+        name = _php_name(raw)
+        if _has_control(raw) or name.startswith(_FORBIDDEN_FIELDS):
+            raise WordPressError(
+                f"The {where} field {key!r} is not allowed: the route comes from the "
+                "path and the verb from the tool.",
+                code="forbidden_param",
+            )
 
 
 def _check_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
     sent: dict[str, str] = {}
     for key, value in (headers or {}).items():
-        lowered = key.strip().lower()
-        if lowered in _FORBIDDEN_HEADERS:
+        if key.lower() not in _ALLOWED_HEADERS:
             raise WordPressError(
-                f"The header {key!r} is not allowed: the verb comes from the tool.",
+                f"The header {key!r} is not allowed; only Content-Type and "
+                "Content-Disposition may be set.",
                 code="forbidden_header",
             )
-        if lowered not in _OWN_HEADERS:
-            sent[key] = value
+        sent[key] = value
     return sent
 
 
