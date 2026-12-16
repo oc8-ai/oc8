@@ -58,7 +58,21 @@ export function layoutOfStages(draft: EditorDraft): Layout {
   return Object.fromEntries(Object.entries(draft.layout).filter(([id]) => ids.has(id)));
 }
 
-export type RestoreOffer = { draft: EditorDraft; baseSemver: string | null };
+export type RestoreOffer = {
+  draft: EditorDraft;
+  baseSemver: string | null;
+  /** The Copilot draft the kept edit started from. */
+  copilotDraftId?: string;
+};
+
+/** The Copilot draft a restored edit started from, as the editor holds an
+ *  opened one: its publish still names it (`copilotDraftId`), so the
+ *  triggers it waits with are created. What it was made on is not kept. */
+function keptCopilot(kept: RestoreOffer): IncomingDraft | null {
+  return kept.copilotDraftId
+    ? { id: kept.copilotDraftId, draft: kept.draft, baseSemver: null, triggers: [] }
+    : null;
+}
 
 /** A Copilot draft and a kept one: which to open is the person's choice. */
 export type DraftChoice = { kept: RestoreOffer; incoming: IncomingDraft };
@@ -109,15 +123,22 @@ export function useFlowPublish({
   const version = flowId ? nextVersion(base.semver, base.versionCount) : "1.0.0";
 
   // What leaving the page keeps: read by the unload and unmount handlers.
-  const latest = useRef({ dirty, draft, semver: base.semver, held: false });
+  const latest = useRef({
+    dirty,
+    draft,
+    semver: base.semver,
+    held: false,
+    copilotId: undefined as string | undefined,
+  });
   useEffect(() => {
     latest.current = {
       dirty,
       draft,
       semver: base.semver,
       held: offer !== null || choice !== null || !checked,
+      copilotId: copilot?.id,
     };
-  }, [dirty, draft, base.semver, offer, choice, checked]);
+  }, [dirty, draft, base.semver, offer, choice, checked, copilot]);
 
   // A draft kept from before: offered once the editor is open (after
   // mounting: the server never sees this browser's storage). With a Copilot
@@ -149,11 +170,11 @@ export function useFlowPublish({
   useEffect(() => {
     if (!draftKey || !checked || offer || choice) return;
     const timer = setTimeout(() => {
-      if (dirty) writeFlowDraft(draftKey, draft, base.semver);
+      if (dirty) writeFlowDraft(draftKey, draft, base.semver, copilot?.id);
       else clearFlowDraft(draftKey);
     }, LOCAL_DRAFT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [draftKey, checked, offer, choice, dirty, draft, base.semver]);
+  }, [draftKey, checked, offer, choice, dirty, draft, base.semver, copilot]);
 
   // Leaving with unpublished changes: keep them now, and ask the browser to
   // warn. `leaving` lets the editor's own reload through.
@@ -163,7 +184,7 @@ export function useFlowPublish({
       const now = latest.current;
       // Signed out: the drafts are gone and the page is on its way out.
       if (!now.dirty || leaving.current || flowDraftsHeld()) return;
-      if (draftKey && !now.held) writeFlowDraft(draftKey, now.draft, now.semver);
+      if (draftKey && !now.held) writeFlowDraft(draftKey, now.draft, now.semver, now.copilotId);
       event.preventDefault();
       // Older browsers show the warning only with a return value.
       event.returnValue = "";
@@ -174,7 +195,8 @@ export function useFlowPublish({
   useEffect(
     () => () => {
       const now = latest.current;
-      if (draftKey && now.dirty && !now.held) writeFlowDraft(draftKey, now.draft, now.semver);
+      if (draftKey && now.dirty && !now.held)
+        writeFlowDraft(draftKey, now.draft, now.semver, now.copilotId);
     },
     [draftKey],
   );
@@ -182,6 +204,7 @@ export function useFlowPublish({
   const restoreKept = useCallback(() => {
     if (!offer) return;
     restore(offer.draft);
+    setCopilot(keptCopilot(offer));
     setOffer(null);
   }, [offer, restore]);
 
@@ -202,6 +225,7 @@ export function useFlowPublish({
   const chooseKept = useCallback(() => {
     if (!choice) return;
     restore(choice.kept.draft);
+    setCopilot(keptCopilot(choice.kept));
     setChoice(null);
   }, [choice, restore]);
 
@@ -255,7 +279,7 @@ export function useFlowPublish({
       } catch (error) {
         if (isVersionTaken(error) && flowId && !asNew) {
           // Keep this edit at once (another tab's publish may have cleared it).
-          if (draftKey) writeFlowDraft(draftKey, draft, base.semver);
+          if (draftKey) writeFlowDraft(draftKey, draft, base.semver, copilot?.id);
           if (!(await unchanged())) {
             // Someone published meanwhile: say how to see theirs.
             setCollision(true);

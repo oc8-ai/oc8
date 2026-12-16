@@ -19,6 +19,10 @@ export interface StoredFlowDraft {
   draft: Omit<EditorDraft, "layout">;
   layout: Layout;
   baseSemver: string | null;
+  /** The Copilot draft the edit started from (absent in drafts kept before
+   *  it was recorded): a restored edit still publishes with it, so the
+   *  triggers that draft waits with are created. */
+  copilotDraftId?: string;
 }
 
 const FNV_OFFSET = 0xcbf29ce484222325n;
@@ -57,6 +61,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 function isStored(v: unknown): v is StoredFlowDraft {
   if (!isObject(v) || v.schema !== FLOW_DRAFT_SCHEMA) return false;
   if (v.baseSemver !== null && typeof v.baseSemver !== "string") return false;
+  if (v.copilotDraftId !== undefined && typeof v.copilotDraftId !== "string") return false;
   if (!isObject(v.layout) || !isObject(v.draft)) return false;
   const d = v.draft;
   return (
@@ -81,7 +86,7 @@ function isStored(v: unknown): v is StoredFlowDraft {
  *  fresh key, since keys are only unique within one page load. */
 export function readFlowDraft(
   key: string,
-): { draft: EditorDraft; baseSemver: string | null } | null {
+): { draft: EditorDraft; baseSemver: string | null; copilotDraftId?: string } | null {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
@@ -108,17 +113,30 @@ export function readFlowDraft(
         layout: stored.layout,
       },
       baseSemver: stored.baseSemver,
+      ...(stored.copilotDraftId ? { copilotDraftId: stored.copilotDraftId } : {}),
     };
   } catch {
     return null; // blocked storage: nothing to restore
   }
 }
 
-/** Keep `draft` under `key`; nothing once signed out (see `flowDraftsHeld`). */
-export function writeFlowDraft(key: string, draft: EditorDraft, baseSemver: string | null): void {
+/** Keep `draft` under `key`, with the Copilot draft it started from, if
+ *  any; nothing once signed out (see `flowDraftsHeld`). */
+export function writeFlowDraft(
+  key: string,
+  draft: EditorDraft,
+  baseSemver: string | null,
+  copilotDraftId?: string | null,
+): void {
   if (flowDraftsHeld()) return;
   const { layout, ...rest } = draft;
-  const stored: StoredFlowDraft = { schema: FLOW_DRAFT_SCHEMA, draft: rest, layout, baseSemver };
+  const stored: StoredFlowDraft = {
+    schema: FLOW_DRAFT_SCHEMA,
+    draft: rest,
+    layout,
+    baseSemver,
+    ...(copilotDraftId ? { copilotDraftId } : {}),
+  };
   try {
     window.localStorage.setItem(key, JSON.stringify(stored));
   } catch {
