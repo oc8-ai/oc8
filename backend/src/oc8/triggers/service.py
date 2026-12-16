@@ -650,6 +650,19 @@ async def _flow_live_refusal(db: AsyncSession, flow_id: uuid.UUID) -> str | None
     return None
 
 
+async def _start_refusal_text(db: AsyncSession, trigger: Trigger) -> str | None:
+    """Why a fire of the trigger would start nothing now, the way a fire
+    judges it (`collab.flow_triggers.start_refusal`: the listener still part
+    of the flow, the creator still able to start its published version),
+    readable; None when it would start."""
+    from oc8.collab.flow_triggers import pause_why, start_refusal
+
+    reason = await start_refusal(db, trigger)
+    if reason is None:
+        return None
+    return pause_why(reason) or f"the flow cannot start now ({reason})"
+
+
 async def flow_creator_refusal(db: AsyncSession, member_id: uuid.UUID | None) -> str | None:
     """Why `member_id` cannot be the member a flow's trigger starts it as;
     None when they can. A fire starts the flow with the creator's assigned
@@ -1028,6 +1041,7 @@ async def update_trigger(
             refusal = (
                 await _flow_live_refusal(db, trigger.flow_id)
                 or await flow_creator_refusal(db, trigger.created_by_member_id)
+                or await _start_refusal_text(db, trigger)
                 or await finished_trigger_refusal(db, trigger)
             )
             if refusal is not None:
@@ -1041,6 +1055,9 @@ async def update_trigger(
                 from oc8.events.sources import reset_cursor
 
                 await reset_cursor(db, trigger)
+        elif not enabled and trigger.enabled and trigger.flow_id is not None:
+            # A person switched it off: an older skip says nothing any more.
+            trigger.last_skip_reason = None
         trigger.enabled = enabled
     if trigger.kind == "cron" and (cron_expression is not None or timezone):
         expression = cron_expression if cron_expression is not None else trigger.cron_expression
