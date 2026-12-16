@@ -386,7 +386,7 @@ function announceCopilotTriggers(
       ),
       {
         description: missed
-          .map((tr) => `${tr.name ?? `#${tr.index + 1}`}: ${tr.reason ?? ""}`)
+          .map((tr) => `${tr.name ?? `#${tr.index + 1}`}: ${tr.reason ?? tr.message ?? ""}`)
           .join("; "),
       },
     );

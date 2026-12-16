@@ -356,3 +356,91 @@ async def test_a_new_listening_agent_resolves_on_publish(app_session: AppSession
         (trigger,) = await _triggers(db, flow.id)
         assert trigger.agent_id == sorter.id and not trigger.enabled
         assert trigger.event_config == {"startData": {"map": {"betreff": "$.event.subject"}}}
+
+
+async def _waiting_draft(
+    db: AsyncSession, office: BuilderOffice, *, edit_of: m.Flow | None = None
+) -> tuple[uuid.UUID, dict[str, Any]]:
+    """An applied solution whose draft waits with one cron trigger: a new
+    flow, or (`edit_of`) an edit whose listener-free trigger still waits
+    because its flow is not published."""
+    rater = await _existing_agent(db, office, f"Bewerter {uuid.uuid4().hex[:4]}")
+    spec = _spec(office, _agent_stage("rate", str(rater.id)))
+    flow_part: dict[str, Any] = {"spec": spec, "triggers": [CRON]}
+    if edit_of is not None:
+        flow_part["flowId"] = str(edit_of.id)
+    proposal = await _propose(db, office, {"summary": "B", "flow": flow_part})
+    await _apply(db, office, proposal.id)
+    draft = flow_draft(proposal)
+    assert draft is not None and len(draft["triggers"]) == 1
+    return proposal.id, spec
+
+
+async def test_a_draft_creates_triggers_only_for_its_owner(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _admin_role(db, office)
+        proposal_id, spec = await _waiting_draft(db, office)
+        flow = await _published_flow(db, office, spec)
+        created = await create_draft_triggers(
+            db,
+            principal=_principal(office, office.lead, "org_admin"),
+            member=await _member(db, office.lead),
+            proposal_id=proposal_id,
+            flow=flow,
+            now=NOW,
+        )
+        assert created == []
+        assert await _triggers(db, flow.id) == []
+
+
+async def test_an_expired_draft_creates_no_trigger_and_says_why(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _admin_role(db, office)
+        proposal_id, spec = await _waiting_draft(db, office)
+        flow = await _published_flow(db, office, spec)
+        created = await create_draft_triggers(
+            db,
+            principal=_principal(office, office.admin, "org_admin"),
+            member=await _member(db, office.admin),
+            proposal_id=proposal_id,
+            flow=flow,
+            now=NOW + dt.timedelta(days=8),
+        )
+        assert [t["status"] for t in created] == ["skipped"]
+        assert "expired" in created[0]["reason"]
+        assert await _triggers(db, flow.id) == []
+
+
+async def test_an_edit_draft_published_onto_another_flow_creates_no_trigger(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _admin_role(db, office)
+        # Flow A, not published yet: the edit's trigger waits for its publish.
+        flow_a = m.Flow(tenant_id=tenant, name=f"a-{uuid.uuid4().hex[:6]}")
+        db.add(flow_a)
+        await db.flush()
+        proposal_id, spec = await _waiting_draft(db, office, edit_of=flow_a)
+        flow_b = await _published_flow(db, office, {**spec, "id": f"b-{uuid.uuid4().hex[:6]}"})
+        created = await create_draft_triggers(
+            db,
+            principal=_principal(office, office.admin, "org_admin"),
+            member=await _member(db, office.admin),
+            proposal_id=proposal_id,
+            flow=flow_b,
+            now=NOW,
+        )
+        assert [t["status"] for t in created] == ["skipped"]
+        assert "another flow" in created[0]["reason"]
+        assert await _triggers(db, flow_b.id) == []
+        assert await _triggers(db, flow_a.id) == []

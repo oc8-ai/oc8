@@ -479,10 +479,18 @@ async def create_draft_triggers(
     if not isinstance(draft, dict) or not draft.get(TRIGGERS_KEY):
         return []
     expires_at = flow_draft_expires_at(proposal)
+    why_not: str | None = None
     if expires_at is not None and expires_at <= now:
-        return []
-    if draft.get("flowId") not in (None, str(flow.id)):
-        return []
+        why_not = "the Copilot draft expired; add the trigger under Starts"
+    elif draft.get("flowId") not in (None, str(flow.id)):
+        why_not = "the Copilot draft was made for another flow"
+    if why_not is not None:
+        # Nothing is created; the editor says why.
+        return [
+            _entry(int(t.get("index", i)), t, SKIPPED, reason=why_not)
+            for i, t in enumerate(draft[TRIGGERS_KEY])
+            if isinstance(t, dict)
+        ]
     needs = missing_permissions(
         await authority_for_member(db, member, token_role=principal.role or None)
     )

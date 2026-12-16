@@ -3276,6 +3276,7 @@ export interface FlowVersionDTO {
     name: string | null;
     status: string | null;
     reason: string | null;
+    message?: string | null;
   }[];
 }
 
