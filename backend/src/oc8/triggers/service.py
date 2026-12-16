@@ -724,6 +724,9 @@ class FlowTriggerPlan:
     polled: bool
     agent_id: uuid.UUID | None
     acts_for_creator: bool
+    #: Its settings are not enough to listen with yet (`incomplete_off`):
+    #: `config` is what they come to as far as they go.
+    incomplete: bool = False
 
 
 async def plan_flow_trigger(
@@ -742,11 +745,15 @@ async def plan_flow_trigger(
     acts_for_creator: bool = False,
     jitter_seconds: int = 60,
     listeners: Collection[uuid.UUID] | None = None,
+    incomplete_off: bool = False,
 ) -> FlowTriggerPlan:
     """The kind's own checks of a flow's trigger (`create_flow_trigger`'s),
     raising `InvalidTriggerConfig`. `listeners` are the agents a capa's event
     may listen through; None reads them from the flow's published version.
-    The Copilot passes the agents of the spec it proposes (`copilot.solutions`)."""
+    The Copilot passes the agents of the spec it proposes (`copilot.solutions`).
+    `incomplete_off`: settings not enough to listen with yet are planned as
+    far as they go (`incomplete`), as `create_trigger(incomplete_off=True)`
+    takes them, instead of refused."""
     from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
     from oc8.modelrouter.subscription_guard import spec_agent_ids
     from oc8.models.flow import Flow, FlowVersion
@@ -756,6 +763,7 @@ async def plan_flow_trigger(
     next_run_at = None
     target: LoginTarget | None = None
     polled = False
+    incomplete = False
     if kind == "cron":
         if cron_expression is None:
             raise InvalidTriggerConfig("cron_expression is required for kind='cron'")
@@ -815,9 +823,18 @@ async def plan_flow_trigger(
             polled = spec is not None
             if spec is not None:
                 assert target is not None  # _check_polled_target
-                config = await _event_config(
-                    db, spec, agent_id=agent_id, target=target, given=capa_settings(event_config)
-                )
+                try:
+                    config = await _event_config(
+                        db,
+                        spec,
+                        agent_id=agent_id,
+                        target=target,
+                        given=capa_settings(event_config),
+                    )
+                except IncompleteTriggerSettings as exc:
+                    if not incomplete_off:
+                        raise
+                    config, incomplete = exc.config, True
             elif capa_settings(event_config):
                 raise InvalidTriggerConfig("only a polled event takes settings")
     elif kind != "webhook":
@@ -834,6 +851,7 @@ async def plan_flow_trigger(
         polled=polled,
         agent_id=agent_id,
         acts_for_creator=acts_for_creator and kind == "event" and agent_id is not None,
+        incomplete=incomplete,
     )
 
 
@@ -1034,7 +1052,9 @@ async def _move_listener(
     published flow runs, with a login for the capa that the trigger may
     listen on), with the settings `event_config` or, None, its own. A named
     `target` must be that login. A polled one listens from a fresh
-    baseline."""
+    baseline. Settings not enough for the new listener yet move with it as
+    far as they go, and the trigger is switched off until they are complete
+    (`SETTINGS_INCOMPLETE`), as an agent's trigger created with them is."""
     from oc8.collab.flow_triggers import LISTENER_NOT_IN_FLOW
     from oc8.events.sources import EVENT_TARGET_CHANGED, reset_cursor
 
@@ -1052,6 +1072,7 @@ async def _move_listener(
             event_config if event_config is not None else trigger.event_config
         ),
         acts_for_creator=trigger.acts_for_creator,
+        incomplete_off=True,
     )
     if target is not None and target != plan.target:
         raise InvalidTriggerConfig(
@@ -1067,6 +1088,9 @@ async def _move_listener(
     if trigger.last_skip_reason in (EVENT_TARGET_CHANGED, LISTENER_NOT_IN_FLOW):
         # What it was paused for was the old listener's.
         trigger.last_skip_reason = None
+    if plan.incomplete:
+        trigger.enabled = False
+        trigger.last_skip_reason = SETTINGS_INCOMPLETE
     await db.flush()
     if plan.polled:
         await reset_cursor(db, trigger)

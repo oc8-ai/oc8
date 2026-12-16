@@ -1410,3 +1410,36 @@ async def test_the_login_a_capa_trigger_listens_on_is_shown_only_to_who_may_chan
     assert reader["eventTargetCredentialId"] is None
     assert reader["eventTargetOauthConnectionId"] is None
 
+
+async def test_a_listener_its_settings_are_not_enough_for_takes_it_switched_off(
+    app_session: AppSessionFactory,
+) -> None:
+    """As an agent's trigger created with incomplete settings: the listener
+    moves, the trigger is switched off until they are complete, no 422."""
+    from oc8.events.sources import register_poller
+    from oc8.triggers.service import SETTINGS_INCOMPLETE
+    from tests.events.polled import CREDENTIAL_TYPE
+
+    world, flow_id, polled, second = await _two_listeners(app_session)
+    async with _http() as client:
+        made = await _capa_trigger(
+            client, world, flow_id, polled, eventConfig={"folder": "Archive"}
+        )
+        # The capa now judges these settings as watching nothing.
+        register_poller(
+            polled.source,
+            polled.event_type,
+            FakePoller(lambda *_a: (_ for _ in ()).throw(AssertionError("no poll"))),
+            credential_type=CREDENTIAL_TYPE,
+            check=lambda config: "pick a folder" if config.get("folder") == "Archive" else None,
+        )
+        moved = await client.patch(
+            f"/api/v1/flow-triggers/{made['id']}",
+            json={"agentId": str(second)},
+            headers=_h(world, "root"),
+        )
+    assert moved.status_code == 200, moved.text
+    body = moved.json()
+    assert body["listeningAgentId"] == str(second)
+    assert body["enabled"] is False and body["lastSkipReason"] == SETTINGS_INCOMPLETE
+    assert body["eventConfig"] == {"folder": "Archive"}
