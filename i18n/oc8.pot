@@ -4157,6 +4157,9 @@ msgstr ""
 msgid "Generating…"
 msgstr ""
 
+msgid "Get a URL with New URL"
+msgstr ""
+
 msgid "Get codes by email"
 msgstr ""
 
