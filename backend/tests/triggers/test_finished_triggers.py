@@ -323,6 +323,26 @@ async def test_without_a_result_the_payload_names_the_run_and_its_text(
     }
 
 
+async def test_a_restricted_run_hands_on_no_result_and_no_text(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    run = await _agent_run(
+        app_session,
+        agent,
+        result={"salary": 90000},
+        output="The salary is 90000.",
+        contains_restricted=True,
+    )
+    [started] = await _started(app_session, trigger)
+    assert started.context["event"] == {
+        "run_id": str(run.id),
+        "agent_id": str(agent.id),
+        "state": "completed",
+        "restricted": True,
+    }
+
+
 async def test_the_outcome_filter(app_session: AppSessionFactory) -> None:
     agent, _member, _target, _source, trigger = await _setup(app_session, outcome="failed")
     await _agent_run(app_session, agent, output="fine")

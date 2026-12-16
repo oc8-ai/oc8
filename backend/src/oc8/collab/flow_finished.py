@@ -10,7 +10,9 @@ Two core events a flow's trigger may listen on (`kind='event'`,
   flow stage: a flow that runs the agent it listens to would otherwise start
   itself again through its own stage run. The event is the run's structured
   result when it has one, else `{run_id, agent_id, state, text}` with the
-  answer (or the error) cut at `TEXT_LIMIT` characters.
+  answer (or the error) cut at `TEXT_LIMIT` characters. A run that touched
+  restricted material (`contains_restricted` in its context) hands on no
+  result and no text: only `{run_id, agent_id, state, restricted: true}`.
 * `flow_run.finished` -- a run of `event_config["source_flow_id"]` ended on
   its own (`completed`, `failed`, `rejected`; a cancel never fires). `status`
   filters it, `condition` (a stage condition's form, `$.path op literal`,
@@ -250,6 +252,11 @@ async def creator_sees_source(db: AsyncSession, trigger: m.Trigger, member: m.Or
 # ------------------------------------------------------------------ endings
 
 
+#: The run-context flag the router and executor set once a run has read
+#: restricted material.
+RESTRICTED_KEY: Final = "contains_restricted"
+
+
 @dataclass(frozen=True)
 class Finished:
     """One run's ending, as its triggers see it."""
@@ -310,7 +317,16 @@ def agent_run_finished(run: m.AgentRun) -> Finished | None:
     ctx = run.context or {}
     result = ctx.get("result")
     payload: dict[str, Any]
-    if (
+    if ctx.get(RESTRICTED_KEY):
+        # A run that read restricted material hands none of it on: a flow's
+        # stages may run on any model, and its creator may lack the reach.
+        payload = {
+            "run_id": str(run.id),
+            "agent_id": str(run.agent_id),
+            "state": outcome,
+            "restricted": True,
+        }
+    elif (
         outcome == "completed"
         and isinstance(result, dict)
         and _encoded_size(result) <= RESULT_LIMIT
