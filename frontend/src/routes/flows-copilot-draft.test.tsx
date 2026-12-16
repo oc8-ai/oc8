@@ -456,6 +456,42 @@ describe("a Copilot flow draft in the editor", () => {
     expect(Object.keys(body.layout).sort()).toEqual(["draft", "finance", "legal"]);
   });
 
+  it("publishes a new flow's draft with the triggers it waits with, switched off", async () => {
+    drafts.dt = {
+      id: "dt",
+      spec: newSpec,
+      triggers: [{ index: 0, kind: "cron", name: "Morgens", status: "on_publish" }],
+    };
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v1",
+      flowId: "f9",
+      name: "quote",
+      semver: "1.0.0",
+      copilotTriggers: [{ index: 0, kind: "cron", name: "Morgens", status: "created" }],
+    });
+    const { NewFlowPage } = await import("./flows.new");
+    render(<NewFlowPage draftId="dt" />, { wrapper });
+    await screen.findByTestId("graph-stage-review");
+    expect(
+      screen.getByText(
+        "Publishing creates 1 trigger from the Copilot, switched off: Morgens. Switch it on under Starts afterwards.",
+      ),
+    ).toBeTruthy();
+    const publish = screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    fireEvent.click(publish);
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = vi.mocked(api.post).mock.calls[0][1] as { copilotDraftId?: string };
+    expect(body.copilotDraftId).toBe("dt");
+    const { toast } = await import("sonner");
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "1 trigger created, switched off",
+        expect.objectContaining({ description: "Switch it on under Starts." }),
+      ),
+    );
+  });
+
   it("keeps an opened draft when someone else published meanwhile", async () => {
     drafts.d2 = { id: "d2", spec: editSpec, flowId: "f1", baseSemver: "1.0.0" };
     const { EditFlowPage } = await import("./flows.$flowId.edit");

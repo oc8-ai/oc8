@@ -356,7 +356,7 @@ export function SolutionCard({
                 );
               })}
             </ul>
-            {card.status === "draft" && (
+            {card?.status === "draft" && (
               <p className="text-muted-foreground">
                 {t(
                   "Will be created switched off; switch them on in the editor after publishing.",

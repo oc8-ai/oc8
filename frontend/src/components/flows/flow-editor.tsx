@@ -582,6 +582,23 @@ export function FlowEditor({
  *  Copilot draft not opened or made on an older version, a collision with
  *  someone else's publish, and a refusal: compact strips under the toolbar,
  *  above the canvas. */
+/** The Copilot draft's triggers its publish creates, switched off. */
+function copilotTriggersNote(
+  triggers: { index: number; name: string | null }[],
+  t: ReturnType<typeof useT>,
+): string {
+  const names = triggers.map((tr) => tr.name ?? `#${tr.index + 1}`).join(", ");
+  return triggers.length === 1
+    ? t(
+        `Publishing creates 1 trigger from the Copilot, switched off: ${names}. Switch it on under Starts afterwards.`,
+        `Beim Veröffentlichen wird 1 Auslöser des Copilots ausgeschaltet angelegt: ${names}. Schalte ihn danach unter „Startet durch“ ein.`,
+      )
+    : t(
+        `Publishing creates ${triggers.length} triggers from the Copilot, switched off: ${names}. Switch them on under Starts afterwards.`,
+        `Beim Veröffentlichen werden ${triggers.length} Auslöser des Copilots ausgeschaltet angelegt: ${names}. Schalte sie danach unter „Startet durch“ ein.`,
+      );
+}
+
 function Notices({
   pub,
   notice,
@@ -590,7 +607,16 @@ function Notices({
   notice: string | null;
 }) {
   const t = useT();
-  if (!pub.offer && !pub.choice && !pub.copilotStale && !notice && !pub.collision && !pub.refusal)
+  const waiting = pub.copilotTriggers;
+  if (
+    !pub.offer &&
+    !pub.choice &&
+    !pub.copilotStale &&
+    !notice &&
+    !pub.collision &&
+    !pub.refusal &&
+    !waiting.length
+  )
     return null;
   // They wrap rather than cut off: a warning must be read whole.
   const STRIP =
@@ -684,6 +710,11 @@ function Notices({
       {notice && (
         <p role="status" className={cn(STRIP, "border-border bg-panel text-muted-foreground")}>
           {notice}
+        </p>
+      )}
+      {waiting.length > 0 && (
+        <p role="status" className={cn(STRIP, "border-border bg-panel text-muted-foreground")}>
+          {copilotTriggersNote(waiting, t)}
         </p>
       )}
       {pub.collision && (

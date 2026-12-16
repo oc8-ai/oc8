@@ -19,7 +19,7 @@ import type { EditorDraft } from "@/components/flows/use-flow-editor";
 import { api, ApiError } from "@/lib/api";
 import { flowDraftsHeld } from "@/lib/flow-draft-storage";
 import { describeFlowRefusal, type FlowRefusal } from "@/lib/flows";
-import { usePublishFlow, type FlowListDTO } from "@/lib/hooks";
+import { usePublishFlow, type FlowListDTO, type FlowVersionDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
 /** How long the draft waits after an edit before it is kept locally. */
@@ -247,6 +247,7 @@ export function useFlowPublish({
           spec: buildFlowSpec({ ...draft, id }, semver),
           layout,
           flowId: onto,
+          copilotDraftId: copilot?.id,
         });
       let created;
       try {
@@ -296,6 +297,7 @@ export function useFlowPublish({
         t(`Published version ${done.semver}`, `Version ${done.semver} veröffentlicht`),
         { description: done.name },
       );
+      announceCopilotTriggers(done.copilotTriggers ?? [], t);
       if (draftKey) clearFlowDraft(draftKey);
       latest.current = { ...latest.current, dirty: false };
       setLoaded(draft);
@@ -311,7 +313,19 @@ export function useFlowPublish({
         onPublished?.(done.flowId);
       }
     },
-    [draft, version, publish, t, draftKey, flowId, onPublished, base.semver, agentName, unchanged],
+    [
+      draft,
+      version,
+      publish,
+      t,
+      draftKey,
+      flowId,
+      onPublished,
+      base.semver,
+      agentName,
+      unchanged,
+      copilot,
+    ],
   );
 
   const reload = useCallback(() => {
@@ -336,5 +350,45 @@ export function useFlowPublish({
     chooseCopilot,
     chooseKept,
     copilotStale,
+    /** The triggers the opened Copilot draft's publish creates. */
+    copilotTriggers: copilot?.triggers ?? [],
   };
+}
+
+/** What a publish did with the Copilot draft's triggers. */
+function announceCopilotTriggers(
+  triggers: NonNullable<FlowVersionDTO["copilotTriggers"]>,
+  t: ReturnType<typeof useT>,
+) {
+  const created = triggers.filter((tr) => tr.status === "created").length;
+  if (created > 0) {
+    toast.success(
+      created === 1
+        ? t("1 trigger created, switched off", "1 Auslöser angelegt, ausgeschaltet")
+        : t(
+            `${created} triggers created, switched off`,
+            `${created} Auslöser angelegt, ausgeschaltet`,
+          ),
+      {
+        description:
+          created === 1
+            ? t("Switch it on under Starts.", "Schalte ihn unter „Startet durch“ ein.")
+            : t("Switch them on under Starts.", "Schalte sie unter „Startet durch“ ein."),
+      },
+    );
+  }
+  const missed = triggers.filter((tr) => tr.status !== "created");
+  if (missed.length > 0) {
+    toast.warning(
+      t(
+        `${missed.length} trigger(s) could not be created`,
+        `${missed.length} Auslöser konnten nicht angelegt werden`,
+      ),
+      {
+        description: missed
+          .map((tr) => `${tr.name ?? `#${tr.index + 1}`}: ${tr.reason ?? ""}`)
+          .join("; "),
+      },
+    );
+  }
 }

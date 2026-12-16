@@ -11,7 +11,7 @@ import type { Layout, Point } from "@/components/flows/flow-graph";
 import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { ApiError } from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import { useFlowDraft } from "@/lib/solution-api";
+import { useFlowDraft, type SolutionFlowTriggerDTO } from "@/lib/solution-api";
 
 /** The editor routes' search: `?draft=<id>`, a Copilot flow draft to open
  *  (`GET /copilot/flow-drafts/{id}`). */
@@ -28,6 +28,11 @@ export function validateFlowEditorSearch(search: Record<string, unknown>): FlowE
 export interface IncomingDraft {
   draft: EditorDraft;
   baseSemver: string | null;
+  /** The Copilot draft's id: its first publish creates the triggers it
+   *  waits with (`copilotDraftId`). */
+  id?: string;
+  /** Those triggers, created switched off on publish. */
+  triggers?: SolutionFlowTriggerDTO[];
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -105,7 +110,15 @@ export function useCopilotFlowDraft({
     [read, pinnedId],
   );
   const incoming = useMemo<IncomingDraft | null>(
-    () => (draft && data ? { draft, baseSemver: data.baseSemver ?? null } : null),
+    () =>
+      draft && data
+        ? {
+            draft,
+            baseSemver: data.baseSemver ?? null,
+            id: data.id,
+            triggers: Array.isArray(data.triggers) ? data.triggers : [],
+          }
+        : null,
     [draft, data],
   );
 

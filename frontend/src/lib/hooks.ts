@@ -3270,6 +3270,13 @@ export interface FlowVersionDTO {
   flowId: string;
   name: string;
   semver: string;
+  /** The Copilot draft's triggers this publish created, switched off. */
+  copilotTriggers?: {
+    index: number;
+    name: string | null;
+    status: string | null;
+    reason: string | null;
+  }[];
 }
 
 /** Publish a flow version, with where its stages sit. The flows list is
@@ -3281,9 +3288,13 @@ export function usePublishFlow() {
       spec,
       layout,
       flowId,
+      copilotDraftId,
     }: {
       spec: Record<string, unknown>;
       layout?: FlowLayout;
+      /** The Copilot draft this publishes: its first publish creates the
+       *  triggers it waits with, switched off. */
+      copilotDraftId?: string;
       /** The flow a new version goes onto. A flow is not always named after
        *  its spec id (seeded and plugin flows carry a display name), so
        *  without it the server would make another flow named after the id. */
@@ -3293,6 +3304,7 @@ export function usePublishFlow() {
         spec,
         ...(layout ? { layout } : {}),
         ...(flowId ? { flowId } : {}),
+        ...(copilotDraftId ? { copilotDraftId } : {}),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["flows"] }),
   });
