@@ -19,14 +19,27 @@ from .tools.admin import CALL_HANDLERS as ADMIN_HANDLERS
 from .tools.admin import TOOLS as ADMIN_TOOLS
 from .tools.content import CALL_HANDLERS as CONTENT_HANDLERS
 from .tools.content import TOOLS as CONTENT_TOOLS
+from .tools.generic import CALL_HANDLERS as GENERIC_HANDLERS
+from .tools.generic import TOOLS as GENERIC_TOOLS
 from .tools.media import CALL_HANDLERS as MEDIA_HANDLERS
 from .tools.media import TOOLS as MEDIA_TOOLS
 from .tools.site import CALL_HANDLERS as SITE_HANDLERS
 from .tools.site import TOOLS as SITE_TOOLS
 
-# Later task modules (generic) join this merge in that order.
-ALL_TOOLS: list[types.Tool] = [*SITE_TOOLS, *CONTENT_TOOLS, *MEDIA_TOOLS, *ADMIN_TOOLS]
-ALL_HANDLERS = {**SITE_HANDLERS, **CONTENT_HANDLERS, **MEDIA_HANDLERS, **ADMIN_HANDLERS}
+ALL_TOOLS: list[types.Tool] = [
+    *SITE_TOOLS,
+    *CONTENT_TOOLS,
+    *MEDIA_TOOLS,
+    *ADMIN_TOOLS,
+    *GENERIC_TOOLS,
+]
+ALL_HANDLERS = {
+    **SITE_HANDLERS,
+    **CONTENT_HANDLERS,
+    **MEDIA_HANDLERS,
+    **ADMIN_HANDLERS,
+    **GENERIC_HANDLERS,
+}
 
 
 async def _on_list_tools(

@@ -83,6 +83,8 @@ class Page:
     data: Any
     total: int | None
     total_pages: int | None
+    #: The HTTP status of the answer; None when the page was not built from one.
+    status: int | None = None
 
 
 def redact(value: Any) -> Any:
@@ -365,6 +367,7 @@ async def request(
         data=redact(data),
         total=_int_header(response, "X-WP-Total"),
         total_pages=_int_header(response, "X-WP-TotalPages"),
+        status=response.status_code,
     )
 
 
