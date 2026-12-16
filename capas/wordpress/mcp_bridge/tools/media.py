@@ -11,9 +11,8 @@ from typing import Any
 from mcp.types import Tool
 
 from .. import client, shaping
-from .content import _PAGING, _listing, _paging, _post_id, _schema
+from ._common import _PAGING, _listing, _paging, _record_id, _schema
 
-_REST_BASE = re.compile(r"^[a-z0-9_-]+$")
 MAX_FILE_BYTES = 25 * 1024 * 1024
 _FORBIDDEN_MIME = ("multipart/", "application/x-www-form-urlencoded")
 #: the moderation actions and the comment status each one sets
@@ -69,7 +68,14 @@ def _file_argument(value: Any) -> tuple[str, bytes, str]:
             f"{MAX_FILE_BYTES // (1024 * 1024)} MB is uploaded.",
             code="bad_file",
         )
-    mime = str(value.get("mime_type") or "application/octet-stream").strip()[:100]
+    mime = re.sub(r"[\x00-\x1f\x7f]", "", str(value.get("mime_type") or "")).strip()[:100]
+    if not mime:
+        if value.get("mime_type"):
+            raise client.WordPressError(
+                "The file's mime type is empty once control characters are removed.",
+                code="bad_mime",
+            )
+        mime = "application/octet-stream"
     if mime.lower().startswith(_FORBIDDEN_MIME):
         raise client.WordPressError(
             f"The file's mime type {mime!r} cannot be uploaded as media.",
@@ -115,12 +121,21 @@ async def wordpress_upload_media(args: Mapping[str, Any]) -> dict[str, Any]:
     created = page.data if isinstance(page.data, Mapping) else {}
     body = {k: args[k] for k in ("title", "alt_text", "caption") if args.get(k) is not None}
     if body and created.get("id") is not None:
-        page = await client.request("POST", f"/wp/v2/media/{created['id']}", json=body)
+        try:
+            page = await client.request("POST", f"/wp/v2/media/{created['id']}", json=body)
+        except client.WordPressError as exc:
+            raise client.WordPressError(
+                f"The file was uploaded as media id {created['id']}, but setting its title, "
+                f"alt text or caption failed: {exc} Do not upload again; set them with "
+                f"wordpress_update_media on id {created['id']}.",
+                code=exc.code,
+                status=exc.status,
+            ) from exc
     return _shape(page.data)
 
 
 async def wordpress_update_media(args: Mapping[str, Any]) -> dict[str, Any]:
-    media_id = _post_id(args)
+    media_id = _record_id(args)
     body = {
         k: args[k]
         for k in ("title", "alt_text", "caption", "description")
@@ -133,7 +148,7 @@ async def wordpress_update_media(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_delete_media(args: Mapping[str, Any]) -> dict[str, Any]:
-    media_id = _post_id(args)
+    media_id = _record_id(args)
     page = await client.request("DELETE", f"/wp/v2/media/{media_id}", params={"force": "true"})
     return {"deleted": True, "media": _shape(page.data)}
 
@@ -142,7 +157,7 @@ async def wordpress_delete_media(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_list_comments(args: Mapping[str, Any]) -> dict[str, Any]:
-    params: dict[str, Any] = {"context": "edit", **_paging(args)}
+    params: dict[str, Any] = {"context": "view", **_paging(args)}
     for name in ("post", "status", "search"):
         if args.get(name) is not None:
             params[name] = args[name]
@@ -151,7 +166,7 @@ async def wordpress_list_comments(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_moderate_comment(args: Mapping[str, Any]) -> dict[str, Any]:
-    comment_id = _post_id(args)
+    comment_id = _record_id(args)
     action = args.get("action")
     if action not in _ACTIONS:
         raise client.WordPressError(
@@ -165,7 +180,7 @@ async def wordpress_moderate_comment(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_reply_comment(args: Mapping[str, Any]) -> dict[str, Any]:
-    comment_id = _post_id(args)
+    comment_id = _record_id(args)
     content = args.get("content")
     if not isinstance(content, str) or not content.strip():
         raise client.WordPressError("content must be a non-empty string.", code="no_content")
@@ -184,7 +199,7 @@ async def wordpress_reply_comment(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_delete_comment(args: Mapping[str, Any]) -> dict[str, Any]:
-    comment_id = _post_id(args)
+    comment_id = _record_id(args)
     force = bool(args.get("force", False))
     page = await client.request(
         "DELETE",
@@ -219,7 +234,7 @@ async def wordpress_create_term(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_update_term(args: Mapping[str, Any]) -> dict[str, Any]:
-    taxonomy, term_id = await _taxonomy(args), _post_id(args)
+    taxonomy, term_id = await _taxonomy(args), _record_id(args)
     body = _term_body(args)
     if not body:
         raise client.WordPressError("Nothing to update: pass at least one field.", code="no_fields")
@@ -228,7 +243,7 @@ async def wordpress_update_term(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_delete_term(args: Mapping[str, Any]) -> dict[str, Any]:
-    taxonomy, term_id = await _taxonomy(args), _post_id(args)
+    taxonomy, term_id = await _taxonomy(args), _record_id(args)
     page = await client.request("DELETE", f"/wp/v2/{taxonomy}/{term_id}", params={"force": "true"})
     return {"deleted": True, "term": _shape(page.data)}
 

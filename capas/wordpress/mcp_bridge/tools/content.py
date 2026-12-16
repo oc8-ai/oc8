@@ -10,14 +10,13 @@ from typing import Any
 from mcp.types import Tool
 
 from .. import client, shaping
+from ._common import _PAGING, _listing, _paging, _record_id, _schema
 
 _POST_TYPE = re.compile(r"^[a-z0-9_-]+$")
 _DRAFT_STATUSES = ("draft", "pending", "private")
 #: statuses of an approved publication: live, or scheduled to go live
 _APPROVED = ("publish", "future")
 _LIST_STATUSES = ("publish", "future", "draft", "pending", "private", "trash", "any")
-_DEFAULT_PER_PAGE = 20
-_MAX_PER_PAGE = 100
 #: tool argument -> REST field, for the fields a write may carry
 _WRITE_FIELDS = (
     "title",
@@ -77,21 +76,6 @@ async def _post_type(args: Mapping[str, Any]) -> str:
     return value
 
 
-def _post_id(args: Mapping[str, Any]) -> int:
-    value = args.get("id")
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise client.WordPressError("id must be a positive integer.", code="bad_id")
-    return value
-
-
-def _paging(args: Mapping[str, Any]) -> dict[str, int]:
-    per_page = args.get("per_page") or _DEFAULT_PER_PAGE
-    return {
-        "page": max(int(args.get("page") or 1), 1),
-        "per_page": min(max(int(per_page), 1), _MAX_PER_PAGE),
-    }
-
-
 def _write_body(args: Mapping[str, Any]) -> dict[str, Any]:
     """The JSON body of a create or update: only what the agent set, with the
     status limited to the non-publishing ones."""
@@ -114,15 +98,6 @@ def _write_body(args: Mapping[str, Any]) -> dict[str, Any]:
             code="bad_status",
         )
     return body
-
-
-def _listing(page: client.Page, shape: Callable[[Any], Any]) -> dict[str, Any]:
-    items = page.data if isinstance(page.data, list) else []
-    return {
-        "items": [shape(item) for item in items],
-        "total": page.total if page.total is not None else len(items),
-        "total_pages": page.total_pages if page.total_pages is not None else 1,
-    }
 
 
 async def wordpress_search(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -150,7 +125,7 @@ async def wordpress_list_posts(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_get_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = await _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _record_id(args)
     page = await client.request("GET", f"/wp/v2/{post_type}/{post_id}", params={"context": "edit"})
     return shaping.post(shaping.slim(page.data), full=bool(args.get("full")))
 
@@ -169,7 +144,7 @@ async def _current_status(post_type: str, post_id: int) -> str | None:
 
 
 async def _update(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = await _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _record_id(args)
     body = _write_body(args)
     if not body:
         raise client.WordPressError("Nothing to update: pass at least one field.", code="no_fields")
@@ -178,7 +153,7 @@ async def _update(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_update_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = await _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _record_id(args)
     _write_body(args)  # refuse a bad write before reading anything
     status = await _current_status(post_type, post_id)
     if status in _APPROVED:
@@ -191,7 +166,7 @@ async def wordpress_update_post(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_update_published_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = await _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _record_id(args)
     _write_body(args)
     status = await _current_status(post_type, post_id)
     if status not in _APPROVED:
@@ -218,7 +193,7 @@ def _is_future(value: str) -> bool:
 
 
 async def wordpress_publish_post(args: Mapping[str, Any]) -> dict[str, Any]:
-    post_type, post_id = await _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _record_id(args)
     body: dict[str, Any] = {"status": "publish"}
     date = args.get("date")
     if date:
@@ -230,7 +205,7 @@ async def wordpress_publish_post(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def wordpress_delete_post(args: Mapping[str, Any]) -> Any:
-    post_type, post_id = await _post_type(args), _post_id(args)
+    post_type, post_id = await _post_type(args), _record_id(args)
     force = bool(args.get("force", False))
     page = await client.request(
         "DELETE",
@@ -252,10 +227,6 @@ _POST_TYPE_PROP = {
         "from wordpress_site_info."
     ),
 }
-_PAGING = {
-    "page": {"type": "integer", "description": "Page number, from 1."},
-    "per_page": {"type": "integer", "description": "Items per page (default 20, max 100)."},
-}
 _WRITE_PROPS: dict[str, Any] = {
     "title": {"type": "string"},
     "content": {"type": "string", "description": "Body (block or classic HTML)."},
@@ -273,13 +244,6 @@ _WRITE_PROPS: dict[str, Any] = {
     "featured_media": {"type": "integer", "description": "Media id of the featured image."},
     "meta": {"type": "object", "description": "Registered meta fields to set."},
 }
-
-
-def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
-    schema: dict[str, Any] = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = required
-    return schema
 
 
 _ID = {"type": "integer", "description": "Post id."}

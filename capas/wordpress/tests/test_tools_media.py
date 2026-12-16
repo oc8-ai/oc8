@@ -236,3 +236,46 @@ async def test_taxonomies_are_fetched_once(
     assert [p for _, p, _ in fake.calls].count("/wp/v2/taxonomies") == 1
     with pytest.raises(client.WordPressError, match="genres"):
         await media.wordpress_list_terms({"taxonomy": "users"})
+
+
+@pytest.mark.asyncio
+async def test_list_comments_uses_view_context(fake_wordpress: Callable[[Any], Any]) -> None:
+    fake = fake_wordpress(client)
+    fake.on("GET", "/wp/v2/comments", client.Page(data=[], total=0, total_pages=1))
+    await media.wordpress_list_comments({})
+    assert fake.call("GET", "/wp/v2/comments")["params"]["context"] == "view"
+
+
+@pytest.mark.asyncio
+async def test_upload_media_strips_control_characters_from_mime(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("POST", "/wp/v2/media", {"id": 9})
+    await media.wordpress_upload_media({"file": _file(mime="image/png\r\nX-Evil: 1\x00")})
+    content_type = fake.call("POST", "/wp/v2/media")["headers"]["Content-Type"]
+    assert content_type == "image/pngX-Evil: 1"
+
+
+@pytest.mark.asyncio
+async def test_upload_media_refuses_a_mime_that_is_empty_after_cleaning(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake_wordpress(client)
+    with pytest.raises(client.WordPressError, match="mime"):
+        await media.wordpress_upload_media({"file": _file(mime="\r\n\x00")})
+
+
+@pytest.mark.asyncio
+async def test_upload_media_followup_failure_names_the_new_media_id(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    fake = fake_wordpress(client)
+    fake.on("POST", "/wp/v2/media", {"id": 9})
+
+    def boom(_kwargs: dict[str, Any]) -> Any:
+        raise client.WordPressError("HTTP 500", status=500)
+
+    fake.on("POST", "/wp/v2/media/9", boom)
+    with pytest.raises(client.WordPressError, match=r"media id 9.*wordpress_update_media"):
+        await media.wordpress_upload_media({"file": _file(), "title": "T"})
