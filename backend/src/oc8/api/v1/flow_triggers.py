@@ -356,9 +356,41 @@ async def create_flow_trigger_route(
     return await _dto(db, trigger, webhook_url=url)
 
 
+def _stored_mapping(value: dict[str, Any] | None) -> dict[str, Any]:
+    """A start-data mapping as it is stored: empty parts left out."""
+    return {k: v for k, v in (value or {}).items() if v}
+
+
+def _settings(config: dict[str, Any] | None) -> dict[str, Any]:
+    return {k: v for k, v in (config or {}).items() if k != START_DATA_KEY}
+
+
+def _without_unchanged(trigger: m.Trigger, body: UpdateFlowTriggerRequest) -> None:
+    """Leave out of `body` what equals the trigger as it is (compared as
+    stored), as the agent route compares (`triggers._changes_what_runs`): a
+    rename alone neither takes the trigger over nor redraws its schedule."""
+    if body.cron_expression is not None and body.cron_expression.strip() == (
+        trigger.cron_expression or ""
+    ):
+        body.cron_expression = None
+    if body.timezone is not None and body.timezone == (trigger.timezone or ""):
+        body.timezone = None
+    if body.start_data is not None and _stored_mapping(body.start_data) == _stored_mapping(
+        (trigger.event_config or {}).get(START_DATA_KEY)
+    ):
+        body.start_data = None
+    if body.event_config is not None and _settings(body.event_config) == _settings(
+        trigger.event_config
+    ):
+        body.event_config = None
+    if body.enabled is not None and body.enabled == trigger.enabled:
+        body.enabled = None
+
+
 def _changes_what_runs(body: UpdateFlowTriggerRequest) -> bool:
-    """Whether the update changes what the trigger starts, or switches it
-    on: whoever does that becomes the member the flow starts as."""
+    """Whether the update (`_without_unchanged`) changes what the trigger
+    starts, or switches it on: whoever does that becomes the member the flow
+    starts as."""
     return (
         body.enabled is True
         or body.cron_expression is not None
@@ -366,6 +398,16 @@ def _changes_what_runs(body: UpdateFlowTriggerRequest) -> bool:
         or body.event_config is not None
         or body.start_data is not None
     )
+
+
+async def _take_over(db: DbSession, trigger: m.Trigger, caller: uuid.UUID | None) -> None:
+    """`caller` becomes the member the flow starts as; the trigger no longer
+    acts through the previous creator's account. 422 when they cannot be."""
+    trigger.created_by_member_id = caller
+    trigger.acts_for_creator = False
+    refusal = await flow_creator_refusal(db, caller)
+    if refusal is not None:
+        raise _refused(ValueError(refusal))
 
 
 @router.patch("/flow-triggers/{trigger_id}", response_model=FlowTriggerDTO, dependencies=_WRITE)
@@ -392,12 +434,9 @@ async def update_flow_trigger_route(
             )
         if trigger.agent_id is None:
             raise _refused(ValueError("only a capa's event can act through your account"))
+    _without_unchanged(trigger, body)
     if owner is None or (caller != owner and _changes_what_runs(body)):
-        trigger.created_by_member_id = caller
-        trigger.acts_for_creator = False
-        refusal = await flow_creator_refusal(db, caller)
-        if refusal is not None:
-            raise _refused(ValueError(refusal))
+        await _take_over(db, trigger, caller)
     if body.acts_for_creator is not None:
         trigger.acts_for_creator = (
             body.acts_for_creator
@@ -444,8 +483,13 @@ async def rotate_flow_trigger_webhook(
     trigger_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
 ) -> FlowTriggerDTO:
     """A new secret URL for a webhook trigger, shown in this answer only; the
-    old one stops working at once."""
+    old one stops working at once. Whoever rotates it holds the URL, so the
+    flow then starts as them."""
     trigger = await _trigger(db, principal, trigger_id)
+    if trigger.kind == "webhook":
+        caller = await _caller_member_id(db, principal)
+        if trigger.created_by_member_id is None or caller != trigger.created_by_member_id:
+            await _take_over(db, trigger, caller)
     try:
         token = await rotate_webhook_token(db, trigger)
     except InvalidTriggerConfig as exc:
@@ -488,6 +532,15 @@ async def list_trigger_listeners(
         .scalars()
         .all()
     )
+    from oc8.automation.catalogue import list_installed_automation_events
+
+    known = {
+        (e.source, e.type)
+        for e in await list_installed_automation_events(db)
+        if e.source != CORE_SOURCE
+    }
+    if (event_source, event_type) not in known:
+        return []  # no capa of this organisation offers it
     spec = await polled_event_spec(db, event_source, event_type)
     caller = await _caller_member_id(db, principal)
     out: list[TriggerAgentDTO] = []
