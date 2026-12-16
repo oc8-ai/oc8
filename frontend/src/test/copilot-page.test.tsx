@@ -197,6 +197,35 @@ describe("CopilotPage", () => {
     expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "");
   });
 
+  it("puts the open chat back into an address that dropped it", () => {
+    // The nav's "Copilot" link, or a lesson's `?work=notes` once handled,
+    // lands on /copilot with no chat named while one stays open. Without the
+    // chat in the address, Back from the flow editor or a reload opened the
+    // greeting instead of the conversation.
+    m.sessions = [{ id: "s-7", agentId: "agent-1" }];
+    const opened = vi.fn();
+    const ui = (session: string | undefined, navKey: string, work?: "notes") => (
+      <QueryClientProvider client={new QueryClient()}>
+        <CopilotPage
+          initialSessionId={session ?? null}
+          navKey={navKey}
+          workTab={work}
+          onSessionOpened={opened}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(ui("s-7", "k1"));
+    rerender(ui(undefined, "k2"));
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s-7");
+    expect(opened).toHaveBeenLastCalledWith("s-7");
+    // A `?work=` link is left to drop its own param first.
+    opened.mockClear();
+    rerender(ui(undefined, "k3", "notes"));
+    expect(opened).not.toHaveBeenCalled();
+    rerender(ui(undefined, "k4"));
+    expect(opened).toHaveBeenLastCalledWith("s-7");
+  });
+
   it("desktop shows the persona header, the chat and the inline work panel", () => {
     m.workCount = 2;
     wrap();
