@@ -30,12 +30,18 @@ export interface DataGroup {
 /** What the stage at `index` may read: in its texts, or (`condition`) in a
  *  condition, which compares scalars only (a for-each stage's counts, no
  *  list, no path with whitespace: the server would refuse it). `startKeys`
- *  are the start data fields the flow reads so far. */
+ *  are the start data fields the flow reads so far, and those its triggers
+ *  set; `eventPaths` the parts of a trigger's event they read (`event.from`),
+ *  with the event itself offered whenever a trigger may start the flow. */
 export function availableData(
   stages: StageDraft[],
   index: number,
   t: Tr,
-  { condition = false, startKeys = [] }: { condition?: boolean; startKeys?: string[] } = {},
+  {
+    condition = false,
+    startKeys = [],
+    eventPaths,
+  }: { condition?: boolean; startKeys?: string[]; eventPaths?: string[] } = {},
 ): DataGroup[] {
   const groups: DataGroup[] = [
     {
@@ -46,6 +52,17 @@ export function availableData(
         .map((k) => ({ path: k, field: k })),
     },
   ];
+  if (eventPaths) {
+    const paths = [...new Set(eventPaths)].filter((p) => !condition || conditionPath(p));
+    groups.push({
+      key: "event",
+      name: t("Event", "Ereignis"),
+      fields: (condition ? paths : ["event", ...paths.filter((p) => p !== "event")]).map((p) => ({
+        path: p,
+        field: p === "event" ? t("the event", "das Ereignis") : p.slice("event.".length),
+      })),
+    });
+  }
   if (!condition && stages[index]?.kind === "for_each") {
     groups.push({
       key: "item",

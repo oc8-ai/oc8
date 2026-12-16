@@ -40,6 +40,7 @@ import {
   type FlowListDTO,
   type FlowRunDTO,
 } from "@/lib/hooks";
+import { triggerOriginLabel } from "@/lib/flow-triggers";
 import { stageStatusColor } from "@/lib/flows";
 import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
@@ -557,6 +558,19 @@ function RunDetail({
           <div className="text-[11px] text-muted-foreground">
             {t("Run", "Run")} · <RunStatusBadge status={run.status} />
           </div>
+          {run.startedByTriggerId && (
+            <div data-testid="run-origin" className="text-[11px] text-muted-foreground">
+              {run.startedByTrigger
+                ? t(
+                    `Started by: ${triggerOriginLabel(run.startedByTrigger, t)}`,
+                    `Gestartet durch: ${triggerOriginLabel(run.startedByTrigger, t)}`,
+                  )
+                : t(
+                    "Started by a trigger that was removed since",
+                    "Gestartet durch einen inzwischen entfernten Auslöser",
+                  )}
+            </div>
+          )}
           {run.status === "running" && run.rounds && Object.keys(run.rounds).length > 0 && (
             <div className="mt-1">
               <RunRounds rounds={run.rounds} runStatus={run.status} />

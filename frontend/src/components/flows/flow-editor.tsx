@@ -7,6 +7,7 @@
 // the viewer. On a phone the flow is shown read-only.
 
 import { ClientOnly } from "@tanstack/react-router";
+import { Zap } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -29,6 +30,7 @@ import { useEditorLayout } from "@/components/flows/use-editor-layout";
 import { useFlowEditor, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { useFlowPublish, type PublishedBase } from "@/components/flows/use-flow-publish";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { triggerStartData, useFlowTriggers } from "@/lib/flow-triggers";
 import { useMay } from "@/lib/governance-hooks";
 import {
   useDepartments,
@@ -256,6 +258,11 @@ export function FlowEditor({
     onPublished,
   });
   useLayoutAutosave(flowId, pub.base.ids, pub.base.layout, draft);
+  // What starts the flow besides a person: the canvas counts them, and the
+  // start fields and event paths they set are data a stage may read.
+  const published = !!flowId && !!pub.base.semver;
+  const { data: triggers } = useFlowTriggers(flowId, published && may("flow:view"));
+  const triggerData = useMemo(() => triggerStartData(triggers), [triggers]);
   useEffect(() => onDirtyChange?.(pub.dirty), [pub.dirty, onDirtyChange]);
 
   // A new flow cannot take an id another flow has: publishing would add a
@@ -396,7 +403,7 @@ export function FlowEditor({
   );
   const stageIndex = selectedStage ? draft.stages.indexOf(selectedStage) : -1;
   // A stage the flow's current version has keeps its id when retitled.
-  const published = !!selectedStage && pub.base.ids.includes(selectedStage.id);
+  const stagePublished = !!selectedStage && pub.base.ids.includes(selectedStage.id);
   const edgeSelected = !!selection && "edge" in selection;
   const KindIcon = selectedStage ? KIND_ICON[selectedStage.kind] : null;
 
@@ -426,6 +433,22 @@ export function FlowEditor({
         </Suspense>
       </ClientOnly>
       <AddStageMenu onAdd={addStage} />
+      {triggers && triggers.length > 0 && (
+        <button
+          type="button"
+          data-testid="flow-trigger-badge"
+          onClick={() => focusField(null, "starts")}
+          aria-label={t(
+            `${triggers.length} trigger(s) start this flow: show them`,
+            `${triggers.length} Auslöser starten diesen Flow: anzeigen`,
+          )}
+          title={t("What starts this flow", "Was diesen Flow startet")}
+          className="absolute left-3 top-3 z-10 inline-flex items-center gap-1 rounded-full border border-border bg-panel px-2 py-0.5 text-xs shadow-sm transition hover:border-primary/50"
+        >
+          <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
+          <span aria-hidden>{triggers.length}</span>
+        </button>
+      )}
     </div>
   );
 
@@ -476,7 +499,7 @@ export function FlowEditor({
                   editor.retitle(
                     selectedStage.key,
                     title,
-                    { keepId: published, taken: pub.base.ids },
+                    { keepId: stagePublished, taken: pub.base.ids },
                     typingKey(selectedStage.key),
                   )
                 }
@@ -522,7 +545,8 @@ export function FlowEditor({
                 departments={departments}
                 handoffTypes={handoffTypes}
                 problems={problems.filter((p) => p.stageKey === selectedStage.key)}
-                published={published}
+                published={stagePublished}
+                triggerData={triggers && triggers.length > 0 ? triggerData : undefined}
                 onChange={(next) =>
                   editor.updateStage(selectedStage.key, next, typingKey(selectedStage.key))
                 }
@@ -533,6 +557,8 @@ export function FlowEditor({
             ) : (
               <FlowPanel
                 id={draft.id}
+                flowId={flowId}
+                published={published}
                 fromDepartmentId={draft.fromDepartmentId}
                 isNew={!flowId}
                 departments={departments}

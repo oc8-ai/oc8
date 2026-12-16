@@ -43,6 +43,8 @@ import { ResultFieldsEditor } from "@/components/result-fields-editor";
 import { startDataKeys } from "@/lib/flows";
 import { useT } from "@/lib/i18n";
 
+const NO_TRIGGER_DATA = { fields: [] as string[], eventPaths: [] as string[] };
+
 /** The items picker's choice for "a start data field". */
 const FROM_START = "__start__";
 
@@ -60,6 +62,7 @@ export function StageInspector({
   handoffTypes = null,
   problems = [],
   published = false,
+  triggerData = NO_TRIGGER_DATA,
   onChange,
   onRename,
 }: {
@@ -74,6 +77,9 @@ export function StageInspector({
   /** Whether the flow's current version has this stage (by id): its id then
    *  stays when the title changes. */
   published?: boolean;
+  /** What the flow's triggers set (`triggerStartData`): start fields, and
+   *  the event paths they read, offered with the rest. */
+  triggerData?: { fields: string[]; eventPaths: string[] };
   onChange: (next: StageDraft) => void;
   onRename: (id: string) => RenameRefusal | null;
 }) {
@@ -141,12 +147,24 @@ export function StageInspector({
 
   // The start data fields the flow reads so far, offered with the results.
   const startKeys = useMemo(
-    () =>
-      startDataKeys(buildFlowSpec({ id: "", event: "", fromDepartmentId: "", stages }, "0.0.0")),
-    [stages],
+    () => [
+      ...new Set([
+        ...startDataKeys(
+          buildFlowSpec({ id: "", event: "", fromDepartmentId: "", stages }, "0.0.0"),
+        ),
+        ...triggerData.fields,
+      ]),
+    ],
+    [stages, triggerData.fields],
   );
-  const textData = availableData(stages, index, t, { startKeys });
-  const conditionData = availableData(stages, index, t, { condition: true, startKeys });
+  // The event is there to read only when a trigger may start the flow.
+  const eventPaths = triggerData === NO_TRIGGER_DATA ? undefined : triggerData.eventPaths;
+  const textData = availableData(stages, index, t, { startKeys, eventPaths });
+  const conditionData = availableData(stages, index, t, {
+    condition: true,
+    startKeys,
+    eventPaths,
+  });
   // A payload is read when the handoff fires: only what has ended by then
   // (`runsBefore`), not every earlier stage.
   const upstream = runsBefore(stages, index);
