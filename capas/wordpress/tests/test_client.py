@@ -99,7 +99,7 @@ async def test_root_falls_back_to_rest_route(monkeypatch: pytest.MonkeyPatch) ->
     assert request.url.path == "/"
     assert request.url.params["rest_route"] == "/wp/v2/users/me"
     assert request.url.params["context"] == "edit"
-    assert str(request.url).startswith(f"{SITE}/?rest_route=")
+    assert str(request.url).startswith(f"{SITE}/?")
 
 
 @pytest.mark.asyncio
@@ -296,3 +296,155 @@ def test_redact_nested() -> None:
 )
 def test_redact_covers_every_marker(key: str) -> None:
     assert client.redact({key: {"deep": 1}}) == {key: "[redacted]"}
+
+
+def _fallback(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/wp-json/":
+            return httpx.Response(404, text="nope")
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(client, "transport", httpx.MockTransport(handler))
+    return seen
+
+
+ROUTE_KEYS = ["rest_route", "rest.route", "rest route", "rest_route[]", "rest[route", " rest_route"]
+
+
+@pytest.mark.parametrize("key", ROUTE_KEYS)
+@pytest.mark.parametrize("mode", ["pretty", "fallback"])
+@pytest.mark.asyncio
+async def test_a_rest_route_param_cannot_retarget_the_request(
+    monkeypatch: pytest.MonkeyPatch, key: str, mode: str
+) -> None:
+    if mode == "pretty":
+        seen = _api(_serve(monkeypatch, lambda r: httpx.Response(200, json={})))
+    else:
+        seen = _fallback(monkeypatch)
+    blocked = "/wp/v2/users/me/application-passwords"
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("GET", "/wp/v2/posts", params={key: blocked})
+    assert caught.value.code == "forbidden_param"
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_rest_route_form_field_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request(
+            "POST",
+            "/wp/v2/media",
+            files={"file": ("a.png", b"x", "image/png")},
+            json={"rest_route": "/wp/v2/users/me/application-passwords"},
+        )
+    assert caught.value.code == "forbidden_param"
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_the_checked_route_wins_in_fallback_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _fallback(monkeypatch)
+    await client.request("GET", "/wp/v2/posts", params={"search": "x"})
+    assert seen[0].url.params.get_list("rest_route") == ["/wp/v2/posts"]
+    assert seen[0].url.params["search"] == "x"
+
+
+@pytest.mark.parametrize("key", ["_method", "_METHOD", "_method[]", " _method"])
+@pytest.mark.asyncio
+async def test_a_method_override_param_is_refused(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    seen = _api(_serve(monkeypatch, lambda r: httpx.Response(200, json={})))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("GET", "/wp/v2/posts/1", params={key: "DELETE"})
+    assert caught.value.code == "forbidden_param"
+    with pytest.raises(client.WordPressError):
+        await client.request(
+            "POST",
+            "/wp/v2/media",
+            files={"file": ("a.png", b"x", "image/png")},
+            json={key: "DELETE"},
+        )
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["X-HTTP-Method-Override", "x-http-method-override", "X-HTTP-Method", "X-Method-Override"],
+)
+@pytest.mark.asyncio
+async def test_a_method_override_header_is_refused(
+    monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    seen = _api(_serve(monkeypatch, lambda r: httpx.Response(200, json={})))
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("GET", "/wp/v2/posts/1", headers={header: "DELETE"})
+    assert caught.value.code == "forbidden_header"
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/wp/v2/users/me/./application-passwords",
+        "/wp/v2/users/me/%2e/application-passwords",
+        "/wp/v2/users/me/%2E/application-passwords",
+        "/wp/v2/users/me/%252e/application-passwords",
+        "/wp/v2/./posts",
+        "/wp/v2/posts/.",
+        "/wp/v2//users/me/application-passwords",
+        "/wp/v2/users/me/application-passwords%252F",
+    ],
+)
+def test_dot_segments_and_unnormalised_paths_are_refused(path: str) -> None:
+    with pytest.raises(client.WordPressError):
+        client.safe_path(path)
+
+
+def test_double_encoded_blocked_route_is_blocked() -> None:
+    with pytest.raises(client.WordPressError) as caught:
+        client.safe_path("/wp/v2/users/me/application%252Dpasswords")
+    assert caught.value.code == "blocked_route"
+
+
+def test_a_trailing_slash_and_dotted_names_are_still_fine() -> None:
+    assert client.safe_path("/wp/v2/posts/") == "/wp/v2/posts/"
+    assert client.safe_path("/wp/v2/media/my.file") == "/wp/v2/media/my.file"
+
+
+@pytest.mark.asyncio
+async def test_json_that_cannot_go_with_files_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError):
+        await client.request(
+            "POST", "/wp/v2/media", files={"file": ("a.png", b"x", "image/png")}, json=[1]
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_server_error_during_discovery_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = iter([httpx.Response(503, text="<html>maintenance</html>")])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/wp-json/":
+            return next(answers, httpx.Response(200, json={"name": "Blog"}))
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(client, "transport", httpx.MockTransport(handler))
+    await client.request("GET", "/wp/v2/posts")
+    assert client._root is None
+    await client.request("GET", "/wp/v2/posts")
+    assert client._root == f"{SITE}/wp-json"
+
+
+def test_url_errors_do_not_echo_userinfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(client.URL_ENV, "http://ana:hunter2@example.com")
+    with pytest.raises(client.WordPressError) as caught:
+        client.site_url()
+    assert "hunter2" not in str(caught.value)

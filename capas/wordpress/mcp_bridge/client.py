@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import html
 import os
+import posixpath
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -49,6 +50,14 @@ _BLOCKED = (
     re.compile(r"^/wp/v2/(?:plugins|themes)/.+/files(?:/|$)"),
 )
 _REST_ROUTE = "?rest_route="
+#: Request fields WordPress reads to pick the route (`rest_route`) or the verb
+#: (`_method`): a caller could use them to steer around `safe_path` or turn a
+#: GET into a DELETE, so the client refuses them in params and form data.
+_FORBIDDEN_FIELDS = ("rest_route", "_method")
+#: Headers WordPress honours to override the verb; refused for the same reason.
+_FORBIDDEN_HEADERS = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
+#: Headers the client sets itself; a caller's copy is dropped.
+_OWN_HEADERS = frozenset({"authorization", "host"})
 _TAGS = re.compile(r"<[^>]+>")
 
 #: Swapped for an `httpx.MockTransport` by the tests; None means the real network.
@@ -89,29 +98,81 @@ def _is_secret(key: Any) -> bool:
     return any(marker in lowered for marker in _SECRET_KEYS)
 
 
+def _decode(path: str) -> str:
+    """Percent-decode until stable, so a double-encoded path is judged by
+    what it finally means rather than by its first layer."""
+    for _ in range(5):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    return path
+
+
+def _bad_path(path: str, why: str) -> WordPressError:
+    return WordPressError(f"{why}: {path!r}", code="bad_path")
+
+
 def safe_path(path: str) -> str:
-    """Return `path` if a tool may send it to the API root, else raise."""
+    """Return `path` if a tool may send it to the API root, else raise.
+
+    A path must already be in normal form (no `.` or `..` segment, no empty
+    segment) both as written and percent-decoded, so the blocked-route rules
+    below see the same route WordPress will dispatch to."""
     if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
-        raise WordPressError(f"The path must start with a single '/': {path!r}", code="bad_path")
-    decoded = unquote(path)
+        raise _bad_path(path, "The path must start with a single '/'")
+    decoded = _decode(path)
     for candidate in (path, decoded):
         if ".." in candidate or "://" in candidate or "\\" in candidate:
-            raise WordPressError(
-                f"The path may not contain '..', '://' or '\\': {path!r}", code="bad_path"
-            )
+            raise _bad_path(path, "The path may not contain '..', '://' or '\\'")
         if any(ch in candidate for ch in "?#") or any(ord(ch) < 0x20 for ch in candidate):
-            raise WordPressError(
-                f"Pass query values as params, not in the path: {path!r}", code="bad_path"
-            )
-    normalised = re.sub(r"/{2,}", "/", path)
-    lowered = re.sub(r"/{2,}", "/", decoded).lower()
-    if any(rule.search(lowered) for rule in _BLOCKED):
+            raise _bad_path(path, "Pass query values as params, not in the path")
+        trimmed = candidate[:-1] if len(candidate) > 1 and candidate.endswith("/") else candidate
+        if "." in trimmed.split("/") or posixpath.normpath(trimmed) != trimmed:
+            raise _bad_path(path, "The path must not contain '.' segments or empty segments")
+    route = posixpath.normpath(decoded).lower()
+    if any(rule.search(route) for rule in _BLOCKED):
         raise WordPressError(
             f"The route {path} is blocked: oc8 never manages application passwords or "
             "edits plugin and theme files.",
             code="blocked_route",
         )
-    return normalised
+    return path
+
+
+def _php_name(key: Any) -> str:
+    """A request field name roughly as PHP files it into $_GET/$_POST: leading
+    spaces dropped, `.`, space and `[` read as `_`; lowercased to be safe."""
+    name = str(key).lstrip(" ").lower()
+    for ch in ". [":
+        name = name.replace(ch, "_")
+    return name
+
+
+def _check_fields(fields: Mapping[str, Any] | None, where: str) -> None:
+    for key in fields or {}:
+        name = _php_name(key)
+        for forbidden in _FORBIDDEN_FIELDS:
+            if name == forbidden or name.startswith(forbidden + "_"):
+                raise WordPressError(
+                    f"The {where} field {key!r} is not allowed: the route comes from the "
+                    "path and the verb from the tool.",
+                    code="forbidden_param",
+                )
+
+
+def _check_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
+    sent: dict[str, str] = {}
+    for key, value in (headers or {}).items():
+        lowered = key.strip().lower()
+        if lowered in _FORBIDDEN_HEADERS:
+            raise WordPressError(
+                f"The header {key!r} is not allowed: the verb comes from the tool.",
+                code="forbidden_header",
+            )
+        if lowered not in _OWN_HEADERS:
+            sent[key] = value
+    return sent
 
 
 def site_url() -> str:
@@ -121,10 +182,16 @@ def site_url() -> str:
             f"{URL_ENV} is not set. Complete the WordPress connection setup in oc8."
         )
     parts = urlsplit(raw)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise WordPressError(f"{URL_ENV} is not a valid site address: {raw}")
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise WordPressError(f"{URL_ENV} is not a valid site address.")
+    shown = f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+    if parts.username is not None or parts.password is not None:
+        raise WordPressError(
+            f"{URL_ENV} must not carry a username or password ({shown}). Put them in the "
+            "connection's username and application password fields."
+        )
     if parts.scheme == "http" and parts.hostname not in _PLAIN_HTTP_HOSTS:
-        raise WordPressError(f"WordPress must be reached over https, not {raw}.")
+        raise WordPressError(f"WordPress must be reached over https, not {shown}.")
     return raw
 
 
@@ -159,8 +226,13 @@ async def _discover(http: httpx.AsyncClient, url: str) -> str:
             response.json()
         except ValueError:
             pretty = False
-    _root = f"{url}/wp-json" if pretty else f"{url}/{_REST_ROUTE}"
-    return _root
+    root = f"{url}/wp-json" if pretty else f"{url}/{_REST_ROUTE}"
+    # A server error (a 503 maintenance page, say) says nothing about the
+    # permalink setting: use the fallback, which works on every site, for this
+    # call only and look again next time.
+    if response.status_code < 500:
+        _root = root
+    return root
 
 
 async def request(
@@ -174,11 +246,19 @@ async def request(
 ) -> Page:
     """Send one REST call and return its redacted answer with the page totals."""
     route = safe_path(path)
+    _check_fields(params, "query")
+    if files:
+        if json is not None and not isinstance(json, Mapping):
+            raise WordPressError(
+                "With a file upload the other fields must be a mapping of form fields.",
+                code="bad_body",
+            )
+        _check_fields(json, "form")
+    sent_headers = _check_headers(headers)
     url = site_url()
     user, password = _credentials()
     token = base64.b64encode(f"{user}:{password}".encode()).decode()
     secrets = (token, password)
-    sent_headers = {k: v for k, v in (headers or {}).items() if k.lower() != "authorization"}
     sent_headers["Authorization"] = f"Basic {token}"
     query = dict(params or {})
     body: dict[str, Any] = {}
@@ -193,7 +273,7 @@ async def request(
             root = await _discover(http, url)
             if root.endswith(_REST_ROUTE):
                 target = root[: -len(_REST_ROUTE)]
-                query = {"rest_route": route, **query}
+                query = {**query, "rest_route": route}
             else:
                 target = f"{root}{route}"
             response = await http.request(
