@@ -17,12 +17,14 @@ from mcp.server import Server, ServerRequestContext
 from . import client
 from .tools.content import CALL_HANDLERS as CONTENT_HANDLERS
 from .tools.content import TOOLS as CONTENT_TOOLS
+from .tools.media import CALL_HANDLERS as MEDIA_HANDLERS
+from .tools.media import TOOLS as MEDIA_TOOLS
 from .tools.site import CALL_HANDLERS as SITE_HANDLERS
 from .tools.site import TOOLS as SITE_TOOLS
 
-# Later task modules (media, people/admin, generic) join this merge in that order.
-ALL_TOOLS: list[types.Tool] = [*SITE_TOOLS, *CONTENT_TOOLS]
-ALL_HANDLERS = {**SITE_HANDLERS, **CONTENT_HANDLERS}
+# Later task modules (people/admin, generic) join this merge in that order.
+ALL_TOOLS: list[types.Tool] = [*SITE_TOOLS, *CONTENT_TOOLS, *MEDIA_TOOLS]
+ALL_HANDLERS = {**SITE_HANDLERS, **CONTENT_HANDLERS, **MEDIA_HANDLERS}
 
 
 async def _on_list_tools(
