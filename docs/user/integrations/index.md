@@ -93,7 +93,7 @@ build):
 
 | Category | Capas (examples) |
 |----------|------------------|
-| Business tools | `microsoft365`, `google_workspace`, `email` (any IMAP/POP3 + SMTP or JMAP mailbox, with CalDAV/CardDAV or JMAP calendar and contacts), `discord` and `slack` (an agent as a chat bot), `odoo_mcp`, `hubspot_mcp`, `github_mcp`, `jira_mcp`, `gitea_mcp` |
+| Business tools | `microsoft365`, `google_workspace`, `email` (any IMAP/POP3 + SMTP or JMAP mailbox, with CalDAV/CardDAV or JMAP calendar and contacts), `discord` and `slack` (an agent as a chat bot), `moodle`, `wordpress`, `odoo_mcp`, `hubspot_mcp`, `github_mcp`, `jira_mcp`, `gitea_mcp` |
 | Multi-provider tool router | `treg_mcp` — one token, thousands of catalogued tools across dozens of providers via [Treg](https://github.com/superdesigndev/treg), without a dedicated capa per provider |
 | Knowledge | `gdrive_source`, `s3_source` |
 | Ready-made teams | `helpdesk_support_agent`, `crm_vertrieb_agent`, `vertrieb_bundle`, `engineering_dev_agent` |
@@ -142,6 +142,7 @@ These guides walk through OAuth, scopes, and first tasks for common stacks:
 | Any mailbox (IMAP, POP3, JMAP), calendar and contacts | [Email](email.md) | `email` |
 | Discord bot | [Discord](discord.md) | `discord` |
 | Slack bot | [Slack](slack.md) | `slack` |
+| WordPress site | [WordPress](wordpress.md) | `wordpress` |
 | Microsoft Teams bot | [Teams](teams.md) | `teams` |
 | Community bot (Discord, Slack) | [Community bot](community-bot.md) | `community_bot` |
 | Example helpdesk team | [HELPDESK_AGENT](../../HELPDESK_AGENT) | `helpdesk_support_agent` |

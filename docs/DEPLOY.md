@@ -1058,6 +1058,13 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.76.0:** a new capa, `wordpress`, is available under Capas:
+  tools for a self-hosted WordPress site (see
+  [WordPress](user/integrations/wordpress.md)); nothing changes until an
+  organisation installs it. **No migration**, no new environment variable. A
+  capa preset's `approval_actions` may now also name single tools its
+  connection serves, so a preset can hold approval for some tools and not
+  others; existing presets are unchanged.
 - **Upgrading to 0.75.0:** flows start on their own (schedule, webhook, capa
   event, an agent run or another flow finishing). **Migration 0180** adds
   `trigger.flow_id`, makes `trigger.agent_id` and `trigger.task_text`

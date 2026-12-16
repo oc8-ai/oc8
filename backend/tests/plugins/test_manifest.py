@@ -239,6 +239,48 @@ def test_unknown_approval_action_fails_naming_it() -> None:
     assert "delete" in str(exc.value)
 
 
+_SCOPES = {"read": ["svc_list"], "modify": ["svc_draft", "svc_publish"]}
+
+
+def test_a_preset_may_hold_approval_for_a_served_tool() -> None:
+    preset = {
+        "key": "drafts",
+        "label": "Drafts",
+        "summary": "s",
+        "read": True,
+        "modify": True,
+        "approval_actions": ["svc_publish"],
+    }
+    mf = parse_manifest(
+        _tool_pack_manifest(_connection(scopes=_SCOPES, guardrail_presets=[preset]))
+    )
+    assert mf.tool_pack is not None
+    assert mf.tool_pack.connections[0].guardrail_presets[0].approval_actions == ["svc_publish"]
+
+
+def test_a_preset_approval_tool_the_connection_does_not_serve_fails_naming_it() -> None:
+    preset = {"key": "bad", "label": "x", "summary": "s", "approval_actions": ["svc_ghost"]}
+    with pytest.raises(ManifestError) as exc:
+        parse_manifest(_tool_pack_manifest(_connection(scopes=_SCOPES, guardrail_presets=[preset])))
+    assert "svc_ghost" in str(exc.value)
+
+
+def test_a_preset_approval_tool_of_another_connection_fails() -> None:
+    preset = {"key": "bad", "label": "x", "summary": "s", "approval_actions": ["other_send"]}
+    manifest = _tool_pack_manifest(_connection(scopes=_SCOPES, guardrail_presets=[preset]))
+    other = _connection(key="second", name="other", scopes={"modify": ["other_send"]})
+    manifest["tool_pack"]["connections"].append(other)  # type: ignore[index]
+    with pytest.raises(ManifestError) as exc:
+        parse_manifest(manifest)
+    assert "other_send" in str(exc.value)
+
+
+def test_a_blank_preset_approval_action_fails() -> None:
+    preset = {"key": "bad", "label": "x", "summary": "s", "approval_actions": [" "]}
+    with pytest.raises(ManifestError):
+        parse_manifest(_tool_pack_manifest(_connection(scopes=_SCOPES, guardrail_presets=[preset])))
+
+
 def test_non_numeric_approval_eur_fails() -> None:
     preset = {
         "key": "bad",

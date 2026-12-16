@@ -770,6 +770,19 @@ approval_actions = []
 approval_eur = ""
 ```
 
+`approval_actions` holds rights, tool keys, or both. A right (`"modify"`)
+puts every tool granting it on approval. A tool key puts only that tool on
+approval and leaves its siblings free. Each key must be a tool in the
+connection's `scopes.read` or `scopes.modify`, and anything else is a
+discovery error. `wordpress/guardrails/content_drafts.toml` uses this:
+drafts are free, while publishing and deleting wait for a person.
+
+```toml
+read = true
+modify = true
+approval_actions = ["wordpress_publish_post", "wordpress_delete_post"]
+```
+
 `connection` names which `tool_pack.toml` connection the preset belongs
 to. **When omitted, the preset binds to the capa's sole connection** —
 whatever that connection's real `key` is, never the literal string

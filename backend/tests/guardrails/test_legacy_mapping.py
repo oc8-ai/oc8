@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from oc8.capas.manifest import GuardrailPreset
 from oc8.guardrails.legacy import (
     assignment_only,
     basic_from_autonomy,
@@ -181,6 +182,39 @@ def test_maps_tool_approval_action_to_tool_approval_with_conditions() -> None:
             "conditions": [threshold(500), order_condition("never")],
         },
     )
+
+
+def test_a_preset_with_tool_approval_maps_to_that_tool_only() -> None:
+    """A capa preset applied as a policy: its tool-key approval becomes one
+    tool-scoped rule; the sibling draft tool it also grants gets none."""
+    preset = GuardrailPreset(
+        key="drafts",
+        label="Drafts",
+        summary="s",
+        read=True,
+        modify=True,
+        approval_actions=["wp_publish_post"],
+        only=["wp_list_posts", "wp_create_post", "wp_publish_post"],
+    )
+    policy = {
+        "enabled": True,
+        "read": preset.read,
+        "modify": preset.modify,
+        "approval_actions": preset.approval_actions,
+        "only": preset.only,
+    }
+    gs = migrate(frame_of(wp=policy))
+    assert shapes(gs) == expect(
+        {
+            "scope": {
+                "connection": "wp",
+                "except_tools": ["wp_create_post", "wp_list_posts", "wp_publish_post"],
+            },
+            "state": "never",
+        },
+        {"scope": {"connection": "wp", "tool": "wp_publish_post"}, "state": "approval"},
+    )
+    assert not [r for r in gs.rules if r.state == "approval" and r.scope.tool != "wp_publish_post"]
 
 
 def test_maps_zero_threshold_to_connection_approval_including_reads() -> None:

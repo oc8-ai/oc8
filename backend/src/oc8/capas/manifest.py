@@ -409,6 +409,9 @@ class GuardrailPreset(BaseModel):
     recommended: bool = False
     read: bool = False
     modify: bool = False
+    #: Rights ("modify") and/or tool keys of this connection that always need
+    #: a person: a right gates every tool granting it, a tool key just that
+    #: tool. Tool keys are checked against the connection's scopes.
     approval_actions: list[str] = []
     approval_eur: int | None = None
     #: The ONLY tool names this preset puts within reach; empty means all of the
@@ -447,14 +450,12 @@ class GuardrailPreset(BaseModel):
 
     @field_validator("approval_actions")
     @classmethod
-    def _actions_are_rights(cls, v: list[str]) -> list[str]:
-        from oc8.authz.pdp import RIGHTS
-
-        unknown = [a for a in v if a not in RIGHTS]
-        if unknown:
-            raise ValueError(
-                f"guardrail preset approval_actions names unknown action(s): {unknown}"
-            )
+    def _actions_are_not_blank(cls, v: list[str]) -> list[str]:
+        # A right ("modify") or a tool key ("wordpress_publish_post"). Which
+        # tool keys are real only the connection knows, so
+        # `ToolPackConnection._validate_guardrail_presets` checks those.
+        if any(not isinstance(a, str) or not a.strip() for a in v):
+            raise ValueError("guardrail preset approval_actions may not contain a blank entry")
         return v
 
 
@@ -771,6 +772,29 @@ class ToolPackConnection(BaseModel):
             self.scopes["modify"] = modify
         return self
 
+    def _check_preset_approval_actions(self) -> None:
+        """Each preset `approval_actions` entry is a right (approval for every
+        tool granting it) or a tool key this connection serves (approval for
+        that one tool, `guardrails.legacy._connection_rules`). Anything else
+        would silently gate nothing."""
+        from oc8.authz.pdp import RIGHTS
+
+        served: set[str] = set()
+        if isinstance(self.scopes, dict):
+            for right in ("read", "modify"):
+                names = self.scopes.get(right)
+                if isinstance(names, list):
+                    served.update(n for n in names if isinstance(n, str))
+        for preset in self.guardrail_presets:
+            unknown = [a for a in preset.approval_actions if a not in RIGHTS and a not in served]
+            if unknown:
+                raise ValueError(
+                    f"guardrail preset '{preset.key}' on connection '{self.key}' "
+                    f"approval_actions names unknown action(s): {unknown} -- each entry must "
+                    f"be a right ({', '.join(RIGHTS)}) or a tool in this connection's "
+                    "scopes.read or scopes.modify"
+                )
+
     @model_validator(mode="after")
     def _validate_guardrail_presets(self) -> ToolPackConnection:
         keys = [p.key for p in self.guardrail_presets]
@@ -796,6 +820,7 @@ class ToolPackConnection(BaseModel):
                 f"connection '{self.key}' has more than one recommended guardrail preset: "
                 f"{', '.join(recommended)}"
             )
+        self._check_preset_approval_actions()
         has_value_spec = "value_spec" in self.config
         if not has_value_spec:
             for preset in self.guardrail_presets:

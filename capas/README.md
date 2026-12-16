@@ -108,6 +108,13 @@ document:
   submissions, enrolments, messages and forum posts, with read/modify scopes,
   outward marks and five guardrails. One `moodle_token` credential (site URL +
   token) per site.
+- **`wordpress/`** — a tool-pack capa with its own stdio bridge
+  (`mcp_bridge/`) over a self-hosted WordPress site's REST API: 39 tools for
+  posts, media, comments, terms, users, menus, plugins, themes and settings,
+  plus generic `api_get`/`api_write`/`api_delete` for any route. Content tools
+  never publish (`publish_post` does); four presets, with `content_drafts`
+  holding approval per tool. One `wordpress_site` credential (URL, username,
+  application password) per site; no trigger yet.
 
 - **`email/`**, **`discord/`**, **`slack/`** — tool-pack capas that also
   bring a *trigger*: each has its own stdio bridge, one login type (a
