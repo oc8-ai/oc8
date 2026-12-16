@@ -62,6 +62,7 @@ from oc8.collab.flow_validation import (
     department_issues,
     validate_flow_spec,
 )
+from oc8.copilot.solution_triggers import create_draft_triggers
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_flow_manual_only_compatible,
@@ -69,6 +70,7 @@ from oc8.modelrouter.subscription_guard import (
 )
 from oc8.runtime.registry import rehearsal_runtime_clause
 from oc8.schemas.base import CamelModel
+from oc8.schemas.dto import SolutionFlowTriggerDTO
 
 router = APIRouter()
 
@@ -113,6 +115,9 @@ class PublishFlowRequest(CamelModel):
     #: a display name), so the name alone cannot find it. Without it the flow is
     #: the one named after the spec id, or a new one.
     flow_id: uuid.UUID | None = None
+    #: The Copilot flow draft this publishes (`GET /copilot/flow-drafts/{id}`):
+    #: its first publish creates the triggers it waits with, switched off.
+    copilot_draft_id: uuid.UUID | None = None
 
 
 class FlowLayoutRequest(CamelModel):
@@ -132,6 +137,9 @@ class FlowVersionDTO(CamelModel):
     flow_id: str
     name: str
     semver: str
+    #: The Copilot draft's triggers this publish created (switched off), or
+    #: why one was not.
+    copilot_triggers: list[SolutionFlowTriggerDTO] = []
 
 
 class FlowStageRepeatDTO(CamelModel):
@@ -459,9 +467,41 @@ async def publish(
     # unique per tenant, so this is the only way to reuse it.
     flow.archived_at = None
     await db.flush()
+    created: list[SolutionFlowTriggerDTO] = []
+    if body.copilot_draft_id is not None:
+        member = await _caller_member(db, principal)
+        if member is not None:
+            created = [
+                SolutionFlowTriggerDTO(**_snake(entry))
+                for entry in await create_draft_triggers(
+                    db,
+                    principal=principal,
+                    member=member,
+                    proposal_id=body.copilot_draft_id,
+                    flow=flow,
+                    now=dt.datetime.now(tz=dt.UTC),
+                )
+            ]
     return FlowVersionDTO(
-        id=str(version.id), flow_id=str(flow.id), name=flow.name, semver=version.semver
+        id=str(version.id),
+        flow_id=str(flow.id),
+        name=flow.name,
+        semver=version.semver,
+        copilot_triggers=created,
     )
+
+
+def _snake(entry: dict[str, Any]) -> dict[str, Any]:
+    """A `create_draft_triggers` entry as the DTO's fields."""
+    return {
+        "index": entry["index"],
+        "kind": entry.get("kind"),
+        "name": entry.get("name"),
+        "status": entry.get("status"),
+        "reason": entry.get("reason"),
+        "needs": entry.get("needs"),
+        "message": entry.get("message"),
+    }
 
 
 @router.post(

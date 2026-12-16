@@ -654,3 +654,86 @@ async def test_a_new_agent_warns_of_a_trigger_that_needs_a_login_before_apply(
 
 def _never_polled(*_args: Any) -> PollResult:
     raise AssertionError("not polled in these tests")
+
+
+async def test_a_new_flows_triggers_are_created_switched_off_on_its_first_publish(
+    app_session: AppSessionFactory,
+) -> None:
+    """The card lists the flow's triggers (one that cannot be created with its
+    reason); apply keeps them in the draft; the editor's first publish of the
+    draft (`copilotDraftId`) creates them switched off, once."""
+    from tests.copilot.test_solution_triggers import _admin_role
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _admin_role(db, office)
+        member = await db.get(m.OrgMember, office.admin.member_id)
+        assert member is not None
+        payload = _payload(office)
+        payload["flow"]["triggers"] = [
+            {"kind": "cron", "name": "Morgens", "cronExpression": "0 7 * * 1-5"},
+            {"kind": "cron", "cronExpression": "nie"},
+            {"kind": "agent_run.finished", "eventConfig": {"source_agent_id": "new:writer"}},
+        ]
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="admin", tenant_id=tenant, role="org_admin"),
+            member=member,
+            session_id=office.admin.session_id,
+            payload=payload,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        pid = proposal.id
+    admin = _headers(tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+        flow = next(p for p in card["parts"] if p["key"] == "flow")
+        listed = flow["flowTriggers"]
+        assert [t["kind"] for t in listed] == ["cron", "cron", "event"]
+        assert listed[0]["name"] == "Morgens" and listed[0]["refusal"] is None
+        assert "cron" in listed[1]["refusal"]
+        assert listed[2]["eventType"] == "agent_run.finished"
+        assert listed[2]["source"] == "Angebotsschreiber"
+        assert all(t["needs"] is None for t in listed)
+
+        applied = (
+            await c.post(f"/api/v1/copilot/solutions/{pid}/apply", headers=admin, json={})
+        ).json()
+        flow = next(p for p in applied["parts"] if p["key"] == "flow")
+        assert [t["status"] for t in flow["flowTriggers"]] == ["on_publish", "refused", "on_publish"]
+        draft = (await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=admin)).json()
+        assert [t["kind"] for t in draft["triggers"]] == ["cron", "event"]
+
+        published = await c.post(
+            "/api/v1/flows",
+            json={"spec": draft["spec"], "copilotDraftId": str(pid)},
+            headers=admin,
+        )
+        assert published.status_code == 201, published.text
+        body = published.json()
+        assert [t["status"] for t in body["copilotTriggers"]] == ["created", "created"]
+        triggers = (
+            await c.get(f"/api/v1/flows/{body['flowId']}/triggers", headers=admin)
+        ).json()
+        assert len(triggers) == 2 and not any(t["enabled"] for t in triggers)
+        writer = applied["created"]["agents"]["writer"]
+        finished = next(t for t in triggers if t["kind"] == "event")
+        assert finished["source"]["id"] == writer
+
+        # A later publish of the same draft adds none.
+        again = await c.post(
+            "/api/v1/flows",
+            json={
+                "spec": {**draft["spec"], "version": "1.0.1"},
+                "flowId": body["flowId"],
+                "copilotDraftId": str(pid),
+            },
+            headers=admin,
+        )
+        assert again.status_code == 201, again.text
+        assert again.json()["copilotTriggers"] == []
+        card = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=admin)).json()
+        flow = next(p for p in card["parts"] if p["key"] == "flow")
+        assert [t["status"] for t in flow["flowTriggers"]] == ["created", "refused", "created"]

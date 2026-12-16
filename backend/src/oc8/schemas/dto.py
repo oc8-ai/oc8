@@ -3100,6 +3100,33 @@ class SolutionFlowDiffDTO(CamelModel):
     removed: list[str] = []
 
 
+class SolutionFlowTriggerDTO(CamelModel):
+    """One trigger of a solution's flow, for the card: what starts the flow,
+    whether it can be created, and -- once applied -- what became of it.
+    Every one is created switched off."""
+
+    index: int
+    #: cron | webhook | event
+    kind: str | None = None
+    name: str | None = None
+    cron_expression: str | None = None
+    timezone: str | None = None
+    event_source: str | None = None
+    event_type: str | None = None
+    #: A capa event's listening agent, by name (a new agent's planned name).
+    listener: str | None = None
+    #: A finished-event's source agent or flow, by name.
+    source: str | None = None
+    #: Why it cannot be created (checked when proposed); None when it can.
+    refusal: str | None = None
+    #: The right the reader lacks to create it, as "needs someone with X".
+    needs: str | None = None
+    message: str | None = None
+    #: After apply: created | on_publish | refused | skipped.
+    status: str | None = None
+    reason: str | None = None
+
+
 class SolutionPartDTO(CamelModel):
     """One part of a Copilot solution card, with the reader's verdict: may
     they apply it, and if not, what it needs."""
@@ -3140,6 +3167,8 @@ class SolutionPartDTO(CamelModel):
     stages: list[SolutionStageDTO] = []
     diff: SolutionFlowDiffDTO | None = None
     stale: bool = False
+    #: The flow part's triggers, created switched off.
+    flow_triggers: list[SolutionFlowTriggerDTO] = []
 
 
 class SolutionIssueDTO(CamelModel):
@@ -3214,6 +3243,9 @@ class FlowDraftDTO(CamelModel):
     flow_id: str | None = None
     base_semver: str | None = None
     expires_at: str | None = None
+    #: The triggers the draft's first publish creates, switched off
+    #: (`POST /flows` with `copilotDraftId`).
+    triggers: list[SolutionFlowTriggerDTO] = []
 
 
 class AgentIdeaDTO(CamelModel):
