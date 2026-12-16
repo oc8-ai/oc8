@@ -11,7 +11,7 @@ from typing import Any
 from mcp.types import Tool
 
 from .. import client, shaping
-from ._common import _PAGING, _listing, _paging, _record_id, _schema
+from ._common import _PAGING, _listing, _paging, _record, _record_id, _schema
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 _FORBIDDEN_MIME = ("multipart/", "application/x-www-form-urlencoded")
@@ -131,7 +131,7 @@ async def wordpress_upload_media(args: Mapping[str, Any]) -> dict[str, Any]:
                 code=exc.code,
                 status=exc.status,
             ) from exc
-    return _shape(page.data)
+    return _record(_shape(page.data))
 
 
 async def wordpress_update_media(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -144,7 +144,7 @@ async def wordpress_update_media(args: Mapping[str, Any]) -> dict[str, Any]:
     if not body:
         raise client.WordPressError("Nothing to update: pass at least one field.", code="no_fields")
     page = await client.request("POST", f"/wp/v2/media/{media_id}", json=body)
-    return _shape(page.data)
+    return _record(_shape(page.data))
 
 
 async def wordpress_delete_media(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -176,7 +176,7 @@ async def wordpress_moderate_comment(args: Mapping[str, Any]) -> dict[str, Any]:
     page = await client.request(
         "POST", f"/wp/v2/comments/{comment_id}", json={"status": _ACTIONS[action]}
     )
-    return _shape(page.data)
+    return _record(_shape(page.data))
 
 
 async def wordpress_reply_comment(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -195,7 +195,7 @@ async def wordpress_reply_comment(args: Mapping[str, Any]) -> dict[str, Any]:
         "/wp/v2/comments",
         json={"post": post, "parent": comment_id, "content": content},
     )
-    return _shape(page.data)
+    return _record(_shape(page.data))
 
 
 async def wordpress_delete_comment(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -230,7 +230,7 @@ async def wordpress_create_term(args: Mapping[str, Any]) -> dict[str, Any]:
     if not args.get("name"):
         raise client.WordPressError("name is required.", code="no_name")
     page = await client.request("POST", f"/wp/v2/{taxonomy}", json=_term_body(args))
-    return _shape(page.data)
+    return _record(_shape(page.data))
 
 
 async def wordpress_update_term(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -239,7 +239,7 @@ async def wordpress_update_term(args: Mapping[str, Any]) -> dict[str, Any]:
     if not body:
         raise client.WordPressError("Nothing to update: pass at least one field.", code="no_fields")
     page = await client.request("POST", f"/wp/v2/{taxonomy}/{term_id}", json=body)
-    return _shape(page.data)
+    return _record(_shape(page.data))
 
 
 async def wordpress_delete_term(args: Mapping[str, Any]) -> dict[str, Any]:

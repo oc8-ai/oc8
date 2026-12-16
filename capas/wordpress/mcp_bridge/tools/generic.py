@@ -89,11 +89,22 @@ def _gate(tool: str, path: str) -> None:
             )
 
 
+#: Short names WordPress and plugins also use for a password field (`user_pass`
+#: in core, `pass`/`pwd` in login forms), matched exactly: as substrings they
+#: would refuse ordinary fields such as `passive` or `bypass`.
+_PASSWORD_NAMES = frozenset({"pass", "pwd", "user_pass"})
+
+
+def _is_password_key(key: Any) -> bool:
+    lowered = str(key).lower()
+    return "password" in lowered or lowered in _PASSWORD_NAMES
+
+
 def _password_key(value: Any) -> str | None:
-    """The first key containing 'password' at any depth, or None."""
+    """The first password-like key at any depth, or None."""
     if isinstance(value, Mapping):
         for key, item in value.items():
-            if "password" in str(key).lower():
+            if _is_password_key(key):
                 return str(key)
             found = _password_key(item)
             if found is not None:

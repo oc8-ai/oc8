@@ -10,7 +10,7 @@ from typing import Any
 from mcp.types import Tool
 
 from .. import client, shaping
-from ._common import _PAGING, _listing, _paging, _record_id, _schema
+from ._common import _PAGING, _listing, _paging, _record, _record_id, _schema
 
 _NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _USER_FIELDS = (
@@ -113,7 +113,7 @@ async def wordpress_create_user(args: Mapping[str, Any]) -> dict[str, Any]:
     # A password nobody sees: the new user sets their own through the reset link.
     body["password"] = secrets.token_urlsafe(24)
     page = await client.request("POST", "/wp/v2/users", json=body)
-    return _user(page.data)
+    return _record(_user(page.data))
 
 
 async def wordpress_update_user(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -128,7 +128,7 @@ async def wordpress_update_user(args: Mapping[str, Any]) -> dict[str, Any]:
     if not body:
         raise client.WordPressError("Nothing to update: pass at least one field.", code="no_fields")
     page = await client.request("POST", f"/wp/v2/users/{user_id}", json=body)
-    return _user(page.data)
+    return _record(_user(page.data))
 
 
 async def wordpress_delete_user(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -205,7 +205,7 @@ async def wordpress_update_menu_item(args: Mapping[str, Any]) -> dict[str, Any]:
     if not body:
         raise client.WordPressError("Nothing to update: pass at least one field.", code="no_fields")
     page = await client.request("POST", f"/wp/v2/menu-items/{item_id}", json=body)
-    return _menu_item(page.data)
+    return _record(_menu_item(page.data))
 
 
 # --- plugins --------------------------------------------------------------------
@@ -234,13 +234,13 @@ async def wordpress_install_plugin(args: Mapping[str, Any]) -> dict[str, Any]:
             code="activate_refused",
         )
     page = await client.request("POST", "/wp/v2/plugins", json={"slug": slug, "status": "inactive"})
-    return _plugin(page.data)
+    return _record(_plugin(page.data))
 
 
 async def _set_plugin_status(args: Mapping[str, Any], status: str) -> dict[str, Any]:
     plugin = _plugin_id(args)
     page = await client.request("POST", f"/wp/v2/plugins/{plugin}", json={"status": status})
-    return _plugin(page.data)
+    return _record(_plugin(page.data))
 
 
 async def wordpress_activate_plugin(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -293,7 +293,7 @@ async def wordpress_activate_theme(args: Mapping[str, Any]) -> dict[str, Any]:
                 status=exc.status,
             ) from exc
         raise
-    return _theme(page.data)
+    return _record(_theme(page.data))
 
 
 # --- settings -------------------------------------------------------------------

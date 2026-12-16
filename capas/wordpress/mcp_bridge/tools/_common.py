@@ -45,3 +45,11 @@ def _listing(page: client.Page, shape: Callable[[Any], Any]) -> dict[str, Any]:
         "total": page.total if page.total is not None else len(items),
         "total_pages": page.total_pages if page.total_pages is not None else 1,
     }
+
+
+def _record(value: Any) -> dict[str, Any]:
+    """One shaped record as a tool result: WordPress answers a single-record
+    route with an object; anything else is passed on under `result`."""
+    if isinstance(value, Mapping):
+        return dict(value)
+    return {"result": value}

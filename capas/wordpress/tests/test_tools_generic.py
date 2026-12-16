@@ -486,6 +486,58 @@ async def test_api_write_refuses_password_keys_at_any_depth(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"user_pass": "x"},
+        {"PWD": "x"},
+        {"customer": {"pass": "x"}},
+        [{"id": 1, "meta": {"User_Pass": "x"}}],
+    ],
+)
+async def test_api_write_refuses_short_password_keys(
+    fake_wordpress: Callable[[Any], Any], body: Any
+) -> None:
+    """WordPress and plugins also call the password `user_pass`, `pass` or `pwd`."""
+    fake = fake_wordpress(client)
+    with pytest.raises(client.WordPressError, match="wordpress_api_write") as caught:
+        await generic.wordpress_api_write(
+            {"path": "/wc/v3/customers", "method": "POST", "body": body}
+        )
+    assert caught.value.code == "password_field"
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["wordpress_api_write", "wordpress_api_delete"])
+async def test_generic_writes_refuse_short_password_params(
+    fake_wordpress: Callable[[Any], Any], tool: str
+) -> None:
+    fake = fake_wordpress(client)
+    with pytest.raises(client.WordPressError) as caught:
+        await _HANDLERS[tool]("/wc/v3/customers/3", params={"pwd": "x"})
+    assert caught.value.code == "password_field"
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_keys_merely_containing_pass_are_allowed(
+    fake_wordpress: Callable[[Any], Any],
+) -> None:
+    """Only the exact short names count: `passive`, `bypass` or `compass` are ordinary fields."""
+    fake = fake_wordpress(client)
+    fake.on("POST", "/wc/v3/products", {"id": 1})
+    await generic.wordpress_api_write(
+        {
+            "path": "/wc/v3/products",
+            "method": "POST",
+            "body": {"passive": 1, "bypass": True, "meta": {"compass": "n", "pwd_hint": "x"}},
+        }
+    )
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["wordpress_api_write", "wordpress_api_delete"])
 async def test_generic_writes_refuse_password_params(
     fake_wordpress: Callable[[Any], Any], tool: str
