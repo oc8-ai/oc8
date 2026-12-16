@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import base64
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _evict() -> None:
+    """Drop every cached `connector`/`mcp_bridge` module: both names are shared
+    by every capa, and sys.modules is keyed by name, not path."""
+    for _stale in [
+        n
+        for n in sys.modules
+        if n in {"connector", "mcp_bridge"} or n.startswith(("connector.", "mcp_bridge."))
+    ]:
+        del sys.modules[_stale]
+
+
+_evict()
+sys.path.insert(0, str(PLUGIN_ROOT))
+
+from mcp_bridge import client  # noqa: E402
+
+sys.path.remove(str(PLUGIN_ROOT))
+_evict()
+
+USER = "ana"
+PASSWORD = "abcd efgh"
+TOKEN = base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
+SITE = "https://blog.example.org"
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(client.URL_ENV, SITE + "/")
+    monkeypatch.setenv(client.USER_ENV, USER)
+    monkeypatch.setenv(client.PASSWORD_ENV, PASSWORD)
+    monkeypatch.setattr(client, "_root", None)
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
+    """Serve the API root index, then hand every other request to `handler`."""
+    seen: list[httpx.Request] = []
+
+    def wrapped(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/wp-json/" and not request.url.query:
+            return httpx.Response(200, json={"name": "Blog", "namespaces": ["wp/v2"]})
+        result: httpx.Response = handler(request)
+        return result
+
+    monkeypatch.setattr(client, "transport", httpx.MockTransport(wrapped))
+    return seen
+
+
+def _api(seen: list[httpx.Request]) -> list[httpx.Request]:
+    return [r for r in seen if r.url.path != "/wp-json/"]
+
+
+@pytest.mark.asyncio
+async def test_basic_auth_header_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={"id": 1, "name": "Ana"}))
+    page = await client.request("GET", "/wp/v2/users/me")
+    assert page.data == {"id": 1, "name": "Ana"}
+    request = _api(seen)[0]
+    assert str(request.url) == f"{SITE}/wp-json/wp/v2/users/me"
+    assert request.headers["Authorization"] == f"Basic {TOKEN}"
+    assert PASSWORD not in str(request.url)
+    assert TOKEN not in str(request.url)
+
+
+@pytest.mark.asyncio
+async def test_root_is_discovered_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json=[]))
+    await client.request("GET", "/wp/v2/posts")
+    await client.request("GET", "/wp/v2/pages")
+    assert [r.url.path for r in seen].count("/wp-json/") == 1
+
+
+@pytest.mark.asyncio
+async def test_root_falls_back_to_rest_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/wp-json/":
+            return httpx.Response(404, text="<html>Not Found</html>")
+        return httpx.Response(200, json={"id": 1})
+
+    monkeypatch.setattr(client, "transport", httpx.MockTransport(handler))
+    await client.request("GET", "/wp/v2/users/me", params={"context": "edit"})
+    request = seen[-1]
+    assert request.url.path == "/"
+    assert request.url.params["rest_route"] == "/wp/v2/users/me"
+    assert request.url.params["context"] == "edit"
+    assert str(request.url).startswith(f"{SITE}/?rest_route=")
+
+
+@pytest.mark.asyncio
+async def test_root_falls_back_when_the_index_is_not_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/wp-json/":
+            return httpx.Response(200, text="<html>theme page</html>")
+        return httpx.Response(200, json=[])
+
+    monkeypatch.setattr(client, "transport", httpx.MockTransport(handler))
+    await client.request("GET", "/wp/v2/posts")
+    assert seen[-1].url.params["rest_route"] == "/wp/v2/posts"
+
+
+@pytest.mark.asyncio
+async def test_plain_http_refused_for_real_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    monkeypatch.setenv(client.URL_ENV, "http://example.com")
+    with pytest.raises(client.WordPressError, match="https"):
+        await client.request("GET", "/wp/v2/users/me")
+    assert seen == []
+
+    monkeypatch.setenv(client.URL_ENV, "http://localhost:8080")
+    await client.request("GET", "/wp/v2/users/me")
+    assert str(_api(seen)[0].url) == "http://localhost:8080/wp-json/wp/v2/users/me"
+
+
+@pytest.mark.asyncio
+async def test_missing_configuration_says_what_to_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(client.PASSWORD_ENV)
+    with pytest.raises(client.WordPressError, match="WP_APP_PASSWORD is not set"):
+        await client.request("GET", "/wp/v2/users/me")
+
+
+@pytest.mark.asyncio
+async def test_pagination_headers_become_page_totals(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve(
+        monkeypatch,
+        lambda r: httpx.Response(
+            200, json=[{"id": 1}], headers={"X-WP-Total": "42", "X-WP-TotalPages": "5"}
+        ),
+    )
+    page = await client.request("GET", "/wp/v2/posts", params={"per_page": 10})
+    assert (page.total, page.total_pages) == (42, 5)
+
+    _serve(monkeypatch, lambda r: httpx.Response(200, json={"id": 1}))
+    page = await client.request("GET", "/wp/v2/posts/1")
+    assert (page.total, page.total_pages) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_wordpress_error_is_readable_and_secret_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve(
+        monkeypatch,
+        lambda r: httpx.Response(
+            401,
+            json={
+                "code": "incorrect_password",
+                "message": f"The password {PASSWORD} ({TOKEN}) you entered is incorrect.",
+                "data": {"status": 401},
+            },
+        ),
+    )
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("GET", "/wp/v2/users/me")
+    text = str(caught.value)
+    assert "incorrect_password" in text
+    assert "401" in text
+    assert PASSWORD not in text
+    assert TOKEN not in text
+    assert caught.value.code == "incorrect_password"
+    assert caught.value.status == 401
+
+
+@pytest.mark.asyncio
+async def test_network_errors_are_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    def leaky(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"failed with Basic {TOKEN} / {PASSWORD}", request=request)
+
+    _serve(monkeypatch, leaky)
+    with pytest.raises(client.WordPressError) as caught:
+        await client.request("GET", "/wp/v2/users/me")
+    text = str(caught.value)
+    assert "not reachable" in text
+    assert PASSWORD not in text
+    assert TOKEN not in text
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_is_reported_as_such(monkeypatch: pytest.MonkeyPatch) -> None:
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    _serve(monkeypatch, slow)
+    with pytest.raises(client.WordPressError, match="timed out"):
+        await client.request("GET", "/wp/v2/users/me")
+
+
+@pytest.mark.asyncio
+async def test_results_are_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve(monkeypatch, lambda r: httpx.Response(200, json={"id": 1, "api_key": "k"}))
+    page = await client.request("GET", "/wc/v3/settings")
+    assert page.data == {"id": 1, "api_key": "[redacted]"}
+
+
+@pytest.mark.asyncio
+async def test_caller_headers_cannot_replace_the_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    await client.request(
+        "POST",
+        "/wp/v2/posts",
+        json={"title": "x"},
+        headers={"authorization": "Basic other", "X-Test": "1"},
+    )
+    request = _api(seen)[0]
+    assert request.headers["Authorization"] == f"Basic {TOKEN}"
+    assert request.headers["X-Test"] == "1"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "wp/v2/posts",
+        "/../x",
+        "/wp/v2/../../x",
+        "//evil.example/x",
+        "/x?y=http://a",
+        "\\x",
+        "/wp/v2\\posts",
+        "/wp/v2/%2e%2e/x",
+        "",
+    ],
+)
+def test_safe_path_rejects(path: str) -> None:
+    with pytest.raises(client.WordPressError):
+        client.safe_path(path)
+
+
+def test_safe_path_accepts_ordinary_routes() -> None:
+    assert client.safe_path("/wp/v2/posts/12") == "/wp/v2/posts/12"
+    assert client.safe_path("/wp/v2/plugins/akismet/akismet") == "/wp/v2/plugins/akismet/akismet"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/wp/v2/users/me/application-passwords",
+        "/wp/v2/users/3/application-passwords/uuid",
+        "/WP/V2/Users/3/Application-Passwords",
+        "/wp/v2/users/3/application%2Dpasswords",
+        "/wp/v2/plugin-editor",
+        "/x/v1/theme-editor/save",
+        "/wp/v2/plugins/akismet/akismet/files",
+        "/wp/v2/themes/twentytwentyfour/files/style.css",
+    ],
+)
+@pytest.mark.asyncio
+async def test_blocked_routes(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    seen = _serve(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(client.WordPressError) as caught:
+        client.safe_path(path)
+    assert caught.value.code == "blocked_route"
+    with pytest.raises(client.WordPressError) as caught2:
+        await client.request("GET", path)
+    assert caught2.value.code == "blocked_route"
+    assert seen == []
+
+
+def test_a_plugin_named_like_files_is_not_blocked() -> None:
+    path = "/wp/v2/plugins/files-manager/files-manager"
+    assert client.safe_path(path) == path
+
+
+def test_redact_nested() -> None:
+    value = {"a": {"consumer_secret": "x", "list": [{"api_key": "y"}]}, "title": "ok"}
+    assert client.redact(value) == {
+        "a": {"consumer_secret": "[redacted]", "list": [{"api_key": "[redacted]"}]},
+        "title": "ok",
+    }
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["password", "User_Password", "secret", "access_token", "consumer_key", "private_key"],
+)
+def test_redact_covers_every_marker(key: str) -> None:
+    assert client.redact({key: {"deep": 1}}) == {key: "[redacted]"}
