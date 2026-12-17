@@ -317,7 +317,7 @@ function boardReasonText(code: string, t: Translate): string | null {
     case "board_builder_only":
       return t(
         "Dashboards can only be proposed by Oscar.",
-        "Dashboards kann nur Oscar vorschlagen.",
+        "Nur Oscar kann Dashboards vorschlagen.",
       );
     default:
       return null;

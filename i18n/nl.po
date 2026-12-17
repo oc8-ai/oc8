@@ -8434,3 +8434,6 @@ msgstr "Je werk is hiernaast"
 
 msgid "Oscar returned no answer. Try again or rephrase."
 msgstr "Oscar gaf geen antwoord. Probeer het opnieuw of formuleer het anders."
+
+msgid "You have no access to this dashboard"
+msgstr "Je hebt geen toegang tot dit dashboard"

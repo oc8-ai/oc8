@@ -3915,3 +3915,6 @@ msgstr "Deres pladser"
 
 msgid "Your work is next door"
 msgstr "Dit arbejde er lige ved siden af"
+
+msgid "You have no access to this dashboard"
+msgstr "Du har ikke adgang til dette dashboard"

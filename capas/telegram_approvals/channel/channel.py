@@ -525,7 +525,7 @@ class TelegramChannel:
             logger.warning("could not acknowledge a Telegram callback", exc_info=True)
 
     async def say(self, external_id: str, text: str) -> None:
-        """A reply — used to confirm a binding, refuse one, or carry the
+        """A reply — used to confirm a binding, refuse one, or carry
         Oscar's own free-text answer for a chat-originated run. HTML parse
         mode via `_to_telegram_html`, same as `deliver`/`withdraw`: the static
         strings this also carries (binding confirm/refuse, park/failure

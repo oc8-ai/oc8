@@ -1,4 +1,4 @@
-"""`_to_telegram_html` -- converts the Assistant's Markdown-flavoured free-text
+"""`_to_telegram_html` -- converts Oscar's Markdown-flavoured free-text
 replies into Telegram's HTML parse mode, so `**bold**`/`- ` bullets render
 instead of showing up as literal asterisks and dashes on the reader's phone."""
 

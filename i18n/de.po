@@ -1849,7 +1849,7 @@ msgid "Dashboards"
 msgstr "Aufgaben-Board"
 
 msgid "Dashboards can only be proposed by Oscar."
-msgstr "Dashboards kann nur Oscar vorschlagen."
+msgstr "Nur Oscar kann Dashboards vorschlagen."
 
 msgid "Data source"
 msgstr "Datenquelle"
@@ -6660,3 +6660,6 @@ msgstr "Deine Arbeit liegt nebenan"
 
 msgid "Oscar returned no answer. Try again or rephrase."
 msgstr "Oscar hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders."
+
+msgid "You have no access to this dashboard"
+msgstr "Kein Zugriff auf dieses Dashboard"

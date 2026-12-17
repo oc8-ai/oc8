@@ -8569,3 +8569,6 @@ msgstr "Tu trabajo está aquí al lado"
 
 msgid "Oscar returned no answer. Try again or rephrase."
 msgstr "Oscar no devolvió ninguna respuesta. Inténtalo de nuevo o reformula."
+
+msgid "You have no access to this dashboard"
+msgstr "No tienes acceso a este panel"
