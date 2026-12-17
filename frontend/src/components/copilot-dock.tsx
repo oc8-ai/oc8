@@ -1,6 +1,14 @@
-import { ChevronDown, MessageCircleDashed, Plus, Sparkles, WifiOff, X } from "lucide-react";
+import {
+  ChevronDown,
+  Maximize2,
+  MessageCircleDashed,
+  Plus,
+  Sparkles,
+  WifiOff,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { cn, newId } from "@/lib/utils";
 import { urlId } from "@/lib/ids";
 import { CopilotPersonaHeader } from "@/components/copilot-persona";
@@ -483,6 +491,7 @@ function CopilotDockPanel() {
   }, []);
 
   const temporaryText = useTemporaryChatText();
+  const navigate = useNavigate();
   const activeTab = tabs.find((tab) => tab.uiId === activeUiId);
   const activeAgentId = activeTab?.agentId ?? assistantAgentId;
   const agents = agentPage?.items ?? [];
@@ -559,9 +568,24 @@ function CopilotDockPanel() {
               >
                 <ChevronDown className="h-4 w-4" />
               </button>
-              <Link to="/oscar" className="text-xs underline-offset-2 hover:underline">
-                {de ? "Oscar öffnen" : "Open Oscar"}
-              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  // The full page shows the chat this tab is in. Another
+                  // agent's chat has no session-aware full page (agents/$id
+                  // takes no `session`), so that tab opens plain /oscar.
+                  const sid = activeTab && !activeTab.agentId ? activeTab.sessionId : null;
+                  void navigate(
+                    sid ? { to: "/oscar", search: { session: sid } } : { to: "/oscar" },
+                  );
+                  setOpen(false);
+                }}
+                aria-label={de ? "Vergrößern" : "Open full page"}
+                title={de ? "Vergrößern" : "Open full page"}
+                className="grid size-11 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-muted/40 hover:text-foreground sm:size-8"
+              >
+                <Maximize2 className="h-4 w-4" />
+              </button>
             </CopilotPersonaHeader>
           </header>
 

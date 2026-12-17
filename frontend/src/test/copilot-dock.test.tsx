@@ -20,6 +20,7 @@ const {
   budgetStatusMock,
   knowledgeBasesMock,
   chatModesMock,
+  navigateMock,
 } = vi.hoisted(() => ({
   canMock: vi.fn(() => true),
   assistantMock: vi.fn(),
@@ -38,6 +39,7 @@ const {
   budgetStatusMock: vi.fn(),
   knowledgeBasesMock: vi.fn(),
   chatModesMock: vi.fn(),
+  navigateMock: vi.fn(),
 }));
 
 vi.mock("@/lib/governance-hooks", async (importOriginal) => {
@@ -85,6 +87,7 @@ vi.mock("@/lib/live/provider", async (importOriginal) => {
 
 // The header's "Open Copilot" link needs a router; the dock tests mount no router.
 vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => navigateMock,
   Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
     <a href={to}>{children}</a>
   ),
@@ -185,6 +188,7 @@ describe("CopilotDock", () => {
     // test below that needs the real pending-then-resolved race overrides
     // this itself.
     localStorage.clear();
+    navigateMock.mockReset();
     canMock.mockReset();
     canMock.mockImplementation(() => true);
     assistantMock.mockReset();
@@ -241,6 +245,29 @@ describe("CopilotDock", () => {
         },
       ],
     });
+  });
+
+  it("expands into the full Oscar page with the chat it is in, instead of a text link", () => {
+    renderDock();
+    openDock();
+    expect(screen.queryByRole("link", { name: /open oscar|oscar öffnen/i })).toBeNull();
+    // A blank chat: plain /oscar.
+    fireEvent.click(screen.getByRole("button", { name: /open full page/i }));
+    expect(navigateMock).toHaveBeenLastCalledWith({ to: "/oscar" });
+    expect(screen.queryByTestId("copilot-dock-panel")).not.toBeInTheDocument();
+    // A chat with a session: that session rides along.
+    openDock();
+    fireEvent.click(screen.getByRole("button", { name: "mock create session" }));
+    expect(screen.getByTestId("conversation")).toHaveAttribute(
+      "data-session",
+      "created-assistant-1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /open full page/i }));
+    expect(navigateMock).toHaveBeenLastCalledWith({
+      to: "/oscar",
+      search: { session: "created-assistant-1" },
+    });
+    expect(screen.queryByTestId("copilot-dock-panel")).not.toBeInTheDocument();
   });
 
   it("opens as a full-screen sheet on phones and a floating card from sm up", () => {
