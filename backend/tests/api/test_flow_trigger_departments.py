@@ -687,3 +687,75 @@ async def test_moving_a_flow_to_another_department_pauses_what_its_creators_cann
     )
     assert rows[admins].enabled is True
     assert world.members["veit"] in await _told(app_session, world, veits)
+
+
+# ------------------------------------------------------------------ names and sources
+
+
+def _finished_on(world: World, source: str) -> dict[str, Any]:
+    return {
+        "kind": "event",
+        "cronExpression": None,
+        "eventSource": "core",
+        "eventType": "flow_run.finished",
+        "eventConfig": {"source_flow_id": str(world.flows[source])},
+    }
+
+
+async def test_a_seat_listens_to_the_flows_of_its_own_department_only(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """The creator must see the source flow's runs (`may_view_flow`): Veit
+    sees Vertrieb's, not Einkauf's."""
+    world = await _world(app_session)
+    own = await _add(client, world, "vertrieb", "veit", **_finished_on(world, "vertrieb2"))
+    foreign = await _add(client, world, "vertrieb", "veit", **_finished_on(world, "einkauf"))
+    assert own.status_code == 201, own.text
+    assert own.json()["source"]["name"] == "Flow vertrieb2"
+    assert foreign.status_code == 422, foreign.text
+
+
+async def test_source_and_listener_names_follow_the_readers_sight(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session)
+    for source in ("vertrieb2", "einkauf"):
+        made = await _add(client, world, "vertrieb", "admin", **_finished_on(world, source))
+        assert made.status_code == 201, made.text
+    async with app_session(world.tenant) as db:
+        for agent in (world.vera, world.ede):
+            db.add(
+                m.Trigger(
+                    tenant_id=world.tenant,
+                    flow_id=world.flows["vertrieb"],
+                    kind="event",
+                    created_by_member_id=world.members["admin"],
+                    enabled=False,
+                    agent_id=agent,
+                    event_source="acme",
+                    event_type=f"deal.{agent}",
+                    event_config={},
+                )
+            )
+
+    async def names(subject: str) -> dict[str, str | None]:
+        listed = await client.get(
+            f"/api/v1/flows/{world.flows['vertrieb']}/triggers", headers=world.h(subject)
+        )
+        assert listed.status_code == 200, listed.text
+        out: dict[str, str | None] = {}
+        for t in listed.json():
+            if t["source"] is not None:
+                out[t["source"]["id"]] = t["source"]["name"]
+            else:
+                out[t["listeningAgentId"]] = t["listeningAgentName"]
+        return out
+
+    veit = await names("veit")
+    assert veit[str(world.flows["vertrieb2"])] == "Flow vertrieb2"
+    assert veit[str(world.flows["einkauf"])] is None
+    assert veit[str(world.vera)] == "Vera"
+    assert veit[str(world.ede)] is None
+    admin = await names("admin")
+    assert admin[str(world.flows["einkauf"])] == "Flow einkauf"
+    assert admin[str(world.ede)] == "Ede"

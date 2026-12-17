@@ -25,7 +25,7 @@ Two core events a flow's trigger may listen on (`kind='event'`,
 
 A flow never listens on itself: refused on save, and skipped at fire time.
 The trigger's creator must be able to read the runs it listens on
-(`creator_sees_source`: run reach on the agent, `flow:view` tenant-wide for
+(`creator_sees_source`: run reach on the agent, `may_view_flow` for
 flows): refused on save, and checked again at every fire, where a creator
 who lost it pauses the trigger (`flow_triggers.SOURCE_NOT_VISIBLE`). A chat
 turn's run never fires: it is its member's own conversation.
@@ -222,13 +222,15 @@ async def _live_creator(db: AsyncSession, trigger: m.Trigger) -> m.OrgMember | N
 async def creator_sees_source(db: AsyncSession, trigger: m.Trigger, member: m.OrgMember) -> bool:
     """Whether `member` may read the runs the trigger listens on, as the
     run doors judge it: an agent's runs by run reach (`GET /runs/{id}`,
-    `chat.reach.member_reaches_agent_runs`), another flow's by `flow:view`
-    held tenant-wide (`GET /flows`, its runs). The event hands the started
+    `chat.reach.member_reaches_agent_runs`), another flow's by `may_view_flow`
+    (`GET /flows`, its runs: `flow:view` tenant-wide, or a seat in the
+    flow's owning department). The event hands the started
     flow what those runs say, so nobody reads through a trigger what they
     could not open. The member's stored role only: no token stands behind a
     fire."""
     from oc8.authz.authority import authority_for_member
-    from oc8.authz.permissions import FLOW, VIEW, perm
+    from oc8.authz.flow_access import flow_department, may_view_flow
+    from oc8.authz.scope import scope_for_member
     from oc8.chat.reach import member_reaches_agent_runs
 
     config = trigger.event_config or {}
@@ -237,8 +239,12 @@ async def creator_sees_source(db: AsyncSession, trigger: m.Trigger, member: m.Or
         if agent is None or agent.tenant_id != trigger.tenant_id:
             return False
         return await member_reaches_agent_runs(db, member=member, agent=agent)
+    flow = await db.get(m.Flow, uuid_or_none(config.get(SOURCE_FLOW_KEY)))
+    if flow is None or flow.tenant_id != trigger.tenant_id:
+        return False
     authority = await authority_for_member(db, member)
-    return perm(FLOW, VIEW) in authority.tenant_wide
+    scope = await scope_for_member(db, member)
+    return may_view_flow(authority, scope, await flow_department(db, flow))
 
 
 # ------------------------------------------------------------------ endings
