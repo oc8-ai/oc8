@@ -162,9 +162,12 @@ def test_every_delegatable_permission_gates_at_least_one_route() -> None:
     nobody may delegate (that is most of them), but a permission somebody may
     delegate must open a door.
     """
-    declared = {
-        detail for row in _api_routes() for kind, detail in row["guards"] if kind == "permission"
-    }
+    routes = _api_routes()
+    declared = {detail for row in routes for kind, detail in row["guards"] if kind == "permission"}
+    # `require_flow_read` closes over no string (a seat's sight is its seat),
+    # but its door admits `flow:view` held tenant-wide (`may_view_flows_anywhere`).
+    if any("flow_read" in row["kinds"] for row in routes):
+        declared.add(perm("flow", VIEW))
     assert len(declared) > 30, (
         f"the route sweep found only {len(declared)} permissions; it is broken"
     )
