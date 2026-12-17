@@ -47,8 +47,8 @@ export function PreviewScriptsSetting() {
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
         {t(
-          "Pages, apps and diagrams Oscar writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run.",
-          "Seiten, Apps und Diagramme, die Oscar schreibt, öffnen sich neben dem Chat in einer Sandbox ohne Netzwerkzugriff, ohne ihre Skripte. Eingeschaltet können Personen die Skripte einer Vorschau mit „Skripte ausführen“ starten; ausgeschaltet bleiben Vorschauen immer ohne Skripte und Python kann nicht laufen.",
+          "Pages, apps and diagrams agents write open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run.",
+          "Seiten, Apps und Diagramme, die die Agenten schreiben, öffnen sich neben dem Chat in einer Sandbox ohne Netzwerkzugriff, ohne ihre Skripte. Eingeschaltet können Personen die Skripte einer Vorschau mit „Skripte ausführen“ starten; ausgeschaltet bleiben Vorschauen immer ohne Skripte und Python kann nicht laufen.",
         )}{" "}
         {t(
           "Open previews pick this up within a minute.",

@@ -112,6 +112,7 @@ export function AssistantTurn({
   readOnly = false,
   noFeedback = false,
   labelsOnly = false,
+  fromOscar = false,
   onRegenerate,
   onSelectVariant,
 }: {
@@ -126,6 +127,8 @@ export function AssistantTurn({
   noFeedback?: boolean;
   /** A colleague's run: steps as labels only (see StepList). */
   labelsOnly?: boolean;
+  /** The chat is with Oscar (the tenant Assistant), not another agent. */
+  fromOscar?: boolean;
   onRegenerate?: (replyToId: string) => void;
   /** In a message tree: make this variant the visible branch (PUT …/leaf). */
   onSelectVariant?: (messageId: string) => void;
@@ -264,10 +267,15 @@ export function AssistantTurn({
       />
       {noAnswer && (
         <p role="status" className="text-sm text-muted-foreground">
-          {t(
-            "Oscar returned no answer. Try again or rephrase.",
-            "Oscar hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders.",
-          )}
+          {fromOscar
+            ? t(
+                "Oscar returned no answer. Try again or rephrase.",
+                "Oscar hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders.",
+              )
+            : t(
+                "The agent returned no answer. Try again or rephrase.",
+                "Der Agent hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders.",
+              )}
         </p>
       )}
       {/* Stopped by a person (or the run's owner went away): say so, rather

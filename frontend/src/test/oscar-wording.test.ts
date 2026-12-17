@@ -43,13 +43,33 @@ function offending(text: string): boolean {
   return /Copilot(s|en)?/.test(text); // a visible single word is capitalised
 }
 
-function violations(file: string): string[] {
+// A lone lowercase "copilot" is mostly an identifier (query key, route id,
+// union member, tab id). It is visible copy only where text is shown: JSX text,
+// a `{...}` child, a t("...") argument, a branch of a `de ? ... : ...`, or the
+// value of a text attribute.
+const TEXT_ATTRIBUTES = new Set(["aria-label", "title", "placeholder", "alt", "label"]);
+function shownAsText(node: ts.Node): boolean {
+  const parent = node.parent;
+  if (ts.isJsxText(node) || ts.isJsxExpression(parent)) return true;
+  if (ts.isConditionalExpression(parent) && parent.condition !== node) return true;
+  if (ts.isCallExpression(parent) && ts.isIdentifier(parent.expression)) {
+    return parent.expression.text === "t";
+  }
+  return (
+    ts.isJsxAttribute(parent) &&
+    ts.isIdentifier(parent.name) &&
+    TEXT_ATTRIBUTES.has(parent.name.text)
+  );
+}
+
+function violations(file: string, text?: string): string[] {
   const rel = relative(SRC, file);
-  const source = readFileSync(file, "utf8");
+  const source = text ?? readFileSync(file, "utf8");
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const found: string[] = [];
   const check = (node: ts.Node, text: string) => {
-    if (!offending(text)) return;
+    const loneCopilot = text.trim().toLowerCase() === "copilot" && shownAsText(node);
+    if (!offending(text) && !loneCopilot) return;
     if (ALLOWED.some((a) => a.file === rel && a.text === text)) return;
     const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
     found.push(`${rel}:${line + 1}: ${text.trim().slice(0, 90)}`);
@@ -85,19 +105,22 @@ describe("oscar wording", () => {
     ]) {
       expect(offending(bad), bad).toBe(true);
     }
-    for (const ok of [
-      "copilot:use",
-      "/settings/copilot",
-      "copilot-dock-panel",
-      "oc8-copilot-x",
-      "copilot",
-    ]) {
+    for (const ok of ["copilot:use", "/settings/copilot", "copilot-dock-panel", "oc8-copilot-x"]) {
       expect(offending(ok), ok).toBe(false);
     }
   });
 
+  it("catches a lone lowercase copilot shown as text, not as an identifier", () => {
+    const f = join(SRC, "x.tsx");
+    expect(violations(f, 'const a = t("copilot", "copilot");')).toHaveLength(2);
+    expect(violations(f, "const a = <b>copilot</b>;")).toHaveLength(1);
+    expect(violations(f, 'const k = ["copilot", "profile"]; const m = x === "copilot";')).toEqual(
+      [],
+    );
+  });
+
   it("no visible text in src/ says Copilot", { timeout: 60_000 }, () => {
-    const all = sourceFiles(SRC).flatMap(violations);
+    const all = sourceFiles(SRC).flatMap((f) => violations(f));
     expect(all).toEqual([]);
   });
 });

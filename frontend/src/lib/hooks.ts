@@ -4467,6 +4467,18 @@ export function useAssistant() {
   });
 }
 
+// The Assistant's id as the cache already knows it, never fetched from here: a
+// member without copilot:use would get a 403 on every chat. The dock and the
+// Oscar page load it; until then (or without it) a chat is not Oscar's.
+export function useKnownAssistant() {
+  return useQuery({
+    queryKey: ["assistant"],
+    queryFn: () => api.get<{ agentId: string }>("/assistant"),
+    staleTime: Infinity,
+    enabled: false,
+  });
+}
+
 export function useCopilotProposal(proposalId: string | null) {
   return useQuery({
     queryKey: ["copilot", "proposal", proposalId],

@@ -29,8 +29,9 @@ const empty: ChatMessageDTO = {
 };
 
 const NO_ANSWER = "Oscar returned no answer. Try again or rephrase.";
+const AGENT_NO_ANSWER = "The agent returned no answer. Try again or rephrase.";
 
-function renderTurn(message: ChatMessageDTO, onRegenerate = vi.fn()) {
+function renderTurn(message: ChatMessageDTO, onRegenerate = vi.fn(), fromOscar = true) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <AssistantTurn
@@ -42,6 +43,7 @@ function renderTurn(message: ChatMessageDTO, onRegenerate = vi.fn()) {
           variants: [message],
           liveRunId: null,
         }}
+        fromOscar={fromOscar}
         onRegenerate={onRegenerate}
       />
     </QueryClientProvider>,
@@ -55,6 +57,12 @@ describe("an empty assistant reply", () => {
     expect(screen.getByRole("status")).toHaveTextContent(NO_ANSWER);
     fireEvent.click(screen.getByRole("button", { name: "Regenerate answer" }));
     expect(onRegenerate).toHaveBeenCalledWith("u1");
+  });
+
+  it("names the agent, not Oscar, in another agent's chat", () => {
+    renderTurn(empty, vi.fn(), false);
+    expect(screen.getByRole("status")).toHaveTextContent(AGENT_NO_ANSWER);
+    expect(screen.queryByText(/Oscar/)).not.toBeInTheDocument();
   });
 
   it("is not empty when it only carries an agent_builder card", () => {
