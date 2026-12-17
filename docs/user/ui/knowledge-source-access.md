@@ -55,7 +55,7 @@ this; your administrator sets them up once — see
 | A person **without** their own Microsoft connection | nothing of this source — or, with *Show organisation-wide documents to everyone* on, the documents the whole organisation may read |
 | **No person**: scheduled, triggered, manual, handoff and flow runs | nothing of this source — or, with *Show organisation-wide documents to everyone* on, the documents the whole organisation may read |
 
-A run "answers a person" only in a live chat or Copilot turn, or in a
+A run "answers a person" only in a live chat or Oscar turn, or in a
 delegation started from one. Other runs post to channels, mail and boards that
 other people read, so they see at most what everyone may (see
 [Organisation-wide documents without a sign-in](#organisation-wide-documents-without-a-sign-in)).

@@ -129,7 +129,7 @@ needs it. With none registered the feature is simply absent.
 
 | Seam | Registers | Asked when |
 | --- | --- | --- |
-| `oc8.licensing.set_plan_info_provider` | `async (tenant_id) -> PlanInfo \| None` | the Copilot's `platform_info` tool answers a plan question |
+| `oc8.licensing.set_plan_info_provider` | `async (tenant_id) -> PlanInfo \| None` | Oscar's `platform_info` tool answers a plan question |
 | `oc8.modelrouter.auto_defaults.set_default_auto_tiers` | `async (tenant_id) -> AutoTierDefaults \| None` | an organisation is created (`create_tenant`) |
 
 | `oc8.metering.set_model_token_weights` | `{model id: weight}` (a mapping, not a callable) | a model call is booked (`record_usage`) |
@@ -184,7 +184,7 @@ own, else the platform's).
 What an admin set up is never overwritten. An organisation that already has
 an Auto model is skipped before the provider is asked; a chat model it
 already has for a tier's provider and model is used as it is; and
-`use_for_copilot` makes the new Auto model the Copilot's only when no model
+`use_for_copilot` makes the new Auto model Oscar's only when no model
 was chosen for it yet and at least one tier can be called right now (its
 key is there). Without a usable key the models are still created, unflagged,
 and the log says so.
@@ -224,7 +224,7 @@ in a session bound to the organisation and commits.
 - An Auto model core created and nobody edited since: its tiers are set to
   the provider's -> `"updated"`, or `"unchanged"` when they already were.
   Tier models the organisation lacks are created; none is deleted; the
-  Copilot flag and the Auto model's other settings are not touched.
+  Oscar flag and the Auto model's other settings are not touched.
 - Anything else -> `"skipped"`, and nothing is written: no provider, no
   answer from it (none, an error, more than 3 seconds), refused defaults, or
   an Auto model that is an admin's. `refresh_default_auto_outcome(db,

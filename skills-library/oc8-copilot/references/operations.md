@@ -166,7 +166,7 @@ key from `values`; tell the user to finish setup in oc8's own UI instead.
 ## `integration.prepare`
 
 References a credential/configuration that was set up through oc8's normal
-integration flow (outside Copilot), marking the integration as ready to
+integration flow (outside Oscar), marking the integration as ready to
 use.
 
 ```json

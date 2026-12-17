@@ -11,7 +11,7 @@ secrets that capas and tools can reference without pasting keys into chat.
 
 - Store API tokens / client secrets once
 - Test credentials
-- Keep agents and Copilot from seeing raw secret values
+- Keep agents and Oscar from seeing raw secret values
 
 ## Where you are in the flow
 

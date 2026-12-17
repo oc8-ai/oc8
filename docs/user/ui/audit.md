@@ -26,13 +26,13 @@ the record” weeks later.
 
 1. Open **Audit**; check integrity banner if shown.
 2. Filter the event chain. The **Run** and **Chat** filters narrow it to one
-   agent run or one Copilot chat; a link such as `/audit?run_id=…` opens the
+   agent run or one Oscar chat; a link such as `/audit?run_id=…` opens the
    page already filtered.
 3. Export from the UI or include audit data in your [Postgres backup](../../BACKUP_RESTORE).
 
 ## Tool events
 
-Every `tool.call` event names the run it belongs to (and the chat, for Copilot
+Every `tool.call` event names the run it belongs to (and the chat, for Oscar
 chats). Each dispatched call also gets a `tool.result` event with its outcome
 (`ok` or `error`) and its duration.
 From 0.24.0 a card's decision (`approval.approve`, `approval.reject`, ...) and
@@ -47,7 +47,7 @@ entries keep the shape they were written with.
   its own `edition_tool.called` event records the call without arguments or
   output.
 - A built-in oc8 tool that runs (a knowledge search, a budget overview) is
-  recorded as `allow` with its `tool.result`, also on a Copilot chat with no
+  recorded as `allow` with its `tool.result`, also on an Oscar chat with no
   connection.
 - Such a tool can run although the connection frame refused it, because that
   refusal concerns the run's connection, not the built-in tool. Its row

@@ -179,7 +179,7 @@ model is an admin's. An Auto model counts as an admin's once it was made or
 edited on the Models page (any edit, also one that changes nothing), once a
 tier's model was pointed at another provider or model, and when it was
 created by a release before 0.29.0, which did not mark its own. A refresh
-only sets the tiers: the Copilot's model stays the one that was chosen, and a
+only sets the tiers: Oscar's model stays the one that was chosen, and a
 model no tier uses any more is kept. An edit an admin saves while the
 refresh is waiting for the provider is kept too.
 
@@ -589,7 +589,7 @@ platform default applies.
 
 Who searches:
 
-- **The Copilot** searches on a turn where the person switches **Web** on,
+- **Oscar** searches on a turn where the person switches **Web** on,
   and only then.
 - **Every other agent** is offered web search on each of its runs — a chat
   with it, a schedule, a trigger, a webhook, a task delegated to it — and
@@ -598,21 +598,21 @@ Who searches:
   also for agents that existed before the switch did). Whoever may edit the
   agent's configuration sets it, and like every such change it takes effect
   when the agent's version is published. A message's Web switch does not
-  override it. A task the Copilot hands to an agent follows that agent's
+  override it. A task Oscar hands to an agent follows that agent's
   switch, whether or not the person had Web on for the message.
 
 Every search asks first. The first `web_search` of a run, and the first
-`fetch_url` to each host, wait for a person's approval -- for the Copilot
+`fetch_url` to each host, wait for a person's approval -- for Oscar
 and every other agent, on every kind of run, whatever the agent's autonomy
 (a query or a URL can carry data out). Once approved, later searches and
 fetches to that host pass for the rest of the run. A run nobody watches
 (a schedule, a trigger) therefore waits on its first web call until one of
 the agent's department approvers answers it. In a chat, what the person
-approved themselves does not ask: a search on a Copilot message they sent
+approved themselves does not ask: a search on an Oscar message they sent
 with **Web** on, and a host they wrote in their own message. A web card
 raised on a person's own chat turn comes to them first, in the chat, and
 offers **Always allow** for that host (or for web search) for that agent;
-an agent's department approvers decide after them (not for the Copilot).
+an agent's department approvers decide after them (not for Oscar).
 A redirect to a host nobody approved is not followed: the agent has to
 call `fetch_url` on that host directly, which asks. See *Upgrading to
 0.42.0* under *Operating notes*.
@@ -668,7 +668,7 @@ an agent on an external runtime that reaches oc8 through the MCP gateway
 
 An organisation's own setting wins over the default, and an organisation can
 switch web search off for itself (Settings → Web search → **Off**): then
-neither the Copilot nor any agent searches, whatever an agent's own switch
+neither Oscar nor any agent searches, whatever an agent's own switch
 says. The default's address and key are never
 shown to an organisation. The default SearXNG host may be an internal address
 (a container or cluster service); every other address follows the rules in
@@ -687,31 +687,31 @@ server:
   limiter: false
 ```
 
-## The Copilot's chat turns
+## Oscar's chat turns
 
-A Copilot chat turn takes at most 25 steps per leg: a turn that waits for an
+An Oscar chat turn takes at most 25 steps per leg: a turn that waits for an
 approval or an answer, or picks up a delegated result, continues with a fresh
 25. When they run out, or a step ends without text after the turn's tool
-calls, the Copilot answers once more without tools from what it found, and
+calls, Oscar answers once more without tools from what it found, and
 says what it could not find. The same goes for a turn stopped by the run's
 token limit or by a call repeated without progress: it makes that one
 tool-less answer call even though the token limit was reached, so the
 person gets an answer; agent runs end on the bare line. Agents, the
-Copilot's delegated work and its
+Oscar's delegated work and its
 follow-ups keep the agents' budget (200 steps, or an agent's own); a
-follow-up that runs out of steps still answers. The Copilot answers questions
+follow-up that runs out of steps still answers. Oscar answers questions
 about oc8 itself and the organisation's plan from the platform (the
 `platform_info` tool) and the documentation link, not from the web.
 
 A hosted offering that sells plans registers a plan provider
 (`oc8.licensing.set_plan_info_provider`, given 3 s per call); until one is
-registered, set `OC8_DOCS_URL` to your pricing/docs page, which the Copilot
+registered, set `OC8_DOCS_URL` to your pricing/docs page, which Oscar
 then names for plan questions.
 
 | Variable | Meaning |
 | --- | --- |
-| `OC8_ASSISTANT_CHAT_MAX_STEPS` | Steps one Copilot chat turn may take. Default `25`. A `max_steps` set on the Copilot itself wins. |
-| `OC8_DOCS_URL` | The documentation link the Copilot gives for questions about oc8. Default: the public docs on GitHub; point it at an internal mirror on an air-gapped install, or set it empty to leave the link out. |
+| `OC8_ASSISTANT_CHAT_MAX_STEPS` | Steps one Oscar chat turn may take. Default `25`. A `max_steps` set on Oscar itself wins. |
+| `OC8_DOCS_URL` | The documentation link Oscar gives for questions about oc8. Default: the public docs on GitHub; point it at an internal mirror on an air-gapped install, or set it empty to leave the link out. |
 | `OC8_MODEL_STREAM_STALL_SECONDS` | How long a model may send nothing -- no first piece of an answer, or silence in the middle of one -- before the call is given up. Default `45`; `0` switches it off. |
 
 Helm: `oc8.assistantChatMaxSteps`, `oc8.docsUrl` and
@@ -726,8 +726,8 @@ is not asked a second time -- that would be the same wait again -- and ends
 with a line saying no answer could be put together; an agent run fails, as
 it did on a timeout. A model that stops in the middle of an answer keeps
 what it wrote, with a line saying the answer was cut off. This applies to every
-streamed model call (agents, the Copilot, the LLM gateway), not only the
-Copilot's. A model that keeps sending -- its thinking counts -- is never cut,
+streamed model call (agents, Oscar, the LLM gateway), not only the
+Oscar's. A model that keeps sending -- its thinking counts -- is never cut,
 however long the whole answer takes. The first piece of an answer gets
 longer than a pause in the middle of one:
 
@@ -904,7 +904,7 @@ At most one decision model is the one used for decisions (**Use this model
 for decisions** on the model). **Add provider** ticks it for a new decision
 model when the organisation has none in use yet; the model form
 (**New model**) never ticks it by itself. A decision
-model is never offered for chats, agents, the Copilot or the Auto tiers.
+model is never offered for chats, agents, Oscar or the Auto tiers.
 Without one, nothing changes: a trigger condition is answered by the
 trigger's agent's model, and Auto keeps its keyword rules.
 
@@ -1058,6 +1058,22 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.78.0:** the Copilot is now called **Oscar** and is
+  always shown as the octopus. The web page moved from `/copilot` to
+  `/oscar`; old links and installed apps redirect. **Migration 0182**
+  renames the tenant's Assistant agent and its department from "oc8
+  Assistant" to "Oscar" (only if an admin has not renamed them), resets every
+  member's custom Copilot name to "Oscar" and changes the default name. The
+  persona name and avatar can no longer be edited: `PATCH
+  /api/v1/copilot/profile` answers 422 for `display_name` and `avatar`, and
+  `GET` always returns "Oscar". **Unchanged:** the API paths
+  `/api/v1/copilot/*`, the permission keys `copilot:use`, `copilot:manage`
+  and `copilot:view` (existing role grants keep working), the realtime event
+  names and the `oc8-copilot` skill name. A delegation by Oscar now shows in
+  the live timeline with the octopus (new `delegatorIsAssistant` field on the
+  live-run trigger). **Capas:** `telegram_approvals` 1.4.1,
+  `whatsapp_approvals` 1.3.1 and `teams_approvals` 1.0.4 carry the new name;
+  update them under Capas.
 - **Upgrading to 0.77.0:** a new capa, `whatsapp`, lets an agent answer
   customers on WhatsApp (see [WhatsApp](user/integrations/whatsapp.md));
   nothing changes until an organisation installs it. **Migration 0181** adds
@@ -1132,7 +1148,7 @@ connections themselves.
   **Rolling back to 0.73.0:** run `alembic downgrade 0177` first; it drops
   the two indexes (concurrently) and the three columns, so the recorded
   triggers and run times are lost.
-- **Upgrading to 0.73.0:** the Copilot plans whole solutions. **Migration
+- **Upgrading to 0.73.0:** Oscar plans whole solutions. **Migration
   0177** widens the `copilot_proposal.kind` CHECK to allow `solution`
   (constraint only, no table rewrite, under a 5 s lock wait); it follows
   0.72.0's migration 0176 and runs through the `migrate` service on the next
@@ -1144,7 +1160,7 @@ connections themselves.
   `GET /api/v1/copilot/flow-drafts/{id}` (the applied flow draft for the
   editor, needs `flow:manage`; gone seven days after the apply, `410`). A new
   realtime event, `copilot.solution`, goes to the proposal's owner only and
-  carries ids only. In Agent mode the Copilot has three new tools:
+  carries ids only. In Agent mode Oscar has three new tools:
   `solution_options` and `check_flow` (reads) and `propose_solution` (stores a
   card; it never publishes, starts or archives a flow). No new environment
   variables.
@@ -1190,7 +1206,7 @@ connections themselves.
   runs through the `migrate` service on the next `up`. A paused agent
   (`agent.pause_reason = 'manual'`) is not started by a schedule (it moves on
   without firing, `last_skip_reason = 'agent_paused'`, nothing caught up on
-  resume), a webhook, an event, a Copilot follow-up, a batch or a flow stage;
+  resume), a webhook, an event, an Oscar follow-up, a batch or a flow stage;
   a person may still chat with it or run it by hand. A sub-task that finishes
   while the lead that delegated it is paused leaves a reference to itself on
   the lead's task (`task.payload.pending_wakeups`, the sub-run id only, at
@@ -1431,7 +1447,7 @@ connections themselves.
     outside the rules, as before; `prose_guardrails` stay unenforced
     guidance.
   - **Release notes:**
-    - Copilot direct-access holds raised by a department policy no longer
+    - Oscar direct-access holds raised by a department policy no longer
       offer a personal "always allow".
     - Agents that had the old `autonomous` level no longer run
       irreversible actions without asking: no basic setting lets them, only
@@ -1443,7 +1459,7 @@ connections themselves.
       may change data again (migration 0166); a person re-confirms their
       connections.
     - Picking **Selbstständig** for an agent with an Email connection (hire
-      wizard, onboarding, agent page, Copilot) proposes rules that keep every calendar
+      wizard, onboarding, agent page, Oscar) proposes rules that keep every calendar
       and contact action but free/busy at **Nie**, as the old "Answer on
       its own" preset did. A capa declares such proposals in its manifest
       (`selbststaendig_suggestions` on a tool-pack connection; email 1.5.1).
@@ -1534,7 +1550,7 @@ connections themselves.
   `appVersion` 0.59.1).
 - **Upgrading to 0.59.0:** a calmer phone composer. No migration, and the
   Helm chart's values are unchanged (chart 0.17.0, `appVersion` 0.59.0). Web
-  is on by default in the Copilot's composer for people who never chose; the
+  is on by default in Oscar's composer for people who never chose; the
   phone's bottom bar has three tabs (the menu is the header's button).
 - **Upgrading to 0.58.0:** calmer phone chrome and push that arrives. No
   migration, and the Helm chart's values are unchanged (chart 0.17.0,
@@ -1659,7 +1675,7 @@ connections themselves.
   [Agent batches](user/ui/agent-batches.md).
 - **Upgrading to 0.51.0:** agents can notify their person, and the mail
   assistant watches deadlines. No migration.
-  - **New core tool `notify_owner`** for every agent except the Copilot: a
+  - **New core tool `notify_owner`** for every agent except Oscar: a
     notification under the bell, by push and on connected messengers, of the
     new kind "Messages from your agents" (each person can switch push and
     messenger off in their profile). A web link in it must be exactly a record
@@ -1675,7 +1691,7 @@ connections themselves.
     approval pushes "Genehmigt: eine Anfrage" / "Abgelehnt: eine Anfrage".
   - **Messenger replies:** Telegram and WhatsApp show no link previews,
     Telegram no longer links an `@handle` (email addresses stay as they are),
-    and Teams replies are plain text: markdown in a Copilot answer is turned
+    and Teams replies are plain text: markdown in an Oscar answer is turned
     into readable text, a link shown as `label (url)`.
   - **Mail assistants hired before 0.51.0 keep what they were hired with**:
     their triggers, mission and assigned skills. Hiring does not re-sync from
@@ -1976,7 +1992,7 @@ connections themselves.
   (recommended) and `OC8_AGENT_RUNTIME_FEATURES=office` (see *Prebuilt agent
   runtime images*). They are then assigned automatically to every agent of a
   department holding that capa's tools that runs on the isolated runtime
-  (never to an in-process agent or the Copilot, and never back onto an agent
+  (never to an in-process agent or Oscar, and never back onto an agent
   whose admin switched one off). Without `OC8_AGENT_RUNTIME_FEATURES=office`
   nothing changes for existing agents: a document skill reaches an agent
   only when an admin assigns it explicitly. On an image without the office
@@ -1993,7 +2009,7 @@ connections themselves.
   `/workspace/output/` -- before, a deck an agent made was dropped with a
   warning. The slides' text is extracted like a document's.
 - **Upgrading to 0.42.0:** web access now asks a person. Every agent, the
-  Copilot included and whatever its autonomy, asks before its first
+  Oscar included and whatever its autonomy, asks before its first
   `fetch_url` to each new host of a run and before its first `web_search`
   of a run; that covers scheduled, triggered, webhook and delegated runs
   too. A run that reaches a new host waits on an approval card until
@@ -2007,19 +2023,19 @@ connections themselves.
   approved is not followed -- the fetch ends with an error naming that
   host, and the agent has to call `fetch_url` on it directly, which then
   asks. Nothing asks when the person in a chat approved it themselves:
-  a host they wrote in their own message, or a search on a Copilot message
+  a host they wrote in their own message, or a search on an Oscar message
   they sent with **Web** on. A call the tool would refuse anyway (the
   agent's web search switched off, a restricted run, the per-run search or
-  per-turn page limit reached, a page the Copilot is not offered) is
+  per-turn page limit reached, a page Oscar is not offered) is
   refused without a card. A card raised on a chat turn a member wrote
-  themselves -- with the Copilot or with any agent -- is that person's own
+  themselves -- with Oscar or with any agent -- is that person's own
   card, decided first by them in the chat; there, and only there,
   **Always allow** makes a standing rule for that one host (or for web
   search), for that agent and person. For an agent that works in a
   department, that department's approvers are asked next, once the person
   approved, exactly as for a direct write a department's policy holds; a
   rule answers only the person's card, never that department stage. The
-  Copilot's web cards, and a personal agent's in its owner's own chat, are
+  Oscar's web cards, and a personal agent's in its owner's own chat, are
   the person's alone. A person's own web card also reaches their own bound
   messenger, and nobody else's, where only they can approve or reject it
   once (no **Always allow** there); their other cards never go to a
@@ -2062,9 +2078,9 @@ connections themselves.
   `copilot_member_skill` and `copilot_member_skill_choice` (row-level
   security and grants as for `chat_project`); nothing existing changes, and
   downgrading drops them with what people stored. Each person gets a skill
-  set of their own for the Copilot, in the Copilot panel's **Skills** tab:
+  set of their own for Oscar, in Oscar panel's **Skills** tab:
   organisation skills they switch on for themselves, and up to 30 skills
-  they write. Both reach the Copilot only in that person's own chats, on top
+  they write. Both reach Oscar only in that person's own chats, on top
   of what an admin switched on for everyone. Routes, all for the caller
   only: `GET /copilot/skills`, `PUT /copilot/skills/organisation/{skill_id}`,
   `POST /copilot/skills/own`, `PATCH` and `DELETE
@@ -2076,19 +2092,19 @@ connections themselves.
   /settings/copilot`, `personalSkillChoice`): `released`, the default, means
   only skills an admin released (`PUT
   /settings/copilot/skills/{skill_id}/release`), `all` every skill. Whoever
-  may choose a skill can read its text through the Copilot. A chosen organisation skill
+  may choose a skill can read its text through Oscar. A chosen organisation skill
   follows its current version, and its required systems are not checked
-  against a department frame (as for the Copilot's own skills).
-- **Upgrading to 0.39.0:** no migration. An admin can give the Copilot
-  skills: Settings → General → Copilot lists the organisation's skills with a
+  against a department frame (as for Oscar's own skills).
+- **Upgrading to 0.39.0:** no migration. An admin can give Oscar
+  skills: Settings → General → Oscar lists the organisation's skills with a
   switch each (`GET /settings/copilot/skills`, `PUT
   /settings/copilot/skills/{skill_id}` with `{"enabled": bool}`;
   `settings:view` / `settings:manage`). On assigns the skill's current
-  version to the Copilot's agent, off removes the assignment; nothing is
+  version to Oscar's agent, off removes the assignment; nothing is
   switched on by the upgrade. From 0.39.1, `PUT /settings/copilot/skills`
   with `{"enabled": bool, "skillIds"?: [...]}` switches the named skills, or
   all of them, at once and answers the list. A skill's required systems are not checked
-  against a department frame for the Copilot, on assignment or when a
+  against a department frame for Oscar, on assignment or when a
   published version moves assignments: it reaches a system only through the
   person it acts for, call by call.
 - **Upgrading to 0.38.0:** no migration. An agent with several knowledge
@@ -2113,12 +2129,12 @@ connections themselves.
   knowledge search (in-process runs; from half a second). The run's first
   `stepTimings` entry carries `prepareMs`, `knowledgeMs` and `memoryMs`.
 - **Upgrading to 0.37.0:** no migration. The demo seed (`OC8_DEMO=true`)
-  shows the current product: current models with an "Auto" model the Copilot
+  shows the current product: current models with an "Auto" model Oscar
   runs on, oc8 AI Echo and Sierra as its tiers, a team of six people, 30 days
   of usage per person (some of it after hours), the chat and mail capas, and
-  example Copilot chats for the demo admin. With `OC8_DEMO_OPAAS_API_KEY` set
+  example Oscar chats for the demo admin. With `OC8_DEMO_OPAAS_API_KEY` set
   (read by the `migrate` service only), the seed stores the key as the demo
-  company's credential and Auto, the Copilot and every agent on Auto answer
+  company's credential and Auto, Oscar and every agent on Auto answer
   live; every visitor of a hosted demo then spends tokens on that key. Under
   `OC8_ENV=dev` the demo admin is now seeded without a password when
   `OC8_DEMO_PASSWORD` is empty, so dev-login can pick them. The seed only runs
@@ -2194,7 +2210,7 @@ connections themselves.
   a consumer that reads the CSV by position has to be adjusted. A streamed
   call through the LLM gateway that a fallback model answered is now recorded
   under that model, not the agent's first one.
-- **Upgrading to 0.28.0:** no migrations. Every agent other than the Copilot
+- **Upgrading to 0.28.0:** no migrations. Every agent other than Oscar
   now has web search on all of its runs — scheduled and triggered ones
   included — when the organisation has a search provider. With Docker Compose
   that is the bundled SearXNG since 0.27.0, so after this update existing
@@ -2202,7 +2218,7 @@ connections themselves.
   that: switch **Web search** off on an agent's Configuration tab and publish
   the agent (per agent), choose **Off** under Settings → Web search (the whole
   organisation), or set `OC8_WEB_SEARCH_PROVIDER=off` (the platform default).
-  The Copilot is unchanged: it searches only on a message with **Web** on.
+  Oscar is unchanged: it searches only on a message with **Web** on.
   Agents on the nanoclaw, Claude Code, Codex and OpenCode runtimes still have
   no `web_search`. Each run may search up to six times, and frequent
   schedules or triggers add up: a paid provider bills for it, and the search
@@ -2210,10 +2226,10 @@ connections themselves.
   knowledge classified as restricted keeps a run from searching, so an
   unattended agent may put text from a trigger's payload or a connected
   system into a query. Switch web search off for agents that do not need it
-  or that handle such data. The composer's Web switch now shows in the Copilot's chat
+  or that handle such data. The composer's Web switch now shows in Oscar's chat
   only; in another agent's chat that agent's own setting decides.
 - **Upgrading to 0.27.0:** no migrations. The Docker Compose stack now starts a
-  `searxng` container and uses it as the default web search, so the Copilot's
+  `searxng` container and uses it as the default web search, so Oscar's
   Web switch appears for every organisation that has not chosen a provider.
   A default you already set in `.env` is kept. To stay without one, set
   `OC8_WEB_SEARCH_PROVIDER=off` and start with `--scale searxng=0` (see
@@ -2221,11 +2237,11 @@ connections themselves.
 - **Upgrading to 0.25.0:** no migrations, no ordering constraint. Three
   things behave differently:
   - **Auto picks the tier from the current turn.** An *Auto* model used to
-    send every Copilot chat turn to its strong tier (the system prompt and
+    send every Oscar chat turn to its strong tier (the system prompt and
     the tools on offer counted). It now judges what the person wrote this
     turn, so short questions go to the fast tier and cost less, and only
     requests to analyse or compare, images and long pasted input go higher;
-    see *The Copilot's chat turns* above. Expect the split of usage between
+    see *Oscar's chat turns* above. Expect the split of usage between
     your tier models to shift towards the fast one. Agents on Auto are judged
     by their task text in the same way, and the tier each agent had learned
     is forgotten once (it was "strong" for all of them); chat turns no longer
@@ -2306,11 +2322,11 @@ connections themselves.
     cache.
   - **Helm chart 0.12.0** adds `oc8.webSearch.*`, `oc8.docsUrl` and
     `oc8.assistantChatMaxSteps`.
-  - **Copilot chat turns take at most 25 steps** (was 200, the agents'
-    budget), and every turn ends with an answer; see *The Copilot's chat
+  - **Oscar chat turns take at most 25 steps** (was 200, the agents'
+    budget), and every turn ends with an answer; see *Oscar's chat
     turns* above (`OC8_ASSISTANT_CHAT_MAX_STEPS`, `OC8_DOCS_URL`). A turn that
     ran out of steps is marked `ended_reason: "step_limit"` on its run; its
-    reply is the Copilot's last answer, no longer "Reached step limit.".
+    reply is Oscar's last answer, no longer "Reached step limit.".
   - **Two reminders reach every agent run:** with 3 steps left a run is told
     so (an agent's run: finish, or summarise what is done; a chat turn:
     answer next), and a run that calls one reading tool in 4 steps in a row
@@ -2322,7 +2338,7 @@ connections themselves.
     Yandex, Kagi, Yahoo, Ecosia, Startpage, Brave), or a redirect to one, is
     refused -- searching
     is `web_search`'s job; other pages on those domains (e.g. Google's
-    developer docs) are read. The Copilot's chat turn reads at most 5 pages,
+    developer docs) are read. Oscar's chat turn reads at most 5 pages,
     and is offered `fetch_url` only when Web is switched on or the person's
     message or an active skill names a link. An agent whose instructions
     relied on reading raw HTML now gets the page's text.

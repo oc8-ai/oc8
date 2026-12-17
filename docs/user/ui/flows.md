@@ -335,10 +335,10 @@ come back the editor offers to restore them; leaving with unpublished changes
 asks first. Drafts are cleared when you sign out. They are not shared and not
 visible to other people or devices.
 
-**Copilot drafts.** The Copilot can plan a whole solution, flow included (see
-[Let the Copilot build a solution](copilot.md#let-the-copilot-build-a-solution)).
+**Oscar drafts.** Oscar can plan a whole solution, flow included (see
+[Let Oscar build a solution](oscar.md#let-oscar-build-a-solution)).
 After you apply it, **Open flow in editor** opens the flow here as a
-**Copilot draft**: review it and publish it yourself. The Copilot never
+**Oscar draft**: review it and publish it yourself. Oscar never
 publishes, starts or archives a flow. If the flow was published again since
 the draft was made, the editor says which version the draft was based on.
 
@@ -526,15 +526,15 @@ step that would need the personal account fails instead.
 - **Handoffs cannot loop.** A handoff stage waits for a person to accept it,
   so a chain through handoffs never runs on its own.
 
-### Triggers from the Copilot
+### Triggers from Oscar
 
-When the [Copilot builds a solution](copilot.md#let-the-copilot-build-a-solution)
+When the [Oscar builds a solution](oscar.md#let-oscar-build-a-solution)
 with a flow, it can propose triggers for it. They are created **switched
 off**. For a new flow they are created when you first publish it; for an
 edit of a published flow, when the solution is applied. Review them in the
 editor and switch them on yourself.
 
-A webhook the Copilot creates has no URL until someone chooses **New URL**
+A webhook Oscar creates has no URL until someone chooses **New URL**
 on its card (the card says "Get a URL with New URL").
 
 ## Rights
@@ -584,4 +584,4 @@ Agent stages never send the usual run-failed notification on top of it.
 - [How work moves](how-work-moves.md) — Flows vs Handoffs in plain language
 - [Handoffs](handoffs.md)
 - [Departments](departments.md)
-- [Let the Copilot build a solution](copilot.md#let-the-copilot-build-a-solution)
+- [Let Oscar build a solution](oscar.md#let-oscar-build-a-solution)
