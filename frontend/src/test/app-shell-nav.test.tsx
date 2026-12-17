@@ -90,3 +90,16 @@ describe("app-shell: top-bar page titles", () => {
     expect(corePageTitle("/somewhere-else", t)).toBeUndefined();
   });
 });
+
+describe("app-shell nav: flows for every seat", () => {
+  const src = readFileSync(join(process.cwd(), "src/components/app-shell.tsx"), "utf-8");
+
+  // Every seat sees the flows its department owns (flow-department
+  // permissions), with no `flow:view`: the link must not hide behind it.
+  it("shows /flows to a seated member, like /agents and /departments", () => {
+    const at = src.indexOf("const SEAT_VISIBLE_NAV =");
+    expect(at).toBeGreaterThan(-1);
+    const line = src.slice(at, src.indexOf(";", at));
+    expect(line).toContain('"/flows"');
+  });
+});

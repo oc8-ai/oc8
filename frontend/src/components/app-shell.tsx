@@ -798,10 +798,11 @@ export function AppShell() {
   // design, decision 2). `callerPermissions`/`useCan` describe tenant-wide
   // authority only and never consult a seat, so without this a seated-only
   // member's sidebar would hide both links even though the backend now
-  // admits her to both. `standing.seats` is the caller's own live seats
+  // admits her to both. `/flows` likewise: every seat sees the flows its
+  // department owns (flow-department-permissions), with no `flow:view`. `standing.seats` is the caller's own live seats
   // (`/me`), independent of `callerPermissions` for the same reason a seat is
   // never folded into it there.
-  const SEAT_VISIBLE_NAV = new Set(["/agents", "/departments"]);
+  const SEAT_VISIBLE_NAV = new Set(["/agents", "/departments", "/flows"]);
   const seated = standing.seats.length > 0;
 
   /** One rule for both levels: a screen the caller's role cannot open is a

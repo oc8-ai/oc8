@@ -2946,6 +2946,10 @@ export interface FlowStageDTO {
   repeat?: FlowStageRepeatDTO | null;
   /** The stage's earlier rounds, oldest first. */
   history?: FlowStageRoundDTO[];
+  /** The stage ran an agent of a department the reader cannot see: only its
+   *  status (and what the spec says of it) is sent, never its result, table,
+   *  error, attempts or earlier rounds. */
+  hidden?: boolean;
 }
 
 /** A stage's repeat rule: on `when` the run goes back to `backTo`, at most
@@ -3030,6 +3034,10 @@ export interface FlowListDTO {
   versionCount?: number;
   /** Saved stage positions by stage id; null until saved. */
   layout?: FlowLayout | null;
+  /** Whether the reader may manage this flow -- edit and publish it, lay it
+   *  out, archive it, cancel its runs and set up its triggers: `flow:manage`
+   *  tenant-wide, or the flow toggle on a seat in the flow's department. */
+  mayManage?: boolean;
 }
 
 export function useFlows() {
