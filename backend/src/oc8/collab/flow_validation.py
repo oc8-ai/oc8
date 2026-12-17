@@ -3,7 +3,8 @@ would refuse it, collected instead of raised.
 
 `validate_flow_spec` is what `POST /flows` checks before it looks at names and
 versions: the spec parses as a new version (`parse_flow_spec(publishing=True)`:
-shape, graph, conditions), every approval stage asks a usable department,
+shape, graph, conditions), the flow's owning department
+(`trigger.from_department_id`) and every approval stage's are usable,
 the member may start every agent the spec runs, and every handoff stage names
 a registered type. The route maps the issues back to its HTTP refusals, so a
 spec the dry run accepts is one publishing accepts (apart from the name clash
@@ -47,6 +48,7 @@ NEW_DEPARTMENT_PREFIX = "newdept:"
 
 INVALID_SPEC = "invalid_spec"
 UNKNOWN_NEW_AGENT = "unknown_new_agent"
+FLOW_DEPARTMENT_UNUSABLE = "flow_department_unusable"
 DEPARTMENT_UNUSABLE = "approval_department_unusable"
 HANDOFF_DEPARTMENT_UNUSABLE = "handoff_department_unusable"
 AGENT_NOT_STARTABLE = "agent_not_startable"
@@ -101,6 +103,9 @@ async def validate_flow_spec(
         parsed = parse_flow_spec(data, publishing=True)
     except FlowSpecError as exc:
         return [*issues, FlowIssue(INVALID_SPEC, None, _parse_message(exc, stand_ins))]
+    issues += await flow_department_issues(
+        db, parsed, principal.tenant_id, sees_department=sees_department
+    )
     issues += await department_issues(
         db, parsed, principal.tenant_id, sees_department=sees_department
     )
@@ -169,6 +174,24 @@ def _parse_message(exc: FlowSpecError, stand_ins: Mapping[uuid.UUID, str]) -> st
     for stand_in, key in stand_ins.items():
         message = message.replace(str(stand_in), f"{NEW_AGENT_PREFIX}{key}")
     return message
+
+
+async def flow_department_issues(
+    db: AsyncSession,
+    spec: FlowSpec,
+    tenant_id: uuid.UUID,
+    *,
+    sees_department: SeesDepartment | None = None,
+) -> list[FlowIssue]:
+    """The flow's owning department (`trigger.from_department_id`) does not
+    exist in the tenant, was archived, or is somebody's personal department.
+    It decides who may see and manage the flow (`oc8.authz.flow_access`), so
+    publishing never records one that could not hold a seat."""
+    dept_id = spec.trigger.from_department_id
+    reason = await _department_refusal(db, dept_id, tenant_id, sees_department)
+    if reason is None:
+        return []
+    return [FlowIssue(FLOW_DEPARTMENT_UNUSABLE, None, reason, str(dept_id))]
 
 
 async def department_issues(

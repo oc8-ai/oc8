@@ -17,10 +17,19 @@ from oc8.collab.handoff import create_handoff_type
 from oc8.constants import ACME_TENANT_ID, GLOBEX_TENANT_ID
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
+from tests.factories import flow_owner_department
 
 pytestmark = pytest.mark.asyncio
 
 TENANT = uuid.UUID(str(ACME_TENANT_ID))
+#: The department every spec here names as its owner; publishing refuses one
+#: that does not exist (`flow_department_unusable`).
+FLOW_OWNER = uuid.uuid5(TENANT, "tests/flow-owner")
+
+
+@pytest.fixture(autouse=True)
+async def _flow_owner(app_session: AppSessionFactory) -> None:
+    await flow_owner_department(app_session, TENANT)
 
 
 def _headers(tenant: uuid.UUID = TENANT) -> dict[str, str]:
@@ -40,11 +49,13 @@ def _suffix() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def _spec(flow_id: str, handoff_type: str, version: str = "1.0.0") -> dict[str, object]:
+def _spec(
+    flow_id: str, handoff_type: str, version: str = "1.0.0", owner: uuid.UUID = FLOW_OWNER
+) -> dict[str, object]:
     return {
         "id": flow_id,
         "version": version,
-        "trigger": {"event": "x.happened", "from_department_id": str(uuid.uuid4())},
+        "trigger": {"event": "x.happened", "from_department_id": str(owner)},
         "stages": [
             {
                 "id": "kickoff",
@@ -128,7 +139,8 @@ async def test_another_tenants_flow_is_not_found(
         await create_handoff_type(
             db, tenant_id=GLOBEX_TENANT_ID, name=name, payload_schema={"type": "object"}
         )
-    globex_spec = _spec(str(spec["id"]), name, "1.0.1")
+    globex_owner = await flow_owner_department(app_session, GLOBEX_TENANT_ID)
+    globex_spec = _spec(str(spec["id"]), name, "1.0.1", owner=globex_owner)
     r = await client.post(
         "/api/v1/flows",
         json={"spec": globex_spec, "flowId": str(flow_id)},
@@ -241,7 +253,8 @@ async def test_an_unregistered_handoff_type_is_refused(
 async def test_another_tenants_handoff_type_is_unknown(
     app_session: AppSessionFactory, client: AsyncClient
 ) -> None:
-    spec = _spec(f"flow-{_suffix()}", await _type(app_session))
+    globex_owner = await flow_owner_department(app_session, GLOBEX_TENANT_ID)
+    spec = _spec(f"flow-{_suffix()}", await _type(app_session), owner=globex_owner)
     r = await client.post("/api/v1/flows", json={"spec": spec}, headers=_headers(GLOBEX_TENANT_ID))
     assert r.status_code == 400
     assert r.json()["detail"]["error"] == "unknown_handoff_type"

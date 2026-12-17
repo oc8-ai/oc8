@@ -24,12 +24,18 @@ from oc8.agents.repo import (
     runnable_agent_clause,
     start_reach,
 )
-from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.api.deps import CurrentPrincipal, DbSession, require_flow_write, require_permission
 from oc8.api.v1.agent_batches import _safe_filename, batch_results, results_response
 from oc8.approvals.repo import decided_flow_cards, visible_flow_cards
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
-from oc8.authz.authority import authority_for_member, authority_for_principal
+from oc8.authz.authority import Authority, authority_for_member, authority_for_principal
+from oc8.authz.flow_access import (
+    flow_department,
+    manages_all_flows,
+    may_manage_flow,
+    may_view_flow,
+)
 from oc8.authz.permissions import FLOW, MANAGE, RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
 from oc8.collab.flow_context import (
@@ -54,6 +60,7 @@ from oc8.collab.flow_triggers import FLOW_ARCHIVED
 from oc8.collab.flow_validation import (
     AGENT_NOT_STARTABLE,
     DEPARTMENT_UNUSABLE,
+    FLOW_DEPARTMENT_UNUSABLE,
     INVALID_SPEC,
     UNKNOWN_HANDOFF_TYPE,
     UNKNOWN_NEW_AGENT,
@@ -63,6 +70,7 @@ from oc8.collab.flow_validation import (
     validate_flow_spec,
 )
 from oc8.copilot.solution_triggers import create_draft_triggers
+from oc8.copilot.solutions import agent_namer, department_namer
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
@@ -335,6 +343,16 @@ def _refusal_for(issues: list[FlowIssue]) -> HTTPException | None:
         for issue in issues:
             if issue.code == code:
                 return HTTPException(status.HTTP_400_BAD_REQUEST, issue.message)
+    for issue in issues:
+        if issue.code == FLOW_DEPARTMENT_UNUSABLE:
+            return HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                {
+                    "error": FLOW_DEPARTMENT_UNUSABLE,
+                    "message": f"The flow's department: {issue.message}",
+                    "departmentId": issue.ref,
+                },
+            )
     departments = [i for i in issues if i.code == DEPARTMENT_UNUSABLE]
     if departments:
         return HTTPException(
@@ -395,21 +413,78 @@ def _hash(spec: dict[str, Any]) -> bytes:
     return hashlib.sha256(canonical.encode("utf-8")).digest()
 
 
+_FLOW_NOT_FOUND = "flow not found"
+
+
+def _may_not_manage_here() -> HTTPException:
+    return HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        {
+            "error": "flow_department_forbidden",
+            "message": "You may not manage flows in this department",
+        },
+    )
+
+
+async def _authorize_existing_flow(
+    db: DbSession,
+    authority: Authority,
+    actor: HumanActor,
+    flow: m.Flow,
+    *,
+    by_id: bool,
+) -> None:
+    """May `actor` publish onto `flow` as it stands? Its owner now is its
+    current version's department -- the OLD one on a move. Not found where
+    the caller may not even see a flow named by id, so the refusal confirms
+    nothing; refused otherwise (a flow found by its name is taken either
+    way)."""
+    owner = await flow_department(db, flow)
+    if may_manage_flow(authority, actor.scope, owner):
+        return
+    if by_id and not may_view_flow(authority, actor.scope, owner):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _FLOW_NOT_FOUND)
+    raise _may_not_manage_here()
+
+
 @router.post(
     "/flows",
     response_model=FlowVersionDTO,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
 )
 async def publish(
-    body: PublishFlowRequest, db: DbSession, principal: CurrentPrincipal
+    body: PublishFlowRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_flow_write())],
 ) -> FlowVersionDTO:
+    """Publish a flow version. Who may: tenant-wide `flow:manage`, or the
+    `flow_manage` seat toggle in the spec's owning department -- and, onto an
+    existing flow, in the department that owns it now (`oc8.authz.flow_access`)."""
+    principal = actor.principal
+    authority = await authority_for_principal(request, db, principal)
+    # A seat holder is told the names of the departments and agents they may
+    # see, and ids for the rest; a tenant-wide manager, as always, every name.
+    tenant_wide = manages_all_flows(authority)
     _refuse(
         await validate_flow_spec(
-            db, body.spec, principal=principal, member=await _caller_member(db, principal)
+            db,
+            body.spec,
+            principal=principal,
+            member=actor.member,
+            sees_department=(
+                None if tenant_wide else department_namer(authority, actor.scope, actor.member.id)
+            ),
+            sees_agent=(
+                None if tenant_wide else agent_namer(db, authority, actor.scope, actor.member.id)
+            ),
         )
     )
     spec = parse_flow_spec(body.spec, publishing=True)
+    # Validated above: live, non-personal, this tenant's.
+    department_id = spec.trigger.from_department_id
+    if not may_manage_flow(authority, actor.scope, department_id):
+        raise _may_not_manage_here()
 
     named = (
         await db.execute(
@@ -418,8 +493,11 @@ async def publish(
     ).scalar_one_or_none()
     if body.flow_id is None:
         flow = named
+        if flow is not None:
+            await _authorize_existing_flow(db, authority, actor, flow, by_id=False)
     else:
         flow = await _flow_to_republish(db, body.flow_id, principal.tenant_id)
+        await _authorize_existing_flow(db, authority, actor, flow, by_id=True)
         if named is not None and named.id != flow.id and named.archived_at is None:
             # Both would claim the spec id; a fork is "save as new flow". An
             # archived one does not count: archiving a duplicate is how a
@@ -460,6 +538,7 @@ async def publish(
         semver=spec.version,
         spec=body.spec,
         artifact_hash=_hash(body.spec),
+        department_id=department_id,
     )
     db.add(version)
     await db.flush()
@@ -470,19 +549,17 @@ async def publish(
     await db.flush()
     created: list[SolutionFlowTriggerDTO] = []
     if body.copilot_draft_id is not None:
-        member = await _caller_member(db, principal)
-        if member is not None:
-            created = [
-                SolutionFlowTriggerDTO(**_snake(entry))
-                for entry in await create_draft_triggers(
-                    db,
-                    principal=principal,
-                    member=member,
-                    proposal_id=body.copilot_draft_id,
-                    flow=flow,
-                    now=dt.datetime.now(tz=dt.UTC),
-                )
-            ]
+        created = [
+            SolutionFlowTriggerDTO(**_snake(entry))
+            for entry in await create_draft_triggers(
+                db,
+                principal=principal,
+                member=actor.member,
+                proposal_id=body.copilot_draft_id,
+                flow=flow,
+                now=dt.datetime.now(tz=dt.UTC),
+            )
+        ]
     return FlowVersionDTO(
         id=str(version.id),
         flow_id=str(flow.id),

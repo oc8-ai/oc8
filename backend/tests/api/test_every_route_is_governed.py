@@ -75,6 +75,11 @@ def _guards(dependant: Any, seen: set[int] | None = None) -> list[tuple[str, str
                     # "?" for every one of these six routes and the pinned
                     # table below would have nothing to compare against.
                     found.append(("agent_write", name))
+                elif "require_flow_write" in name:
+                    # Its flow twin, for the same reason: `flow:manage` is
+                    # never a seat permission (decision C), so the gate closes
+                    # over no permission string; `_FLOW_WRITE_ROUTES` pins it.
+                    found.append(("flow_write", name))
                 elif "require_role" in name:
                     found.append(("role", name))
                 elif "require_scope" in name:
@@ -136,7 +141,7 @@ def test_every_route_is_governed() -> None:
     ungoverned = [
         f"{'/'.join(r['methods'])} {r['path']}"
         for r in _api_routes()
-        if not r["kinds"] & {"permission", "unguarded", "scope", "agent_write"}
+        if not r["kinds"] & {"permission", "unguarded", "scope", "agent_write", "flow_write"}
     ]
     assert not ungoverned, (
         f"{len(ungoverned)} route(s) carry no permission and no unguarded() reason:\n  "
@@ -429,6 +434,27 @@ def test_the_agent_write_routes_declare_require_agent_write() -> None:
     wrong = {key: sorted(kinds) for key, kinds in declared.items() if "agent_write" not in kinds}
     assert not wrong, (
         f"these routes do not carry require_agent_write's gate kind (found instead): {wrong}"
+    )
+
+
+#: The routes behind `require_flow_write`: tenant-wide `flow:manage`, or a
+#: seat's `flow_manage` toggle somewhere, narrowed in the route body to the
+#: flow's owning department (`oc8.authz.flow_access`).
+_FLOW_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({("POST", "/api/v1/flows")})
+
+
+def test_the_flow_write_routes_declare_require_flow_write() -> None:
+    """Exactly these carry `require_flow_write`'s gate kind: none still on the
+    tenant-wide `require_permission(flow:manage)`, and no other route quietly
+    reusing a door that admits a seat."""
+    declared: dict[tuple[str, str], set[str]] = {}
+    for row in _api_routes():
+        key_path = _normalised(row["path"])
+        for method in row["methods"]:
+            if "flow_write" in row["kinds"] or (method, key_path) in _FLOW_WRITE_ROUTES:
+                declared[(method, key_path)] = row["kinds"]
+    assert {key for key, kinds in declared.items() if "flow_write" in kinds} == set(
+        _FLOW_WRITE_ROUTES
     )
 
 
