@@ -232,6 +232,7 @@ async def _webhook_flow(
                 member_id=anna,
                 department_id=agent.department_id,
                 seat_role="dept_viewer",
+                flow_manage=True,
             )
         )
         flow = m.Flow(tenant_id=tenant, name=f"F {uuid.uuid4().hex[:6]}")
@@ -243,6 +244,7 @@ async def _webhook_flow(
             semver="1.0.0",
             spec=_spec(agent.department_id, stage(agent.id)),
             artifact_hash=b"\x00" * 32,
+            department_id=agent.department_id,
         )
         db.add(version)
         await db.flush()

@@ -44,7 +44,7 @@ async def _flow_trigger(
     agent = await _make_agent(app_session, status="idle")
     await organisation(app_session, agent.tenant_id)
     async with app_session(agent.tenant_id) as db:
-        member = await _starter(db, agent)
+        member = await _starter(db, agent, flow_manage=True)
         flow = m.Flow(tenant_id=agent.tenant_id, name=f"Deals {uuid.uuid4().hex[:6]}")
         db.add(flow)
         await db.flush()
@@ -54,6 +54,7 @@ async def _flow_trigger(
             semver="1.0.0",
             spec=_spec(agent.department_id, _agent_stage("rate", agent.id)),
             artifact_hash=b"\x00" * 32,
+            department_id=agent.department_id,
         )
         db.add(version)
         await db.flush()

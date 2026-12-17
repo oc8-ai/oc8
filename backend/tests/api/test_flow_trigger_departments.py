@@ -339,3 +339,163 @@ async def test_an_admin_manages_every_flows_triggers_as_before(
         assert patched.status_code == 200 and patched.json()["status"] == "off"
         removed = await client.delete(f"/api/v1/flow-triggers/{made.json()['id']}", headers=admin)
         assert removed.status_code == 204, removed.text
+
+
+# ------------------------------------------------------------------ the fire re-checks (focus 3)
+
+
+async def _fire(app_session: AppSessionFactory, world: World, trigger_id: str, key: str) -> Any:
+    from oc8.collab.flow_triggers import start_flow_from_trigger
+
+    async with app_session(world.tenant) as db:
+        row = await db.get(m.Trigger, uuid.UUID(trigger_id))
+        assert row is not None
+        return await start_flow_from_trigger(db, row, {}, key)
+
+
+async def _set_toggle(
+    app_session: AppSessionFactory, world: World, subject: str, department: uuid.UUID, on: bool
+) -> None:
+    async with app_session(world.tenant) as db:
+        seat = await db.scalar(
+            select(m.OrgMemberDepartment).where(
+                m.OrgMemberDepartment.member_id == world.members[subject],
+                m.OrgMemberDepartment.department_id == department,
+            )
+        )
+        assert seat is not None
+        seat.flow_manage = on
+
+
+async def _told(app_session: AppSessionFactory, world: World, trigger_id: str) -> list[uuid.UUID]:
+    async with app_session(world.tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.MemberNotification.member_id).where(
+                        m.MemberNotification.kind == "trigger.paused",
+                        m.MemberNotification.subject_id == uuid.UUID(trigger_id),
+                    )
+                )
+            ).scalars()
+        )
+
+
+async def test_a_creator_who_loses_the_toggle_pauses_the_trigger_and_is_told_once(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    from oc8.collab.flow_triggers import (
+        CREATOR_FLOW_RIGHTS_LOST,
+        TRIGGER_DISABLED,
+        Skip,
+        pause_why,
+        start_refusal,
+    )
+    from oc8.triggers.service import flow_trigger_on_refusal
+
+    world = await _world(app_session)
+    made = await _add(client, world, "vertrieb", "mia")
+    assert made.status_code == 201, made.text
+    tid = made.json()["id"]
+
+    started = await _fire(app_session, world, tid, "k1")
+    assert isinstance(started, m.FlowRun), started
+
+    await _set_toggle(app_session, world, "mia", world.vertrieb, False)
+    paused = await _fire(app_session, world, tid, "k2")
+    again = await _fire(app_session, world, tid, "k3")
+
+    assert paused == Skip(CREATOR_FLOW_RIGHTS_LOST)
+    assert again == Skip(TRIGGER_DISABLED)
+    [row] = await _triggers(app_session, world)
+    assert row.enabled is False and row.last_skip_reason == CREATOR_FLOW_RIGHTS_LOST
+    told = await _told(app_session, world, tid)
+    # Once each: the creator, the tenant-wide manager and the other toggle
+    # holder in Vertrieb -- not the viewer, not Einkauf's toggle holder.
+    assert sorted(told) == sorted(
+        [world.members["mia"], world.members["admin"], world.members["veit"]]
+    )
+
+    # Switching it back on judges it as a fire would.
+    async with app_session(world.tenant) as db:
+        trigger = await db.get(m.Trigger, uuid.UUID(tid))
+        assert trigger is not None
+        assert await start_refusal(db, trigger) == CREATOR_FLOW_RIGHTS_LOST
+        assert await flow_trigger_on_refusal(db, trigger) == pause_why(CREATOR_FLOW_RIGHTS_LOST)
+    listed = await client.get(
+        f"/api/v1/flows/{world.flows['vertrieb']}/triggers", headers=world.h("admin")
+    )
+    [shown] = listed.json()
+    assert shown["status"] == "paused" and shown["lastSkipReason"] == CREATOR_FLOW_RIGHTS_LOST
+
+
+async def test_a_creator_whose_flow_moved_out_of_their_department_pauses_it(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """The fire judges the flow's department NOW: published into Einkauf,
+    Veit's trigger no longer starts it as him."""
+    from oc8.collab.flow_triggers import CREATOR_FLOW_RIGHTS_LOST, Skip
+
+    world = await _world(app_session)
+    made = await _add(client, world, "vertrieb", "veit")
+    assert made.status_code == 201, made.text
+    async with app_session(world.tenant) as db:
+        flow = await db.get(m.Flow, world.flows["vertrieb"])
+        assert flow is not None
+        version = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=flow.id,
+            semver="1.0.1",
+            spec=_spec("flow-vertrieb", world.einkauf, world.ede),
+            artifact_hash=b"\x01" * 32,
+            department_id=world.einkauf,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+    assert await _fire(app_session, world, made.json()["id"], "k1") == Skip(
+        CREATOR_FLOW_RIGHTS_LOST
+    )
+
+
+async def test_the_pause_notice_goes_to_the_toggle_holders_of_the_flows_department(
+    app_session: AppSessionFactory,
+) -> None:
+    """Tenant-wide managers and live `flow_manage` seats in `D`; not a
+    revoked seat, a removed member, a viewer, or a toggle elsewhere."""
+    import datetime as dt
+
+    from oc8.collab.flow_triggers import flow_managers
+
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        gone = m.OrgMember(
+            tenant_id=world.tenant,
+            subject="gone",
+            subject_uuid=subject_uuid_for("gone"),
+            deleted_at=dt.datetime.now(dt.UTC),
+        )
+        revoked = m.OrgMember(
+            tenant_id=world.tenant, subject="rev", subject_uuid=subject_uuid_for("rev")
+        )
+        db.add_all([gone, revoked])
+        await db.flush()
+        for member, revoked_at in ((gone, None), (revoked, dt.datetime.now(dt.UTC))):
+            db.add(
+                m.OrgMemberDepartment(
+                    tenant_id=world.tenant,
+                    member_id=member.id,
+                    department_id=world.vertrieb,
+                    seat_role=SEAT_VIEWER,
+                    flow_manage=True,
+                    revoked_at=revoked_at,
+                )
+            )
+        await db.flush()
+        vertrieb = await flow_managers(db, world.tenant, world.vertrieb)
+        einkauf = await flow_managers(db, world.tenant, world.einkauf)
+        nobody = await flow_managers(db, world.tenant, None)
+    admin, mia, veit, eik = (world.members[s] for s in ("admin", "mia", "veit", "eik"))
+    assert sorted(vertrieb) == sorted([admin, mia, veit])
+    assert sorted(einkauf) == sorted([admin, eik])
+    assert nobody == [admin]
