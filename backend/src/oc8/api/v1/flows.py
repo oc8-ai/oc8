@@ -48,6 +48,7 @@ from oc8.authz.flow_access import (
     flow_departments,
     manages_all_flows,
     may_manage_flow,
+    may_manage_flow_triggers,
     may_view_flow,
     viewable_flow_departments,
 )
@@ -343,6 +344,10 @@ class FlowListDTO(CamelModel):
 
 
 class FlowDTO(CamelModel):
+    #: Whether the reader may add, edit or remove this flow's triggers
+    #: (`flow_access.may_manage_flow_triggers`: tenant-wide it also needs
+    #: `trigger:manage`).
+    may_manage_triggers: bool = False
     id: str
     name: str
     archived: bool
@@ -1044,6 +1049,9 @@ async def list_flows(
 @router.put("/flows/{flow_id}/layout", response_model=FlowLayoutDTO)
 async def put_layout(
     flow_id: uuid.UUID,
+                may_manage_triggers=may_manage_flow_triggers(
+                    authority, actor.scope, owners[flow.id]
+                ),
     body: FlowLayoutRequest,
     request: Request,
     db: DbSession,

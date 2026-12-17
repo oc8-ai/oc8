@@ -314,6 +314,24 @@ async def test_a_tenant_wide_admin_lists_every_flow_and_manages_it(
     }
 
 
+async def test_the_flow_list_says_who_may_manage_triggers(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """`mayManageTriggers` follows `may_manage_flow_triggers` per flow."""
+    world = await _world(app_session)
+    mia = await client.get("/api/v1/flows", headers=world.mia())
+    assert {f["id"]: f["mayManageTriggers"] for f in mia.json()} == {
+        str(world.flows["vertrieb"]): True,
+        str(world.flows["einkauf"]): False,
+    }
+    anna = await client.get("/api/v1/flows", headers=world.anna())
+    assert [f["mayManageTriggers"] for f in anna.json()] == [False]
+    admin = await client.get("/api/v1/flows", headers=world.admin())
+    assert {f["id"]: f["mayManageTriggers"] for f in admin.json()} == {
+        str(fid): True for fid in world.flows.values()
+    }
+
+
 # ------------------------------------------------------------------- the runs
 
 
