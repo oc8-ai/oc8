@@ -19,10 +19,11 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
-from oc8.authz.permissions import SEAT_VIEWER
+from oc8.authz.permissions import RUN_START, SEAT_VIEWER
 from oc8.authz.scope import subject_uuid_for
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
@@ -570,3 +571,49 @@ async def test_archive_cancels_open_runs_of_every_department_the_caller_manages(
     async with app_session(world.tenant) as db:
         run = await db.get(m.FlowRun, world.runs["einkauf"])
         assert run is not None and run.status != "running"
+
+
+async def _with_run_start(app_session: AppSessionFactory, world: World, subject: str) -> None:
+    """Give `subject` a tenant-defined role holding `run:start`."""
+    async with app_session(world.tenant) as db:
+        role = m.Role(tenant_id=world.tenant, name="starter", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=world.tenant, role_id=role.id, permission=RUN_START))
+        member = (
+            await db.execute(select(m.OrgMember).where(m.OrgMember.subject == subject))
+        ).scalar_one()
+        member.role_id = role.id
+
+
+async def _current_version(app_session: AppSessionFactory, world: World, key: str) -> uuid.UUID:
+    async with app_session(world.tenant) as db:
+        flow = await db.get(m.Flow, world.flows[key])
+        assert flow is not None and flow.current_version_id is not None
+        return flow.current_version_id
+
+
+@pytest.mark.parametrize(
+    ("key", "found"), [("vertrieb", True), ("einkauf", False), ("none", False)]
+)
+async def test_starting_a_flow_the_caller_cannot_see_is_not_found(
+    app_session: AppSessionFactory, client: AsyncClient, key: str, found: bool
+) -> None:
+    """Veit may start runs (`run:start`) and sits in Vertrieb only: a version
+    of a flow he cannot see is not found, like a missing one. Nothing starts."""
+    world = await _world(app_session)
+    await _with_run_start(app_session, world, "veit")
+    version_id = await _current_version(app_session, world, key)
+    r = await client.post(
+        f"/api/v1/flow-versions/{version_id}/start", json={"context": {}}, headers=world.veit()
+    )
+    if found:
+        assert r.status_code != 404, r.text
+    else:
+        assert r.status_code == 404, r.text
+        assert r.json()["detail"] == "flow version not found"
+        async with app_session(world.tenant) as db:
+            runs = (
+                await db.execute(select(m.FlowRun).where(m.FlowRun.flow_version_id == version_id))
+            ).scalars()
+            assert [run.id for run in runs] == [world.runs[key]]

@@ -43,6 +43,7 @@ from oc8.authz.authority import (
     tenant_wide_read,
 )
 from oc8.authz.flow_access import (
+    FLOW_VIEW,
     flow_department,
     flow_departments,
     manages_all_flows,
@@ -630,8 +631,12 @@ async def start(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> FlowRunDTO:
+    """Start a run of this version. Not found -- like a missing version --
+    for a caller who may not see the version's department (`may_view_flow`;
+    a caller who is no member, only by tenant-wide `flow:view`), before
+    anything else is said of it."""
     version = await db.get(m.FlowVersion, version_id)
-    if version is None:
+    if version is None or not await _may_view_version(request, db, principal, version):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow version not found")
     flow = await db.get(m.Flow, version.flow_id)
     if flow is not None and flow.archived_at is not None:
@@ -665,6 +670,17 @@ async def start(
         # the engine cannot read: the caller's flow, not a server fault.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     return await _one_run_dto(request, db, run, principal)
+
+
+async def _may_view_version(
+    request: Request, db: DbSession, principal: Principal, version: m.FlowVersion
+) -> bool:
+    authority = await authority_for_principal(request, db, principal)
+    try:
+        _member, scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError:
+        return tenant_wide_read(authority, FLOW_VIEW)
+    return may_view_flow(authority, scope, version.department_id)
 
 
 @router.get("/flow-runs/{run_id}", response_model=FlowRunDTO)
