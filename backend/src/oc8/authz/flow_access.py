@@ -114,8 +114,9 @@ def may_view_flow(
 
 def may_view_flows_anywhere(authority: Authority, scope: DepartmentScope) -> bool:
     """The read door's question: may this caller see SOME flow? `flow:view`
-    held tenant-wide (a tenant-defined role too -- the list then narrows it to
-    its seats), or a live seat anywhere. Asked before any flow is loaded."""
+    held tenant-wide (the token floor or a built-in role: it is not
+    delegatable, so no tenant-defined role carries it), or a live seat
+    anywhere. Asked before any flow is loaded."""
     return FLOW_VIEW in authority.tenant_wide or bool(scope.viewable)
 
 
