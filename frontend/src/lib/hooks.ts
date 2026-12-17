@@ -3041,6 +3041,9 @@ export interface FlowListDTO {
 }
 
 export function useFlows() {
+  /** Whether the reader may set up this flow's triggers: tenant-wide it needs
+   *  `trigger:manage` as well as `flow:manage`; the seat toggle covers both. */
+  mayManageTriggers?: boolean;
   return useQuery({ queryKey: ["flows"], queryFn: () => api.get<FlowListDTO[]>("/flows") });
 }
 

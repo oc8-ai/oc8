@@ -69,21 +69,21 @@ function useWhen() {
 }
 
 /** `flowId` is the flow's; `published` whether it has a published version.
- *  Without both, nothing can start it yet. `mayManage`: the reader manages
- *  the flow (`FlowListDTO.mayManage`), which covers its triggers -- the
- *  flow toggle in its department, or `flow:manage` tenant-wide, which only
- *  built-in roles hold, each with `trigger:manage`. */
+ *  Without both, nothing can start it yet. `mayManage`: `mayManageTriggers`:
+ *  the reader may set up the flow's triggers (`FlowListDTO.mayManageTriggers`):
+ *  the flow toggle in its department, or `flow:manage` and `trigger:manage`
+ *  tenant-wide. */
 export function FlowStarts({
   flowId,
   published,
-  mayManage = false,
+  mayManageTriggers = false,
 }: {
   flowId: string | null;
   published: boolean;
-  mayManage?: boolean;
+  mayManageTriggers?: boolean;
 }) {
   const t = useT();
-  const canWrite = mayManage;
+  const canWrite = mayManageTriggers;
   const live = !!flowId && published;
   const { data: triggers } = useFlowTriggers(flowId, live);
   const [adding, setAdding] = useState(false);

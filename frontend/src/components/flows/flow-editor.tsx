@@ -234,7 +234,9 @@ export function FlowEditor({
   const takenIds = useMemo(() => new Set((flows ?? []).map((f) => f.name)), [flows]);
   // Who reaches the editor manages this flow (or, for a new one, flows
   // somewhere: the page's gate); its triggers come with that.
-  const mayManage = flowId ? !!flows?.find((f) => f.id === flowId)?.mayManage : true;
+  const mayManageTriggers = flowId
+    ? !!flows?.find((f) => f.id === flowId)?.mayManageTriggers
+    : true;
   // The flow's owner may only be a department where the reader manages
   // flows (all of them for a tenant-wide manager), as publishing asks.
   const { manageDepartments } = useFlowReach();
@@ -579,7 +581,7 @@ export function FlowEditor({
                 fromDepartmentId={draft.fromDepartmentId}
                 isNew={!flowId}
                 departments={ownerDepartments}
-                mayManage={mayManage}
+                mayManageTriggers={mayManageTriggers}
                 takenIds={takenIds}
                 publishing={pub.publishing}
                 blocked={problems.length}

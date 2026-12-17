@@ -81,8 +81,8 @@ const mailEvent: TriggerEventDTO = {
 
 let triggers: FlowTriggerDTO[] = [];
 let permissions = ["flow:view", "flow:manage", "trigger:manage"];
-/** The flow's own `mayManage`, which alone decides whether triggers change. */
-let mayManage = true;
+/** The flow's own `mayManageTriggers`, which alone decides whether triggers change. */
+let mayManageTriggers = true;
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -92,7 +92,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   triggers = [];
   permissions = ["flow:view", "flow:manage", "trigger:manage"];
-  mayManage = true;
+  mayManageTriggers = true;
   vi.mocked(api.get).mockReset();
   vi.mocked(api.post).mockReset();
   vi.mocked(api.patch).mockReset();
@@ -119,9 +119,12 @@ beforeEach(() => {
 });
 
 function renderStarts(published = true, flowId: string | null = FLOW) {
-  render(<FlowStarts flowId={flowId} published={published} mayManage={mayManage} />, {
-    wrapper,
-  });
+  render(
+    <FlowStarts flowId={flowId} published={published} mayManageTriggers={mayManageTriggers} />,
+    {
+      wrapper,
+    },
+  );
 }
 
 async function openAdd(kind: string) {
@@ -167,7 +170,7 @@ describe("FlowStarts", () => {
 
   it("reads only where the flow says its reader may not manage it", async () => {
     // Tenant-wide rights in governance change nothing: the flow decides.
-    mayManage = false;
+    mayManageTriggers = false;
     triggers = [trigger({ name: "Weekdays" })];
     renderStarts();
     const row = await screen.findByTestId("flow-trigger");

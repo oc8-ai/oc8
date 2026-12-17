@@ -30,7 +30,7 @@ export function FlowPanel({
   takenIds,
   publishing,
   blocked,
-  mayManage = false,
+  mayManageTriggers = false,
   onChange,
   onSaveAsNew,
 }: {
@@ -48,8 +48,8 @@ export function FlowPanel({
   publishing: boolean;
   /** How many problems keep the draft from publishing, under any id. */
   blocked: number;
-  /** Whether the reader may manage this flow, and so its triggers. */
-  mayManage?: boolean;
+  /** Whether the reader may set up this flow's triggers. */
+  mayManageTriggers?: boolean;
   onChange: (over: {
     id?: string;
     name?: string;
@@ -112,7 +112,7 @@ export function FlowPanel({
           onSave={onSaveAsNew}
         />
       )}
-      <FlowStarts flowId={flowId} published={published} mayManage={mayManage} />
+      <FlowStarts flowId={flowId} published={published} mayManageTriggers={mayManageTriggers} />
     </div>
   );
 }
