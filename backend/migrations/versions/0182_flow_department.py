@@ -59,8 +59,7 @@ def upgrade() -> None:
         END $$
     """)
     op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_flow_version_department_id "
-        "ON flow_version (department_id)"
+        "CREATE INDEX IF NOT EXISTS ix_flow_version_department_id ON flow_version (department_id)"
     )
     # The CASE guards the cast: a spec naming something that is not a uuid
     # must leave the version NULL, not abort the migration. Inside a CASE and
@@ -85,8 +84,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("DROP INDEX IF EXISTS ix_flow_version_department_id")
-    op.execute(
-        "ALTER TABLE flow_version DROP CONSTRAINT IF EXISTS fk_flow_version_department_id"
-    )
+    op.execute("ALTER TABLE flow_version DROP CONSTRAINT IF EXISTS fk_flow_version_department_id")
     op.execute("ALTER TABLE flow_version DROP COLUMN IF EXISTS department_id")
     op.execute("ALTER TABLE org_member_department DROP COLUMN IF EXISTS flow_manage")

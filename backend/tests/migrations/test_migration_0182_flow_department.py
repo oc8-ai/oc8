@@ -126,8 +126,7 @@ def test_0182_upgrade_downgrade(pg_url: str) -> None:
     assert "ix_flow_version_department_id" in _indexes(dsn, "flow_version")
     with psycopg.connect(dsn) as conn:
         fk = conn.execute(
-            "SELECT confdeltype FROM pg_constraint "
-            "WHERE conname = 'fk_flow_version_department_id'"
+            "SELECT confdeltype FROM pg_constraint WHERE conname = 'fk_flow_version_department_id'"
         ).fetchone()
     assert fk is not None and fk[0] == "n", "the FK sets NULL when a department row goes"
 

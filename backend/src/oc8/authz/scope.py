@@ -164,6 +164,11 @@ class DepartmentScope:
     #: STRUCTURAL subset of `_departments` (see `_scope_from_seats`), not a
     #: coincidence of today's seat vocabulary.
     _agent_manage: frozenset[uuid.UUID]
+    #: Departments where a live seat's `flow_manage` column is TRUE -- the flow
+    #: counterpart of `_agent_manage`, with the same doctrine: never a
+    #: permission string, a structural subset of `_departments`, and read only
+    #: through `oc8.authz.flow_access`.
+    _flow_manage: frozenset[uuid.UUID]
     #: The personal departments this person OWNS and holds a live seat in --
     #: where `PERSONAL_OWNER_PERMISSIONS` apply (`owner_holds`). Ownership is
     #: `department.owner_member_id`, never a seat role: any seat role can be
@@ -295,6 +300,14 @@ class DepartmentScope:
         return self._agent_manage
 
     @property
+    def flow_manage_departments(self) -> frozenset[uuid.UUID]:
+        """Every department where a live seat's `flow_manage` is TRUE. Empty for
+        an unrestricted caller too, like `agent_manage_departments`: the
+        tenant-wide term (`flow:manage` in `Authority.tenant_wide`) is a
+        separate check, made by `oc8.authz.flow_access`."""
+        return self._flow_manage
+
+    @property
     def personal_owned(self) -> frozenset[uuid.UUID]:
         """The personal departments this person owns and is seated in. Empty
         for everybody else, unrestricted callers included: no tenant-wide
@@ -356,6 +369,7 @@ def _resolved_scope(
     departments: frozenset[uuid.UUID],
     decide: frozenset[uuid.UUID],
     agent_manage: frozenset[uuid.UUID] = frozenset(),
+    flow_manage: frozenset[uuid.UUID] = frozenset(),
     personal_owned: frozenset[uuid.UUID] = frozenset(),
 ) -> DepartmentScope:
     """The only way a `DepartmentScope` comes into existence.
@@ -377,6 +391,7 @@ def _resolved_scope(
     object.__setattr__(scope, "_departments", departments)
     object.__setattr__(scope, "_decide", decide)
     object.__setattr__(scope, "_agent_manage", agent_manage)
+    object.__setattr__(scope, "_flow_manage", flow_manage)
     object.__setattr__(scope, "_personal_owned", personal_owned)
     return scope
 
@@ -586,6 +601,7 @@ async def _scope_from_seats(
                 OrgMemberDepartment.department_id,
                 OrgMemberDepartment.seat_role,
                 OrgMemberDepartment.agent_manage,
+                OrgMemberDepartment.flow_manage,
                 Department.kind,
                 Department.owner_member_id,
             )
@@ -620,8 +636,9 @@ async def _scope_from_seats(
     departments: set[uuid.UUID] = set()
     decide: set[uuid.UUID] = set()
     agent_manage: set[uuid.UUID] = set()
+    flow_manage: set[uuid.UUID] = set()
     personal_owned: set[uuid.UUID] = set()
-    for department_id, seat_role, may_manage, kind, owner_member_id in rows:
+    for department_id, seat_role, may_manage, may_manage_flows, kind, owner_member_id in rows:
         # Through `seat_permissions_for` rather than `seat_role == SEAT_APPROVER`:
         # the vocabulary is defined in exactly one place, and an unrecognised
         # seat_role (a future migration this code predates) carries nothing
@@ -634,12 +651,15 @@ async def _scope_from_seats(
         # viewable` would be a coincidence of today's two seat roles (both of
         # which happen to carry the view level) rather than a structural
         # property `authorize_agent_write` can lean on.
-        if APPROVAL_VIEW in carried or may_manage:
+        # `may_manage_flows` likewise: `flow_manage ⊆ viewable` is structural.
+        if APPROVAL_VIEW in carried or may_manage or may_manage_flows:
             departments.add(department_id)
         if APPROVAL_DECIDE in carried:
             decide.add(department_id)
         if may_manage:
             agent_manage.add(department_id)
+        if may_manage_flows:
+            flow_manage.add(department_id)
         if kind == DEPARTMENT_KIND_PERSONAL and owner_member_id == member.id:
             personal_owned.add(department_id)
 
@@ -649,6 +669,7 @@ async def _scope_from_seats(
         departments=frozenset(departments),
         decide=frozenset(decide),
         agent_manage=frozenset(agent_manage),
+        flow_manage=frozenset(flow_manage),
         personal_owned=frozenset(personal_owned),
     )
 
