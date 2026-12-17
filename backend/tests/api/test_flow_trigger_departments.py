@@ -843,3 +843,83 @@ async def test_the_starts_form_reads_events_and_choices_for_a_toggle_holder(
     # The admin, as before.
     admin = await client.get(f"/api/v1/flows/{einkauf}/trigger-events", headers=world.h("admin"))
     assert admin.status_code == 200, admin.text
+
+
+# ------------------------------------------------------------------ a finished run's own department
+
+
+async def test_a_moved_flows_older_run_never_reaches_a_creator_who_cannot_see_it(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Einkauf's flow moves to Vertrieb. Veit (Vertrieb only) listens to it
+    now; a run of its Einkauf version that finishes is skipped for him --
+    `source_not_visible`, the trigger stays on -- while a run of its Vertrieb
+    version starts his flow."""
+    from oc8.authz.permissions import RUN_START
+    from oc8.collab.flow_finished import fire_finished, flow_run_finished
+    from oc8.collab.flow_triggers import SOURCE_NOT_VISIBLE, Skip
+
+    world = await _world(app_session)
+    source = world.flows["einkauf"]
+    async with app_session(world.tenant) as db:
+        # Veit may start Vertrieb's agents, so a fire he sees runs.
+        role = m.Role(tenant_id=world.tenant, name="starter", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=world.tenant, role_id=role.id, permission=RUN_START))
+        veit = await db.get(m.OrgMember, world.members["veit"])
+        assert veit is not None
+        veit.role_id = role.id
+        flow = await db.get(m.Flow, source)
+        assert flow is not None
+        old_version = flow.current_version_id
+        assert old_version is not None
+        moved = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=source,
+            semver="1.0.1",
+            spec=_spec("flow-einkauf", world.vertrieb, world.vera),
+            artifact_hash=b"\x01" * 32,
+            department_id=world.vertrieb,
+        )
+        db.add(moved)
+        await db.flush()
+        flow.current_version_id = moved.id
+        runs = {}
+        for key, version_id in (("old", old_version), ("new", moved.id)):
+            run = m.FlowRun(
+                tenant_id=world.tenant,
+                flow_version_id=version_id,
+                status="completed",
+                context={"preis": f"secret-{key}"},
+            )
+            db.add(run)
+            await db.flush()
+            runs[key] = run.id
+
+    made = await _add(client, world, "vertrieb2", "veit", **_finished_on(world, "einkauf"))
+    assert made.status_code == 201, made.text
+    tid = uuid.UUID(made.json()["id"])
+
+    async def fire(key: str) -> Any:
+        async with app_session(world.tenant) as db:
+            run = await db.get(m.FlowRun, runs[key])
+            assert run is not None
+            finished = await flow_run_finished(db, run)
+            assert finished is not None
+            return await fire_finished(db, tid, finished)
+
+    assert await fire("old") == Skip(SOURCE_NOT_VISIBLE)
+    [row] = [t for t in await _triggers(app_session, world) if t.id == tid]
+    assert row.enabled is True
+    started = await fire("new")
+    assert isinstance(started, m.FlowRun), started
+    assert started.context["event"]["context"] == {"preis": "secret-new"}
+    async with app_session(world.tenant) as db:
+        leaked = await db.scalar(
+            select(m.FlowRun.id).where(
+                m.FlowRun.started_by_trigger_id == tid,
+                m.FlowRun.context["event"]["context"]["preis"].astext == "secret-old",
+            )
+        )
+    assert leaked is None

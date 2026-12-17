@@ -550,6 +550,13 @@ async def pause_triggers_without_flow_rights(
     return paused
 
 
+async def skip_fire(db: AsyncSession, trigger: m.Trigger, reason: str) -> Skip:
+    """Skip this one fire for `reason`, recorded on the trigger, which stays
+    on and tells nobody: a check made before the start (`flow_finished`)
+    that refuses this event, not the trigger."""
+    return await _skip(db, trigger, reason)
+
+
 async def pause_trigger(
     db: AsyncSession, trigger: m.Trigger, reason: str, creator: m.OrgMember | None
 ) -> Skip:

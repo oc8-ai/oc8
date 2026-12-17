@@ -95,6 +95,7 @@ from oc8.collab.flow_triggers import (
     START_DATA_KEY,
     Skip,
     pause_trigger,
+    skip_fire,
     start_flow_from_trigger,
 )
 from oc8.ids import uuid_or_none
@@ -210,6 +211,22 @@ async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str 
     return None
 
 
+async def creator_sees_run(
+    db: AsyncSession, member: m.OrgMember, department_id: uuid.UUID | None
+) -> bool:
+    """Whether `member` may read a flow run owned by `department_id` -- its
+    own version's -- as `GET /flow-runs/{id}` judges it (`may_view_flow`).
+    `creator_sees_source` judges the flow as it is now; after a move an
+    older run still belongs to the department it ran for."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.flow_access import may_view_flow
+    from oc8.authz.scope import scope_for_member
+
+    authority = await authority_for_member(db, member)
+    scope = await scope_for_member(db, member)
+    return may_view_flow(authority, scope, department_id)
+
+
 async def _live_creator(db: AsyncSession, trigger: m.Trigger) -> m.OrgMember | None:
     if trigger.created_by_member_id is None:
         return None
@@ -270,6 +287,9 @@ class Finished:
     depth: int
     #: A flow run's final context, for `condition`.
     context: Mapping[str, Any] | None = None
+    #: A flow run's owning department: its OWN version's, which after a move
+    #: is not the flow's current one (`creator_sees_run`).
+    run_department_id: uuid.UUID | None = None
 
     def key(self, trigger_id: uuid.UUID) -> str:
         prefix = "agent_run" if self.event_type == AGENT_RUN_FINISHED else "flow_run"
@@ -357,14 +377,14 @@ async def flow_run_finished(db: AsyncSession, run: m.FlowRun) -> Finished | None
         return None
     row = (
         await db.execute(
-            select(m.Flow.id, m.Flow.name)
+            select(m.Flow.id, m.Flow.name, m.FlowVersion.department_id)
             .join(m.FlowVersion, m.FlowVersion.flow_id == m.Flow.id)
             .where(m.FlowVersion.id == run.flow_version_id)
         )
     ).first()
     if row is None:
         return None
-    flow_id, flow_name = row
+    flow_id, flow_name, run_department_id = row
     ctx = run.context or {}
     stages = ctx.get("stages")
     summary = {
@@ -396,6 +416,7 @@ async def flow_run_finished(db: AsyncSession, run: m.FlowRun) -> Finished | None
         payload=payload,
         depth=_depth(ctx),
         context=ctx,
+        run_department_id=run_department_id,
     )
 
 
@@ -521,6 +542,16 @@ async def fire_finished(
         # Lost since saving. (No creator, or one with a token's role only:
         # the start refuses and pauses for that reason itself.)
         started = await pause_trigger(db, trigger, SOURCE_NOT_VISIBLE, creator)
+    elif (
+        finished.event_type == FLOW_RUN_FINISHED
+        and creator is not None
+        and creator.role_id is not None
+        and not await creator_sees_run(db, creator, finished.run_department_id)
+    ):
+        # A run of a version owned by a department the creator cannot see
+        # (the flow moved since): this ending only. The trigger stays on --
+        # it still stands for runs of the flow as it is now.
+        started = await skip_fire(db, trigger, SOURCE_NOT_VISIBLE)
     else:
         started = await start_flow_from_trigger(db, trigger, finished.payload, key, finished.depth)
     if isinstance(started, Skip) and started.reason != DUPLICATE:
