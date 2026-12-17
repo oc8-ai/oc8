@@ -436,6 +436,7 @@ def _hash(spec: dict[str, Any]) -> bytes:
 
 
 _FLOW_NOT_FOUND = "flow not found"
+_RUN_NOT_FOUND = "flow run not found"
 
 
 def _may_not_manage_here() -> HTTPException:
@@ -825,9 +826,6 @@ async def list_runs(
         await _run_dto(db, r, reader, decisions, batches, sight, openable, layouts, triggers)
         for r in rows
     ]
-
-
-_RUN_NOT_FOUND = "flow run not found"
 
 
 async def _run_owners(

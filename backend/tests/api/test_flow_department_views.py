@@ -343,7 +343,8 @@ def _assert_hidden(stage: dict[str, Any]) -> None:
         "batchId",
     ):
         assert stage[key] is None, key
-    assert all(set(h) <= {"round", "status"} or h.get("result") is None for h in stage["history"])
+    for entry in stage["history"]:
+        assert {k for k, v in entry.items() if v is not None} <= {"round", "status"}, entry
     assert SECRET not in str(stage)
 
 
@@ -360,6 +361,7 @@ async def test_a_stage_of_an_agent_the_reader_cannot_see_shows_its_status_only(
     assert listed.status_code == 200, listed.text
     for run in (one.json(), listed.json()[0]):
         _assert_hidden(_stage(run, "buy"))
+        assert [h["status"] for h in _stage(run, "buy")["history"]] == ["failed"]
         _assert_hidden(_stage(run, "rate"))
         assert _stage(run, "ask")["hidden"] is False
         assert _stage(run, "ask")["result"] == {"amount": 1}
@@ -617,6 +619,7 @@ async def test_starting_a_flow_the_caller_cannot_see_is_not_found(
                 await db.execute(select(m.FlowRun).where(m.FlowRun.flow_version_id == version_id))
             ).scalars()
             assert [run.id for run in runs] == [world.runs[key]]
+
 
 async def test_a_stage_whose_agent_has_no_row_shows_to_a_tenant_wide_reader_only(
     app_session: AppSessionFactory, client: AsyncClient
