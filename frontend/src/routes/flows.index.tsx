@@ -41,7 +41,7 @@ import {
   type FlowRunDTO,
 } from "@/lib/hooks";
 import { triggerOriginLabel } from "@/lib/flow-triggers";
-import { stageStatusColor } from "@/lib/flows";
+import { describeFlowRefusal, stageStatusColor } from "@/lib/flows";
 import { useFlowReach, useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import { urlId } from "@/lib/ids";
@@ -206,7 +206,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
       },
       onError: (error) =>
         toast.error(t("Could not archive the flow", "Flow konnte nicht archiviert werden"), {
-          description: error instanceof Error ? error.message : String(error),
+          description: describeFlowRefusal(error, t, agentName).message,
         }),
     });
   }
@@ -226,7 +226,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
       onSuccess: () => toast.success(t("Flow run cancelled", "Flow-Run abgebrochen")),
       onError: (error) =>
         toast.error(t("Could not cancel the run", "Run konnte nicht abgebrochen werden"), {
-          description: error instanceof Error ? error.message : String(error),
+          description: describeFlowRefusal(error, t, agentName).message,
         }),
     });
   }
@@ -435,7 +435,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
               names={graphNames}
               agentName={agentName}
               cancelling={cancelRun.isPending}
-              onCancel={mayManageFlow ? () => onCancelRun(run) : undefined}
+              onCancel={run.mayCancel ? () => onCancelRun(run) : undefined}
             />
           )}
         </section>

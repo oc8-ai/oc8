@@ -3017,6 +3017,9 @@ export interface FlowRunDTO {
   rounds?: Record<string, { round: number; maxRounds: number }>;
   /** The flow's saved stage positions (`flow.layout`), by stage id. */
   layout?: FlowLayout | null;
+  /** Whether the reader may cancel this run: the server judges it by the
+   *  run's own version's department, which a later move leaves behind. */
+  mayCancel?: boolean;
 }
 
 /** Saved stage positions by stage id (`flow.layout`); null until saved. */
@@ -3038,12 +3041,12 @@ export interface FlowListDTO {
    *  out, archive it, cancel its runs and set up its triggers: `flow:manage`
    *  tenant-wide, or the flow toggle on a seat in the flow's department. */
   mayManage?: boolean;
-}
-
-export function useFlows() {
   /** Whether the reader may set up this flow's triggers: tenant-wide it needs
    *  `trigger:manage` as well as `flow:manage`; the seat toggle covers both. */
   mayManageTriggers?: boolean;
+}
+
+export function useFlows() {
   return useQuery({ queryKey: ["flows"], queryFn: () => api.get<FlowListDTO[]>("/flows") });
 }
 

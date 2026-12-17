@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { downloadFlowStageTable } from "@/lib/api";
+import { ApiError, downloadFlowStageTable } from "@/lib/api";
 import {
+  describeFlowRefusal,
   forEachStartKeys,
   startData,
   startDataKeyProblem,
@@ -169,5 +170,26 @@ describe("downloadFlowStageTable", () => {
     const url = String((fetch.mock.calls[0] as unknown[])[0]);
     expect(url).toMatch(/\/flow-runs\/run%201\/stages\/price\/table\?format=xlsx$/);
     expect(file.filename).toBe("flow-table.xlsx");
+  });
+});
+
+describe("describeFlowRefusal", () => {
+  const t = (en: string, de: string) => `${en}|${de}`;
+  const refusal = (error: string, message: string) =>
+    describeFlowRefusal(new ApiError(message, 403, { detail: { error, message } }), t, (id) => id);
+
+  it("words a department refusal in both languages, not the server's English", () => {
+    const r = refusal("flow_department_forbidden", "You may not manage flows in this department");
+    expect(r.message).toBe(
+      "You may not manage flows in this department|Du darfst in dieser Abteilung keine Flows verwalten",
+    );
+    expect(r.lines).toEqual([]);
+  });
+
+  it("words the open-runs refusal of an archive", () => {
+    const r = refusal("open_runs_in_other_department", "server text");
+    expect(r.message).toBe(
+      "This flow has open runs in a department where you may not manage flows|Dieser Flow hat offene Runs in einer Abteilung, in der du keine Flows verwalten darfst",
+    );
   });
 });

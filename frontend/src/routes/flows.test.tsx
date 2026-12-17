@@ -407,6 +407,46 @@ describe("FlowsPage", () => {
     expect(screen.queryByTestId("run-origin")).not.toBeInTheDocument();
   });
 
+  it("offers Cancel run by the run's own mayCancel, not the flow's mayManage", async () => {
+    const run = (id: string, mayCancel: boolean) => ({
+      id,
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "running",
+      currentStages: [],
+      context: {},
+      mayCancel,
+      stages: [],
+    });
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Lead check",
+            semver: "1.0.0",
+            versionId: "v1",
+            spec: { trigger: { from_department_id: "d-sales" }, stages: [] },
+            runCount: 2,
+            // The flow moved on: its current department is theirs to manage,
+            // but the old run's own department is not.
+            mayManage: true,
+          },
+        ];
+      if (path === "/flow-runs") return [run("run-old", false), run("run-new", true)];
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows.index");
+    const { unmount } = render(<FlowsPage initialRunId="run-old" />, { wrapper });
+    await screen.findAllByText("Lead check");
+    expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+    unmount();
+    render(<FlowsPage initialRunId="run-new" />, { wrapper });
+    expect(await screen.findByRole("button", { name: "Cancel run" })).toBeTruthy();
+  });
+
   it("shows a stage's repeat rule on the canvas and in the YAML", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/flows")
