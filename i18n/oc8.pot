@@ -9596,6 +9596,9 @@ msgstr ""
 msgid "This flow does not exist or was archived."
 msgstr ""
 
+msgid "This flow has open runs in a department where you may not manage flows"
+msgstr ""
+
 msgid "This flow was changed by someone else — reload to see the new version"
 msgstr ""
 
@@ -10935,6 +10938,9 @@ msgid "You may not decide this."
 msgstr ""
 
 msgid "You may not have permission to view this page, or the server could not be reached."
+msgstr ""
+
+msgid "You may not manage flows in this department"
 msgstr ""
 
 msgid "You may not see all runs of this agent. Switch All runs off to see yours."
