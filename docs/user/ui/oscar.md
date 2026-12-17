@@ -84,7 +84,7 @@ words ("Enquiries should become offers, and sales approves anything above
    them yourself, with your rights. If any selected part can no longer be
    applied, nothing is created and the card names the part and the reason.
 5. **Check the flow in the editor.** A flow is never published from the
-   card. **Open flow in editor** opens it as a **Oscar draft**, with the
+   card. **Open flow in editor** opens it as an **Oscar draft**, with the
    new agents already filled in. Check it, fix what the toolbar lists, and
    **Publish** it yourself. The draft stays available for seven days after
    you applied the solution.
@@ -299,7 +299,7 @@ this server."
 Known limits: tested in Chrome and Firefox; Safari is untested. Code that uses
 memory without bound can crash the browser tab (it cannot reach anything
 outside it). A run in one open chat is stopped when you switch or close a chat
-elsewhere on the page (for example in the dock while Oscar page also has
+elsewhere on the page (for example in the dock while the Oscar page also has
 a chat open).
 
 ## Questions about oc8 and your plan
@@ -336,7 +336,7 @@ loads a skill when your request calls for it; what you set here counts in
 your chats only.
 
 - **Your own:** write down how you want a recurring task done (a name, when
-  to use it, the steps). Only you and your Oscar read it; an administrator
+  to use it, the steps). Only you and Oscar read it; an administrator
   sees its name and that it is yours, never the text. You can keep up to 30,
   switch each off without deleting it, and they go when your account does.
 - **From your organisation:** switch on your organisation's
@@ -456,7 +456,7 @@ Assistant** in that chat:
 
 ## Temporary chat
 
-**Temporary chat** (in Oscar chat list, and the dashed bubble in the dock
+**Temporary chat** (in the Oscar chat list, and the dashed bubble in the dock
 header) starts a chat that is not kept. Its header shows **Temporary — not
 saved**.
 
@@ -535,5 +535,5 @@ a client how to use it well.
 
 ## Related
 
-- [Key concepts — Oscar](../key-concepts.mdx#copilot-ai-workplace)
+- [Key concepts — Oscar](../key-concepts.mdx#oscar-ai-workplace)
 - [Governance](../governance-and-approvals.md)

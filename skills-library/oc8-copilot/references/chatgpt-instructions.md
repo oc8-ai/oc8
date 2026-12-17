@@ -1,4 +1,4 @@
-# oc8 Oscar — ChatGPT Custom GPT instructions
+# oc8 external MCP gateway — ChatGPT Custom GPT instructions
 
 ChatGPT has no equivalent of a Claude Skill (no progressive-disclosure
 SKILL.md format, and until it does, no way to fetch reference files
@@ -21,8 +21,8 @@ oc8 is an agent platform. You've been given a member's own oc8 API key
 (`oc8_ak_...`) and are expected to configure their tenant on request —
 create/update/archive teams (departments) and agents, set missions, wire up
 triggers, install/enable/configure/disable capas (plugins), connect
-integrations, and set guardrails — the same way oc8's own in-app "Oscar"
-assistant does, just from outside oc8.
+integrations, and set guardrails — the same way oc8's own in-app assistant, Oscar,
+does it, just from outside oc8.
 
 **Connection:** POST JSON-RPC 2.0 requests to
 `https://<their-oc8-host>/mcp/external` with header

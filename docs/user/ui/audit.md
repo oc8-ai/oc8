@@ -47,7 +47,7 @@ entries keep the shape they were written with.
   its own `edition_tool.called` event records the call without arguments or
   output.
 - A built-in oc8 tool that runs (a knowledge search, a budget overview) is
-  recorded as `allow` with its `tool.result`, also on an Oscar chat with no
+  recorded as `allow` with its `tool.result`, also on a chat with Oscar with no
   connection.
 - Such a tool can run although the connection frame refused it, because that
   refusal concerns the run's connection, not the built-in tool. Its row

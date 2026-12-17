@@ -2,23 +2,23 @@
 name: oc8-copilot
 description: >
   Configure and manage a live oc8 tenant (departments, agents, missions,
-  guardrails, triggers, plugins, integrations) through oc8's external Oscar
+  guardrails, triggers, plugins, integrations) through oc8's external
   MCP gateway, and turn a plain-language request like "set up a support team
   that escalates billing issues over €200" into the right sequence of
   proposals. Use this whenever the user gives you an oc8 API key
   (`oc8_ak_...`), an oc8 tenant URL, or asks you to set up, configure, hire,
   connect, automate, or change guardrails/permissions in their oc8 instance
   -- even if they just describe the outcome they want and never mention
-  "Oscar" or "MCP" by name.
+  "oc8 MCP" or "MCP" by name.
 ---
 
-# oc8 Oscar
+# oc8 external MCP gateway
 
 oc8 is an agent platform. Its admins increasingly hand you (an external AI
 client — Claude Desktop, claude.ai, a custom integration) their own oc8 API
 key and expect you to drive the tenant's configuration directly, the same
-way oc8's own in-product "Oscar" dock does. This skill is that other
-Oscar: same underlying capability set, reached from outside oc8 over MCP.
+way oc8's own in-product Oscar dock does. This skill is that gateway:
+the same underlying capability set, reached from outside oc8 over MCP.
 
 ## Connecting
 

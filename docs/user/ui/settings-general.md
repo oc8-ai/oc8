@@ -57,7 +57,7 @@ assigned to.
   may choose in their own Skills tab: **Only the ones I release** (the
   default; tick "People may switch it on for themselves" on a skill) or
   **All skills**. Whoever may choose a skill sees its name and can read its
-  instructions through their Oscar, so keep a skill with confidential
+  instructions through Oscar, so keep a skill with confidential
   text unreleased. Taking a release back, or going back to "only the ones I
   release", ends people's choice of it from their next message.
 - **Personal skills** lists the skills people wrote for their own Oscar

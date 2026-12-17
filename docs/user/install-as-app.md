@@ -1,7 +1,7 @@
 # Install oc8 as an app
 
 oc8 is a web app you can install on your phone or computer. The installed app
-opens in its own window without browser chrome, starts on the **Oscar**, and
+opens in its own window without browser chrome, starts on **Oscar**, and
 is the only way to get **push notifications** on an iPhone.
 
 ## iPhone and iPad

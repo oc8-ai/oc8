@@ -214,7 +214,7 @@ prompted.
 4. Define autonomy and escalation boundaries.
 5. Test with a low-risk task, then review activity and audit events.
 
-You can alternatively tell the OC8 Oscar what you want, for example:
+You can alternatively tell Oscar what you want, for example:
 "Prepare an agent that classifies support requests and escalates payment or
 security cases." It will create a reviewable proposal — it never activates or
 changes anything without an authorized person applying it. Oscar
@@ -224,7 +224,7 @@ into hosts, or apply changes itself.
 ## Security model
 
 - Credentials are stored in an encrypted secret store and are not exposed to
-  normal agents or the OC8 Oscar.
+  normal agents or Oscar.
 - OAuth and secret entry happen in dedicated human-controlled flows.
 - Capas are executable code and therefore a trust boundary; install only
   code you have reviewed and trust.
@@ -317,7 +317,7 @@ Reference:
 - [Scope and limitations](docs/SCOPE_AND_LIMITATIONS.md)
 - [Backup and restore](docs/BACKUP_RESTORE.md)
 - [Capa guide](capas/README.md)
-- [External Oscar skill (MCP)](skills-library/README.md)
+- [External MCP skill](skills-library/README.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 

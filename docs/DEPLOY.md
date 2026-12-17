@@ -608,7 +608,7 @@ and every other agent, on every kind of run, whatever the agent's autonomy
 fetches to that host pass for the rest of the run. A run nobody watches
 (a schedule, a trigger) therefore waits on its first web call until one of
 the agent's department approvers answers it. In a chat, what the person
-approved themselves does not ask: a search on an Oscar message they sent
+approved themselves does not ask: a search on a message to Oscar they sent
 with **Web** on, and a host they wrote in their own message. A web card
 raised on a person's own chat turn comes to them first, in the chat, and
 offers **Always allow** for that host (or for web search) for that agent;
@@ -689,7 +689,7 @@ server:
 
 ## Oscar's chat turns
 
-An Oscar chat turn takes at most 25 steps per leg: a turn that waits for an
+A chat turn with Oscar takes at most 25 steps per leg: a turn that waits for an
 approval or an answer, or picks up a delegated result, continues with a fresh
 25. When they run out, or a step ends without text after the turn's tool
 calls, Oscar answers once more without tools from what it found, and
@@ -726,7 +726,7 @@ is not asked a second time -- that would be the same wait again -- and ends
 with a line saying no answer could be put together; an agent run fails, as
 it did on a timeout. A model that stops in the middle of an answer keeps
 what it wrote, with a line saying the answer was cut off. This applies to every
-streamed model call (agents, Oscar, the LLM gateway), not only the
+streamed model call (agents, Oscar, the LLM gateway), not only
 Oscar's. A model that keeps sending -- its thinking counts -- is never cut,
 however long the whole answer takes. The first piece of an answer gets
 longer than a pause in the middle of one:
