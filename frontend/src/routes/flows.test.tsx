@@ -759,6 +759,35 @@ describe("FlowRunStages: for-each and attempts", () => {
     );
   });
 
+  it("shows a stage of a department the reader cannot see by its status only", () => {
+    // The server sends a hidden stage's status and nothing it did; whatever
+    // still arrives is not shown, and nothing offers its run, table or file.
+    show([
+      forEach({ id: "price", status: "completed", hidden: true, batchId: "b-1" }),
+      stage({
+        id: "rate",
+        kind: "agent",
+        agentId: "a-ready",
+        status: "completed",
+        runId: "r1",
+        result: { score: 7 },
+        error: "boom",
+        hidden: true,
+      }),
+    ]);
+    for (const id of ["price", "rate"]) {
+      const row = screen.getByTestId(`run-stage-${id}`);
+      expect(within(row).getByText("Result not visible")).toBeTruthy();
+      expect(within(row).getByText("Completed")).toBeTruthy();
+      expect(within(row).queryByRole("button", { name: /Download/ })).toBeNull();
+      expect(within(row).queryByRole("link")).toBeNull();
+      expect(within(row).queryByText("Researcher")).toBeNull();
+    }
+    const rate = screen.getByTestId("run-stage-rate");
+    expect(within(rate).queryByText("7")).toBeNull();
+    expect(within(rate).queryByText("boom")).toBeNull();
+  });
+
   it("offers no download before the batch exists", () => {
     show([forEach({ status: "pending", batchId: null, done: null, failed: null, total: null })]);
     const row = screen.getByTestId("run-stage-price");
