@@ -80,6 +80,10 @@ def _guards(dependant: Any, seen: set[int] | None = None) -> list[tuple[str, str
                     # never a seat permission (decision C), so the gate closes
                     # over no permission string; `_FLOW_WRITE_ROUTES` pins it.
                     found.append(("flow_write", name))
+                elif "require_flow_read" in name:
+                    # Its read twin: a seat sees its departments' flows by
+                    # the seat itself, not a seat permission string.
+                    found.append(("flow_read", name))
                 elif "require_role" in name:
                     found.append(("role", name))
                 elif "require_scope" in name:
@@ -141,7 +145,8 @@ def test_every_route_is_governed() -> None:
     ungoverned = [
         f"{'/'.join(r['methods'])} {r['path']}"
         for r in _api_routes()
-        if not r["kinds"] & {"permission", "unguarded", "scope", "agent_write", "flow_write"}
+        if not r["kinds"]
+        & {"permission", "unguarded", "scope", "agent_write", "flow_write", "flow_read"}
     ]
     assert not ungoverned, (
         f"{len(ungoverned)} route(s) carry no permission and no unguarded() reason:\n  "
@@ -440,7 +445,15 @@ def test_the_agent_write_routes_declare_require_agent_write() -> None:
 #: The routes behind `require_flow_write`: tenant-wide `flow:manage`, or a
 #: seat's `flow_manage` toggle somewhere, narrowed in the route body to the
 #: flow's owning department (`oc8.authz.flow_access`).
-_FLOW_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({("POST", "/api/v1/flows")})
+_FLOW_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/flows"),
+        ("POST", "/api/v1/flows/{}/archive"),
+        ("PUT", "/api/v1/flows/{}/layout"),
+        ("POST", "/api/v1/flow-runs/{}/cancel"),
+        ("GET", "/api/v1/flows/startable-agents"),
+    }
+)
 
 
 def test_the_flow_write_routes_declare_require_flow_write() -> None:
@@ -468,3 +481,31 @@ def test_unguarded_routes_say_why() -> None:
         if kind == "unguarded" and len(detail.strip()) < 15
     ]
     assert not thin, f"unguarded() without a real reason: {thin}"
+
+
+#: The routes behind `require_flow_read`: `flow:view` held tenant-wide, or a
+#: seat anywhere, narrowed in the route body to the flows and runs whose
+#: owning department the caller sees (`oc8.authz.flow_access.may_view_flow`).
+_FLOW_READ_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/flow-runs"),
+        ("GET", "/api/v1/flow-runs/{}"),
+        ("GET", "/api/v1/flow-runs/{}/stages/{}/table"),
+    }
+)
+
+
+def test_the_flow_read_routes_declare_require_flow_read() -> None:
+    """Exactly these carry `require_flow_read`'s gate kind: none still on the
+    plain `require_permission(flow:view)`, which no seat passes, and no other
+    route quietly reusing a door that admits every seat."""
+    declared: dict[tuple[str, str], set[str]] = {}
+    for row in _api_routes():
+        key_path = _normalised(row["path"])
+        for method in row["methods"]:
+            if "flow_read" in row["kinds"] or (method, key_path) in _FLOW_READ_ROUTES:
+                declared[(method, key_path)] = row["kinds"]
+    assert {key for key, kinds in declared.items() if "flow_read" in kinds} == set(
+        _FLOW_READ_ROUTES
+    )

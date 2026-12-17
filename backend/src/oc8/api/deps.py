@@ -17,7 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8.auth import Principal, get_identity_provider
 from oc8.auth.provider import InvalidToken
 from oc8.authz.authority import Authority, authority_for_principal
-from oc8.authz.flow_access import FLOW_MANAGE, may_manage_flow_anywhere
+from oc8.authz.flow_access import (
+    FLOW_MANAGE,
+    FLOW_VIEW,
+    may_manage_flow_anywhere,
+    may_view_flows_anywhere,
+)
 from oc8.authz.permissions import AGENT, ALL_PERMISSIONS, MANAGE, perm
 from oc8.authz.scope import DepartmentScope, HumanActor, holds_in_department, scope_for_principal
 from oc8.boards.repo import has_direct_share
@@ -469,6 +474,35 @@ def require_flow_write() -> Callable[..., Awaitable[HumanActor]]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"requires permission: {FLOW_MANAGE}",
+            )
+        return HumanActor(principal=principal, member=member, scope=scope)
+
+    return _dep
+
+
+def require_flow_read() -> Callable[..., Awaitable[HumanActor]]:
+    """The coarse door for the flow read routes (list, runs, a stage's table):
+    admits a caller who may see SOME flow -- `flow:view` held tenant-wide, or
+    a live seat in any department, since every seat sees the flows its
+    departments own (`oc8.authz.flow_access.may_view_flows_anywhere`).
+    Narrows nothing: the route body filters each flow and run to the ones
+    `may_view_flow` admits, by their owning department.
+
+    Its own gate and not `require_departmental(perm(FLOW, VIEW))`: a seat's
+    right to see its flows is the seat itself, not a permission string in
+    `SEAT_PERMISSIONS`, so the seat vocabulary stays as it is."""
+
+    async def _dep(request: Request, principal: CurrentPrincipal, db: DbSession) -> HumanActor:
+        try:
+            member, scope = await scope_for_principal(db, principal, upsert=True)
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+        authority = await _authority(request, db, principal)
+        if not may_view_flows_anywhere(authority, scope) or member is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"requires permission: {FLOW_VIEW}",
             )
         return HumanActor(principal=principal, member=member, scope=scope)
 

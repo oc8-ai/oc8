@@ -103,6 +103,13 @@ def may_view_flow(
     return department_id is not None and department_id in scope.viewable
 
 
+def may_view_flows_anywhere(authority: Authority, scope: DepartmentScope) -> bool:
+    """The read door's question: may this caller see SOME flow? `flow:view`
+    held tenant-wide (a tenant-defined role too -- the list then narrows it to
+    its seats), or a live seat anywhere. Asked before any flow is loaded."""
+    return FLOW_VIEW in authority.tenant_wide or bool(scope.viewable)
+
+
 def viewable_flow_departments(
     authority: Authority, scope: DepartmentScope
 ) -> frozenset[uuid.UUID] | None:
