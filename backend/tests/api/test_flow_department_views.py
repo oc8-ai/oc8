@@ -621,11 +621,12 @@ async def test_starting_a_flow_the_caller_cannot_see_is_not_found(
             assert [run.id for run in runs] == [world.runs[key]]
 
 
-async def test_a_stage_whose_agent_has_no_row_shows_to_a_tenant_wide_reader_only(
+async def test_a_stage_whose_agent_has_no_row_is_hidden_from_everyone(
     app_session: AppSessionFactory, client: AsyncClient
 ) -> None:
-    """An agent that is gone (or never was) is not known: like a stage of a
-    spec that no longer parses, tenant-wide `agent:view` sees it in full."""
+    """Deny by default: an agent id with no row may have been somebody's
+    personal agent, and only its row could say so -- so its stage shows its
+    status only, to an org admin too."""
     world = await _world(app_session)
     async with app_session(world.tenant) as db:
         run = await db.get(m.FlowRun, world.runs["vertrieb"])
@@ -634,11 +635,11 @@ async def test_a_stage_whose_agent_has_no_row_shows_to_a_tenant_wide_reader_only
         assert version is not None
         version.spec = _spec("flow-vertrieb", world.vertrieb, uuid.uuid4(), world.buyer)
     path = f"/api/v1/flow-runs/{world.runs['vertrieb']}"
-    admin = await client.get(path, headers=world.admin())
-    assert _stage(admin.json(), "ask")["hidden"] is False
-    assert _stage(admin.json(), "ask")["result"] == {"amount": 1}
-    anna = await client.get(path, headers=world.anna())
-    assert _stage(anna.json(), "ask")["hidden"] is True
+    for headers in (world.admin(), world.anna()):
+        view = await client.get(path, headers=headers)
+        assert view.status_code == 200, view.text
+        assert _stage(view.json(), "ask")["hidden"] is True
+        assert _stage(view.json(), "ask")["result"] is None
 
 
 async def test_a_personal_agents_stage_is_hidden_even_from_an_org_admin(
