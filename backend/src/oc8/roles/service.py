@@ -702,3 +702,9 @@ async def assign_role(
         member.totp_grace_started_at = None
 
     await db.flush()
+    # A role that no longer carries `flow:manage` + `trigger:manage` leaves
+    # the member's flow triggers outside a `flow_manage` seat unmanaged:
+    # paused now, not at their next fire.
+    from oc8.collab.flow_triggers import pause_triggers_without_flow_rights
+
+    await pause_triggers_without_flow_rights(db, member.tenant_id, member_id=member.id)

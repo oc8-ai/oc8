@@ -494,6 +494,62 @@ async def _skip(
     return Skip(reason)
 
 
+async def pause_triggers_without_flow_rights(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    member_id: uuid.UUID | None = None,
+    flow_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
+    """Pause, now, the enabled flow triggers -- of `member_id` as creator, or
+    of `flow_id` -- whose creator no longer manages the triggers of the
+    flow's owning department, rather than wait for their next fire: called
+    in the transaction that switches a seat's `flow_manage` off, revokes a
+    seat, removes a member or moves a flow to another department. Each is
+    paused as its fire would pause it (`_skip`: the reason recorded, the
+    notice sent once): `creator_gone` for a removed creator,
+    `creator_flow_rights_lost` otherwise. Anything else a fire would refuse
+    (an archived flow, a creator without a role, lost reach) is left to the
+    fire. Returns the ids paused."""
+    if member_id is None and flow_id is None:
+        raise ValueError("name a member or a flow")
+    query = select(m.Trigger).where(
+        m.Trigger.tenant_id == tenant_id,
+        m.Trigger.flow_id.is_not(None),
+        m.Trigger.chat_session_id.is_(None),
+        m.Trigger.enabled.is_(True),
+    )
+    if member_id is not None:
+        query = query.where(m.Trigger.created_by_member_id == member_id)
+    if flow_id is not None:
+        query = query.where(m.Trigger.flow_id == flow_id)
+    triggers = (await db.execute(query.order_by(m.Trigger.id).with_for_update())).scalars().all()
+    paused: list[uuid.UUID] = []
+    for trigger in triggers:
+        flow = await db.get(m.Flow, trigger.flow_id)
+        if flow is None or flow.archived_at is not None or flow.current_version_id is None:
+            continue
+        version = await db.get(m.FlowVersion, flow.current_version_id)
+        if version is None:
+            continue
+        creator = (
+            await db.get(m.OrgMember, trigger.created_by_member_id, populate_existing=True)
+            if trigger.created_by_member_id is not None
+            else None
+        )
+        if creator is None or creator.deleted_at is not None or creator.tenant_id != tenant_id:
+            reason, creator = CREATOR_GONE, None
+        elif creator.role_id is None:
+            continue
+        elif not await creator_manages_flow_triggers(db, creator, version.department_id):
+            reason = CREATOR_FLOW_RIGHTS_LOST
+        else:
+            continue
+        await _skip(db, trigger, reason, flow=flow, creator=creator)
+        paused.append(trigger.id)
+    return paused
+
+
 async def pause_trigger(
     db: AsyncSession, trigger: m.Trigger, reason: str, creator: m.OrgMember | None
 ) -> Skip:

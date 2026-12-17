@@ -559,10 +559,13 @@ async def grant_seat(
         resolved_flows = live.flow_manage if flow_manage is None else flow_manage
         if resolved == live.agent_manage and resolved_flows == live.flow_manage:
             return live, False
+        lost_flows = live.flow_manage and not resolved_flows
         live.agent_manage = resolved
         live.flow_manage = resolved_flows
         live.granted_by = granted_by
         await db.flush()
+        if lost_flows:
+            await _pause_lost_flow_triggers(db, tenant_id, member_id)
         return live, True
 
     live.revoked_at = dt.datetime.now(dt.UTC)
@@ -585,7 +588,21 @@ async def grant_seat(
     )
     db.add(seat)
     await db.flush()
+    if live.flow_manage and not new_flow_manage:
+        await _pause_lost_flow_triggers(db, tenant_id, member_id)
     return seat, True
+
+
+async def _pause_lost_flow_triggers(
+    db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> None:
+    """A seat's `flow_manage` went (switched off, the seat revoked, the
+    member removed): pause, in this transaction, the member's flow triggers
+    they no longer manage, rather than leave them firing until their next
+    fire notices (`collab.flow_triggers.pause_triggers_without_flow_rights`)."""
+    from oc8.collab.flow_triggers import pause_triggers_without_flow_rights
+
+    await pause_triggers_without_flow_rights(db, tenant_id, member_id=member_id)
 
 
 async def revoke_seat(
@@ -632,6 +649,8 @@ async def revoke_seat(
         return None
     live.revoked_at = dt.datetime.now(dt.UTC)
     await db.flush()
+    if live.flow_manage:
+        await _pause_lost_flow_triggers(db, tenant_id, member_id)
     return live
 
 
@@ -652,4 +671,5 @@ async def delete_member(
         return None
     member.deleted_at = dt.datetime.now(tz=dt.UTC)
     await db.flush()
+    await _pause_lost_flow_triggers(db, tenant_id, member_id)
     return member

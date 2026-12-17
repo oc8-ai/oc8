@@ -71,7 +71,7 @@ from oc8.collab.flow_spec import (
     parse_flow_spec,
     repeat_rule_of,
 )
-from oc8.collab.flow_triggers import FLOW_ARCHIVED
+from oc8.collab.flow_triggers import FLOW_ARCHIVED, pause_triggers_without_flow_rights
 from oc8.collab.flow_validation import (
     AGENT_NOT_STARTABLE,
     DEPARTMENT_UNUSABLE,
@@ -570,6 +570,8 @@ async def publish(
             status.HTTP_400_BAD_REQUEST, f"flow version {spec.version} already exists"
         )
 
+    republished = flow.current_version_id is not None
+    previous_owner = await flow_department(db, flow) if republished else None
     version = m.FlowVersion(
         tenant_id=principal.tenant_id,
         flow_id=flow.id,
@@ -585,6 +587,10 @@ async def publish(
     # unique per tenant, so this is the only way to reuse it.
     flow.archived_at = None
     await db.flush()
+    if republished and previous_owner != department_id:
+        # Moved: a trigger whose creator does not manage the new department's
+        # flows pauses now, not at its next fire.
+        await pause_triggers_without_flow_rights(db, principal.tenant_id, flow_id=flow.id)
     created: list[SolutionFlowTriggerDTO] = []
     if body.copilot_draft_id is not None:
         created = [

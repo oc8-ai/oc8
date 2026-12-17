@@ -559,3 +559,131 @@ async def test_switching_on_or_taking_over_judges_the_new_creators_rights(
     )
     assert back.status_code == 200, back.text
     assert back.json()["status"] == "active"
+
+
+# ------------------------------------------------------------------ paused at once
+
+
+async def _enabled(app_session: AppSessionFactory, world: World) -> dict[uuid.UUID, m.Trigger]:
+    return {t.id: t for t in await _triggers(app_session, world) if t.enabled}
+
+
+async def test_switching_the_toggle_off_pauses_the_members_triggers_at_once(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Through the members route: Mia's trigger on Vertrieb's flow pauses in
+    the same request, told once; Veit's stays on."""
+    from oc8.collab.flow_triggers import CREATOR_FLOW_RIGHTS_LOST
+
+    world = await _world(app_session)
+    mine = (await _add(client, world, "vertrieb", "mia")).json()["id"]
+    veits = (await _add(client, world, "vertrieb", "veit")).json()["id"]
+    off = await client.put(
+        f"/api/v1/members/{world.members['mia']}/departments/{world.vertrieb}",
+        json={"seatRole": SEAT_VIEWER, "flowManage": False},
+        headers=world.h("admin"),
+    )
+    assert off.status_code in (200, 201), off.text
+    rows = {str(t.id): t for t in await _triggers(app_session, world)}
+    assert rows[mine].enabled is False
+    assert rows[mine].last_skip_reason == CREATOR_FLOW_RIGHTS_LOST
+    assert rows[veits].enabled is True
+    assert sorted(await _told(app_session, world, mine)) == sorted(
+        [world.members["mia"], world.members["admin"], world.members["veit"]]
+    )
+    assert await _told(app_session, world, veits) == []
+    # Its next fire finds it off: nobody is told again.
+    from oc8.collab.flow_triggers import TRIGGER_DISABLED, Skip
+
+    assert await _fire(app_session, world, mine, "k") == Skip(TRIGGER_DISABLED)
+    assert len(await _told(app_session, world, mine)) == 3
+
+
+async def test_revoking_the_seat_or_removing_the_member_pauses_at_once(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    from oc8.collab.flow_triggers import CREATOR_FLOW_RIGHTS_LOST, CREATOR_GONE
+
+    world = await _world(app_session)
+    mine = (await _add(client, world, "vertrieb", "mia")).json()["id"]
+    veits = (await _add(client, world, "vertrieb", "veit")).json()["id"]
+    revoked = await client.delete(
+        f"/api/v1/members/{world.members['mia']}/departments/{world.vertrieb}",
+        headers=world.h("admin"),
+    )
+    assert revoked.status_code in (200, 204), revoked.text
+    removed = await client.delete(
+        f"/api/v1/members/{world.members['veit']}", headers=world.h("admin")
+    )
+    assert removed.status_code in (200, 204), removed.text
+    rows = {str(t.id): t for t in await _triggers(app_session, world)}
+    assert (rows[mine].enabled, rows[mine].last_skip_reason) == (
+        False,
+        CREATOR_FLOW_RIGHTS_LOST,
+    )
+    assert (rows[veits].enabled, rows[veits].last_skip_reason) == (False, CREATOR_GONE)
+    # The one who left is not told.
+    assert world.members["veit"] not in await _told(app_session, world, veits)
+    assert world.members["admin"] in await _told(app_session, world, veits)
+
+
+async def test_a_role_that_no_longer_manages_flows_pauses_at_once(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """An admin's trigger on Einkauf's flow -- where they hold no seat --
+    pauses when their role becomes operator."""
+    from oc8.collab.flow_triggers import CREATOR_FLOW_RIGHTS_LOST
+    from oc8.roles.service import assign_role
+
+    world = await _world(app_session)
+    made = (await _add(client, world, "einkauf", "admin")).json()["id"]
+    async with app_session(world.tenant) as db:
+        member = await db.get(m.OrgMember, world.members["admin"])
+        operator = await db.scalar(
+            select(m.Role).where(m.Role.tenant_id == world.tenant, m.Role.name == "operator")
+        )
+        assert member is not None and operator is not None
+        await assign_role(db, member=member, role=operator, caller_subject="someone-else")
+    [row] = await _triggers(app_session, world)
+    assert str(row.id) == made
+    assert (row.enabled, row.last_skip_reason) == (False, CREATOR_FLOW_RIGHTS_LOST)
+
+
+async def test_moving_a_flow_to_another_department_pauses_what_its_creators_cannot_manage(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Republished into Einkauf: Veit's trigger pauses at once, the admin's
+    stays on. Republished without a move, nothing pauses."""
+    from oc8.collab.flow_triggers import CREATOR_FLOW_RIGHTS_LOST
+
+    world = await _world(app_session)
+    veits = (await _add(client, world, "vertrieb", "veit")).json()["id"]
+    admins = (await _add(client, world, "vertrieb", "admin")).json()["id"]
+    flow_id = str(world.flows["vertrieb"])
+    same = await client.post(
+        "/api/v1/flows",
+        json={
+            "flowId": flow_id,
+            "spec": {**_spec("flow-vertrieb", world.vertrieb, world.vera), "version": "1.0.1"},
+        },
+        headers=world.h("admin"),
+    )
+    assert same.status_code == 201, same.text
+    assert set(await _enabled(app_session, world)) == {uuid.UUID(veits), uuid.UUID(admins)}
+
+    moved = await client.post(
+        "/api/v1/flows",
+        json={
+            "flowId": flow_id,
+            "spec": {**_spec("flow-vertrieb", world.einkauf, world.ede), "version": "1.0.2"},
+        },
+        headers=world.h("admin"),
+    )
+    assert moved.status_code == 201, moved.text
+    rows = {str(t.id): t for t in await _triggers(app_session, world)}
+    assert (rows[veits].enabled, rows[veits].last_skip_reason) == (
+        False,
+        CREATOR_FLOW_RIGHTS_LOST,
+    )
+    assert rows[admins].enabled is True
+    assert world.members["veit"] in await _told(app_session, world, veits)
