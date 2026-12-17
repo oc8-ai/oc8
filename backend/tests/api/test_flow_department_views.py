@@ -617,3 +617,62 @@ async def test_starting_a_flow_the_caller_cannot_see_is_not_found(
                 await db.execute(select(m.FlowRun).where(m.FlowRun.flow_version_id == version_id))
             ).scalars()
             assert [run.id for run in runs] == [world.runs[key]]
+
+async def test_a_stage_whose_agent_has_no_row_shows_to_a_tenant_wide_reader_only(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """An agent that is gone (or never was) is not known: like a stage of a
+    spec that no longer parses, tenant-wide `agent:view` sees it in full."""
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        run = await db.get(m.FlowRun, world.runs["vertrieb"])
+        assert run is not None
+        version = await db.get(m.FlowVersion, run.flow_version_id)
+        assert version is not None
+        version.spec = _spec("flow-vertrieb", world.vertrieb, uuid.uuid4(), world.buyer)
+    path = f"/api/v1/flow-runs/{world.runs['vertrieb']}"
+    admin = await client.get(path, headers=world.admin())
+    assert _stage(admin.json(), "ask")["hidden"] is False
+    assert _stage(admin.json(), "ask")["result"] == {"amount": 1}
+    anna = await client.get(path, headers=world.anna())
+    assert _stage(anna.json(), "ask")["hidden"] is True
+
+
+async def test_a_personal_agents_stage_is_hidden_even_from_an_org_admin(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Personal content is its owner's alone (`departments.repo.is_private_to`):
+    a stage that ran Anna's personal agent shows its status to an org admin,
+    and its work to Anna."""
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        anna = (
+            await db.execute(select(m.OrgMember).where(m.OrgMember.subject == "anna"))
+        ).scalar_one()
+        personal = m.Department(
+            tenant_id=world.tenant,
+            name="Annas Bereich",
+            kind="personal",
+            owner_member_id=anna.id,
+            frame={"closed": True},
+        )
+        db.add(personal)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=world.tenant,
+                member_id=anna.id,
+                department_id=personal.id,
+                seat_role=SEAT_VIEWER,
+            )
+        )
+        seller = await db.get(m.Agent, world.seller)
+        assert seller is not None
+        seller.department_id = personal.id
+    path = f"/api/v1/flow-runs/{world.runs['vertrieb']}"
+    admin = await client.get(path, headers=world.admin())
+    assert _stage(admin.json(), "ask")["hidden"] is True
+    assert _stage(admin.json(), "ask")["result"] is None
+    anna_view = await client.get(path, headers=world.anna())
+    assert _stage(anna_view.json(), "ask")["hidden"] is False
+    assert _stage(anna_view.json(), "ask")["result"] == {"amount": 1}

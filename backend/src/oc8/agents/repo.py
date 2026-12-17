@@ -240,7 +240,8 @@ async def agents_whose_work_is_visible(
     agent's metadata and nothing it did. Otherwise an agent in one of the
     caller's `viewable` departments, or any agent under tenant-wide
     `agent:view` (`tenant_wide`, resolved by the caller with
-    `tenant_wide_read`). An agent that does not exist is not visible."""
+    `tenant_wide_read`). An agent id with no row is visible to a tenant-wide
+    reader alone -- as a stage whose agent is not known at all."""
     if not agent_ids:
         return frozenset()
     rows = await db.execute(
@@ -248,14 +249,17 @@ async def agents_whose_work_is_visible(
         .join(Department, Department.id == Agent.department_id, isouter=True)
         .where(Agent.id.in_(set(agent_ids)))
     )
-    seen: set[uuid.UUID] = set()
+    seen: set[uuid.UUID] = set(agent_ids) if tenant_wide else set()
     for agent_id, department_id, kind, owner_member_id in rows:
         if kind == DEPARTMENT_KIND_PERSONAL:
+            # Personal content is its owner's alone: not even an org admin.
             visible = member_id is not None and owner_member_id == member_id
         else:
             visible = tenant_wide or department_id in viewable
         if visible:
             seen.add(agent_id)
+        else:
+            seen.discard(agent_id)
     return frozenset(seen)
 
 
