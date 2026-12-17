@@ -1012,3 +1012,38 @@ async def test_a_seat_never_listens_through_another_departments_agent(
     assert off.status_code == 200, off.text
     on = await client.patch(f"/api/v1/flow-triggers/{tid}", json={"enabled": True}, headers=veit)
     assert on.status_code == 422, on.text
+
+
+async def test_a_failing_pause_never_fails_the_seat_change(
+    app_session: AppSessionFactory, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proactive pause breaks: switching Mia's toggle off still succeeds,
+    her trigger is left on, and its next fire pauses it (the backstop)."""
+    from oc8.collab import flow_triggers
+    from oc8.collab.flow_triggers import CREATOR_FLOW_RIGHTS_LOST, Skip
+
+    world = await _world(app_session)
+    mine = (await _add(client, world, "vertrieb", "mia")).json()["id"]
+
+    async def broken(*_a: Any, **_k: Any) -> list[uuid.UUID]:
+        raise RuntimeError("the pause broke")
+
+    monkeypatch.setattr(flow_triggers, "_pause_unmanaged", broken)
+    off = await client.put(
+        f"/api/v1/members/{world.members['mia']}/departments/{world.vertrieb}",
+        json={"seatRole": SEAT_VIEWER, "flowManage": False},
+        headers=world.h("admin"),
+    )
+    assert off.status_code in (200, 201), off.text
+    async with app_session(world.tenant) as db:
+        seat = await db.scalar(
+            select(m.OrgMemberDepartment).where(
+                m.OrgMemberDepartment.member_id == world.members["mia"],
+                m.OrgMemberDepartment.department_id == world.vertrieb,
+                m.OrgMemberDepartment.revoked_at.is_(None),
+            )
+        )
+        assert seat is not None and seat.flow_manage is False
+    [row] = await _triggers(app_session, world)
+    assert row.enabled is True
+    assert await _fire(app_session, world, mine, "k") == Skip(CREATOR_FLOW_RIGHTS_LOST)

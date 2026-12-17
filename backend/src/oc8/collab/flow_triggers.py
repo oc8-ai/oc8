@@ -501,6 +501,33 @@ async def pause_triggers_without_flow_rights(
     member_id: uuid.UUID | None = None,
     flow_id: uuid.UUID | None = None,
 ) -> list[uuid.UUID]:
+    """`_pause_unmanaged`, isolated from the caller's action: it runs in a
+    SAVEPOINT, and any failure is logged and rolled back to it, so an
+    administrator's seat, role, member or publish change never fails for
+    it. A trigger it could not pause (failed, or its row locked by a fire)
+    is caught by its next fire, which re-checks the creator itself."""
+    if member_id is None and flow_id is None:
+        raise ValueError("name a member or a flow")
+    try:
+        async with db.begin_nested():
+            return await _pause_unmanaged(db, tenant_id, member_id=member_id, flow_id=flow_id)
+    except Exception:
+        logger.warning(
+            "could not pause the flow triggers of member %s / flow %s; their next fire will",
+            member_id,
+            flow_id,
+            exc_info=True,
+        )
+        return []
+
+
+async def _pause_unmanaged(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    member_id: uuid.UUID | None = None,
+    flow_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
     """Pause, now, the enabled flow triggers -- of `member_id` as creator, or
     of `flow_id` -- whose creator no longer manages the triggers of the
     flow's owning department, rather than wait for their next fire: called
@@ -509,10 +536,10 @@ async def pause_triggers_without_flow_rights(
     paused as its fire would pause it (`_skip`: the reason recorded, the
     notice sent once): `creator_gone` for a removed creator,
     `creator_flow_rights_lost` otherwise. Anything else a fire would refuse
-    (an archived flow, a creator without a role, lost reach) is left to the
-    fire. Returns the ids paused."""
-    if member_id is None and flow_id is None:
-        raise ValueError("name a member or a flow")
+    (an archived flow, lost reach, and a creator cleared to no role, whom
+    the fire pauses as `CREATOR_TOKEN_ONLY`) is left to the fire. A trigger
+    whose row a fire holds is skipped (`skip_locked`): that fire judges it.
+    Returns the ids paused."""
     query = select(m.Trigger).where(
         m.Trigger.tenant_id == tenant_id,
         m.Trigger.flow_id.is_not(None),
@@ -523,7 +550,8 @@ async def pause_triggers_without_flow_rights(
         query = query.where(m.Trigger.created_by_member_id == member_id)
     if flow_id is not None:
         query = query.where(m.Trigger.flow_id == flow_id)
-    triggers = (await db.execute(query.order_by(m.Trigger.id).with_for_update())).scalars().all()
+    locked = query.order_by(m.Trigger.id).with_for_update(skip_locked=True)
+    triggers = (await db.execute(locked)).scalars().all()
     paused: list[uuid.UUID] = []
     for trigger in triggers:
         flow = await db.get(m.Flow, trigger.flow_id)
