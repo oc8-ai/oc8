@@ -2195,7 +2195,7 @@ async def test_step_persists_and_reoffers_copilot_permissions_across_calls(
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
-        dept = m.Department(tenant_id=tenant, name="oc8 Assistant", frame={})
+        dept = m.Department(tenant_id=tenant, name="Oscar", frame={})
         db.add(dept)
         await db.flush()
         assistant = m.Agent(

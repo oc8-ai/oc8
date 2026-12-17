@@ -8,7 +8,7 @@ import uuid
 
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
@@ -65,30 +65,46 @@ async def _seed_responsibility(
         return r.id, session.id
 
 
-async def test_profile_get_creates_and_patch_validates() -> None:
+async def test_profile_get_creates_and_names_oscar(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
         r = await c.get("/api/v1/copilot/profile", headers=_headers(tenant))
         assert r.status_code == 200, r.text
-        assert r.json()["displayName"] == "Copilot"
+        assert r.json()["displayName"] == "Oscar"
         assert r.json()["status"] == "ready"
 
-        too_long = await c.patch(
-            "/api/v1/copilot/profile",
-            json={"displayName": "x" * 41},
-            headers=_headers(tenant),
-        )
-        assert too_long.status_code == 422, too_long.text
+        # A name chosen before Oscar (or left by a missed migration) is never
+        # what a person reads: Oscar is Oscar for everyone.
+        async with app_session(tenant) as db:
+            await db.execute(
+                update(m.CopilotProfile)
+                .where(m.CopilotProfile.tenant_id == tenant)
+                .values(display_name="Alfred")
+            )
+        again = await c.get("/api/v1/copilot/profile", headers=_headers(tenant))
+        assert again.status_code == 200, again.text
+        assert again.json()["displayName"] == "Oscar"
 
-        ok = await c.patch(
-            "/api/v1/copilot/profile",
-            json={"displayName": "Alfred", "avatar": {"shape": "star", "color": "teal"}},
-            headers=_headers(tenant),
-        )
-        assert ok.status_code == 200, ok.text
-        assert ok.json()["displayName"] == "Alfred"
-        assert ok.json()["avatar"] == {"shape": "star", "color": "teal"}
+
+async def test_profile_patch_refuses_name_and_avatar(app_session: AppSessionFactory) -> None:
+    """Oscar's name and look are fixed: a client still sending them gets a
+    clear 422 (an unknown field, as everywhere `extra="forbid"`), never a
+    silent 200 that changed nothing."""
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        for body in (
+            {"displayName": "Alfred"},
+            {"avatar": {"shape": "star", "color": "teal"}},
+            {"displayName": "Alfred", "avatar": {"shape": "star", "color": "teal"}},
+            {},
+        ):
+            r = await c.patch("/api/v1/copilot/profile", json=body, headers=_headers(tenant))
+            assert r.status_code == 422, (body, r.text)
+        after = await c.get("/api/v1/copilot/profile", headers=_headers(tenant))
+        assert after.json()["displayName"] == "Oscar"
+        assert after.json()["avatar"] == {"shape": "round", "color": "indigo"}
 
 
 async def test_pause_resume() -> None:

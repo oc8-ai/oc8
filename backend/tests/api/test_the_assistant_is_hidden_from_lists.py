@@ -1,4 +1,4 @@
-"""The oc8 Assistant and the department it lives in are auto-provisioned
+"""Oscar (the tenant Assistant) and the department it lives in are auto-provisioned
 plumbing, not something anybody configures -- so they must not appear on any
 screen a person browses agents or departments on (the Office floor, the
 Departments list, the Agents list), while everything the Assistant itself needs
@@ -79,7 +79,7 @@ async def test_the_assistant_and_its_department_are_absent_from_both_lists(
         depts_r = await http.get("/api/v1/departments", headers=_headers(tenant))
         assert depts_r.status_code == 200, depts_r.text
         dept_names = [d["name"] for d in depts_r.json()["items"]]
-        assert "oc8 Assistant" not in dept_names
+        assert "Oscar" not in dept_names
         assert "Vertrieb" in dept_names
 
     async with app_session(tenant) as db:

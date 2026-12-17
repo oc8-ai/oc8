@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.assistant import get_or_create_assistant
+from oc8.agent.assistant import OSCAR_NAME, get_or_create_assistant, is_the_assistant
 from oc8.agents.repo import visible_agent
 from oc8.agents.versioning import pinned_model_config_id, pinned_version_no, resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
@@ -405,8 +405,9 @@ async def export_chat(
     stem = export_filename_stem(session.title)
     if format == "md":
         # Through the scoped repository: the name is shown only to a caller
-        # who may see the agent. The Assistant, and an agent out of the
-        # caller's scope, read as "Assistant" (`chat.export`).
+        # who may see the agent. An agent out of the caller's scope reads as
+        # "Assistant" (`chat.export`). The Assistant is never in that
+        # repository, and it is Oscar for everyone.
         authority = await authority_for_principal(request, db, actor.principal)
         agent = await visible_agent(
             db,
@@ -414,9 +415,15 @@ async def export_chat(
             tenant_wide=tenant_wide_read(authority, perm(AGENT, VIEW)),
             agent_id=session.agent_id,
         )
-        body = export_markdown(
-            session, messages, names, agent_name=agent.name if agent is not None else ""
-        )
+        if agent is not None:
+            agent_name = agent.name
+        elif await is_the_assistant(
+            db, tenant_id=actor.principal.tenant_id, agent_id=session.agent_id
+        ):
+            agent_name = OSCAR_NAME
+        else:
+            agent_name = ""
+        body = export_markdown(session, messages, names, agent_name=agent_name)
         media_type = "text/markdown; charset=utf-8"
     else:
         body = json.dumps(export_json(session, messages, names), ensure_ascii=False, indent=2)

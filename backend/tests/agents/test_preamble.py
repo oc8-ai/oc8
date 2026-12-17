@@ -151,12 +151,12 @@ async def test_the_tenant_assistant_gets_every_departments_agents_not_just_its_o
     whether their tenant had anyone for the job, on every turn."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        assistant_dept = m.Department(tenant_id=tenant, name="oc8 Assistant", frame={})
+        assistant_dept = m.Department(tenant_id=tenant, name="Oscar", frame={})
         helpdesk = m.Department(tenant_id=tenant, name="Helpdesk", frame={})
         db.add_all([assistant_dept, helpdesk])
         await db.flush()
         assistant = m.Agent(
-            tenant_id=tenant, department_id=assistant_dept.id, name="oc8 Assistant",
+            tenant_id=tenant, department_id=assistant_dept.id, name="Oscar",
             status="idle", definition={}, presentation={},
             is_team_lead=True, is_tenant_assistant=True,
         )
@@ -186,11 +186,11 @@ async def test_the_tenant_assistant_is_excluded_from_its_own_roster(
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        dept = m.Department(tenant_id=tenant, name="oc8 Assistant", frame={})
+        dept = m.Department(tenant_id=tenant, name="Oscar", frame={})
         db.add(dept)
         await db.flush()
         assistant = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="oc8 Assistant",
+            tenant_id=tenant, department_id=dept.id, name="Oscar",
             status="idle", definition={}, presentation={},
             is_team_lead=True, is_tenant_assistant=True,
         )
