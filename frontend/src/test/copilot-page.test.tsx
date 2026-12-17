@@ -63,16 +63,18 @@ vi.mock("@/lib/hooks-copilot", () => ({
 vi.mock("@/components/conversation", () => ({
   Conversation: ({
     sessionId,
+    isOscar,
     onSessionChange,
     emptyState,
     promptStarters = [],
   }: {
     sessionId: string | null;
+    isOscar?: boolean;
     onSessionChange: (id: string) => void;
     emptyState?: React.ReactNode | ((send: (text: string) => void) => React.ReactNode);
     promptStarters?: { title: string; subtitle: string; prompt?: string }[];
   }) => (
-    <div data-testid="chat" data-session={sessionId ?? ""}>
+    <div data-testid="chat" data-session={sessionId ?? ""} data-is-oscar={String(isOscar)}>
       <button type="button" onClick={() => onSessionChange("s-8")}>
         switch
       </button>
@@ -124,6 +126,17 @@ beforeEach(() => {
 });
 
 describe("CopilotPage", () => {
+  it("tells the conversation it is Oscar's from the profile alone, with no assistant cache", () => {
+    const qc = new QueryClient();
+    expect(qc.getQueryData(["assistant"])).toBeUndefined();
+    render(
+      <QueryClientProvider client={qc}>
+        <CopilotPage />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-is-oscar", "true");
+  });
+
   it("opens the Copilot's own session an /oscar?session= link names", () => {
     m.sessions = [{ id: "s-7", agentId: "agent-1" }];
     render(

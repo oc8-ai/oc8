@@ -246,6 +246,9 @@ function localDay(at: string): string {
 
 export interface ConversationProps {
   agentId: string;
+  /** The caller knows this chat is with Oscar (the Oscar page does, from the
+   *  copilot profile); otherwise it is told by the cached assistant id. */
+  isOscar?: boolean;
   sessionId: string | null;
   /** A new chat was created (its id), or the open one is gone (null: start
    *  a new one). */
@@ -1184,7 +1187,7 @@ function ConversationBody(props: ConversationProps) {
         turn={turn}
         readOnly={readOnly}
         noFeedback={temporaryChat}
-        fromOscar={props.agentId === oscar?.agentId}
+        fromOscar={props.isOscar === true || props.agentId === oscar?.agentId}
         onRegenerate={busy ? undefined : onRegenerate}
         onSelectVariant={conv.session?.currentLeafId ? onSwitchBranch : undefined}
         {...assistantExtras(turn)}

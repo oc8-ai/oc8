@@ -4468,8 +4468,8 @@ export function useAssistant() {
 }
 
 // The Assistant's id as the cache already knows it, never fetched from here: a
-// member without copilot:use would get a 403 on every chat. The dock and the
-// Oscar page load it; until then (or without it) a chat is not Oscar's.
+// member without copilot:use would get a 403 on every chat. The dock loads it; the Oscar page does not need it (it tells Conversation itself).
+// Until it is cached, any other chat is not taken for Oscar's.
 export function useKnownAssistant() {
   return useQuery({
     queryKey: ["assistant"],

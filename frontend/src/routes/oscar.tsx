@@ -321,6 +321,7 @@ export function CopilotPage({
   const chat = agentId ? (
     <Conversation
       agentId={agentId}
+      isOscar
       sessionId={sessionId}
       onSessionChange={openSession}
       temporary={temporaryNew}
