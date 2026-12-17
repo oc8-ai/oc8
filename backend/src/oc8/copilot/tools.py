@@ -100,7 +100,7 @@ async def execute_copilot_tool(
     if tc.name not in COPILOT_TOOL_NAMES:
         return None
     if not agent.is_tenant_assistant:
-        return ControlOutcome(output="ERROR: only the Copilot keeps responsibilities")
+        return ControlOutcome(output="ERROR: only Oscar keeps responsibilities")
     # Same seam as the other Copilot write tools: None when nobody is behind the
     # task, or when the run was posted by someone other than the session's own
     # member (the copilot:manage oversight carve-out). Their dots must never be

@@ -780,7 +780,7 @@ async def _publish_copilot_change(
     try:
         # A person's publish: the member who applied the change chose it.
         await publish_version(
-            db, agent, note=f"Copilot: {what}", published_by=published_by, origin="person"
+            db, agent, note=f"Oscar: {what}", published_by=published_by, origin="person"
         )
     except AwaitingHireApproval:
         # Held in the working copy: the approver approves the hire's v1.
@@ -1066,7 +1066,7 @@ async def apply_operation(
         # version, and an agent without one would run off its live row.
         if publish:
             await publish_version(
-                db, agent, note="created by the Copilot", at_hire=True, origin="person"
+                db, agent, note="created by Oscar", at_hire=True, origin="person"
             )
         return agent.id
     if isinstance(operation, AgentRename):

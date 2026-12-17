@@ -1037,7 +1037,7 @@ async def _publish_new_agent(
         await publish_version(
             db,
             agent,
-            note="created by the Copilot",
+            note="created by Oscar",
             published_by=published_by,
             at_hire=True,
             origin="person",

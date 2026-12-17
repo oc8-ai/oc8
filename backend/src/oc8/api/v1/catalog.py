@@ -412,12 +412,12 @@ async def _check_capability(
         if not speaks_openai_audio(adapter):
             raise refuse(f"needs an OpenAI or OpenAI-compatible provider, not {canon!r}")
     if body.used_by_copilot:
-        raise refuse("cannot be the Copilot's model")
+        raise refuse("cannot be Oscar's model")
     if body.chat_enabled:
         raise refuse("cannot be offered in the chat")
     if cfg is not None and not not_a_chat_model(cfg):
         if cfg.used_by_copilot:
-            raise refuse("cannot be the Copilot's model; pick another Copilot model first")
+            raise refuse("cannot be Oscar's model; pick another model for Oscar first")
         pinned = await db.scalar(
             select(func.count())
             .select_from(m.Agent)

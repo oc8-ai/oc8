@@ -157,8 +157,8 @@ async def _tell(
     # (the Copilot's: the person's notes) the link opens.
     body: Localized = (
         (
-            "Open your notes in the Copilot's work panel to see it.",
-            "Öffne deine Notizen im Arbeitsbereich des Copilots, um sie anzusehen.",
+            "Open your notes in Oscar's work panel to see it.",
+            "Öffne deine Notizen im Arbeitsbereich von Oscar, um sie anzusehen.",
         )
         if agent.is_tenant_assistant
         else (

@@ -947,7 +947,7 @@ async def set_web_search(
         # (`oc8.websearch.service.wanted`): a stored value would do nothing.
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "The Assistant's web search is switched on per message, not per agent.",
+            "Oscar's web search is switched on per message, not per agent.",
         )
     principal = actor.principal
     definition = dict(agent.definition or {})
@@ -998,7 +998,7 @@ async def set_template_sharing(
     if agent.is_tenant_assistant:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "The Assistant cannot be shared as a template.",
+            "Oscar cannot be shared as a template.",
         )
     principal = actor.principal
     before = agent.shared_as_template

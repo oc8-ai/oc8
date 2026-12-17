@@ -297,23 +297,23 @@ _PROSE: Final[dict[str, tuple[str, str, str, str]]] = {
         "Sees which models are configured and what they cost.",
     ),
     "copilot:manage": (
-        "Konfigurations-Copilot nutzen",
-        "Chattet mit dem Copilot und wendet dessen Vorschläge an -- mandantenweit, "
+        "Oscar zum Konfigurieren nutzen",
+        "Chattet mit Oscar und wendet dessen Vorschläge an -- mandantenweit, "
         "über jede Abteilung hinweg.",
-        "Use the configuration Copilot",
-        "Chats with the Copilot and applies its proposals -- tenant-wide, across every department.",
+        "Use Oscar to configure",
+        "Chats with Oscar and applies its proposals -- tenant-wide, across every department.",
     ),
     "copilot:use": (
         "Assistenten-Chat öffnen",
-        "Öffnet den oc8-Assistenten und nutzt ihn zum Chatten -- mandantenweit.",
+        "Öffnet Oscar und nutzt ihn zum Chatten -- mandantenweit.",
         "Open the assistant chat",
-        "Opens the oc8 Assistant and uses it for chatting -- tenant-wide.",
+        "Opens Oscar and uses him for chatting -- tenant-wide.",
     ),
     "copilot:view": (
-        "Copilot-Vorschläge ansehen",
-        "Liest einen vorbereiteten Copilot-Vorschlag, bevor er angewendet wird.",
-        "View Copilot proposals",
-        "Reads a prepared Copilot proposal before it is applied.",
+        "Oscar-Vorschläge ansehen",
+        "Liest einen vorbereiteten Oscar-Vorschlag, bevor er angewendet wird.",
+        "View Oscar's proposals",
+        "Reads a proposal Oscar prepared before it is applied.",
     ),
     "connection:own": (
         "Eigene Verbindungen verwalten",

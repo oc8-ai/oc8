@@ -61,7 +61,7 @@ EXEMPT: dict[str, str] = {
     "agent_batch_row.error": "content column to encrypt as-is, not yet migrated, design spec §6a",
     "agent_batch_row.status": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
     "agent_version.payload": "an immutable snapshot of an agent's versioned configuration, agent.mission included -- classified like agent.mission, the most sensitive field it copies: content column to encrypt as-is, not yet migrated, design spec §6a",
-    "agent_version.note": "a short publish label written by the system or the publishing operator ('Rollback to v3', 'created by the Copilot') -- structural/identifier column, not customer free text, same rationale as agent.pause_reason, see design spec §6",
+    "agent_version.note": "a short publish label written by the system or the publishing operator ('Rollback to v3', 'created by Oscar') -- structural/identifier column, not customer free text, same rationale as agent.pause_reason, see design spec §6",
     "api_key.name": "operator-chosen display name for a self-issued key, same rationale as credential.name/mcp_connection.name, not customer free text, design spec §6c",
     "api_key.token_hash": "sha256(token), hex-encoded -- already a one-way hash, not raw content, same rationale as account_verification_token.token_hash, design spec §6c",
     "api_key.token_prefix": "first characters after the oc8_ak_ prefix, kept only so the full (never-stored) token can be recognized on a list screen -- structural/identifier column, not customer free text, design spec §6c",

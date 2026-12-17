@@ -279,8 +279,8 @@ async def test_the_offer_is_titled_for_the_person_and_has_a_german_title(
         office = await direct_office(db, tenant)
         await _offer(db, office, await chat_run(db, office))
         (offer,) = await _offers(db)
-        assert offer.title.startswith("Copilot on behalf of Anna: ")
-        assert offer.payload["i18n"]["de"]["title"].startswith("Copilot im Auftrag von Anna")
+        assert offer.title.startswith("Oscar on behalf of Anna: ")
+        assert offer.payload["i18n"]["de"]["title"].startswith("Oscar im Auftrag von Anna")
         assert offer.expires_at is None
 
 
@@ -397,7 +397,7 @@ async def test_an_offer_is_announced_to_its_member_only(
     assert "approval.created" not in spy.tenant_wide
     ((audience, type_, data),) = spy.member
     assert audience == [office.member_id] and type_ == "approval.created"
-    assert data["title"].startswith("Copilot on behalf of Anna")
+    assert data["title"].startswith("Oscar on behalf of Anna")
 
 
 @pytest.mark.asyncio
@@ -524,8 +524,8 @@ async def test_the_stored_title_stays_neutral_when_agents_are_offered(
         await _offer(db, office, await _turn(db, office))
         (offer,) = await _offers(db)
         assert offer.payload["direct_access"]["agents"][0]["name"] == "Quote Writer"
-        assert offer.title == "Copilot on behalf of Anna: read things"
-        assert offer.payload["i18n"]["de"]["title"] == "Copilot im Auftrag von Anna: things lesen"
+        assert offer.title == "Oscar on behalf of Anna: read things"
+        assert offer.payload["i18n"]["de"]["title"] == "Oscar im Auftrag von Anna: things lesen"
 
 
 @pytest.mark.asyncio
@@ -551,8 +551,8 @@ async def test_an_offer_without_fitting_agents_looks_as_before(
         outcome = await _offer(db, office, await _turn(db, office))
         assert outcome.suspend == "waiting_for_approval"
         (offer,) = await _offers(db)
-        assert offer.title == "Copilot on behalf of Anna: read things"
-        assert offer.payload["i18n"]["de"]["title"] == "Copilot im Auftrag von Anna: things lesen"
+        assert offer.title == "Oscar on behalf of Anna: read things"
+        assert offer.payload["i18n"]["de"]["title"] == "Oscar im Auftrag von Anna: things lesen"
         assert offer.payload["direct_access"]["agents"] == []
         assert "instead" not in outcome.output
 
@@ -569,7 +569,7 @@ async def test_a_failing_matcher_never_fails_the_offer(
         assert outcome.suspend == "waiting_for_approval"
         (offer,) = await _offers(db)
         assert offer.payload["direct_access"]["agents"] == []
-        assert offer.title.startswith("Copilot on behalf of Anna")
+        assert offer.title.startswith("Oscar on behalf of Anna")
 
 
 @pytest.mark.asyncio
@@ -659,7 +659,7 @@ async def test_no_task_text_means_no_agent_choice(
         (offer,) = await _offers(db)
         assert offer.payload["direct_access"]["agents"] == []
         assert offer.payload["direct_access"]["request"] == ""
-        assert offer.title.startswith("Copilot on behalf of Anna")
+        assert offer.title.startswith("Oscar on behalf of Anna")
 
 
 @pytest.mark.asyncio

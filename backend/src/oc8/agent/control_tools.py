@@ -5666,7 +5666,7 @@ async def execute_control_tool(
         # else -- `apply_proposal` is never reachable from here, so a
         # structural change always waits for a human in the Copilot review UI.
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can propose changes")
+            return ControlOutcome(output="ERROR: only Oscar can propose changes")
         if decision.effect is not Effect.ALLOW:
             # The PEP's only DENY here is a mode's (/plan, Agent mode -- B0 allows
             # it otherwise): honoured, not merely audited.
@@ -5734,7 +5734,7 @@ async def execute_control_tool(
 
     if tc.name == DECIDE_APPROVAL.name:
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can decide approvals")
+            return ControlOutcome(output="ERROR: only Oscar can decide approvals")
         if decision.effect is not Effect.ALLOW:
             # Same as propose_change: a mode's DENY is honoured, not only audited.
             return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
@@ -5808,7 +5808,7 @@ async def execute_control_tool(
 
     if tc.name == LIST_PENDING_APPROVALS.name:
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can list approvals")
+            return ControlOutcome(output="ERROR: only Oscar can list approvals")
         agent_actor = await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
         if agent_actor is None:
             return ControlOutcome(output="ERROR: could not resolve who you are acting for")
@@ -5843,7 +5843,7 @@ async def execute_control_tool(
 
     if tc.name == DEPARTMENT_STATUS.name:
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can read department status")
+            return ControlOutcome(output="ERROR: only Oscar can read department status")
         agent_actor = await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
         if agent_actor is None:
             return ControlOutcome(output="ERROR: could not resolve who you are acting for")
@@ -5881,7 +5881,7 @@ async def execute_control_tool(
 
     if tc.name == AGENT_STATUS.name:
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can read agent status")
+            return ControlOutcome(output="ERROR: only Oscar can read agent status")
         agent_actor = await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
         if agent_actor is None:
             return ControlOutcome(output="ERROR: could not resolve who you are acting for")
@@ -5957,7 +5957,7 @@ async def execute_control_tool(
 
     if tc.name == BUDGET_OVERVIEW.name:
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can read the budget")
+            return ControlOutcome(output="ERROR: only Oscar can read the budget")
         agent_actor = await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
         if agent_actor is None:
             return ControlOutcome(output="ERROR: could not resolve who you are acting for")
@@ -5994,14 +5994,14 @@ async def execute_control_tool(
 
     if tc.name == PLATFORM_INFO.name:
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can read platform info")
+            return ControlOutcome(output="ERROR: only Oscar can read platform info")
         return ControlOutcome(
             output=await _platform_info(db, tenant_id=tenant_id, task=task, run_id=run_id)
         )
 
     if tc.name == KPI_OVERVIEW.name:
         if not agent.is_tenant_assistant:
-            return ControlOutcome(output="ERROR: only the oc8 Assistant can read KPIs")
+            return ControlOutcome(output="ERROR: only Oscar can read KPIs")
         agent_id_raw = tc.arguments.get("agent_id")
         department_id_raw = tc.arguments.get("department_id")
         if agent_id_raw and department_id_raw:

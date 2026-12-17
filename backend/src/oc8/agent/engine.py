@@ -1704,7 +1704,7 @@ async def run_agent(
                     "run_id": str(run_row.id),
                     "i18n": {
                         "de": {
-                            "title": f"Copilot im Auftrag von {name}: {label} ändern ({tool_name})"
+                            "title": f"Oscar im Auftrag von {name}: {label} ändern ({tool_name})"
                         }
                     },
                 }
@@ -1712,7 +1712,7 @@ async def run_agent(
                     "department_id": None,
                     "announce_to_member": direct_run.member_id,
                 }
-                return f"Copilot on behalf of {name}: change {label} ({tool_name})", extra, kwargs
+                return f"Oscar on behalf of {name}: change {label} ({tool_name})", extra, kwargs
 
             def _skill_snapshot() -> dict[str, Any]:
                 """The active skills' guardrails, stored with a held call. A

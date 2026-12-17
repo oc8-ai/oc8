@@ -141,7 +141,7 @@ async def _demo_credential(session: AsyncSession, *, tenant_id: uuid.UUID) -> uu
     except Exception as err:  # the demo still works without live answers
         print(f"demo seed: oc8 AI key not stored, models stay offline: {err}")
         return None
-    print("demo seed: oc8 AI key stored, Auto and the Copilot answer live")
+    print("demo seed: oc8 AI key stored, Auto and Oscar answer live")
     return cred.id
 
 
