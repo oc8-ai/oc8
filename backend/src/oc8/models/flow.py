@@ -47,8 +47,9 @@ class FlowVersion(Base, PkMixin, TenantMixin, TimestampMixin):
     spec: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     artifact_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     #: The owning department: `spec.trigger.from_department_id` when it names a
-    #: live, non-personal department of this tenant, set once at insert
-    #: (`oc8.authz.flow_access.owning_department`) and never moved -- a version
+    #: live, non-personal department of this tenant, set once at insert (publish
+    #: validates it; `oc8.authz.flow_access.flow_department` reads it) and
+    #: never moved -- a version
     #: is immutable. NULL means no usable owner: only tenant-wide holders may
     #: see or manage it. A flow's owner is its CURRENT version's; a run's is
     #: its own version's.

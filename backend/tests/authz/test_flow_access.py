@@ -246,3 +246,59 @@ async def test_a_flow_belongs_to_its_current_versions_department(
             empty.id: None,
             unowned.id: None,
         }
+
+
+async def test_an_auditor_scope_sees_no_flow_without_flow_view(
+    app_session: AppSessionFactory,
+) -> None:
+    """`approval:view_any` makes a scope unrestricted for APPROVALS; it says
+    nothing about flows. Without `flow:view` tenant-wide, only a seat in the
+    owning department shows a flow, and an ownerless flow never."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        sales = await _department(db, tenant, "Vertrieb")
+        purchasing = await _department(db, tenant, "Einkauf")
+        member = m.OrgMember(
+            tenant_id=tenant, subject="audit", subject_uuid=subject_uuid_for("audit")
+        )
+        db.add(member)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant, member_id=member.id, department_id=sales, seat_role=SEAT_VIEWER
+            )
+        )
+        await db.flush()
+        _member, scope = await scope_for_principal(
+            db, Principal(subject="audit", tenant_id=tenant, role="auditor", kind="operator")
+        )
+    assert scope.is_unrestricted
+    authority = _authority("approval:view_any")
+    assert may_view_flow(authority, scope, sales)
+    assert not may_view_flow(authority, scope, purchasing)
+    assert not may_view_flow(authority, scope, None)
+    assert viewable_flow_departments(authority, scope) == {sales}
+
+
+async def test_an_all_departments_scope_sees_no_flow_without_flow_view(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        sales = await _department(db, tenant, "Vertrieb")
+        member = m.OrgMember(
+            tenant_id=tenant,
+            subject="ceo",
+            subject_uuid=subject_uuid_for("ceo"),
+            all_departments=True,
+        )
+        db.add(member)
+        await db.flush()
+        _member, scope = await scope_for_principal(
+            db, Principal(subject="ceo", tenant_id=tenant, role="member", kind="operator")
+        )
+    assert scope.is_unrestricted
+    authority = _authority(role="member")
+    assert not may_view_flow(authority, scope, sales)
+    assert not may_view_flow(authority, scope, None)
+    assert viewable_flow_departments(authority, scope) == frozenset()

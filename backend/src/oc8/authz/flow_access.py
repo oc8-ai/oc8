@@ -9,8 +9,10 @@ tenant-wide only, both to see and to manage.
 **Manage** (publish, archive, layout, cancel runs): tenant-wide `flow:manage`,
 or a live seat in `D` whose `flow_manage` toggle is on. **Flow triggers**:
 tenant-wide `flow:manage` AND `trigger:manage`, or that same toggle in `D`.
-**View**: tenant-wide `flow:view`, or any seat in `D` (`DepartmentScope.may_view`,
-which also admits a caller who sees every department).
+**View**: `flow:view` held tenant-wide (`tenant_wide_read`: the token floor or
+a built-in role, never a tenant-defined role), or any live seat in `D`. Not
+`scope.is_unrestricted` -- that is `approval:view_any` / `all_departments`, an
+approvals grant that says nothing about flows (the `agents.repo` doctrine).
 
 Like `require_agent_write`, nothing here reads a permission string off a seat:
 `flow:manage` and `trigger:manage` stay tenant-wide and NEVER_DELEGATABLE
@@ -32,6 +34,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.authz.authority import tenant_wide_read
 from oc8.authz.permissions import FLOW, MANAGE, TRIGGER, VIEW, perm
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -93,19 +96,20 @@ def flow_manage_departments(
 def may_view_flow(
     authority: Authority, scope: DepartmentScope, department_id: uuid.UUID | None
 ) -> bool:
-    """May this caller see a flow (or a run) owned by `department_id`?"""
-    if FLOW_VIEW in authority.tenant_wide:
+    """May this caller see a flow (or a run) owned by `department_id`? A flow
+    with no owner only for a tenant-wide `flow:view` holder."""
+    if tenant_wide_read(authority, FLOW_VIEW):
         return True
-    return scope.may_view(department_id)
+    return department_id is not None and department_id in scope.viewable
 
 
 def viewable_flow_departments(
     authority: Authority, scope: DepartmentScope
 ) -> frozenset[uuid.UUID] | None:
     """Where this caller sees flows: None for everywhere (tenant-wide
-    `flow:view`, or a scope that sees every department), otherwise the
-    departments of their live seats. Flows with no owner only under None."""
-    if FLOW_VIEW in authority.tenant_wide or scope.is_unrestricted:
+    `flow:view`), otherwise the departments of their live seats -- never
+    widened by `scope.is_unrestricted`. Flows with no owner only under None."""
+    if tenant_wide_read(authority, FLOW_VIEW):
         return None
     return scope.viewable
 
@@ -136,7 +140,8 @@ async def flow_departments(
     if version_ids:
         rows = await db.execute(
             select(m.FlowVersion.id, m.FlowVersion.department_id).where(
-                m.FlowVersion.id.in_(version_ids)
+                m.FlowVersion.id.in_(version_ids),
+                m.FlowVersion.tenant_id.in_({f.tenant_id for f in flows}),
             )
         )
         owners = {version_id: department_id for version_id, department_id in rows.all()}
