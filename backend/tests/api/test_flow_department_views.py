@@ -421,6 +421,61 @@ async def test_a_tenant_wide_admin_sees_every_run_in_full(
     assert table.status_code == 200, table.text
 
 
+async def _move_flow(app_session: AppSessionFactory, world: World, key: str, to: uuid.UUID):
+    """Republish flow `key` into department `to`, with a running run of the
+    new version; returns that run's id. The old run keeps its own version."""
+    async with app_session(world.tenant) as db:
+        flow = await db.get(m.Flow, world.flows[key])
+        assert flow is not None
+        old = await db.get(m.FlowVersion, flow.current_version_id)
+        assert old is not None
+        version = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=flow.id,
+            semver="1.0.1",
+            spec=old.spec,
+            artifact_hash=uuid.uuid4().bytes,
+            department_id=to,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+        run = m.FlowRun(
+            tenant_id=world.tenant, flow_version_id=version.id, status="running", context={}
+        )
+        db.add(run)
+        await db.flush()
+        return run.id
+
+
+async def test_may_cancel_follows_each_runs_own_department_after_a_move(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session)
+    new_run = await _move_flow(app_session, world, "vertrieb", world.einkauf)
+    old_run = world.runs["vertrieb"]
+    mia = await client.get("/api/v1/flow-runs", headers=world.mia())
+    flags = {r["id"]: r["mayCancel"] for r in mia.json()}
+    assert flags[str(old_run)] is True  # Vertrieb toggle, the run's own D
+    assert flags[str(new_run)] is False  # Einkauf: a viewer seat only
+    assert flags[str(world.runs["einkauf"])] is False
+    one = await client.get(f"/api/v1/flow-runs/{old_run}", headers=world.mia())
+    assert one.json()["mayCancel"] is True
+    one = await client.get(f"/api/v1/flow-runs/{new_run}", headers=world.mia())
+    assert one.json()["mayCancel"] is False
+    anna = await client.get(f"/api/v1/flow-runs/{old_run}", headers=world.anna())
+    assert anna.json()["mayCancel"] is False
+    admin = await client.get("/api/v1/flow-runs", headers=world.admin())
+    assert all(r["mayCancel"] for r in admin.json())
+    # The route agrees with the flag.
+    assert (
+        await client.post(f"/api/v1/flow-runs/{new_run}/cancel", headers=world.mia())
+    ).status_code == 403
+    assert (
+        await client.post(f"/api/v1/flow-runs/{old_run}/cancel", headers=world.mia())
+    ).status_code == 200
+
+
 # ---------------------------------------------------- archive, layout, cancel
 
 

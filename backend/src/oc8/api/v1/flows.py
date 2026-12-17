@@ -323,6 +323,9 @@ class FlowRunDTO(CamelModel):
     rounds: dict[str, FlowRunRoundDTO] = {}
     #: The flow's saved canvas layout (its current one, not the version's).
     layout: dict[str, Any] | None = None
+    #: Whether the reader may cancel this run: `may_manage_flow` in the run's
+    #: OWN version's department, as the cancel route judges it.
+    may_cancel: bool = False
 
 
 class FlowListDTO(CamelModel):
@@ -341,13 +344,13 @@ class FlowListDTO(CamelModel):
     #: Whether the reader may manage this flow: publish, archive, lay it out,
     #: cancel its runs (`flow_access.may_manage_flow` in its department).
     may_manage: bool = False
-
-
-class FlowDTO(CamelModel):
     #: Whether the reader may add, edit or remove this flow's triggers
     #: (`flow_access.may_manage_flow_triggers`: tenant-wide it also needs
     #: `trigger:manage`).
     may_manage_triggers: bool = False
+
+
+class FlowDTO(CamelModel):
     id: str
     name: str
     archived: bool
@@ -833,7 +836,10 @@ async def list_runs(
         )
     rows = (await db.execute(query)).scalars().all() if departments != frozenset() else []
     # Loads the runs' versions in one query for the DTOs.
-    await _run_owners(db, rows)
+    owners = await _run_owners(db, rows)
+    cancellable = frozenset(
+        r.id for r in rows if may_manage_flow(authority, actor.scope, owners[r.id])
+    )
     reader: HumanActor | None = actor
     # Every run's cards in one query, not one per run; so their batches.
     decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
@@ -843,7 +849,9 @@ async def list_runs(
     triggers = await _triggers_of(db, rows)
     sight = await _sight(request, db, actor.principal, actor, rows)
     return [
-        await _run_dto(db, r, reader, decisions, batches, sight, openable, layouts, triggers)
+        await _run_dto(
+            db, r, reader, decisions, batches, sight, openable, layouts, triggers, cancellable
+        )
         for r in rows
     ]
 
@@ -1041,6 +1049,9 @@ async def list_flows(
                 version_count=version_counts.get(flow.id, 0),
                 layout=flow.layout,
                 may_manage=may_manage_flow(authority, actor.scope, owners[flow.id]),
+                may_manage_triggers=may_manage_flow_triggers(
+                    authority, actor.scope, owners[flow.id]
+                ),
             )
         )
     return out
@@ -1049,9 +1060,6 @@ async def list_flows(
 @router.put("/flows/{flow_id}/layout", response_model=FlowLayoutDTO)
 async def put_layout(
     flow_id: uuid.UUID,
-                may_manage_triggers=may_manage_flow_triggers(
-                    authority, actor.scope, owners[flow.id]
-                ),
     body: FlowLayoutRequest,
     request: Request,
     db: DbSession,
@@ -1667,6 +1675,12 @@ async def _one_run_dto(
     request: Request, db: DbSession, run: m.FlowRun, principal: Principal
 ) -> FlowRunDTO:
     reader = await _approval_reader(db, principal)
+    cancellable: frozenset[uuid.UUID] = frozenset()
+    if reader is not None:
+        owners = await _run_owners(db, [run])
+        authority = await authority_for_principal(request, db, principal)
+        if may_manage_flow(authority, reader.scope, owners[run.id]):
+            cancellable = frozenset({run.id})
     return await _run_dto(
         db,
         run,
@@ -1675,6 +1689,7 @@ async def _one_run_dto(
         await _batch_view(request, db, reader, [run]),
         await _sight(request, db, principal, reader, [run]),
         await _openable_cards(db, reader, _pending_cards(run)),
+        cancellable=cancellable,
     )
 
 
@@ -1688,6 +1703,7 @@ async def _run_dto(
     openable: frozenset[uuid.UUID] = frozenset(),
     layouts: dict[uuid.UUID, Any] | None = None,
     triggers: dict[uuid.UUID, m.Trigger] | None = None,
+    cancellable: frozenset[uuid.UUID] = frozenset(),
 ) -> FlowRunDTO:
     """A run as `reader` (`_approval_reader`) sees it, given its cards'
     decisions (`_decisions`), its batches (`_batch_view`), whose agents'
@@ -1729,4 +1745,5 @@ async def _run_dto(
         stages=stages,
         rounds=_rounds(run, spec),
         layout=layout,
+        may_cancel=run.id in cancellable,
     )
