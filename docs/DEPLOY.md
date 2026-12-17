@@ -1058,6 +1058,14 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.77.1:** fixes only. **No migration**, no new environment
+  variables. A flow trigger can now be edited in full (listening agent, login,
+  event settings, the filters and condition of a finished-event trigger) through
+  `PATCH /api/v1/flow-triggers/{id}`, which re-runs every check it runs on
+  create; its login ids are returned only to callers who may change triggers.
+  The Copilot page keeps the open chat in the address, and a kept flow draft
+  remembers the Copilot draft it came from. The Helm `appVersion` changes to
+  0.77.1 (chart otherwise unchanged).
 - **Upgrading to 0.77.0:** a new capa, `whatsapp`, lets an agent answer
   customers on WhatsApp (see [WhatsApp](user/integrations/whatsapp.md));
   nothing changes until an organisation installs it. **Migration 0181** adds

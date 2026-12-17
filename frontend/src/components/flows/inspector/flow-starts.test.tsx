@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FlowStarts } from "@/components/flows/inspector/flow-starts";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type { FlowTriggerDTO } from "@/lib/flow-triggers";
 import type { TriggerEventDTO } from "@/lib/hooks";
 
@@ -80,6 +80,7 @@ const mailEvent: TriggerEventDTO = {
 };
 
 let triggers: FlowTriggerDTO[] = [];
+let loginOfA1 = "c-1";
 let permissions = ["flow:view", "flow:manage", "trigger:manage"];
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -89,6 +90,7 @@ function wrapper({ children }: { children: ReactNode }) {
 
 beforeEach(() => {
   triggers = [];
+  loginOfA1 = "c-1";
   permissions = ["flow:view", "flow:manage", "trigger:manage"];
   vi.mocked(api.get).mockReset();
   vi.mocked(api.post).mockReset();
@@ -103,8 +105,26 @@ beforeEach(() => {
         { ...mailEvent, source: "core", type: "agent_run.finished", flowOnly: true, config: [] },
       ];
     if (path.startsWith(`/flows/${FLOW}/trigger-listeners?`))
-      return [{ id: "a-1", name: "Postfach" }];
-    if (path === "/flow-trigger-sources/agents") return [{ id: "a-9", name: "Anfrage-Prüfer" }];
+      return [
+        { id: "a-1", name: "Postfach" },
+        { id: "a-2", name: "Sortierer" },
+      ];
+    if (path === "/agents/a-1/tool-access" || path === "/agents/a-2/tool-access")
+      return [
+        {
+          toolKey: "mail_tools",
+          mode: "fixed",
+          credentialId: path.includes("a-1") ? loginOfA1 : "c-2",
+          oauthConnectionId: null,
+          label: "Mail",
+          targetLabel: path.includes("a-1") ? `Login ${loginOfA1}` : "Login c-2",
+        },
+      ];
+    if (path === "/flow-trigger-sources/agents")
+      return [
+        { id: "a-9", name: "Anfrage-Prüfer" },
+        { id: "a-8", name: "Versand" },
+      ];
     if (path === "/flows")
       return [
         { id: FLOW, name: "this-flow" },
@@ -407,5 +427,157 @@ describe("FlowStarts", () => {
     triggers = [trigger({ kind: "webhook", cronExpression: null })];
     renderStarts();
     expect(await screen.findByText("Get a URL with New URL")).toBeInTheDocument();
+  });
+
+  describe("editing", () => {
+    const capa = () =>
+      trigger({
+        kind: "event",
+        cronExpression: null,
+        eventSource: "mail",
+        eventType: "message.received",
+        listeningAgentId: "a-1",
+        listeningAgentName: "Postfach",
+        eventTargetCredentialId: "c-1",
+        eventConfig: { folder: "Archiv" },
+        name: "Post",
+      });
+
+    async function openEdit() {
+      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      return screen.getByRole("group", { name: "Edit trigger" });
+    }
+
+    it("fills a capa event's form and sends only its new listener", async () => {
+      triggers = [capa()];
+      vi.mocked(api.patch).mockResolvedValue(triggers[0]);
+      renderStarts();
+      const form = await openEdit();
+      expect(within(form).getByRole("note")).toHaveTextContent("Its kind and event stay");
+      expect(await within(form).findByText("Mail: New mail")).toBeInTheDocument();
+      const listener = within(form).getByLabelText("Listening agent");
+      await waitFor(() => expect(within(listener).getByText("Sortierer")).toBeInTheDocument());
+      expect(listener).toHaveValue("a-1");
+      expect(within(form).getByLabelText("Folder")).toHaveValue("Archiv");
+      expect(within(form).getByLabelText("Trigger name")).toHaveValue("Post");
+      expect(await within(form).findByText("Login c-1")).toBeInTheDocument();
+      // Nothing changed yet: nothing to save.
+      expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
+      fireEvent.change(listener, { target: { value: "a-2" } });
+      expect(await within(form).findByText("Login c-2")).toBeInTheDocument();
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalled());
+      // Another listener brings its own login: none is sent.
+      expect(vi.mocked(api.patch).mock.calls[0]).toEqual([
+        "/flow-triggers/t-1",
+        { agentId: "a-2" },
+      ]);
+    });
+
+    it("sends a capa event's changed settings, and its listener's new login", async () => {
+      triggers = [capa()];
+      loginOfA1 = "c-9";
+      vi.mocked(api.patch).mockResolvedValue(triggers[0]);
+      renderStarts();
+      const form = await openEdit();
+      expect(await within(form).findByText(/login changed/)).toBeInTheDocument();
+      fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "Vertrieb" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalled());
+      expect(vi.mocked(api.patch).mock.calls[0]).toEqual([
+        "/flow-triggers/t-1",
+        { eventConfig: { folder: "Vertrieb" }, eventTargetCredentialId: "c-9" },
+      ]);
+    });
+
+    it("gives a capa trigger whose login was removed the agent's fixed login", async () => {
+      triggers = [capa()];
+      triggers[0].eventTargetCredentialId = null;
+      vi.mocked(api.patch).mockResolvedValue(triggers[0]);
+      renderStarts();
+      const form = await openEdit();
+      expect(await within(form).findByText("Login c-1")).toBeInTheDocument();
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalled());
+      expect(vi.mocked(api.patch).mock.calls[0]).toEqual([
+        "/flow-triggers/t-1",
+        { eventTargetCredentialId: "c-1" },
+      ]);
+    });
+
+    it("fills an agent-run-finished trigger's form and sends its new source", async () => {
+      triggers = [
+        trigger({
+          kind: "event",
+          cronExpression: null,
+          eventSource: "core",
+          eventType: "agent_run.finished",
+          eventConfig: { source_agent_id: "a-9", outcome: "completed" },
+          source: { kind: "agent", id: "a-9", name: "Anfrage-Prüfer" },
+        }),
+      ];
+      vi.mocked(api.patch).mockResolvedValue(triggers[0]);
+      renderStarts();
+      const form = await openEdit();
+      expect(within(form).getByRole("note")).toHaveTextContent("Its kind stays");
+      const agent = within(form).getByLabelText("Agent");
+      await waitFor(() => expect(within(agent).getByText("Versand")).toBeInTheDocument());
+      expect(agent).toHaveValue("a-9");
+      expect(within(form).getByLabelText("Outcome")).toHaveValue("completed");
+      fireEvent.change(agent, { target: { value: "a-8" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalled());
+      expect(vi.mocked(api.patch).mock.calls[0]).toEqual([
+        "/flow-triggers/t-1",
+        { eventConfig: { source_agent_id: "a-8", outcome: "completed" } },
+      ]);
+    });
+
+    it("fills a flow-finished trigger's form and sends its new filter", async () => {
+      triggers = [
+        trigger({
+          kind: "event",
+          cronExpression: null,
+          eventSource: "core",
+          eventType: "flow_run.finished",
+          eventConfig: { source_flow_id: "f-2", status: "rejected", condition: "$.amount > 5" },
+          source: { kind: "flow", id: "f-2", name: "angebotsprozess" },
+        }),
+      ];
+      vi.mocked(api.patch).mockResolvedValue(triggers[0]);
+      renderStarts();
+      const form = await openEdit();
+      const flow = within(form).getByLabelText("Flow");
+      await waitFor(() => expect(within(flow).getByText("angebotsprozess")).toBeInTheDocument());
+      expect(within(flow).queryByText("this-flow")).not.toBeInTheDocument();
+      expect(flow).toHaveValue("f-2");
+      expect(within(form).getByLabelText("Status")).toHaveValue("rejected");
+      expect(within(form).getByLabelText("Condition")).toHaveValue("$.amount > 5");
+      fireEvent.change(within(form).getByLabelText("Status"), { target: { value: "failed" } });
+      fireEvent.change(within(form).getByLabelText("Condition"), { target: { value: "" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalled());
+      expect(vi.mocked(api.patch).mock.calls[0]).toEqual([
+        "/flow-triggers/t-1",
+        { eventConfig: { source_flow_id: "f-2", status: "failed" } },
+      ]);
+    });
+
+    it("shows the server's refusal in the form and keeps it open", async () => {
+      triggers = [capa()];
+      vi.mocked(api.patch).mockRejectedValue(
+        new ApiError("the listening agent must be one of the agents the published flow runs", 422),
+      );
+      renderStarts();
+      const form = await openEdit();
+      const listener = within(form).getByLabelText("Listening agent");
+      await waitFor(() => expect(within(listener).getByText("Sortierer")).toBeInTheDocument());
+      fireEvent.change(listener, { target: { value: "a-2" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      expect(await within(form).findByRole("alert")).toHaveTextContent(
+        "must be one of the agents the published flow runs",
+      );
+      expect(screen.getByRole("group", { name: "Edit trigger" })).toBeInTheDocument();
+    });
   });
 });
