@@ -567,6 +567,8 @@ export interface LiveRunDTO {
     label: string | null;
     /** A schedule's zone (IANA); its cron is read there. */
     timezone?: string | null;
+    /** Handed over by Oscar (the tenant Assistant): shown as the octopus. */
+    delegatorIsAssistant?: boolean;
   };
   output: string | null;
   steps: number;

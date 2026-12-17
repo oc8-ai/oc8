@@ -252,7 +252,7 @@ _HINTS: Final[dict[str, str]] = {
     ),
     "board_spec_invalid": "the dashboard spec does not match the catalogue builder_options gives",
     "artifact_not_available": "artifact blocks are not available here",
-    "rule_not_copilots": "a new agent has no rule of the Copilot's to remove",
+    "rule_not_copilots": "a new agent has no rule of Oscar's to remove",
     "unknown_part": "no part has this key",
     "nothing_to_apply": "no included part may be applied",
     "step_failed": "applying this part failed; see failedReason",

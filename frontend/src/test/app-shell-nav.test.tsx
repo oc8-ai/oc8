@@ -58,12 +58,12 @@ describe("app-shell nav: TP3 restructuring", () => {
 
 describe("app-shell nav: Copilot entry", () => {
   const src = readFileSync(join(process.cwd(), "src/components/app-shell.tsx"), "utf-8");
-  it("adds the Copilot entry and hides the dock on /copilot", () => {
-    expect(src).toContain('to: "/copilot"');
+  it("adds the Copilot entry and hides the dock on /oscar", () => {
+    expect(src).toContain('to: "/oscar"');
     const at = src.indexOf("const showsDock =");
     const condition = src.slice(at, src.indexOf(";", at));
     expect(condition).toContain('"/workspace"');
-    expect(condition).toContain('"/copilot"');
+    expect(condition).toContain('"/oscar"');
     expect(condition).toContain('can("copilot:use")');
     expect(src).toContain("{showsDock && <CopilotDock />}");
   });

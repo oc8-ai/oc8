@@ -437,9 +437,9 @@ async def write_memory(
 
     if agent.is_tenant_assistant:
         if tier != "agent":
-            raise MemoryWriteError("the Copilot keeps personal notes only (tier 'agent')")
+            raise MemoryWriteError("Oscar keeps personal notes only (tier 'agent')")
         if member_id is None:
-            raise MemoryWriteError("no member behind this Copilot turn -- nothing to note for")
+            raise MemoryWriteError("no member behind this Oscar turn -- nothing to note for")
         metadata = {**(metadata or {}), "member_id": str(member_id)}
 
     if await agent_runs_locally(db, agent, model_locality):

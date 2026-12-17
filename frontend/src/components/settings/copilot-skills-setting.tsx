@@ -91,8 +91,8 @@ function Row({
         {skill.pinnedSemver && (
           <div className="mt-0.5 text-[11px] text-[color:var(--status-warning)]">
             {t(
-              `The Copilot uses version ${skill.pinnedSemver}; ${skill.semver} is published.`,
-              `Der Copilot nutzt Version ${skill.pinnedSemver}; ${skill.semver} ist veröffentlicht.`,
+              `Oscar uses version ${skill.pinnedSemver}; ${skill.semver} is published.`,
+              `Oscar nutzt Version ${skill.pinnedSemver}; ${skill.semver} ist veröffentlicht.`,
             )}{" "}
             {canManage && (
               <button
@@ -111,7 +111,7 @@ function Row({
         checked={skill.enabled}
         onCheckedChange={change}
         disabled={!canManage || set.isPending}
-        aria-label={t(`Offer ${skill.name} in the Copilot`, `${skill.name} im Copilot anbieten`)}
+        aria-label={t(`Offer ${skill.name} with Oscar`, `${skill.name} mit Oscar anbieten`)}
       />
     </li>
   );
@@ -134,8 +134,8 @@ function PersonalSkills() {
       </summary>
       <p className="mt-1 text-[11px] text-muted-foreground">
         {t(
-          "People write these for their own Copilot. You see the name and whose it is; the text stays with the person.",
-          "Personen schreiben diese für ihren eigenen Copilot. Du siehst den Namen und wem er gehört; der Text bleibt bei der Person.",
+          "People write these for their own Oscar. You see the name and whose it is; the text stays with the person.",
+          "Personen schreiben diese für ihren eigenen Oscar. Du siehst den Namen und wem er gehört; der Text bleibt bei der Person.",
         )}
       </p>
       <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs">
@@ -181,8 +181,8 @@ export function CopilotSkillsSetting() {
         err instanceof Error
           ? err.message
           : t(
-              "Could not update the Copilot settings.",
-              "Copilot-Einstellungen konnten nicht aktualisiert werden.",
+              "Could not update the Oscar settings.",
+              "Oscar-Einstellungen konnten nicht aktualisiert werden.",
             ),
       );
     }
@@ -220,8 +220,8 @@ export function CopilotSkillsSetting() {
       </div>
       <p className="mt-1 text-[11px] text-muted-foreground">
         {t(
-          "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it.",
-          "Der Copilot bietet diese Skills allen an, für die er arbeitet, und lädt einen, wenn eine Anfrage ihn braucht.",
+          "Oscar offers these skills to everyone it works for, and loads one when a request calls for it.",
+          "Oscar bietet diese Skills allen an, für die er arbeitet, und lädt einen, wenn eine Anfrage ihn braucht.",
         )}
       </p>
       {skills.length === 0 ? (
@@ -287,8 +287,8 @@ export function CopilotSkillsSetting() {
       {skills.length > 0 && (
         <label className="mt-4 block border-t border-border pt-3 text-xs text-muted-foreground">
           {t(
-            "Skills people may switch on for their own Copilot",
-            "Skills, die Personen für ihren eigenen Copilot einschalten dürfen",
+            "Skills people may switch on for their own Oscar",
+            "Skills, die Personen für ihren eigenen Oscar einschalten dürfen",
           )}
           <select
             value={choice}
@@ -304,8 +304,8 @@ export function CopilotSkillsSetting() {
           <span className="mt-1 block text-[11px]">
             {choice === "all"
               ? t(
-                  "Everyone can see every skill's name and read its instructions through their Copilot.",
-                  "Alle sehen den Namen jedes Skills und können seine Anleitung über ihren Copilot lesen.",
+                  "Everyone can see every skill's name and read its instructions through Oscar.",
+                  "Alle sehen den Namen jedes Skills und können seine Anleitung über Oscar lesen.",
                 )
               : t(
                   "Tick a skill above to release it. The others stay unnamed for people.",

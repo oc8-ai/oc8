@@ -54,7 +54,7 @@ async def test_profile_defaults(app_session: AppSessionFactory) -> None:
         db.add(p)
         await db.flush()
         await db.refresh(p)
-        assert p.display_name == "Copilot"
+        assert p.display_name == "Oscar"
         assert p.avatar == {"shape": "round", "color": "indigo"}
         assert p.paused_at is None
 

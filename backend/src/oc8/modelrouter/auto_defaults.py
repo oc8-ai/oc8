@@ -332,7 +332,7 @@ async def _create(
                 break
         if not connected:
             logger.info(
-                "default auto model for tenant %s is not the Copilot's: "
+                "default auto model for tenant %s is not Oscar's: "
                 "none of its tiers is connected yet",
                 tenant_id,
             )

@@ -323,5 +323,5 @@ async def tell_copilot_best_effort(
                 board_title=board_title,
             )
     except Exception:
-        logger.exception("agent builder: could not tell the Copilot about refusal %s", proposal_id)
+        logger.exception("agent builder: could not tell Oscar about refusal %s", proposal_id)
         await db.rollback()

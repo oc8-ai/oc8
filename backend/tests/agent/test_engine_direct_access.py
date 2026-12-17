@@ -156,8 +156,8 @@ async def test_a_granted_read_runs_and_a_write_parks_for_the_person(
     assert info["member_id"] == str(office.member_id) and info["decider"] == "member"
     assert info["session_id"] == str(office.session_id)
     assert held.payload["run_id"] == str(run.id)
-    assert held.title.startswith("Copilot on behalf of Anna: ")
-    assert "Copilot im Auftrag von Anna" in held.payload["i18n"]["de"]["title"]
+    assert held.title.startswith("Oscar on behalf of Anna: ")
+    assert "Oscar im Auftrag von Anna" in held.payload["i18n"]["de"]["title"]
     # The person's own card (R21/R22): no department, announced to them alone.
     assert held.department_id is None
     assert [ev for ev in bus.tenant if ev[0] == "approval.created"] == []
@@ -685,7 +685,7 @@ async def test_an_elicited_direct_write_parks_for_the_person(
     assert held.payload["direct_access"]["decider"] == "member"
     assert held.payload["direct_access"]["session_id"] == str(office.session_id)
     assert held.payload["run_id"] == str(run.id)
-    assert held.title.startswith("Copilot on behalf of Anna: ")
+    assert held.title.startswith("Oscar on behalf of Anna: ")
     assert held.department_id is None
     assert [ev for ev in bus.tenant if ev[0] == "approval.created"] == []
     assert [who for who, _k, _d in bus.member] == [[office.member_id]]

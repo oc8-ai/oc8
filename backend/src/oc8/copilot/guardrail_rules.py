@@ -242,7 +242,7 @@ class RuleInput(BaseModel):
     def _a_rule(self) -> RuleInput:
         if self.risk_acknowledged:
             # A person acknowledges a risk on the agent's page, after its warning.
-            raise ValueError("the Copilot cannot acknowledge a risk")
+            raise ValueError("Oscar cannot acknowledge a risk")
         if self.id.startswith(SYSTEM_RULE_PREFIX) and not self._is_system_rule():
             # Only oc8's own "changes stay off" rule, exactly: a `never`.
             raise ValueError("a reserved rule id")

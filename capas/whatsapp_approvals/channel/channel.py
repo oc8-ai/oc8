@@ -1,5 +1,5 @@
 """Render an approval as a WhatsApp message, read a button reply back, and
-hand a linked member's sentence or voice message to the Assistant.
+hand a linked member's sentence or voice message to Oscar.
 
 The second channel exists to prove the seam: core did not change to gain it.
 Everything that differs from Telegram lives here, and the differences are real
@@ -209,7 +209,7 @@ def parse_reply(
 
 
 def free_text_from(update: Mapping[str, Any], *, phone_number_id: str) -> ChannelFreeText | None:
-    """A sentence or a voice message -> free text for the Assistant, or None.
+    """A sentence or a voice message -> free text for Oscar, or None.
 
     Asked only after `parse_reply`, so a link code and a button reply keep
     their meaning; what is left of a `text` is a sentence. An `audio` message

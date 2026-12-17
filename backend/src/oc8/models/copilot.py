@@ -23,8 +23,10 @@ class CopilotProfile(Base, PkMixin, TenantMixin, TimestampMixin):
     __tablename__ = "copilot_profile"
 
     member_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    #: Always "Oscar" (migration 0182): no longer editable, and never what a
+    #: person reads -- the API answers with `oc8.agent.assistant.OSCAR_NAME`.
     display_name: Mapped[str] = mapped_column(
-        Text, nullable=False, default="Copilot", server_default="Copilot"
+        Text, nullable=False, default="Oscar", server_default="Oscar"
     )
     avatar: Mapped[dict[str, Any]] = mapped_column(
         JSONB,

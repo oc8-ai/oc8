@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("the composer ends on screen, above the tab bar", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const message = page.getByRole("textbox", { name: "Message" });
   await expect(message).toBeVisible();
   const tabs = page.getByRole("navigation", { name: "Tabs" });
@@ -40,7 +40,7 @@ test("the composer ends on screen, above the tab bar", async ({ page }) => {
 });
 
 test("the composer is one calm line until it is used, with three tabs below", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const message = page.getByRole("textbox", { name: "Message" });
   await expect(message).toBeVisible();
   const plus = page.getByRole("button", { name: /Add files or context/ });
@@ -68,7 +68,7 @@ test("the composer is one calm line until it is used, with three tabs below", as
 });
 
 test("the tab bar steps aside while the keyboard is open", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const message = page.getByRole("textbox", { name: "Message" });
   const tabs = page.getByRole("navigation", { name: "Tabs" });
   await expect(tabs).toBeVisible();
@@ -86,7 +86,7 @@ test("the tab bar steps aside while the keyboard is open", async ({ page }) => {
 });
 
 test("typing does not zoom: the composer is at least 16px", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const message = page.getByRole("textbox", { name: "Message" });
   await expect(message).toBeVisible();
   // iOS Safari zooms into a focused field under 16px.
@@ -95,7 +95,7 @@ test("typing does not zoom: the composer is at least 16px", async ({ page }) => 
 });
 
 test("with the keyboard open, the composer sits right above it", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const send = page.getByRole("button", { name: "Send" });
   await expect(send).toBeVisible();
   // What hooks/use-keyboard-inset.ts publishes when iOS's keyboard covers
@@ -119,7 +119,7 @@ test("with the keyboard open, the composer sits right above it", async ({ page }
 });
 
 test("the chat list opens from the chat header and closes on a pick", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const header = page.getByTestId("copilot-chat-header");
   await expect(header).toBeVisible();
   // Not a side column on a phone.
@@ -168,7 +168,7 @@ async function expectOneLineHeader(page: Page) {
 }
 
 test("the header stays on one line, on the Copilot and elsewhere", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
   await expect(page.getByRole("banner").getByRole("button", { name: "New chat" })).toBeVisible();
   await expect(page.getByRole("banner").getByRole("button", { name: "Chats" })).toBeVisible();
@@ -191,11 +191,11 @@ test("the drawer holds the settings the header gave up", async ({ page }) => {
 });
 
 test("nothing scrolls sideways", async ({ page }) => {
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
   expect(await scrollsSideways(page)).toBe(false);
   // A chat with a long link, a long code line and a wide table.
-  await page.goto(`/copilot?session=${CHATS[0].id}`);
+  await page.goto(`/oscar?session=${CHATS[0].id}`);
   await expect(page.getByText("INV/2026/00042")).toBeVisible();
   expect(await scrollsSideways(page)).toBe(false);
 });
@@ -215,14 +215,14 @@ async function openBusyChat(page: Page) {
     "/chat/audio/capabilities": { speechToText: true },
     "/runs/*/steering": { mayWrite: true, acceptsInputs: true, inputs: [] },
   });
-  await page.goto(`/copilot?session=${CHATS[1].id}`);
+  await page.goto(`/oscar?session=${CHATS[1].id}`);
 }
 
 test("the dictation and send controls keep their place while the Copilot answers", async ({
   page,
 }) => {
   await signedInWithMockApi(page, { "/chat/audio/capabilities": { speechToText: true } });
-  await page.goto(`/copilot?session=${CHATS[1].id}`);
+  await page.goto(`/oscar?session=${CHATS[1].id}`);
   const dictate = page.getByRole("button", { name: "Dictate a message" });
   const slot = page.getByTestId("composer-send-slot");
   await expect(dictate).toBeVisible();
@@ -259,7 +259,7 @@ test("the dictation and send controls keep their place while the Copilot answers
 test("an empty chat greets with a serif title under the octopus", async ({ page }) => {
   // A Wednesday morning, local time: the title comes from the morning pool.
   await page.clock.setFixedTime(new Date(2026, 11, 9, 8, 0, 0));
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const title = page.locator("h2.font-serif").first();
   await expect(title).toBeVisible();
   const text = ((await title.textContent()) ?? "").trim();
@@ -339,7 +339,7 @@ test("installed iPhone: the keyboard covering the page leaves 8 px under the com
   page,
 }) => {
   await onInstalledIPhone(page);
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const message = page.getByRole("textbox", { name: "Message" });
   const tabs = page.getByRole("navigation", { name: "Tabs" });
   await expect(tabs).toBeVisible();
@@ -362,7 +362,7 @@ test("installed iPhone: a viewport shrunk to the keyboard leaves 8 px under the 
   page,
 }) => {
   await onInstalledIPhone(page);
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const message = page.getByRole("textbox", { name: "Message" });
   const tabs = page.getByRole("navigation", { name: "Tabs" });
   await expect(tabs).toBeVisible();
@@ -382,7 +382,7 @@ test("installed iPhone: with the keyboard closed, the composer keeps clear of th
   page,
 }) => {
   await onInstalledIPhone(page);
-  await page.goto("/copilot");
+  await page.goto("/oscar");
   const tabs = page.getByRole("navigation", { name: "Tabs" });
   await expect(tabs).toBeVisible();
   const tabsBox = (await tabs.boundingBox())!;

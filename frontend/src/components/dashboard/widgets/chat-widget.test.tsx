@@ -120,7 +120,7 @@ describe("ChatWidget", () => {
     render(<ChatWidget config={{}} onConfigChange={vi.fn()} />, { wrapper });
 
     expect(screen.queryByTestId("conversation")).not.toBeInTheDocument();
-    expect(screen.getByText(/don't have access to copilot chat/i)).toBeInTheDocument();
+    expect(screen.getByText(/don't have access to chat with oscar/i)).toBeInTheDocument();
   });
 
   it("shows a reconnecting notice when the live connection drops, matching CopilotDock", () => {

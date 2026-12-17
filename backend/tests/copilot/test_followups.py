@@ -683,7 +683,7 @@ async def test_member_without_assigned_role_cannot_schedule(
             title="t", goal="g", origin_channel=None, run_id=None,
             actor_agent_id=assistant.id, member_subject=seat.subject,
         )  # fmt: skip
-        with pytest.raises(FollowupRejected, match="assigned role with Copilot access"):
+        with pytest.raises(FollowupRejected, match="assigned role with Oscar access"):
             await schedule_followup(
                 db, tenant_id=tenant, member_id=seat.member_id, responsibility_id=r.id,
                 assistant_id=assistant.id, spec=SPEC, prompt="x", member_subject=seat.subject,

@@ -316,7 +316,7 @@ def authorize(
             return Decision(Effect.ALLOW)
         return Decision(
             Effect.DENY,
-            "direct access is offered only by the Copilot, to the person in this conversation",
+            "direct access is offered only by Oscar, to the person in this conversation",
         )
     if tc.name == BOARD_WRITE.name and core_call:
         # Belongs to no connection: the dispatch is the gate (the board's

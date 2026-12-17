@@ -1,6 +1,14 @@
-import { ChevronDown, MessageCircleDashed, Plus, Sparkles, WifiOff, X } from "lucide-react";
+import {
+  ChevronDown,
+  Maximize2,
+  MessageCircleDashed,
+  Plus,
+  Sparkles,
+  WifiOff,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { cn, newId } from "@/lib/utils";
 import { urlId } from "@/lib/ids";
 import { CopilotPersonaHeader } from "@/components/copilot-persona";
@@ -36,8 +44,8 @@ export const COPILOT_AUTO_OPEN_KEY = "oc8-copilot-auto-open";
 
 function greeting(de: boolean): string {
   return de
-    ? "Hi, ich bin der oc8 Copilot. Ich kenne deine Agenten, Abteilungen und Guardrails — frag mich alles oder lass mich etwas konfigurieren."
-    : "Hi, I'm the oc8 copilot. I know your agents, departments and guardrails — ask me anything or let me configure something.";
+    ? "Hi, ich bin Oscar. Ich kenne deine Agenten, Abteilungen und Guardrails — frag mich alles oder lass mich etwas konfigurieren."
+    : "Hi, I'm Oscar. I know your agents, departments and guardrails — ask me anything or let me configure something.";
 }
 
 function proposalFailedText(de: boolean): string {
@@ -483,6 +491,7 @@ function CopilotDockPanel() {
   }, []);
 
   const temporaryText = useTemporaryChatText();
+  const navigate = useNavigate();
   const activeTab = tabs.find((tab) => tab.uiId === activeUiId);
   const activeAgentId = activeTab?.agentId ?? assistantAgentId;
   const agents = agentPage?.items ?? [];
@@ -554,14 +563,29 @@ function CopilotDockPanel() {
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                aria-label={de ? "Copilot schließen" : "Close copilot"}
+                aria-label={de ? "Oscar schließen" : "Close Oscar"}
                 className="grid size-11 place-items-center rounded-md text-muted-foreground transition hover:bg-muted/40 hover:text-foreground sm:size-8"
               >
                 <ChevronDown className="h-4 w-4" />
               </button>
-              <Link to="/copilot" className="text-xs underline-offset-2 hover:underline">
-                {de ? "Copilot öffnen" : "Open Copilot"}
-              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  // The full page shows the chat this tab is in. Another
+                  // agent's chat has no session-aware full page (agents/$id
+                  // takes no `session`), so that tab opens plain /oscar.
+                  const sid = activeTab && !activeTab.agentId ? activeTab.sessionId : null;
+                  void navigate(
+                    sid ? { to: "/oscar", search: { session: sid } } : { to: "/oscar" },
+                  );
+                  setOpen(false);
+                }}
+                aria-label={de ? "Vergrößern" : "Open full page"}
+                title={de ? "Vergrößern" : "Open full page"}
+                className="grid size-11 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-muted/40 hover:text-foreground sm:size-8"
+              >
+                <Maximize2 className="h-4 w-4" />
+              </button>
             </CopilotPersonaHeader>
           </header>
 
@@ -677,8 +701,8 @@ function CopilotDockPanel() {
                 activeTab.agentId ? (
                   <p className="text-xs text-muted-foreground">
                     {t(
-                      `This chat goes to ${activeAgentName ?? "an agent"} — not the copilot.`,
-                      `Dieser Chat geht an ${activeAgentName ?? "einen Agenten"} — nicht an den Copilot.`,
+                      `This chat goes to ${activeAgentName ?? "an agent"} — not Oscar.`,
+                      `Dieser Chat geht an ${activeAgentName ?? "einen Agenten"} — nicht an Oscar.`,
                     )}
                   </p>
                 ) : undefined
@@ -696,7 +720,7 @@ function CopilotDockPanel() {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        aria-label={de ? "oc8 Copilot" : "oc8 copilot"}
+        aria-label={de ? "Oscar" : "Oscar"}
         className={cn(
           "group fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] right-[calc(1.25rem+env(safe-area-inset-right,0px))] z-50 h-14 w-14 place-items-center rounded-full border border-primary/30 bg-panel shadow-[0_16px_40px_-16px_oklch(0_0_0/90%)] transition hover:scale-105",
           // On a phone the open sheet covers the screen and closes from its
@@ -709,9 +733,6 @@ function CopilotDockPanel() {
         ) : (
           <>
             <img src="/octopus_oc8.svg" alt="" className="h-9 w-9 select-none" draggable={false} />
-            <span className="absolute -right-0.5 -top-0.5 grid h-4 w-4 place-items-center rounded-full bg-primary text-primary-foreground">
-              <Sparkles className="h-2.5 w-2.5" />
-            </span>
           </>
         )}
       </button>

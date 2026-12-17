@@ -121,6 +121,14 @@ async def test_every_object_kind_is_registered_on_import() -> None:
         assert RESOLVERS[kind].readable is False
 
 
+def test_copilot_objects_link_to_the_oscar_page() -> None:
+    """Responsibilities and chats open on /oscar (the web page; /copilot only
+    redirects there)."""
+    assert RESOLVERS["responsibility"].deep_link(object()) == "/oscar"
+    chat = type("Chat", (), {"id": "c1"})()
+    assert RESOLVERS["chat_session"].deep_link(chat) == "/oscar?session=c1"
+
+
 async def test_object_refs_follow_the_members_visibility(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -523,7 +531,7 @@ async def test_another_members_chat_is_never_pinnable(app_session: AppSessionFac
 
         resolved = await resolve_ref(db, viewer=w.sam, kind="chat_session", ref_id=str(mine.id))
         assert resolved is not None
-        assert resolved[0].deep_link == f"/copilot?session={mine.id}"
+        assert resolved[0].deep_link == f"/oscar?session={mine.id}"
         found = await RESOLVERS["chat_session"].search(db, w.sam, "pric", 5)
         assert [s.id for s in found] == [mine.id]
         assert await RESOLVERS["chat_session"].search(db, w.admin, "pric", 5) == []

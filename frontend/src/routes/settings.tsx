@@ -455,14 +455,14 @@ export function CopilotSettingsPanel() {
   const save = async () => {
     try {
       await update.mutateAsync({ maxActiveFollowups: value });
-      toast.success(t("Copilot settings updated", "Copilot-Einstellungen aktualisiert"));
+      toast.success(t("Oscar settings updated", "Oscar-Einstellungen aktualisiert"));
     } catch (err) {
       toast.error(
         err instanceof Error
           ? err.message
           : t(
-              "Could not update the Copilot settings.",
-              "Copilot-Einstellungen konnten nicht aktualisiert werden.",
+              "Could not update the Oscar settings.",
+              "Oscar-Einstellungen konnten nicht aktualisiert werden.",
             ),
       );
     }
@@ -470,7 +470,7 @@ export function CopilotSettingsPanel() {
 
   return (
     <Panel id="copilot" className="p-5">
-      <h3 className="font-serif text-lg">Copilot</h3>
+      <h3 className="font-serif text-lg">Oscar</h3>
       <label className="mt-3 block text-xs text-muted-foreground">
         {t("Max. active follow-ups per person", "Max. aktive Wiedervorlagen pro Person")}
         <input

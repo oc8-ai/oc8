@@ -41,7 +41,7 @@ router = APIRouter()
 
 def _safe_invalid() -> HTTPException:
     # Do not attach Pydantic/JSON parser details: those can quote submitted input.
-    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid copilot proposal")
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid proposal from Oscar")
 
 
 async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
@@ -162,7 +162,7 @@ async def list_proposals(
 ) -> list[dict[str, Any]]:
     """Every proposal in this tenant with a given status, newest first.
 
-    Exists so the Copilot dock can show what is waiting without parsing a
+    Exists so Oscar's dock can show what is waiting without parsing a
     proposal id out of a free-text chat message: `propose_change` answers the
     model with a sentence, and the sentence is not an API. Listing by status
     also covers proposals raised over Telegram, which no web transcript
@@ -230,6 +230,6 @@ async def reject(
         proposal = await reject_proposal(db, proposal_id, principal)
     except ProposalNotRejectable:
         raise HTTPException(
-            status.HTTP_409_CONFLICT, "copilot proposal cannot be rejected"
+            status.HTTP_409_CONFLICT, "proposal from Oscar cannot be rejected"
         ) from None
     return await _response(db, proposal)

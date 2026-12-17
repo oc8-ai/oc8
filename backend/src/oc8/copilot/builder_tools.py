@@ -922,7 +922,7 @@ async def execute_builder_tool(
     if tc.name not in BUILDER_TOOL_NAMES:
         return None
     if not agent.is_tenant_assistant:
-        return ControlOutcome(output="ERROR: only the Copilot sets up agents")
+        return ControlOutcome(output="ERROR: only Oscar sets up agents")
     actor = await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
     if actor is None:
         return ControlOutcome(
@@ -934,7 +934,7 @@ async def execute_builder_tool(
         return ControlOutcome(
             output=(
                 "ERROR: agents are set up in the web chat; tell the person to open "
-                "the Copilot there"
+                "Oscar there"
             )
         )
     session_id = uuid_or_none(context.get("chat_session_id"))

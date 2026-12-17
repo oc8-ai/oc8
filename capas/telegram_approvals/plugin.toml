@@ -14,7 +14,7 @@
 # core resolves the sender, checks the binding and records the decision through
 # the same path the inbox uses.
 #
-# A linked member can also chat with the tenant Assistant here: a typed
+# A linked member can also chat with Oscar here: a typed
 # sentence or a voice/audio message arrives like any typed message. The plugin
 # only names the voice file (parse_inbound) and downloads it on request
 # (fetch_audio, at most 20 MB); oc8 core asks for it only after the sender
@@ -22,10 +22,10 @@
 
 [plugin]
 name = "telegram_approvals"
-version = "1.4.0"
+version = "1.4.1"
 type = "approval_channel"
 trust = "first_party"
-summary = "Receive approvals on Telegram and chat with the Assistant by text and voice"
+summary = "Receive approvals on Telegram and chat with Oscar by text and voice"
 permissions = ["approvals:notify"]
 
 [plugin.entry_points]

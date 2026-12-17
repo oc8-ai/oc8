@@ -4494,6 +4494,18 @@ export function useAssistant() {
   });
 }
 
+// The Assistant's id as the cache already knows it, never fetched from here: a
+// member without copilot:use would get a 403 on every chat. The dock loads it; the Oscar page does not need it (it tells Conversation itself).
+// Until it is cached, any other chat is not taken for Oscar's.
+export function useKnownAssistant() {
+  return useQuery({
+    queryKey: ["assistant"],
+    queryFn: () => api.get<{ agentId: string }>("/assistant"),
+    staleTime: Infinity,
+    enabled: false,
+  });
+}
+
 export function useCopilotProposal(proposalId: string | null) {
   return useQuery({
     queryKey: ["copilot", "proposal", proposalId],
@@ -4650,7 +4662,7 @@ export function useTenantKpis(params?: TenantKPIFilterParams) {
 export interface FeedbackCount {
   agentId: string;
   agentName: string;
-  /** The tenant Assistant (Copilot): shown as "Copilot", not its stored name. */
+  /** The tenant Assistant (Oscar): shown as "Oscar", not its stored name. */
   isAssistant: boolean;
   model: string | null;
   up: number;

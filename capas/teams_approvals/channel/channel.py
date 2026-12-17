@@ -446,7 +446,7 @@ class TeamsChannel:
         activity = _activity_base(conv_ref)
         # Plain text: Teams would otherwise render markdown, so a link an
         # agent wrote could show a label that is not where it leads. The
-        # markdown a Copilot answer carries is turned into readable text.
+        # markdown an Oscar answer carries is turned into readable text.
         activity["text"] = markdown_to_plain(text)
         activity["textFormat"] = "plain"
         try:
@@ -462,7 +462,7 @@ _MD_BULLET = re.compile(r"^([ \t]*)[*+][ \t]+", re.MULTILINE)
 
 
 def markdown_to_plain(text: str) -> str:
-    """A Copilot answer's markdown as readable plain text: a link shows its
+    """An Oscar answer's markdown as readable plain text: a link shows its
     real URL (`label (url)`), emphasis markers go, a heading is a plain line,
     bullets become `- ` and line breaks stay."""
     text = _MD_LINK.sub(

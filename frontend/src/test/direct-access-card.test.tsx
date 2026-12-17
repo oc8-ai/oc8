@@ -23,7 +23,7 @@ import { LanguageProvider } from "@/lib/i18n";
 const offer: Approval = {
   id: "ap1",
   agentId: "copilot",
-  title: "Copilot on behalf of Anna: read Odoo",
+  title: "Oscar on behalf of Anna: read Odoo",
   detail: "Find the quotation for XYZ GmbH",
   amount: null,
   time: "",
@@ -46,7 +46,7 @@ const write: Approval = {
   ...offer,
   id: "ap2",
   actionType: "tool_send",
-  title: "oc8 Assistant on behalf of Anna wants to call update_record",
+  title: "Oscar on behalf of Anna wants to call update_record",
   recordUrl: "https://erp.example.com/odoo/sale.order/42",
   directAccess: { ...offer.directAccess!, account: "own" },
 };
@@ -155,10 +155,10 @@ describe("direct access in the chat", () => {
   it("renders the German title for a German reader, the English one otherwise", () => {
     const localized: Approval = {
       ...offer,
-      titleTranslations: { de: "Copilot im Auftrag von Anna: Odoo lesen" },
+      titleTranslations: { de: "Oscar im Auftrag von Anna: Odoo lesen" },
     };
     const { unmount } = render(<DirectAccessCard approval={localized} />);
-    expect(screen.getByText(/Copilot on behalf of Anna: read Odoo/)).toBeInTheDocument();
+    expect(screen.getByText(/Oscar on behalf of Anna: read Odoo/)).toBeInTheDocument();
     unmount();
     window.localStorage.setItem("oc8-lang", "de");
     try {
@@ -167,7 +167,7 @@ describe("direct access in the chat", () => {
           <DirectAccessCard approval={localized} />
         </LanguageProvider>,
       );
-      expect(screen.getByText(/Copilot im Auftrag von Anna: Odoo lesen/)).toBeInTheDocument();
+      expect(screen.getByText(/Oscar im Auftrag von Anna: Odoo lesen/)).toBeInTheDocument();
     } finally {
       window.localStorage.removeItem("oc8-lang");
     }
@@ -312,7 +312,7 @@ describe("direct access in the chat", () => {
       <DirectAccessCard
         approval={{
           ...offer,
-          title: "Copilot on behalf of Anna: read things",
+          title: "Oscar on behalf of Anna: read things",
           directAccess: { ...offer.directAccess!, toolKey: "things", label: "things", agents: [] },
         }}
       />,
@@ -320,6 +320,6 @@ describe("direct access in the chat", () => {
     expect(screen.getByRole("button", { name: /allow/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Run agent" })).toBeNull();
     expect(screen.queryByText(/Hands over:/)).toBeNull();
-    expect(screen.getByText("Copilot on behalf of Anna: read things")).toBeInTheDocument();
+    expect(screen.getByText("Oscar on behalf of Anna: read things")).toBeInTheDocument();
   });
 });

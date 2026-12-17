@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select, text
 
 from oc8 import models as m
-from oc8.agent.assistant import get_or_create_assistant
+from oc8.agent.assistant import OSCAR_NAME, get_or_create_assistant
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental, require_permission
 from oc8.api.v1.agent_memory import domain_errors
@@ -61,7 +61,8 @@ async def _profile_dto(db: DbSession, actor: HumanActor) -> CopilotProfileDTO:
         db, tenant_id=tenant, member_id=actor.member.id, assistant_id=assistant.id
     )
     return CopilotProfileDTO(
-        display_name=p.display_name,
+        # Oscar for everyone, whatever an old row still holds.
+        display_name=OSCAR_NAME,
         avatar=p.avatar,
         paused_at=p.paused_at,
         status=status_,
@@ -93,24 +94,14 @@ async def get_profile(db: DbSession, actor: Actor) -> CopilotProfileDTO:
 
 
 @router.patch("/copilot/profile", response_model=CopilotProfileDTO)
-async def patch_profile(
-    body: UpdateCopilotProfileRequest, db: DbSession, actor: Actor
-) -> CopilotProfileDTO:
-    tenant = actor.principal.tenant_id
-    try:
-        await pr.update_profile(
-            db,
-            tenant_id=tenant,
-            member_id=actor.member.id,
-            display_name=body.display_name,
-            avatar=body.avatar,
-        )
-    except pr.ProfileError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    dto = await _profile_dto(db, actor)
-    await db.commit()
-    await publish_copilot_changed(tenant, member_id=actor.member.id, kind="profile")
-    return dto
+async def patch_profile(body: UpdateCopilotProfileRequest) -> CopilotProfileDTO:
+    """Kept so an older client gets a clear answer, not a 405: every field it
+    could send (`displayName`, `avatar`) is refused by the request model, and
+    an empty body has nothing to change."""
+    raise HTTPException(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "Oscar's name and look cannot be changed; the profile has nothing to edit.",
+    )
 
 
 @router.post("/copilot/pause", response_model=CopilotProfileDTO)
@@ -231,7 +222,7 @@ async def end_followup(trigger_id: uuid.UUID, db: DbSession, actor: Actor) -> Re
 async def list_delegations(
     db: DbSession, actor: Actor, limit: Annotated[int, Query(ge=1, le=100)] = 20
 ) -> list[RunDTO]:
-    """Runs of other agents that started from one of the caller's Copilot chats."""
+    """Runs of other agents that started from one of the caller's Oscar chats."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
     sessions = list(
@@ -286,7 +277,7 @@ def _note_dto(note: m.MemoryRecord) -> CopilotNoteDTO:
 async def _my_note(
     db: DbSession, actor: HumanActor, note_id: uuid.UUID
 ) -> tuple[m.Agent, m.MemoryRecord]:
-    """The Copilot and the caller's own note `note_id`; another member's note
+    """Oscar and the caller's own note `note_id`; another member's note
     is 404, like a missing one."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
@@ -331,7 +322,7 @@ async def restore_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copil
 
 @router.post("/copilot/notes/{note_id}/accept", response_model=CopilotNoteDTO)
 async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
-    """Accept a lesson the Copilot proposed to the caller: it takes effect."""
+    """Accept a lesson Oscar proposed to the caller: it takes effect."""
     _assistant, note = await _my_note(db, actor, note_id)
     with domain_errors():
         await lp.accept_proposal(db, note, member_id=actor.member.id)
@@ -342,7 +333,7 @@ async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copilo
 
 @router.post("/copilot/notes/{note_id}/reject", response_model=CopilotNoteDTO)
 async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
-    """Reject a lesson the Copilot proposed to the caller: kept, never used."""
+    """Reject a lesson Oscar proposed to the caller: kept, never used."""
     _assistant, note = await _my_note(db, actor, note_id)
     with domain_errors():
         await lp.reject_proposal(db, note)
@@ -417,7 +408,7 @@ async def _my_skills(db: DbSession, actor: HumanActor) -> CopilotMySkillsDTO:
 
 @router.get("/copilot/skills", response_model=CopilotMySkillsDTO)
 async def list_my_skills(db: DbSession, actor: Actor) -> CopilotMySkillsDTO:
-    """The organisation's skills as the caller's Copilot stands to each, and
+    """The organisation's skills as the caller's Oscar stands to each, and
     the skills the caller wrote."""
     out = await _my_skills(db, actor)
     await db.commit()
@@ -428,7 +419,7 @@ async def list_my_skills(db: DbSession, actor: Actor) -> CopilotMySkillsDTO:
 async def choose_organisation_skill(
     skill_id: uuid.UUID, body: CopilotSkillChoiceRequest, db: DbSession, actor: Actor
 ) -> CopilotMySkillsDTO:
-    """Switch an organisation skill on or off for the caller's own Copilot."""
+    """Switch an organisation skill on or off for the caller's own Oscar."""
     if not await ms.choose_organisation_skill(
         db,
         tenant_id=actor.principal.tenant_id,

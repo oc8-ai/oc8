@@ -42,7 +42,7 @@ describe("web app manifest", () => {
   });
 
   it("starts the installed app on the Copilot without changing its identity", () => {
-    expect(manifest.start_url).toBe("/copilot");
+    expect(manifest.start_url).toBe("/oscar");
     // Unchanged, so existing installs stay the same app.
     expect(manifest.id).toBe("/");
   });

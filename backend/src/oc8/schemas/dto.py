@@ -3018,6 +3018,9 @@ class LiveTriggerDTO(CamelModel):
     label: str | None = None
     #: A schedule's zone (IANA), so the client can say when it differs.
     timezone: str | None = None
+    #: A delegation handed over by the tenant Assistant (Oscar): the client
+    #: draws the octopus beside "Delegated by Oscar".
+    delegator_is_assistant: bool = False
 
 
 class LiveRunDTO(CamelModel):

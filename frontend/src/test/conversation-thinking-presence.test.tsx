@@ -1,4 +1,4 @@
-// The "waiting for an answer" state: a breathing Copilot mark and a status
+// The "waiting for an answer" state: a breathing mark and a status
 // line that follows the run, then a soft breathing tail (no blinking caret)
 // while the answer streams.
 import { readFileSync } from "node:fs";

@@ -33,7 +33,15 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import {
   DropdownMenu,
@@ -64,7 +72,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { GlobalSearch } from "@/components/global-search";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { CopilotDock } from "@/components/copilot-dock";
-import { CopilotAvatar } from "@/components/copilot-persona";
+import { CopilotAvatar, OSCAR_NAME } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
 import { mascotState, statusLabel } from "@/lib/copilot-status";
@@ -115,11 +123,19 @@ export function roleLabel(role: string, t: (en: string, de: string) => string): 
   }
 }
 
+/** Oscar's nav icon: the octopus, in the state the profile reports (paused is
+ *  grey, working breathes), the same one octopus in the open and the collapsed rail. */
+export function OscarNavIcon() {
+  const can = useCan();
+  const { data: profile } = useCopilotProfile(can("copilot:use"));
+  return <CopilotAvatar state={mascotState(profile?.status ?? "ready")} size={16} />;
+}
+
 /** One navigable screen. */
 interface NavLink {
   to: string;
   label: string;
-  icon: typeof Building2;
+  icon: ComponentType<{ className?: string }>;
   /** Optional element drawn right after the label (the Copilot's avatar). */
   adornment?: ReactNode;
   exact?: boolean;
@@ -525,7 +541,7 @@ export function corePageTitle(
 ): string | undefined {
   if (p === "/") return t("Office", "Büro");
   if (p.startsWith("/workspace")) return t("My work", "Meine Arbeit");
-  if (p.startsWith("/copilot")) return t("My Copilot", "Mein Copilot");
+  if (p.startsWith("/oscar")) return t("Oscar", "Oscar");
   if (p.startsWith("/approvals")) return t("Approvals", "Freigaben");
   if (p.startsWith("/departments")) return t("Departments", "Abteilungen");
   if (p.startsWith("/agents")) return t("Agents", "Agenten");
@@ -637,7 +653,6 @@ export function AppShell() {
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
-      <CopilotAvatar state={mascotState(copilotProfile?.status ?? "ready")} size={16} />
       {copilotProfile?.status === "working" && (
         <span className="h-1.5 w-1.5 rounded-full bg-[color:var(--status-running)]" />
       )}
@@ -665,9 +680,9 @@ export function AppShell() {
       badge: workCount,
     },
     {
-      to: "/copilot",
-      label: t("Copilot", "Copilot"),
-      icon: Sparkles,
+      to: "/oscar",
+      label: t("Oscar", "Oscar"),
+      icon: OscarNavIcon,
       needs: "copilot:use",
       adornment: copilotAdornment,
     },
@@ -959,26 +974,23 @@ export function AppShell() {
   // The floating Copilot: not where the page is a chat already, and only for
   // members who may use it (the dock itself checks the same permission).
   const showsDock =
-    !showsTabBar && pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
+    !showsTabBar && pathname !== "/workspace" && pathname !== "/oscar" && can("copilot:use");
   // Pages that fill the height under the header and scroll inside themselves:
   // the chat, the approvals page, whose decision bar stays in view, and the
   // flow editor beside a phone (where it is view-only), whose canvas takes
   // the whole height.
   const fillsHeight =
-    pathname === "/copilot" ||
-    pathname === "/approvals" ||
-    (!isMobile && isFlowEditorPath(pathname));
+    pathname === "/oscar" || pathname === "/approvals" || (!isMobile && isFlowEditorPath(pathname));
 
   const [notifOpen, setNotifOpen] = useState(false);
   const { data: unreadNotifications = 0 } = useUnreadCount();
   const [workOpen, setWorkOpen] = useState(false);
 
-  // The phone header on /copilot is this header (see CopilotPhoneHeader).
+  // The phone header on /oscar is this header (see CopilotPhoneHeader).
   const { data: phoneCopilot } = useCopilotProfile(isMobile && can("copilot:use"));
-  const copilotName = phoneCopilot?.displayName ?? "Copilot";
   const [copilotSlot, setCopilotSlot] = useState<HTMLElement | null>(null);
   const newCopilotChat = useRef<(() => void) | null>(null);
-  const onCopilotPhone = isMobile && pathname === "/copilot";
+  const onCopilotPhone = isMobile && pathname === "/oscar";
   const copilotHeader = useMemo<CopilotPhoneHeader>(
     () => ({ claimed: onCopilotPhone, slot: copilotSlot, newChat: newCopilotChat }),
     [onCopilotPhone, copilotSlot],
@@ -1158,7 +1170,7 @@ export function AppShell() {
                           size={28}
                         />
                         <div className="min-w-0 leading-tight">
-                          <div className="truncate font-serif text-base">{copilotName}</div>
+                          <div className="truncate font-serif text-base">{OSCAR_NAME}</div>
                           <div className="truncate text-[11px] text-muted-foreground">
                             {statusLabel(
                               t,
@@ -1177,7 +1189,7 @@ export function AppShell() {
                         type="button"
                         onClick={() => {
                           if (newCopilotChat.current) newCopilotChat.current();
-                          else void navigate({ to: "/copilot", search: {} });
+                          else void navigate({ to: "/oscar", search: {} });
                         }}
                         aria-label={t("New chat", "Neuer Chat")}
                         className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
@@ -1327,13 +1339,13 @@ export function AppShell() {
               {/* At the top of the page, in its flow: it covers neither the tab
               bar nor anything on the page. Not on the Copilot on a phone, whose
               chat needs the whole height for the conversation. */}
-              {(pathname !== "/copilot" || !isMobile) && (
+              {(pathname !== "/oscar" || !isMobile) && (
                 <InstallHint className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"} />
               )}
               {/* Only in the installed app (the install hint covers the rest),
               and on the Copilot too: the installed app starts there. */}
               <PushEnableCard
-                compact={pathname === "/copilot"}
+                compact={pathname === "/oscar"}
                 className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"}
               />
               <EditionBanners />
@@ -1359,7 +1371,7 @@ export function AppShell() {
             <MobileTabBar
               workCount={workCount}
               workCountReady={workCountReady}
-              showsCopilot={showsNavTo("/copilot")}
+              showsCopilot={showsNavTo("/oscar")}
               showsRuns={showsNavTo("/activity")}
             />
           )}

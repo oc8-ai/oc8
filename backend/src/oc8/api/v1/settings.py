@@ -55,7 +55,7 @@ class HireApprovalSetting(BaseModel):
 
 class LearningSetting(BaseModel):
     """The tenant-wide "learn from outcomes" switch: off stops every agent
-    (and the Copilot) learning, whatever its own switch says."""
+    (and Oscar) learning, whatever its own switch says."""
 
     enabled: bool
 
@@ -371,7 +371,7 @@ def _copilot_skill_dto(skill: CopilotSkill) -> CopilotSkillDTO:
     dependencies=[Depends(require_permission(perm(SETTINGS, VIEW)))],
 )
 async def get_copilot_skills(db: DbSession, principal: CurrentPrincipal) -> list[CopilotSkillDTO]:
-    """The organisation's skills, each with whether the Copilot offers it."""
+    """The organisation's skills, each with whether Oscar offers it."""
     skills = await list_copilot_skills(db, tenant_id=principal.tenant_id)
     # The Copilot's agent row is created on first use; keep it.
     await db.commit()
@@ -386,8 +386,8 @@ async def get_copilot_skills(db: DbSession, principal: CurrentPrincipal) -> list
 async def put_copilot_skills(
     body: CopilotSkillsSwitch, db: DbSession, principal: CurrentPrincipal
 ) -> list[CopilotSkillDTO]:
-    """Switch several skills at once for the Copilot: the ones named, or all.
-    A skill already on keeps the version the Copilot has."""
+    """Switch several skills at once for Oscar: the ones named, or all.
+    A skill already on keeps the version Oscar has."""
     skills, changed = await set_copilot_skills(
         db, tenant_id=principal.tenant_id, enabled=body.enabled, skill_ids=body.skill_ids
     )
@@ -414,7 +414,7 @@ async def put_copilot_skills(
 async def put_copilot_skill(
     skill_id: uuid.UUID, body: CopilotSkillSwitch, db: DbSession, principal: CurrentPrincipal
 ) -> CopilotSkillDTO:
-    """Switch one skill on or off for the Copilot, for everybody it works for."""
+    """Switch one skill on or off for Oscar, for everybody it works for."""
     skill = await set_copilot_skill(
         db, tenant_id=principal.tenant_id, skill_id=skill_id, enabled=body.enabled
     )
@@ -442,7 +442,7 @@ async def put_copilot_skill(
 async def put_copilot_skill_release(
     skill_id: uuid.UUID, body: CopilotSkillRelease, db: DbSession, principal: CurrentPrincipal
 ) -> CopilotSkillDTO:
-    """Release a skill for people to switch on for their own Copilot, or take
+    """Release a skill for people to switch on for their own Oscar, or take
     that back: who chose it stops getting it from their next turn."""
     if not await release_skill(
         db, tenant_id=principal.tenant_id, skill_id=skill_id, released=body.released
@@ -480,7 +480,7 @@ async def put_copilot_skill_release(
 async def get_personal_skill_owners(
     db: DbSession, principal: CurrentPrincipal
 ) -> list[CopilotPersonalSkillOwnerDTO]:
-    """The skills people wrote for their own Copilot: whose, and the name.
+    """The skills people wrote for their own Oscar: whose, and the name.
     Their text is the person's own and is not served here."""
     return [
         CopilotPersonalSkillOwnerDTO(

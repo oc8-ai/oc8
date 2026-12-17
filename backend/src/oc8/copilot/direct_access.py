@@ -228,7 +228,7 @@ async def execute_direct_access_tool(
     if tc.name != OFFER_DIRECT_ACCESS.name:
         return None
     if not agent.is_tenant_assistant:
-        return ControlOutcome(output="ERROR: only the Copilot offers direct access")
+        return ControlOutcome(output="ERROR: only Oscar offers direct access")
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     direct = direct_access_run(run, agent)
     if run is None or direct is None:
@@ -323,8 +323,8 @@ async def execute_direct_access_tool(
     # shows (the approvals inbox, the realtime event) next to a plain Approve,
     # which grants direct access and starts no agent. Only the chat card, which
     # can start one, asks "run it?" -- built from `direct_access.agents`.
-    title = f"Copilot on behalf of {name}: read {label}"
-    title_de = f"Copilot im Auftrag von {name}: {label} lesen"
+    title = f"Oscar on behalf of {name}: read {label}"
+    title_de = f"Oscar im Auftrag von {name}: {label} lesen"
     approval = await raise_approval(
         db,
         tenant_id=tenant_id,

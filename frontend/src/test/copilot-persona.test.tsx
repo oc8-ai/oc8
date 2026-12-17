@@ -22,7 +22,9 @@ describe("CopilotPersonaHeader", () => {
       },
     } as never);
     wrap(<CopilotPersonaHeader variant="page" />);
-    expect(screen.getByText("Alfred")).toBeInTheDocument();
+    // Oscar is always Oscar: an old custom name from the API is not shown.
+    expect(screen.getByText("Oscar")).toBeInTheDocument();
+    expect(screen.queryByText("Alfred")).not.toBeInTheDocument();
     expect(screen.getByText("Working on 2 things")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /pause/i })).toBeInTheDocument();
   });
@@ -37,11 +39,20 @@ describe("CopilotPersonaHeader", () => {
         agentId: "a",
       },
     } as never);
-    wrap(<CopilotPersonaHeader variant="page" onOpenProfile={vi.fn()} />);
-    for (const name of [/pause/i, /profile/i]) {
+    wrap(<CopilotPersonaHeader variant="page" />);
+    for (const name of [/pause/i]) {
       const button = screen.getByRole("button", { name });
       expect(button.querySelector("span")?.className).toContain("max-[399px]:sr-only");
     }
+  });
+  it("names Oscar before the profile loads and offers no name or avatar edit", () => {
+    vi.spyOn(hc, "useCopilotProfile").mockReturnValue({ data: undefined } as never);
+    wrap(<CopilotPersonaHeader variant="page" />);
+    expect(screen.getByText("Oscar")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /profile/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    // Nothing left to edit: the profile PATCH (name, avatar) is gone.
+    expect("useUpdateCopilotProfile" in hc).toBe(false);
   });
   it("offers resume when paused", () => {
     vi.spyOn(hc, "useCopilotProfile").mockReturnValue({

@@ -87,7 +87,7 @@ async def schedule_followup(
         db, member=member, permission=COPILOT_USE
     ):
         raise FollowupRejected(
-            "follow-ups need an assigned role with Copilot access -- ask an administrator"
+            "follow-ups need an assigned role with Oscar access -- ask an administrator"
         )
     cap = await max_active_followups(db, tenant_id=tenant_id)
     if await _active_count(db, tenant_id=tenant_id, member_id=member_id) >= cap:
@@ -133,9 +133,9 @@ async def schedule_followup(
         await db.delete(trigger)
         await db.flush()
         raise FollowupRejected(
-            "the Copilot's model signs in with a personal ChatGPT subscription, which is "
+            "Oscar's model signs in with a personal ChatGPT subscription, which is "
             "licensed for manual use only, so it cannot run follow-ups -- ask an "
-            "administrator to connect the Copilot model with an API key"
+            "administrator to connect Oscar's model with an API key"
         ) from exc
     from oc8.audit import append_event
 

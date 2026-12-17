@@ -278,8 +278,8 @@ function boardReasonText(code: string, t: Translate): string | null {
       );
     case "board_changed":
       return t(
-        "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version.",
-        "Das Dashboard hat sich seit diesem Vorschlag geändert. Bitte den Copilot, die Änderung auf dem aktuellen Stand neu vorzuschlagen.",
+        "The dashboard changed since this proposal. Ask Oscar to propose the change again from its current version.",
+        "Das Dashboard hat sich seit diesem Vorschlag geändert. Bitte Oscar, die Änderung auf dem aktuellen Stand neu vorzuschlagen.",
       );
     case "board_spec_invalid":
       return t("The dashboard's layout is not valid.", "Der Aufbau des Dashboards ist ungültig.");
@@ -316,8 +316,8 @@ function boardReasonText(code: string, t: Translate): string | null {
       );
     case "board_builder_only":
       return t(
-        "Dashboards can only be proposed by the Copilot.",
-        "Dashboards kann nur der Copilot vorschlagen.",
+        "Dashboards can only be proposed by Oscar.",
+        "Nur Oscar kann Dashboards vorschlagen.",
       );
     default:
       return null;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { Activity, ShieldCheck, Sparkles } from "lucide-react";
+import { Activity, ShieldCheck } from "lucide-react";
+import { OscarIcon } from "@/components/copilot-persona";
 import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
 import { activeMobileTab, useMobileTabBarVisible, type MobileTab } from "@/lib/mobile-shell";
@@ -100,15 +101,15 @@ export function MobileTabBar({
     >
       {showsCopilot && (
         <Link
-          to="/copilot"
+          to="/oscar"
           onClick={tapHaptic}
           aria-current={current("copilot")}
           className={cn(tabClass, tone("copilot"))}
         >
           <TabIcon springing={sprung === "copilot" && active === "copilot"}>
-            <Sparkles className="h-5 w-5" />
+            <OscarIcon className={cn("h-5 w-5", active !== "copilot" && "opacity-60")} />
           </TabIcon>
-          <span>{t("Copilot", "Copilot")}</span>
+          <span>{t("Oscar", "Oscar")}</span>
         </Link>
       )}
       <Link

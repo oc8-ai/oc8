@@ -114,11 +114,11 @@ function skipReasonLabel(t: ReturnType<typeof useT>, reason: string): string {
     case "busy":
       return t("Skipped: you were mid-conversation", "Übersprungen: du warst im Gespräch");
     case "paused":
-      return t("Skipped: Copilot was paused", "Übersprungen: Copilot war pausiert");
+      return t("Skipped: Oscar was paused", "Übersprungen: Oscar war pausiert");
     case "not_active":
       return t("Skipped: the responsibility is not active", "Übersprungen: Aufgabe nicht aktiv");
     case "no_permission":
-      return t("Skipped: no permission to use the Copilot", "Übersprungen: keine Berechtigung");
+      return t("Skipped: no permission to use Oscar", "Übersprungen: keine Berechtigung");
     case "no_member":
       return t(
         "Skipped: the member no longer exists",
@@ -339,8 +339,8 @@ function NotesTab() {
     <div className="space-y-2 p-3">
       <p className="text-xs text-muted-foreground">
         {t(
-          "Notes your Copilot keeps about you, and what it learned from your feedback. Only you can see them.",
-          "Notizen, die dein Copilot über dich führt, und was er aus deinem Feedback gelernt hat. Nur du siehst sie.",
+          "Notes Oscar keeps about you, and what it learned from your feedback. Only you can see them.",
+          "Notizen, die Oscar über dich führt, und was er aus deinem Feedback gelernt hat. Nur du siehst sie.",
         )}
       </p>
       <MemoryPanel
@@ -355,8 +355,8 @@ function NotesTab() {
         onReject={(id) => run(reject, id)}
         busyId={busyId}
         emptyLabel={t(
-          "Your Copilot hasn't noted anything about you yet.",
-          "Dein Copilot hat sich noch nichts über dich gemerkt.",
+          "Oscar hasn't noted anything about you yet.",
+          "Oscar hat sich noch nichts über dich gemerkt.",
         )}
       />
     </div>

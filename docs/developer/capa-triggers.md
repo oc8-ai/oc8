@@ -109,7 +109,7 @@ every poll** (`oc8.triggers.settings`): an unknown key, a wrong type, a
 select value that is no option, too many list values, or a missing required
 value is refused — on save with a message naming the setting, before a poll
 as the trigger's error. Each kind is also accepted written as a string
-(`"true"`, `"a, b"`), which is all a template or the Copilot can send.
+(`"true"`, `"a, b"`), which is all a template or Oscar can send.
 
 A trigger saved by an older version of the capa stays valid when the capa
 adds settings: a missing one reads as its default, one the capa dropped is
@@ -277,7 +277,7 @@ poller skip what no trigger wants without spending its event budget.
 - **Agent templates**: `[[plugin.agent_template.triggers]]` with
   `kind = "event"`, `source`, `event_type` and `config` creates the trigger
   at hire (see below).
-- **The Copilot** can create one with `trigger.create` and `eventConfig`.
+- **Oscar** can create one with `trigger.create` and `eventConfig`.
 
 ## A trigger in an agent template
 

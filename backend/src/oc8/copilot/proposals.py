@@ -53,14 +53,14 @@ class ProposalRejected(ValueError):
     fixed code or a publish hook's refusal -- never submitted text)."""
 
     def __init__(self, reason: str | None = None) -> None:
-        message = "copilot proposal cannot be applied"
+        message = "proposal from Oscar cannot be applied"
         super().__init__(f"{message}: {reason}" if reason else message)
         self.reason = reason
 
 
 class ProposalNotRejectable(ValueError):
     def __init__(self) -> None:
-        super().__init__("copilot proposal cannot be rejected")
+        super().__init__("proposal from Oscar cannot be rejected")
 
 
 @dataclass(frozen=True)

@@ -34,4 +34,4 @@ kind = "select"
 options = ["public", "internal", "confidential", "restricted"]
 default = "public"
 required = false
-help = "How sensitive may the messages this channel actually displays be (approval details, assistant replies)? With \"public\", only a heads-up that something is waiting arrives -- the content itself stays in oc8."
+help = "How sensitive may the messages this channel actually displays be (approval details, Oscar's replies)? With \"public\", only a heads-up that something is waiting arrives -- the content itself stays in oc8."
