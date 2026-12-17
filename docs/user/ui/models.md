@@ -35,7 +35,7 @@ from the welcome / pilot checklist).
 
 A model of an OpenAI or OpenAI-compatible provider can have the **Capability**
 **Speech to text** (dictation) or **Text to speech** (reading answers aloud)
-instead of **Chat**. A speech model is never offered for chats, agents, the
+instead of **Chat**. A speech model is never offered for chats, agents,
 Oscar or the auto tiers; the list shows its capability where a chat model
 has its chat switch. Pick it under Settings → **Speech** (see
 [Settings](settings-general.md#speech)). Reading an answer with restricted

@@ -3839,8 +3839,8 @@ msgstr ""
 msgid "Let Oscar draft this from a rough description"
 msgstr "Laisser Oscar rédiger une description approximative"
 
-msgid "Lets an external tool call Oscar over MCP as you, with your own permissions."
-msgstr "Permet à un outil externe d'appeler Oscar via MCP en votre nom, avec ses propres autorisations."
+msgid "Lets an external tool use oc8 over MCP as you, with your own permissions."
+msgstr "Permet à un outil externe d'utiliser oc8 via MCP en votre nom, avec ses propres autorisations."
 
 #, fuzzy
 msgid "Lets them sign in immediately. Min. 8 characters."

@@ -248,7 +248,7 @@ export function AssistantTurn({
       {/* Before the first word: the breathing mark and what the run is doing
           now -- "Thinking …", the current step, or an isolated run's
           workspace start. Gone the moment text arrives. */}
-      {presence && <ThinkingPresence run={run ?? null} />}
+      {presence && <ThinkingPresence run={run ?? null} fromOscar={fromOscar} />}
       <StreamingText
         text={holdText ? "" : answer}
         streaming={live || holdText}

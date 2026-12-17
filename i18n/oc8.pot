@@ -4763,7 +4763,7 @@ msgstr ""
 msgid "Let schedules and triggers start it again"
 msgstr ""
 
-msgid "Lets an external tool call Oscar over MCP as you, with your own permissions."
+msgid "Lets an external tool use oc8 over MCP as you, with your own permissions."
 msgstr ""
 
 msgid "Lets them sign in immediately. Min. 8 characters."

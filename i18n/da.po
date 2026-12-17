@@ -1855,8 +1855,8 @@ msgstr "Lad være utildelt"
 msgid "Let Oscar draft this from a rough description"
 msgstr "Lad Oscar udarbejde dette ud fra en grov beskrivelse"
 
-msgid "Lets an external tool call Oscar over MCP as you, with your own permissions."
-msgstr "Lader et eksternt tool kalde Oscar via MCP som Dem, med Deres egne tilladelser."
+msgid "Lets an external tool use oc8 over MCP as you, with your own permissions."
+msgstr "Lader et eksternt tool bruge oc8 via MCP som Dem, med Deres egne tilladelser."
 
 msgid "Lets them sign in immediately. Min. 8 characters."
 msgstr "Lader dem logge ind med det samme. Min. 8 tegn."

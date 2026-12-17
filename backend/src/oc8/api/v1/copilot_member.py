@@ -222,7 +222,7 @@ async def end_followup(trigger_id: uuid.UUID, db: DbSession, actor: Actor) -> Re
 async def list_delegations(
     db: DbSession, actor: Actor, limit: Annotated[int, Query(ge=1, le=100)] = 20
 ) -> list[RunDTO]:
-    """Runs of other agents that started from one of the caller's Copilot chats."""
+    """Runs of other agents that started from one of the caller's Oscar chats."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
     sessions = list(
@@ -277,7 +277,7 @@ def _note_dto(note: m.MemoryRecord) -> CopilotNoteDTO:
 async def _my_note(
     db: DbSession, actor: HumanActor, note_id: uuid.UUID
 ) -> tuple[m.Agent, m.MemoryRecord]:
-    """The Copilot and the caller's own note `note_id`; another member's note
+    """Oscar and the caller's own note `note_id`; another member's note
     is 404, like a missing one."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
@@ -322,7 +322,7 @@ async def restore_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copil
 
 @router.post("/copilot/notes/{note_id}/accept", response_model=CopilotNoteDTO)
 async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
-    """Accept a lesson the Copilot proposed to the caller: it takes effect."""
+    """Accept a lesson Oscar proposed to the caller: it takes effect."""
     _assistant, note = await _my_note(db, actor, note_id)
     with domain_errors():
         await lp.accept_proposal(db, note, member_id=actor.member.id)
@@ -333,7 +333,7 @@ async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copilo
 
 @router.post("/copilot/notes/{note_id}/reject", response_model=CopilotNoteDTO)
 async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
-    """Reject a lesson the Copilot proposed to the caller: kept, never used."""
+    """Reject a lesson Oscar proposed to the caller: kept, never used."""
     _assistant, note = await _my_note(db, actor, note_id)
     with domain_errors():
         await lp.reject_proposal(db, note)
@@ -408,7 +408,7 @@ async def _my_skills(db: DbSession, actor: HumanActor) -> CopilotMySkillsDTO:
 
 @router.get("/copilot/skills", response_model=CopilotMySkillsDTO)
 async def list_my_skills(db: DbSession, actor: Actor) -> CopilotMySkillsDTO:
-    """The organisation's skills as the caller's Copilot stands to each, and
+    """The organisation's skills as the caller's Oscar stands to each, and
     the skills the caller wrote."""
     out = await _my_skills(db, actor)
     await db.commit()
@@ -419,7 +419,7 @@ async def list_my_skills(db: DbSession, actor: Actor) -> CopilotMySkillsDTO:
 async def choose_organisation_skill(
     skill_id: uuid.UUID, body: CopilotSkillChoiceRequest, db: DbSession, actor: Actor
 ) -> CopilotMySkillsDTO:
-    """Switch an organisation skill on or off for the caller's own Copilot."""
+    """Switch an organisation skill on or off for the caller's own Oscar."""
     if not await ms.choose_organisation_skill(
         db,
         tenant_id=actor.principal.tenant_id,

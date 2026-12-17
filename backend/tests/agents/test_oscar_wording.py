@@ -1,7 +1,11 @@
 """Nothing a person or the model reads still calls Oscar the Copilot.
 
-Scans every string literal in `oc8` (docstrings excluded) for the retired
-names and fails on any not on the short allowlist below.
+Scans every string literal in `oc8` (module, class and function docstrings are
+skipped, so route docstrings that surface in OpenAPI are checked by hand) for
+the retired names: "Copilot" as prose (also "Copilots", "Copiloten"), "oc8
+Assistant" / "oc8-Assistent" and "the (tenant) Assistant". Identifier-like
+uses (`copilot:use`, `/copilot`, `copilot_x`) and a few module-level names that
+must keep the old wording are spared; so are third-party product names.
 """
 
 from __future__ import annotations
@@ -18,9 +22,11 @@ import oc8
 # or the whole of a space-free string (`"copilot"`, `oc8-external-copilot-x`) is
 # an identifier, not prose; a capitalised `Copilot` is always prose.
 _PROSE = re.compile(
-    r"(?<![\w./])(?:Copilot(?!\w)|copilot(?![\w.:/]))"
-    r"|oc8[ -]Assistan|\b[Tt]he (?:tenant )?Assistant\b|\b[Tt]enant Assistant\b"
+    r"(?<![\w./])(?:Copilot(?:s|en)?(?!\w)|copilot(?![\w.:/]))"
+    r"|oc8[ -]Assist[ae]n|\b[Tt]he (?:tenant )?Assistant\b|\b[Tt]enant Assistant\b"
 )
+# Other vendors' products really are called Copilot; they are not Oscar.
+_THIRD_PARTY = re.compile(r"(?:GitHub|Microsoft(?: 365)?) Copilot")
 _ROOT = Path(oc8.__file__).parent
 
 
@@ -67,7 +73,7 @@ def visible_hits(source: str, rel: str) -> list[str]:
             and id(node) not in skip
             and any(
                 m.group().startswith("Copilot") or " " in node.value
-                for m in _PROSE.finditer(node.value)
+                for m in _PROSE.finditer(_THIRD_PARTY.sub("", node.value))
             )
         ):
             hits.append(f"{rel}:{node.lineno}: {node.value[:90]!r}")
@@ -93,6 +99,10 @@ def test_the_guard_flags_prose_and_spares_code() -> None:
         'X = "x" + "Copilot"',
         'M = "invalid copilot proposal"',
         'M = "the tenant Assistant may"',
+        'M = "Copilots can help"',
+        'M = "Die Copiloten helfen"',
+        'M = "Dein oc8-Assistent"',
+        'M = "GitHub Copilot and Copilot"',
     ]
     for src in flagged:
         assert visible_hits(src, "m.py"), src
@@ -105,6 +115,8 @@ def test_the_guard_flags_prose_and_spares_code() -> None:
         'N = "copilot_notes"',
         'G = "oc8-external-copilot-gateway"',
         'P = "oc8.copilot.models"',
+        'V = "Works with GitHub Copilot"',
+        'V = "Microsoft Copilot or Microsoft 365 Copilot"',
     ]
     for src in spared:
         assert not visible_hits(src, "m.py"), src

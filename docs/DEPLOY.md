@@ -696,7 +696,7 @@ calls, Oscar answers once more without tools from what it found, and
 says what it could not find. The same goes for a turn stopped by the run's
 token limit or by a call repeated without progress: it makes that one
 tool-less answer call even though the token limit was reached, so the
-person gets an answer; agent runs end on the bare line. Agents, the
+person gets an answer; agent runs end on the bare line. Agents,
 Oscar's delegated work and its
 follow-ups keep the agents' budget (200 steps, or an agent's own); a
 follow-up that runs out of steps still answers. Oscar answers questions
@@ -2008,7 +2008,7 @@ connections themselves.
   type, both for chat uploads and for files an agent writes to
   `/workspace/output/` -- before, a deck an agent made was dropped with a
   warning. The slides' text is extracted like a document's.
-- **Upgrading to 0.42.0:** web access now asks a person. Every agent, the
+- **Upgrading to 0.42.0:** web access now asks a person. Every agent,
   Oscar included and whatever its autonomy, asks before its first
   `fetch_url` to each new host of a run and before its first `web_search`
   of a run; that covers scheduled, triggered, webhook and delegated runs
@@ -2034,7 +2034,7 @@ connections themselves.
   search), for that agent and person. For an agent that works in a
   department, that department's approvers are asked next, once the person
   approved, exactly as for a direct write a department's policy holds; a
-  rule answers only the person's card, never that department stage. The
+  rule answers only the person's card, never that department stage.
   Oscar's web cards, and a personal agent's in its owner's own chat, are
   the person's alone. A person's own web card also reaches their own bound
   messenger, and nobody else's, where only they can approve or reject it

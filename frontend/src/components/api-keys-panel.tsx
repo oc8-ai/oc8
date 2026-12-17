@@ -91,8 +91,8 @@ export function ApiKeysPanel() {
           <h3 className="font-serif text-lg">{t("API keys", "API-Keys")}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t(
-              "Lets an external tool call Oscar over MCP as you, with your own permissions.",
-              "Erlaubt einem externen Tool, Oscar über MCP in deinem Namen aufzurufen, mit deinen eigenen Berechtigungen.",
+              "Lets an external tool use oc8 over MCP as you, with your own permissions.",
+              "Erlaubt einem externen Tool, oc8 über MCP in deinem Namen zu nutzen, mit deinen eigenen Berechtigungen.",
             )}
           </p>
         </div>

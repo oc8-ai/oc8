@@ -6,9 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 import { OscarNavIcon } from "@/components/app-shell";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { OscarIcon } from "@/components/copilot-persona";
+import { AssistantTurn } from "@/components/conversation/assistant-turn";
 import { TriggerLine } from "@/components/conversation/live-timeline";
 import { MobileTabBar } from "@/components/mobile-tab-bar";
 import type { LiveRunDTO } from "@/lib/conversation-api";
+import type { RunActivityDTO } from "@/lib/hooks-chat";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -33,6 +35,12 @@ vi.mock("@/lib/governance-hooks", async (importOriginal) => ({
 vi.mock("@/lib/hooks-copilot", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/hooks-copilot")>()),
   useCopilotProfile: () => ({ data: profileMock() }),
+}));
+
+vi.mock("@/lib/conversation-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/conversation-api")>()),
+  useTurnRun: () => ({ data: undefined }),
+  useMessageFeedback: () => ({ mutate: vi.fn() }),
 }));
 
 const OCTOPUS = 'img[src="/octopus_oc8.svg"]';
@@ -107,5 +115,36 @@ describe("Oscar is always the octopus", () => {
   it("without a cached assistant no avatar is the octopus", () => {
     const { container } = render(withClient(<AgentAvatar seed="asst-1" size={32} />));
     expect(container.querySelector(OCTOPUS)).toBeNull();
+  });
+
+  it("Oscar's pending turn shows the octopus while thinking, another agent's does not", () => {
+    const run: RunActivityDTO = {
+      id: "r1",
+      agentId: "a1",
+      state: "running",
+      phase: null,
+      output: null,
+      steps: 0,
+      toolCalls: [],
+      taskId: null,
+      question: null,
+      renderedComponents: [],
+    };
+    const turn = (fromOscar: boolean) =>
+      withClient(
+        <AssistantTurn
+          sessionId="s"
+          turn={{ kind: "assistant", key: "k", replyToId: "u1", variants: [], liveRunId: "r1" }}
+          run={run}
+          fromOscar={fromOscar}
+        />,
+      );
+    const oscar = render(turn(true));
+    expect(oscar.getByTestId("thinking-presence").querySelector(OCTOPUS)).not.toBeNull();
+    expect(oscar.queryByTestId("presence-mark")).toBeNull();
+    oscar.unmount();
+    const other = render(turn(false));
+    expect(other.getByTestId("thinking-presence").querySelector(OCTOPUS)).toBeNull();
+    expect(other.getByTestId("presence-mark")).toBeInTheDocument();
   });
 });

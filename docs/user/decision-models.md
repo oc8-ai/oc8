@@ -41,7 +41,7 @@ On **Models**, choose **Add provider**, then one of:
 
 Give the model's name (for Jev, for example `jev-latest`; for Laya, for
 example `laya-auto`) and save. The model list shows its capability as
-**Decision**. A decision model is never offered for chats, agents, the
+**Decision**. A decision model is never offered for chats, agents,
 Oscar or the tiers of an Auto model.
 
 ### Use this model for decisions

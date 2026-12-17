@@ -528,7 +528,7 @@ A temporary chat cannot be exported.
 ## Driving Oscar from outside oc8
 
 Everything above also works from an external AI client — Claude Desktop,
-claude.ai, ChatGPT, or your own tool — over oc8's external Oscar MCP
+claude.ai, ChatGPT, or your own tool — over oc8's external MCP
 gateway, authenticated with your own API key (Settings → API keys). See
 `skills-library/oc8-copilot/` in the repository for the skill that teaches
 a client how to use it well.

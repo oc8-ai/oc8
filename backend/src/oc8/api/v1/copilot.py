@@ -162,7 +162,7 @@ async def list_proposals(
 ) -> list[dict[str, Any]]:
     """Every proposal in this tenant with a given status, newest first.
 
-    Exists so the Copilot dock can show what is waiting without parsing a
+    Exists so Oscar's dock can show what is waiting without parsing a
     proposal id out of a free-text chat message: `propose_change` answers the
     model with a sentence, and the sentence is not an API. Listing by status
     also covers proposals raised over Telegram, which no web transcript

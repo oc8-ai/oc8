@@ -1,5 +1,6 @@
-// The turn before its first word: a small Copilot mark in the brand colour
-// that breathes, next to one line saying what the run is doing ("Thinking …",
+// The turn before its first word: a small mark in the brand colour
+// that breathes (Oscar's octopus when Oscar answers, a sparkle for any other
+// agent), next to one line saying what the run is doing ("Thinking …",
 // "Reading www.example.com …", "Starting the workspace …"). It replaces the
 // empty caret, not the step list -- StepList still shows every step; this
 // line only says what is happening now. The mark is decoration (aria-hidden);
@@ -10,6 +11,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 
+import { CopilotAvatar } from "@/components/copilot-persona";
 import { useLang, useT } from "@/lib/i18n";
 import { SLOW_START_TEXT, isStartPhase, useSlowStart } from "@/lib/run-start-phase";
 import { useToolLabels } from "@/lib/tool-labels";
@@ -55,7 +57,13 @@ function useCachedAgentName(): (agentId: string) => string | null {
   };
 }
 
-export function ThinkingPresence({ run }: { run: PresenceRun | null }) {
+export function ThinkingPresence({
+  run,
+  fromOscar = false,
+}: {
+  run: PresenceRun | null;
+  fromOscar?: boolean;
+}) {
   const t = useT();
   const { lang } = useLang();
   const call = run ? latestCall(run) : null;
@@ -91,7 +99,13 @@ export function ThinkingPresence({ run }: { run: PresenceRun | null }) {
       className="text-sm text-muted-foreground"
     >
       <div className="flex items-center gap-2">
-        <PresenceMark />
+        {fromOscar ? (
+          <span aria-hidden data-testid="presence-octopus" className="shrink-0">
+            <CopilotAvatar state="working" size={24} />
+          </span>
+        ) : (
+          <PresenceMark />
+        )}
         <span className="grid min-w-0">
           {outgoing && (
             <span
