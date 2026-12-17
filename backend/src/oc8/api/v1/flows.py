@@ -1055,23 +1055,19 @@ async def archive_flow(
     their history. Its triggers are switched off. Idempotent. Whoever
     manages the flow in its department may -- its runs' cross-department
     effects included (404 where they may not see it, 403 where they may not
-    manage it)."""
+    manage it).
+
+    Each open run is judged by its OWN version's department, as its cancel
+    would be: after a move an older run may belong to the old department.
+    One the caller may not manage refuses the whole archive before anything
+    changes -- 403 `open_runs_in_other_department` where they see that
+    department, 404 where they do not."""
     principal = actor.principal
     flow = await db.get(m.Flow, flow_id)
     if flow is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _FLOW_NOT_FOUND)
     authority = await authority_for_principal(request, db, principal)
     _authorize_manage(authority, actor, await flow_department(db, flow), not_found=_FLOW_NOT_FOUND)
-    if flow.archived_at is None:
-        flow.archived_at = dt.datetime.now(tz=dt.UTC)
-        await db.flush()
-    # Its triggers go off with it, showing why; a fire would only skip. The
-    # editor still lists them, to be removed or switched on once it is back.
-    await db.execute(
-        update(m.Trigger)
-        .where(m.Trigger.flow_id == flow.id, m.Trigger.enabled.is_(True))
-        .values(enabled=False, last_skip_reason=FLOW_ARCHIVED)
-    )
     open_runs = (
         (
             await db.execute(
@@ -1084,9 +1080,40 @@ async def archive_flow(
         .scalars()
         .all()
     )
+    _authorize_open_runs(authority, actor, await _run_owners(db, open_runs))
+    if flow.archived_at is None:
+        flow.archived_at = dt.datetime.now(tz=dt.UTC)
+        await db.flush()
+    # Its triggers go off with it, showing why; a fire would only skip. The
+    # editor still lists them, to be removed or switched on once it is back.
+    await db.execute(
+        update(m.Trigger)
+        .where(m.Trigger.flow_id == flow.id, m.Trigger.enabled.is_(True))
+        .values(enabled=False, last_skip_reason=FLOW_ARCHIVED)
+    )
     for run in open_runs:
         await cancel_flow_run(db, run, principal=principal)
     return FlowDTO(id=str(flow.id), name=flow.name, archived=True)
+
+
+def _authorize_open_runs(
+    authority: Authority, actor: HumanActor, owners: dict[uuid.UUID, uuid.UUID | None]
+) -> None:
+    """May `actor` cancel every one of these open runs (by their own
+    departments, `_run_owners`)? 404 if one's department is not even
+    visible to them, like `cancel_run` on it; otherwise 403."""
+    refused = [o for o in owners.values() if not may_manage_flow(authority, actor.scope, o)]
+    if not refused:
+        return
+    if any(not may_view_flow(authority, actor.scope, o) for o in refused):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _RUN_NOT_FOUND)
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        {
+            "error": "open_runs_in_other_department",
+            "message": "This flow has open runs in a department where you may not manage flows",
+        },
+    )
 
 
 def _text(value: Any) -> str | None:

@@ -74,6 +74,14 @@ class World:
         """No seat anywhere."""
         return _headers(self.tenant, "otto", "member")
 
+    def veit(self) -> dict[str, str]:
+        """Vertrieb with the flow toggle; no seat in Einkauf."""
+        return _headers(self.tenant, "veit", "member")
+
+    def max(self) -> dict[str, str]:
+        """The flow toggle in both Vertrieb and Einkauf."""
+        return _headers(self.tenant, "max", "member")
+
 
 def _agent_stage(stage_id: str, agent_id: uuid.UUID) -> dict[str, Any]:
     return {
@@ -157,7 +165,7 @@ async def _world(app_session: AppSessionFactory) -> World:
         db.add_all([seller, buyer])
         await db.flush()
         members = {}
-        for subject in ("anna", "mia", "otto"):
+        for subject in ("anna", "mia", "otto", "veit", "max"):
             row = m.OrgMember(
                 tenant_id=tenant, subject=subject, subject_uuid=subject_uuid_for(subject)
             )
@@ -168,6 +176,9 @@ async def _world(app_session: AppSessionFactory) -> World:
             ("anna", "Vertrieb", False),
             ("mia", "Vertrieb", True),
             ("mia", "Einkauf", False),
+            ("veit", "Vertrieb", True),
+            ("max", "Vertrieb", True),
+            ("max", "Einkauf", True),
         ):
             db.add(
                 m.OrgMemberDepartment(
@@ -503,3 +514,59 @@ async def test_a_run_whose_spec_no_longer_parses_hides_by_what_is_known(
     assert SECRET not in str(anna.json())
     assert (await client.get(f"{path}/stages/list/table", headers=world.anna())).status_code == 200
     assert (await client.get(f"{path}/stages/rate/table", headers=world.anna())).status_code == 404
+
+
+async def _moved_to_vertrieb_with_an_open_einkauf_run(
+    app_session: AppSessionFactory, world: World
+) -> uuid.UUID:
+    """The Einkauf flow, republished into Vertrieb while its Einkauf run is
+    still open: the flow's `D` is Vertrieb now, that run's is still Einkauf."""
+    flow_id = world.flows["einkauf"]
+    async with app_session(world.tenant) as db:
+        flow = await db.get(m.Flow, flow_id)
+        assert flow is not None
+        version = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=flow.id,
+            semver="1.0.1",
+            spec=_spec("flow-einkauf", world.vertrieb, world.seller, world.buyer),
+            artifact_hash=uuid.uuid4().bytes,
+            department_id=world.vertrieb,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+    return flow_id
+
+
+@pytest.mark.parametrize(("who", "expected"), [("mia", 403), ("veit", 404)])
+async def test_archive_refuses_open_runs_owned_by_a_department_the_caller_does_not_manage(
+    app_session: AppSessionFactory, client: AsyncClient, who: str, expected: int
+) -> None:
+    """Archiving cancels the open runs, and a run's `D` is its own version's:
+    managing the flow's new department is not enough to cancel a run the old
+    one owns. Mia sees Einkauf (403), Veit does not (404). Nothing changes."""
+    world = await _world(app_session)
+    flow_id = await _moved_to_vertrieb_with_an_open_einkauf_run(app_session, world)
+    r = await client.post(f"/api/v1/flows/{flow_id}/archive", headers=getattr(world, who)())
+    assert r.status_code == expected, r.text
+    if expected == 403:
+        assert r.json()["detail"]["error"] == "open_runs_in_other_department"
+    async with app_session(world.tenant) as db:
+        flow = await db.get(m.Flow, flow_id)
+        assert flow is not None and flow.archived_at is None
+        run = await db.get(m.FlowRun, world.runs["einkauf"])
+        assert run is not None and run.status == "running"
+
+
+@pytest.mark.parametrize("who", ["max", "admin"])
+async def test_archive_cancels_open_runs_of_every_department_the_caller_manages(
+    app_session: AppSessionFactory, client: AsyncClient, who: str
+) -> None:
+    world = await _world(app_session)
+    flow_id = await _moved_to_vertrieb_with_an_open_einkauf_run(app_session, world)
+    r = await client.post(f"/api/v1/flows/{flow_id}/archive", headers=getattr(world, who)())
+    assert r.status_code == 200, r.text
+    async with app_session(world.tenant) as db:
+        run = await db.get(m.FlowRun, world.runs["einkauf"])
+        assert run is not None and run.status != "running"
