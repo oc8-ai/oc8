@@ -344,7 +344,7 @@ DELEGATE_TASK = NeutralTool(
     name="delegate_task",
     description=(
         "Delegate a piece of work to another agent -- normally one in your own "
-        "department, but the tenant Assistant may reach any department the "
+        "department, but Oscar may reach any department the "
         "person it is acting for can. Use this to break a large task into "
         "focused sub-tasks, or to hand off work that belongs to a different "
         "specialty than your own. The agent runs independently and you will be "

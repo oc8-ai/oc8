@@ -1438,11 +1438,13 @@ async def _announce(
                     tenant_id, member_id=member_id, proposal_id=proposal_id, session_id=session_id
                 )
             except Exception:
-                logger.warning("could not announce copilot proposal %s", proposal_id, exc_info=True)
+                logger.warning(
+                    "could not announce proposal from Oscar %s", proposal_id, exc_info=True
+                )
 
         publish_after_commit(db, _publish)
     except Exception:
-        logger.warning("could not announce copilot proposal %s", proposal.id, exc_info=True)
+        logger.warning("could not announce proposal from Oscar %s", proposal.id, exc_info=True)
 
 
 async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMember) -> bool:

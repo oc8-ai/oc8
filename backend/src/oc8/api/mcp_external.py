@@ -387,7 +387,7 @@ async def _call_tool(
                 idempotency_key=uuid.UUID(key) if isinstance(key, str) else None,
             )
         except (InvalidOperation, ValueError, TypeError):
-            return _tool_result("invalid copilot proposal", is_error=True)
+            return _tool_result("invalid proposal from Oscar", is_error=True)
         return _tool_result(json.dumps(await _proposal_payload(db, proposal)))
 
     if name == "copilot_list_proposals":
@@ -442,7 +442,7 @@ async def _call_tool(
         try:
             proposal = await reject_proposal(db, proposal_id, principal)
         except ProposalNotRejectable:
-            return _tool_result("copilot proposal cannot be rejected", is_error=True)
+            return _tool_result("proposal from Oscar cannot be rejected", is_error=True)
         return _tool_result(json.dumps(await _proposal_payload(db, proposal)))
 
     if name == "copilot_list_departments":

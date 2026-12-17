@@ -304,9 +304,9 @@ _PROSE: Final[dict[str, tuple[str, str, str, str]]] = {
         "Chats with Oscar and applies its proposals -- tenant-wide, across every department.",
     ),
     "copilot:use": (
-        "Assistenten-Chat öffnen",
+        "Chat mit Oscar öffnen",
         "Öffnet Oscar und nutzt ihn zum Chatten -- mandantenweit.",
-        "Open the assistant chat",
+        "Open the chat with Oscar",
         "Opens Oscar and uses him for chatting -- tenant-wide.",
     ),
     "copilot:view": (

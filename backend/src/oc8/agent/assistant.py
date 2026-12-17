@@ -662,7 +662,7 @@ async def _sync_model_config(db: AsyncSession, agent: m.Agent, *, tenant_id: uui
     # switch brought it back -- then the version already says what it should.
     with contextlib.suppress(NoChangesToPublish):
         await publish_version(
-            db, agent, note="model follows the copilot model setting", origin="system"
+            db, agent, note="model follows the model setting for Oscar", origin="system"
         )
 
 
@@ -699,7 +699,7 @@ async def _sync_mission(db: AsyncSession, agent: m.Agent) -> None:
     await db.flush()
     with contextlib.suppress(NoChangesToPublish):
         await publish_version(
-            db, agent, note="mission follows the built-in copilot mission", origin="system"
+            db, agent, note="mission follows the built-in mission of Oscar", origin="system"
         )
 
 
