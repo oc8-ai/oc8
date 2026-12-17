@@ -45,7 +45,7 @@ The **Tools & Access** tab opens with **Was darf er?**, the agent's rules:
 the basic setting (three tiles: Vorsichtig / Ausgewogen / Selbstständig),
 rules in your own words, and the list of its actions by connection, each
 **Selbstständig**, **Mit Freigabe** or **Nie**. The hire wizard has the same
-section as its own step after the tools, and Copilot shows it on its card.
+section as its own step after the tools, and Oscar shows it on its card.
 How the states, rules, statuses and precedence work is explained in
 [Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er).
 
@@ -123,7 +123,7 @@ Events are checked against a time budget your administrator sets (by
 default 30 seconds per check of a mailbox, 5 seconds per message an app
 pushes); what is not checked by then starts its run unchecked.
 
-Copilot can set a condition when it creates a trigger, but it cannot change
+Oscar can set a condition when it creates a trigger, but it cannot change
 one later — do that here. Its card for the agent shows the condition as
 **Condition — Only if: …**. Schedules and webhook triggers have no
 condition.
@@ -132,7 +132,7 @@ condition.
 
 Under **Configuration**, **Web search** decides whether the agent may search
 the web. It is on by default. On, the agent is offered web search on every
-run — when you chat with it, on a schedule or trigger, and on a task Copilot
+run — when you chat with it, on a schedule or trigger, and on a task Oscar
 or a team lead hands to it. Its chat has no **Web** switch: a message cannot
 turn the search on or off, the agent's setting decides.
 
@@ -182,9 +182,9 @@ host itself.
 - Agents on the nanoclaw, Claude Code, Codex and OpenCode runtimes have no
   web search.
 
-Copilot is different: it searches only for a message you sent with **Web** on,
+Oscar is different: it searches only for a message you sent with **Web** on,
 and that switch is your approval for its searches on that message (see
-[Copilot — Web search](copilot.md#web-search)).
+[Oscar — Web search](oscar.md#web-search)).
 
 ## What you do here
 

@@ -56,7 +56,7 @@ def authorize_memory_write(
     and nothing shared, so any other tier is denied before the company
     approval path can park a run on a write that cannot happen (§7a.5)."""
     if personal_only and tier != "agent":
-        return Decision(Effect.DENY, "the Copilot keeps personal notes only (tier 'agent')")
+        return Decision(Effect.DENY, "Oscar keeps personal notes only (tier 'agent')")
     if tier == "company":
         return Decision(Effect.REQUIRE_APPROVAL, "company memory writes always require approval")
     if tier not in ("agent", "department"):

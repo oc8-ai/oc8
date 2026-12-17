@@ -255,7 +255,7 @@ describe("Live tab", () => {
     wrap(tab());
     const links = screen.getAllByRole("link", { name: /Continue/ });
     expect(links).toHaveLength(1);
-    expect(links[0]).toHaveAttribute("href", "/copilot?pin=run%3Ar2");
+    expect(links[0]).toHaveAttribute("href", "/oscar?pin=run%3Ar2");
   });
 
   it("offers no Continue without copilot:use, nor on a colleague's redacted run", () => {

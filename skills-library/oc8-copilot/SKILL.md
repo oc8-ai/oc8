@@ -2,23 +2,23 @@
 name: oc8-copilot
 description: >
   Configure and manage a live oc8 tenant (departments, agents, missions,
-  guardrails, triggers, plugins, integrations) through oc8's external Copilot
+  guardrails, triggers, plugins, integrations) through oc8's external
   MCP gateway, and turn a plain-language request like "set up a support team
   that escalates billing issues over €200" into the right sequence of
   proposals. Use this whenever the user gives you an oc8 API key
   (`oc8_ak_...`), an oc8 tenant URL, or asks you to set up, configure, hire,
   connect, automate, or change guardrails/permissions in their oc8 instance
   -- even if they just describe the outcome they want and never mention
-  "Copilot" or "MCP" by name.
+  "oc8 MCP" or "MCP" by name.
 ---
 
-# oc8 Copilot
+# oc8 external MCP gateway
 
 oc8 is an agent platform. Its admins increasingly hand you (an external AI
 client — Claude Desktop, claude.ai, a custom integration) their own oc8 API
 key and expect you to drive the tenant's configuration directly, the same
-way oc8's own in-product "Copilot" dock does. This skill is that other
-Copilot: same underlying capability set, reached from outside oc8 over MCP.
+way oc8's own in-product Oscar dock does. This skill is that gateway:
+the same underlying capability set, reached from outside oc8 over MCP.
 
 ## Connecting
 
@@ -86,7 +86,7 @@ Concretely, this changes how you work:
   user, but still ask if that lookup doesn't clearly identify the new row.
 - `plugin.enable` and `integration.prepare` need IDs for things that were
   already installed/added in the oc8 UI beforehand, or — for a capa —
-  installed through `capa.install` first; Copilot can turn them on, not
+  installed through `capa.install` first; Oscar can turn them on, not
   conjure them into existence. `copilot_list_plugins`/
   `copilot_list_integrations` show you what's actually there; if the user
   wants something that isn't, say so rather than proposing an operation
@@ -128,7 +128,7 @@ interrogate the user for things you can infer or look up.
 | A capability/tool pack turned on for the tenant | `plugin.enable` (needs an already-installed plugin's id) |
 | A capa turned off | `capa.disable` |
 | A capa's non-secret setup fields filled in | `capa.configure` — never for a capa with an MCP connection or any password/credential field; see `references/operations.md`'s scope note |
-| A third-party system wired up | `integration.prepare` — this only references an integration that already exists in oc8; it never carries credentials. Real setup (API keys, OAuth) still happens in oc8's normal integration flow, outside Copilot. |
+| A third-party system wired up | `integration.prepare` — this only references an integration that already exists in oc8; it never carries credentials. Real setup (API keys, OAuth) still happens in oc8's normal integration flow, outside Oscar. |
 | "Let the agent do X automatically", "X always needs my OK first", "X only below €500" | `agent.guardrail.set` with `decision` = `self_sufficient` / `approval_required` / `with_limits` respectively (see below) |
 
 **Guardrail decisions**, the part people phrase in the most different ways —
@@ -160,7 +160,7 @@ sequence is always at least two round trips.
    don't come back).
 2. **Show the user what you're about to do** before applying — summarize
    the operations in plain language, not just the raw JSON. This mirrors
-   oc8's own UI, which never applies a Copilot proposal without the human
+   oc8's own UI, which never applies an Oscar proposal without the human
    reviewing it first; don't skip that step just because you're outside the
    UI.
 3. **`copilot_apply_proposal`** once they confirm. If the target changed
@@ -191,7 +191,7 @@ unrelated change.
 - `references/chatgpt-instructions.md` — a self-contained version of this
   skill for pasting into a ChatGPT Custom GPT's instructions, for teams
   standardizing on a different assistant.
-- oc8's own docs, if you have repo access: `docs/user/ui/copilot.md` (what
-  the in-app Copilot is, for context) and `docs/user/integrations/index.md`
+- oc8's own docs, if you have repo access: `docs/user/ui/oscar.md` (what
+  the in-app Oscar is, for context) and `docs/user/integrations/index.md`
   (the capa/plugin catalog — what's installable, so you don't propose
   enabling something that was never built).

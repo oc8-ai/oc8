@@ -57,7 +57,7 @@ describe("Statistics page: answer feedback", () => {
     expect(screen.getByRole("rowheader", { name: "Nora" })).toBeInTheDocument();
   });
 
-  it("names the Copilot's rows Copilot, not by its stored agent name", () => {
+  it("names Oscar's rows Oscar, not by its stored agent name", () => {
     feedbackMock.mockReturnValue({
       data: [
         {
@@ -74,7 +74,7 @@ describe("Statistics page: answer feedback", () => {
     });
     renderPage();
 
-    expect(screen.getByRole("rowheader", { name: "Copilot" })).toBeInTheDocument();
+    expect(screen.getByRole("rowheader", { name: "Oscar" })).toBeInTheDocument();
     expect(screen.queryByText("oc8 Assistant")).not.toBeInTheDocument();
   });
 

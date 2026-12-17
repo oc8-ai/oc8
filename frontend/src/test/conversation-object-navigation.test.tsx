@@ -52,7 +52,7 @@ import { AssistantTurn } from "@/components/conversation/assistant-turn";
 import { StreamingText } from "@/components/conversation/streaming-text";
 import type { ChatMessageDTO } from "@/lib/hooks-chat";
 import { ActivityPage, Route as ActivityRoute } from "@/routes/activity";
-import { Route as CopilotRoute } from "@/routes/copilot";
+import { Route as CopilotRoute } from "@/routes/oscar";
 
 function wrap(ui: React.ReactElement) {
   return render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
@@ -139,7 +139,7 @@ describe("chip targets select the object", () => {
     expect(focus.getByText("done")).toBeInTheDocument();
   });
 
-  it("/copilot?session= is a typed search param", () => {
+  it("/oscar?session= is a typed search param", () => {
     const validate = (
       CopilotRoute as unknown as {
         options: { validateSearch: (s: Record<string, unknown>) => unknown };

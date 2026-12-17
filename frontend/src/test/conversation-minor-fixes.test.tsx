@@ -48,7 +48,7 @@ describe("long words and URLs", () => {
 
 describe("the empty Copilot chat", () => {
   it.each([
-    "routes/copilot.tsx",
+    "routes/oscar.tsx",
     "components/copilot-dock.tsx",
     "components/dashboard/widgets/chat-widget.tsx",
   ])("%s offers the same starters and an empty state", (rel) => {

@@ -95,7 +95,7 @@ async def convert_dollars_to_tokens(
         ).scalar_one_or_none()
         if copilot is None:
             raise ValueError(
-                "no reference model: this scope has no recorded usage and no Copilot model is set"
+                "no reference model: this scope has no recorded usage and no model is set for Oscar"
             )
         provider, model = copilot.provider, copilot.model
 

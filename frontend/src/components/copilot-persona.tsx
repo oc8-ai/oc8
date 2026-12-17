@@ -1,4 +1,4 @@
-import { Briefcase, MoreHorizontal, Pause, Play, UserRound } from "lucide-react";
+import { Briefcase, MoreHorizontal, Pause, Play } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   DropdownMenu,
@@ -12,6 +12,10 @@ import { mascotState, statusLabel } from "@/lib/copilot-status";
 import { usePauseCopilot, useResumeCopilot, useCopilotProfile } from "@/lib/hooks-copilot";
 
 type MascotState = "idle" | "working" | "waiting" | "paused";
+
+/** The Copilot's name, the same for everyone: Oscar is a proper name, not a
+ *  setting, so a name the profile still carries from before is not shown. */
+export const OSCAR_NAME = "Oscar";
 
 /** The oc8 octopus is the Copilot's face; the state only changes motion/overlay. */
 export function CopilotAvatar({ state, size = 32 }: { state: MascotState; size?: number }) {
@@ -44,13 +48,25 @@ export function CopilotAvatar({ state, size = 32 }: { state: MascotState; size?:
   );
 }
 
+/** Oscar as a plain icon, for the places that take a lucide-style icon (nav
+ *  items, tabs): always the octopus, sized by the caller's className. */
+export function OscarIcon({ className }: { className?: string }) {
+  return (
+    <img
+      src="/octopus_oc8.svg"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className={cn("select-none object-contain", className)}
+    />
+  );
+}
+
 export function CopilotPersonaHeader({
   variant,
-  onOpenProfile,
   children,
 }: {
   variant: "dock" | "page";
-  onOpenProfile?: () => void;
   children?: ReactNode;
 }) {
   const t = useT();
@@ -60,7 +76,6 @@ export function CopilotPersonaHeader({
 
   const status = profile?.status ?? "ready";
   const state = mascotState(status);
-  const name = profile?.displayName ?? "Copilot";
   const paused = profile?.pausedAt != null;
   const page = variant === "page";
 
@@ -68,7 +83,9 @@ export function CopilotPersonaHeader({
     <div className={cn("flex items-center gap-2.5", page && "gap-3")}>
       <CopilotAvatar state={state} size={page ? 40 : 32} />
       <div className="min-w-0 flex-1 leading-tight">
-        <div className={cn("truncate font-serif", page ? "text-lg" : "text-base")}>{name}</div>
+        <div className={cn("truncate font-serif", page ? "text-lg" : "text-base")}>
+          {OSCAR_NAME}
+        </div>
         <div className="text-[11px] text-muted-foreground">
           {statusLabel(t, status, profile?.activeCount ?? 0)}
         </div>
@@ -92,14 +109,6 @@ export function CopilotPersonaHeader({
               {paused ? t("Resume", "Fortsetzen") : t("Pause", "Pausieren")}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={onOpenProfile}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition hover:text-foreground"
-          >
-            <UserRound className="h-3.5 w-3.5" aria-hidden />
-            <span className="max-[399px]:sr-only">{t("Profile", "Profil")}</span>
-          </button>
         </>
       )}
       {children}
@@ -108,13 +117,11 @@ export function CopilotPersonaHeader({
 }
 
 /** The Copilot page's controls that do not fit a phone's one-line header:
- *  Pause/Resume, the profile and the work panel, behind one "..." button. */
+ *  Pause/Resume and the work panel, behind one "..." button. */
 export function CopilotPhoneMenu({
-  onOpenProfile,
   onOpenWork,
   waiting,
 }: {
-  onOpenProfile?: () => void;
   onOpenWork: () => void;
   /** Items waiting on the member: shown on the button and on "Work". */
   waiting: number;
@@ -158,12 +165,6 @@ export function CopilotPhoneMenu({
           )}
           {paused ? t("Resume", "Fortsetzen") : t("Pause", "Pausieren")}
         </DropdownMenuItem>
-        {onOpenProfile && (
-          <DropdownMenuItem onSelect={onOpenProfile} className="gap-2">
-            <UserRound className="h-4 w-4" aria-hidden />
-            {t("Profile", "Profil")}
-          </DropdownMenuItem>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

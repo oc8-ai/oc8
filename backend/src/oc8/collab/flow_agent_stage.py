@@ -189,7 +189,7 @@ async def _agent_refusal(
     if agent.is_tenant_assistant:
         # Checked here, not in `in_start_reach`, which lets every-agent reach
         # start the assistant for the run route and the Copilot.
-        return "The assistant cannot run as a flow stage"
+        return "Oscar cannot run as a flow stage"
     if agent.status == "pending_approval":
         return f"The agent {which} is awaiting hire approval"
     if is_paused(agent):

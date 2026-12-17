@@ -109,7 +109,7 @@ async def test_run_agent_offers_list_pending_approvals_to_the_assistant_with_app
     monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: _CapturingRouter())
 
     async with app_session(tenant) as db:
-        dept = m.Department(tenant_id=tenant, name="oc8 Assistant", frame={})
+        dept = m.Department(tenant_id=tenant, name="Oscar", frame={})
         db.add(dept)
         await db.flush()
         assistant = m.Agent(

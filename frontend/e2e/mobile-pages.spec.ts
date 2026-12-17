@@ -330,7 +330,7 @@ test("the install hint shows once, at the top, clear of the tab bar", async ({ p
   expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(barBox.y);
 
   // Not over the Copilot's chat.
-  await tab.goto("/copilot");
+  await tab.goto("/oscar");
   await expect(tab.getByRole("textbox", { name: "Message" })).toBeVisible();
   await expect(hint).toHaveCount(0);
 

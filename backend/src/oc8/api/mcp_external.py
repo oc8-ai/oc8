@@ -229,7 +229,7 @@ _TOOLS: list[dict[str, Any]] = [
         "name": "copilot_propose",
         "description": (
             "Propose one or more changes to this oc8 tenant -- the same closed "
-            "operation set the in-app Copilot proposes (agent mission, trigger "
+            "operation set the in-app Oscar proposes (agent mission, trigger "
             "creation, plugin enablement, integration prepare, department/agent "
             "creation, agent guardrails). Returns a DRAFT proposal that changes "
             "nothing until copilot_apply_proposal is called."
@@ -256,7 +256,7 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "copilot_list_proposals",
-        "description": "List this tenant's Copilot proposals by status (default: draft).",
+        "description": "List this tenant's proposals from Oscar by status (default: draft).",
         "inputSchema": {
             "type": "object",
             "properties": {"status": {"type": "string", "default": "draft"}},
@@ -264,7 +264,7 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "copilot_review_proposal",
-        "description": "Read one Copilot proposal by id.",
+        "description": "Read one proposal from Oscar by id.",
         "inputSchema": {
             "type": "object",
             "properties": {"proposalId": {"type": "string"}},
@@ -273,7 +273,7 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "copilot_apply_proposal",
-        "description": "Apply a draft Copilot proposal, executing its operations now.",
+        "description": "Apply a draft proposal from Oscar, executing its operations now.",
         "inputSchema": {
             "type": "object",
             "properties": {"proposalId": {"type": "string"}},
@@ -282,7 +282,7 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "copilot_reject_proposal",
-        "description": "Reject a draft Copilot proposal without applying it.",
+        "description": "Reject a draft proposal from Oscar without applying it.",
         "inputSchema": {
             "type": "object",
             "properties": {"proposalId": {"type": "string"}},
@@ -387,7 +387,7 @@ async def _call_tool(
                 idempotency_key=uuid.UUID(key) if isinstance(key, str) else None,
             )
         except (InvalidOperation, ValueError, TypeError):
-            return _tool_result("invalid copilot proposal", is_error=True)
+            return _tool_result("invalid proposal from Oscar", is_error=True)
         return _tool_result(json.dumps(await _proposal_payload(db, proposal)))
 
     if name == "copilot_list_proposals":
@@ -442,7 +442,7 @@ async def _call_tool(
         try:
             proposal = await reject_proposal(db, proposal_id, principal)
         except ProposalNotRejectable:
-            return _tool_result("copilot proposal cannot be rejected", is_error=True)
+            return _tool_result("proposal from Oscar cannot be rejected", is_error=True)
         return _tool_result(json.dumps(await _proposal_payload(db, proposal)))
 
     if name == "copilot_list_departments":

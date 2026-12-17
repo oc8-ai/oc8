@@ -821,7 +821,7 @@
   }
 }
 
-/* doc: the Copilot mark while a turn waits for its first word -- breathes
+/* doc: the thinking mark while a turn waits for its first word -- breathes
    (0.9 -> 1.05, soft glow) on a 1.6 s loop, and only while the wait lasts.
    Under reduced motion it stands still at full size. */
 @utility presence-mark {

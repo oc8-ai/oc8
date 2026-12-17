@@ -132,7 +132,7 @@ async def get_template_catalog(
 ) -> list[CatalogItemDTO]:
     """`capas`: the installed capa templates (today's two lists, their own
     permissions); `agents`: the agents the caller sees and those shared as
-    templates; `all` (the Copilot): both, plus the capa templates not
+    templates; `all` (Oscar): both, plus the capa templates not
     installed, for holders of `plugin:view`."""
     items = await catalog_for(
         db, principal=actor.principal, member=actor.member, view=view, query=q

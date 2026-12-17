@@ -9,7 +9,7 @@ directory rather than another capa.
 
 Each subdirectory is one skill:
 
-- **[`oc8-copilot/`](oc8-copilot/SKILL.md)** — drives oc8's external Copilot
+- **[`oc8-copilot/`](oc8-copilot/SKILL.md)** — drives oc8's external
   MCP gateway (`/mcp/external`) to set up departments, agents, missions,
   guardrails, triggers, plugins, and integrations from a plain-language
   request. Ships a Claude `SKILL.md` and an equivalent

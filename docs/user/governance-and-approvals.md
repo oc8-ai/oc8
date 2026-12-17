@@ -31,7 +31,7 @@ Approvals menu.
 Each agent has one place that decides what it may do: the section **Was darf
 er?** ("What may it do?"). You find it in the hire wizard (its own step
 after the tools), on the agent page under **Tools & Zugriff** ("Tools &
-Access"), and on Copilot's proposal card. It is the same section in all
+Access"), and on Oscar's proposal card. It is the same section in all
 three places. Whoever may edit the agent may edit its rules, and like other
 agent changes they take effect when you publish the agent's version.
 
@@ -220,7 +220,7 @@ by itself**: it changes nothing until someone who may edit the agent clicks
   someone rejected. If a rule of yours already holds these calls at a
   limit, the suggestion raises that limit instead, shown as old → new.
 - **What counts:** every approval and rejection of a held call, whoever
-  made it, except decisions made through the Copilot. Sending outward and
+  made it, except decisions made through Oscar. Sending outward and
   changing are counted apart, so a suggestion
   for changes never lets the agent send on its own. Deleting, irreversible
   actions, a **Nie**, admin limits and doubts are never suggested away.
@@ -248,7 +248,7 @@ by itself**: it changes nothing until someone who may edit the agent clicks
   chat and in the approvals inbox) right after a decision, in place of
   **Immer erlauben**. It says what was approved and by whom
   (**Freigegeben von:** "Anna (3×), du (1×)"; people you can't see are
-  summed up as "weitere"). Copilot can mention and explain open
+  summed up as "weitere"). Oscar can mention and explain open
   suggestions, but cannot apply them.
 - **Who sees it:** only people who may edit the agent. People who may only
   approve never loosen an agent.
@@ -274,13 +274,13 @@ by itself**: it changes nothing until someone who may edit the agent clicks
   also stops rule suggestions. While it is off, no approvals are counted and
   open suggestions are hidden; switching it back on shows them again.
 
-### Copilot
+### Oscar
 
-Copilot proposes the basic setting and rules from the conversation ("ab
+Oscar proposes the basic setting and rules from the conversation ("ab
 jetzt bis 3.000 €"), through the same parser, interpreter and checks. Its
 card shows them with their statuses, and lists any rule it would remove or
 replace in readable words. Nothing changes until you confirm the card.
-Copilot only removes or replaces rules it created itself, or ones you
+Oscar only removes or replaces rules it created itself, or ones you
 accepted in the same conversation; rules you wrote yourself stay yours. It
 refuses a rule it could not understand that has no clear scope.
 
@@ -359,7 +359,7 @@ budgets.
   connection has not listed its tools since the last restart), it raises
   none of your limits and suggests nothing for sending outward; suggestions
   for changes still appear as a new rule for changes only.
-- **Decisions made through the Copilot** don't count towards a suggestion.
+- **Decisions made through Oscar** don't count towards a suggestion.
 - **An "up to" rule from a suggestion** lets a call run without the limit
   when that call has no such amount at all, the same as a limit you write
   yourself.
@@ -398,7 +398,7 @@ and set the Meta callback to
 let an agent answer your *customers* on WhatsApp, use the separate `whatsapp`
 capa.
 A linked member can also write or send a voice message to the Assistant
-there; see [Voice messages on Telegram and WhatsApp](ui/copilot.md#voice-messages-on-telegram-and-whatsapp).
+there; see [Voice messages on Telegram and WhatsApp](ui/oscar.md#voice-messages-on-telegram-and-whatsapp).
 
 ## Audit trail
 
@@ -417,7 +417,7 @@ settings according to your deployment.
 
 ## Security reminders
 
-- **Secrets** live in an encrypted store; agents and the Copilot do not read raw
+- **Secrets** live in an encrypted store; agents and Oscar do not read raw
   credentials.
 - **Capas are executable code** — install only from sources you trust.
 - **Dev-login** must never be exposed on a public host; set `OC8_ENV=prod` and

@@ -168,7 +168,7 @@ async def test_the_copilot_tells_only_its_person(
     assert row.member_id == person
     # Its lessons are the person's own notes: the link opens those, never the
     # agent's memory tab (member notes hidden there, closed to non-editors).
-    assert row.link == "/copilot?work=notes"
+    assert row.link == "/oscar?work=notes"
     assert "memory" not in row.link and str(copilot.id) not in row.link
 
 

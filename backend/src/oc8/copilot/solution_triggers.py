@@ -481,9 +481,9 @@ async def create_draft_triggers(
     expires_at = flow_draft_expires_at(proposal)
     why_not: str | None = None
     if expires_at is not None and expires_at <= now:
-        why_not = "the Copilot draft expired; add the trigger under Starts"
+        why_not = "Oscar's draft expired; add the trigger under Starts"
     elif draft.get("flowId") not in (None, str(flow.id)):
-        why_not = "the Copilot draft was made for another flow"
+        why_not = "Oscar's draft was made for another flow"
     if why_not is not None:
         # Nothing is created; the editor says why.
         return [

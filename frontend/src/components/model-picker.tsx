@@ -71,7 +71,7 @@ export function ModelPicker({
             {isAutoProvider(m.provider) ? modelAssignmentLabel(m) : m.note}
             {m.usedByCopilot && (
               <span className="ml-2 rounded-full border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
-                Copilot
+                Oscar
               </span>
             )}
           </span>

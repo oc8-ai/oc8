@@ -179,7 +179,7 @@ opaque principal strings, and core only compares them. The seams, all in
   `add_principal_resolver` for the connector types it contributes.
   `knowledge/access.py` asks it which principals a viewer holds for a source.
   The viewer is the person a run's answer goes back to (`viewer_for_run`: a
-  live chat or Copilot turn, or a delegation traced back to one), else nobody.
+  live chat or Oscar turn, or a delegation traced back to one), else nobody.
   `principals_for` takes `verified_only`, which core derives from
   `DataSource.org_wide_without_sign_in` (off by default): when true, only a
   person the source itself confirms as a member of the organisation holds the

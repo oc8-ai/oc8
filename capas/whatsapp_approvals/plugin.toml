@@ -11,7 +11,7 @@
 # as the request itself -- which is the same shape the classification ceiling
 # produces, for a completely different reason.
 #
-# A linked member can also chat with the tenant Assistant here: a typed
+# A linked member can also chat with Oscar here: a typed
 # sentence or a voice message (transcribed by oc8 core, never by this plugin)
 # arrives like any typed message, and the reply goes back within the same
 # 24-hour window the member's own message opened.
@@ -29,10 +29,10 @@
 
 [plugin]
 name = "whatsapp_approvals"
-version = "1.3.0"
+version = "1.3.1"
 type = "approval_channel"
 trust = "first_party"
-summary = "Receive approvals on WhatsApp and chat with the Assistant by text and voice"
+summary = "Receive approvals on WhatsApp and chat with Oscar by text and voice"
 permissions = ["approvals:notify"]
 
 [plugin.entry_points]

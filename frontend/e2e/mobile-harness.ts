@@ -64,7 +64,7 @@ async function warmUp(browser: Browser, url: string): Promise<void> {
   const page = await browser.newPage();
   try {
     await signedInWithMockApi(page);
-    await page.goto(`${url}/copilot`);
+    await page.goto(`${url}/oscar`);
     await page.getByRole("textbox").first().waitFor({ timeout: 90_000 });
   } finally {
     await page.close();
@@ -230,7 +230,7 @@ export function defaultFixtures(): Record<string, Fixture> {
       seats: [],
     },
     "/copilot/profile": {
-      displayName: "Copilot",
+      displayName: "Oscar",
       avatar: { shape: "round", color: "indigo" },
       pausedAt: null,
       status: "ready",

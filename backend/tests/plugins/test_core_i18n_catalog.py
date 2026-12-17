@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from oc8.i18n.catalog import invalidate_core_catalog_cache, load_core_catalogs
@@ -183,3 +184,52 @@ def test_no_edition_dirs_serves_core_alone(tmp_path: Path) -> None:
     core, _edition = _dirs(tmp_path)
     _write_po(core, "fr", 'msgid "Save"\nmsgstr "Enregistrer"\n')
     assert load_core_catalogs(str(core)) == load_core_catalogs(str(core), edition_dirs=())
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_I18N = _REPO_ROOT / "i18n"
+# Third-party product names that really contain "Copilot" (keep this short).
+_THIRD_PARTY_COPILOT = ("Microsoft Copilot", "Microsoft 365 Copilot", "GitHub Copilot")
+_OLD_NAME = re.compile(r"copilot", re.IGNORECASE)
+
+
+def _old_name_lines(path: Path) -> list[str]:
+    """Raw lines naming the old Copilot. Reading the raw text on purpose:
+    fuzzy, empty-msgstr and `#|` previous-msgid lines count too."""
+    hits = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        text = line
+        for name in _THIRD_PARTY_COPILOT:
+            text = text.replace(name, "")
+        if _OLD_NAME.search(text):
+            hits.append(f"{path.relative_to(_REPO_ROOT)}: {line.strip()}")
+    return hits
+
+
+def test_shipped_catalogs_name_oscar_not_the_copilot() -> None:
+    # The assistant is called Oscar: no root catalog line (msgid, msgstr,
+    # fuzzy or empty included) may still say "Copilot".
+    paths = [_REPO_I18N / f"{loc}.po" for loc in ("de", "es", "fr", "nl", "da")]
+    paths.append(_REPO_I18N / "oc8.pot")
+    offenders = [h for p in paths for h in _old_name_lines(p)]
+    assert offenders == []
+
+
+def test_capa_texts_name_oscar_not_the_assistant() -> None:
+    # Capa catalogs and manifests: "Copilot", and "the Assistant" /
+    # "assistant replies" when they meant Oscar. Other agents' own
+    # "assistant" wording (e.g. the personal mail assistant) is not matched.
+    files = list((_REPO_ROOT / "capas").glob("*/i18n/*.po"))
+    files += list((_REPO_ROOT / "capas").glob("*/plugin.toml"))
+    files += list((_REPO_ROOT / "capas").glob("*/setup/*.toml"))
+    assert files
+    pattern = re.compile(r"copilot|the assistant|assistant replies|Assistant-Antworten", re.I)
+    offenders = []
+    for path in files:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            text = line
+            for name in _THIRD_PARTY_COPILOT:
+                text = text.replace(name, "")
+            if pattern.search(text):
+                offenders.append(f"{path.relative_to(_REPO_ROOT)}: {line.strip()}")
+    assert offenders == []

@@ -834,9 +834,8 @@ msgstr "Posez votre question …"
 msgid "Ask your admin to install it under Capas."
 msgstr "Demandez à votre administrateur de l'installer dans Capas."
 
-#, fuzzy
-msgid "Ask your Copilot …"
-msgstr "Demandez à votre Copilot …"
+msgid "Ask Oscar …"
+msgstr "Demandez à Oscar …"
 
 #, fuzzy
 msgid "Asked for a decision"
@@ -1648,9 +1647,8 @@ msgstr "contexte"
 msgid "Continue"
 msgstr "Continuer"
 
-#, fuzzy
-msgid "Continue in Copilot"
-msgstr "Continuer dans Copilot"
+msgid "Continue with Oscar"
+msgstr "Continuer avec Oscar"
 
 #, fuzzy
 msgid "Continue to configure the selected index."
@@ -1672,16 +1670,14 @@ msgstr "Liaisons de contrat"
 msgid "Copied"
 msgstr "Copié"
 
-#, fuzzy
-msgid "Copilot"
-msgstr "Copilot"
+msgid "Oscar"
+msgstr "Oscar"
 
-msgid "Copilot on behalf of"
+msgid "Oscar on behalf of"
 msgstr ""
 
-#, fuzzy
-msgid "Copilot settings updated"
-msgstr "Paramètres de Copilot mis à jour"
+msgid "Oscar settings updated"
+msgstr "Paramètres d'Oscar mis à jour"
 
 #, fuzzy
 msgid "Copy"
@@ -2051,9 +2047,8 @@ msgstr "Impossible de synchroniser une source"
 msgid "Could not update seat."
 msgstr "Impossible de mettre à jour le poste."
 
-#, fuzzy
-msgid "Could not update the Copilot settings."
-msgstr "Impossible de mettre à jour les paramètres de Copilot."
+msgid "Could not update the Oscar settings."
+msgstr "Impossible de mettre à jour les paramètres d'Oscar."
 
 #, fuzzy
 msgid "Could not update the key."
@@ -2119,9 +2114,8 @@ msgstr "Impossible d'enregistrer les instructions"
 msgid "Couldn't publish"
 msgstr "Impossible de publier"
 
-#, fuzzy
-msgid "Couldn't reach the copilot"
-msgstr "Impossible de joindre Copilot"
+msgid "Couldn't reach Oscar"
+msgstr "Impossible de joindre Oscar"
 
 #, fuzzy
 msgid "Couldn't refresh"
@@ -2370,7 +2364,7 @@ msgstr ""
 msgid "Dashboards"
 msgstr "Tableau des tâches"
 
-msgid "Dashboards can only be proposed by the Copilot."
+msgid "Dashboards can only be proposed by Oscar."
 msgstr ""
 
 #, fuzzy
@@ -2721,9 +2715,8 @@ msgstr "Déconnecter ?"
 msgid "Discovered tools"
 msgstr "Outils détectés"
 
-#, fuzzy
-msgid "Discuss with Copilot"
-msgstr "En discuter avec Copilot"
+msgid "Discuss with Oscar"
+msgstr "En discuter avec Oscar"
 
 #, fuzzy
 msgid "Dismiss"
@@ -2785,9 +2778,8 @@ msgstr "Échec du téléchargement."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Télécharge en un seul fichier tous les agents, départements, historiques d'exécution et éléments de connaissance de cette entreprise."
 
-#, fuzzy
-msgid "Draft with copilot"
-msgstr "Rédiger avec Copilot"
+msgid "Draft with Oscar"
+msgstr "Rédiger avec Oscar"
 
 #, fuzzy
 msgid "Drift guard — pause on off-role actions"
@@ -3844,17 +3836,11 @@ msgstr "Laisser non attribué"
 msgid "Legend"
 msgstr ""
 
-#, fuzzy
-msgid "Let the copilot draft this from a rough description"
-msgstr "Laisser Copilot rédiger une description approximative"
+msgid "Let Oscar draft this from a rough description"
+msgstr "Laisser Oscar rédiger une description approximative"
 
-#, fuzzy
-msgid "Let the copilot read this agent's instructions and suggest guardrails"
-msgstr "Laisser Copilot lire les instructions de l'agent et suggérer des garde-fous"
-
-#, fuzzy
-msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
-msgstr "Permet à un outil externe d'appeler le Copilot d'oc8 via MCP en votre nom, avec ses propres autorisations."
+msgid "Lets an external tool use oc8 over MCP as you, with your own permissions."
+msgstr "Permet à un outil externe d'utiliser oc8 via MCP en votre nom, avec ses propres autorisations."
 
 #, fuzzy
 msgid "Lets them sign in immediately. Min. 8 characters."
@@ -4280,10 +4266,6 @@ msgid "My connections"
 msgstr "Mes connexions"
 
 #, fuzzy
-msgid "My Copilot"
-msgstr "Mon Copilot"
-
-#, fuzzy
 msgid "My work"
 msgstr "Mon travail"
 
@@ -4526,9 +4508,8 @@ msgstr "Aucune Capa installée pour l'instant."
 msgid "No channel is linked yet."
 msgstr "Aucun canal n'est encore lié."
 
-#, fuzzy
-msgid "No chat here yet. Ask your Copilot something, or start with one of these."
-msgstr "Aucun chat ici pour l'instant. Posez une question à votre Copilot ou lancez l'un de ceux-ci."
+msgid "No chat here yet. Ask Oscar something, or start with one of these."
+msgstr "Aucun chat ici pour l'instant. Posez une question à Oscar ou lancez l'un de ceux-ci."
 
 #, fuzzy
 msgid "No chats in this project yet."
@@ -4925,10 +4906,6 @@ msgstr "Note (facultatif)"
 #, fuzzy
 msgid "Notes"
 msgstr "Notes"
-
-#, fuzzy
-msgid "Notes your Copilot keeps about you. Only you can see them."
-msgstr "Notes que votre Copilot garde à votre sujet. Vous seul pouvez les voir."
 
 #, fuzzy
 msgid "Nothing has changed since the running version."
@@ -6572,13 +6549,11 @@ msgstr "compétences trouvées"
 msgid "Skip for now"
 msgstr "Ignorer pour l'instant"
 
-#, fuzzy
-msgid "Skipped: Copilot was paused"
-msgstr "Ignoré : Copilot était en pause"
+msgid "Skipped: Oscar was paused"
+msgstr "Ignoré : Oscar était en pause"
 
-#, fuzzy
-msgid "Skipped: no permission to use the Copilot"
-msgstr "Ignoré : pas d'autorisation d'utiliser Copilot"
+msgid "Skipped: no permission to use Oscar"
+msgstr "Ignoré : pas d'autorisation d'utiliser Oscar"
 
 #, fuzzy
 msgid "Skipped: the chat session is gone"
@@ -6994,9 +6969,8 @@ msgstr "L'API a refusé la connexion. Vérifie la connexion."
 msgid "The arguments must be a JSON object."
 msgstr "Les arguments doivent être un objet JSON."
 
-#, fuzzy
-msgid "The assistant returned no answer. Try again or rephrase."
-msgstr "L'assistant n'a renvoyé aucune réponse. Réessayez ou reformulez."
+msgid "The agent returned no answer. Try again or rephrase."
+msgstr "L'agent n'a renvoyé aucune réponse. Réessayez ou reformulez."
 
 #, fuzzy
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
@@ -7058,11 +7032,7 @@ msgstr "La connexion du service que tu as quitté n'a pas encore pu être suppri
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
 msgstr "La connexion du service que tu as quitté n'a pas pu être supprimée. Supprime-la depuis la liste des connexions."
 
-#, fuzzy
-msgid "The copilot found nothing in the instructions to restrict here."
-msgstr "Copilot n'a rien trouvé à restreindre ici dans les instructions."
-
-msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
+msgid "The dashboard changed since this proposal. Ask Oscar to propose the change again from its current version."
 msgstr ""
 
 #, fuzzy
@@ -7969,9 +7939,8 @@ msgstr "Utiliser la valeur par défaut intégrée"
 msgid "use the department's"
 msgstr "utiliser celui du département"
 
-#, fuzzy
-msgid "Use this model for the Copilot"
-msgstr "Utiliser le modèle pour Copilot"
+msgid "Use this model for Oscar"
+msgstr "Utiliser le modèle pour Oscar"
 
 #, fuzzy
 msgid "Use your authenticator app, or a backup code."
@@ -8434,17 +8403,12 @@ msgstr "Vous ne pouvez pas modifier cet agent. Demandez à un administrateur ou 
 msgid "you define these"
 msgstr "vous les définissez"
 
-#, fuzzy
-msgid "You don't have access to Copilot chat."
-msgstr "Vous n'avez pas accès au chat Copilot."
+msgid "You don't have access to chat with Oscar."
+msgstr "Vous n'avez pas accès au chat avec Oscar."
 
 #, fuzzy
 msgid "You don't have permission to view this content."
 msgstr "Vous n'avez pas l'autorisation de voir ce contenu."
-
-#, fuzzy
-msgid "You have no access to this dashboard"
-msgstr "Vous n'avez pas accès au chat Copilot."
 
 #, fuzzy
 msgid "You hold no seat in any department."
@@ -8601,3 +8565,10 @@ msgstr "Vos postes"
 #, fuzzy
 msgid "Your work is next door"
 msgstr "Votre travail est à côté"
+
+
+msgid "Oscar returned no answer. Try again or rephrase."
+msgstr "Oscar n'a renvoyé aucune réponse. Réessayez ou reformulez."
+
+msgid "You have no access to this dashboard"
+msgstr "Vous n'avez pas accès à ce tableau de bord"

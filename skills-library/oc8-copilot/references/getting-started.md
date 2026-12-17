@@ -79,6 +79,6 @@ and needs each click spelled out.
 If the user gets a 401/403 at this step, the most common causes are: the
 key was copied with a trailing space/newline, the URL is missing the
 `/mcp/external` path (pointing at the oc8 app itself instead of the
-gateway), or the member who created the key doesn't have the Copilot
+gateway), or the member who created the key doesn't have Oscar
 permission for what's being attempted -- check the key and role in the oc8
 UI before assuming the gateway itself is broken.

@@ -325,7 +325,7 @@ async def test_agent_stage_fails_readably_when_its_agent_is_the_assistant(
 
     run = await _reload(app_session, run)
     assert stage_state(run, "rate")["status"] == "failed"
-    assert stage_state(run, "rate")["error"] == "The assistant cannot run as a flow stage"
+    assert stage_state(run, "rate")["error"] == "Oscar cannot run as a flow stage"
 
 
 async def test_agent_stage_fails_when_starter_lost_reach(

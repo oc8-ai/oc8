@@ -551,7 +551,7 @@ async def feedback_counts(
     counts. Counts only, never a note.
 
     Same gate and filters as `GET /kpis`, and the same rows as its
-    `groupBy=agent` breakdown, plus the tenant Assistant (Copilot): its
+    `groupBy=agent` breakdown, plus Oscar (the tenant Assistant): its
     department is of kind `assistant`, and it is the main chat agent, so its
     answers' ratings count too (`isAssistant` marks its rows).
     `statistics:view` is tenant-wide only (no seat narrows it), and an agent
@@ -561,7 +561,7 @@ async def feedback_counts(
     whose agent cannot be resolved at all is left out (fail closed: it may
     have been a personal agent's). An `agentId`/`departmentId` that names no
     standard or assistant agent/department of the tenant is a 404 -- naming
-    the Copilot or its department is valid.
+    Oscar or his department is valid.
 
     The period bounds the rating's own time, and "latest" is the latest
     within the period: a vote changed after `dateTo` still counts as it stood

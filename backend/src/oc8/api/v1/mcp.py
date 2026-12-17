@@ -897,7 +897,7 @@ async def update_http_tools(
     longer has this connection: the rows alone would revert on the next enable.
 
     Locks, in this order: the capa row (the one mutex for all of a plugin's
-    connections, and the order the Copilot's apply of an enable or setup
+    connections, and the order Oscar's apply of an enable or setup
     takes: capa, then its rows), then only this plugin connection's rows,
     by id. An unstamped row has no capa and is locked alone. So an install of
     a new version, an enable or another edit of the same plugin waits instead

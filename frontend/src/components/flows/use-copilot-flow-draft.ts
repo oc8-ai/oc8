@@ -133,36 +133,30 @@ export function useCopilotFlowDraft({
   let notice: string | null = null;
   if (mismatch) {
     notice = t(
-      "This Copilot draft is for another flow, so it was not opened.",
-      "Dieser Copilot-Entwurf gehört zu einem anderen Flow und wurde nicht geöffnet.",
+      "This Oscar draft is for another flow, so it was not opened.",
+      "Dieser Oscar-Entwurf gehört zu einem anderen Flow und wurde nicht geöffnet.",
     );
   } else if (renamedFrom !== null) {
     notice = t(
-      `The Copilot draft named this flow "${renamedFrom}"; it keeps its id "${pinnedId}".`,
-      `Der Copilot-Entwurf nannte diesen Flow „${renamedFrom}“; er behält seine ID „${pinnedId}“.`,
+      `The Oscar draft named this flow "${renamedFrom}"; it keeps its id "${pinnedId}".`,
+      `Der Oscar-Entwurf nannte diesen Flow „${renamedFrom}“; er behält seine ID „${pinnedId}“.`,
     );
   } else if (unreadable) {
-    notice = t(
-      "The Copilot draft could not be opened.",
-      "Der Copilot-Entwurf ließ sich nicht öffnen.",
-    );
+    notice = t("The Oscar draft could not be opened.", "Der Oscar-Entwurf ließ sich nicht öffnen.");
   } else if (query.error) {
     const status = query.error instanceof ApiError ? query.error.status : 0;
     notice =
       status === 404 || status === 410
         ? t(
-            "This Copilot draft is gone or expired.",
-            "Diesen Copilot-Entwurf gibt es nicht mehr, oder er ist abgelaufen.",
+            "This Oscar draft is gone or expired.",
+            "Diesen Oscar-Entwurf gibt es nicht mehr, oder er ist abgelaufen.",
           )
         : status === 403
           ? t(
-              "You have no access to this Copilot draft.",
-              "Du hast keinen Zugriff auf diesen Copilot-Entwurf.",
+              "You have no access to this Oscar draft.",
+              "Du hast keinen Zugriff auf diesen Oscar-Entwurf.",
             )
-          : t(
-              "The Copilot draft could not be opened.",
-              "Der Copilot-Entwurf ließ sich nicht öffnen.",
-            );
+          : t("The Oscar draft could not be opened.", "Der Oscar-Entwurf ließ sich nicht öffnen.");
   }
   return { pending: !!id && query.isPending, incoming, notice };
 }

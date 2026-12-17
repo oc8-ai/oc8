@@ -368,10 +368,10 @@ async def test_a_question_asked_in_a_chat_goes_to_that_chats_member_alone_and_li
     # The asker, with no seat to decide anything, is told -- and only them:
     # their chat's question never reaches the department's approvers or admins.
     assert [mid for mid, _ in pushes] == [w.seatless]
-    assert pushes[0][1]["url"] == f"/copilot?session={session_id}"
+    assert pushes[0][1]["url"] == f"/oscar?session={session_id}"
     rows = await _rows(app_session, w, "clarification.created")
     assert [(r.member_id, r.subject_id, r.link) for r in rows] == [
-        (w.seatless, clar_id, f"/copilot?session={session_id}")
+        (w.seatless, clar_id, f"/oscar?session={session_id}")
     ]
     # The chat's own door carries the question; no generic messenger line.
     assert told == []

@@ -189,7 +189,7 @@ describe("a Copilot flow draft in the editor", () => {
     expect(await screen.findByTestId("graph-stage-legal")).toBeTruthy();
     // The stages the flow had keep their saved place.
     expect(position("finance")).toMatch(/translate\(640px, ?320px\)/);
-    expect(screen.queryByText(/Copilot draft was made on version/)).toBeNull();
+    expect(screen.queryByText(/Oscar draft was made on version/)).toBeNull();
     await waitFor(() => expect(lastBlocker().disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(screen.queryByTestId("graph-stage-legal")).toBeNull());
@@ -213,7 +213,7 @@ describe("a Copilot flow draft in the editor", () => {
     expect(await screen.findByTestId("graph-stage-legal")).toBeTruthy();
     expect(
       screen.getByText(
-        "This Copilot draft was made on version 0.9.0; the flow is now at version 1.0.0. Publishing it replaces what changed since.",
+        "This Oscar draft was made on version 0.9.0; the flow is now at version 1.0.0. Publishing it replaces what changed since.",
       ),
     ).toBeTruthy();
   });
@@ -238,16 +238,16 @@ describe("a Copilot flow draft in the editor", () => {
       const { EditFlowPage } = await import("./flows.$flowId.edit");
       render(<EditFlowPage flowId="f1" draftId="d2" />, { wrapper });
       const prompt = await screen.findByRole("region", {
-        name: "Copilot draft or your unsaved changes?",
+        name: "Oscar draft or your unsaved changes?",
       });
       expect(screen.queryByText("Restore unsaved changes?")).toBeNull();
       expect(screen.queryByTestId("graph-stage-legal")).toBeNull();
       await new Promise((r) => setTimeout(r, LOCAL_DRAFT_DELAY_MS + 200));
       expect(localStorage.getItem(key)).toContain("kept.event");
-      fireEvent.click(within(prompt).getByRole("button", { name: "Copilot draft" }));
+      fireEvent.click(within(prompt).getByRole("button", { name: "Oscar draft" }));
       expect(await screen.findByTestId("graph-stage-legal")).toBeTruthy();
       expect(
-        screen.queryByRole("region", { name: "Copilot draft or your unsaved changes?" }),
+        screen.queryByRole("region", { name: "Oscar draft or your unsaved changes?" }),
       ).toBeNull();
       await waitFor(() => expect(localStorage.getItem(key)).toContain("legal"));
     });
@@ -256,12 +256,12 @@ describe("a Copilot flow draft in the editor", () => {
       const { EditFlowPage } = await import("./flows.$flowId.edit");
       render(<EditFlowPage flowId="f1" draftId="d2" />, { wrapper });
       const prompt = await screen.findByRole("region", {
-        name: "Copilot draft or your unsaved changes?",
+        name: "Oscar draft or your unsaved changes?",
       });
       fireEvent.click(within(prompt).getByRole("button", { name: "My unsaved changes" }));
       await waitFor(() =>
         expect(
-          screen.queryByRole("region", { name: "Copilot draft or your unsaved changes?" }),
+          screen.queryByRole("region", { name: "Oscar draft or your unsaved changes?" }),
         ).toBeNull(),
       );
       expect(screen.queryByTestId("graph-stage-legal")).toBeNull();
@@ -277,7 +277,7 @@ describe("a Copilot flow draft in the editor", () => {
     drafts.d3 = error;
     const { EditFlowPage } = await import("./flows.$flowId.edit");
     render(<EditFlowPage flowId="f1" draftId="d3" />, { wrapper });
-    expect(await screen.findByText("This Copilot draft is gone or expired.")).toBeTruthy();
+    expect(await screen.findByText("This Oscar draft is gone or expired.")).toBeTruthy();
     expect(await screen.findByTestId("graph-stage-finance")).toBeTruthy();
     expect(lastBlocker().disabled).toBe(true);
     await waitFor(() => expect(navigate).toHaveBeenCalled());
@@ -287,7 +287,7 @@ describe("a Copilot flow draft in the editor", () => {
     drafts.d3 = new ApiError("flow draft expired", 410);
     const { NewFlowPage } = await import("./flows.new");
     render(<NewFlowPage draftId="d3" />, { wrapper });
-    expect(await screen.findByText("This Copilot draft is gone or expired.")).toBeTruthy();
+    expect(await screen.findByText("This Oscar draft is gone or expired.")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Add stage: Agent" })).toBeTruthy();
     expect(screen.queryByTestId(/^graph-stage-/)).toBeNull();
   });
@@ -296,7 +296,7 @@ describe("a Copilot flow draft in the editor", () => {
     drafts.d4 = new ApiError("forbidden", 403);
     const { NewFlowPage } = await import("./flows.new");
     render(<NewFlowPage draftId="d4" />, { wrapper });
-    expect(await screen.findByText("You have no access to this Copilot draft.")).toBeTruthy();
+    expect(await screen.findByText("You have no access to this Oscar draft.")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Add stage: Agent" })).toBeTruthy();
   });
 
@@ -308,7 +308,7 @@ describe("a Copilot flow draft in the editor", () => {
     drafts.d6 = answer;
     const { NewFlowPage } = await import("./flows.new");
     render(<NewFlowPage draftId="d6" />, { wrapper });
-    expect(await screen.findByText("The Copilot draft could not be opened.")).toBeTruthy();
+    expect(await screen.findByText("The Oscar draft could not be opened.")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Add stage: Agent" })).toBeTruthy();
     expect(screen.queryByTestId(/^graph-stage-/)).toBeNull();
     expect(lastBlocker().disabled).toBe(true);
@@ -339,7 +339,7 @@ describe("a Copilot flow draft in the editor", () => {
       const { NewFlowPage } = await import("./flows.new");
       render(<NewFlowPage draftId="d9" />, { wrapper });
       expect(await screen.findByTestId("graph-stage-price")).toBeTruthy();
-      expect(screen.queryByText("The Copilot draft could not be opened.")).toBeNull();
+      expect(screen.queryByText("The Oscar draft could not be opened.")).toBeNull();
       await waitFor(() => expect(lastBlocker().disabled).toBe(false));
     });
   });
@@ -379,7 +379,7 @@ describe("a Copilot flow draft in the editor", () => {
     expect(position("intake")).toMatch(/translate\(-?\d+(\.\d+)?px, ?-?\d+(\.\d+)?px\)/);
     expect(position("review")).toMatch(/translate\(-?\d+(\.\d+)?px, ?-?\d+(\.\d+)?px\)/);
     expect(position("intake")).not.toBe(position("review"));
-    expect(screen.queryByText("The Copilot draft could not be opened.")).toBeNull();
+    expect(screen.queryByText("The Oscar draft could not be opened.")).toBeNull();
   });
 
   it("keeps the edited flow's id when the draft names another", async () => {
@@ -399,7 +399,7 @@ describe("a Copilot flow draft in the editor", () => {
     render(<EditFlowPage flowId="f1" draftId="d8" />, { wrapper });
     await screen.findByTestId("graph-stage-legal");
     expect(
-      screen.getByText('The Copilot draft named this flow "renamed"; it keeps its id "offer".'),
+      screen.getByText('The Oscar draft named this flow "renamed"; it keeps its id "offer".'),
     ).toBeTruthy();
     const publish = screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
     await waitFor(() => expect(publish.disabled).toBe(false));
@@ -414,7 +414,7 @@ describe("a Copilot flow draft in the editor", () => {
     const { EditFlowPage } = await import("./flows.$flowId.edit");
     render(<EditFlowPage flowId="f1" draftId="d5" />, { wrapper });
     expect(
-      await screen.findByText("This Copilot draft is for another flow, so it was not opened."),
+      await screen.findByText("This Oscar draft is for another flow, so it was not opened."),
     ).toBeTruthy();
     expect(await screen.findByTestId("graph-stage-finance")).toBeTruthy();
     expect(screen.queryByTestId("graph-stage-legal")).toBeNull();
@@ -425,7 +425,7 @@ describe("a Copilot flow draft in the editor", () => {
     const { NewFlowPage } = await import("./flows.new");
     render(<NewFlowPage draftId="d5" />, { wrapper });
     expect(
-      await screen.findByText("This Copilot draft is for another flow, so it was not opened."),
+      await screen.findByText("This Oscar draft is for another flow, so it was not opened."),
     ).toBeTruthy();
     expect(screen.queryByTestId("graph-stage-legal")).toBeNull();
   });
@@ -474,7 +474,7 @@ describe("a Copilot flow draft in the editor", () => {
     await screen.findByTestId("graph-stage-review");
     expect(
       screen.getByText(
-        "Publishing creates 1 trigger from the Copilot, switched off: Morgens. Switch it on under Starts afterwards.",
+        "Publishing creates 1 trigger from Oscar, switched off: Morgens. Switch it on under Starts afterwards.",
       ),
     ).toBeTruthy();
     const publish = screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;

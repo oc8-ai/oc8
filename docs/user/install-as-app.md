@@ -1,7 +1,7 @@
 # Install oc8 as an app
 
 oc8 is a web app you can install on your phone or computer. The installed app
-opens in its own window without browser chrome, starts on the **Copilot**, and
+opens in its own window without browser chrome, starts on **Oscar**, and
 is the only way to get **push notifications** on an iPhone.
 
 ## iPhone and iPad
@@ -71,24 +71,24 @@ messenger, for example Telegram).
 ## What the phone layout offers
 
 - **A calm header:** one line with the menu button, the page title and a
-  single bell. On the Copilot it shows the Copilot's face and name and a
+  single bell. On Oscar it shows Oscar's face and name and a
   **New chat** button.
 - **Settings in the drawer:** theme, language, your profile and sign-out sit
   at the bottom of the navigation drawer.
-- **A greeting:** an empty Copilot chat greets you with a line that fits the
+- **A greeting:** an empty Oscar chat greets you with a line that fits the
   time of day.
-- **Bottom tab bar:** Copilot, Approvals and Runs. The Approvals tab shows how
+- **Bottom tab bar:** Oscar, Approvals and Runs. The Approvals tab shows how
   many approvals and questions are waiting for you. The bar steps aside while
   the keyboard is open, so the message box sits right on it.
 - **Navigation drawer:** the menu button in the header opens all other pages.
-- **Copilot:** a full-screen chat with the message box above the keyboard.
+- **Oscar:** a full-screen chat with the message box above the keyboard.
   Your chat list opens in a sheet. The message box is one calm line until you
   tap it; then the plus, model, effort and **Web** controls appear. **Web** is
   on by default, and your last choice is remembered in this browser.
 - **Approvals:** a full-screen page (`/approvals`) to approve or reject on the
   go.
 - **Runs:** opening a run on the Activity page shows it full screen.
-- **Start page:** the installed app starts on the Copilot.
+- **Start page:** the installed app starts on Oscar.
 
 See also [Governance and approvals](governance-and-approvals.md) and the
-[Copilot](ui/copilot.md).
+[Oscar](ui/oscar.md).

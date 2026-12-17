@@ -33,9 +33,9 @@ from oc8.notifications.service import Localized, NotificationKind, notify
 LEARNED_NOTIFY_WINDOW = 600
 
 #: Where the Copilot's lessons live: the person's own notes, in the work
-#: panel's Notes tab (`routes/copilot.tsx`, search `work`). The agent's
+#: panel's Notes tab (`routes/oscar.tsx`, search `work`). The agent's
 #: memory tab hides member notes and is closed to people who may not edit it.
-COPILOT_NOTES_LINK = "/copilot?work=notes"
+COPILOT_NOTES_LINK = "/oscar?work=notes"
 
 
 def lesson_link(agent: m.Agent) -> str:
@@ -157,8 +157,8 @@ async def _tell(
     # (the Copilot's: the person's notes) the link opens.
     body: Localized = (
         (
-            "Open your notes in the Copilot's work panel to see it.",
-            "Öffne deine Notizen im Arbeitsbereich des Copilots, um sie anzusehen.",
+            "Open your notes in Oscar's work panel to see it.",
+            "Öffne deine Notizen im Arbeitsbereich von Oscar, um sie anzusehen.",
         )
         if agent.is_tenant_assistant
         else (

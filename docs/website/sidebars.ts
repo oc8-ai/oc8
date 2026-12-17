@@ -50,7 +50,7 @@ const sidebars: SidebarsConfig = {
         },
         'user/ui/welcome',
         'user/ui/profile',
-        'user/ui/copilot',
+        'user/ui/oscar',
       ],
     },
     {

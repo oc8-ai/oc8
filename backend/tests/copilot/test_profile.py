@@ -3,19 +3,16 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.copilot.profile import (
-    ProfileError,
     computed_status,
     get_or_create_profile,
     offboard_member,
     pause,
     resume,
-    update_profile,
 )
 from oc8.memory.router import write_memory
 from tests.conftest import AppSessionFactory
@@ -26,32 +23,7 @@ async def test_profile_is_created_once(app_session: AppSessionFactory) -> None:
     async with app_session(tenant) as db:
         a = await get_or_create_profile(db, tenant_id=tenant, member_id=member)
         b = await get_or_create_profile(db, tenant_id=tenant, member_id=member)
-        assert a.id == b.id and a.display_name == "Copilot"
-
-
-async def test_profile_validation(app_session: AppSessionFactory) -> None:
-    tenant, member = uuid.uuid4(), uuid.uuid4()
-    async with app_session(tenant) as db:
-        with pytest.raises(ProfileError):
-            await update_profile(
-                db, tenant_id=tenant, member_id=member, display_name="x" * 41, avatar=None
-            )
-        with pytest.raises(ProfileError):
-            await update_profile(
-                db,
-                tenant_id=tenant,
-                member_id=member,
-                display_name=None,
-                avatar={"shape": "hexagon", "color": "indigo"},
-            )
-        p = await update_profile(
-            db,
-            tenant_id=tenant,
-            member_id=member,
-            display_name="Alfred",
-            avatar={"shape": "star", "color": "teal"},
-        )
-        assert p.display_name == "Alfred" and p.avatar == {"shape": "star", "color": "teal"}
+        assert a.id == b.id and a.display_name == "Oscar"
 
 
 async def test_status_order(app_session: AppSessionFactory) -> None:

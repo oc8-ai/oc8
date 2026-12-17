@@ -261,7 +261,7 @@ async def _seed_copilot(
         copilot = m.Agent(
             tenant_id=tenant,
             department_id=dept.id,
-            name="oc8 Assistant",
+            name="Oscar",
             is_tenant_assistant=True,
         )
         db.add(copilot)
@@ -305,7 +305,7 @@ async def test_a_rating_on_a_copilot_answer_is_counted_under_the_copilot_and_its
     assert copilot_rows == [
         {
             "agentId": str(copilot),
-            "agentName": "oc8 Assistant",
+            "agentName": "Oscar",
             "isAssistant": True,
             "model": "copilot-model",
             "up": 1,
@@ -313,7 +313,7 @@ async def test_a_rating_on_a_copilot_answer_is_counted_under_the_copilot_and_its
         },
         {
             "agentId": str(copilot),
-            "agentName": "oc8 Assistant",
+            "agentName": "Oscar",
             "isAssistant": True,
             "model": "other",
             "up": 0,
@@ -321,7 +321,7 @@ async def test_a_rating_on_a_copilot_answer_is_counted_under_the_copilot_and_its
         },
     ]
     # The personal agent Pia is still left out; standard agents are not assistants.
-    assert {r["agentName"] for r in body} == {"Ada", "Bo", "oc8 Assistant"}
+    assert {r["agentName"] for r in body} == {"Ada", "Bo", "Oscar"}
     assert all(r["isAssistant"] is False for r in body if r["agentId"] in {str(ada), str(bo)})
 
 

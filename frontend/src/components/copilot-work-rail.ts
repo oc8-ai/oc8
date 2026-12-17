@@ -37,7 +37,7 @@ function writeChoice(memberId: string, choice: WorkRailChoice): void {
  * Once the member opens or closes it by hand, that choice wins, for good
  * (per member, in localStorage): new work never reopens a rail they closed.
  */
-/** The work panel's tabs, as `/copilot?work=<tab>` names them. */
+/** The work panel's tabs, as `/oscar?work=<tab>` names them. */
 export const WORK_PANEL_TABS = ["activity", "scheduled", "waiting", "notes", "skills"] as const;
 export type WorkPanelTab = (typeof WORK_PANEL_TABS)[number];
 

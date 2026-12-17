@@ -17,6 +17,7 @@ import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as PluginsRouteImport } from './routes/plugins'
+import { Route as OscarRouteImport } from './routes/oscar'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as MembersRouteImport } from './routes/members'
 import { Route as LoginRouteImport } from './routes/login'
@@ -88,6 +89,11 @@ const ProfileRoute = ProfileRouteImport.update({
 const PluginsRoute = PluginsRouteImport.update({
   id: '/plugins',
   path: '/plugins',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OscarRoute = OscarRouteImport.update({
+  id: '/oscar',
+  path: '/oscar',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ModelsRoute = ModelsRouteImport.update({
@@ -275,6 +281,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/members': typeof MembersRouteWithChildren
   '/models': typeof ModelsRoute
+  '/oscar': typeof OscarRoute
   '/plugins': typeof PluginsRoute
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -313,6 +320,7 @@ export interface FileRoutesByTo {
   '/knowledge': typeof KnowledgeRoute
   '/login': typeof LoginRoute
   '/models': typeof ModelsRoute
+  '/oscar': typeof OscarRoute
   '/plugins': typeof PluginsRoute
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -356,6 +364,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/members': typeof MembersRouteWithChildren
   '/models': typeof ModelsRoute
+  '/oscar': typeof OscarRoute
   '/plugins': typeof PluginsRoute
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -400,6 +409,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/members'
     | '/models'
+    | '/oscar'
     | '/plugins'
     | '/profile'
     | '/reset-password'
@@ -438,6 +448,7 @@ export interface FileRouteTypes {
     | '/knowledge'
     | '/login'
     | '/models'
+    | '/oscar'
     | '/plugins'
     | '/profile'
     | '/reset-password'
@@ -480,6 +491,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/members'
     | '/models'
+    | '/oscar'
     | '/plugins'
     | '/profile'
     | '/reset-password'
@@ -523,6 +535,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   MembersRoute: typeof MembersRouteWithChildren
   ModelsRoute: typeof ModelsRoute
+  OscarRoute: typeof OscarRoute
   PluginsRoute: typeof PluginsRoute
   ProfileRoute: typeof ProfileRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
@@ -590,6 +603,13 @@ declare module '@tanstack/react-router' {
       path: '/plugins'
       fullPath: '/plugins'
       preLoaderRoute: typeof PluginsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oscar': {
+      id: '/oscar'
+      path: '/oscar'
+      fullPath: '/oscar'
+      preLoaderRoute: typeof OscarRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/models': {
@@ -896,6 +916,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   MembersRoute: MembersRouteWithChildren,
   ModelsRoute: ModelsRoute,
+  OscarRoute: OscarRoute,
   PluginsRoute: PluginsRoute,
   ProfileRoute: ProfileRoute,
   ResetPasswordRoute: ResetPasswordRoute,

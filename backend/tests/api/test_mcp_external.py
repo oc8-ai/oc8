@@ -1225,8 +1225,8 @@ async def test_review_proposal_does_not_find_a_builder_proposal(
 @pytest.mark.parametrize(
     ("tool", "refusal"),
     [
-        ("copilot_apply_proposal", "copilot proposal cannot be applied"),
-        ("copilot_reject_proposal", "copilot proposal cannot be rejected"),
+        ("copilot_apply_proposal", "proposal from Oscar cannot be applied"),
+        ("copilot_reject_proposal", "proposal from Oscar cannot be rejected"),
     ],
 )
 async def test_apply_and_reject_proposal_refuse_a_builder_proposal(

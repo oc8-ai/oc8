@@ -163,7 +163,7 @@ connection, in the hire wizard or on its page, oc8 proposes exactly that:
 a rule set to **Nie** for each calendar and contact action other than
 free/busy, worded "Damit er Fremden keine Termin- oder Kontaktdaten
 verrät". They hold at once; keep them with **Übernehmen** or delete the
-ones you do not want. The Copilot adds them too when it sets
+ones you do not want. Oscar adds them too when it sets
 **Selbstständig**. On servers
 that share availability, free/busy may include colleagues' busy times (the
 times only, no details).
