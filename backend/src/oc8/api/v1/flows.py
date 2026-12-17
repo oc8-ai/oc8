@@ -1076,8 +1076,7 @@ async def archive_flow(
     Each open run is judged by its OWN version's department, as its cancel
     would be: after a move an older run may belong to the old department.
     One the caller may not manage refuses the whole archive before anything
-    changes -- 403 `open_runs_in_other_department` where they see that
-    department, 404 where they do not."""
+    changes, with 403 `open_runs_in_other_department`."""
     principal = actor.principal
     flow = await db.get(m.Flow, flow_id)
     if flow is None:
@@ -1116,13 +1115,12 @@ def _authorize_open_runs(
     authority: Authority, actor: HumanActor, owners: dict[uuid.UUID, uuid.UUID | None]
 ) -> None:
     """May `actor` cancel every one of these open runs (by their own
-    departments, `_run_owners`)? 404 if one's department is not even
-    visible to them, like `cancel_run` on it; otherwise 403."""
+    departments, `_run_owners`)? 403 `open_runs_in_other_department` if not."""
     refused = [o for o in owners.values() if not may_manage_flow(authority, actor.scope, o)]
     if not refused:
         return
-    if any(not may_view_flow(authority, actor.scope, o) for o in refused):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, _RUN_NOT_FOUND)
+    # 403 even where that department is not visible: the flow is, and a 404
+    # would claim it is missing.
     raise HTTPException(
         status.HTTP_403_FORBIDDEN,
         {

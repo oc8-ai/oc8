@@ -540,19 +540,19 @@ async def _moved_to_vertrieb_with_an_open_einkauf_run(
     return flow_id
 
 
-@pytest.mark.parametrize(("who", "expected"), [("mia", 403), ("veit", 404)])
+@pytest.mark.parametrize(("who", "expected"), [("mia", 403), ("veit", 403)])
 async def test_archive_refuses_open_runs_owned_by_a_department_the_caller_does_not_manage(
     app_session: AppSessionFactory, client: AsyncClient, who: str, expected: int
 ) -> None:
     """Archiving cancels the open runs, and a run's `D` is its own version's:
     managing the flow's new department is not enough to cancel a run the old
-    one owns. Mia sees Einkauf (403), Veit does not (404). Nothing changes."""
+    one owns. Mia sees Einkauf, Veit does not: both 403, since the flow
+    itself is visible to them. Nothing changes."""
     world = await _world(app_session)
     flow_id = await _moved_to_vertrieb_with_an_open_einkauf_run(app_session, world)
     r = await client.post(f"/api/v1/flows/{flow_id}/archive", headers=getattr(world, who)())
     assert r.status_code == expected, r.text
-    if expected == 403:
-        assert r.json()["detail"]["error"] == "open_runs_in_other_department"
+    assert r.json()["detail"]["error"] == "open_runs_in_other_department"
     async with app_session(world.tenant) as db:
         flow = await db.get(m.Flow, flow_id)
         assert flow is not None and flow.archived_at is None
