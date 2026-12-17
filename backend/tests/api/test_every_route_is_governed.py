@@ -314,10 +314,11 @@ _CHAT_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/copilot/builder/{}/apply"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/request"): "agent:view",
     # A Copilot solution's card and the flow draft it leaves for the editor:
-    # owner-only in the route; the draft also needs the right to edit flows.
+    # owner-only in the route; the draft also needs the right to manage the
+    # flow it would publish (`require_flow_write`, then its departments).
     ("GET", "/api/v1/copilot/solutions/{}"): "copilot:use",
     ("POST", "/api/v1/copilot/solutions/{}/apply"): "copilot:use",
-    ("GET", "/api/v1/copilot/flow-drafts/{}"): "flow:manage",
+    ("GET", "/api/v1/copilot/flow-drafts/{}"): "copilot:use",
     # A member decides, restores and edits their own Copilot notes (owner-
     # only in the route: another member's note is 404).
     ("POST", "/api/v1/copilot/notes/{}/accept"): "agent:view",
@@ -462,6 +463,8 @@ _FLOW_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # The Starts form's event catalogue and setting choices, flow-scoped.
         ("GET", "/api/v1/flows/{}/trigger-events"),
         ("GET", "/api/v1/flows/{}/trigger-listeners/{}/trigger-events/{}/{}/options/{}"),
+        # A Copilot flow draft, for whoever may publish it in its departments.
+        ("GET", "/api/v1/copilot/flow-drafts/{}"),
     }
 )
 

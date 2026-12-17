@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import select
@@ -16,8 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.authz.authority import Authority
 from oc8.authz.permissions import FLOW, MANAGE, RUN_START, TRIGGER, VIEW, perm, role_kind
+from oc8.authz.scope import DepartmentScope
 from oc8.automation.catalogue import AutomationEventDescriptor
-from oc8.copilot.solution_triggers import create_draft_triggers, missing_permissions
+from oc8.copilot.solution_triggers import (
+    create_draft_triggers,
+    missing_permissions,
+    spec_department,
+)
 from oc8.copilot.solutions import flow_draft
 from tests.conftest import AppSessionFactory
 from tests.copilot.builder_helpers import BuilderOffice, builder_office
@@ -79,6 +84,8 @@ async def _published_flow(db: AsyncSession, office: BuilderOffice, spec: dict[st
         semver=spec["version"],
         spec=spec,
         artifact_hash=b"\x00" * 32,
+        # As publishing records it: the spec's owning department.
+        department_id=spec_department(spec),
     )
     db.add(version)
     await db.flush()
@@ -252,12 +259,24 @@ async def test_a_token_only_creator_cannot_have_triggers(app_session: AppSession
 
 
 def test_triggers_need_trigger_and_flow_manage_tenant_wide() -> None:
-    """As the trigger routes ask: both rights, tenant-wide. Only `org_admin`
-    holds them today, and neither may be delegated to a custom role."""
+    """As the trigger routes ask: both rights, tenant-wide -- or the flow
+    toggle in the flow's department (`test_solution_flow_departments`)."""
     held = frozenset({perm(FLOW, MANAGE), perm(FLOW, VIEW), RUN_START})
-    assert missing_permissions(_authority(held)) == "trigger:manage"
-    assert missing_permissions(_authority(frozenset())) == "trigger:manage, flow:manage"
-    assert missing_permissions(_authority(held | {perm(TRIGGER, MANAGE)})) is None
+    nowhere = cast(DepartmentScope, _NoSeats())
+    owner = [uuid.uuid4()]
+    assert missing_permissions(_authority(held), nowhere, owner) == "trigger:manage"
+    assert (
+        missing_permissions(_authority(frozenset()), nowhere, owner)
+        == "trigger:manage, flow:manage"
+    )
+    assert missing_permissions(_authority(held | {perm(TRIGGER, MANAGE)}), nowhere, owner) is None
+    assert missing_permissions(_authority(held | {perm(TRIGGER, MANAGE)}), nowhere, [None]) is None
+
+
+class _NoSeats:
+    """A scope with no flow seat: what `may_manage_flow_triggers` reads."""
+
+    flow_manage_departments: frozenset[uuid.UUID] = frozenset()
 
 
 def _authority(granted: frozenset[str]) -> Authority:

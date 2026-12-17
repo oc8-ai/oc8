@@ -15,6 +15,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import Principal, get_identity_provider
@@ -923,3 +924,82 @@ async def test_the_card_names_trigger_sources_only_to_who_may_see_them(
         assert [t["refusal"] for t in triggers] == [None, None, None]
         assert [t["source"] for t in triggers] == [None, None, None]
         assert [t["listener"] for t in triggers] == [None, None, None]
+
+
+async def test_a_flow_toggle_holder_opens_their_departments_draft_only(
+    app_session: AppSessionFactory,
+) -> None:
+    """The lead's seat in Buchhaltung carries the flow toggle: the card lets
+    them apply a Buchhaltung flow with a trigger, and the editor opens its
+    draft. Once the toggle moves to Entwicklung, the draft -- still owned by
+    Buchhaltung -- is refused (403), as publishing it would be."""
+    from oc8.agents.versioning import publish_version
+    from oc8.authz.permissions import RUN_START
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        lead = await db.get(m.OrgMember, office.lead.member_id)
+        assert lead is not None and lead.role_id is not None
+        db.add(m.RolePermission(tenant_id=tenant, role_id=lead.role_id, permission=RUN_START))
+        seat = (
+            await db.execute(
+                select(m.OrgMemberDepartment).where(
+                    m.OrgMemberDepartment.member_id == lead.id,
+                    m.OrgMemberDepartment.department_id == office.department_id,
+                )
+            )
+        ).scalar_one()
+        seat.flow_manage = True
+        rater = m.Agent(
+            tenant_id=tenant, department_id=office.department_id, name="Bewerter", status="idle"
+        )
+        db.add(rater)
+        await db.flush()
+        await publish_version(db, rater, origin="system")
+        payload = _payload(office)
+        flow = payload["flow"]
+        flow["spec"]["stages"][0]["agent"]["agent_id"] = str(rater.id)
+        flow["triggers"] = [{"kind": "cron", "name": "Morgens", "cronExpression": "0 7 * * 1-5"}]
+        proposal = await create_solution_proposal(
+            db,
+            principal=Principal(subject="lead", tenant_id=tenant, role="member"),
+            member=lead,
+            session_id=office.lead.session_id,
+            payload={"summary": "Angebote", "flow": flow},
+            now=dt.datetime.now(tz=dt.UTC),
+        )
+        pid = proposal.id
+    headers = _headers(tenant, "lead")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        card = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=headers)).json()
+        (part,) = card["parts"]
+        assert part["key"] == "flow" and part["allowed"] is True, part
+        assert [t.get("needs") for t in part["flowTriggers"]] == [None]
+        applied = await c.post(f"/api/v1/copilot/solutions/{pid}/apply", headers=headers, json={})
+        assert applied.status_code == 200, applied.text
+        draft = await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=headers)
+        assert draft.status_code == 200, draft.text
+
+        async with app_session(tenant) as db:
+            seat = (
+                await db.execute(
+                    select(m.OrgMemberDepartment).where(
+                        m.OrgMemberDepartment.member_id == office.lead.member_id
+                    )
+                )
+            ).scalar_one()
+            seat.flow_manage = False
+            db.add(
+                m.OrgMemberDepartment(
+                    tenant_id=tenant,
+                    member_id=office.lead.member_id,
+                    department_id=office.other_department_id,
+                    seat_role="dept_viewer",
+                    flow_manage=True,
+                )
+            )
+        refused = await c.get(f"/api/v1/copilot/flow-drafts/{pid}", headers=headers)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"]["error"] == "flow_department_forbidden"
