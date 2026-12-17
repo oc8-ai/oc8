@@ -302,3 +302,59 @@ async def test_an_all_departments_scope_sees_no_flow_without_flow_view(
     assert not may_view_flow(authority, scope, sales)
     assert not may_view_flow(authority, scope, None)
     assert viewable_flow_departments(authority, scope) == frozenset()
+
+
+# ------------------------------------------------------------------ flow:view is not delegatable
+
+
+async def test_flow_view_cannot_be_put_in_a_tenant_defined_role() -> None:
+    """A flow's sight comes from a seat in its department; a tenant-defined
+    role holding `flow:view` would be a tenant-wide box nothing narrows."""
+    from oc8.authz.permissions import (
+        DELEGATABLE_PERMISSIONS,
+        FLOW,
+        NOT_YET_DELEGATABLE,
+        VIEW,
+        perm,
+    )
+    from oc8.roles.service import RoleRefused, validated_permissions
+
+    flow_view = perm(FLOW, VIEW)
+    assert flow_view not in DELEGATABLE_PERMISSIONS
+    assert "seat in its department" in NOT_YET_DELEGATABLE[flow_view]
+    with pytest.raises(RoleRefused) as refused:
+        validated_permissions([flow_view])
+    assert refused.value.status_code == 422
+
+
+async def test_a_stored_custom_role_holding_flow_view_grants_no_flow(
+    app_session: AppSessionFactory,
+) -> None:
+    """A role saved while `flow:view` was delegatable keeps its row, inert at
+    resolve time (`authz.authority`): its holder sees no flow tenant-wide,
+    neither through the flow helpers nor the Copilot's `may_view_flows`."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.permissions import FLOW, VIEW, perm
+    from oc8.copilot.solutions import may_view_flows
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        einkauf = await _department(db, tenant, "Einkauf")
+        role = m.Role(tenant_id=tenant, name="Flow-Leser", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=tenant, role_id=role.id, permission=perm(FLOW, VIEW)))
+        member = m.OrgMember(
+            tenant_id=tenant, subject="bert", subject_uuid=subject_uuid_for("bert"), role_id=role.id
+        )
+        db.add(member)
+        await db.flush()
+        authority = await authority_for_member(db, member)
+        scope = await _scope(db, tenant, {}, subject="carl")
+    assert perm(FLOW, VIEW) not in authority.tenant_wide
+    assert not may_view_flows(authority)
+    assert not may_view_flow(authority, scope, einkauf)
+    assert not may_view_flow(authority, scope, None)
+    # A built-in role still sees every flow.
+    operator = _authority(role="operator")
+    assert may_view_flows(operator) and may_view_flow(operator, scope, None)

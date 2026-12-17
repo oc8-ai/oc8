@@ -15,7 +15,6 @@ import pytest
 from asgi_lifespan import LifespanManager
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete
 
 from oc8 import models as m
 from oc8.auth import Principal, get_identity_provider
@@ -504,15 +503,20 @@ async def test_an_edit_shows_its_flow_only_to_who_may_see_flows(
     app_session: AppSessionFactory,
 ) -> None:
     """The diff and staleness read the edited flow: a reader who lost
-    `flow:view` since proposing sees the stages, not the flow's own."""
+    `flow:view` since proposing sees the stages, not the flow's own. Held
+    through a built-in role: a tenant-defined role cannot carry it."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
         flow = await _published_flow(db, office, "1.0.0")
         lead = await db.get(m.OrgMember, office.lead.member_id)
         assert lead is not None and lead.role_id is not None
-        grant = m.RolePermission(tenant_id=tenant, role_id=lead.role_id, permission="flow:view")
-        db.add(grant)
+        own_role = lead.role_id
+        # The builder's rights and `flow:view`, both through code.
+        manager = m.Role(tenant_id=tenant, name="dept_manager", builtin=True, kind="human")
+        db.add(manager)
+        await db.flush()
+        lead.role_id = manager.id
         await db.flush()
         payload = _payload(office)
         payload["flow"]["flowId"] = str(flow.id)
@@ -533,11 +537,9 @@ async def test_an_edit_shows_its_flow_only_to_who_may_see_flows(
         assert flow_part["flowId"] == str(flow.id)
         assert flow_part["diff"] is not None
     async with app_session(tenant) as db:
-        await db.execute(
-            delete(m.RolePermission).where(
-                m.RolePermission.tenant_id == tenant, m.RolePermission.permission == "flow:view"
-            )
-        )
+        lead = await db.get(m.OrgMember, office.lead.member_id)
+        assert lead is not None
+        lead.role_id = own_role
     async with LifespanManager(app), _client(app) as c:
         body = (await c.get(f"/api/v1/copilot/solutions/{pid}", headers=lead_headers)).json()
     flow_part = next(p for p in body["parts"] if p["key"] == "flow")

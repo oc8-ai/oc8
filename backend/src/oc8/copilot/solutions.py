@@ -837,9 +837,11 @@ def agent_namer(
 
 
 def may_view_flows(authority: Authority) -> bool:
-    """`GET /flows`' own gate (`require_permission(flow:view)`): who may see
-    flows -- list them, read one, propose an edit of one, see its diff."""
-    return perm(FLOW, VIEW) in authority.tenant_wide
+    """Who may see EVERY flow -- list them, read one, propose an edit of one,
+    see its diff: `flow:view` held tenant-wide in the sense of
+    `tenant_wide_read` (the token floor or a built-in role), as
+    `authz.flow_access.may_view_flow` reads it."""
+    return tenant_wide_read(authority, perm(FLOW, VIEW))
 
 
 def change_permission(operation: Operation) -> str:
