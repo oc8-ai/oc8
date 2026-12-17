@@ -440,7 +440,7 @@ class ResponsibilityResolver(_Summarized):
         )
 
     def deep_link(self, obj: Any) -> str | None:
-        return "/copilot"
+        return "/oscar"
 
     async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
         if not self.admits(viewer):
@@ -524,7 +524,7 @@ class ChatSessionResolver(_Summarized):
         return text + "".join(lines)
 
     def deep_link(self, obj: Any) -> str | None:
-        return f"/copilot?session={obj.id}"
+        return f"/oscar?session={obj.id}"
 
     async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
         if not self.admits(viewer):

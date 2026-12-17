@@ -56,7 +56,7 @@ export function parsePin(raw: unknown): ParsedPin | null {
 }
 
 export function discussHref(kind: string, id: string): string {
-  return `/copilot?pin=${encodeURIComponent(`${kind}:${id}`)}`;
+  return `/oscar?pin=${encodeURIComponent(`${kind}:${id}`)}`;
 }
 
 export interface OpenedChat {

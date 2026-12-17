@@ -28,7 +28,7 @@ export function objectHref(kind: string, id: string): string | null {
     case "run":
       return `/activity?run=${safe}`;
     case "chat_session":
-      return `/copilot?session=${safe}`;
+      return `/oscar?session=${safe}`;
     case "skill":
       return "/skills";
     case "flow":

@@ -33,9 +33,9 @@ from oc8.notifications.service import Localized, NotificationKind, notify
 LEARNED_NOTIFY_WINDOW = 600
 
 #: Where the Copilot's lessons live: the person's own notes, in the work
-#: panel's Notes tab (`routes/copilot.tsx`, search `work`). The agent's
+#: panel's Notes tab (`routes/oscar.tsx`, search `work`). The agent's
 #: memory tab hides member notes and is closed to people who may not edit it.
-COPILOT_NOTES_LINK = "/copilot?work=notes"
+COPILOT_NOTES_LINK = "/oscar?work=notes"
 
 
 def lesson_link(agent: m.Agent) -> str:

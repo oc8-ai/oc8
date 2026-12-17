@@ -13,6 +13,10 @@ import { usePauseCopilot, useResumeCopilot, useCopilotProfile } from "@/lib/hook
 
 type MascotState = "idle" | "working" | "waiting" | "paused";
 
+/** The Copilot's name, the same for everyone: Oscar is a proper name, not a
+ *  setting, so a name the profile still carries from before is not shown. */
+export const OSCAR_NAME = "Oscar";
+
 /** The oc8 octopus is the Copilot's face; the state only changes motion/overlay. */
 export function CopilotAvatar({ state, size = 32 }: { state: MascotState; size?: number }) {
   return (
@@ -60,7 +64,6 @@ export function CopilotPersonaHeader({
 
   const status = profile?.status ?? "ready";
   const state = mascotState(status);
-  const name = profile?.displayName ?? "Copilot";
   const paused = profile?.pausedAt != null;
   const page = variant === "page";
 
@@ -68,7 +71,9 @@ export function CopilotPersonaHeader({
     <div className={cn("flex items-center gap-2.5", page && "gap-3")}>
       <CopilotAvatar state={state} size={page ? 40 : 32} />
       <div className="min-w-0 flex-1 leading-tight">
-        <div className={cn("truncate font-serif", page ? "text-lg" : "text-base")}>{name}</div>
+        <div className={cn("truncate font-serif", page ? "text-lg" : "text-base")}>
+          {OSCAR_NAME}
+        </div>
         <div className="text-[11px] text-muted-foreground">
           {statusLabel(t, status, profile?.activeCount ?? 0)}
         </div>
@@ -92,14 +97,18 @@ export function CopilotPersonaHeader({
               {paused ? t("Resume", "Fortsetzen") : t("Pause", "Pausieren")}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={onOpenProfile}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition hover:text-foreground"
-          >
-            <UserRound className="h-3.5 w-3.5" aria-hidden />
-            <span className="max-[399px]:sr-only">{t("Profile", "Profil")}</span>
-          </button>
+          {/* Only where a caller has a profile to open: the name and the
+              face are fixed, so there is nothing of Oscar's to edit. */}
+          {onOpenProfile && (
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition hover:text-foreground"
+            >
+              <UserRound className="h-3.5 w-3.5" aria-hidden />
+              <span className="max-[399px]:sr-only">{t("Profile", "Profil")}</span>
+            </button>
+          )}
         </>
       )}
       {children}

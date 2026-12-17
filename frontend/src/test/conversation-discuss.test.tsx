@@ -72,7 +72,7 @@ import {
   parsePin,
   useOpenPinnedChat,
 } from "@/components/conversation/open-pinned-chat";
-import { CopilotPage, Route } from "@/routes/copilot";
+import { CopilotPage, Route } from "@/routes/oscar";
 
 const UUID = "11111111-2222-3333-4444-555555555555";
 
@@ -92,7 +92,7 @@ describe("Discuss with Copilot", () => {
     render(<DiscussWithCopilot kind="approval" id="ap1" label="Refund 40 €" />, { wrapper });
     const link = screen.getByRole("link", { name: "Discuss with Copilot: Refund 40 €" });
     expect(link).toHaveAttribute("href", discussHref("approval", "ap1"));
-    expect(link.getAttribute("href")).toBe("/copilot?pin=approval%3Aap1");
+    expect(link.getAttribute("href")).toBe("/oscar?pin=approval%3Aap1");
   });
 
   it("is hidden without copilot:use", () => {
@@ -152,7 +152,7 @@ describe("parsePin", () => {
   });
 });
 
-describe("/copilot?pin=", () => {
+describe("/oscar?pin=", () => {
   const page = (pin: string | undefined, onPinHandled = vi.fn(), navKey = "k1") => (
     <StrictMode>
       <QueryClientProvider client={new QueryClient()}>
@@ -236,7 +236,7 @@ describe("/copilot?pin=", () => {
   });
 });
 
-describe("/copilot search validation", () => {
+describe("/oscar search validation", () => {
   const validate = (Route as unknown as { validateSearch: (s: Record<string, unknown>) => unknown })
     .validateSearch;
   it("keeps a pin of at most 4200 characters and drops a longer one", () => {

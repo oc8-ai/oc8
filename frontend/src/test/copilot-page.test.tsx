@@ -105,7 +105,7 @@ vi.mock("@/components/copilot-work-panel", () => ({
 
 import { CopilotPhoneHeaderContext } from "@/components/copilot-phone-header";
 import { leavesCopilotForHome } from "@/lib/mobile-shell";
-import { CopilotPage } from "@/routes/copilot";
+import { CopilotPage } from "@/routes/oscar";
 
 function wrap() {
   return render(
@@ -124,7 +124,7 @@ beforeEach(() => {
 });
 
 describe("CopilotPage", () => {
-  it("opens the Copilot's own session a /copilot?session= link names", () => {
+  it("opens the Copilot's own session an /oscar?session= link names", () => {
     m.sessions = [{ id: "s-7", agentId: "agent-1" }];
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -200,7 +200,9 @@ describe("CopilotPage", () => {
   it("desktop shows the persona header, the chat and the inline work panel", () => {
     m.workCount = 2;
     wrap();
-    expect(screen.getByText("Pip")).toBeInTheDocument();
+    // The profile still carries an old custom name: the header says Oscar.
+    expect(screen.getByText("Oscar")).toBeInTheDocument();
+    expect(screen.queryByText("Pip")).toBeNull();
     expect(screen.getByTestId("chat")).toBeInTheDocument();
     expect(screen.getByTestId("work-panel").closest("aside")).not.toBeNull();
   });
@@ -238,7 +240,7 @@ describe("CopilotPage", () => {
       const { slot } = inShell();
       expect(screen.queryByTestId("copilot-chat-header")).toBeNull();
       expect(slot.querySelector('nav[aria-label="Chats"]')).not.toBeNull();
-      expect(screen.queryByText("Pip")).toBeNull();
+      expect(screen.queryByText("Oscar")).toBeNull();
       expect(slot.querySelector('button[aria-label="More"]')).not.toBeNull();
     });
 

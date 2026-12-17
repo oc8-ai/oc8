@@ -20,7 +20,7 @@ const CHAT = [
   "lib/chat-suggestions.ts",
   "lib/run-state.ts",
   "lib/tool-labels.ts",
-  "routes/copilot.tsx",
+  "routes/oscar.tsx",
   "routes/activity.tsx",
   "components/copilot-dock.tsx",
   "components/dashboard/widgets/chat-widget.tsx",

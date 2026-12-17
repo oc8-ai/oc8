@@ -624,4 +624,4 @@ async def test_a_decision_on_a_chat_run_links_to_the_chat(
     await _drain()
     (row,) = await _rows(app_session, tenant)
     assert row.member_id == person.id
-    assert row.link == f"/copilot?session={session_id}"
+    assert row.link == f"/oscar?session={session_id}"

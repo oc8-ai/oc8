@@ -334,7 +334,7 @@ describe("AppShell tab bar on phones", () => {
     };
     vi.spyOn(window, "innerHeight", "get").mockReturnValue(844);
     Object.defineProperty(window, "visualViewport", { value: vv, configurable: true });
-    m.pathname = "/copilot";
+    m.pathname = "/oscar";
     renderShell();
     const room = "pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]";
     expect(screen.getByRole("main").parentElement).toHaveClass(room);
@@ -412,12 +412,12 @@ describe("AppShell header on phones", () => {
     expect(header().className).toContain("env(safe-area-inset-top");
   });
 
-  it("shows the menu, the Copilot with its octopus and New chat on /copilot", () => {
-    m.pathname = "/copilot";
+  it("shows the menu, the Copilot with its octopus and New chat on /oscar", () => {
+    m.pathname = "/oscar";
     renderShell();
     const h = within(header());
     expect(h.getByRole("button", { name: "Open menu" })).toBeInTheDocument();
-    expect(h.getByText("Copilot")).toBeInTheDocument();
+    expect(h.getByText("Oscar")).toBeInTheDocument();
     expect(
       header().querySelector('[data-avatar-state] img[src="/octopus_oc8.svg"]'),
     ).not.toBeNull();
@@ -444,7 +444,7 @@ describe("AppShell header on phones", () => {
         ? ({ count: 4 } as never)
         : ({ items: [] } as never),
     );
-    m.pathname = "/copilot";
+    m.pathname = "/oscar";
     renderShell();
     expect(screen.queryByTestId("notifications-sheet")).not.toBeInTheDocument();
     fireEvent.click(menuButton()!);

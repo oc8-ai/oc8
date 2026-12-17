@@ -100,7 +100,7 @@ export function MobileTabBar({
     >
       {showsCopilot && (
         <Link
-          to="/copilot"
+          to="/oscar"
           onClick={tapHaptic}
           aria-current={current("copilot")}
           className={cn(tabClass, tone("copilot"))}

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 const SRC = join(process.cwd(), "src");
 const SURFACES = [
-  "routes/copilot.tsx",
+  "routes/oscar.tsx",
   "components/copilot-dock.tsx",
   "components/dashboard/widgets/chat-widget.tsx",
   "components/conversation/live-timeline.tsx",

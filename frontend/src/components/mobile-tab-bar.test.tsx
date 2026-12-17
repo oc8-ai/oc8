@@ -59,8 +59,8 @@ function renderBar(
 
 describe("activeMobileTab", () => {
   it.each([
-    ["/copilot", "copilot"],
-    ["/copilot/abc", "copilot"],
+    ["/oscar", "copilot"],
+    ["/oscar/abc", "copilot"],
     ["/approvals", "approvals"],
     ["/approvals/x", "approvals"],
     ["/activity", "runs"],
@@ -87,7 +87,7 @@ describe("MobileTabBar", () => {
   it("shows the three tabs and no Menu tab", () => {
     renderBar(0);
     const bar = screen.getByRole("navigation");
-    expect(within(bar).getByRole("link", { name: "Copilot" })).toHaveAttribute("href", "/copilot");
+    expect(within(bar).getByRole("link", { name: "Copilot" })).toHaveAttribute("href", "/oscar");
     expect(within(bar).getByRole("link", { name: "Approvals" })).toHaveAttribute(
       "href",
       "/approvals",
@@ -157,7 +157,7 @@ describe("MobileTabBar", () => {
   });
 
   it("springs the icon of a tab that becomes current, not on first load", () => {
-    m.pathname = "/copilot";
+    m.pathname = "/oscar";
     const view = render(
       <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
         <MobileTabBar workCount={0} showsCopilot showsRuns />
@@ -196,7 +196,7 @@ describe("MobileTabBar", () => {
   it("buzzes on a press of a tab, not when the current tab changes by itself", () => {
     const vibrate = vi.fn(() => true);
     vi.stubGlobal("navigator", { vibrate });
-    m.pathname = "/copilot";
+    m.pathname = "/oscar";
     const view = render(
       <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
         <MobileTabBar workCount={0} showsCopilot showsRuns />
@@ -258,7 +258,7 @@ describe("MobileTabBar", () => {
 
 describe("MobileTabBar in German", () => {
   beforeEach(() => {
-    m.pathname = "/copilot";
+    m.pathname = "/oscar";
     setWidth(390);
     localStorage.setItem("oc8-lang", "de");
     vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));

@@ -6,7 +6,7 @@ export type MobileTab = "copilot" | "approvals" | "runs";
 
 /** The tab a path belongs to; `null` on every other page, where none is lit. */
 export function activeMobileTab(pathname: string): MobileTab | null {
-  if (pathname.startsWith("/copilot")) return "copilot";
+  if (pathname.startsWith("/oscar")) return "copilot";
   if (pathname.startsWith("/approvals")) return "approvals";
   if (pathname.startsWith("/activity")) return "runs";
   return null;

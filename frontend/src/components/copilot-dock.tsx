@@ -559,7 +559,7 @@ function CopilotDockPanel() {
               >
                 <ChevronDown className="h-4 w-4" />
               </button>
-              <Link to="/copilot" className="text-xs underline-offset-2 hover:underline">
+              <Link to="/oscar" className="text-xs underline-offset-2 hover:underline">
                 {de ? "Copilot öffnen" : "Open Copilot"}
               </Link>
             </CopilotPersonaHeader>
