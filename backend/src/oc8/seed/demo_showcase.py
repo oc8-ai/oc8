@@ -128,7 +128,7 @@ async def seed_showcase_capas(session: AsyncSession, *, tenant_id: uuid.UUID) ->
                 capa_id=version.capa_id,
                 granted_permissions=consent_required(version),
             )
-        except Exception as err:
+        except Exception as err:  # the showcase seed must not abort ACME
             print(f"demo seed: skipped capa {name}: {err}")
             continue
 
