@@ -823,7 +823,7 @@ async def test_a_stored_spec_without_a_stage_list_still_lists(
         run, task = await copilot_run(db, office, chat_mode="agent")
         outcome = await _call(db, office, run, task, "solution_options", section="flows")
         line = next(row for row in outcome.output.splitlines() if str(odd.id) in row)
-        assert line.endswith("| -"), line
+        assert line.endswith("| - | may change: yes"), line
 
 
 @pytest.mark.asyncio

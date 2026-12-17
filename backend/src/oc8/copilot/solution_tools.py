@@ -24,7 +24,16 @@ from oc8.agent.control_tools import ControlOutcome
 from oc8.agents.repo import agent_runnable_in, start_reach, visible_agents
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_member
-from oc8.authz.scope import AgentActor
+from oc8.authz.flow_access import (
+    flow_department,
+    flow_manage_departments,
+    may_manage_flow,
+    may_manage_flow_triggers_anywhere,
+    may_view_flow,
+    may_view_flows_anywhere,
+    viewable_flow_departments,
+)
+from oc8.authz.scope import AgentActor, DepartmentScope
 from oc8.collab.flow_validation import (
     NEW_DEPARTMENT_PREFIX,
     handoff_department_issues,
@@ -50,7 +59,6 @@ from oc8.copilot.solutions import (
     agent_namer,
     create_solution_proposal,
     department_namer,
-    may_view_flows,
 )
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
@@ -139,10 +147,20 @@ async def solution_options_text(
     if section == FLOWS:
         if flow_id is not None:
             return await _flow_text(
-                db, tenant_id=tenant_id, authority=authority, flow_id=flow_id, budget=budget
+                db,
+                tenant_id=tenant_id,
+                authority=authority,
+                scope=actor.scope,
+                flow_id=flow_id,
+                budget=budget,
             )
         return await _flows_text(
-            db, tenant_id=tenant_id, authority=authority, query=query, budget=budget
+            db,
+            tenant_id=tenant_id,
+            authority=authority,
+            scope=actor.scope,
+            query=query,
+            budget=budget,
         )
     options = await gather_options(
         db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
@@ -221,19 +239,41 @@ async def _agents_text(
     return render_options(head, [block], [], budget, tag=TAG)
 
 
-_NO_FLOWS: Final = "This person may not see flows (flow:view); propose a new flow instead."
+_NO_FLOWS: Final = "This person may not see flows; propose a new flow instead."
+_NO_FLOW: Final = "ERROR: no such flow; pick a flowId from solution_options, section flows"
+
+
+def _seen_flows(stmt: Any, authority: Authority, scope: DepartmentScope) -> Any:
+    """`stmt` (over `Flow` joined to its current `FlowVersion`) narrowed to the
+    flows the person may see (`may_view_flow`), in the statement, so a flow
+    they may not see is never read. None when they see none."""
+    departments = viewable_flow_departments(authority, scope)
+    if departments is None:
+        return stmt
+    if not departments:
+        return None
+    return stmt.where(m.FlowVersion.department_id.in_(departments))
 
 
 async def _flows_text(
-    db: AsyncSession, *, tenant_id: uuid.UUID, authority: Authority, query: str, budget: int
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    authority: Authority,
+    scope: DepartmentScope,
+    query: str,
+    budget: int,
 ) -> str:
-    if not may_view_flows(authority):
+    """The flows the person may see (`may_view_flow` by each one's owning
+    department), and whether they may change one (`may_manage_flow`)."""
+    if not may_view_flows_anywhere(authority, scope):
         return fence(_NO_FLOWS, tag=TAG)
-    rows = await db.execute(
+    stmt = _seen_flows(
         select(
             m.Flow.id,
             m.Flow.name,
             m.FlowVersion.semver,
+            m.FlowVersion.department_id,
             # Counted only where `stages` is an array: jsonb_array_length
             # raises on anything else, and a stored spec is not re-parsed here.
             case(
@@ -246,16 +286,29 @@ async def _flows_text(
         )
         .outerjoin(m.FlowVersion, m.FlowVersion.id == m.Flow.current_version_id)
         .where(m.Flow.tenant_id == tenant_id, m.Flow.archived_at.is_(None))
-        .order_by(m.Flow.name)
+        .order_by(m.Flow.name),
+        authority,
+        scope,
     )
     lines = []
-    for flow_id, name, semver, stages in rows.all():
+    for flow_id, name, semver, owner, stages in (
+        (await db.execute(stmt)).all() if stmt is not None else []
+    ):
         if not matches_query(query, name):
             continue
         count = f"{stages} stage{'' if stages == 1 else 's'}" if stages is not None else "-"
-        lines.append(f"- {flow_id} | {one_line(name, 80)} | {semver or 'no version yet'} | {count}")
+        changes = "yes" if may_manage_flow(authority, scope, owner) else "no"
+        lines.append(
+            f"- {flow_id} | {one_line(name, 80)} | {semver or 'no version yet'} | {count} "
+            f"| may change: {changes}"
+        )
     head = [f"Filtered by query: {query}"] if query else []
-    block: OptionsBlock = ("Flows (flowId | name | current version | stages):", lines, True)
+    block: OptionsBlock = (
+        "Flows (flowId | name | current version | stages | may the person change it). "
+        "Propose a change only of one with may change: yes:",
+        lines,
+        True,
+    )
     tail = ["To change one, call solution_options with section flows and its flowId."]
     return render_options(head, [block], tail, budget, tag=TAG)
 
@@ -265,12 +318,14 @@ async def _flow_text(
     *,
     tenant_id: uuid.UUID,
     authority: Authority,
+    scope: DepartmentScope,
     flow_id: uuid.UUID,
     budget: int,
 ) -> str:
     """One flow's current spec to change it, whole when it fits `budget` and
-    a solution may hold it; otherwise its stage outline and where to change it."""
-    if not may_view_flows(authority):
+    a solution may hold it; otherwise its stage outline and where to change it.
+    Only a flow the person may see; one they may not is "no such flow"."""
+    if not may_view_flows_anywhere(authority, scope):
         return fence(_NO_FLOWS, tag=TAG)
     row = (
         await db.execute(
@@ -284,11 +339,19 @@ async def _flow_text(
         )
     ).first()
     if row is None:
-        return "ERROR: no such flow; pick a flowId from solution_options, section flows"
+        return _NO_FLOW
     flow, version = row
+    owner = await flow_department(db, flow)
+    if not may_view_flow(authority, scope, owner):
+        return _NO_FLOW
     if version is None:
         return fence(f"Flow {flow.id} | {one_line(flow.name, 80)} has no version yet.", tag=TAG)
     head = f"Flow {flow.id}, current version {version.semver}."
+    if not may_manage_flow(authority, scope, owner):
+        head += (
+            " This person may not change it (no right to manage flows in its "
+            "department): do not propose an edit of it."
+        )
     stages = version.spec.get("stages") if isinstance(version.spec, dict) else None
     stages = stages if isinstance(stages, list) else []
     if len(stages) > MAX_FLOW_STAGES:
@@ -329,6 +392,16 @@ _TRIGGER_KINDS: Final = (
 )
 
 
+_NO_TRIGGERS: Final = (
+    "This person may set up no flow's trigger (no right to manage flows): "
+    "propose the flow without triggers and say who can add them."
+)
+_SOME_TRIGGERS: Final = (
+    "This person may set up triggers only on flows of the departments where "
+    "they manage flows (section flows: may change: yes)."
+)
+
+
 async def _triggers_text(
     db: AsyncSession,
     *,
@@ -340,8 +413,10 @@ async def _triggers_text(
 ) -> str:
     """What may start a flow: the trigger kinds, the capa events of this
     organisation (`GET /trigger-events`' catalogue), the agents whose finished
-    runs the member may read (`run:view` reach, as saving checks) and, for who
-    may see flows, the flows."""
+    runs the member may read (`run:view` reach, as saving checks) and the
+    flows whose finished runs they may listen to (those they see:
+    `may_view_flow`). Says so when the member may set up no flow's trigger
+    (`may_manage_flow_triggers_anywhere`)."""
     from oc8.agents.repo import run_reach, run_reachable_agent_ids
     from oc8.authz.permissions import RUN, VIEW, perm
     from oc8.automation import catalogue
@@ -382,14 +457,16 @@ async def _triggers_text(
         ("Capa events (eventSource | eventType | label | how | settings):", events, True),
         ("Agents whose finished runs may start a flow (agentId | name):", agents, True),
     ]
-    if may_view_flows(authority):
-        flows = (
-            await db.execute(
-                select(m.Flow.id, m.Flow.name)
-                .where(m.Flow.tenant_id == tenant_id, m.Flow.archived_at.is_(None))
-                .order_by(m.Flow.name)
-            )
-        ).all()
+    stmt = _seen_flows(
+        select(m.Flow.id, m.Flow.name)
+        .outerjoin(m.FlowVersion, m.FlowVersion.id == m.Flow.current_version_id)
+        .where(m.Flow.tenant_id == tenant_id, m.Flow.archived_at.is_(None))
+        .order_by(m.Flow.name),
+        authority,
+        actor.scope,
+    )
+    if stmt is not None:
+        flows = (await db.execute(stmt)).all()
         blocks.append(
             (
                 "Flows whose finished runs may start a flow (flowId | name):",
@@ -402,6 +479,10 @@ async def _triggers_text(
             )
         )
     head = [*_TRIGGER_KINDS, *([f"Filtered by query: {query}"] if query else [])]
+    if not may_manage_flow_triggers_anywhere(authority, actor.scope):
+        head.insert(0, _NO_TRIGGERS)
+    elif flow_manage_departments(authority, actor.scope) is not None:
+        head.insert(0, _SOME_TRIGGERS)
     return render_options(head, blocks, [], budget, tag=TAG)
 
 
