@@ -525,7 +525,7 @@ A temporary chat cannot be exported.
 | Needs tools | [Capas](capas.md) |
 | First run | Watch [My work](my-work.md) |
 
-## Driving Oscar from outside oc8
+## Using oc8 from outside the app
 
 Everything above also works from an external AI client — Claude Desktop,
 claude.ai, ChatGPT, or your own tool — over oc8's external MCP

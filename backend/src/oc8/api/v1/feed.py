@@ -160,8 +160,8 @@ async def usage(
     """Token and cost totals per department, agent or provider. `month` is the
     current calendar month on the organisation's clock, `all` everything
     recorded. `provider` groups by the provider that billed each call, which
-    is not the agent's own provider when it runs on Auto or the call was the
-    Copilot's."""
+    is not the agent's own provider when it runs on Auto or the call was
+    Oscar's."""
     col: Any
     if group_by == "department":
         col = m.TokenUsageRecord.department_id
