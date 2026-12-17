@@ -64,7 +64,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { GlobalSearch } from "@/components/global-search";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { CopilotDock } from "@/components/copilot-dock";
-import { CopilotAvatar, OSCAR_NAME } from "@/components/copilot-persona";
+import { CopilotAvatar, OSCAR_NAME, OscarIcon } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
 import { mascotState, statusLabel } from "@/lib/copilot-status";
@@ -637,7 +637,6 @@ export function AppShell() {
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
-      <CopilotAvatar state={mascotState(copilotProfile?.status ?? "ready")} size={16} />
       {copilotProfile?.status === "working" && (
         <span className="h-1.5 w-1.5 rounded-full bg-[color:var(--status-running)]" />
       )}
@@ -667,7 +666,7 @@ export function AppShell() {
     {
       to: "/oscar",
       label: t("Oscar", "Oscar"),
-      icon: Sparkles,
+      icon: OscarIcon as typeof Building2,
       needs: "copilot:use",
       adornment: copilotAdornment,
     },

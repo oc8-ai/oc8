@@ -48,6 +48,20 @@ export function CopilotAvatar({ state, size = 32 }: { state: MascotState; size?:
   );
 }
 
+/** Oscar as a plain icon, for the places that take a lucide-style icon (nav
+ *  items, tabs): always the octopus, sized by the caller's className. */
+export function OscarIcon({ className }: { className?: string }) {
+  return (
+    <img
+      src="/octopus_oc8.svg"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className={cn("select-none object-contain", className)}
+    />
+  );
+}
+
 export function CopilotPersonaHeader({
   variant,
   children,

@@ -2,6 +2,7 @@
 // agent, with the agent's autonomous runs as turns and a composer that writes
 // to the run that is running right now.
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { OscarIcon } from "@/components/copilot-persona";
 import { Bot, CalendarClock, PauseCircle, Send, Square, User, Webhook, Zap } from "lucide-react";
 
 import { StoppingNotice, useStopping, type StopAnswer } from "@/components/run-stop";
@@ -107,6 +108,10 @@ function triggerText(run: LiveRunDTO, t: Translate): [ReactNode, string] {
   const label = run.trigger.label;
   const named = (en: string, de: string) => t(en, de).replace("{label}", label ?? "");
   const icon = (Icon: typeof Bot) => <Icon className="size-3.5 shrink-0" aria-hidden />;
+  // Oscar's own events ("oc8/copilot/...") are Oscar's: always the octopus.
+  if (label?.startsWith("oc8/copilot/")) {
+    return [<OscarIcon key="oscar" className="size-3.5 shrink-0" />, "Oscar"];
+  }
   if (run.source === "delegation") {
     return [
       icon(Send),

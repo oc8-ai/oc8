@@ -709,9 +709,6 @@ function CopilotDockPanel() {
         ) : (
           <>
             <img src="/octopus_oc8.svg" alt="" className="h-9 w-9 select-none" draggable={false} />
-            <span className="absolute -right-0.5 -top-0.5 grid h-4 w-4 place-items-center rounded-full bg-primary text-primary-foreground">
-              <Sparkles className="h-2.5 w-2.5" />
-            </span>
           </>
         )}
       </button>
