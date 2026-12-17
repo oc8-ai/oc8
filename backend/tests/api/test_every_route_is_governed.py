@@ -452,6 +452,13 @@ _FLOW_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/v1/flows/{}/layout"),
         ("POST", "/api/v1/flow-runs/{}/cancel"),
         ("GET", "/api/v1/flows/startable-agents"),
+        # A flow's triggers: `may_manage_flow_triggers` in the flow's `D`.
+        ("POST", "/api/v1/flows/{}/triggers"),
+        ("PATCH", "/api/v1/flow-triggers/{}"),
+        ("DELETE", "/api/v1/flow-triggers/{}"),
+        ("POST", "/api/v1/flow-triggers/{}/webhook-token"),
+        ("GET", "/api/v1/flows/{}/trigger-listeners"),
+        ("GET", "/api/v1/flow-trigger-sources/agents"),
     }
 )
 
@@ -492,6 +499,7 @@ _FLOW_READ_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/v1/flow-runs"),
         ("GET", "/api/v1/flow-runs/{}"),
         ("GET", "/api/v1/flow-runs/{}/stages/{}/table"),
+        ("GET", "/api/v1/flows/{}/triggers"),
     }
 )
 

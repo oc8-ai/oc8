@@ -77,6 +77,14 @@ def may_manage_flow_triggers(
     return department_id in scope.flow_manage_departments
 
 
+def may_manage_flow_triggers_anywhere(authority: Authority, scope: DepartmentScope) -> bool:
+    """May this caller manage the triggers of SOME flow? Asked where no flow
+    is named (the trigger source picker)."""
+    return (manages_all_flows(authority) and TRIGGER_MANAGE in authority.tenant_wide) or bool(
+        scope.flow_manage_departments
+    )
+
+
 def may_manage_flow_anywhere(authority: Authority, scope: DepartmentScope) -> bool:
     """The coarse door's question: may this caller manage SOME flow? Asked
     before the target flow or its department is known."""

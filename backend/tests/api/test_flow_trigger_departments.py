@@ -1,0 +1,341 @@
+"""A flow's triggers by the flow's owning department (review focus 1, 3, 4).
+
+Adding, changing, rotating and removing a flow's triggers needs tenant-wide
+`flow:manage` + `trigger:manage`, or a seat in the flow's department `D`
+whose `flow_manage` toggle is on: 404 where the caller does not even see `D`,
+403 where they see it but may not manage it. Reading them needs sight of the
+flow (`may_view_flow`). A fire re-checks that the trigger's creator still
+manages the flow's triggers in `D`; one who lost it pauses the trigger with
+`creator_flow_rights_lost`, and the pause notice -- to the creator, the
+tenant-wide managers and the toggle holders in `D` -- goes out once.
+"""
+
+from __future__ import annotations
+
+import base64
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.auth import get_identity_provider
+from oc8.authz.permissions import SEAT_VIEWER, role_kind
+from oc8.authz.scope import subject_uuid_for
+from oc8.main import create_app
+from tests.conftest import AppSessionFactory
+from tests.events.polled import organisation
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+#: Each person's token role, and the role assigned to them.
+_ROLES = {
+    "admin": "org_admin",
+    # Sees every flow (operator: `flow:view` tenant-wide), manages Vertrieb's.
+    "mia": "operator",
+    # A plain member: manages Vertrieb's flows, sees no other department.
+    "veit": "member",
+    # A plain member with a viewer seat in Vertrieb, no toggle.
+    "anna": "member",
+    # A plain member with the toggle in Einkauf only.
+    "eik": "member",
+}
+
+
+@pytest.fixture(autouse=True)
+def _kek(monkeypatch: pytest.MonkeyPatch) -> None:
+    from oc8 import config
+
+    monkeypatch.setattr(
+        config.get_settings(),
+        "secret_kek",
+        base64.b64encode(bytes(range(32))).decode(),
+        raising=False,
+    )
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            yield c
+
+
+@dataclass
+class World:
+    tenant: uuid.UUID
+    vertrieb: uuid.UUID
+    einkauf: uuid.UUID
+    vera: uuid.UUID
+    ede: uuid.UUID
+    members: dict[str, uuid.UUID]
+    #: "vertrieb", "vertrieb2", "einkauf", "none" (no usable owner).
+    flows: dict[str, uuid.UUID]
+
+    def h(self, subject: str) -> dict[str, str]:
+        token = get_identity_provider().mint(
+            tenant_id=self.tenant, subject=subject, role=_ROLES[subject]
+        )
+        return {"Authorization": f"Bearer {token}"}
+
+
+def _spec(name: str, owner: uuid.UUID, agent: uuid.UUID) -> dict[str, Any]:
+    return {
+        "id": name,
+        "version": "1.0.0",
+        "trigger": {"event": "deal.opened", "from_department_id": str(owner)},
+        "stages": [
+            {
+                "id": "rate",
+                "kind": "agent",
+                "agent": {
+                    "agent_id": str(agent),
+                    "instruction": "Rate it",
+                    "result_fields": [{"name": "amount", "type": "number"}],
+                },
+            }
+        ],
+    }
+
+
+async def _world(app_session: AppSessionFactory) -> World:
+    from oc8.agents.versioning import publish_version
+
+    tenant = uuid.uuid4()
+    await organisation(app_session, tenant)
+    async with app_session(tenant) as db:
+        departments: dict[str, uuid.UUID] = {}
+        for name in ("Vertrieb", "Einkauf"):
+            row = m.Department(tenant_id=tenant, name=name)
+            db.add(row)
+            await db.flush()
+            departments[name] = row.id
+        vera = m.Agent(
+            tenant_id=tenant, department_id=departments["Vertrieb"], name="Vera", status="idle"
+        )
+        ede = m.Agent(
+            tenant_id=tenant, department_id=departments["Einkauf"], name="Ede", status="idle"
+        )
+        db.add_all([vera, ede])
+        await db.flush()
+        await publish_version(db, vera, origin="system")
+        await publish_version(db, ede, origin="system")
+        roles: dict[str, uuid.UUID] = {}
+        for role in set(_ROLES.values()):
+            row = m.Role(tenant_id=tenant, name=role, builtin=True, kind=role_kind(role))
+            db.add(row)
+            await db.flush()
+            roles[role] = row.id
+        members: dict[str, uuid.UUID] = {}
+        for subject, role in _ROLES.items():
+            member = m.OrgMember(
+                tenant_id=tenant,
+                subject=subject,
+                subject_uuid=subject_uuid_for(subject),
+                display_name=subject.title(),
+                role_id=roles[role],
+            )
+            db.add(member)
+            await db.flush()
+            members[subject] = member.id
+        for subject, department, toggle in (
+            ("mia", "Vertrieb", True),
+            ("mia", "Einkauf", False),
+            ("veit", "Vertrieb", True),
+            ("anna", "Vertrieb", False),
+            ("eik", "Einkauf", True),
+        ):
+            db.add(
+                m.OrgMemberDepartment(
+                    tenant_id=tenant,
+                    member_id=members[subject],
+                    department_id=departments[department],
+                    seat_role=SEAT_VIEWER,
+                    flow_manage=toggle,
+                )
+            )
+        await db.flush()
+        flows: dict[str, uuid.UUID] = {}
+        for key, owner, agent in (
+            ("vertrieb", departments["Vertrieb"], vera.id),
+            ("vertrieb2", departments["Vertrieb"], vera.id),
+            ("einkauf", departments["Einkauf"], ede.id),
+            ("none", None, vera.id),
+        ):
+            flow = m.Flow(tenant_id=tenant, name=f"Flow {key}")
+            db.add(flow)
+            await db.flush()
+            version = m.FlowVersion(
+                tenant_id=tenant,
+                flow_id=flow.id,
+                semver="1.0.0",
+                spec=_spec(f"flow-{key}", owner or uuid.uuid4(), agent),
+                artifact_hash=b"\x00" * 32,
+                department_id=owner,
+            )
+            db.add(version)
+            await db.flush()
+            flow.current_version_id = version.id
+            flows[key] = flow.id
+    return World(
+        tenant=tenant,
+        vertrieb=departments["Vertrieb"],
+        einkauf=departments["Einkauf"],
+        vera=vera.id,
+        ede=ede.id,
+        members=members,
+        flows=flows,
+    )
+
+
+async def _add(client: AsyncClient, world: World, flow: str, subject: str, **body: Any) -> Any:
+    return await client.post(
+        f"/api/v1/flows/{world.flows[flow]}/triggers",
+        json={"kind": "cron", "cronExpression": "0 7 * * 1-5", **body},
+        headers=world.h(subject),
+    )
+
+
+async def _triggers(app_session: AppSessionFactory, world: World) -> list[m.Trigger]:
+    async with app_session(world.tenant) as db:
+        return list(
+            (await db.execute(select(m.Trigger).where(m.Trigger.tenant_id == world.tenant)))
+            .scalars()
+            .all()
+        )
+
+
+# ------------------------------------------------------------------ CRUD by department
+
+
+async def test_a_toggle_holder_manages_the_triggers_of_their_departments_flow(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session)
+    veit = world.h("veit")
+    made = await _add(client, world, "vertrieb", "veit")
+    assert made.status_code == 201, made.text
+    trigger_id = made.json()["id"]
+    hook = await _add(client, world, "vertrieb", "veit", kind="webhook", cronExpression=None)
+    assert hook.status_code == 201, hook.text
+    flow_id = world.flows["vertrieb"]
+
+    listed = await client.get(f"/api/v1/flows/{flow_id}/triggers", headers=veit)
+    renamed = await client.patch(
+        f"/api/v1/flow-triggers/{trigger_id}", json={"name": "Morgens"}, headers=veit
+    )
+    rotated = await client.post(
+        f"/api/v1/flow-triggers/{hook.json()['id']}/webhook-token", headers=veit
+    )
+    listeners = await client.get(
+        f"/api/v1/flows/{flow_id}/trigger-listeners",
+        params={"eventSource": "x", "eventType": "y"},
+        headers=veit,
+    )
+    sources = await client.get("/api/v1/flow-trigger-sources/agents", headers=veit)
+    removed = await client.delete(f"/api/v1/flow-triggers/{trigger_id}", headers=veit)
+
+    assert listed.status_code == 200, listed.text
+    assert {t["id"] for t in listed.json()} == {trigger_id, hook.json()["id"]}
+    assert renamed.status_code == 200 and renamed.json()["name"] == "Morgens"
+    assert rotated.status_code == 200 and rotated.json()["webhookUrl"]
+    assert listeners.status_code == 200 and listeners.json() == []
+    assert sources.status_code == 200, sources.text
+    assert removed.status_code == 204, removed.text
+    assert [t.id for t in await _triggers(app_session, world)] == [uuid.UUID(hook.json()["id"])]
+
+
+async def test_the_toggle_holder_is_refused_in_another_department(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Mia sees Einkauf's flow (tenant-wide `flow:view`): 403. Veit does not:
+    404, as if it did not exist. Nothing changes either way."""
+    world = await _world(app_session)
+    foreign = await _add(client, world, "einkauf", "admin", kind="webhook", cronExpression=None)
+    assert foreign.status_code == 201, foreign.text
+    tid = foreign.json()["id"]
+    flow_id = world.flows["einkauf"]
+
+    for subject, code in (("mia", 403), ("veit", 404)):
+        headers = world.h(subject)
+        answers = [
+            await _add(client, world, "einkauf", subject),
+            await client.patch(
+                f"/api/v1/flow-triggers/{tid}", json={"enabled": False}, headers=headers
+            ),
+            await client.post(f"/api/v1/flow-triggers/{tid}/webhook-token", headers=headers),
+            await client.delete(f"/api/v1/flow-triggers/{tid}", headers=headers),
+            await client.get(
+                f"/api/v1/flows/{flow_id}/trigger-listeners",
+                params={"eventSource": "x", "eventType": "y"},
+                headers=headers,
+            ),
+        ]
+        for answer in answers:
+            assert answer.status_code == code, (subject, answer.text)
+        if code == 403:
+            assert answers[0].json()["detail"]["error"] == "flow_department_forbidden"
+
+    mia_reads = await client.get(f"/api/v1/flows/{flow_id}/triggers", headers=world.h("mia"))
+    veit_reads = await client.get(f"/api/v1/flows/{flow_id}/triggers", headers=world.h("veit"))
+    assert mia_reads.status_code == 200, mia_reads.text
+    assert veit_reads.status_code == 404, veit_reads.text
+    [row] = await _triggers(app_session, world)
+    assert row.enabled is True and str(row.id) == tid
+    assert row.created_by_member_id == world.members["admin"]
+
+
+async def test_a_seat_without_the_toggle_reads_its_departments_triggers_only(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session)
+    made = await _add(client, world, "vertrieb", "admin")
+    assert made.status_code == 201, made.text
+    anna = world.h("anna")
+    read = await client.get(f"/api/v1/flows/{world.flows['vertrieb']}/triggers", headers=anna)
+    other = await client.get(f"/api/v1/flows/{world.flows['einkauf']}/triggers", headers=anna)
+    add = await _add(client, world, "vertrieb", "anna")
+    patch = await client.patch(
+        f"/api/v1/flow-triggers/{made.json()['id']}", json={"name": "x"}, headers=anna
+    )
+    sources = await client.get("/api/v1/flow-trigger-sources/agents", headers=anna)
+    assert read.status_code == 200 and len(read.json()) == 1
+    assert other.status_code == 404, other.text
+    for refused in (add, patch, sources):
+        assert refused.status_code == 403, refused.text
+
+
+async def test_a_flow_without_an_owner_is_for_tenant_wide_managers_only(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session)
+    mia = await _add(client, world, "none", "mia")
+    veit = await _add(client, world, "none", "veit")
+    admin = await _add(client, world, "none", "admin")
+    assert mia.status_code == 403, mia.text
+    assert veit.status_code == 404, veit.text
+    assert admin.status_code == 201, admin.text
+
+
+async def test_an_admin_manages_every_flows_triggers_as_before(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session)
+    admin = world.h("admin")
+    for key in ("vertrieb", "einkauf", "none"):
+        made = await _add(client, world, key, "admin")
+        assert made.status_code == 201, made.text
+        listed = await client.get(f"/api/v1/flows/{world.flows[key]}/triggers", headers=admin)
+        assert listed.status_code == 200 and len(listed.json()) == 1
+        patched = await client.patch(
+            f"/api/v1/flow-triggers/{made.json()['id']}", json={"enabled": False}, headers=admin
+        )
+        assert patched.status_code == 200 and patched.json()["status"] == "off"
+        removed = await client.delete(f"/api/v1/flow-triggers/{made.json()['id']}", headers=admin)
+        assert removed.status_code == 204, removed.text
