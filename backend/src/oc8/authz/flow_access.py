@@ -35,7 +35,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.authz.authority import tenant_wide_read
-from oc8.authz.permissions import FLOW, MANAGE, TRIGGER, VIEW, perm
+from oc8.authz.permissions import AGENT, FLOW, MANAGE, TRIGGER, VIEW, perm
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +46,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 FLOW_MANAGE = perm(FLOW, MANAGE)
 FLOW_VIEW = perm(FLOW, VIEW)
 TRIGGER_MANAGE = perm(TRIGGER, MANAGE)
+AGENT_VIEW = perm(AGENT, VIEW)
 
 
 def manages_all_flows(authority: Authority) -> bool:
@@ -70,7 +71,7 @@ def may_manage_flow_triggers(
     """May this caller add, edit or remove triggers of a flow owned by
     `department_id`? Tenant-wide needs both `flow:manage` and `trigger:manage`;
     the seat toggle covers both in its department."""
-    if manages_all_flows(authority) and TRIGGER_MANAGE in authority.tenant_wide:
+    if manages_all_flow_triggers(authority):
         return True
     if department_id is None:
         return False
@@ -127,6 +128,34 @@ def viewable_flow_departments(
     if tenant_wide_read(authority, FLOW_VIEW):
         return None
     return scope.viewable
+
+
+def manages_all_flow_triggers(authority: Authority) -> bool:
+    """Tenant-wide `flow:manage` AND `trigger:manage`: every flow's triggers."""
+    return manages_all_flows(authority) and TRIGGER_MANAGE in authority.tenant_wide
+
+
+async def may_listen_through(
+    db: AsyncSession, authority: Authority, scope: DepartmentScope, agent_id: uuid.UUID
+) -> bool:
+    """May this caller set a flow's capa-event trigger to listen through
+    `agent_id` -- list it, read setting choices through its login, save it?
+    A tenant-wide trigger manager may use any of the flow's agents; anyone
+    else only an agent they can see (`agents.repo.visible_agent`), so a
+    `flow_manage` seat never reads through another department's login."""
+    if manages_all_flow_triggers(authority):
+        return True
+    from oc8.agents.repo import visible_agent
+
+    return (
+        await visible_agent(
+            db,
+            scope=scope,
+            tenant_wide=tenant_wide_read(authority, AGENT_VIEW),
+            agent_id=agent_id,
+        )
+        is not None
+    )
 
 
 async def flow_department(db: AsyncSession, flow: m.Flow) -> uuid.UUID | None:

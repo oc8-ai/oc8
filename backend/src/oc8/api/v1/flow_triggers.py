@@ -36,6 +36,7 @@ from oc8.authz.authority import Authority, authority_for_principal
 from oc8.authz.flow_access import (
     TRIGGER_MANAGE,
     flow_department,
+    may_listen_through,
     may_manage_flow_triggers,
     may_manage_flow_triggers_anywhere,
     may_view_flow,
@@ -523,6 +524,15 @@ async def update_flow_trigger_route(
         if trigger.agent_id is None:
             raise _refused(ValueError("only a capa's event can act through your account"))
     _without_unchanged(trigger, body)
+    if (
+        trigger.agent_id is not None
+        and _changes_what_runs(body)
+        and not await may_listen_through(
+            db, await _authority(request, db, actor), actor.scope, trigger.agent_id
+        )
+    ):
+        # It would listen through that agent's login as the caller from now.
+        raise _refused(ValueError("you may not listen through an agent you cannot see"))
     if owner is None or (caller != owner and _changes_what_runs(body)):
         # Switched on by this request, `update_trigger` judges it; switched
         # off, nothing will fire.
@@ -634,7 +644,10 @@ async def list_trigger_listeners(
     spec = await polled_event_spec(db, event_source, event_type)
     caller = await _caller_member_id(db, principal)
     out: list[TriggerAgentDTO] = []
+    authority = await _authority(request, db, actor)
     for agent in agents:
+        if not await may_listen_through(db, authority, actor.scope, agent.id):
+            continue  # another department's login: not for a seat to read
         if spec is not None:
             if spec.tool_key is None:
                 continue
@@ -676,7 +689,8 @@ async def list_flow_trigger_setting_options(
     through `agent_id`'s fixed login as the agent's own route reads them
     (`/agents/{id}/trigger-events/.../options/{key}`). For whoever may change
     this flow's triggers, and only through an agent the flow's published
-    version runs -- one it may listen through (`trigger-listeners`)."""
+    version runs that the caller may listen through (`may_listen_through`,
+    as `trigger-listeners` lists them); 404 for any other."""
     flow = await _managed_flow(request, db, actor, flow_id)
     version = (
         await db.get(m.FlowVersion, flow.current_version_id) if flow.current_version_id else None
@@ -688,6 +702,10 @@ async def list_flow_trigger_setting_options(
         or agent is None
         or agent.tenant_id != actor.principal.tenant_id
         or agent.deleted_at is not None
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    if not await may_listen_through(
+        db, await _authority(request, db, actor), actor.scope, agent_id
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
     return await setting_options_through_agent(

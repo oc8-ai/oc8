@@ -923,3 +923,92 @@ async def test_a_moved_flows_older_run_never_reaches_a_creator_who_cannot_see_it
             )
         )
     assert leaked is None
+
+
+# ------------------------------------------------------------------ another department's login
+
+
+async def test_a_seat_never_listens_through_another_departments_agent(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """A Vertrieb flow whose second stage runs Ede (Einkauf), fixed to the
+    capa's login. Veit (Vertrieb toggle) is offered neither as a listener,
+    reads no choices through Ede, and saves no trigger on him; the admin
+    does all three."""
+    from oc8.triggers import options
+    from tests.events.polled import EVENT_TYPE, FakePoller, polled_setup, register
+
+    world = await _world(app_session)
+    polled = await polled_setup(
+        app_session,
+        tenant=world.tenant,
+        config=[{"key": "folder", "label": "Folder", "kind": "select", "options_from": "f"}],
+    )
+    async with app_session(world.tenant) as db:
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=world.tenant,
+                agent_id=world.ede,
+                tool_key=polled.tool_key,
+                mode="fixed",
+                credential_id=polled.credential_id,
+            )
+        )
+        flow = await db.get(m.Flow, world.flows["vertrieb"])
+        assert flow is not None
+        spec = _spec("flow-vertrieb", world.vertrieb, world.vera)
+        spec["version"] = "1.0.1"
+        spec["stages"].append({**spec["stages"][0], "id": "buy"})
+        spec["stages"][1]["agent"] = {**spec["stages"][0]["agent"], "agent_id": str(world.ede)}
+        version = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=flow.id,
+            semver="1.0.1",
+            spec=spec,
+            artifact_hash=b"\x01" * 32,
+            department_id=world.vertrieb,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+    options.clear_cache()
+
+    async def folders(_login: dict[str, str]) -> list[dict[str, str]]:
+        return [{"value": "INBOX"}]
+
+    options.register_option_source(polled.source, "f", folders)
+    register(polled, FakePoller(lambda *_a: (_ for _ in ()).throw(AssertionError("no poll"))))
+    flow_id = world.flows["vertrieb"]
+    params = {"eventSource": polled.source, "eventType": EVENT_TYPE}
+    choices = (
+        f"/api/v1/flows/{flow_id}/trigger-listeners/{world.ede}/trigger-events/"
+        f"{polled.source}/{EVENT_TYPE}/options/folder"
+    )
+    body = {
+        "kind": "event",
+        "cronExpression": None,
+        "eventSource": polled.source,
+        "eventType": EVENT_TYPE,
+        "agentId": str(world.ede),
+    }
+
+    for subject, listed, read, saved in (("veit", [], 404, 422), ("admin", ["Ede"], 200, 201)):
+        headers = world.h(subject)
+        listeners = await client.get(
+            f"/api/v1/flows/{flow_id}/trigger-listeners", params=params, headers=headers
+        )
+        assert listeners.status_code == 200, listeners.text
+        assert [a["name"] for a in listeners.json()] == listed, subject
+        assert (await client.get(choices, headers=headers)).status_code == read, subject
+        made = await _add(client, world, "vertrieb", subject, **body)
+        assert made.status_code == saved, (subject, made.text)
+        if saved == 422:
+            assert "cannot see" in made.json()["detail"]
+
+    # The admin's trigger: Veit may switch it off, never on again as his.
+    tid = made.json()["id"]
+    veit = world.h("veit")
+    off = await client.patch(f"/api/v1/flow-triggers/{tid}", json={"enabled": False}, headers=veit)
+    assert off.status_code == 200, off.text
+    on = await client.patch(f"/api/v1/flow-triggers/{tid}", json={"enabled": True}, headers=veit)
+    assert on.status_code == 422, on.text
