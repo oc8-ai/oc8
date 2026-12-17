@@ -636,9 +636,20 @@ async def start(
     """Start a run of this version. Not found -- like a missing version --
     for a caller who may not see the version's department (`may_view_flow`;
     a caller who is no member, only by tenant-wide `flow:view`), before
-    anything else is said of it."""
+    anything else is said of it. A refusal names only the agents the caller
+    may see (`agent_namer`), the rest by id, like publish."""
+    authority = await authority_for_principal(request, db, principal)
+    try:
+        member, scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError:
+        member, scope = None, None
     version = await db.get(m.FlowVersion, version_id)
-    if version is None or not await _may_view_version(request, db, principal, version):
+    visible = version is not None and (
+        may_view_flow(authority, scope, version.department_id)
+        if scope is not None
+        else tenant_wide_read(authority, FLOW_VIEW)
+    )
+    if version is None or not visible:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow version not found")
     flow = await db.get(m.Flow, version.flow_id)
     if flow is not None and flow.archived_at is not None:
@@ -646,11 +657,20 @@ async def start(
             status.HTTP_409_CONFLICT, "this flow is archived; publish it again to start it"
         )
     spec = parse_flow_spec(version.spec)
-    member = await _caller_member(db, principal)
     _refuse(
         [
             *await department_issues(db, spec, principal.tenant_id),
-            *await agent_issues(db, spec, principal=principal, member=member),
+            *await agent_issues(
+                db,
+                spec,
+                principal=principal,
+                member=member,
+                sees_agent=(
+                    agent_namer(db, authority, scope, member.id)
+                    if member is not None and scope is not None
+                    else None
+                ),
+            ),
         ]
     )
     context = clean_start_data(body.context)
@@ -672,17 +692,6 @@ async def start(
         # the engine cannot read: the caller's flow, not a server fault.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     return await _one_run_dto(request, db, run, principal)
-
-
-async def _may_view_version(
-    request: Request, db: DbSession, principal: Principal, version: m.FlowVersion
-) -> bool:
-    authority = await authority_for_principal(request, db, principal)
-    try:
-        _member, scope = await scope_for_principal(db, principal, upsert=True)
-    except PermissionError:
-        return tenant_wide_read(authority, FLOW_VIEW)
-    return may_view_flow(authority, scope, version.department_id)
 
 
 @router.get("/flow-runs/{run_id}", response_model=FlowRunDTO)

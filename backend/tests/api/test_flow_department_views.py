@@ -683,3 +683,27 @@ async def test_a_personal_agents_stage_is_hidden_even_from_an_org_admin(
     anna_view = await client.get(path, headers=world.anna())
     assert _stage(anna_view.json(), "ask")["hidden"] is False
     assert _stage(anna_view.json(), "ask")["result"] == {"amount": 1}
+
+
+async def test_a_start_refusal_names_only_the_agents_the_caller_sees(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Veit sees the Vertrieb flow and its Vertrieb agent Vera, not Einkauf's
+    Ede: the refusal words Ede by id, never by name."""
+    world = await _world(app_session)
+    await _with_run_start(app_session, world, "veit")
+    version_id = await _current_version(app_session, world, "vertrieb")
+    r = await client.post(
+        f"/api/v1/flow-versions/{version_id}/start", json={"context": {}}, headers=world.veit()
+    )
+    assert r.status_code == 403, r.text
+    reasons = {a["agentId"]: a["reason"] for a in r.json()["detail"]["agents"]}
+    assert "Vera" in reasons[str(world.seller)]
+    assert "Ede" not in reasons[str(world.buyer)]
+    assert str(world.buyer) in reasons[str(world.buyer)]
+    # A tenant-wide reader is told every name, as before.
+    admin = await client.post(
+        f"/api/v1/flow-versions/{version_id}/start", json={"context": {}}, headers=world.admin()
+    )
+    assert admin.status_code == 403, admin.text
+    assert "Ede" in str(admin.json())
