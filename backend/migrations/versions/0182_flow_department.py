@@ -37,7 +37,11 @@ down_revision: str | None = "0181"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_UUID = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+#: What a uuid reduces to once its wrapping and hyphens are stripped.
+_HEX = "^[0-9a-f]{32}$"
+#: The wrapping around a uuid that pydantic accepts: a `urn:uuid:` prefix
+#: (matched lowercased) or braces.
+_WRAPPING = "^urn:uuid:|^[{]|[}]$"
 
 
 def upgrade() -> None:
@@ -61,20 +65,34 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS ix_flow_version_department_id ON flow_version (department_id)"
     )
-    # The CASE guards the cast: a spec naming something that is not a uuid
-    # must leave the version NULL, not abort the migration. Inside a CASE and
-    # not as a sibling AND term, because Postgres does not promise to evaluate
-    # AND terms left to right.
+    # Every spelling pydantic's UUID parses (and publish therefore accepted):
+    # hyphenated, 32 hex digits, either case, in braces, or as a
+    # `urn:uuid:` URN. `src` reduces each to 32 lowercase hex digits; the
+    # CASE then casts only what matches, so anything else leaves the version
+    # NULL rather than aborting the migration. The cast sits inside a CASE,
+    # not behind a sibling AND term, because Postgres does not promise to
+    # evaluate AND terms left to right.
     op.execute(f"""
         UPDATE flow_version AS fv
         SET department_id = d.id
-        FROM department AS d
-        WHERE fv.department_id IS NULL
-          AND d.id = CASE
-                WHEN jsonb_typeof(fv.spec -> 'trigger' -> 'from_department_id') = 'string'
-                 AND (fv.spec -> 'trigger' ->> 'from_department_id') ~ '{_UUID}'
-                THEN (fv.spec -> 'trigger' ->> 'from_department_id')::uuid
-              END
+        FROM (
+            SELECT id, CASE WHEN hex ~ '{_HEX}' THEN hex::uuid END AS named
+            FROM (
+                SELECT id, replace(
+                    regexp_replace(
+                        lower(spec -> 'trigger' ->> 'from_department_id'),
+                        '{_WRAPPING}', '', 'g'
+                    ),
+                    '-', ''
+                ) AS hex
+                FROM flow_version
+                WHERE department_id IS NULL
+                  AND jsonb_typeof(spec -> 'trigger' -> 'from_department_id') = 'string'
+            ) AS raw
+        ) AS src
+        JOIN department AS d ON d.id = src.named
+        WHERE fv.id = src.id
+          AND fv.department_id IS NULL
           AND d.tenant_id = fv.tenant_id
           AND d.deleted_at IS NULL
           AND d.kind <> 'personal'

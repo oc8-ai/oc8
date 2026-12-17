@@ -144,6 +144,12 @@ def test_0182_backfills_only_a_usable_department(pg_url: str) -> None:
             foreign = _department(conn, other)
             versions = {
                 "live": (_version(conn, tenant, str(live)), live),
+                # Every spelling pydantic's UUID parses: a published spec
+                # may hold any of them.
+                "no_dashes": (_version(conn, tenant, live.hex), live),
+                "upper": (_version(conn, tenant, str(live).upper()), live),
+                "braces": (_version(conn, tenant, "{" + str(live) + "}"), live),
+                "urn": (_version(conn, tenant, live.urn), live),
                 "archived": (_version(conn, tenant, str(archived)), None),
                 "personal": (_version(conn, tenant, str(personal)), None),
                 "foreign": (_version(conn, tenant, str(foreign)), None),
