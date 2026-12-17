@@ -42,7 +42,7 @@ import {
 } from "@/lib/hooks";
 import { triggerOriginLabel } from "@/lib/flow-triggers";
 import { stageStatusColor } from "@/lib/flows";
-import { useMay } from "@/lib/governance-hooks";
+import { useFlowReach, useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import { urlId } from "@/lib/ids";
 import { cn } from "@/lib/utils";
@@ -142,9 +142,11 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   const selected = picked ?? runDtos.find((r) => r.id === openRun)?.flowId ?? null;
   const t = useT();
   const may = useMay();
-  // Archive, cancel and publish all need flow:manage (cancel too: it rejects
-  // handoffs and stops agent runs in every department the flow reaches).
-  const mayManageFlows = may("flow:manage");
+  // A new flow needs the right to manage flows somewhere; archive, cancel and
+  // edit need it for the flow's own department (`mayManage`, per flow).
+  // Cancel too: it rejects handoffs and stops agent runs in every department
+  // the flow reaches.
+  const { managesAnywhere } = useFlowReach();
   // Starting a run takes run:start, as `POST /flow-versions/{id}/start` does.
   const mayStartRuns = may("run:start");
   const [startOpen, setStartOpen] = useState(false);
@@ -169,6 +171,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
 
   const flow = flowList.find((f) => f.id === selected) ?? null;
   const flowDto = flowDtos.find((d) => d.id === selected);
+  const mayManageFlow = !!flowDto?.mayManage;
   const problems = useMemo(() => (flow ? validateFlowContracts(flow) : []), [flow]);
   // The canvas draws the published spec as the editor reads it.
   const flowDraft = useMemo(() => (flowDto ? specToDraft(flowDto.spec) : null), [flowDto]);
@@ -235,7 +238,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h3 className="font-serif text-lg">{t("Flows", "Abläufe")}</h3>
-          {mayManageFlows && (
+          {managesAnywhere && (
             <Link
               to="/flows/new"
               className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
@@ -277,7 +280,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
                   ))}
                 </div>
               </button>
-              {mayManageFlows && (
+              {flowDtos.find((d) => d.id === f.id)?.mayManage && (
                 <div className="flex justify-end px-4 pb-3">
                   <Link
                     to="/flows/$flowId/edit"
@@ -301,7 +304,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
                   "Lege einen Ablauf an, um eine Übergabe zwischen Abteilungen zu koordinieren.",
                 )}
               </p>
-              {mayManageFlows && (
+              {managesAnywhere && (
                 <Link
                   to="/flows/new"
                   className="mt-4 inline-block rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
@@ -336,7 +339,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
                 <Play className="h-3 w-3" /> {t("Start run", "Run starten")}
               </button>
             )}
-            {mayManageFlows && (
+            {mayManageFlow && (
               <button
                 type="button"
                 onClick={() => onArchive(flow)}
@@ -360,7 +363,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
             <div
               className={cn(
                 "flex overflow-hidden rounded-md border border-border",
-                !mayManageFlows && !mayStartRuns && "ml-auto",
+                !mayManageFlow && !mayStartRuns && "ml-auto",
               )}
             >
               {(["canvas", "yaml"] as const).map((v) => (
@@ -432,7 +435,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
               names={graphNames}
               agentName={agentName}
               cancelling={cancelRun.isPending}
-              onCancel={mayManageFlows ? () => onCancelRun(run) : undefined}
+              onCancel={mayManageFlow ? () => onCancelRun(run) : undefined}
             />
           )}
         </section>
@@ -540,7 +543,7 @@ function RunDetail({
   names: GraphNames;
   agentName: (id: string) => string;
   cancelling: boolean;
-  /** Absent when the caller may not cancel (flow:manage). */
+  /** Absent when the caller may not cancel (manage the flow). */
   onCancel?: () => void;
 }) {
   const t = useT();

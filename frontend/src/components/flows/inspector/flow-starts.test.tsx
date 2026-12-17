@@ -81,6 +81,8 @@ const mailEvent: TriggerEventDTO = {
 
 let triggers: FlowTriggerDTO[] = [];
 let permissions = ["flow:view", "flow:manage", "trigger:manage"];
+/** The flow's own `mayManage`, which alone decides whether triggers change. */
+let mayManage = true;
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -90,6 +92,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   triggers = [];
   permissions = ["flow:view", "flow:manage", "trigger:manage"];
+  mayManage = true;
   vi.mocked(api.get).mockReset();
   vi.mocked(api.post).mockReset();
   vi.mocked(api.patch).mockReset();
@@ -116,7 +119,9 @@ beforeEach(() => {
 });
 
 function renderStarts(published = true, flowId: string | null = FLOW) {
-  render(<FlowStarts flowId={flowId} published={published} />, { wrapper });
+  render(<FlowStarts flowId={flowId} published={published} mayManage={mayManage} />, {
+    wrapper,
+  });
 }
 
 async function openAdd(kind: string) {
@@ -160,13 +165,24 @@ describe("FlowStarts", () => {
     );
   });
 
-  it("reads only, without the rights to change triggers", async () => {
-    permissions = ["flow:view"];
+  it("reads only where the flow says its reader may not manage it", async () => {
+    // Tenant-wide rights in governance change nothing: the flow decides.
+    mayManage = false;
     triggers = [trigger({ name: "Weekdays" })];
     renderStarts();
     const row = await screen.findByTestId("flow-trigger");
     await waitFor(() => expect(within(row).getByRole("switch")).toBeDisabled());
     expect(screen.queryByRole("button", { name: "Add trigger" })).not.toBeInTheDocument();
+  });
+
+  it("lets a flow seat holder change triggers with no tenant-wide right", async () => {
+    // A `flow_manage` seat: nothing flow- or trigger-related in governance.
+    permissions = [];
+    triggers = [trigger({ name: "Weekdays" })];
+    renderStarts();
+    const row = await screen.findByTestId("flow-trigger");
+    await waitFor(() => expect(within(row).getByRole("switch")).toBeEnabled());
+    expect(await screen.findByRole("button", { name: "Add trigger" })).toBeInTheDocument();
   });
 
   it("adds a schedule with its start data", async () => {

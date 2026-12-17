@@ -43,7 +43,6 @@ import {
   type NewFlowTrigger,
   type StartDataMapping,
 } from "@/lib/flow-triggers";
-import { useMay } from "@/lib/governance-hooks";
 import { useFlows, type TriggerEventDTO } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useOrgTimezone } from "@/lib/timezones";
@@ -70,11 +69,21 @@ function useWhen() {
 }
 
 /** `flowId` is the flow's; `published` whether it has a published version.
- *  Without both, nothing can start it yet. */
-export function FlowStarts({ flowId, published }: { flowId: string | null; published: boolean }) {
+ *  Without both, nothing can start it yet. `mayManage`: the reader manages
+ *  the flow (`FlowListDTO.mayManage`), which covers its triggers -- the
+ *  flow toggle in its department, or `flow:manage` tenant-wide, which only
+ *  built-in roles hold, each with `trigger:manage`. */
+export function FlowStarts({
+  flowId,
+  published,
+  mayManage = false,
+}: {
+  flowId: string | null;
+  published: boolean;
+  mayManage?: boolean;
+}) {
   const t = useT();
-  const may = useMay();
-  const canWrite = may("trigger:manage") && may("flow:manage");
+  const canWrite = mayManage;
   const live = !!flowId && published;
   const { data: triggers } = useFlowTriggers(flowId, live);
   const [adding, setAdding] = useState(false);

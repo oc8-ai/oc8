@@ -58,6 +58,7 @@ const flowSpec = {
 const flow = {
   id: "f1",
   name: "offer",
+  mayManage: true,
   semver: "1.0.0",
   versionId: "v1",
   versionCount: 1,

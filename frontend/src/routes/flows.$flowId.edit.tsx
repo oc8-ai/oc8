@@ -48,7 +48,11 @@ export function EditFlowPage({ flowId, draftId }: { flowId: string; draftId?: st
     body = <LoadedEditor key={flow.id} flow={flow} draftId={draftId} />;
   }
   return (
-    <FlowEditorFrame title={flow?.name ?? t("Edit flow", "Flow bearbeiten")} editing={!!flow}>
+    <FlowEditorFrame
+      title={flow?.name ?? t("Edit flow", "Flow bearbeiten")}
+      editing={!!flow}
+      mayManage={flow ? !!flow.mayManage : undefined}
+    >
       {body}
     </FlowEditorFrame>
   );
