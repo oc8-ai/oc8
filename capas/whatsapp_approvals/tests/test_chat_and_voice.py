@@ -65,15 +65,11 @@ def _fixture(name: str) -> dict[str, Any]:
 
 
 def _message(**content: object) -> dict[str, object]:
-    return {
-        "entry": [
-            {
-                "changes": [
-                    {"value": {"messages": [{"from": "4915100", "id": "wamid.1", **content}]}}
-                ]
-            }
-        ]
+    value = {
+        "metadata": {"phone_number_id": "106540352242922"},
+        "messages": [{"from": "4915100", "id": "wamid.1", **content}],
     }
+    return {"entry": [{"changes": [{"value": value}]}]}
 
 
 def _told(exc: BaseException) -> str:

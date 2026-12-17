@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.pause import clear_paused_skip, is_paused, note_paused_skip
 from oc8.agents.retire import AGENT_MISSING
+from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
@@ -85,6 +86,7 @@ async def fire_trigger(
     payload: dict[str, Any] | None = None,
     event: PolledEvent | None = None,
     event_label: str = "",
+    conversation_login_id: uuid.UUID | None = None,
 ) -> bool:
     """Enqueue an AgentRun for `trigger` -- the same durable intake path
     POST /agents/{id}/run uses. Records last_run_at for any kind, and
@@ -122,6 +124,14 @@ async def fire_trigger(
 
     A flow's trigger (`flow_id`) never starts an agent run, not even its
     listening agent's: it starts its flow (`fire_flow_trigger`).
+
+    An event that is a message of a conversation (`event.conversation`),
+    pushed on the login `conversation_login_id`, names its conversation in
+    `context["conversation"]` (`source`, `login_id`, `key`), so the run reads
+    the conversation so far when it starts (`agent.preamble`). Its runs are
+    one per conversation: a message arriving while one is queued folds onto
+    it (coalescing by conversation, never by `idempotency_key`, which would
+    bypass coalescing; the webhook's own claim already dedupes deliveries).
     """
     if trigger.flow_id is not None:
         return await fire_flow_trigger(
@@ -159,13 +169,25 @@ async def fire_trigger(
         label = event_label or trigger.event_type or "event"
         context["task"] = f"{task}\n\n{event_block(label, event.summary)}"
         context["event_payload"] = event.payload
+    coalesce_key = f"trigger:{trigger.id}"
+    conversation = event.conversation if event is not None else None
+    if conversation is not None and conversation_login_id is not None:
+        context["conversation"] = {
+            "source": trigger.event_source or "",
+            "login_id": str(conversation_login_id),
+            "key": conversation.key,
+        }
+        coalesce_key = (
+            f"{CONVERSATION_COALESCE_PREFIX}{trigger.id}:{conversation_login_id}:{conversation.key}"
+        )
+        idempotency_key = None
     await enqueue_run(
         db,
         tenant_id=tenant_id,
         agent_id=trigger.agent_id,
         context=context,
         source=trigger.kind,
-        coalesce_key=f"trigger:{trigger.id}",
+        coalesce_key=coalesce_key,
         idempotency_key=idempotency_key,
         # Only a schedule repeats the SAME instruction. An event/webhook fire
         # carries a thing that happened, and folding it onto a run already

@@ -70,6 +70,7 @@ from oc8.config import get_settings
 from oc8.db.session import tenant_session
 from oc8.observability import record_run_outcome
 from oc8.realtime.emit import publish_after_commit, publish_agent_status
+from oc8.runtime.busy import holds_run
 from oc8.runtime.queue import get_run_queue
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import merge_context
@@ -330,6 +331,9 @@ async def recover_stranded_runs() -> list[uuid.UUID]:
       it (one run per agent), and a deferred entry stays pending and comes back
       by itself; a republished one would defer too, so for as long as the agent
       is busy every tick would add an entry that never goes away;
+    * a run of a conversation behind an earlier run of that conversation that
+      has not ended (held for an approval, queued again after one): the
+      executor holds it the same way (`runtime.busy.holds_run`);
     * every run of an organisation that may not run (`list_runnable_tenant_ids`).
 
     Idempotent where it matters, in the worker: a run published twice executes
@@ -368,10 +372,10 @@ async def recover_stranded_runs() -> list[uuid.UUID]:
                                     m.Agent.id.is_(None),
                                     m.Agent.status.notin_(HELD_AGENT_STATUSES),
                                 ),
-                                ~exists().where(
-                                    other.agent_id == m.AgentRun.agent_id,
-                                    other.state == RunState.RUNNING.value,
-                                ),
+                                # Held as the executor would hold it
+                                # (`runtime.busy`): republished, it would only
+                                # defer again and add a pending entry.
+                                ~exists().where(holds_run(m.AgentRun, other)),
                             )
                             .order_by(m.AgentRun.updated_at)
                             .limit(settings.stranded_run_batch_size)

@@ -1,0 +1,397 @@
+# The tool-pack half of the wordpress capa. This file's TOP LEVEL *is* the
+# `tool_pack` table -- there is no `[plugin.tool_pack]` wrapper. Guardrail
+# presets live one file per key in guardrails/.
+
+[[connections]]
+key = "primary"
+name = "wordpress"
+transport = "stdio"
+server_url = ""
+credential_type = "wordpress_site"
+
+# Right classification: exactly the tools mcp_bridge serves (a test asserts it).
+[connections.scopes]
+read = [
+    "wordpress_site_info", "wordpress_search",
+    "wordpress_list_posts", "wordpress_get_post",
+    "wordpress_list_media", "wordpress_list_comments", "wordpress_list_terms",
+    "wordpress_list_users", "wordpress_list_menus",
+    "wordpress_list_plugins", "wordpress_list_themes", "wordpress_get_settings",
+    "wordpress_api_get",
+]
+modify = [
+    "wordpress_create_post", "wordpress_update_post",
+    "wordpress_update_published_post", "wordpress_publish_post", "wordpress_delete_post",
+    "wordpress_upload_media", "wordpress_update_media", "wordpress_delete_media",
+    "wordpress_moderate_comment", "wordpress_reply_comment", "wordpress_delete_comment",
+    "wordpress_create_term", "wordpress_update_term", "wordpress_delete_term",
+    "wordpress_create_user", "wordpress_update_user", "wordpress_delete_user",
+    "wordpress_update_menu_item",
+    "wordpress_install_plugin", "wordpress_activate_plugin",
+    "wordpress_deactivate_plugin", "wordpress_delete_plugin",
+    "wordpress_activate_theme",
+    "wordpress_update_settings",
+    "wordpress_api_write", "wordpress_api_delete",
+]
+
+[connections.credential_env_fields]
+WP_URL = "url"
+WP_USERNAME = "username"
+WP_APP_PASSWORD = "application_password"
+
+[connections.config]
+command = "python"
+args = ["-m", "mcp_bridge"]
+
+# NEUTRAL SEAM (outward_tools): actions that put something in front of the
+# public, capped at one call per target per task. Publishing, editing a live
+# post and replying to a comment all reach readers the moment they run; the
+# generic write can do the same on any route. Text that readers have seen
+# cannot be recalled, so those four are also irreversible. A menu item edit
+# changes the live navigation every visitor sees (and a link can point
+# anywhere); it can be edited back, so it is outward but not irreversible.
+# Editing a draft (update_post) is not outward: update_post refuses a
+# published target. The generic write names no record, so its cap is one
+# unattended call per task, not one per route.
+outward_tools = [
+    "wordpress_publish_post", "wordpress_update_published_post",
+    "wordpress_reply_comment", "wordpress_api_write",
+    "wordpress_update_menu_item",
+]
+# Irreversible beyond the first four outward tools: create_user can make WordPress send
+# its new-user mail; update_user can change a role; plugin installs and
+# (de)activations run plugin code and hooks; a theme switch and a settings
+# change alter the live site at once. Media, users, plugins and terms are
+# deleted for good (no trash), so those deletes are irreversible as well.
+irreversible_tools = [
+    "wordpress_publish_post", "wordpress_update_published_post",
+    "wordpress_reply_comment", "wordpress_api_write",
+    "wordpress_create_user", "wordpress_update_user",
+    "wordpress_install_plugin", "wordpress_activate_plugin",
+    "wordpress_deactivate_plugin", "wordpress_activate_theme",
+    "wordpress_update_settings",
+    "wordpress_delete_media", "wordpress_delete_user", "wordpress_delete_plugin",
+    "wordpress_delete_term",
+]
+# Every delete, the generic delete, and the generic write: WooCommerce batch
+# routes delete through POST.
+destructive_tools = [
+    "wordpress_delete_post", "wordpress_delete_media", "wordpress_delete_comment",
+    "wordpress_delete_term", "wordpress_delete_user", "wordpress_delete_plugin",
+    "wordpress_api_delete", "wordpress_api_write",
+]
+# Off, as in moodle: every preset that grants a risky modify either leaves it
+# out of reach or requires approval for it, and the approval card shows the
+# arguments. The listing tools carry no identity, so core's read-before-write
+# could not be satisfied by them anyway.
+read_before_write = false
+entity_lookup_tools = [
+    "wordpress_search", "wordpress_list_posts", "wordpress_list_users",
+    "wordpress_list_terms",
+]
+
+[connections.config.env]
+PYTHONPATH = "/app/capas/wordpress"
+WP_URL = "http://host.docker.internal:8082"
+
+# Replaced by the setup form's real secret ref on configure.
+[connections.config.secret_env]
+WP_APP_PASSWORD = "wordpress/application_password"
+
+# NEUTRAL SEAM (focus_spec): the entity is implied by the TOOL, as in moodle.
+# Listing tools are searches: they name a kind of record, not one, so two
+# agents reading the same posts never "collide".
+[connections.config.focus_spec]
+id_field = "id"
+title_fields = ["title", "name", "slug"]
+default_verb = "Updates"
+search_label = "Searches"
+search_tools = [
+    "wordpress_site_info", "wordpress_search",
+    "wordpress_list_posts", "wordpress_get_post",
+    "wordpress_list_media", "wordpress_list_comments", "wordpress_list_terms",
+    "wordpress_list_users", "wordpress_list_menus",
+    "wordpress_list_plugins", "wordpress_list_themes", "wordpress_get_settings",
+]
+
+[connections.config.focus_spec.labels]
+post = "post"
+media = "media item"
+comment = "comment"
+term = "term"
+user = "user"
+menu_item = "menu item"
+
+[connections.config.focus_spec.tool_entities]
+wordpress_list_posts = "post"
+wordpress_get_post = "post"
+wordpress_create_post = "post"
+wordpress_list_media = "media"
+wordpress_upload_media = "media"
+wordpress_list_comments = "comment"
+wordpress_list_users = "user"
+wordpress_create_user = "user"
+wordpress_update_post = "post"
+wordpress_update_published_post = "post"
+wordpress_publish_post = "post"
+wordpress_delete_post = "post"
+wordpress_update_media = "media"
+wordpress_delete_media = "media"
+wordpress_moderate_comment = "comment"
+wordpress_reply_comment = "comment"
+wordpress_delete_comment = "comment"
+wordpress_update_term = "term"
+wordpress_delete_term = "term"
+wordpress_update_user = "user"
+wordpress_delete_user = "user"
+wordpress_update_menu_item = "menu_item"
+
+[connections.config.focus_spec.verbs]
+wordpress_update_post = "Edits"
+wordpress_update_published_post = "Edits"
+wordpress_publish_post = "Publishes"
+wordpress_delete_post = "Deletes"
+wordpress_update_media = "Updates"
+wordpress_delete_media = "Deletes"
+wordpress_moderate_comment = "Moderates"
+wordpress_reply_comment = "Replies to"
+wordpress_delete_comment = "Deletes"
+wordpress_update_term = "Updates"
+wordpress_delete_term = "Deletes"
+wordpress_update_user = "Updates"
+wordpress_delete_user = "Deletes"
+wordpress_update_menu_item = "Updates"
+
+# NEUTRAL SEAM (record_url): where a post, media item, comment or user lives
+# in wp-admin, so an approval links straight to its edit screen. Pages, custom
+# post types and attachments all open through post.php. Terms are left out:
+# their edit link needs the taxonomy, which a result does not always carry.
+[connections.record_url]
+template = "{base_url}/wp-admin/post.php?post={id}&action=edit"
+base_url_path = ["env", "WP_URL"]
+
+[connections.record_url.models]
+post = "post"
+media = "media"
+comment = "comment"
+user = "user"
+
+[connections.record_url.templates]
+comment = "{base_url}/wp-admin/comment.php?action=editcomment&c={id}"
+user = "{base_url}/wp-admin/user-edit.php?user_id={id}"
+
+# NEUTRAL SEAM (tool_labels): how calls read in a run's step timeline.
+
+[connections.tool_labels.wordpress_site_info]
+verb = "Checked"
+object = "the WordPress site"
+running = "Checking the WordPress site"
+
+[connections.tool_labels.wordpress_search]
+verb = "Searched"
+object = "the site for {search}"
+running = "Searching the site"
+
+[connections.tool_labels.wordpress_list_posts]
+verb = "Listed"
+object = "posts"
+running = "Listing posts"
+
+[connections.tool_labels.wordpress_get_post]
+verb = "Read"
+object = "post {id}"
+running = "Reading post {id}"
+
+[connections.tool_labels.wordpress_create_post]
+verb = "Drafted"
+object = "a post"
+running = "Drafting a post"
+
+[connections.tool_labels.wordpress_update_post]
+verb = "Updated"
+object = "draft {id}"
+running = "Updating draft {id}"
+
+[connections.tool_labels.wordpress_update_published_post]
+verb = "Updated"
+object = "live post {id}"
+running = "Updating live post {id}"
+
+[connections.tool_labels.wordpress_publish_post]
+verb = "Published"
+object = "post {id}"
+running = "Publishing post {id}"
+
+[connections.tool_labels.wordpress_delete_post]
+verb = "Deleted"
+object = "post {id}"
+running = "Deleting post {id}"
+
+[connections.tool_labels.wordpress_list_media]
+verb = "Listed"
+object = "media"
+running = "Listing media"
+
+[connections.tool_labels.wordpress_upload_media]
+verb = "Uploaded"
+object = "a media file"
+running = "Uploading a media file"
+
+[connections.tool_labels.wordpress_update_media]
+verb = "Updated"
+object = "media item {id}"
+running = "Updating media item {id}"
+
+[connections.tool_labels.wordpress_delete_media]
+verb = "Deleted"
+object = "media item {id}"
+running = "Deleting media item {id}"
+
+[connections.tool_labels.wordpress_list_comments]
+verb = "Read"
+object = "comments"
+running = "Reading comments"
+
+[connections.tool_labels.wordpress_moderate_comment]
+verb = "Moderated"
+object = "comment {id}"
+running = "Moderating comment {id}"
+
+[connections.tool_labels.wordpress_reply_comment]
+verb = "Replied to"
+object = "comment {id}"
+running = "Replying to comment {id}"
+
+[connections.tool_labels.wordpress_delete_comment]
+verb = "Deleted"
+object = "comment {id}"
+running = "Deleting comment {id}"
+
+[connections.tool_labels.wordpress_list_terms]
+verb = "Listed"
+object = "categories and tags"
+running = "Listing categories and tags"
+
+[connections.tool_labels.wordpress_create_term]
+verb = "Created"
+object = "the term {name}"
+running = "Creating a term"
+
+[connections.tool_labels.wordpress_update_term]
+verb = "Updated"
+object = "term {id}"
+running = "Updating term {id}"
+
+[connections.tool_labels.wordpress_delete_term]
+verb = "Deleted"
+object = "term {id}"
+running = "Deleting term {id}"
+
+[connections.tool_labels.wordpress_list_users]
+verb = "Listed"
+object = "users"
+running = "Listing users"
+
+[connections.tool_labels.wordpress_create_user]
+verb = "Created"
+object = "the user {username}"
+running = "Creating a user"
+
+[connections.tool_labels.wordpress_update_user]
+verb = "Updated"
+object = "user {id}"
+running = "Updating user {id}"
+
+[connections.tool_labels.wordpress_delete_user]
+verb = "Deleted"
+object = "user {id}"
+running = "Deleting user {id}"
+
+[connections.tool_labels.wordpress_list_menus]
+verb = "Listed"
+object = "menus"
+running = "Listing menus"
+
+[connections.tool_labels.wordpress_update_menu_item]
+verb = "Updated"
+object = "menu item {id}"
+running = "Updating menu item {id}"
+
+[connections.tool_labels.wordpress_list_plugins]
+verb = "Listed"
+object = "plugins"
+running = "Listing plugins"
+
+[connections.tool_labels.wordpress_install_plugin]
+verb = "Installed"
+object = "the plugin {slug}"
+running = "Installing the plugin {slug}"
+
+[connections.tool_labels.wordpress_activate_plugin]
+verb = "Activated"
+object = "the plugin {plugin}"
+running = "Activating the plugin {plugin}"
+
+[connections.tool_labels.wordpress_deactivate_plugin]
+verb = "Deactivated"
+object = "the plugin {plugin}"
+running = "Deactivating the plugin {plugin}"
+
+[connections.tool_labels.wordpress_delete_plugin]
+verb = "Deleted"
+object = "the plugin {plugin}"
+running = "Deleting the plugin {plugin}"
+
+[connections.tool_labels.wordpress_list_themes]
+verb = "Listed"
+object = "themes"
+running = "Listing themes"
+
+[connections.tool_labels.wordpress_activate_theme]
+verb = "Activated"
+object = "the theme {stylesheet}"
+running = "Activating the theme {stylesheet}"
+
+[connections.tool_labels.wordpress_get_settings]
+verb = "Read"
+object = "the site settings"
+running = "Reading the site settings"
+
+[connections.tool_labels.wordpress_update_settings]
+verb = "Changed"
+object = "the site settings"
+running = "Changing the site settings"
+
+[connections.tool_labels.wordpress_api_get]
+verb = "Read"
+object = "{path}"
+running = "Reading {path}"
+
+[connections.tool_labels.wordpress_api_write]
+verb = "Wrote to"
+object = "{path}"
+running = "Writing to {path}"
+
+[connections.tool_labels.wordpress_api_delete]
+verb = "Deleted"
+object = "{path}"
+running = "Deleting {path}"
+
+# When a person gives an agent with this site the "Selbstständig" basic
+# setting, oc8 proposes these as visible rules the person keeps or deletes
+# (core's `SelbststaendigSuggestion`). Selbstständig runs outward calls on its
+# own, and outward ranks above irreversible and destructive in core's risk
+# tier, so without these rules publishing, editing a live post, replying to a
+# comment, editing a menu item and the generic write (which can delete
+# through WooCommerce batch routes) would reach readers unattended. Approval,
+# not never: the agent may still do all five, with a person deciding each time.
+[[connections.selbststaendig_suggestions]]
+key = "publish_with_approval"
+state = "approval"
+tools = [
+    "wordpress_publish_post", "wordpress_update_published_post",
+    "wordpress_reply_comment", "wordpress_api_write",
+    "wordpress_update_menu_item",
+]
+reason_en = "So nothing goes live on the site without a person approving it"
+reason_de = "Damit nichts ohne Freigabe einer Person auf der Website erscheint"

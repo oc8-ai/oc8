@@ -409,6 +409,9 @@ class GuardrailPreset(BaseModel):
     recommended: bool = False
     read: bool = False
     modify: bool = False
+    #: Rights ("modify") and/or tool keys of this connection that always need
+    #: a person: a right gates every tool granting it, a tool key just that
+    #: tool. Tool keys are checked against the connection's scopes.
     approval_actions: list[str] = []
     approval_eur: int | None = None
     #: The ONLY tool names this preset puts within reach; empty means all of the
@@ -447,14 +450,12 @@ class GuardrailPreset(BaseModel):
 
     @field_validator("approval_actions")
     @classmethod
-    def _actions_are_rights(cls, v: list[str]) -> list[str]:
-        from oc8.authz.pdp import RIGHTS
-
-        unknown = [a for a in v if a not in RIGHTS]
-        if unknown:
-            raise ValueError(
-                f"guardrail preset approval_actions names unknown action(s): {unknown}"
-            )
+    def _actions_are_not_blank(cls, v: list[str]) -> list[str]:
+        # A right ("modify") or a tool key ("wordpress_publish_post"). Which
+        # tool keys are real only the connection knows, so
+        # `ToolPackConnection._validate_guardrail_presets` checks those.
+        if any(not isinstance(a, str) or not a.strip() for a in v):
+            raise ValueError("guardrail preset approval_actions may not contain a blank entry")
         return v
 
 
@@ -688,6 +689,18 @@ class RecordUrlTemplate(BaseModel):
         return self
 
 
+class ConversationToolSpec(BaseModel):
+    """A tool that sends a message into a conversation
+    (`[connections.config] conversation_tools`): the names of its arguments
+    holding the conversation's key (the recipient) and the text logged for
+    it. A call of it that ran is logged as an outgoing message
+    (`conversations.outbound`)."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
 class ToolPackConnection(BaseModel):
     """An MCP server a tool pack describes. It is materialised DISCONNECTED --
     a manifest may describe a server, but only an operator may declare it
@@ -737,6 +750,51 @@ class ToolPackConnection(BaseModel):
     #: vendor identifier at a user.
     model_labels: dict[str, str] = {}
 
+    @property
+    def conversation_tools(self) -> dict[str, ConversationToolSpec]:
+        """The tools of this connection that send into a conversation
+        (`config.conversation_tools`), checked at parse."""
+        raw = self.config.get("conversation_tools")
+        if not isinstance(raw, Mapping):
+            return {}
+        return {str(tool): ConversationToolSpec.model_validate(spec) for tool, spec in raw.items()}
+
+    @model_validator(mode="after")
+    def _conversation_tools_are_served(self) -> ToolPackConnection:
+        """Every `conversation_tools` entry names a tool this connection
+        serves (its scopes) and both argument names: a typo would otherwise
+        silently log nothing."""
+        raw = self.config.get("conversation_tools")
+        if raw is None:
+            return self
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"connection '{self.key}' conversation_tools must be a table of tools")
+        if isinstance(self.scopes, dict):
+            served = {
+                name
+                for names in self.scopes.values()
+                if isinstance(names, list)
+                for name in names
+                if isinstance(name, str)
+            }
+        else:
+            served = {name for name in self.scopes if isinstance(name, str)}
+        unknown = sorted(str(tool) for tool in raw if tool not in served)
+        if unknown:
+            raise ValueError(
+                f"connection '{self.key}' declares conversation_tools for tool(s) it does "
+                f"not serve: {', '.join(unknown)}"
+            )
+        for tool, spec in raw.items():
+            try:
+                ConversationToolSpec.model_validate(spec)
+            except ValidationError as exc:
+                raise ValueError(
+                    f"connection '{self.key}' conversation_tools entry '{tool}' needs the "
+                    f"argument names 'key' and 'text': {exc.errors()[0]['msg']}"
+                ) from None
+        return self
+
     @model_validator(mode="after")
     def _http_api_classification(self) -> ToolPackConnection:
         """An HTTP API's read/modify classification, held at install (and at
@@ -771,6 +829,29 @@ class ToolPackConnection(BaseModel):
             self.scopes["modify"] = modify
         return self
 
+    def _check_preset_approval_actions(self) -> None:
+        """Each preset `approval_actions` entry is a right (approval for every
+        tool granting it) or a tool key this connection serves (approval for
+        that one tool, `guardrails.legacy._connection_rules`). Anything else
+        would silently gate nothing."""
+        from oc8.authz.pdp import RIGHTS
+
+        served: set[str] = set()
+        if isinstance(self.scopes, dict):
+            for right in ("read", "modify"):
+                names = self.scopes.get(right)
+                if isinstance(names, list):
+                    served.update(n for n in names if isinstance(n, str))
+        for preset in self.guardrail_presets:
+            unknown = [a for a in preset.approval_actions if a not in RIGHTS and a not in served]
+            if unknown:
+                raise ValueError(
+                    f"guardrail preset '{preset.key}' on connection '{self.key}' "
+                    f"approval_actions names unknown action(s): {unknown} -- each entry must "
+                    f"be a right ({', '.join(RIGHTS)}) or a tool in this connection's "
+                    "scopes.read or scopes.modify"
+                )
+
     @model_validator(mode="after")
     def _validate_guardrail_presets(self) -> ToolPackConnection:
         keys = [p.key for p in self.guardrail_presets]
@@ -796,6 +877,7 @@ class ToolPackConnection(BaseModel):
                 f"connection '{self.key}' has more than one recommended guardrail preset: "
                 f"{', '.join(recommended)}"
             )
+        self._check_preset_approval_actions()
         has_value_spec = "value_spec" in self.config
         if not has_value_spec:
             for preset in self.guardrail_presets:

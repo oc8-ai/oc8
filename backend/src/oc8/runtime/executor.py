@@ -15,7 +15,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.pool import Pool
 
 from oc8 import models as m
@@ -68,6 +68,7 @@ from oc8.runtime.agent_status import (
     settle_agent_status,
     take_run_slot,
 )
+from oc8.runtime.busy import has_started, holds_run, is_conversation_key
 from oc8.runtime.cancellation import (
     AGENT_ARCHIVED,
     AGENT_ARCHIVED_OUTPUT,
@@ -423,17 +424,9 @@ AGENT_PAUSED_ACTION: Final = "run.agent_paused"
 
 async def _has_started(db: AsyncSession, run_id: uuid.UUID) -> bool:
     """Whether `run_id` has been running before -- a run parked on an approval
-    or a question and re-queued by the answer, rather than a fresh one."""
-    return (
-        await db.execute(
-            select(m.RunStateTransition.id)
-            .where(
-                m.RunStateTransition.run_id == run_id,
-                m.RunStateTransition.to_state == RunState.RUNNING.value,
-            )
-            .limit(1)
-        )
-    ).first() is not None
+    or a question and re-queued by the answer, rather than a fresh one
+    (`runtime.busy.has_started`)."""
+    return bool(await db.scalar(select(has_started(run_id))))
 
 
 async def _audit_paused_drop(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> None:
@@ -1813,6 +1806,32 @@ async def _resolve_mcp_connection(
     return _ConnectionChoice(legacy, None)
 
 
+async def _nudge_next_of_conversation(tenant_id: uuid.UUID, run: m.AgentRun) -> None:
+    """A conversation's run has ended: publish the conversation's next queued
+    run now. It was held behind this one (`runtime.busy.holds_run`) and its
+    deferred entry would only come back after the redelivery window. A
+    duplicate entry is harmless: only a run found `queued` starts. Never
+    raises; the redelivery still covers a failure here."""
+    if run.state not in {s.value for s in TERMINAL} or not is_conversation_key(run.coalesce_key):
+        return
+    try:
+        async with tenant_session(tenant_id) as db:
+            next_id = await db.scalar(
+                select(m.AgentRun.id)
+                .where(
+                    m.AgentRun.agent_id == run.agent_id,
+                    m.AgentRun.coalesce_key == run.coalesce_key,
+                    m.AgentRun.state == RunState.QUEUED.value,
+                )
+                .order_by(m.AgentRun.created_at, m.AgentRun.id)
+                .limit(1)
+            )
+        if next_id is not None:
+            await publish_run(run_id=next_id, tenant_id=tenant_id)
+    except Exception:
+        logger.warning("run %s: next run of its conversation not nudged", run.id, exc_info=True)
+
+
 async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = None) -> None:
     run_id = uuid.UUID(message["run_id"])
     tenant_id = uuid.UUID(message["tenant_id"])
@@ -2060,14 +2079,19 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # transition, RUNNING is its own guard. An in-process run holds it
             # to the end, so a second run of the agent waits rather than defers.
             # (The slot is already taken: see "Claim the run" above.)
+            #
+            # A run of a conversation also waits for every earlier run of the
+            # same conversation that has not ended -- a held reply, or one
+            # queued again after its approval -- so the customer's next
+            # message never answers first (`runtime.busy`, shared with the
+            # stranded-run sweep).
+            this, other = aliased(m.AgentRun), aliased(m.AgentRun)
             busy = (
                 await db.execute(
-                    select(m.AgentRun.id)
-                    .where(
-                        m.AgentRun.agent_id == run.agent_id,
-                        m.AgentRun.id != run.id,
-                        m.AgentRun.state == RunState.RUNNING.value,
-                    )
+                    select(other.id)
+                    .select_from(this)
+                    .join(other, holds_run(this, other))
+                    .where(this.id == run.id)
                     .limit(1)
                 )
             ).scalar_one_or_none()
@@ -3044,6 +3068,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
         # every run row must be durably visible first.
         for pending_id in pending_runs:
             await publish_run(run_id=pending_id, tenant_id=tenant_id)
+        await _nudge_next_of_conversation(tenant_id, run)
 
         if run.source == REHEARSAL_SOURCE and _rehearses_a_suite(run):
             # A test run's ending is graded by the judge -- a model call, so

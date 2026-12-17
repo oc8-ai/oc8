@@ -18,6 +18,9 @@ token. Everything about it is built on that:
 * it answers 200 to almost everything. Telegram retries a non-200 and Meta
   disables a webhook that keeps failing, so an error here costs the channel
   itself. What did not happen is said in the chat, not in the status code.
+
+A `GET` on the same path is the platform's subscription check (Meta's
+verification handshake), answered only by a channel with a `handshake`.
 """
 
 from __future__ import annotations
@@ -27,11 +30,18 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, unguarded
+from oc8.api.deps import (
+    CurrentPrincipal,
+    DbSession,
+    client_address,
+    require_permission,
+    unguarded,
+)
 from oc8.audit import append_event
 from oc8.authz.authority import granted_for_member
 from oc8.authz.permissions import APPROVAL_DECIDE_ANY, CHANNEL, MANAGE, VIEW, perm
@@ -40,6 +50,7 @@ from oc8.channels.binding import issue_code, revoke
 from oc8.channels.dispatch import process_inbound
 from oc8.channels.registry import channels_for_tenant
 from oc8.db.session import tenant_session
+from oc8.events import webhooks
 from oc8.schemas.base import CamelModel
 
 logger = logging.getLogger(__name__)
@@ -246,6 +257,52 @@ async def webhook(channel: str, tenant_id: uuid.UUID, request: Request) -> Webho
 
         await process_inbound(db, impl, tenant_id=tenant_id, channel=channel, update=update)
         return WebhookAck()
+
+
+@router.get(
+    "/channels/{channel}/webhook/{tenant_id}",
+    response_class=PlainTextResponse,
+    dependencies=[
+        Depends(
+            unguarded(
+                "a messenger's subscription check, answered only when the channel's own "
+                "handshake accepts it, not by an operator role"
+            )
+        )
+    ],
+)
+async def webhook_handshake(
+    channel: str, tenant_id: uuid.UUID, request: Request
+) -> PlainTextResponse:
+    """Meta's verification handshake for an approval channel: `200
+    text/plain` with the challenge the channel's optional `handshake(query)`
+    returns, else the same 404 for every refusal -- an unknown organisation
+    or channel, a channel without a handshake, a wrong token, a challenge not
+    fit to echo (`webhooks.echoable_challenge`).
+
+    Held to the per-address limit of the pushed-event webhooks before
+    anything is read (`webhooks.within_sender_rate` -- the same bucket as
+    `/events/{capa}/webhook/{tenant_id}`, so a platform's egress counts once
+    across both). A refused check counts towards the organisation's lockout
+    (`webhooks.record_failure`), and while it is locked every check is
+    refused with 429, as the events handshake refuses one it cannot route:
+    guessing the verify token is held to the same budget as forging a
+    signature."""
+    if not await webhooks.within_sender_rate(tenant_id, client_address(request)):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many requests")
+    if await webhooks.organisation_locked(tenant_id):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many requests")
+    async with tenant_session(tenant_id) as db:
+        channels = await channels_for_tenant(db, tenant_id=tenant_id)
+    handshake = getattr(channels.get(channel), "handshake", None)
+    if not callable(handshake):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    challenge = await webhooks.ask_handshake(handshake, dict(request.query_params))
+    if challenge is None:
+        logger.warning("refused a %s webhook handshake for %s", channel, tenant_id)
+        await webhooks.record_failure(tenant_id)
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    return PlainTextResponse(challenge)
 
 
 def _subject_id(principal: Any) -> uuid.UUID:

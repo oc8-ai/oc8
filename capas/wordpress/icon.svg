@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+  <!-- Generic web page with a title bar and lines of text standing in for a
+       CMS site; not WordPress's own logo (its trademark is not ours to ship). -->
+  <path fill-rule="evenodd" d="M2.5 1.5h11A1.5 1.5 0 0 1 15 3v10a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 13V3a1.5 1.5 0 0 1 1.5-1.5zM2.5 5v8h11V5zm1 1.5h6V8h-6zm0 2.5h9v1h-9zm0 2h7v1h-7z"/>
+</svg>

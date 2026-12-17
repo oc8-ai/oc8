@@ -1,0 +1,40 @@
+kind = "preset"
+connection = "primary"
+key = "editor_with_approval"
+label = "Editor with approval"
+summary = "Reads freely; every change to posts, pages, media, comments, categories, tags and menus — drafting, publishing, replying and deleting included — waits for a person to approve it. Never touches users, plugins, themes, settings or the generic write and delete tools."
+recommended = false
+read = true
+modify = true
+approval_actions = ["modify"]
+approval_eur = ""
+only = [
+    "wordpress_site_info",
+    "wordpress_search",
+    "wordpress_list_posts",
+    "wordpress_get_post",
+    "wordpress_list_media",
+    "wordpress_list_comments",
+    "wordpress_list_terms",
+    "wordpress_list_users",
+    "wordpress_list_menus",
+    "wordpress_list_plugins",
+    "wordpress_list_themes",
+    "wordpress_get_settings",
+    "wordpress_api_get",
+    "wordpress_create_post",
+    "wordpress_update_post",
+    "wordpress_update_published_post",
+    "wordpress_publish_post",
+    "wordpress_delete_post",
+    "wordpress_upload_media",
+    "wordpress_update_media",
+    "wordpress_delete_media",
+    "wordpress_moderate_comment",
+    "wordpress_reply_comment",
+    "wordpress_delete_comment",
+    "wordpress_create_term",
+    "wordpress_update_term",
+    "wordpress_delete_term",
+    "wordpress_update_menu_item",
+]

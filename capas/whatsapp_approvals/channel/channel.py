@@ -21,6 +21,16 @@ are dropped deliberately and the plain approve/reject pair always survives.
 (`X-Hub-Signature-256`). It is checked against the bytes as received — parsing
 first and re-serialising would compare a signature against something Meta never
 sent.
+
+**Only its own number.** One Meta app can deliver for several numbers, and a
+customer number (the `whatsapp` capa) may sit next to this one. A delivery
+entry for any other `phone_number_id`, or one naming none, is dropped before it
+is read: it must never become a team member's decision, link or message.
+
+**The handshake.** Meta registers the callback only after a `GET` with
+`hub.mode=subscribe` and the verify token typed into Meta; `handshake` answers
+it, comparing the token in constant time with the `whatsapp/verify_token`
+secret core resolves into the config.
 """
 
 from __future__ import annotations
@@ -128,12 +138,24 @@ def buttons(notice: ApprovalNotice) -> list[dict[str, Any]]:
     return out
 
 
-def _entries(update: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Every message inside a Cloud API webhook, whatever it is nested under.
+def _for_number(value: Mapping[str, Any], phone_number_id: str) -> bool:
+    """Whether a delivery's `value` is for the configured number. Failing
+    closed: no number configured, no metadata or another id is False."""
+    metadata = value.get("metadata")
+    if not phone_number_id or not isinstance(metadata, dict):
+        return False
+    return str(metadata.get("phone_number_id") or "") == phone_number_id
+
+
+def _entries(update: Mapping[str, Any], *, phone_number_id: str) -> list[dict[str, Any]]:
+    """Every message inside a Cloud API webhook for `phone_number_id`, whatever
+    it is nested under.
 
     Meta wraps messages in entry -> changes -> value -> messages, and delivers
     status receipts through the same shape. Walking it defensively is cheaper
-    than trusting a structure somebody else versions.
+    than trusting a structure somebody else versions. A `value` whose
+    `metadata.phone_number_id` is not the configured number -- or that names
+    none -- is skipped whole (`_for_number`).
     """
     found: list[dict[str, Any]] = []
     for entry in update.get("entry") or []:
@@ -143,7 +165,7 @@ def _entries(update: Mapping[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(change, dict):
                 continue
             value = change.get("value")
-            if not isinstance(value, dict):
+            if not isinstance(value, dict) or not _for_number(value, phone_number_id):
                 continue
             for message in value.get("messages") or []:
                 if isinstance(message, dict):
@@ -151,9 +173,12 @@ def _entries(update: Mapping[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
-def parse_reply(update: Mapping[str, Any]) -> ChannelDecision | ChannelLink | None:
-    """A button reply -> a decision; a plain text -> a possible binding code."""
-    for message in _entries(update):
+def parse_reply(
+    update: Mapping[str, Any], *, phone_number_id: str
+) -> ChannelDecision | ChannelLink | None:
+    """A button reply -> a decision; a plain text -> a possible binding code.
+    Only messages for `phone_number_id` count (`_entries`)."""
+    for message in _entries(update, phone_number_id=phone_number_id):
         sender = message.get("from")
         if not sender:
             continue
@@ -183,7 +208,7 @@ def parse_reply(update: Mapping[str, Any]) -> ChannelDecision | ChannelLink | No
     return None
 
 
-def free_text_from(update: Mapping[str, Any]) -> ChannelFreeText | None:
+def free_text_from(update: Mapping[str, Any], *, phone_number_id: str) -> ChannelFreeText | None:
     """A sentence or a voice message -> free text for the Assistant, or None.
 
     Asked only after `parse_reply`, so a link code and a button reply keep
@@ -191,8 +216,9 @@ def free_text_from(update: Mapping[str, Any]) -> ChannelFreeText | None:
     carries a reference to its media and no words, and downloads nothing:
     core fetches it later, and only for a linked member. The sender is `from`,
     the same id a link code binds; the message id (`wamid.…`) is unique, and
-    a retried webhook carries the same one."""
-    for message in _entries(update):
+    a retried webhook carries the same one. Only messages for
+    `phone_number_id` count (`_entries`)."""
+    for message in _entries(update, phone_number_id=phone_number_id):
         sender = message.get("from")
         if not sender:
             continue
@@ -269,6 +295,20 @@ def verify_signature(*, headers: Mapping[str, str], body: bytes, app_secret: str
     return hmac.compare_digest(sent, expected)
 
 
+def answer_handshake(query: Mapping[str, str], *, verify_token: str) -> str | None:
+    """Meta's verification handshake: the `hub.challenge` to echo when
+    `hub.mode` is `subscribe` and `hub.verify_token` is `verify_token`
+    (compared in constant time), else None. No token configured answers
+    nothing: an empty token typed into Meta must not match an unset one."""
+    if not verify_token or query.get("hub.mode") != "subscribe":
+        return None
+    sent = str(query.get("hub.verify_token") or "")
+    if not hmac.compare_digest(sent.encode(), verify_token.encode()):
+        return None
+    challenge = query.get("hub.challenge")
+    return str(challenge) if challenge else None
+
+
 class WhatsAppChannel:
     """Contributed to core as an `ApprovalChannel`."""
 
@@ -280,6 +320,7 @@ class WhatsAppChannel:
         token: str,
         phone_number_id: str,
         app_secret: str = "",
+        verify_token: str = "",
         max_classification: str = "public",
         template_name: str = "oc8_approval_waiting",
         template_language: str = "de",
@@ -287,6 +328,7 @@ class WhatsAppChannel:
         self._token = token
         self._phone_number_id = phone_number_id
         self._app_secret = app_secret
+        self._verify_token = verify_token
         self._max_classification = max_classification
         self._template_name = template_name
         self._template_language = template_language
@@ -307,7 +349,15 @@ class WhatsAppChannel:
     def parse_inbound(
         self, update: Mapping[str, Any]
     ) -> ChannelDecision | ChannelLink | ChannelFreeText | None:
-        return parse_reply(update) or free_text_from(update)
+        number = self._phone_number_id
+        return parse_reply(update, phone_number_id=number) or free_text_from(
+            update, phone_number_id=number
+        )
+
+    def handshake(self, query: Mapping[str, str]) -> str | None:
+        """Meta's `GET` subscription check (`answer_handshake`), with the
+        `whatsapp/verify_token` secret from the setup."""
+        return answer_handshake(query, verify_token=self._verify_token)
 
     async def fetch_audio(self, ref: ChannelAudioRef, *, config: Mapping[str, str]) -> bytes:
         """A voice message's audio, the Cloud API way: `GET /{media-id}` for a
@@ -464,6 +514,7 @@ def build(config: Mapping[str, str]) -> WhatsAppChannel:
         token=token,
         phone_number_id=phone_number_id,
         app_secret=config.get("app_secret") or "",
+        verify_token=config.get("verify_token") or "",
         max_classification=config.get("max_classification") or "public",
         template_name=config.get("template_name") or "oc8_approval_waiting",
         template_language=config.get("template_language") or "de",

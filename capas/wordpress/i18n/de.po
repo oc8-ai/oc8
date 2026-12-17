@@ -1,0 +1,359 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Activated"
+msgstr "Aktiviert"
+
+msgid "Activating the plugin {plugin}"
+msgstr "Aktiviert das Plugin {plugin}"
+
+msgid "Activating the theme {stylesheet}"
+msgstr "Aktiviert das Theme {stylesheet}"
+
+msgid "Agents in this department will use this connection automatically."
+msgstr "Agenten in dieser Abteilung nutzen diese Verbindung automatisch."
+
+msgid "Application password"
+msgstr "Anwendungspasswort"
+
+msgid "Can look at posts, pages, media, comments, terms, users, menus, plugins, themes and settings, but changes nothing and publishes nothing."
+msgstr "Kann Beiträge, Seiten, Medien, Kommentare, Begriffe, Nutzer, Menüs, Plugins, Themes und Einstellungen ansehen, ändert aber nichts und veröffentlicht nichts."
+
+msgid "Changed"
+msgstr "Geändert"
+
+msgid "Changing the site settings"
+msgstr "Ändert die Website-Einstellungen"
+
+msgid "Checked"
+msgstr "Geprüft"
+
+msgid "Checking the WordPress site"
+msgstr "Prüft die WordPress-Website"
+
+msgid "Connect a self-hosted WordPress site (5.6 or newer) through an application password. Users → Profile → Application Passwords; use a dedicated user, Editor for content work, Administrator only for site administration. Step-by-step guide: https://docs.oc8.ai/user/integrations/wordpress"
+msgstr "Verbinde eine selbst gehostete WordPress-Website (ab 5.6) über ein Anwendungspasswort. Lege es unter Benutzer → Profil → Anwendungspasswörter an; nimm einen eigenen Nutzer – Redakteur für die Arbeit an Inhalten, Administrator nur für die Verwaltung der Website. Schritt-für-Schritt-Anleitung: https://docs.oc8.ai/user/integrations/wordpress"
+
+msgid "Connect a self-hosted WordPress site — posts, pages, media, comments, users, plugins, themes, settings and any REST route"
+msgstr "Selbst gehostete WordPress-Website verbinden – Beiträge, Seiten, Medien, Kommentare, Nutzer, Plugins, Themes, Einstellungen und jede REST-Route"
+
+msgid "Content drafts"
+msgstr "Inhalte als Entwurf"
+
+msgid "Created"
+msgstr "Angelegt"
+
+msgid "Creating a term"
+msgstr "Legt einen Begriff an"
+
+msgid "Creating a user"
+msgstr "Legt einen Nutzer an"
+
+msgid "Deactivated"
+msgstr "Deaktiviert"
+
+msgid "Deactivating the plugin {plugin}"
+msgstr "Deaktiviert das Plugin {plugin}"
+
+msgid "Deleted"
+msgstr "Gelöscht"
+
+msgid "Deletes"
+msgstr "Löscht"
+
+msgid "Deleting comment {id}"
+msgstr "Löscht Kommentar {id}"
+
+msgid "Deleting media item {id}"
+msgstr "Löscht Medium {id}"
+
+msgid "Deleting post {id}"
+msgstr "Löscht Beitrag {id}"
+
+msgid "Deleting term {id}"
+msgstr "Löscht Begriff {id}"
+
+msgid "Deleting the plugin {plugin}"
+msgstr "Löscht das Plugin {plugin}"
+
+msgid "Deleting user {id}"
+msgstr "Löscht Nutzer {id}"
+
+msgid "Deleting {path}"
+msgstr "Löscht {path}"
+
+msgid "Department"
+msgstr "Abteilung"
+
+msgid "Drafted"
+msgstr "Entwurf angelegt"
+
+msgid "Drafting a post"
+msgstr "Entwirft einen Beitrag"
+
+msgid "Editor with approval"
+msgstr "Redaktion mit Freigabe"
+
+msgid "Edits"
+msgstr "Bearbeitet"
+
+msgid "Installed"
+msgstr "Installiert"
+
+msgid "Installing the plugin {slug}"
+msgstr "Installiert das Plugin {slug}"
+
+msgid "Listed"
+msgstr "Aufgelistet"
+
+msgid "Listing categories and tags"
+msgstr "Listet Kategorien und Schlagwörter auf"
+
+msgid "Listing media"
+msgstr "Listet Medien auf"
+
+msgid "Listing menus"
+msgstr "Listet Menüs auf"
+
+msgid "Listing plugins"
+msgstr "Listet Plugins auf"
+
+msgid "Listing posts"
+msgstr "Listet Beiträge auf"
+
+msgid "Listing themes"
+msgstr "Listet Themes auf"
+
+msgid "Listing users"
+msgstr "Listet Nutzer auf"
+
+msgid "Moderated"
+msgstr "Moderiert"
+
+msgid "Moderates"
+msgstr "Moderiert"
+
+msgid "Moderating comment {id}"
+msgstr "Moderiert Kommentar {id}"
+
+msgid "Published"
+msgstr "Veröffentlicht"
+
+msgid "Publishes"
+msgstr "Veröffentlicht"
+
+msgid "Publishing post {id}"
+msgstr "Veröffentlicht Beitrag {id}"
+
+msgid "Reaches every tool — content, users, plugins, themes, settings and any REST route — and every change waits for a person to approve it. Use with a WordPress Administrator login only for site administration."
+msgstr "Erreicht jedes Werkzeug – Inhalte, Nutzer, Plugins, Themes, Einstellungen und jede REST-Route – und jede Änderung wartet auf die Freigabe einer Person. Nur mit einem WordPress-Administrator-Login für die Verwaltung der Website verwenden."
+
+msgid "Read"
+msgstr "Gelesen"
+
+msgid "Read only"
+msgstr "Nur lesen"
+
+msgid "Reading comments"
+msgstr "Liest Kommentare"
+
+msgid "Reading post {id}"
+msgstr "Liest Beitrag {id}"
+
+msgid "Reading the site settings"
+msgstr "Liest die Website-Einstellungen"
+
+msgid "Reading {path}"
+msgstr "Liest {path}"
+
+msgid "Reads freely; every change to posts, pages, media, comments, categories, tags and menus — drafting, publishing, replying and deleting included — waits for a person to approve it. Never touches users, plugins, themes, settings or the generic write and delete tools."
+msgstr "Liest frei; jede Änderung an Beiträgen, Seiten, Medien, Kommentaren, Kategorien, Schlagwörtern und Menüs – auch Entwerfen, Veröffentlichen, Antworten und Löschen – wartet auf die Freigabe einer Person. Berührt nie Nutzer, Plugins, Themes, Einstellungen oder die allgemeinen Schreib- und Löschwerkzeuge."
+
+msgid "Replied to"
+msgstr "Geantwortet auf"
+
+msgid "Replies to"
+msgstr "Antwortet auf"
+
+msgid "Replying to comment {id}"
+msgstr "Antwortet auf Kommentar {id}"
+
+msgid "Save & test"
+msgstr "Speichern und testen"
+
+msgid "Searched"
+msgstr "Gesucht"
+
+msgid "Searches"
+msgstr "Sucht"
+
+msgid "Searching the site"
+msgstr "Durchsucht die Website"
+
+msgid "Set up WordPress"
+msgstr "WordPress einrichten"
+
+msgid "Site URL"
+msgstr "Adresse der Website"
+
+msgid "Site URL, username and application password, resolved from the shared credentials store only while the bridge starts."
+msgstr "Adresse der Website, Benutzername und Anwendungspasswort – sie werden nur beim Start der Brücke aus dem gemeinsamen Zugangsdatenspeicher geholt."
+
+msgid "Site administration with approval"
+msgstr "Website-Verwaltung mit Freigabe"
+
+msgid "The WordPress user oc8 acts as. Use a dedicated user: its role limits what the agent can ever do."
+msgstr "Der WordPress-Nutzer, als der oc8 handelt. Nimm einen eigenen Nutzer: Seine Rolle begrenzt, was der Agent je tun kann."
+
+msgid "The address the site is opened at, such as https://www.example.com — without /wp-admin or any other path."
+msgstr "Die Adresse, unter der die Website aufgerufen wird, etwa https://www.example.com – ohne /wp-admin oder einen anderen Pfad."
+
+msgid "Updated"
+msgstr "Aktualisiert"
+
+msgid "Updates"
+msgstr "Aktualisiert"
+
+msgid "Updating draft {id}"
+msgstr "Aktualisiert Entwurf {id}"
+
+msgid "Updating live post {id}"
+msgstr "Aktualisiert veröffentlichten Beitrag {id}"
+
+msgid "Updating media item {id}"
+msgstr "Aktualisiert Medium {id}"
+
+msgid "Updating menu item {id}"
+msgstr "Aktualisiert Menüeintrag {id}"
+
+msgid "Updating term {id}"
+msgstr "Aktualisiert Begriff {id}"
+
+msgid "Updating user {id}"
+msgstr "Aktualisiert Nutzer {id}"
+
+msgid "Uploaded"
+msgstr "Hochgeladen"
+
+msgid "Uploading a media file"
+msgstr "Lädt eine Mediendatei hoch"
+
+msgid "Username"
+msgstr "Benutzername"
+
+msgid "Users → Profile → Application Passwords: add one named \"oc8\" and paste it here. Not the user's login password."
+msgstr "Benutzer → Profil → Anwendungspasswörter: Lege eines mit dem Namen „oc8“ an und füge es hier ein. Nicht das Login-Passwort des Nutzers."
+
+msgid "WordPress"
+msgstr "WordPress"
+
+msgid "WordPress site"
+msgstr "WordPress-Website"
+
+msgid "Writes and edits drafts, uploads and describes media, manages categories and tags and moderates comments on its own. Publishing, editing live posts, replying to comments and deleting wait for a person to approve. Never touches users, menus, plugins, themes, settings or the generic write and delete tools."
+msgstr "Schreibt und bearbeitet Entwürfe, lädt Medien hoch und beschreibt sie, verwaltet Kategorien und Schlagwörter und moderiert Kommentare selbstständig. Veröffentlichen, Bearbeiten veröffentlichter Beiträge, Antworten auf Kommentare und Löschen warten auf die Freigabe einer Person. Berührt nie Nutzer, Menüs, Plugins, Themes, Einstellungen oder die allgemeinen Schreib- und Löschwerkzeuge."
+
+msgid "Writing to {path}"
+msgstr "Schreibt nach {path}"
+
+msgid "Wrote to"
+msgstr "Geschrieben nach"
+
+msgid "a media file"
+msgstr "eine Mediendatei"
+
+msgid "a post"
+msgstr "einen Beitrag"
+
+msgid "categories and tags"
+msgstr "Kategorien und Schlagwörter"
+
+msgid "comment"
+msgstr "Kommentar"
+
+msgid "comment {id}"
+msgstr "Kommentar {id}"
+
+msgid "comments"
+msgstr "Kommentare"
+
+msgid "draft {id}"
+msgstr "Entwurf {id}"
+
+msgid "live post {id}"
+msgstr "veröffentlichter Beitrag {id}"
+
+msgid "media"
+msgstr "Medien"
+
+msgid "media item"
+msgstr "Medium"
+
+msgid "menu item"
+msgstr "Menüeintrag"
+
+msgid "media item {id}"
+msgstr "Medium {id}"
+
+msgid "menu item {id}"
+msgstr "Menüeintrag {id}"
+
+msgid "menus"
+msgstr "Menüs"
+
+msgid "plugins"
+msgstr "Plugins"
+
+msgid "post"
+msgstr "Beitrag"
+
+msgid "post {id}"
+msgstr "Beitrag {id}"
+
+msgid "posts"
+msgstr "Beiträge"
+
+msgid "term"
+msgstr "Begriff"
+
+msgid "term {id}"
+msgstr "Begriff {id}"
+
+msgid "the WordPress site"
+msgstr "die WordPress-Website"
+
+msgid "the plugin {plugin}"
+msgstr "das Plugin {plugin}"
+
+msgid "the plugin {slug}"
+msgstr "das Plugin {slug}"
+
+msgid "the site for {search}"
+msgstr "die Website nach {search}"
+
+msgid "the site settings"
+msgstr "die Website-Einstellungen"
+
+msgid "the term {name}"
+msgstr "den Begriff {name}"
+
+msgid "the theme {stylesheet}"
+msgstr "das Theme {stylesheet}"
+
+msgid "the user {username}"
+msgstr "den Nutzer {username}"
+
+msgid "themes"
+msgstr "Themes"
+
+msgid "user"
+msgstr "Nutzer"
+
+msgid "user {id}"
+msgstr "Nutzer {id}"
+
+msgid "users"
+msgstr "Nutzer"
+
+msgid "{path}"
+msgstr "{path}"

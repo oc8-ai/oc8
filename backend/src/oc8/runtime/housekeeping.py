@@ -29,6 +29,7 @@ from oc8.collab.flow_approval_stage import (
 from oc8.collab.flow_finished import sweep_all_finished_triggers
 from oc8.collab.flow_for_each_stage import sweep_all_flow_for_each_stages
 from oc8.connections.consolidate import consolidate_all_tenants
+from oc8.conversations.log import prune_all_tenants as prune_all_conversation_logs
 from oc8.evidence.sweep import sweep_evidence
 from oc8.knowledge.reconcile import sweep_knowledge_deletions
 from oc8.knowledge.schedule import run_source_schedules
@@ -120,7 +121,9 @@ async def run_worker_housekeeping() -> None:
         (`knowledge.schedule`); the ingestion worker runs them;
     17. archive learned lessons no run recalled for 90 days
         (`learning.archive`) -- once a day per deployment (a Redis gate);
-        every other tick is a no-op.
+        every other tick is a no-op; then delete messenger conversation
+        messages past `conversation_log_retention_days` (`conversations.log`),
+        likewise once a day.
 
     Only the run queue gets these -- an ingestion job has no containers, no
     agent to free and no evidence on disk. A sandbox runtime syncs its own
@@ -148,6 +151,7 @@ async def run_worker_housekeeping() -> None:
     await _run("sweep_finished_triggers", sweep_all_finished_triggers)
     await _run("run_source_schedules", run_source_schedules)
     await _run("archive_unused_lessons", archive_all_unused_lessons)
+    await _run("prune_conversation_log", prune_all_conversation_logs)
 
 
 __all__ = ["run_worker_housekeeping", "run_worker_startup"]

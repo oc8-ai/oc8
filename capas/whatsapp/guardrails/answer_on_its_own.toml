@@ -1,0 +1,19 @@
+# The agent answers customers on its own within the 24-hour window: replies,
+# reactions and read receipts run without approval. A template -- the only
+# way to write first or after the window closed -- is listed by tool key in
+# `approval_actions`, so it waits for a person while replies do not. Core's
+# outward rule holds the agent to one message call per customer in each task;
+# the daily count bounds a loop or a flood.
+kind = "preset"
+connection = "primary"
+key = "answer_on_its_own"
+label = "Answer on its own, templates with approval"
+summary = "Answers customers on its own, without approval: it can reply with text and files, react and mark messages read, up to 500 messages a day per agent (the count resets at 00:00 UTC). Templates, which write first or after the 24-hour window closed, wait for a person to approve. It answers anyone who writes to the number, and may tell them what it knows."
+recommended = false
+read = true
+modify = true
+approval_actions = ["whatsapp_send_template"]
+approval_eur = ""
+limits = [
+    { tools = ["whatsapp_send_message"], max = 500, per = "day" },
+]

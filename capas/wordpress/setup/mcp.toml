@@ -1,0 +1,17 @@
+# Must stay IDENTICAL to tool_pack.toml's own `connections.config` command/args:
+# both describe launching the same bridge.
+connection_key = "primary"
+name = "wordpress"
+command = "python"
+args = ["-m", "mcp_bridge"]
+department_field = "department"
+
+# `url` and `username` are not fields of this form: they ride along from the
+# wordpress_site credential the `site` field references (api/v1/capas.py
+# writes every credential field into the submitted values).
+[env_fields]
+WP_URL = "url"
+WP_USERNAME = "username"
+
+[secret_env_fields]
+WP_APP_PASSWORD = "site"

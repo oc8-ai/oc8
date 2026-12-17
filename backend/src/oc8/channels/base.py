@@ -105,6 +105,16 @@ class ApprovalChannel(Protocol):
     # `ChannelAudioTooLarge` above it (or above the platform's own limit)
     # without downloading the rest. Any other exception is "could not fetch".
     # A channel without it keeps working: its voice messages are ignored.
+    #
+    #     def handshake(self, query: Mapping[str, str]) -> str | None
+    #
+    # The platform's subscription check on the webhook path, a `GET` with no
+    # body (Meta's `hub.mode`, `hub.verify_token`, `hub.challenge`): the
+    # challenge to echo when `query` is a check this channel agrees to, None
+    # otherwise. Compare a token in constant time (`hmac.compare_digest`) and
+    # fail closed. Sync or async. Core echoes only a challenge of 1 to 128 of
+    # `[A-Za-z0-9_-]` (`oc8.events.webhooks.echoable_challenge`); a channel
+    # without it answers every check with 404.
 
 
 #: How core asks a plugin for a channel. The mapping is the installation's own

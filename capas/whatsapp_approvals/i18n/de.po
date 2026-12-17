@@ -25,3 +25,28 @@ msgstr "Cloud-API-Zugriffstoken"
 
 msgid "From the Meta Business account, App > WhatsApp > API Setup."
 msgstr "Aus dem Meta Business-Konto, App > WhatsApp > API-Setup."
+
+msgid "Webhook verify token"
+msgstr "Webhook-Verify-Token"
+
+msgid ""
+"Make up a long random string (a password generator works) and enter the "
+"same value as the verify token in Meta, App > WhatsApp > Configuration, with "
+"the callback URL https://<your oc8 address>/api/v1/channels/whatsapp/webhook/"
+"<your organisation id>."
+msgstr ""
+"Denk dir eine lange zufällige Zeichenfolge aus (ein Passwortgenerator hilft) "
+"und trag denselben Wert als Verify-Token in Meta ein, unter App > WhatsApp > "
+"Konfiguration, zusammen mit der Callback-URL https://<deine oc8-Adresse>/api/"
+"v1/channels/whatsapp/webhook/<deine Organisations-ID>."
+
+msgid "App secret"
+msgstr "App-Geheimnis"
+
+msgid ""
+"From the Meta app, App settings > Basic > App secret. Meta signs every "
+"webhook call with it; without it no reply from WhatsApp is accepted."
+msgstr ""
+"Aus der Meta-App, App-Einstellungen > Allgemeines > App-Geheimcode. Meta "
+"signiert damit jeden Webhook-Aufruf; ohne ihn wird keine Antwort aus WhatsApp "
+"angenommen."
