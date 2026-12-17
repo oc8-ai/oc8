@@ -40,7 +40,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -315,27 +315,51 @@ async def flow_managers(
     db: AsyncSession, tenant_id: uuid.UUID, department_id: uuid.UUID | None
 ) -> list[uuid.UUID]:
     """Who manages a flow owned by `department_id` -- whom to tell, never who
-    may act: the live members holding `flow:manage` tenant-wide (by their
-    assigned role, or, without one, by the role of the last token they were
-    seen with, `OrgMember.last_token_role`), then the live members whose live
-    seat in `department_id` has the `flow_manage` toggle on (one query). A
-    flow with no owner has only the former."""
-    from oc8.authz.authority import authority_for_member
-    from oc8.authz.permissions import FLOW, MANAGE, perm
+    may act: the live members holding `flow:manage` tenant-wide, then the live
+    members whose live seat in `department_id` has the `flow_manage` toggle on.
+    A flow with no owner has only the former. Two queries, whatever the
+    number of members.
+
+    Tenant-wide is resolved as `authz.authority` resolves it, in SQL: an
+    assigned built-in human role whose code grants `flow:manage`, or -- without
+    an assigned role -- the role of the last token the member was seen with
+    (`OrgMember.last_token_role`). A tenant-defined role never counts:
+    `flow:manage` is NEVER_DELEGATABLE, so the resolve-time intersection drops
+    it from any such role."""
+    from oc8.authz.permissions import BUILTIN_ROLE_PERMISSIONS, FLOW, MANAGE, perm
 
     wanted = perm(FLOW, MANAGE)
-    members = (
+    holding = sorted(
+        name for name, granted in BUILTIN_ROLE_PERMISSIONS.items() if wanted in granted
+    )
+    tenant_wide = (
         await db.execute(
-            select(m.OrgMember)
-            .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
+            select(m.OrgMember.id)
+            .outerjoin(
+                m.Role,
+                (m.Role.id == m.OrgMember.role_id) & (m.Role.tenant_id == m.OrgMember.tenant_id),
+            )
+            .where(
+                m.OrgMember.tenant_id == tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+                or_(
+                    and_(
+                        m.OrgMember.role_id.is_not(None),
+                        m.Role.builtin.is_(True),
+                        m.Role.deleted_at.is_(None),
+                        m.Role.kind == "human",
+                        m.Role.name.in_(holding),
+                    ),
+                    and_(
+                        m.OrgMember.role_id.is_(None),
+                        m.OrgMember.last_token_role.in_(holding),
+                    ),
+                ),
+            )
             .order_by(m.OrgMember.id)
         )
     ).scalars()
-    out: list[uuid.UUID] = []
-    for member in list(members):
-        authority = await authority_for_member(db, member, token_role=member.last_token_role)
-        if wanted in authority.tenant_wide:
-            out.append(member.id)
+    out: list[uuid.UUID] = list(tenant_wide)
     if department_id is not None:
         seated = (
             await db.execute(

@@ -1047,3 +1047,75 @@ async def test_a_failing_pause_never_fails_the_seat_change(
     [row] = await _triggers(app_session, world)
     assert row.enabled is True
     assert await _fire(app_session, world, mine, "k") == Skip(CREATOR_FLOW_RIGHTS_LOST)
+
+
+async def test_flow_managers_agrees_with_each_members_authority(
+    app_session: AppSessionFactory,
+) -> None:
+    """The tenant-wide part, resolved in SQL, names exactly the members whose
+    `authority_for_member` (on their last token role) holds `flow:manage`."""
+    import datetime as dt
+
+    from oc8.authz.authority import authority_for_member
+    from oc8.collab.flow_triggers import flow_managers
+
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        roles = {
+            r.name: r
+            for r in (
+                await db.execute(select(m.Role).where(m.Role.tenant_id == world.tenant))
+            ).scalars()
+        }
+        custom = m.Role(tenant_id=world.tenant, name="Eigene", kind="human")
+        gone = m.Role(
+            tenant_id=world.tenant,
+            name="dept_manager",
+            builtin=True,
+            kind="human",
+            deleted_at=dt.datetime.now(dt.UTC),
+        )
+        db.add_all([custom, gone])
+        await db.flush()
+        db.add(
+            m.RolePermission(tenant_id=world.tenant, role_id=custom.id, permission="flow:manage")
+        )
+        for subject, role_id, token in (
+            ("t-admin", None, "org_admin"),
+            ("t-manager", None, "dept_manager"),
+            ("t-operator", None, "operator"),
+            ("custom", custom.id, "org_admin"),
+            ("deleted-role", gone.id, None),
+            ("assigned-operator", roles["operator"].id, "org_admin"),
+        ):
+            db.add(
+                m.OrgMember(
+                    tenant_id=world.tenant,
+                    subject=subject,
+                    subject_uuid=subject_uuid_for(subject),
+                    role_id=role_id,
+                    last_token_role=token,
+                )
+            )
+        await db.flush()
+        found = await flow_managers(db, world.tenant, None)
+        members = (
+            await db.execute(
+                select(m.OrgMember).where(
+                    m.OrgMember.tenant_id == world.tenant, m.OrgMember.deleted_at.is_(None)
+                )
+            )
+        ).scalars()
+        expected = []
+        for member in list(members):
+            authority = await authority_for_member(db, member, token_role=member.last_token_role)
+            if "flow:manage" in authority.tenant_wide:
+                expected.append(member.id)
+        by_id = {
+            row.id: row.subject
+            for row in (
+                await db.execute(select(m.OrgMember).where(m.OrgMember.id.in_(found)))
+            ).scalars()
+        }
+    assert sorted(found) == sorted(expected)
+    assert sorted(by_id.values()) == ["admin", "t-admin", "t-manager"]
