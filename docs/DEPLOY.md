@@ -1058,6 +1058,21 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.79.0:** flows now follow departments. **Migration 0183**
+  adds `org_member_department.flow_manage` (boolean, default off: the new
+  **Manage flows** seat switch) and `flow_version.department_id` (the flow's
+  owning department, an FK with `ON DELETE SET NULL`), which it backfills
+  from each spec's first-stage department when that is a live, non-personal
+  department of the same tenant; any other flow stays tenant-wide only. It is
+  re-runnable and sets a lock timeout. **Behaviour changes:** existing seats
+  now see their department's flows and runs (before, flows were tenant-wide);
+  custom roles holding `flow:view` no longer see flows tenant-wide (the
+  permission is no longer offered to custom roles); managing flows needs the
+  seat switch or a tenant-wide `flow:manage`, so grant the switch where
+  members publish today; non-member (plugin) tokens get 403 on the flow
+  routes; a trigger whose creator no longer manages its flow is paused
+  (`creator_flow_rights_lost`) on its next fire or as soon as the right is
+  removed. Stages of agents a viewer cannot see show "Result not visible".
 - **Upgrading to 0.78.0:** the Copilot is now called **Oscar** and is
   always shown as the octopus. The web page moved from `/copilot` to
   `/oscar`; old links and installed apps redirect. **Migration 0182**
