@@ -7370,6 +7370,9 @@ msgstr ""
 msgid "Result fields"
 msgstr ""
 
+msgid "Result not visible"
+msgstr ""
+
 msgid "Results"
 msgstr ""
 
