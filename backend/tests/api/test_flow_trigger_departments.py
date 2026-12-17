@@ -759,3 +759,87 @@ async def test_source_and_listener_names_follow_the_readers_sight(
     admin = await names("admin")
     assert admin[str(world.flows["einkauf"])] == "Flow einkauf"
     assert admin[str(world.ede)] == "Ede"
+
+
+# ------------------------------------------------------------------ the Starts form's catalogue
+
+
+async def _capa_listener(app_session: AppSessionFactory, world: World) -> Any:
+    """A polled capa with a setting whose choices come from the connection,
+    and Vera fixed to its login: the Vertrieb flow listens through her."""
+    from tests.events.polled import polled_setup
+
+    polled = await polled_setup(
+        app_session,
+        tenant=world.tenant,
+        config=[{"key": "folder", "label": "Folder", "kind": "select", "options_from": "f"}],
+    )
+    async with app_session(world.tenant) as db:
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=world.tenant,
+                agent_id=world.vera,
+                tool_key=polled.tool_key,
+                mode="fixed",
+                credential_id=polled.credential_id,
+            )
+        )
+    return polled
+
+
+async def test_the_starts_form_reads_events_and_choices_for_a_toggle_holder(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Veit holds no `trigger:view` or `trigger:manage`: `/trigger-events`
+    and the agent's options route still refuse him, the flow's own routes
+    answer him for Vertrieb's flow -- and refuse him for Einkauf's."""
+    from oc8.triggers import options
+    from tests.events.polled import EVENT_TYPE
+
+    world = await _world(app_session)
+    polled = await _capa_listener(app_session, world)
+    options.clear_cache()
+
+    async def folders(_login: dict[str, str]) -> list[dict[str, str]]:
+        return [{"value": "INBOX", "label": "Inbox"}]
+
+    options.register_option_source(polled.source, "f", folders)
+    veit = world.h("veit")
+    vertrieb, einkauf = world.flows["vertrieb"], world.flows["einkauf"]
+    tail = f"{polled.source}/{EVENT_TYPE}/options/folder"
+
+    events = await client.get(f"/api/v1/flows/{vertrieb}/trigger-events", headers=veit)
+    choices = await client.get(
+        f"/api/v1/flows/{vertrieb}/trigger-listeners/{world.vera}/trigger-events/{tail}",
+        headers=veit,
+    )
+    assert events.status_code == 200, events.text
+    assert {(e["source"], e["type"]) for e in events.json()} >= {(polled.source, EVENT_TYPE)}
+    assert choices.status_code == 200, choices.text
+    assert choices.json()["options"] == [{"value": "INBOX", "label": "Inbox"}]
+
+    # Unchanged for an agent's triggers.
+    assert (await client.get("/api/v1/trigger-events", headers=veit)).status_code == 403
+    agent_route = await client.get(
+        f"/api/v1/agents/{world.vera}/trigger-events/{tail}", headers=veit
+    )
+    assert agent_route.status_code == 403, agent_route.text
+
+    # Not through an agent the flow does not run, nor for another department.
+    not_in_flow = await client.get(
+        f"/api/v1/flows/{vertrieb}/trigger-listeners/{world.ede}/trigger-events/{tail}",
+        headers=veit,
+    )
+    assert not_in_flow.status_code == 404, not_in_flow.text
+    for path in (
+        f"/api/v1/flows/{einkauf}/trigger-events",
+        f"/api/v1/flows/{einkauf}/trigger-listeners/{world.ede}/trigger-events/{tail}",
+    ):
+        assert (await client.get(path, headers=veit)).status_code == 404, path
+        assert (await client.get(path, headers=world.h("mia"))).status_code == 403, path
+    # A seat without the toggle: the door.
+    anna = await client.get(f"/api/v1/flows/{vertrieb}/trigger-events", headers=world.h("anna"))
+    assert anna.status_code == 403, anna.text
+    # The admin, as before.
+    admin = await client.get(f"/api/v1/flows/{einkauf}/trigger-events", headers=world.h("admin"))
+    assert admin.status_code == 200, admin.text

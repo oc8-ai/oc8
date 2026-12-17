@@ -459,6 +459,9 @@ _FLOW_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/flow-triggers/{}/webhook-token"),
         ("GET", "/api/v1/flows/{}/trigger-listeners"),
         ("GET", "/api/v1/flow-trigger-sources/agents"),
+        # The Starts form's event catalogue and setting choices, flow-scoped.
+        ("GET", "/api/v1/flows/{}/trigger-events"),
+        ("GET", "/api/v1/flows/{}/trigger-listeners/{}/trigger-events/{}/{}/options/{}"),
     }
 )
 

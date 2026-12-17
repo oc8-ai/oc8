@@ -29,6 +29,8 @@ from oc8.api.v1.triggers import (
     _poll_status,
     _poll_statuses,
     _webhook_url,
+    setting_options_through_agent,
+    trigger_event_catalogue,
 )
 from oc8.authz.authority import Authority, authority_for_principal
 from oc8.authz.flow_access import (
@@ -55,6 +57,7 @@ from oc8.connections.confirmation import (
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly, spec_agent_ids
 from oc8.schemas.base import CamelModel
+from oc8.schemas.dto import TriggerEventDTO, TriggerSettingOptionsDTO
 from oc8.triggers.service import (
     InvalidTriggerConfig,
     capa_settings,
@@ -639,6 +642,62 @@ async def list_trigger_listeners(
                 continue
         out.append(TriggerAgentDTO(id=str(agent.id), name=agent.name))
     return out
+
+
+@router.get("/flows/{flow_id}/trigger-events", response_model=list[TriggerEventDTO])
+async def list_flow_trigger_events(
+    flow_id: uuid.UUID, request: Request, db: DbSession, actor: _Manager
+) -> list[TriggerEventDTO]:
+    """`GET /trigger-events` for this flow's Starts form: the same catalogue,
+    for whoever may change this flow's triggers -- a `flow_manage` seat in its
+    department holds no `trigger:view` that `/trigger-events` asks for. Its
+    own route rather than a widened door there, so nothing changes for an
+    agent's triggers."""
+    await _managed_flow(request, db, actor, flow_id)
+    return await trigger_event_catalogue(db)
+
+
+@router.get(
+    "/flows/{flow_id}/trigger-listeners/{agent_id}/trigger-events/{event_source}/{event_type}"
+    "/options/{key}",
+    response_model=TriggerSettingOptionsDTO,
+)
+async def list_flow_trigger_setting_options(
+    flow_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    event_source: str,
+    event_type: str,
+    key: str,
+    request: Request,
+    db: DbSession,
+    actor: _Manager,
+) -> TriggerSettingOptionsDTO:
+    """A capa event's setting choices for this flow's Starts form, read
+    through `agent_id`'s fixed login as the agent's own route reads them
+    (`/agents/{id}/trigger-events/.../options/{key}`). For whoever may change
+    this flow's triggers, and only through an agent the flow's published
+    version runs -- one it may listen through (`trigger-listeners`)."""
+    flow = await _managed_flow(request, db, actor, flow_id)
+    version = (
+        await db.get(m.FlowVersion, flow.current_version_id) if flow.current_version_id else None
+    )
+    agent = await db.get(m.Agent, agent_id)
+    if (
+        version is None
+        or agent_id not in spec_agent_ids(version.spec)
+        or agent is None
+        or agent.tenant_id != actor.principal.tenant_id
+        or agent.deleted_at is not None
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    return await setting_options_through_agent(
+        db,
+        actor.principal,
+        agent_id=agent_id,
+        event_source=event_source,
+        event_type=event_type,
+        key=key,
+    )
 
 
 @router.get("/flow-trigger-sources/agents", response_model=list[TriggerAgentDTO])

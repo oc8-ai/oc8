@@ -285,6 +285,12 @@ async def list_trigger_events(db: DbSession, principal: CurrentPrincipal) -> lis
     """The events a trigger may listen on, from core and this organisation's
     enabled capas, with how the trigger editor shows them: a polled event's
     settings and the tool key whose fixed login it listens on."""
+    return await trigger_event_catalogue(db)
+
+
+async def trigger_event_catalogue(db: DbSession) -> list[TriggerEventDTO]:
+    """`GET /trigger-events`' answer, for whichever door admitted the caller
+    (here, and a flow's Starts form: `flow_triggers`)."""
     from oc8.capas.discovery import find_plugin
     from oc8.events.sources import polled_event_spec
 
@@ -368,13 +374,35 @@ async def list_trigger_setting_options(
     (`options_from`), read through the agent's fixed login for the event
     capa's tools (`oc8.triggers.options`). For whoever may change the agent's
     triggers. `available = false` means: type the value."""
-    from oc8.triggers.options import Question, ask, prepare
-
     agent = await db.get(m.Agent, agent_id)
     not_found = HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
     if agent is None or agent.deleted_at is not None:
         raise not_found
     await _authorize_trigger_write(request, db, principal, agent.department_id, not_found)
+    return await setting_options_through_agent(
+        db,
+        principal,
+        agent_id=agent_id,
+        event_source=event_source,
+        event_type=event_type,
+        key=key,
+    )
+
+
+async def setting_options_through_agent(
+    db: DbSession,
+    principal: CurrentPrincipal,
+    *,
+    agent_id: uuid.UUID,
+    event_source: str,
+    event_type: str,
+    key: str,
+) -> TriggerSettingOptionsDTO:
+    """A setting's choices read through `agent_id`'s fixed login, for a
+    caller already allowed to ask (the agent's triggers here, a flow's in
+    `flow_triggers`). Commits the session before asking the far system."""
+    from oc8.triggers.options import Question, ask, prepare
+
     found = await prepare(
         db,
         tenant_id=principal.tenant_id,
