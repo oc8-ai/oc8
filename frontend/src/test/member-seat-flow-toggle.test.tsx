@@ -1,8 +1,10 @@
 // A seat carries two independent write toggles: agents and flows. Switching
 // one must send the other's current value unchanged, so an admin granting
 // "Manage flows" never strips "Manages agents" (or the other way round).
+import "./setup";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -115,12 +117,28 @@ describe("Member detail: the flow seat toggle", () => {
     );
   });
 
-  it("a new seat can be added with flow management on", () => {
+  it("a new seat can be added with flow management on", async () => {
     renderForm();
+    const department = screen
+      .getAllByRole("combobox")
+      .find((box) => box.textContent?.includes("Select…"));
+    expect(department).toBeDefined();
+    department!.focus();
+    fireEvent.keyDown(department!, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Einkauf" }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(department).toHaveTextContent("Einkauf");
     fireEvent.click(screen.getByRole("switch", { name: "Manage flows" }));
-    expect(screen.getByRole("switch", { name: "Manage flows" })).toHaveAttribute(
-      "aria-checked",
-      "true",
+    fireEvent.click(screen.getByRole("button", { name: "Add seat" }));
+    expect(grantSeatMutate).toHaveBeenCalledWith(
+      {
+        memberId: "m-1",
+        departmentId: "d-buy",
+        seatRole: "dept_viewer",
+        agentManage: false,
+        flowManage: true,
+      },
+      expect.anything(),
     );
   });
 });
