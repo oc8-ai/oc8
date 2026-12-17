@@ -5009,6 +5009,9 @@ msgstr ""
 msgid "Making a note"
 msgstr ""
 
+msgid "Manage flows"
+msgstr ""
+
 msgid "Manage user roles for your organization."
 msgstr ""
 

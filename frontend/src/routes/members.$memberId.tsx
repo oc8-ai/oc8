@@ -168,6 +168,7 @@ export function MemberDetailForm({ member }: { member: Member }) {
   const [newSeatDepartmentId, setNewSeatDepartmentId] = useState("");
   const [newSeatRole, setNewSeatRole] = useState<string>(SEAT_ROLES[0]);
   const [newSeatAgentManage, setNewSeatAgentManage] = useState(false);
+  const [newSeatFlowManage, setNewSeatFlowManage] = useState(false);
 
   const saveDisplayName = () => {
     updateMember.mutate(
@@ -295,9 +296,14 @@ export function MemberDetailForm({ member }: { member: Member }) {
     );
   };
 
-  const changeSeatRole = (departmentId: string, seatRole: string, agentManage: boolean) => {
+  // Both toggles are always sent, so switching one never touches the other.
+  const changeSeat = (
+    departmentId: string,
+    seatRole: string,
+    toggles: { agentManage: boolean; flowManage: boolean },
+  ) => {
     grantSeat.mutate(
-      { memberId: member.id, departmentId, seatRole, agentManage },
+      { memberId: member.id, departmentId, seatRole, ...toggles },
       {
         onSuccess: () => toast.success(t("Seat updated", "Sitz aktualisiert")),
         onError: (err) =>
@@ -336,6 +342,7 @@ export function MemberDetailForm({ member }: { member: Member }) {
         departmentId: newSeatDepartmentId,
         seatRole: newSeatRole,
         agentManage: newSeatAgentManage,
+        flowManage: newSeatFlowManage,
       },
       {
         onSuccess: () => {
@@ -343,6 +350,7 @@ export function MemberDetailForm({ member }: { member: Member }) {
           setNewSeatDepartmentId("");
           setNewSeatRole(SEAT_ROLES[0]);
           setNewSeatAgentManage(false);
+          setNewSeatFlowManage(false);
         },
         onError: (err) =>
           toast.error(
@@ -663,6 +671,9 @@ export function MemberDetailForm({ member }: { member: Member }) {
                   <th className="py-2 text-left font-medium text-muted-foreground">
                     {t("Manages agents", "Verwaltet Agenten")}
                   </th>
+                  <th className="py-2 text-left font-medium text-muted-foreground">
+                    {t("Manage flows", "Flows verwalten")}
+                  </th>
                   <th className="py-2 text-right font-medium text-muted-foreground" />
                 </tr>
               </thead>
@@ -672,10 +683,22 @@ export function MemberDetailForm({ member }: { member: Member }) {
                     key={seat.departmentId}
                     seat={seat}
                     onChangeRole={(role) =>
-                      changeSeatRole(seat.departmentId, role, seat.agentManage)
+                      changeSeat(seat.departmentId, role, {
+                        agentManage: seat.agentManage,
+                        flowManage: !!seat.flowManage,
+                      })
                     }
                     onToggleAgentManage={(value) =>
-                      changeSeatRole(seat.departmentId, seat.seatRole, value)
+                      changeSeat(seat.departmentId, seat.seatRole, {
+                        agentManage: value,
+                        flowManage: !!seat.flowManage,
+                      })
+                    }
+                    onToggleFlowManage={(value) =>
+                      changeSeat(seat.departmentId, seat.seatRole, {
+                        agentManage: seat.agentManage,
+                        flowManage: value,
+                      })
                     }
                     onRemove={() => removeSeat(seat.departmentId)}
                     pending={grantSeat.isPending || revokeSeat.isPending}
@@ -688,7 +711,7 @@ export function MemberDetailForm({ member }: { member: Member }) {
         )}
 
         {availableDepartments.length > 0 && (
-          <div className="mt-6 grid gap-3 rounded-md border border-dashed border-border p-4 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end">
+          <div className="mt-6 grid gap-3 rounded-md border border-dashed border-border p-4 sm:grid-cols-[1fr_1fr_auto_auto_auto] sm:items-end">
             <div className="grid gap-1.5 text-sm">
               <span>{t("Department", "Department")}</span>
               <Select value={newSeatDepartmentId} onValueChange={setNewSeatDepartmentId}>
@@ -722,6 +745,10 @@ export function MemberDetailForm({ member }: { member: Member }) {
             <label className="flex items-center gap-2 text-sm">
               <Switch checked={newSeatAgentManage} onCheckedChange={setNewSeatAgentManage} />
               {t("Manages agents", "Verwaltet Agenten")}
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <Switch checked={newSeatFlowManage} onCheckedChange={setNewSeatFlowManage} />
+              {t("Manage flows", "Flows verwalten")}
             </label>
             <button
               type="button"
@@ -862,6 +889,7 @@ function SeatRow({
   seat,
   onChangeRole,
   onToggleAgentManage,
+  onToggleFlowManage,
   onRemove,
   pending,
   t,
@@ -869,13 +897,15 @@ function SeatRow({
   seat: MemberSeat;
   onChangeRole: (role: string) => void;
   onToggleAgentManage: (value: boolean) => void;
+  onToggleFlowManage: (value: boolean) => void;
   onRemove: () => void;
   pending: boolean;
   t: (en: string, de: string) => string;
 }) {
+  const department = seat.departmentName || seat.departmentId;
   return (
     <tr className="border-b border-border/50">
-      <td className="py-2">{seat.departmentName || seat.departmentId}</td>
+      <td className="py-2">{department}</td>
       <td className="py-2">
         <Select value={seat.seatRole} onValueChange={onChangeRole}>
           <SelectTrigger className="h-8 w-40 text-xs">
@@ -895,6 +925,15 @@ function SeatRow({
           checked={seat.agentManage}
           onCheckedChange={onToggleAgentManage}
           disabled={pending}
+          aria-label={`${t("Manages agents", "Verwaltet Agenten")}: ${department}`}
+        />
+      </td>
+      <td className="py-2">
+        <Switch
+          checked={!!seat.flowManage}
+          onCheckedChange={onToggleFlowManage}
+          disabled={pending}
+          aria-label={`${t("Manage flows", "Flows verwalten")}: ${department}`}
         />
       </td>
       <td className="py-2 text-right">

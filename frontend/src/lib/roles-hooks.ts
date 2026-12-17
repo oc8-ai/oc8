@@ -126,6 +126,9 @@ export interface MemberSeat {
   /** "dept_viewer" | "dept_approver". */
   seatRole: string;
   agentManage: boolean;
+  /** Manage the flows this department owns, and their triggers. Independent
+   *  of `seatRole` and of `agentManage`; never a permission string. */
+  flowManage?: boolean;
 }
 
 /** One person this tenant has seen. The backend sends the full `MemberDTO` on
@@ -350,7 +353,8 @@ export function useRenameMemberSubject() {
 
 /** Seat somebody in one department, at one of exactly two seat roles
  *  (`dept_viewer` | `dept_approver`), with independent write authority over
- *  that department's agents. Also the way to CHANGE an existing seat -- the
+ *  that department's agents and over the flows it owns. A toggle left out
+ *  is left unchanged by the backend. Also the way to CHANGE an existing seat -- the
  *  backend route is an upsert on `(member_id, department_id)`. */
 export function useGrantSeat() {
   const invalidate = useAuthorityInvalidator();
@@ -360,15 +364,18 @@ export function useGrantSeat() {
       departmentId,
       seatRole,
       agentManage,
+      flowManage,
     }: {
       memberId: string;
       departmentId: string;
       seatRole: string;
       agentManage: boolean;
+      flowManage?: boolean;
     }) =>
       api.put<RoleAssignee>(`/members/${memberId}/departments/${departmentId}`, {
         seatRole,
         agentManage,
+        flowManage,
       }),
     onSuccess: invalidate,
   });

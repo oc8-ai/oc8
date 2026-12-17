@@ -271,6 +271,9 @@ export interface Seat {
    *  never folded into a permission string: it never appears in
    *  `callerPermissions`. See `useMayManageAgent` (governance-hooks.ts). */
   agentManage: boolean;
+  /** Manage the flows THIS department owns, and their triggers -- the flow
+   *  twin of `agentManage`, likewise never in `callerPermissions`. */
+  flowManage?: boolean;
   /** What this seat carries beyond its `seatRole`, in THIS department only:
    *  the owner's seat in their personal department lists the run, version,
    *  trigger and skill permissions it holds there; every other seat lists
