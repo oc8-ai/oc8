@@ -250,6 +250,29 @@ describe("SolutionCard", () => {
     expect(m.apply).toHaveBeenCalledWith(["sales", "writer", "mission"]);
   });
 
+  it("names the department a flow needs managing in, and leaves the flow out", () => {
+    // The verdict asks the flow's owning department (and, for a move, the
+    // old one): a flow toggle elsewhere does not cover it.
+    m.card = {
+      ...draft,
+      parts: parts.map((p) =>
+        p.key === "flow"
+          ? {
+              ...p,
+              allowed: false,
+              needs: "flow:manage",
+              departmentId: "d-einkauf",
+              departmentName: "Einkauf",
+            }
+          : p,
+      ),
+    };
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.getByText("Needs someone who may manage flows in Einkauf")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create selected" }));
+    expect(m.apply).toHaveBeenCalledWith(["sales", "writer", "rater", "mission"]);
+  });
+
   it("says when a part is blocked by one the person may not apply", () => {
     m.card = {
       ...draft,
@@ -607,5 +630,8 @@ describe("solutionNeedsText in German", () => {
       "jemanden, der in Vertrieb Agenten verwalten darf",
     );
     expect(solutionNeedsText("flow:manage", null, de)).toBe("jemanden, der Flows verwalten darf");
+    expect(solutionNeedsText("flow:manage", "Einkauf", de)).toBe(
+      "jemanden, der in Einkauf Flows verwalten darf",
+    );
   });
 });

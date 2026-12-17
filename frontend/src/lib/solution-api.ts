@@ -158,7 +158,8 @@ export interface FlowDraftDTO {
 }
 
 /** The flow draft `draftId` (404 once gone, 410 once expired, 403 without
- *  copilot:use and flow:manage); nothing to read without an id. */
+ *  copilot:use or the right to manage flows in the draft's department -- and,
+ *  for an edit, in the flow's current one); nothing to read without an id. */
 export function useFlowDraft(draftId: string | undefined) {
   return useQuery({
     queryKey: solutionKeys.flowDraft(draftId ?? ""),
