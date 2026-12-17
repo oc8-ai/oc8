@@ -1247,10 +1247,10 @@ msgstr ""
 msgid "Ask anything …"
 msgstr ""
 
-msgid "Ask your admin to install it under Capas."
+msgid "Ask Oscar …"
 msgstr ""
 
-msgid "Ask your Copilot …"
+msgid "Ask your admin to install it under Capas."
 msgstr ""
 
 msgid "Asked for a decision"
@@ -2210,9 +2210,6 @@ msgstr ""
 msgid "Continue"
 msgstr ""
 
-msgid "Continue in Copilot"
-msgstr ""
-
 msgid "Continue setup"
 msgstr ""
 
@@ -2220,6 +2217,9 @@ msgid "Continue to configure the selected index."
 msgstr ""
 
 msgid "Continue to export"
+msgstr ""
+
+msgid "Continue with Oscar"
 msgstr ""
 
 msgid "Continuous"
@@ -2232,21 +2232,6 @@ msgid "Contract bindings"
 msgstr ""
 
 msgid "Copied"
-msgstr ""
-
-msgid "Copilot"
-msgstr ""
-
-msgid "Copilot draft"
-msgstr ""
-
-msgid "Copilot draft or your unsaved changes?"
-msgstr ""
-
-msgid "Copilot on behalf of"
-msgstr ""
-
-msgid "Copilot settings updated"
 msgstr ""
 
 msgid "Copy"
@@ -2627,13 +2612,13 @@ msgstr ""
 msgid "Could not update seat."
 msgstr ""
 
-msgid "Could not update the Copilot settings."
-msgstr ""
-
 msgid "Could not update the key."
 msgstr ""
 
 msgid "Could not update the mail server."
+msgstr ""
+
+msgid "Could not update the Oscar settings."
 msgstr ""
 
 msgid "Could not update the personal departments setting."
@@ -2708,7 +2693,7 @@ msgstr ""
 msgid "Couldn't publish"
 msgstr ""
 
-msgid "Couldn't reach the copilot"
+msgid "Couldn't reach Oscar"
 msgstr ""
 
 msgid "Couldn't refresh"
@@ -2984,7 +2969,7 @@ msgstr ""
 msgid "Dashboards"
 msgstr ""
 
-msgid "Dashboards can only be proposed by the Copilot."
+msgid "Dashboards can only be proposed by Oscar."
 msgstr ""
 
 msgid "Data source"
@@ -3344,7 +3329,7 @@ msgstr ""
 msgid "Discovered tools"
 msgstr ""
 
-msgid "Discuss with Copilot"
+msgid "Discuss with Oscar"
 msgstr ""
 
 msgid "Dismiss"
@@ -3413,7 +3398,7 @@ msgstr ""
 msgid "Draft not tested yet"
 msgstr ""
 
-msgid "Draft with copilot"
+msgid "Draft with Oscar"
 msgstr ""
 
 msgid "Drift guard — pause on off-role actions"
@@ -3764,7 +3749,7 @@ msgstr ""
 msgid "Everyone"
 msgstr ""
 
-msgid "Everyone can see every skill's name and read its instructions through their Copilot."
+msgid "Everyone can see every skill's name and read its instructions through Oscar."
 msgstr ""
 
 msgid "everything"
@@ -4772,13 +4757,13 @@ msgstr ""
 msgid "Let members have a personal department"
 msgstr ""
 
+msgid "Let Oscar draft this from a rough description"
+msgstr ""
+
 msgid "Let schedules and triggers start it again"
 msgstr ""
 
-msgid "Let the copilot draft this from a rough description"
-msgstr ""
-
-msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
+msgid "Lets an external tool call Oscar over MCP as you, with your own permissions."
 msgstr ""
 
 msgid "Lets them sign in immediately. Min. 8 characters."
@@ -5231,9 +5216,6 @@ msgstr ""
 msgid "My connections"
 msgstr ""
 
-msgid "My Copilot"
-msgstr ""
-
 msgid "My personal assistants"
 msgstr ""
 
@@ -5525,7 +5507,7 @@ msgstr ""
 msgid "No channel is linked yet."
 msgstr ""
 
-msgid "No chat here yet. Ask your Copilot something, or start with one of these."
+msgid "No chat here yet. Ask Oscar something, or start with one of these."
 msgstr ""
 
 msgid "No chats in this project yet."
@@ -5990,7 +5972,7 @@ msgstr ""
 msgid "Notes"
 msgstr ""
 
-msgid "Notes your Copilot keeps about you, and what it learned from your feedback. Only you can see them."
+msgid "Notes Oscar keeps about you, and what it learned from your feedback. Only you can see them."
 msgstr ""
 
 msgid "Nothing found"
@@ -6131,7 +6113,7 @@ msgstr ""
 msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
 msgstr ""
 
-msgid "Off: no agent and no Copilot learns, whatever an agent's own switch says. What was already learned stays."
+msgid "Off: no agent and no Oscar learns, whatever an agent's own switch says. What was already learned stays."
 msgstr ""
 
 msgid "Office"
@@ -6275,7 +6257,7 @@ msgstr ""
 msgid "Only web searches, only for you, for this agent."
 msgstr ""
 
-msgid "Only you and your Copilot read what you write here."
+msgid "Only you and Oscar read what you write here."
 msgstr ""
 
 msgid "Only:"
@@ -6404,6 +6386,33 @@ msgstr ""
 msgid "Original file"
 msgstr ""
 
+msgid "Oscar"
+msgstr ""
+
+msgid "Oscar draft"
+msgstr ""
+
+msgid "Oscar draft or your unsaved changes?"
+msgstr ""
+
+msgid "Oscar hasn't noted anything about you yet."
+msgstr ""
+
+msgid "Oscar is still answering. Try again when it's done."
+msgstr ""
+
+msgid "Oscar offers these skills to everyone it works for, and loads one when a request calls for it."
+msgstr ""
+
+msgid "Oscar on behalf of"
+msgstr ""
+
+msgid "Oscar returned no answer. Try again or rephrase."
+msgstr ""
+
+msgid "Oscar settings updated"
+msgstr ""
+
 msgid "other"
 msgstr ""
 
@@ -6488,7 +6497,7 @@ msgstr ""
 msgid "Pages"
 msgstr ""
 
-msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgid "Pages, apps and diagrams agents write open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
 
 msgid "partial"
@@ -6590,7 +6599,7 @@ msgstr ""
 msgid "People may switch it on for themselves"
 msgstr ""
 
-msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
+msgid "People write these for their own Oscar. You see the name and whose it is; the text stays with the person."
 msgstr ""
 
 msgid "Per"
@@ -8177,10 +8186,10 @@ msgstr ""
 msgid "skills found"
 msgstr ""
 
-msgid "Skills people may switch on for their own Copilot"
+msgid "Skills Oscar uses in your chats. It loads one when your request calls for it."
 msgstr ""
 
-msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
+msgid "Skills people may switch on for their own Oscar"
 msgstr ""
 
 msgid "Skip for now"
@@ -8192,10 +8201,10 @@ msgstr ""
 msgid "Skipped"
 msgstr ""
 
-msgid "Skipped: Copilot was paused"
+msgid "Skipped: no permission to use Oscar"
 msgstr ""
 
-msgid "Skipped: no permission to use the Copilot"
+msgid "Skipped: Oscar was paused"
 msgstr ""
 
 msgid "Skipped: the chat session is gone"
@@ -8798,6 +8807,9 @@ msgstr ""
 msgid "The agent reads with each person's own login, so there is no single login to test with"
 msgstr ""
 
+msgid "The agent returned no answer. Try again or rephrase."
+msgstr ""
+
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
 msgstr ""
 
@@ -8862,9 +8874,6 @@ msgid "The arguments must be a JSON object."
 msgstr ""
 
 msgid "The assistant reads and acts with this login."
-msgstr ""
-
-msgid "The assistant returned no answer. Try again or rephrase."
 msgstr ""
 
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
@@ -8939,19 +8948,10 @@ msgstr ""
 msgid "the connection refused the read"
 msgstr ""
 
-msgid "The Copilot draft could not be opened."
-msgstr ""
-
-msgid "The copilot is still answering. Try again when it's done."
-msgstr ""
-
-msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
-msgstr ""
-
 msgid "The copy brings no triggers."
 msgstr ""
 
-msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
+msgid "The dashboard changed since this proposal. Ask Oscar to propose the change again from its current version."
 msgstr ""
 
 msgid "The dashboard could not be deleted. Reload and try again."
@@ -9114,6 +9114,9 @@ msgid "The office floor is for administrators. What is waiting on you — decisi
 msgstr ""
 
 msgid "The org_admin role is not set up for this tenant."
+msgstr ""
+
+msgid "The Oscar draft could not be opened."
 msgstr ""
 
 msgid "The other version was not opened. Try again."
@@ -9533,12 +9536,6 @@ msgstr ""
 msgid "This connector can't be allowed from here."
 msgstr ""
 
-msgid "This Copilot draft is for another flow, so it was not opened."
-msgstr ""
-
-msgid "This Copilot draft is gone or expired."
-msgstr ""
-
 msgid "This could not be confirmed: {reason}"
 msgstr ""
 
@@ -9666,6 +9663,12 @@ msgid "this month"
 msgstr ""
 
 msgid "This month"
+msgstr ""
+
+msgid "This Oscar draft is for another flow, so it was not opened."
+msgstr ""
+
+msgid "This Oscar draft is gone or expired."
 msgstr ""
 
 msgid "This passkey is already registered."
@@ -10259,7 +10262,7 @@ msgstr ""
 msgid "Use this model for decisions"
 msgstr ""
 
-msgid "Use this model for the Copilot"
+msgid "Use this model for Oscar"
 msgstr ""
 
 msgid "Use your authenticator app, or a backup code."
@@ -10649,7 +10652,7 @@ msgstr ""
 msgid "What this role is for"
 msgstr ""
 
-msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees their Copilot's under Notes."
+msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees Oscar's under Notes."
 msgstr ""
 
 msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. You see every lesson here and can change or delete it."
@@ -10742,7 +10745,7 @@ msgstr ""
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
 msgstr ""
 
-msgid "With a provider, a person can switch on “Web” for a message to the Copilot, and every agent whose own web search is on can search on its runs."
+msgid "With a provider, a person can switch on “Web” for a message to Oscar, and every agent whose own web search is on can search on its runs."
 msgstr ""
 
 msgid "With approval"
@@ -10802,7 +10805,7 @@ msgstr ""
 msgid "write the instruction."
 msgstr ""
 
-msgid "Write the steps your Copilot should follow."
+msgid "Write the steps Oscar should follow."
 msgstr ""
 
 msgid "Write what the agent should do for each row. Click a column name to insert it at the cursor."
@@ -10898,7 +10901,7 @@ msgstr ""
 msgid "you define these"
 msgstr ""
 
-msgid "You don't have access to Copilot chat."
+msgid "You don't have access to chat with Oscar."
 msgstr ""
 
 msgid "You don't have access to these settings."
@@ -10910,10 +10913,10 @@ msgstr ""
 msgid "You get a secret URL; anyone who has it can start the flow. It is shown once."
 msgstr ""
 
-msgid "You have no access to this Copilot draft."
+msgid "You have no access to this dashboard"
 msgstr ""
 
-msgid "You have no access to this dashboard"
+msgid "You have no access to this Oscar draft."
 msgstr ""
 
 msgid "You have no personal assistants yet."
@@ -10989,9 +10992,6 @@ msgid "Your company"
 msgstr ""
 
 msgid "Your company as a living floor — each department a room."
-msgstr ""
-
-msgid "Your Copilot hasn't noted anything about you yet."
 msgstr ""
 
 msgid "Your dashboard could not be loaded."

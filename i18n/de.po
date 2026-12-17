@@ -659,8 +659,8 @@ msgstr "Frag, was du willst …"
 msgid "Ask your admin to install it under Capas."
 msgstr "Bitte deinen Admin, sie unter Capas zu installieren."
 
-msgid "Ask your Copilot …"
-msgstr "Frag deinen Copilot …"
+msgid "Ask Oscar …"
+msgstr "Frag Oscar …"
 
 msgid "Asked for a decision"
 msgstr "Um eine Entscheidung gebeten"
@@ -1285,8 +1285,8 @@ msgstr "Kontext"
 msgid "Continue"
 msgstr "Weiter"
 
-msgid "Continue in Copilot"
-msgstr "Im Copilot weitermachen"
+msgid "Continue with Oscar"
+msgstr "Mit Oscar weitermachen"
 
 msgid "Continue to configure the selected index."
 msgstr "Weiter, um den Index zu konfigurieren."
@@ -1303,14 +1303,14 @@ msgstr "Vertragsbindungen"
 msgid "Copied"
 msgstr "Kopiert"
 
-msgid "Copilot"
-msgstr "Copilot"
+msgid "Oscar"
+msgstr "Oscar"
 
-msgid "Copilot on behalf of"
-msgstr ""
+msgid "Oscar on behalf of"
+msgstr "Oscar im Auftrag von"
 
-msgid "Copilot settings updated"
-msgstr "Copilot-Einstellungen aktualisiert"
+msgid "Oscar settings updated"
+msgstr "Oscar-Einstellungen aktualisiert"
 
 msgid "Copy"
 msgstr "Kopieren"
@@ -1592,8 +1592,8 @@ msgstr "Quelle konnte nicht synct werden"
 msgid "Could not update seat."
 msgstr "Sitz konnte nicht aktualisiert werden."
 
-msgid "Could not update the Copilot settings."
-msgstr "Copilot-Einstellungen konnten nicht aktualisiert werden."
+msgid "Could not update the Oscar settings."
+msgstr "Oscar-Einstellungen konnten nicht aktualisiert werden."
 
 msgid "Could not update the key."
 msgstr "Key konnte nicht aktualisiert werden."
@@ -1645,8 +1645,8 @@ msgstr "Anweisungen konnten nicht gespeichert werden"
 msgid "Couldn't publish"
 msgstr "Veröffentlichen fehlgeschlagen"
 
-msgid "Couldn't reach the copilot"
-msgstr "Copilot war nicht erreichbar"
+msgid "Couldn't reach Oscar"
+msgstr "Oscar war nicht erreichbar"
 
 #, fuzzy
 #| msgid "Could not refresh"
@@ -1848,8 +1848,8 @@ msgstr ""
 msgid "Dashboards"
 msgstr "Aufgaben-Board"
 
-msgid "Dashboards can only be proposed by the Copilot."
-msgstr ""
+msgid "Dashboards can only be proposed by Oscar."
+msgstr "Dashboards kann nur Oscar vorschlagen."
 
 msgid "Data source"
 msgstr "Datenquelle"
@@ -2126,8 +2126,8 @@ msgstr "Verbindung trennen?"
 msgid "Discovered tools"
 msgstr "Erkannte Tools"
 
-msgid "Discuss with Copilot"
-msgstr "Mit dem Copilot besprechen"
+msgid "Discuss with Oscar"
+msgstr "Mit Oscar besprechen"
 
 msgid "Dismiss"
 msgstr "Schließen"
@@ -2174,8 +2174,8 @@ msgstr "Download fehlgeschlagen."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Lädt jeden Agenten, jede Abteilung, jeden Lauf-Verlauf und jeden Wissenseintrag dieses Unternehmens als eine Datei herunter."
 
-msgid "Draft with copilot"
-msgstr "Mit Copilot entwerfen"
+msgid "Draft with Oscar"
+msgstr "Mit Oscar entwerfen"
 
 msgid "Drift guard — pause on off-role actions"
 msgstr "Drift-Schutz — pausieren bei rollenfremden Aktionen"
@@ -2981,14 +2981,11 @@ msgstr "Nicht zugewiesen lassen"
 msgid "Legend"
 msgstr ""
 
-msgid "Let the copilot draft this from a rough description"
-msgstr "Vom Copilot aus einer groben Beschreibung entwerfen lassen"
+msgid "Let Oscar draft this from a rough description"
+msgstr "Von Oscar aus einer groben Beschreibung entwerfen lassen"
 
-msgid "Let the copilot read this agent's instructions and suggest guardrails"
-msgstr "Den Copilot die Instruction dieses Agenten lesen und Guardrails vorschlagen lassen"
-
-msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
-msgstr "Erlaubt einem externen Tool, oc8s Copilot über MCP in deinem Namen aufzurufen, mit deinen eigenen Berechtigungen."
+msgid "Lets an external tool call Oscar over MCP as you, with your own permissions."
+msgstr "Erlaubt einem externen Tool, Oscar über MCP in deinem Namen aufzurufen, mit deinen eigenen Berechtigungen."
 
 msgid "Lets them sign in immediately. Min. 8 characters."
 msgstr "Ermöglicht sofortige Anmeldung. Mind. 8 Zeichen."
@@ -3310,9 +3307,6 @@ msgstr "Muss zur Remote-Collection passen"
 msgid "My connections"
 msgstr "Meine Verbindungen"
 
-msgid "My Copilot"
-msgstr "Mein Copilot"
-
 msgid "My work"
 msgstr "Meine Arbeit"
 
@@ -3504,8 +3498,8 @@ msgstr "Noch keine Capas installiert."
 msgid "No channel is linked yet."
 msgstr "Noch kein Kanal verknüpft."
 
-msgid "No chat here yet. Ask your Copilot something, or start with one of these."
-msgstr "Hier gibt es noch keinen Chat. Frag deinen Copilot etwas oder fang mit einem davon an."
+msgid "No chat here yet. Ask Oscar something, or start with one of these."
+msgstr "Hier gibt es noch keinen Chat. Frag Oscar etwas oder fang mit einem davon an."
 
 msgid "No chats in this project yet."
 msgstr "Noch keine Chats in diesem Projekt."
@@ -3827,9 +3821,6 @@ msgstr "Notiz (optional)"
 
 msgid "Notes"
 msgstr "Notizen"
-
-msgid "Notes your Copilot keeps about you. Only you can see them."
-msgstr "Notizen, die dein Copilot über dich führt. Nur du siehst sie."
 
 msgid "Nothing has changed since the running version."
 msgstr "Seit der laufenden Version hat sich nichts geändert."
@@ -5083,10 +5074,10 @@ msgstr "Skills gefunden"
 msgid "Skip for now"
 msgstr "Später einrichten"
 
-msgid "Skipped: Copilot was paused"
-msgstr "Übersprungen: Copilot war pausiert"
+msgid "Skipped: Oscar was paused"
+msgstr "Übersprungen: Oscar war pausiert"
 
-msgid "Skipped: no permission to use the Copilot"
+msgid "Skipped: no permission to use Oscar"
 msgstr "Übersprungen: keine Berechtigung"
 
 msgid "Skipped: the chat session is gone"
@@ -5405,8 +5396,8 @@ msgstr "Die API hat die Anmeldung abgelehnt. Prüfe die Anmeldung."
 msgid "The arguments must be a JSON object."
 msgstr "Die Argumente müssen ein JSON-Objekt sein."
 
-msgid "The assistant returned no answer. Try again or rephrase."
-msgstr "Der Assistent hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders."
+msgid "The agent returned no answer. Try again or rephrase."
+msgstr "Der Agent hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders."
 
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr "Die Basis-URL enthält eine Anmeldung. Anmeldedaten gehören in die Anmeldefelder, nicht in die Adresse."
@@ -5457,11 +5448,8 @@ msgstr "Die Verbindung in der Abteilung, aus der du gewechselt bist, konnte noch
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
 msgstr "Die Verbindung in der Abteilung, aus der du gewechselt bist, konnte nicht entfernt werden. Lösche sie in der Liste der Verbindungen."
 
-msgid "The copilot found nothing in the instructions to restrict here."
-msgstr "Der Copilot hat in der Instruction nichts gefunden, das hier eingeschränkt werden sollte."
-
-msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
-msgstr ""
+msgid "The dashboard changed since this proposal. Ask Oscar to propose the change again from its current version."
+msgstr "Das Dashboard hat sich seit diesem Vorschlag geändert. Bitte Oscar, die Änderung auf dem aktuellen Stand neu vorzuschlagen."
 
 #, fuzzy
 #| msgid "The folder could not be loaded. Try again."
@@ -6170,8 +6158,8 @@ msgstr "Standard verwenden"
 msgid "use the department's"
 msgstr "Abteilung verwenden"
 
-msgid "Use this model for the Copilot"
-msgstr "Dieses Modell für den Copilot nutzen"
+msgid "Use this model for Oscar"
+msgstr "Dieses Modell für Oscar nutzen"
 
 msgid "Use your authenticator app, or a backup code."
 msgstr "Verwende deine Authenticator-App oder einen Backup-Code."
@@ -6546,16 +6534,11 @@ msgstr "Du kannst diesen Agenten nicht bearbeiten. Bitte wende dich an eine Admi
 msgid "you define these"
 msgstr "von dir definiert"
 
-msgid "You don't have access to Copilot chat."
-msgstr "Du hast keinen Zugriff auf den Copilot-Chat."
+msgid "You don't have access to chat with Oscar."
+msgstr "Du hast keinen Zugriff auf den Chat mit Oscar."
 
 msgid "You don't have permission to view this content."
 msgstr "Du hast keine Berechtigung, diesen Inhalt anzuzeigen."
-
-#, fuzzy
-#| msgid "You don't have access to Copilot chat."
-msgid "You have no access to this dashboard"
-msgstr "Du hast keinen Zugriff auf den Copilot-Chat."
 
 msgid "You hold no seat in any department."
 msgstr "Du hast in keiner Abteilung einen Platz."
@@ -6673,3 +6656,7 @@ msgstr "Deine Plätze"
 
 msgid "Your work is next door"
 msgstr "Deine Arbeit liegt nebenan"
+
+
+msgid "Oscar returned no answer. Try again or rephrase."
+msgstr "Oscar hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders."

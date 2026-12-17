@@ -696,9 +696,8 @@ msgstr "Vraag wat je wilt …"
 msgid "Ask your admin to install it under Capas."
 msgstr "Vraag een beheerder om het onder Capas te installeren."
 
-#, fuzzy
-msgid "Ask your Copilot …"
-msgstr "Vraag het aan je Copilot …"
+msgid "Ask Oscar …"
+msgstr "Vraag het aan Oscar …"
 
 #, fuzzy
 msgid "Asked for a decision"
@@ -1510,9 +1509,8 @@ msgstr "context"
 msgid "Continue"
 msgstr "Doorgaan"
 
-#, fuzzy
-msgid "Continue in Copilot"
-msgstr "Verder in Copilot"
+msgid "Continue with Oscar"
+msgstr "Verder met Oscar"
 
 #, fuzzy
 msgid "Continue to configure the selected index."
@@ -1534,16 +1532,14 @@ msgstr "Contractkoppelingen"
 msgid "Copied"
 msgstr "Gekopieerd"
 
-#, fuzzy
-msgid "Copilot"
-msgstr "Copilot"
+msgid "Oscar"
+msgstr "Oscar"
 
-msgid "Copilot on behalf of"
+msgid "Oscar on behalf of"
 msgstr ""
 
-#, fuzzy
-msgid "Copilot settings updated"
-msgstr "Copilot-instellingen bijgewerkt"
+msgid "Oscar settings updated"
+msgstr "Oscar-instellingen bijgewerkt"
 
 #, fuzzy
 msgid "Copy"
@@ -1913,9 +1909,8 @@ msgstr "Een bron synchroniseren mislukt"
 msgid "Could not update seat."
 msgstr "Seat bijwerken mislukt."
 
-#, fuzzy
-msgid "Could not update the Copilot settings."
-msgstr "Copilot-instellingen bijwerken mislukt."
+msgid "Could not update the Oscar settings."
+msgstr "Oscar-instellingen bijwerken mislukt."
 
 #, fuzzy
 msgid "Could not update the key."
@@ -1981,9 +1976,8 @@ msgstr "Instructies opslaan mislukt"
 msgid "Couldn't publish"
 msgstr "Publiceren mislukt"
 
-#, fuzzy
-msgid "Couldn't reach the copilot"
-msgstr "Copilot niet bereikbaar"
+msgid "Couldn't reach Oscar"
+msgstr "Oscar niet bereikbaar"
 
 #, fuzzy
 msgid "Couldn't refresh"
@@ -2232,7 +2226,7 @@ msgstr ""
 msgid "Dashboards"
 msgstr "Takenbord"
 
-msgid "Dashboards can only be proposed by the Copilot."
+msgid "Dashboards can only be proposed by Oscar."
 msgstr ""
 
 #, fuzzy
@@ -2583,9 +2577,8 @@ msgstr "Ontkoppelen?"
 msgid "Discovered tools"
 msgstr "Gevonden tools"
 
-#, fuzzy
-msgid "Discuss with Copilot"
-msgstr "Bespreken met Copilot"
+msgid "Discuss with Oscar"
+msgstr "Bespreken met Oscar"
 
 #, fuzzy
 msgid "Dismiss"
@@ -2647,9 +2640,8 @@ msgstr "Downloaden mislukt."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Downloadt elke agent, afdeling, runhistorie en kennisitem van dit bedrijf als één bestand."
 
-#, fuzzy
-msgid "Draft with copilot"
-msgstr "Opstellen met Copilot"
+msgid "Draft with Oscar"
+msgstr "Opstellen met Oscar"
 
 #, fuzzy
 msgid "Drift guard — pause on off-role actions"
@@ -3708,17 +3700,11 @@ msgstr "Niet toegewezen laten"
 msgid "Legend"
 msgstr ""
 
-#, fuzzy
-msgid "Let the copilot draft this from a rough description"
-msgstr "Laat Copilot een ruwe beschrijving opstellen"
+msgid "Let Oscar draft this from a rough description"
+msgstr "Laat Oscar een ruwe beschrijving opstellen"
 
-#, fuzzy
-msgid "Let the copilot read this agent's instructions and suggest guardrails"
-msgstr "Laat Copilot de instructies van de agent lezen en vangrails voorstellen"
-
-#, fuzzy
-msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
-msgstr "Laat een externe tool de Copilot van oc8 via MCP aanroepen als jij, met je eigen rechten."
+msgid "Lets an external tool call Oscar over MCP as you, with your own permissions."
+msgstr "Laat een externe tool Oscar via MCP aanroepen als jij, met je eigen rechten."
 
 #, fuzzy
 msgid "Lets them sign in immediately. Min. 8 characters."
@@ -4144,10 +4130,6 @@ msgid "My connections"
 msgstr "Mijn koppelingen"
 
 #, fuzzy
-msgid "My Copilot"
-msgstr "Mijn Copilot"
-
-#, fuzzy
 msgid "My work"
 msgstr "Mijn werk"
 
@@ -4390,9 +4372,8 @@ msgstr "Nog geen Capas geïnstalleerd."
 msgid "No channel is linked yet."
 msgstr "Er is nog geen kanaal gekoppeld."
 
-#, fuzzy
-msgid "No chat here yet. Ask your Copilot something, or start with one of these."
-msgstr "Hier is nog geen chat. Vraag je Copilot iets, of start een van deze."
+msgid "No chat here yet. Ask Oscar something, or start with one of these."
+msgstr "Hier is nog geen chat. Vraag Oscar iets, of start een van deze."
 
 #, fuzzy
 msgid "No chats in this project yet."
@@ -4789,10 +4770,6 @@ msgstr "Notitie (optioneel)"
 #, fuzzy
 msgid "Notes"
 msgstr "Notities"
-
-#, fuzzy
-msgid "Notes your Copilot keeps about you. Only you can see them."
-msgstr "Notities die je Copilot over je bijhoudt. Alleen jij kunt ze zien."
 
 #, fuzzy
 msgid "Nothing has changed since the running version."
@@ -6436,13 +6413,11 @@ msgstr "skills gevonden"
 msgid "Skip for now"
 msgstr "Nu overslaan"
 
-#, fuzzy
-msgid "Skipped: Copilot was paused"
-msgstr "Overgeslagen: Copilot was gepauzeerd"
+msgid "Skipped: Oscar was paused"
+msgstr "Overgeslagen: Oscar was gepauzeerd"
 
-#, fuzzy
-msgid "Skipped: no permission to use the Copilot"
-msgstr "Overgeslagen: geen toestemming om de Copilot te gebruiken"
+msgid "Skipped: no permission to use Oscar"
+msgstr "Overgeslagen: geen toestemming om Oscar te gebruiken"
 
 #, fuzzy
 msgid "Skipped: the chat session is gone"
@@ -6858,9 +6833,8 @@ msgstr "De API weigerde de login. Controleer de login."
 msgid "The arguments must be a JSON object."
 msgstr "De argumenten moeten een JSON-object zijn."
 
-#, fuzzy
-msgid "The assistant returned no answer. Try again or rephrase."
-msgstr "De assistent gaf geen antwoord. Probeer het opnieuw of formuleer het anders."
+msgid "The agent returned no answer. Try again or rephrase."
+msgstr "De agent gaf geen antwoord. Probeer het opnieuw of formuleer het anders."
 
 #, fuzzy
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
@@ -6922,11 +6896,7 @@ msgstr "De verbinding in de afdeling die je hebt verlaten kon nog niet worden ve
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
 msgstr "De verbinding in de afdeling die je hebt verlaten kon niet worden verwijderd. Verwijder haar uit de lijst met verbindingen."
 
-#, fuzzy
-msgid "The copilot found nothing in the instructions to restrict here."
-msgstr "De Copilot vond niets in de instructies om hier te beperken."
-
-msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
+msgid "The dashboard changed since this proposal. Ask Oscar to propose the change again from its current version."
 msgstr ""
 
 #, fuzzy
@@ -7833,9 +7803,8 @@ msgstr "Ingebouwde standaard gebruiken"
 msgid "use the department's"
 msgstr "die van de afdeling gebruiken"
 
-#, fuzzy
-msgid "Use this model for the Copilot"
-msgstr "Model voor Copilot gebruiken"
+msgid "Use this model for Oscar"
+msgstr "Model voor Oscar gebruiken"
 
 #, fuzzy
 msgid "Use your authenticator app, or a backup code."
@@ -8299,17 +8268,12 @@ msgstr "Je kunt deze agent niet bewerken. Vraag het aan een beheerder of iemand 
 msgid "you define these"
 msgstr "die bepaal je zelf"
 
-#, fuzzy
-msgid "You don't have access to Copilot chat."
-msgstr "Je hebt geen toegang tot Copilot-chat."
+msgid "You don't have access to chat with Oscar."
+msgstr "Je hebt geen toegang tot de chat met Oscar."
 
 #, fuzzy
 msgid "You don't have permission to view this content."
 msgstr "Je hebt geen toestemming om deze inhoud te bekijken."
-
-#, fuzzy
-msgid "You have no access to this dashboard"
-msgstr "Je hebt geen toegang tot Copilot-chat."
 
 #, fuzzy
 msgid "You hold no seat in any department."
@@ -8466,3 +8430,7 @@ msgstr "Jouw seats"
 #, fuzzy
 msgid "Your work is next door"
 msgstr "Je werk is hiernaast"
+
+
+msgid "Oscar returned no answer. Try again or rephrase."
+msgstr "Oscar gaf geen antwoord. Probeer het opnieuw of formuleer het anders."

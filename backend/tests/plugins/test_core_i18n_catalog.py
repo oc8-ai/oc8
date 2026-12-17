@@ -183,3 +183,24 @@ def test_no_edition_dirs_serves_core_alone(tmp_path: Path) -> None:
     core, _edition = _dirs(tmp_path)
     _write_po(core, "fr", 'msgid "Save"\nmsgstr "Enregistrer"\n')
     assert load_core_catalogs(str(core)) == load_core_catalogs(str(core), edition_dirs=())
+
+
+_REPO_I18N = Path(__file__).resolve().parents[3] / "i18n"
+_THIRD_PARTY_COPILOT = ("Microsoft Copilot", "Microsoft 365 Copilot", "GitHub Copilot")
+
+
+def test_shipped_catalogs_name_oscar_not_the_copilot() -> None:
+    # The assistant is called Oscar; no shipped translation may still say
+    # "Copilot" unless it names a third-party product.
+    invalidate_core_catalog_cache()
+    catalogs = load_core_catalogs(str(_REPO_I18N))
+    assert {"de", "es", "fr", "nl", "da"} <= set(catalogs)
+    offenders = []
+    for locale, catalog in catalogs.items():
+        for msgid, msgstr in catalog.translations.items():
+            text = msgstr
+            for name in _THIRD_PARTY_COPILOT:
+                text = text.replace(name, "")
+            if "copilot" in text.lower():
+                offenders.append((locale, msgid))
+    assert offenders == []
