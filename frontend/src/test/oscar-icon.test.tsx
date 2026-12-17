@@ -3,6 +3,7 @@ import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { OscarNavIcon } from "@/components/app-shell";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { OscarIcon } from "@/components/copilot-persona";
 import { TriggerLine } from "@/components/conversation/live-timeline";
@@ -24,6 +25,16 @@ vi.mock("@/lib/mobile-shell", async (importOriginal) => ({
   useMobileTabBarVisible: () => true,
 }));
 
+const { profileMock } = vi.hoisted(() => ({ profileMock: vi.fn() }));
+vi.mock("@/lib/governance-hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/governance-hooks")>()),
+  useCan: () => () => true,
+}));
+vi.mock("@/lib/hooks-copilot", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/hooks-copilot")>()),
+  useCopilotProfile: () => ({ data: profileMock() }),
+}));
+
 const OCTOPUS = 'img[src="/octopus_oc8.svg"]';
 
 function withClient(ui: ReactNode, assistantId?: string) {
@@ -43,28 +54,46 @@ describe("Oscar is always the octopus", () => {
     expect(container.querySelector(OCTOPUS)).not.toBeNull();
   });
 
-  it("a live-timeline row started by Oscar shows the octopus", () => {
+  it("a delegation handed over by Oscar shows the octopus and keeps its words", () => {
     const run = {
       id: "r",
+      state: "completed",
+      source: "delegation",
+      trigger: { kind: "delegation", label: "Oscar", delegatorIsAssistant: true },
+      startedBy: null,
+    } as unknown as LiveRunDTO;
+    const { container, getByText } = render(<TriggerLine run={run} />);
+    expect(container.querySelector(OCTOPUS)).not.toBeNull();
+    expect(getByText("Delegated by Oscar")).toBeInTheDocument();
+  });
+
+  it("another agent's delegation, or an event on an oc8/copilot source, shows no octopus", () => {
+    const delegated = {
+      id: "r",
+      state: "completed",
+      source: "delegation",
+      trigger: { kind: "delegation", label: "Rex" },
+      startedBy: null,
+    } as unknown as LiveRunDTO;
+    const event = {
+      id: "r2",
       state: "completed",
       source: "event",
       trigger: { kind: "event", label: "oc8/copilot/member-1" },
       startedBy: null,
     } as unknown as LiveRunDTO;
-    const { container } = render(<TriggerLine run={run} />);
-    expect(container.querySelector(OCTOPUS)).not.toBeNull();
+    for (const run of [delegated, event]) {
+      const { container, unmount } = render(<TriggerLine run={run} />);
+      expect(container.querySelector(OCTOPUS)).toBeNull();
+      unmount();
+    }
   });
 
-  it("another event source keeps its Bot-like icon, not the octopus", () => {
-    const run = {
-      id: "r",
-      state: "completed",
-      source: "event",
-      trigger: { kind: "event", label: "shop/order" },
-      startedBy: null,
-    } as unknown as LiveRunDTO;
-    const { container } = render(<TriggerLine run={run} />);
-    expect(container.querySelector(OCTOPUS)).toBeNull();
+  it("the sidebar's Oscar icon is one octopus and is greyed while paused", () => {
+    profileMock.mockReturnValue({ status: "paused" });
+    const { container } = render(<OscarNavIcon />);
+    expect(container.querySelectorAll(OCTOPUS)).toHaveLength(1);
+    expect(container.querySelector('[data-avatar-state="paused"]')).toHaveClass("grayscale");
   });
 
   it("an avatar for the tenant assistant is the octopus, any other agent's is not", () => {

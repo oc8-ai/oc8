@@ -657,3 +657,45 @@ async def test_the_live_timeline_walks_the_agent_created_index_and_drops_chat_ru
     # Not-all-runs never reads a chat run's context: the column test is a
     # top-level filter, ahead of the JSON arms.
     assert "Filter: ((source <> 'chat'::text)" in plan
+
+
+async def test_a_delegation_from_the_assistant_is_flagged(
+    app_session: AppSessionFactory,
+) -> None:
+    """The client draws Oscar as the octopus only for a run the tenant
+    Assistant handed over -- not for any other delegator."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _, _ = await _world(db, tenant)
+        oscar = m.Agent(
+            tenant_id=tenant,
+            department_id=agent.department_id,
+            name="Oscar",
+            is_tenant_assistant=True,
+        )
+        db.add(oscar)
+        await db.flush()
+        by_oscar = m.Task(
+            tenant_id=tenant,
+            department_id=agent.department_id,
+            assigned_agent_id=oscar.id,
+            title="t",
+        )
+        by_other = m.Task(
+            tenant_id=tenant,
+            department_id=agent.department_id,
+            assigned_agent_id=agent.id,
+            title="t",
+        )
+        db.add_all([by_oscar, by_other])
+        await db.flush()
+        runs = [
+            _run(tenant, agent, "delegation", {"parent_task_id": str(by_oscar.id)}),
+            _run(tenant, agent, "delegation", {"parent_task_id": str(by_other.id)}),
+            _run(tenant, agent, "cron", {}),
+        ]
+        db.add_all(runs)
+        await db.flush()
+        names = await trigger_names(db, runs, tenant_id=tenant)
+    assert [names[r.id].get("delegator_is_assistant") for r in runs] == ["true", None, None]
+    assert names[runs[0].id]["label"] == "Oscar"

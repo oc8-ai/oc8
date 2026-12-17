@@ -107,7 +107,7 @@ export function MobileTabBar({
           className={cn(tabClass, tone("copilot"))}
         >
           <TabIcon springing={sprung === "copilot" && active === "copilot"}>
-            <OscarIcon className="h-5 w-5" />
+            <OscarIcon className={cn("h-5 w-5", active !== "copilot" && "opacity-60")} />
           </TabIcon>
           <span>{t("Oscar", "Oscar")}</span>
         </Link>

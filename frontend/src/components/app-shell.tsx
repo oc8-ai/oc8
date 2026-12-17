@@ -33,7 +33,15 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import {
   DropdownMenu,
@@ -64,7 +72,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { GlobalSearch } from "@/components/global-search";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { CopilotDock } from "@/components/copilot-dock";
-import { CopilotAvatar, OSCAR_NAME, OscarIcon } from "@/components/copilot-persona";
+import { CopilotAvatar, OSCAR_NAME } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
 import { mascotState, statusLabel } from "@/lib/copilot-status";
@@ -115,11 +123,19 @@ export function roleLabel(role: string, t: (en: string, de: string) => string): 
   }
 }
 
+/** Oscar's nav icon: the octopus, in the state the profile reports (paused is
+ *  grey, working breathes), the same one octopus in the open and the collapsed rail. */
+export function OscarNavIcon() {
+  const can = useCan();
+  const { data: profile } = useCopilotProfile(can("copilot:use"));
+  return <CopilotAvatar state={mascotState(profile?.status ?? "ready")} size={16} />;
+}
+
 /** One navigable screen. */
 interface NavLink {
   to: string;
   label: string;
-  icon: typeof Building2;
+  icon: ComponentType<{ className?: string }>;
   /** Optional element drawn right after the label (the Copilot's avatar). */
   adornment?: ReactNode;
   exact?: boolean;
@@ -666,7 +682,7 @@ export function AppShell() {
     {
       to: "/oscar",
       label: t("Oscar", "Oscar"),
-      icon: OscarIcon as typeof Building2,
+      icon: OscarNavIcon,
       needs: "copilot:use",
       adornment: copilotAdornment,
     },

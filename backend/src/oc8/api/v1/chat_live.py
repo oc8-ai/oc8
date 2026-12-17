@@ -100,7 +100,10 @@ def _run_dto(
         source=run.source,
         created_at=run.created_at.isoformat(),
         trigger=LiveTriggerDTO(
-            kind=str(trigger["kind"]), label=trigger["label"], timezone=trigger.get("timezone")
+            kind=str(trigger["kind"]),
+            label=trigger["label"],
+            timezone=trigger.get("timezone"),
+            delegator_is_assistant=trigger.get("delegator_is_assistant") == "true",
         ),
         output=str(output) if output else None,
         steps=int(ctx.get("steps") or 0),
