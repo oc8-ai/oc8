@@ -31,6 +31,7 @@ import {
   skipReasonLabel,
   useCreateFlowTrigger,
   useDeleteFlowTrigger,
+  useFlowTriggerEvents,
   useFlowTriggerListeners,
   useFlowTriggers,
   useFlowTriggerSourceAgents,
@@ -43,7 +44,7 @@ import {
   type StartDataMapping,
 } from "@/lib/flow-triggers";
 import { useMay } from "@/lib/governance-hooks";
-import { useFlows, useTriggerEvents, type TriggerEventDTO } from "@/lib/hooks";
+import { useFlows, type TriggerEventDTO } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useOrgTimezone } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
@@ -702,7 +703,7 @@ function Select({
 function CapaEventForm({ flowId, common, pending, onAdd }: FormProps & { flowId: string }) {
   const t = useT();
   const eventLabel = useEventLabel();
-  const { data: events } = useTriggerEvents();
+  const { data: events } = useFlowTriggerEvents(flowId);
   const capaEvents = useMemo(
     () => (events ?? []).filter((e) => e.source !== CORE_SOURCE && !e.flowOnly),
     [events],
@@ -760,6 +761,7 @@ function CapaEventForm({ flowId, common, pending, onAdd }: FormProps & { flowId:
           </span>
           <TriggerSettingsForm
             agentId={listener.id}
+            flowId={flowId}
             event={event}
             settings={shown}
             onChange={setSettings}

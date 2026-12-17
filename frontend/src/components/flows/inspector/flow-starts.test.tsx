@@ -97,7 +97,8 @@ beforeEach(() => {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path === "/governance") return { callerPermissions: permissions, permissions };
     if (path === `/flows/${FLOW}/triggers`) return triggers;
-    if (path === "/trigger-events")
+    // The flow's own catalogue: a `flow_manage` seat holds no `trigger:view`.
+    if (path === `/flows/${FLOW}/trigger-events`)
       return [
         mailEvent,
         { ...mailEvent, source: "core", type: "agent_run.finished", flowOnly: true, config: [] },
@@ -255,11 +256,39 @@ describe("FlowStarts", () => {
     });
   });
 
+  it("reads a setting's choices through the flow, by its listening agent", async () => {
+    const listed: TriggerEventDTO = {
+      ...mailEvent,
+      config: [{ ...mailEvent.config[0], kind: "select", optionsFrom: "folders" }],
+    };
+    const optionsPath = `/flows/${FLOW}/trigger-listeners/a-1/trigger-events/mail/message.received/options/folder`;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/governance") return { callerPermissions: permissions, permissions };
+      if (path === `/flows/${FLOW}/triggers`) return [];
+      if (path === `/flows/${FLOW}/trigger-events`) return [listed];
+      if (path.startsWith(`/flows/${FLOW}/trigger-listeners?`))
+        return [{ id: "a-1", name: "Postfach" }];
+      if (path === optionsPath)
+        return { options: [{ value: "INBOX", label: "Inbox" }], available: true, truncated: false };
+      throw new Error(`unexpected GET ${path}`);
+    });
+    renderStarts();
+    await openAdd("Capa event");
+    fireEvent.change(await screen.findByLabelText("Event"), {
+      target: { value: "mail/message.received" },
+    });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(optionsPath));
+    expect(api.get).not.toHaveBeenCalledWith("/trigger-events");
+    expect(
+      vi.mocked(api.get).mock.calls.some(([path]) => String(path).startsWith("/agents/")),
+    ).toBe(false);
+  });
+
   it("says when no agent of the flow has a login for the capa", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/governance") return { callerPermissions: permissions, permissions };
       if (path === `/flows/${FLOW}/triggers`) return [];
-      if (path === "/trigger-events") return [mailEvent];
+      if (path === `/flows/${FLOW}/trigger-events`) return [mailEvent];
       if (path.startsWith(`/flows/${FLOW}/trigger-listeners?`)) return [];
       throw new Error(`unexpected GET ${path}`);
     });

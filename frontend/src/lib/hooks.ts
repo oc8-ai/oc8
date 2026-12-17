@@ -3552,6 +3552,9 @@ export function useTriggerSettingOptions(
   enabled: boolean,
   /** Without an agent (the hire wizard): the login chosen for the capa. */
   login?: TriggerSettingsLogin,
+  /** A flow's trigger: read through the flow (`agentId` is the listening
+   *  agent), for whoever may change the flow's triggers. */
+  flowId?: string,
 ) {
   const path = `trigger-events/${encodeURIComponent(event.source)}/${encodeURIComponent(event.type)}/options/${encodeURIComponent(key)}`;
   const query = new URLSearchParams(
@@ -3565,6 +3568,7 @@ export function useTriggerSettingOptions(
   return useQuery({
     queryKey: [
       "trigger-setting-options",
+      flowId,
       agentId ?? login?.credentialId,
       login?.departmentId,
       event.source,
@@ -3572,7 +3576,13 @@ export function useTriggerSettingOptions(
       key,
     ],
     queryFn: () =>
-      api.get<TriggerSettingOptions>(agentId ? `/agents/${agentId}/${path}` : `/${path}?${query}`),
+      api.get<TriggerSettingOptions>(
+        agentId && flowId
+          ? `/flows/${encodeURIComponent(flowId)}/trigger-listeners/${agentId}/${path}`
+          : agentId
+            ? `/agents/${agentId}/${path}`
+            : `/${path}?${query}`,
+      ),
     enabled: enabled && (!!agentId || !!login),
     staleTime: 60_000,
     retry: false,
