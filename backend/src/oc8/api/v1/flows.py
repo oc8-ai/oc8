@@ -494,6 +494,8 @@ async def publish(
     if body.flow_id is None:
         flow = named
         if flow is not None:
+            # 403, never 404, by name: the name is unique per tenant, so a
+            # not-found would hide nothing and only confuse a retry.
             await _authorize_existing_flow(db, authority, actor, flow, by_id=False)
     else:
         flow = await _flow_to_republish(db, body.flow_id, principal.tenant_id)

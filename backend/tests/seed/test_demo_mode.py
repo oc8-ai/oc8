@@ -156,7 +156,7 @@ async def test_demo_usage_and_runs_seed(app_session, monkeypatch: pytest.MonkeyP
     from oc8 import models as m
     from oc8.config import Settings
     from oc8.seed import _seed_acme
-    from oc8.seed.demo_showcase import seed_demo_usage, seed_demo_runs, seed_demo_collab
+    from oc8.seed.demo_showcase import seed_demo_collab, seed_demo_runs, seed_demo_usage
 
     monkeypatch.setattr(
         "oc8.seed.get_settings",
