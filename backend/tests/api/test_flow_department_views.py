@@ -497,8 +497,9 @@ async def test_a_run_whose_spec_no_longer_parses_hides_by_what_is_known(
     app_session: AppSessionFactory, client: AsyncClient
 ) -> None:
     """Review focus 5: nothing crashes. Without a spec a stage's agent is not
-    known: a tenant-wide admin still sees it in full and downloads its table
-    (its batch names the agent); a seat sees the status only."""
+    known, so deny by default: an agent stage shows its status only, to an
+    org admin too. A stage's table is judged by its batch's own agent row:
+    the admin downloads it, a seat only its own department's."""
     world = await _world(app_session)
     async with app_session(world.tenant) as db:
         run = await db.get(m.FlowRun, world.runs["vertrieb"])
@@ -509,7 +510,9 @@ async def test_a_run_whose_spec_no_longer_parses_hides_by_what_is_known(
     path = f"/api/v1/flow-runs/{world.runs['vertrieb']}"
     admin = await client.get(path, headers=world.admin())
     assert admin.status_code == 200, admin.text
-    assert not any(s["hidden"] for s in admin.json()["stages"])
+    stages = admin.json()["stages"]
+    assert all(s["hidden"] for s in stages if s["kind"] in {"agent", "for_each"}), stages
+    assert SECRET not in str(admin.json())
     table = await client.get(f"{path}/stages/rate/table", headers=world.admin())
     assert table.status_code == 200, table.text
     anna = await client.get(path, headers=world.anna())

@@ -1172,20 +1172,17 @@ class _Sight:
     """Whose work a reader may see in a run: the agents of its stages whose
     departments they see (`agents_whose_work_is_visible`). A stage that ran
     any other agent shows its status only -- in the run DTO, the run list
-    and the table download alike (`hides`)."""
+    and the table download alike (`hides`). Deny by default: an agent stage
+    whose agent is not known (its version's spec no longer parses) is hidden
+    from everyone, an org admin too -- it may have run a personal agent."""
 
     agents: frozenset[uuid.UUID] = frozenset()
-    #: Tenant-wide `agent:view`: a stage whose agent is not known (its
-    #: version's spec no longer parses) still shows in full.
-    unknown_agents: bool = False
 
     def hides(self, kind: str, agent_id: str | None) -> bool:
         if kind not in _AGENT_KINDS:
             return False
         agent = uuid_or_none(agent_id)
-        if agent is None:
-            return not self.unknown_agents
-        return agent not in self.agents
+        return agent is None or agent not in self.agents
 
 
 async def _sight(
@@ -1220,7 +1217,7 @@ async def _sight(
         member_id=reader.member.id if reader is not None else None,
         agent_ids=agent_ids,
     )
-    return _Sight(agents=visible, unknown_agents=tenant_wide)
+    return _Sight(agents=visible)
 
 
 def _hidden(stage: FlowStageDTO) -> FlowStageDTO:
