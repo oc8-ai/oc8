@@ -39,8 +39,8 @@ describe("CopilotPersonaHeader", () => {
         agentId: "a",
       },
     } as never);
-    wrap(<CopilotPersonaHeader variant="page" onOpenProfile={vi.fn()} />);
-    for (const name of [/pause/i, /profile/i]) {
+    wrap(<CopilotPersonaHeader variant="page" />);
+    for (const name of [/pause/i]) {
       const button = screen.getByRole("button", { name });
       expect(button.querySelector("span")?.className).toContain("max-[399px]:sr-only");
     }

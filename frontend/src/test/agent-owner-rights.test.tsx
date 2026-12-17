@@ -131,7 +131,7 @@ describe("a member who owns a personal department", () => {
         onRunNow={() => {}}
       />,
     );
-    await screen.findByText(/discuss with copilot/i);
+    await screen.findByText(/discuss with oscar/i);
     await vi.waitFor(() => expect(getMock).toHaveBeenCalledWith("/governance"));
     expect(screen.queryByRole("button", { name: /run now/i })).toBeNull();
   });

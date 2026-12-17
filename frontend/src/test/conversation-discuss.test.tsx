@@ -87,10 +87,10 @@ beforeEach(() => {
   m.linkedError = null;
 });
 
-describe("Discuss with Copilot", () => {
+describe("Discuss with Oscar", () => {
   it("links to the copilot with the object pinned", () => {
     render(<DiscussWithCopilot kind="approval" id="ap1" label="Refund 40 €" />, { wrapper });
-    const link = screen.getByRole("link", { name: "Discuss with Copilot: Refund 40 €" });
+    const link = screen.getByRole("link", { name: "Discuss with Oscar: Refund 40 €" });
     expect(link).toHaveAttribute("href", discussHref("approval", "ap1"));
     expect(link.getAttribute("href")).toBe("/oscar?pin=approval%3Aap1");
   });

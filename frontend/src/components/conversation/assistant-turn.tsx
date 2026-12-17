@@ -265,8 +265,8 @@ export function AssistantTurn({
       {noAnswer && (
         <p role="status" className="text-sm text-muted-foreground">
           {t(
-            "The assistant returned no answer. Try again or rephrase.",
-            "Der Assistent hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders.",
+            "Oscar returned no answer. Try again or rephrase.",
+            "Oscar hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders.",
           )}
         </p>
       )}

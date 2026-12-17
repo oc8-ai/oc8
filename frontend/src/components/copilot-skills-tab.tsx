@@ -73,7 +73,7 @@ function OrganisationRow({ skill }: { skill: CopilotOrganisationSkillDTO }) {
             },
           )
         }
-        aria-label={t(`Use ${skill.name} in my Copilot`, `${skill.name} in meinem Copilot nutzen`)}
+        aria-label={t(`Use ${skill.name} with Oscar`, `${skill.name} mit Oscar nutzen`)}
       />
     </li>
   );
@@ -137,8 +137,8 @@ function OwnSkillForm({ skill, onDone }: { skill: CopilotOwnSkillDTO | null; onD
           maxLength={20000}
           rows={8}
           placeholder={t(
-            "Write the steps your Copilot should follow.",
-            "Schreibe die Schritte, denen dein Copilot folgen soll.",
+            "Write the steps Oscar should follow.",
+            "Schreibe die Schritte, denen Oscar folgen soll.",
           )}
           onChange={(e) => setForm({ ...form, instructions: e.target.value })}
           className="mt-1"
@@ -198,7 +198,7 @@ function OwnRow({ skill, onEdit }: { skill: CopilotOwnSkillDTO; onEdit: () => vo
         checked={skill.enabled}
         disabled={save.isPending}
         onCheckedChange={(enabled) => save.mutate({ id: skill.id, enabled })}
-        aria-label={t(`Use ${skill.name} in my Copilot`, `${skill.name} in meinem Copilot nutzen`)}
+        aria-label={t(`Use ${skill.name} with Oscar`, `${skill.name} mit Oscar nutzen`)}
       />
     </li>
   );
@@ -217,8 +217,8 @@ export function CopilotSkillsTab() {
     <div className="space-y-4 p-3" data-testid="copilot-my-skills">
       <p className="text-xs text-muted-foreground">
         {t(
-          "Skills your Copilot uses in your chats. It loads one when your request calls for it.",
-          "Skills, die dein Copilot in deinen Chats nutzt. Er lädt einen, wenn deine Anfrage ihn braucht.",
+          "Skills Oscar uses in your chats. It loads one when your request calls for it.",
+          "Skills, die Oscar in deinen Chats nutzt. Er lädt einen, wenn deine Anfrage ihn braucht.",
         )}
       </p>
 
@@ -247,8 +247,8 @@ export function CopilotSkillsTab() {
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
           {t(
-            "Only you and your Copilot read what you write here.",
-            "Was du hier schreibst, lesen nur du und dein Copilot.",
+            "Only you and Oscar read what you write here.",
+            "Was du hier schreibst, lesen nur du und Oscar.",
           )}
         </p>
         {editing === "new" && (

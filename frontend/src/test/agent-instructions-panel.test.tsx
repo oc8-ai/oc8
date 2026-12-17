@@ -327,7 +327,7 @@ describe("AgentInstructionsPanel", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: /draft with copilot/i }));
+      fireEvent.click(screen.getByRole("button", { name: /draft with oscar/i }));
       fireEvent.change(screen.getByPlaceholderText(/handles first-level it support/i), {
         target: { value: "Answer billing questions" },
       });
@@ -380,7 +380,7 @@ describe("AgentInstructionsPanel", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: /draft with copilot/i }));
+      fireEvent.click(screen.getByRole("button", { name: /draft with oscar/i }));
       fireEvent.change(screen.getByPlaceholderText(/handles first-level it support/i), {
         target: { value: "Answer billing questions" },
       });
@@ -487,7 +487,7 @@ describe("AgentInstructionsPanel", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: /draft with copilot/i }));
+      fireEvent.click(screen.getByRole("button", { name: /draft with oscar/i }));
       fireEvent.change(screen.getByPlaceholderText(/handles first-level it support/i), {
         target: { value: "Answer billing questions" },
       });
@@ -612,7 +612,7 @@ describe("AgentInstructionsPanel", () => {
       );
       const { rerender, qc } = renderWithClient(ui);
 
-      fireEvent.click(screen.getByRole("button", { name: /draft with copilot/i }));
+      fireEvent.click(screen.getByRole("button", { name: /draft with oscar/i }));
       fireEvent.change(screen.getByPlaceholderText(/handles first-level it support/i), {
         target: { value: "Answer billing questions" },
       });
@@ -620,7 +620,7 @@ describe("AgentInstructionsPanel", () => {
 
       await waitFor(() => expect(deleteMock).toHaveBeenCalledWith("/runs/run-dock/inputs/q1"));
       expect(toastError).toHaveBeenCalledWith(
-        "The copilot is still answering. Try again when it's done.",
+        "Oscar is still answering. Try again when it's done.",
       );
       // Not waiting on the dock's run: its reply is never taken as the draft.
       liveMessages = [
@@ -665,7 +665,7 @@ describe("AgentInstructionsPanel", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: /draft with copilot/i }));
+      fireEvent.click(screen.getByRole("button", { name: /draft with oscar/i }));
       fireEvent.change(screen.getByPlaceholderText(/handles first-level it support/i), {
         target: { value: "Answer billing questions" },
       });

@@ -525,7 +525,7 @@ export function corePageTitle(
 ): string | undefined {
   if (p === "/") return t("Office", "Büro");
   if (p.startsWith("/workspace")) return t("My work", "Meine Arbeit");
-  if (p.startsWith("/oscar")) return t("My Copilot", "Mein Copilot");
+  if (p.startsWith("/oscar")) return t("Oscar", "Oscar");
   if (p.startsWith("/approvals")) return t("Approvals", "Freigaben");
   if (p.startsWith("/departments")) return t("Departments", "Abteilungen");
   if (p.startsWith("/agents")) return t("Agents", "Agenten");
@@ -666,7 +666,7 @@ export function AppShell() {
     },
     {
       to: "/oscar",
-      label: t("Copilot", "Copilot"),
+      label: t("Oscar", "Oscar"),
       icon: Sparkles,
       needs: "copilot:use",
       adornment: copilotAdornment,

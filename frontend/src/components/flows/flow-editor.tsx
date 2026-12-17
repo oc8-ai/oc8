@@ -587,12 +587,12 @@ function copilotTriggersNote(
   const names = triggers.map((tr) => tr.name ?? `#${tr.index + 1}`).join(", ");
   return triggers.length === 1
     ? t(
-        `Publishing creates 1 trigger from the Copilot, switched off: ${names}. Switch it on under Starts afterwards.`,
-        `Beim Veröffentlichen wird 1 Auslöser des Copilots ausgeschaltet angelegt: ${names}. Schalte ihn danach unter „Startet durch“ ein.`,
+        `Publishing creates 1 trigger from Oscar, switched off: ${names}. Switch it on under Starts afterwards.`,
+        `Beim Veröffentlichen wird 1 Auslöser von Oscar ausgeschaltet angelegt: ${names}. Schalte ihn danach unter „Startet durch“ ein.`,
       )
     : t(
-        `Publishing creates ${triggers.length} triggers from the Copilot, switched off: ${names}. Switch them on under Starts afterwards.`,
-        `Beim Veröffentlichen werden ${triggers.length} Auslöser des Copilots ausgeschaltet angelegt: ${names}. Schalte sie danach unter „Startet durch“ ein.`,
+        `Publishing creates ${triggers.length} triggers from Oscar, switched off: ${names}. Switch them on under Starts afterwards.`,
+        `Beim Veröffentlichen werden ${triggers.length} Auslöser von Oscar ausgeschaltet angelegt: ${names}. Schalte sie danach unter „Startet durch“ ein.`,
       );
 }
 
@@ -665,16 +665,16 @@ function Notices({
       {pub.choice && (
         <section
           aria-label={t(
-            "Copilot draft or your unsaved changes?",
-            "Copilot-Entwurf oder deine ungespeicherten Änderungen?",
+            "Oscar draft or your unsaved changes?",
+            "Oscar-Entwurf oder deine ungespeicherten Änderungen?",
           )}
           className={cn(STRIP, "border-border bg-panel")}
         >
           <p className="min-w-0 flex-1">
             <span className="font-medium">
               {t(
-                "Copilot draft or your unsaved changes?",
-                "Copilot-Entwurf oder deine ungespeicherten Änderungen?",
+                "Oscar draft or your unsaved changes?",
+                "Oscar-Entwurf oder deine ungespeicherten Änderungen?",
               )}
             </span>{" "}
             <span className="text-muted-foreground">
@@ -689,7 +689,7 @@ function Notices({
             onClick={pub.chooseCopilot}
             className="shrink-0 rounded-md bg-primary px-2 py-0.5 font-medium text-primary-foreground"
           >
-            {t("Copilot draft", "Copilot-Entwurf")}
+            {t("Oscar draft", "Oscar-Entwurf")}
           </button>
           <button
             type="button"
@@ -703,8 +703,8 @@ function Notices({
       {pub.copilotStale && (
         <p role="status" className={cn(STRIP, "border-[color:var(--status-warning)]/40")}>
           {t(
-            `This Copilot draft was made on version ${pub.copilotStale.made}; the flow is now at version ${pub.copilotStale.now}. Publishing it replaces what changed since.`,
-            `Dieser Copilot-Entwurf wurde an Version ${pub.copilotStale.made} gemacht; der Flow ist jetzt bei Version ${pub.copilotStale.now}. Veröffentlichst du ihn, ersetzt er, was sich seitdem geändert hat.`,
+            `This Oscar draft was made on version ${pub.copilotStale.made}; the flow is now at version ${pub.copilotStale.now}. Publishing it replaces what changed since.`,
+            `Dieser Oscar-Entwurf wurde an Version ${pub.copilotStale.made} gemacht; der Flow ist jetzt bei Version ${pub.copilotStale.now}. Veröffentlichst du ihn, ersetzt er, was sich seitdem geändert hat.`,
           )}
         </p>
       )}

@@ -1523,7 +1523,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
                   checked={usedByCopilot}
                   onChange={(e) => setUsedByCopilot(e.target.checked)}
                 />
-                {t("Use this model for the Copilot", "Dieses Modell für den Copilot nutzen")}
+                {t("Use this model for Oscar", "Dieses Modell für Oscar nutzen")}
               </label>
             </>
           ) : (
@@ -1647,10 +1647,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
                           checked={usedByCopilot}
                           onChange={(e) => setUsedByCopilot(e.target.checked)}
                         />
-                        {t(
-                          "Use this model for the Copilot",
-                          "Dieses Modell für den Copilot nutzen",
-                        )}
+                        {t("Use this model for Oscar", "Dieses Modell für Oscar nutzen")}
                       </label>
 
                       <label className="flex items-center gap-2 text-sm">

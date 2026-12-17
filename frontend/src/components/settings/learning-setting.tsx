@@ -46,8 +46,8 @@ export function LearningSetting() {
           <h3 className="font-serif text-lg">{t("Learning", "Lernen")}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t(
-              "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees their Copilot's under Notes.",
-              "Wenn ein Lauf abgelehnt, korrigiert oder schlecht bewertet wird, zieht der Agent daraus eine Lehre und merkt sie sich. Wer einen Agenten bearbeiten darf, sieht seine Lehren im Tab Gedächtnis; die deines Copilots siehst du unter Notizen.",
+              "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees Oscar's under Notes.",
+              "Wenn ein Lauf abgelehnt, korrigiert oder schlecht bewertet wird, zieht der Agent daraus eine Lehre und merkt sie sich. Wer einen Agenten bearbeiten darf, sieht seine Lehren im Tab Gedächtnis; die von Oscar siehst du unter Notizen.",
             )}
           </p>
         </div>
@@ -63,8 +63,8 @@ export function LearningSetting() {
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
         {t(
-          "Off: no agent and no Copilot learns, whatever an agent's own switch says. What was already learned stays.",
-          "Aus: Kein Agent und kein Copilot lernt, egal was beim Agenten selbst eingestellt ist. Was schon gelernt wurde, bleibt.",
+          "Off: no agent and no Oscar learns, whatever an agent's own switch says. What was already learned stays.",
+          "Aus: Kein Agent und kein Oscar lernt, egal was beim Agenten selbst eingestellt ist. Was schon gelernt wurde, bleibt.",
         )}
       </p>
     </Panel>

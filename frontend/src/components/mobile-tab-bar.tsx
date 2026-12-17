@@ -108,7 +108,7 @@ export function MobileTabBar({
           <TabIcon springing={sprung === "copilot" && active === "copilot"}>
             <Sparkles className="h-5 w-5" />
           </TabIcon>
-          <span>{t("Copilot", "Copilot")}</span>
+          <span>{t("Oscar", "Oscar")}</span>
         </Link>
       )}
       <Link

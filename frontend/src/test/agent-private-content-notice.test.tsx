@@ -2,7 +2,7 @@
 // A personal agent read by someone other than its owner comes back with
 // `contentHidden` and blank content: the Instructions and Versions tabs show
 // this notice instead of an empty editor that reads as "no instructions".
-// Only the owner acts on it, so "Run now", "Discuss with Copilot" and the
+// Only the owner acts on it, so "Run now", "Discuss with Oscar" and the
 // trigger editor are not offered either, and the Overview's last action says
 // it is private rather than rendering empty.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -81,16 +81,16 @@ describe("private content notice", () => {
 });
 
 describe("only the owner acts on a personal agent", () => {
-  it("offers neither Run now nor Discuss with Copilot when the content is hidden", () => {
+  it("offers neither Run now nor Discuss with Oscar when the content is hidden", () => {
     wrap(<AgentStartActions agent={HIDDEN} running={false} busy={false} onRunNow={() => {}} />);
     expect(screen.queryByRole("button", { name: /run now/i })).toBeNull();
-    expect(screen.queryByText(/discuss with copilot/i)).toBeNull();
+    expect(screen.queryByText(/discuss with oscar/i)).toBeNull();
   });
 
   it("still offers both to the owner", () => {
     wrap(<AgentStartActions agent={AGENT} running={false} busy={false} onRunNow={() => {}} />);
     expect(screen.getByRole("button", { name: /run now/i })).toBeInTheDocument();
-    expect(screen.getByText(/discuss with copilot/i)).toBeInTheDocument();
+    expect(screen.getByText(/discuss with oscar/i)).toBeInTheDocument();
   });
 
   it("shows the notice instead of the trigger editor", () => {

@@ -854,8 +854,7 @@ export function ApprovalPane({
           )}
           {approval.directAccess && (
             <p className="mt-2 text-xs text-muted-foreground">
-              {t("Copilot on behalf of", "Copilot im Auftrag von")}{" "}
-              {approval.directAccess.memberName}
+              {t("Oscar on behalf of", "Oscar im Auftrag von")} {approval.directAccess.memberName}
               {approval.directAccess.account === "own"
                 ? ` · ${t("their own login", "eigenes Login")}`
                 : approval.directAccess.account === "organisation"

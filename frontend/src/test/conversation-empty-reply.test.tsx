@@ -28,7 +28,7 @@ const empty: ChatMessageDTO = {
   replyToId: "u1",
 };
 
-const NO_ANSWER = "The assistant returned no answer. Try again or rephrase.";
+const NO_ANSWER = "Oscar returned no answer. Try again or rephrase.";
 
 function renderTurn(message: ChatMessageDTO, onRegenerate = vi.fn()) {
   render(

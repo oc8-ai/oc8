@@ -87,7 +87,7 @@ describe("MobileTabBar", () => {
   it("shows the three tabs and no Menu tab", () => {
     renderBar(0);
     const bar = screen.getByRole("navigation");
-    expect(within(bar).getByRole("link", { name: "Copilot" })).toHaveAttribute("href", "/oscar");
+    expect(within(bar).getByRole("link", { name: "Oscar" })).toHaveAttribute("href", "/oscar");
     expect(within(bar).getByRole("link", { name: "Approvals" })).toHaveAttribute(
       "href",
       "/approvals",
@@ -101,7 +101,7 @@ describe("MobileTabBar", () => {
   it("leaves out the Copilot tab when the caller may not use it", () => {
     renderBar(0, vi.fn(), { showsCopilot: false });
     const bar = screen.getByRole("navigation");
-    expect(within(bar).queryByRole("link", { name: "Copilot" })).not.toBeInTheDocument();
+    expect(within(bar).queryByRole("link", { name: "Oscar" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Runs" })).toBeInTheDocument();
     expect(bar).toHaveClass("grid-cols-2");
   });
@@ -110,7 +110,7 @@ describe("MobileTabBar", () => {
     renderBar(0, vi.fn(), { showsRuns: false });
     const bar = screen.getByRole("navigation");
     expect(within(bar).queryByRole("link", { name: "Runs" })).not.toBeInTheDocument();
-    expect(within(bar).getByRole("link", { name: "Copilot" })).toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Oscar" })).toBeInTheDocument();
     expect(bar).toHaveClass("grid-cols-2");
   });
 
@@ -125,7 +125,7 @@ describe("MobileTabBar", () => {
     m.pathname = "/activity";
     renderBar(0);
     expect(screen.getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Copilot" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Oscar" })).not.toHaveAttribute("aria-current");
     expect(screen.getByRole("link", { name: "Approvals" })).not.toHaveAttribute("aria-current");
   });
 
@@ -172,7 +172,7 @@ describe("MobileTabBar", () => {
     );
     const runs = screen.getByRole("link", { name: "Runs" });
     expect(runs.querySelector(".tab-spring")).not.toBeNull();
-    expect(screen.getByRole("link", { name: "Copilot" }).querySelector(".tab-spring")).toBeNull();
+    expect(screen.getByRole("link", { name: "Oscar" }).querySelector(".tab-spring")).toBeNull();
   });
 
   it("does not pop the badge for the first count after load", () => {
@@ -209,7 +209,7 @@ describe("MobileTabBar", () => {
       </MobileNavContext.Provider>,
     );
     expect(vibrate).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("link", { name: "Copilot" }));
+    fireEvent.click(screen.getByRole("link", { name: "Oscar" }));
     expect(vibrate).toHaveBeenCalledWith(10);
   });
 
@@ -276,7 +276,7 @@ describe("MobileTabBar in German", () => {
       </LanguageProvider>,
     );
     expect(await screen.findByRole("link", { name: "Freigaben" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Copilot" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Oscar" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Läufe" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Menü" })).not.toBeInTheDocument();
   });

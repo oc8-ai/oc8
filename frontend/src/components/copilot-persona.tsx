@@ -1,4 +1,4 @@
-import { Briefcase, MoreHorizontal, Pause, Play, UserRound } from "lucide-react";
+import { Briefcase, MoreHorizontal, Pause, Play } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   DropdownMenu,
@@ -50,11 +50,9 @@ export function CopilotAvatar({ state, size = 32 }: { state: MascotState; size?:
 
 export function CopilotPersonaHeader({
   variant,
-  onOpenProfile,
   children,
 }: {
   variant: "dock" | "page";
-  onOpenProfile?: () => void;
   children?: ReactNode;
 }) {
   const t = useT();
@@ -97,18 +95,6 @@ export function CopilotPersonaHeader({
               {paused ? t("Resume", "Fortsetzen") : t("Pause", "Pausieren")}
             </span>
           </button>
-          {/* Only where a caller has a profile to open: the name and the
-              face are fixed, so there is nothing of Oscar's to edit. */}
-          {onOpenProfile && (
-            <button
-              type="button"
-              onClick={onOpenProfile}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition hover:text-foreground"
-            >
-              <UserRound className="h-3.5 w-3.5" aria-hidden />
-              <span className="max-[399px]:sr-only">{t("Profile", "Profil")}</span>
-            </button>
-          )}
         </>
       )}
       {children}
@@ -117,13 +103,11 @@ export function CopilotPersonaHeader({
 }
 
 /** The Copilot page's controls that do not fit a phone's one-line header:
- *  Pause/Resume, the profile and the work panel, behind one "..." button. */
+ *  Pause/Resume and the work panel, behind one "..." button. */
 export function CopilotPhoneMenu({
-  onOpenProfile,
   onOpenWork,
   waiting,
 }: {
-  onOpenProfile?: () => void;
   onOpenWork: () => void;
   /** Items waiting on the member: shown on the button and on "Work". */
   waiting: number;
@@ -167,12 +151,6 @@ export function CopilotPhoneMenu({
           )}
           {paused ? t("Resume", "Fortsetzen") : t("Pause", "Pausieren")}
         </DropdownMenuItem>
-        {onOpenProfile && (
-          <DropdownMenuItem onSelect={onOpenProfile} className="gap-2">
-            <UserRound className="h-4 w-4" aria-hidden />
-            {t("Profile", "Profil")}
-          </DropdownMenuItem>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

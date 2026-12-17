@@ -144,7 +144,7 @@ describe("AppShell navigation drawer on phones", () => {
     for (const label of [
       "Office",
       "My work",
-      "Copilot",
+      "Oscar",
       "Departments",
       "Agents",
       "Skills",
@@ -307,7 +307,7 @@ describe("AppShell tab bar on phones", () => {
     m.denied = new Set(["copilot:use"]);
     renderShell();
     const bar = tabBar()!;
-    expect(within(bar).queryByRole("link", { name: "Copilot" })).not.toBeInTheDocument();
+    expect(within(bar).queryByRole("link", { name: "Oscar" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Runs" })).toBeInTheDocument();
     expect(bar).toHaveClass("grid-cols-2");
   });
@@ -317,7 +317,7 @@ describe("AppShell tab bar on phones", () => {
     renderShell();
     const bar = tabBar()!;
     expect(within(bar).queryByRole("link", { name: "Runs" })).not.toBeInTheDocument();
-    expect(within(bar).getByRole("link", { name: "Copilot" })).toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Oscar" })).toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: /Approvals/ })).toBeInTheDocument();
     expect(bar).toHaveClass("grid-cols-2");
   });

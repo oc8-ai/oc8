@@ -152,7 +152,7 @@ function DraftWithCopilot({
 
   function fail() {
     setAwaitingRunId(null);
-    toast.error(t("Couldn't reach the copilot", "Copilot war nicht erreichbar"));
+    toast.error(t("Couldn't reach Oscar", "Oscar war nicht erreichbar"));
   }
 
   function sendAndTrack(message: string) {
@@ -173,8 +173,8 @@ function DraftWithCopilot({
             setAwaitingRunId(null);
             toast.error(
               t(
-                "The copilot is still answering. Try again when it's done.",
-                "Der Copilot antwortet noch. Versuch es noch einmal, wenn er fertig ist.",
+                "Oscar is still answering. Try again when it's done.",
+                "Oscar antwortet noch. Versuch es noch einmal, wenn er fertig ist.",
               ),
             );
             return;
@@ -450,10 +450,10 @@ export function AgentInstructionsPanel({
                   type="button"
                   onClick={() => setAssistOpen((o) => !o)}
                   title={t(
-                    "Let the copilot draft this from a rough description",
-                    "Vom Copilot aus einer groben Beschreibung entwerfen lassen",
+                    "Let Oscar draft this from a rough description",
+                    "Von Oscar aus einer groben Beschreibung entwerfen lassen",
                   )}
-                  aria-label={t("Draft with copilot", "Mit Copilot entwerfen")}
+                  aria-label={t("Draft with Oscar", "Mit Oscar entwerfen")}
                   className={cn(
                     "grid h-8 w-8 place-items-center rounded-md border transition",
                     assistOpen
