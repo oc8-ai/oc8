@@ -1079,6 +1079,8 @@ class GrantSeatRequest(CamelModel):
     #: unrelated seat_role promotion/demotion silently STRIP an already-granted
     #: toggle the moment the caller omits the field. See `grant_seat`.
     agent_manage: bool | None = None
+    #: The flow twin of `agent_manage`, tri-state for the same reason.
+    flow_manage: bool | None = None
 
 
 class AnswerClarificationRequest(CamelModel):

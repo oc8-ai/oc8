@@ -621,6 +621,7 @@ async def grant_seat_route(
             department_id=department_id,
             seat_role=body.seat_role,
             agent_manage=body.agent_manage,
+            flow_manage=body.flow_manage,
             granted_by=granted_by,
         )
     except UnknownSeatRole as exc:
@@ -644,6 +645,7 @@ async def grant_seat_route(
                 # reading the log should see current state regardless of what
                 # changed this row.
                 "agent_manage": seat.agent_manage,
+                "flow_manage": seat.flow_manage,
             },
             principal=principal,
         )

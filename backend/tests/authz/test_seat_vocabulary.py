@@ -30,12 +30,14 @@ from oc8.authz.permissions import (
     DELEGATABLE_PERMISSIONS,
     DEPARTMENT_SCOPABLE,
     DEPT_MANAGER,
+    FLOW,
     MANAGE,
     OPERATOR,
     ORG_ADMIN,
     SEAT_APPROVER,
     SEAT_PERMISSIONS,
     SEAT_VIEWER,
+    TRIGGER,
     perm,
     permissions_for,
     role_has,
@@ -99,6 +101,21 @@ def test_agent_manage_never_enters_the_permission_catalogue() -> None:
     assert perm(AGENT, MANAGE) not in granted
     assert perm(AGENT, MANAGE) not in DEPARTMENT_SCOPABLE
     assert perm(AGENT, MANAGE) not in DELEGATABLE_PERMISSIONS
+
+
+def test_flow_manage_never_enters_the_permission_catalogue() -> None:
+    """The seat-native `flow_manage` toggle (`org_member_department.flow_manage`,
+    migration 0182) is `agent_manage`'s twin: a column on the seat, never a
+    `resource:action` string. `flow:manage` and `trigger:manage` stay tenant-wide
+    and NEVER_DELEGATABLE (decision C) -- the department-scoped right is the
+    toggle, read by `oc8.authz.flow_access`, and a role builder has no string to
+    target."""
+    granted = frozenset().union(*SEAT_PERMISSIONS.values())
+    for permission in (perm(FLOW, MANAGE), perm(TRIGGER, MANAGE)):
+        assert permission not in granted, permission
+        assert permission not in DEPARTMENT_SCOPABLE, permission
+        assert permission not in DELEGATABLE_PERMISSIONS, permission
+    assert "flow_manage" not in ALL_PERMISSIONS
 
 
 def test_no_seat_names_a_built_in_role() -> None:
