@@ -499,3 +499,63 @@ async def test_the_pause_notice_goes_to_the_toggle_holders_of_the_flows_departme
     assert sorted(vertrieb) == sorted([admin, mia, veit])
     assert sorted(einkauf) == sorted([admin, eik])
     assert nobody == [admin]
+
+
+# ------------------------------------------------------------------ switching on, taking over
+
+
+async def test_switching_on_or_taking_over_judges_the_new_creators_rights(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """For a creator who does not manage `D`'s flows, switching a trigger on
+    (or saving one as theirs, as a take-over does) is refused -- with the
+    fire's reason; with the toggle back, it switches on again."""
+    from oc8.collab.flow_triggers import CREATOR_FLOW_RIGHTS_LOST, pause_why
+    from oc8.triggers.service import (
+        InvalidTriggerConfig,
+        create_flow_trigger,
+        update_flow_trigger,
+    )
+
+    world = await _world(app_session)
+    made = await _add(client, world, "vertrieb", "mia")
+    assert made.status_code == 201, made.text
+    tid = made.json()["id"]
+    await _set_toggle(app_session, world, "mia", world.vertrieb, False)
+    assert (await _fire(app_session, world, tid, "k1")).reason == CREATOR_FLOW_RIGHTS_LOST
+
+    # Mia herself no longer reaches it at the door.
+    mine = await client.patch(
+        f"/api/v1/flow-triggers/{tid}", json={"enabled": True}, headers=world.h("mia")
+    )
+    assert mine.status_code == 403, mine.text
+
+    # Switched on as it stands: the creator is judged as a fire would.
+    async with app_session(world.tenant) as db:
+        row = await db.get(m.Trigger, uuid.UUID(tid))
+        assert row is not None
+        with pytest.raises(InvalidTriggerConfig) as refused:
+            await update_flow_trigger(db, row, enabled=True)
+        assert str(refused.value) == pause_why(CREATOR_FLOW_RIGHTS_LOST)
+        await db.rollback()
+
+    # Saved as somebody who does not manage the flow's department: refused.
+    async with app_session(world.tenant) as db:
+        with pytest.raises(InvalidTriggerConfig):
+            await create_flow_trigger(
+                db,
+                tenant_id=world.tenant,
+                flow_id=world.flows["einkauf"],
+                kind="cron",
+                created_by_member_id=world.members["veit"],
+                cron_expression="0 7 * * 1-5",
+            )
+        await db.rollback()
+
+    # With the toggle back, Mia switches it on again.
+    await _set_toggle(app_session, world, "mia", world.vertrieb, True)
+    back = await client.patch(
+        f"/api/v1/flow-triggers/{tid}", json={"enabled": True}, headers=world.h("mia")
+    )
+    assert back.status_code == 200, back.text
+    assert back.json()["status"] == "active"

@@ -271,7 +271,7 @@ async def _creator_refusal(
         return CREATOR_GONE, None
     if member.role_id is None:
         return CREATOR_TOKEN_ONLY, member
-    if not await _creator_manages_triggers(db, member, version):
+    if not await creator_manages_flow_triggers(db, member, version.department_id):
         return CREATOR_FLOW_RIGHTS_LOST, member
     principal = Principal(subject=member.subject, tenant_id=trigger.tenant_id, role=_NO_TOKEN_ROLE)
     issues = [
@@ -288,11 +288,11 @@ async def _creator_refusal(
     return "", member
 
 
-async def _creator_manages_triggers(
-    db: AsyncSession, member: m.OrgMember, version: m.FlowVersion
+async def creator_manages_flow_triggers(
+    db: AsyncSession, member: m.OrgMember, department_id: uuid.UUID | None
 ) -> bool:
     """Whether `member` still manages the triggers of flows owned by
-    `version`'s department, as the trigger routes judge it: tenant-wide
+    `department_id` (a flow's current version's), as the trigger routes judge it: tenant-wide
     `flow:manage` + `trigger:manage`, or the `flow_manage` toggle on a seat
     there. On the stored role only, as every other check of a fire."""
     from oc8.authz.authority import authority_for_member
@@ -301,7 +301,7 @@ async def _creator_manages_triggers(
 
     authority = await authority_for_member(db, member, token_role=_NO_TOKEN_ROLE)
     scope = await scope_for_member(db, member, token_role=_NO_TOKEN_ROLE)
-    return may_manage_flow_triggers(authority, scope, version.department_id)
+    return may_manage_flow_triggers(authority, scope, department_id)
 
 
 def _ref_id(ref: object) -> uuid.UUID | None:

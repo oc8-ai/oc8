@@ -696,6 +696,33 @@ async def flow_creator_refusal(db: AsyncSession, member_id: uuid.UUID | None) ->
     return None
 
 
+async def flow_rights_refusal(
+    db: AsyncSession, member_id: uuid.UUID | None, flow_id: uuid.UUID
+) -> str | None:
+    """Why `member_id` may not be the member `flow_id`'s trigger starts it as
+    by the flow's owning department: they do not manage its triggers
+    (`collab.flow_triggers.creator_manages_flow_triggers`, as a fire judges
+    it). None when they may, or when something else refuses first (no such
+    member, no such flow)."""
+    from oc8.collab.flow_triggers import creator_manages_flow_triggers
+    from oc8.models.flow import Flow, FlowVersion
+    from oc8.models.identity import OrgMember
+
+    member = await db.get(OrgMember, member_id) if member_id is not None else None
+    flow = await db.get(Flow, flow_id)
+    if member is None or member.deleted_at is not None or flow is None:
+        return None
+    version = (
+        await db.get(FlowVersion, flow.current_version_id)
+        if flow.current_version_id is not None
+        else None
+    )
+    owner = version.department_id if version is not None else None
+    if await creator_manages_flow_triggers(db, member, owner):
+        return None
+    return "you may not manage this flow's triggers in its department"
+
+
 def _start_data_config(config: dict[str, Any], start_data: dict[str, Any] | None) -> dict[str, Any]:
     """`config` with the start-data mapping `start_data` (checked by
     `start_data_refusal`): an empty one, with neither field nor value, is
@@ -869,7 +896,9 @@ async def create_flow_trigger(
     `start_data` is the start-data mapping (`collab.flow_triggers`). The
     creator must have an assigned role; an enabled trigger needs a published,
     live flow."""
-    refusal = await flow_creator_refusal(db, created_by_member_id)
+    refusal = await flow_creator_refusal(db, created_by_member_id) or await flow_rights_refusal(
+        db, created_by_member_id, flow_id
+    )
     if refusal is not None:
         raise InvalidTriggerConfig(refusal)
     if enabled and (refusal := await _flow_live_refusal(db, flow_id)) is not None:
