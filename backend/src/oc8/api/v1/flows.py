@@ -49,6 +49,7 @@ from oc8.authz.flow_access import (
     manages_all_flows,
     may_manage_flow,
     may_view_flow,
+    viewable_flow_departments,
 )
 from oc8.authz.permissions import AGENT, RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
@@ -801,10 +802,17 @@ async def list_runs(
 ) -> list[FlowRunDTO]:
     """The runs whose own version's department the caller may see (every run
     for a tenant-wide `flow:view` holder)."""
-    all_runs = (await db.execute(select(m.FlowRun))).scalars().all()
-    owners = await _run_owners(db, all_runs)
     authority = await authority_for_principal(request, db, actor.principal)
-    rows = [r for r in all_runs if may_view_flow(authority, actor.scope, owners[r.id])]
+    query = select(m.FlowRun)
+    departments = viewable_flow_departments(authority, actor.scope)
+    if departments is not None:
+        # Narrowed in the statement: a run's own version's department.
+        query = query.join(m.FlowVersion, m.FlowVersion.id == m.FlowRun.flow_version_id).where(
+            m.FlowVersion.department_id.in_(departments)
+        )
+    rows = (await db.execute(query)).scalars().all() if departments != frozenset() else []
+    # Loads the runs' versions in one query for the DTOs.
+    await _run_owners(db, rows)
     reader: HumanActor | None = actor
     # Every run's cards in one query, not one per run; so their batches.
     decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
