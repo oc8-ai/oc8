@@ -1,4 +1,4 @@
-"""0182: the seat toggle `org_member_department.flow_manage` and a flow
+"""0183: the seat toggle `org_member_department.flow_manage` and a flow
 version's owning department `flow_version.department_id`, backfilled from
 `spec.trigger.from_department_id` when that names a live, non-personal
 department of the version's own tenant -- NULL otherwise."""
@@ -110,10 +110,10 @@ def _department_of(dsn: str, version: uuid.UUID) -> uuid.UUID | None:
     return row[0]  # type: ignore[return-value]
 
 
-def test_0182_upgrade_downgrade(pg_url: str) -> None:
+def test_0183_upgrade_downgrade(pg_url: str) -> None:
     dsn = _dsn(pg_url)
     cfg = _cfg()
-    command.downgrade(cfg, "0181")
+    command.downgrade(cfg, "0182")
     try:
         assert "flow_manage" not in _columns(dsn, "org_member_department")
         assert "department_id" not in _columns(dsn, "flow_version")
@@ -131,10 +131,10 @@ def test_0182_upgrade_downgrade(pg_url: str) -> None:
     assert fk is not None and fk[0] == "n", "the FK sets NULL when a department row goes"
 
 
-def test_0182_backfills_only_a_usable_department(pg_url: str) -> None:
+def test_0183_backfills_only_a_usable_department(pg_url: str) -> None:
     dsn = _dsn(pg_url)
     cfg = _cfg()
-    command.downgrade(cfg, "0181")
+    command.downgrade(cfg, "0182")
     try:
         with psycopg.connect(dsn) as conn:
             tenant, other = _tenant(conn), _tenant(conn)
@@ -165,8 +165,8 @@ def test_0182_backfills_only_a_usable_department(pg_url: str) -> None:
     assert found == {name: expected for name, (_, expected) in versions.items()}
 
 
-def test_0182_rerun_converges(pg_url: str) -> None:
-    """Stamped below 0182 with its columns already in place (a half-applied
+def test_0183_rerun_converges(pg_url: str) -> None:
+    """Stamped below 0183 with its columns already in place (a half-applied
     deploy), the upgrade runs again without error and keeps the backfill."""
     dsn = _dsn(pg_url)
     cfg = _cfg()
@@ -177,21 +177,21 @@ def test_0182_rerun_converges(pg_url: str) -> None:
         conn.commit()
     # Inserted after the upgrade, so the column is NULL until a run fills it.
     assert _department_of(dsn, version) is None
-    command.stamp(cfg, "0181")
+    command.stamp(cfg, "0182")
     command.upgrade(cfg, "head")
     assert _department_of(dsn, version) == live
-    command.stamp(cfg, "0181")
+    command.stamp(cfg, "0182")
     command.upgrade(cfg, "head")
     assert _department_of(dsn, version) == live
 
 
-def test_0182_bounds_its_lock_wait() -> None:
+def test_0183_bounds_its_lock_wait() -> None:
     import importlib.util
     import inspect
 
     versions = Path(__file__).resolve().parents[2] / "migrations" / "versions"
-    path = versions / "0182_flow_department.py"
-    spec = importlib.util.spec_from_file_location("m0182", path)
+    path = versions / "0183_flow_department.py"
+    spec = importlib.util.spec_from_file_location("m0183", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
