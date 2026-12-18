@@ -464,17 +464,24 @@ class TelegramChannel:
         not hold the connection open itself.
 
         Returns the raw updates and the next offset to persist -- one past
-        the highest `update_id` seen, or `offset` unchanged if nothing was
-        new. Telegram's own contract: passing that value back as `offset`
-        on the next call is what marks these updates as read.
+        the highest `update_id` in this batch, or `offset` unchanged if
+        nothing was new. Telegram's own contract: passing that value back as
+        `offset` on the next call is what marks these updates as read.
+
+        The batch alone decides the next offset, even when that moves it
+        below the stored one. `update_id`s are not monotonic across the
+        cursor's life: a different bot token has its own sequence, and
+        Telegram picks the next id at random after a week without updates.
+        Telegram still returns those lower ids for the stored offset, so
+        keeping the higher stored value would ask for the same batch again
+        on every tick, and every update in it would be handled again until
+        Telegram drops it a day later.
         """
         result: Any = await self._post("getUpdates", {"offset": offset, "timeout": 0})
         updates: list[dict[str, Any]] = result if isinstance(result, list) else []
-        next_offset = offset
-        for update in updates:
-            update_id = update.get("update_id")
-            if isinstance(update_id, int) and update_id + 1 > next_offset:
-                next_offset = update_id + 1
+        seen = [u.get("update_id") for u in updates]
+        ids = [i for i in seen if isinstance(i, int)]
+        next_offset = max(ids) + 1 if ids else offset
         return updates, next_offset
 
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
