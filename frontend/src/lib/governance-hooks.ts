@@ -207,6 +207,10 @@ export function useMayManageAgent(): (departmentId: string | null | undefined) =
  * of its own: governance already carries both halves, and a second endpoint
  * would be one more copy of the same rule to keep in step.
  *
+ * `/governance` lists live seats only (`seats_for(include_archived=False)`):
+ * a seat in an archived department is not there, so it counts for neither
+ * half, as the backend scope drops it.
+ *
  * The two booleans fail closed while `useGovernance` is pending or has
  * errored, like `useMay()`: they gate write controls. */
 export interface FlowReach {
