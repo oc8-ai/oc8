@@ -51,7 +51,7 @@ from oc8.copilot.builder_tools import (
     render_overview,
 )
 from oc8.copilot.models import CopilotProposal
-from oc8.copilot.solution_triggers import TRIGGER_REFUSALS_KEY
+from oc8.copilot.solution_triggers import TRIGGER_REFUSALS_KEY, spec_department
 from oc8.copilot.solutions import (
     MAX_FLOW_STAGES,
     MAX_PAYLOAD_BYTES,
@@ -59,6 +59,8 @@ from oc8.copilot.solutions import (
     agent_namer,
     create_solution_proposal,
     department_namer,
+    flow_manage_refusals,
+    named_department,
 )
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
@@ -551,6 +553,53 @@ def _issue_lines(lines: list[str]) -> list[str]:
     return shown
 
 
+async def _edited_flow_id(
+    db: AsyncSession, spec: Mapping[str, Any], raw_flow_id: object, tenant_id: uuid.UUID
+) -> uuid.UUID | None:
+    """The flow publishing would write onto: `flowId` when given, else the
+    flow already named by the spec's id, as `POST /flows` takes it."""
+    if isinstance(raw_flow_id, str) and (given := uuid_or_none(raw_flow_id)) is not None:
+        return given
+    name = spec.get("id")
+    if not isinstance(name, str):
+        return None
+    flow_id: uuid.UUID | None = (
+        await db.execute(
+            select(m.Flow.id).where(m.Flow.tenant_id == tenant_id, m.Flow.name == name)
+        )
+    ).scalar_one_or_none()
+    return flow_id
+
+
+async def _manage_issues(
+    db: AsyncSession,
+    authority: Authority,
+    actor: AgentActor,
+    spec: Mapping[str, Any],
+    raw_flow_id: object,
+    tenant_id: uuid.UUID,
+) -> list[str]:
+    """Where publishing would refuse this person the right to manage flows
+    (403 flow_department_forbidden): the spec's From department and, for an
+    edit, the department owning the flow now. A spec naming no usable From
+    department is already an issue of the dry run, so it is not asked here.
+    A department is named only when the person may see it."""
+    if spec_department(spec) is None:
+        return []
+    flow_id = await _edited_flow_id(db, spec, raw_flow_id, tenant_id)
+    lines: list[str] = []
+    for department_id in await flow_manage_refusals(
+        db, authority, actor.scope, spec, flow_id, tenant_id
+    ):
+        name = await named_department(db, authority, actor.scope, department_id, tenant_id)
+        where = f"the department '{name}'" if name else "this flow's department"
+        lines.append(
+            f"- flow_department_forbidden: this person may not manage flows in {where}; "
+            "publishing needs flow:manage or the Manage flows switch on a seat there"
+        )
+    return lines
+
+
 async def check_flow_text(
     db: AsyncSession,
     *,
@@ -560,8 +609,10 @@ async def check_flow_text(
     arguments: Mapping[str, Any],
 ) -> str:
     """`validate_flow_spec` for the member behind the chat: the verdict
-    publishing would give, issue for issue, plus what propose_solution checks
-    beyond it: the stage limit and a handoff's department."""
+    publishing would give, issue for issue, including the right to manage
+    flows in the spec's department (and the edited flow's), plus what
+    propose_solution checks beyond it: the stage limit and a handoff's
+    department."""
     spec = arguments.get("spec")
     if not isinstance(spec, dict):
         return "ERROR: spec is the flow spec as an object"
@@ -594,6 +645,7 @@ async def check_flow_text(
             db, spec, tenant_id, sees_department=sees_department
         )
     ]
+    lines += await _manage_issues(db, authority, actor, spec, arguments.get("flowId"), tenant_id)
     stages = spec.get("stages")
     if isinstance(stages, list) and len(stages) > MAX_FLOW_STAGES:
         lines.append(f"- too_many_stages: a solution's flow has at most {MAX_FLOW_STAGES} stages")

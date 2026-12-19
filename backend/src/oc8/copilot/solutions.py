@@ -862,7 +862,7 @@ async def sees_flow(
     return may_view_flow(authority, scope, await flow_department(db, flow))
 
 
-async def _named_department(
+async def named_department(
     db: AsyncSession,
     authority: Authority,
     scope: DepartmentScope,
@@ -875,6 +875,25 @@ async def _named_department(
     if not (tenant_wide_read(authority, perm(DEPARTMENT, VIEW)) or scope.may_view(department_id)):
         return None
     return await _department_name(db, department_id, tenant_id)
+
+
+async def flow_manage_refusals(
+    db: AsyncSession,
+    authority: Authority,
+    scope: DepartmentScope,
+    spec: Mapping[str, Any],
+    flow_id: uuid.UUID | None,
+    tenant_id: uuid.UUID,
+) -> list[uuid.UUID | None]:
+    """The departments where publishing `spec` (onto `flow_id`, for an edit)
+    would refuse this person, as `POST /flows` asks it: management rights in
+    the draft spec's owning department and, for an edit, in the one owning
+    the flow now. Empty when they may publish it."""
+    return [
+        department_id
+        for department_id in await part_departments(db, spec, flow_id, tenant_id)
+        if not may_manage_flow(authority, scope, department_id)
+    ]
 
 
 def change_permission(operation: Operation) -> str:
@@ -957,15 +976,9 @@ async def solution_verdicts(
             and not holds_in_department(authority, scope, AGENT_VERSION_PUBLISH, department_id),
         )
     if solution.flow is not None:
-        # Publishing asks it: management rights in the draft spec's owning
-        # department and, for an edit, in the one owning the flow now.
-        refused = [
-            department_id
-            for department_id in await part_departments(
-                db, solution.flow.spec, solution.flow.flow_id, tenant_id
-            )
-            if not may_manage_flow(authority, scope, department_id)
-        ]
+        refused = await flow_manage_refusals(
+            db, authority, scope, solution.flow.spec, solution.flow.flow_id, tenant_id
+        )
         allowed = not refused
         where = refused[0] if refused else None
         own[FLOW_PART] = Verdict(
@@ -974,7 +987,7 @@ async def solution_verdicts(
             allowed,
             needs=None if allowed else perm(FLOW, MANAGE),
             department_id=where,
-            department_name=await _named_department(db, authority, scope, where, tenant_id),
+            department_name=await named_department(db, authority, scope, where, tenant_id),
             depends_on=solution.flow.agent_keys(),
         )
     # Dependencies point backwards (departments <- agents <- flow): one pass

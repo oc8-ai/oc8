@@ -22,6 +22,7 @@ from oc8.agent.rehearsal import SAFE_CONTROL_TOOLS, SIMULATED_CONTROL_TOOLS
 from oc8.agents.versioning import publish_version
 from oc8.auth.principal import Principal
 from oc8.authz.pdp import Effect
+from oc8.authz.permissions import RUN_START
 from oc8.chat.modes import AGENT, MODES, WRITING_CONTROL_TOOLS, mode_refusal
 from oc8.chat.service import record_assistant_reply
 from oc8.collab.flow_validation import validate_flow_spec
@@ -489,6 +490,80 @@ async def test_check_flow_uses_the_members_own_start_reach(
         assert "agent_not_startable" in outcome.output, outcome.output
         assert "Entwickler" not in outcome.output, outcome.output
         assert f"may not start the agent {other.id}" in outcome.output, outcome.output
+
+
+async def _may_start_runs(db: Any, office: BuilderOffice, seat: Any) -> None:
+    member = await db.get(m.OrgMember, seat.member_id)
+    db.add(m.RolePermission(tenant_id=office.tenant, role_id=member.role_id, permission=RUN_START))
+    await db.flush()
+
+
+async def _toggle_flow_manage(db: Any, office: BuilderOffice, seat: Any) -> None:
+    row = (
+        await db.execute(
+            select(m.OrgMemberDepartment).where(
+                m.OrgMemberDepartment.member_id == seat.member_id,
+                m.OrgMemberDepartment.department_id == office.department_id,
+            )
+        )
+    ).scalar_one()
+    row.flow_manage = True
+    await db.flush()
+
+
+@pytest.mark.asyncio
+async def test_check_flow_asks_for_the_right_to_manage_flows_there(
+    app_session: AppSessionFactory,
+) -> None:
+    """Publishing refuses a seat without Manage flows in the spec's From
+    department (403 flow_department_forbidden): the dry run says so instead
+    of promising that publishing would accept it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        agent = await _agent(db, office, "Preisprüfer", office.department_id)
+        spec = flow_spec(office, flow_agent_stage("rate", str(agent.id)))
+        await _may_start_runs(db, office, office.lead)
+        run, task = await copilot_run(
+            db, office, seat=office.lead, role="member", chat_mode="agent"
+        )
+        refused = await _call(db, office, run, task, "check_flow", spec=spec)
+        assert "would refuse" in refused.output, refused.output
+        assert "flow_department_forbidden" in refused.output, refused.output
+        assert "Buchhaltung" in refused.output, refused.output
+
+        await _toggle_flow_manage(db, office, office.lead)
+        allowed = await _call(db, office, run, task, "check_flow", spec=spec)
+        assert allowed.output.startswith("No issues"), allowed.output
+
+
+@pytest.mark.asyncio
+async def test_check_flow_asks_for_the_right_in_the_edited_flows_department(
+    app_session: AppSessionFactory,
+) -> None:
+    """An edit moves the flow out of its current department: publishing
+    needs management rights there too, which the lead lacks -- and the
+    department they cannot see stays unnamed."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        await _toggle_flow_manage(db, office, office.lead)
+        await _may_start_runs(db, office, office.lead)
+        agent = await _agent(db, office, "Preisprüfer", office.department_id)
+        spec = flow_spec(office, flow_agent_stage("rate", str(agent.id)))
+        flow = await _flow(db, office, spec)
+        flow.name = spec["id"]
+        version = await db.get(m.FlowVersion, flow.current_version_id)
+        version.department_id = office.other_department_id
+        await db.flush()
+        run, task = await copilot_run(
+            db, office, seat=office.lead, role="member", chat_mode="agent"
+        )
+        by_id = await _call(db, office, run, task, "check_flow", spec=spec, flowId=str(flow.id))
+        assert "flow_department_forbidden" in by_id.output, by_id.output
+        assert "Entwicklung" not in by_id.output, by_id.output
+        by_name = await _call(db, office, run, task, "check_flow", spec=spec)
+        assert "flow_department_forbidden" in by_name.output, by_name.output
 
 
 @pytest.mark.asyncio
