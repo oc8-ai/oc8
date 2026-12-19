@@ -34,8 +34,8 @@ department:
 - **Manages agents**: may create and change agents of the department.
 - **Manage flows**: may publish, change, archive and cancel runs of the flows
   that belong to the department, and manage their triggers. Off by default.
-  A flow belongs to the department its first stage starts from. Without the
-  switch a seat can still *see* the department's flows and their runs.
+  A flow belongs to its **From department** (set in the editor's flow
+  panel). Without the switch a seat can still *see* the department's flows and their runs.
 
 The custom-role editor does not offer `flow:view`: seeing flows follows the
 department seat (or a tenant-wide role such as org admin), not a role grant.

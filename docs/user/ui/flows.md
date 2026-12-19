@@ -539,8 +539,8 @@ on its card (the card says "Get a URL with New URL").
 
 ## Who sees and manages flows
 
-Every flow belongs to one department: the department its first stage starts
-from.
+Every flow belongs to one department: its **From department**, the setting
+in the flow panel of the editor (in the spec, `trigger.from_department_id`).
 
 - **Seeing:** every member with a seat in that department sees the flow, its
   runs and their results. Organisation admins and other tenant-wide roles see

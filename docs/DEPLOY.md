@@ -1062,7 +1062,8 @@ connections themselves.
   adds `org_member_department.flow_manage` (boolean, default off: the new
   **Manage flows** seat switch) and `flow_version.department_id` (the flow's
   owning department, an FK with `ON DELETE SET NULL`), which it backfills
-  from each spec's first-stage department when that is a live, non-personal
+  from each spec's **From department** (`spec.trigger.from_department_id`,
+  set in the editor's flow panel) when that is a live, non-personal
   department of the same tenant; any other flow stays tenant-wide only. It is
   re-runnable and sets a lock timeout. **Behaviour changes:** existing seats
   now see their department's flows and runs (before, flows were tenant-wide);
