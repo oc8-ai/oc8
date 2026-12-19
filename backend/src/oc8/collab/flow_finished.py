@@ -184,6 +184,10 @@ def finished_config_refusal(
     return condition_form_refusal(condition.strip())
 
 
+#: A source flow that is missing, archived, or one the creator may not see.
+_NO_SUCH_FLOW: Final = "the flow does not exist or you may not see its runs"
+
+
 async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str | None:
     """`finished_config_refusal`, and the agent or flow it listens on is a
     live one of this organisation. None for a trigger on any other event."""
@@ -200,14 +204,16 @@ async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str 
     else:
         flow = await db.get(m.Flow, uuid_or_none(config[SOURCE_FLOW_KEY]))
         if flow is None or flow.tenant_id != trigger.tenant_id or flow.archived_at is not None:
-            return "the flow does not exist"
+            return _NO_SUCH_FLOW
     creator = await _live_creator(db, trigger)
     if creator is None:
         return "the trigger needs the member who sets it up"
     if not await creator_sees_source(db, trigger, creator):
         if trigger.event_type == AGENT_RUN_FINISHED:
             return "you may not see the runs of that agent"
-        return "you may not see the runs of other flows"
+        # The same words as a missing flow: never tell that one exists in a
+        # department the creator may not see.
+        return _NO_SUCH_FLOW
     return None
 
 
