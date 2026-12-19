@@ -204,7 +204,7 @@ class OrgMemberDepartment(Base, PkMixin, TenantMixin, TimestampMixin):
         Boolean, nullable=False, server_default=text("false"), default=False
     )
     #: Manage the flows this ONE department owns, and their triggers: publish,
-    #: archive, layout, cancel runs (migration 0182). The flow counterpart of
+    #: archive, layout, cancel runs (migration 0183). The flow counterpart of
     #: `agent_manage`, and the same kind of thing: independent of seat_role,
     #: never a resource:action string -- `flow:manage` and `trigger:manage`
     #: stay tenant-wide and NEVER_DELEGATABLE. Read by `oc8.authz.flow_access`.

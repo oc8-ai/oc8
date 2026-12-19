@@ -105,7 +105,7 @@ def test_agent_manage_never_enters_the_permission_catalogue() -> None:
 
 def test_flow_manage_never_enters_the_permission_catalogue() -> None:
     """The seat-native `flow_manage` toggle (`org_member_department.flow_manage`,
-    migration 0182) is `agent_manage`'s twin: a column on the seat, never a
+    migration 0183) is `agent_manage`'s twin: a column on the seat, never a
     `resource:action` string. `flow:manage` and `trigger:manage` stay tenant-wide
     and NEVER_DELEGATABLE (decision C) -- the department-scoped right is the
     toggle, read by `oc8.authz.flow_access`, and a role builder has no string to
