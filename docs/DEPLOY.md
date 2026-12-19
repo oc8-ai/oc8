@@ -1073,6 +1073,7 @@ connections themselves.
   routes; a trigger whose creator no longer manages its flow is paused
   (`creator_flow_rights_lost`) on its next fire or as soon as the right is
   removed. Stages of agents a viewer cannot see show "Result not visible".
+  Helm chart 0.29.0, `appVersion` 0.79.0.
 - **Upgrading to 0.78.0:** the Copilot is now called **Oscar** and is
   always shown as the octopus. The web page moved from `/copilot` to
   `/oscar`; old links and installed apps redirect. **Migration 0182**
