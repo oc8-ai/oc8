@@ -185,6 +185,7 @@ describe("FlowsPage", () => {
     flowVersionId: "v1",
     flowId: "f1",
     status: "running",
+    mayCancel: true,
     currentStages: ["kickoff"],
     context: { customer: "Acme" },
     stages: [
