@@ -55,6 +55,8 @@ from oc8.authz.flow_access import (
 from oc8.authz.permissions import AGENT, RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
 from oc8.collab.flow_context import (
+    EVENT_FIELDS_KEY,
+    EVENT_KEY,
     HISTORY_KEY,
     REPEAT_KEY,
     STARTER_TOKEN_ROLE_KEY,
@@ -64,6 +66,13 @@ from oc8.collab.flow_context import (
     stage_state,
 )
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
+from oc8.collab.flow_finished import (
+    AGENT_RUN_FINISHED,
+    CORE_SOURCE,
+    FINISHED_EVENT_TYPES,
+    FLOW_RUN_FINISHED,
+    creator_sees_source,
+)
 from oc8.collab.flow_for_each_stage import ITEMS_COUNT_KEY
 from oc8.collab.flow_spec import (
     FlowSpec,
@@ -1297,6 +1306,49 @@ def _visible_context(context: dict[str, Any] | None, hidden: set[str]) -> dict[s
     return out
 
 
+def _event_trigger(run: m.FlowRun, triggers: dict[uuid.UUID, m.Trigger]) -> m.Trigger | None:
+    return triggers.get(run.started_by_trigger_id) if run.started_by_trigger_id else None
+
+
+async def _sees_event(
+    db: DbSession,
+    run: m.FlowRun,
+    reader: HumanActor | None,
+    triggers: dict[uuid.UUID, m.Trigger],
+) -> bool:
+    """May `reader` read the event that started `run`? A finished-event
+    trigger hands the run another agent's or flow's answer: only who may
+    read that source's runs reads it (`creator_sees_source`, asked for the
+    reader), however they see the run. Deny by default where the trigger
+    is gone, so its source is not known; any other start shows as ever."""
+    if run.started_by_trigger_id is None:
+        return True
+    trigger = _event_trigger(run, triggers)
+    if trigger is not None and (
+        trigger.event_source != CORE_SOURCE or trigger.event_type not in FINISHED_EVENT_TYPES
+    ):
+        return True
+    if trigger is None or reader is None:
+        return False
+    return await creator_sees_source(db, trigger, reader.member)
+
+
+def _without_event(
+    context: dict[str, Any], run: m.FlowRun, triggers: dict[uuid.UUID, m.Trigger]
+) -> dict[str, Any]:
+    """The context with its event reduced to the event type and the kind of
+    its source, and without the fields the trigger mapped from it."""
+    trigger = _event_trigger(run, triggers)
+    mapped = (run.context or {}).get(EVENT_FIELDS_KEY)
+    dropped = set(mapped) if isinstance(mapped, list) else set()
+    out = {k: v for k, v in context.items() if k not in dropped}
+    if EVENT_KEY in out:
+        event_type = trigger.event_type if trigger is not None else None
+        source = {AGENT_RUN_FINISHED: "agent", FLOW_RUN_FINISHED: "flow"}.get(event_type or "")
+        out[EVENT_KEY] = {"type": event_type, "source": source}
+    return out
+
+
 def _batch_ids(runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, uuid.UUID]:
     """Every batch the runs' stages name -> its run."""
     out: dict[uuid.UUID, uuid.UUID] = {}
@@ -1727,21 +1779,23 @@ async def _run_dto(
         )
     ]
     hidden = {stage.id for stage in stages if stage.hidden}
+    triggers = triggers if triggers is not None else await _triggers_of(db, [run])
+    context = _visible_context(run.context, hidden)
+    if not await _sees_event(db, run, reader, triggers):
+        context = _without_event(context, run, triggers)
     return FlowRunDTO(
         id=str(run.id),
         flow_version_id=str(run.flow_version_id),
         flow_id=str(version.flow_id) if version is not None else "",
         status=run.status,
         current_stages=list(run.current_stages),
-        context=_visible_context(run.context, hidden),
+        context=context,
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
         started_by_trigger_id=(
             str(run.started_by_trigger_id) if run.started_by_trigger_id is not None else None
         ),
-        started_by_trigger=_started_by_trigger(
-            run, triggers if triggers is not None else await _triggers_of(db, [run])
-        ),
+        started_by_trigger=_started_by_trigger(run, triggers),
         stages=stages,
         rounds=_rounds(run, spec),
         layout=layout,

@@ -761,6 +761,63 @@ async def test_source_and_listener_names_follow_the_readers_sight(
     assert admin[str(world.ede)] == "Ede"
 
 
+async def test_a_runs_finished_event_shows_only_to_who_sees_its_source(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """A Vertrieb run started when Ede (Einkauf) finished carries Ede's answer
+    as its event. Anna sees the run (a seat in Vertrieb) but not Ede's runs:
+    she reads the event's type and source kind only, and none of the fields
+    mapped from it. The admin, who sees Ede's runs, reads it whole."""
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        trigger = m.Trigger(
+            tenant_id=world.tenant,
+            flow_id=world.flows["vertrieb"],
+            kind="event",
+            created_by_member_id=world.members["admin"],
+            event_source="core",
+            event_type="agent_run.finished",
+            event_config={"source_agent_id": str(world.ede)},
+        )
+        db.add(trigger)
+        await db.flush()
+        flow = await db.get(m.Flow, world.flows["vertrieb"])
+        assert flow is not None
+        run = m.FlowRun(
+            tenant_id=world.tenant,
+            flow_version_id=flow.current_version_id,
+            status="completed",
+            started_by_trigger_id=trigger.id,
+            context={
+                "event": {"agent_id": str(world.ede), "state": "completed", "text": "Preis 4711"},
+                "angebot": "Preis 4711",
+                "kunde": "Acme",
+                "__event_fields": ["angebot"],
+            },
+        )
+        db.add(run)
+        await db.flush()
+        run_id = run.id
+
+    async def read(subject: str) -> dict[str, Any]:
+        got = await client.get(f"/api/v1/flow-runs/{run_id}", headers=world.h(subject))
+        assert got.status_code == 200, got.text
+        listed = await client.get("/api/v1/flow-runs", headers=world.h(subject))
+        assert listed.status_code == 200, listed.text
+        assert "4711" not in listed.text or subject == "admin", listed.text
+        context: dict[str, Any] = got.json()["context"]
+        return context
+
+    anna = await read("anna")
+    assert "4711" not in str(anna), anna
+    assert anna["event"] == {"type": "agent_run.finished", "source": "agent"}, anna
+    assert "angebot" not in anna
+    assert anna["kunde"] == "Acme"
+    admin = await read("admin")
+    assert admin["event"]["text"] == "Preis 4711"
+    assert admin["angebot"] == "Preis 4711"
+
+
 # ------------------------------------------------------------------ the Starts form's catalogue
 
 
