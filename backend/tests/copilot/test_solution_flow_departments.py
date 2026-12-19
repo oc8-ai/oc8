@@ -300,3 +300,38 @@ async def test_solution_options_lists_only_the_flows_the_holder_sees(
         assert str(ours.id) in sources and str(theirs.id) in sources
         assert str(hidden.id) not in sources and str(ownerless.id) not in sources
         assert "only on flows of the departments where they manage flows" in sources
+
+
+async def test_a_tenant_wide_flow_manager_without_trigger_rights_is_told_where_triggers_go(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`flow:manage` tenant-wide without `trigger:manage` changes every flow
+    but sets triggers only where a seat has the flow toggle: the triggers
+    section says so and names that department, instead of saying nothing."""
+    from dataclasses import replace
+
+    from oc8.copilot import solution_tools
+
+    real = solution_tools.authority_for_member
+
+    async def flow_manager(*args: Any, **kwargs: Any) -> Any:
+        authority = await real(*args, **kwargs)
+        return replace(
+            authority,
+            tenant_wide=(authority.tenant_wide | {"flow:manage"}) - {"trigger:manage"},
+        )
+
+    monkeypatch.setattr(solution_tools, "authority_for_member", flow_manager)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _office(db, tenant)
+        member = await _member(db, office)
+        actor = AgentActor(
+            member=member,
+            scope=await scope_for_member(db, member, token_role="member"),
+        )
+        sources = await solution_options_text(
+            db, tenant_id=tenant, actor=actor, token_role="member", section="triggers"
+        )
+        assert "triggers only on flows owned by" in sources, sources
+        assert "Vertrieb" in sources and "Einkauf" not in sources, sources

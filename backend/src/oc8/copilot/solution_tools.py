@@ -27,6 +27,7 @@ from oc8.authz.authority import Authority, authority_for_member
 from oc8.authz.flow_access import (
     flow_department,
     flow_manage_departments,
+    manages_all_flow_triggers,
     may_manage_flow,
     may_manage_flow_triggers_anywhere,
     may_view_flow,
@@ -395,8 +396,13 @@ _TRIGGER_KINDS: Final = (
 
 
 _NO_TRIGGERS: Final = (
-    "This person may set up no flow's trigger (no right to manage flows): "
-    "propose the flow without triggers and say who can add them."
+    "This person may set up no flow's trigger (that needs flow:manage with "
+    "trigger:manage, or the Manage flows switch on a seat): propose the flow "
+    "without triggers and say who can add them."
+)
+_TOGGLED_TRIGGERS: Final = (
+    "This person may change every flow but set up triggers only on flows owned by "
+    "the departments where their seat has the Manage flows switch: "
 )
 _SOME_TRIGGERS: Final = (
     "This person may set up triggers only on flows of the departments where "
@@ -485,6 +491,15 @@ async def _triggers_text(
         head.insert(0, _NO_TRIGGERS)
     elif flow_manage_departments(authority, actor.scope) is not None:
         head.insert(0, _SOME_TRIGGERS)
+    elif not manages_all_flow_triggers(authority):
+        # flow:manage tenant-wide without trigger:manage: every flow may
+        # change, but triggers only where a seat has the flow toggle.
+        names = [
+            await named_department(db, authority, actor.scope, department_id, tenant_id)
+            or str(department_id)
+            for department_id in sorted(actor.scope.flow_manage_departments, key=str)
+        ]
+        head.insert(0, _TOGGLED_TRIGGERS + ", ".join(names) + ".")
     return render_options(head, blocks, [], budget, tag=TAG)
 
 
