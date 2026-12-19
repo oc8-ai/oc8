@@ -1071,9 +1071,17 @@ connections themselves.
   permission is no longer offered to custom roles); managing flows needs the
   seat switch or a tenant-wide `flow:manage`, so grant the switch where
   members publish today; non-member (plugin) tokens get 403 on the flow
-  routes; a trigger whose creator no longer manages its flow is paused
-  (`creator_flow_rights_lost`) on its next fire or as soon as the right is
-  removed. Stages of agents a viewer cannot see show "Result not visible".
+  routes, except `POST /flow-versions/{id}/start`, which still admits a
+  non-member token holding `run:start` and tenant-wide `flow:view`;
+  `run:start` callers get 404 when they start a version owned by a
+  department they cannot see; the Copilot's flow draft
+  (`GET /copilot/flow-drafts/{id}`) needs management rights in the draft's
+  department and, for an edit, in the department owning the flow now; the
+  flows of an archived department become tenant-wide only (no seat counts
+  in an archived department); a trigger whose creator no longer manages
+  its flow is paused (`creator_flow_rights_lost`) on its next fire or as
+  soon as the right is removed. Stages of agents a viewer cannot see show
+  "Result not visible".
   Helm chart 0.29.0, `appVersion` 0.79.0.
 - **Upgrading to 0.78.0:** the Copilot is now called **Oscar** and is
   always shown as the octopus. The web page moved from `/copilot` to
