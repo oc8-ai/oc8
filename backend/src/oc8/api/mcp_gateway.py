@@ -54,6 +54,7 @@ from oc8.agent.control_tools import (
 )
 from oc8.agent.elicitation import ElicitationNeeded
 from oc8.agent.engine import _authorize, _call_sig
+from oc8.agent.harness.call_phases import PhaseClock
 from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call, mode_withholds
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
@@ -63,7 +64,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_limit_reason,
 )
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_pool import never_reached_the_tool
+from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
 from oc8.agent.outward import (
     already_delivered,
     is_unparsable,
@@ -130,6 +131,7 @@ from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.runtime import GuardrailContext
 from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
+from oc8.observability import record_tool_phases
 from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import keep_off_the_feed, note_focus, publish_run_content, record_activity
 from oc8.records.approvals import note_approved_result
@@ -1041,6 +1043,9 @@ async def _call_tool(
     name: str,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
+    #: Where a forwarded call's time went, for `oc8.tool.call.duration`
+    #: (the gateway writes no live-log row).
+    clock = PhaseClock()
     frame = dept.frame if dept is not None else {}
     #: The name the model called the tool by: what `tools/list` recorded
     #: its file arguments under.
@@ -1447,6 +1452,7 @@ async def _call_tool(
         except FileReferenceError as exc:
             file_refusal = str(exc)
     tc = ToolCall(id=str(uuid.uuid4()), name=name, arguments=arguments)
+    clock.mark("prepare")
     # The tool as the listing showed it: tiered by its annotations, its rule
     # conditions resolved against its schema -- as the other runtimes do.
     gate_spec = _gate_spec(run.context, advertised)
@@ -1834,6 +1840,7 @@ async def _call_tool(
 
     focus = describe_focus(tc.name, tc.arguments, focus_spec)
     names_record = describes_a_record(tc.name, tc.arguments, focus_spec)
+    clock.mark("guards")
     started = time.monotonic()
     try:
         # Resolved inside the guard: minting an OAuth-backed token is now part
@@ -1842,6 +1849,7 @@ async def _call_tool(
         # line so that line can carry the record's own address.
         launch = await _env(conn, db, run, tool=tc.name)
         env = launch.env
+        clock.mark("access")
     except ConnectionRequired as exc:
         # Already recorded on the run for the "connect" call to action; the
         # model gets the reason verbatim (it starts `connection_required:`).
@@ -1890,6 +1898,9 @@ async def _call_tool(
             specific=names_record,
             record_url=record_url,
         )
+    # The approval's claim and the focus note.
+    clock.mark("guards")
+    timing = CallTiming()
     try:
         # Reused across calls: the handshake behind this costs ~3s and the call
         # itself ~50ms, so paying it per call was the whole of the latency.
@@ -1901,6 +1912,7 @@ async def _call_tool(
                 tool=tc.name,
                 arguments=tc.arguments,
                 files=RunFiles.of(run),
+                timing=timing,
                 # Only a read is sent again when throttled; a write never is.
                 read=mcp_pool.counts_as_read(
                     account_right=launch.right,
@@ -1923,6 +1935,7 @@ async def _call_tool(
         # opened gives the count back.
         await usage_hold.settle(succeeded=not never_reached_the_tool(exc))
         return _tool_result(f"ERROR: {exc}", is_error=True)
+    clock.split_pool(timing)
     # Reached the tool: counts, even if the tool reported an error.
     await usage_hold.settle(succeeded=True)
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -1983,6 +1996,8 @@ async def _call_tool(
         db, run=run, agent=agent, conn=conn, tool=tc.name, ok=answered_ok, duration_ms=duration_ms
     )
     await db.commit()
+    clock.mark("after")
+    record_tool_phases(clock.phases(), path="gateway")
     # Fenced, so what a stranger wrote cannot pass itself off as an instruction
     # from oc8. Only the connection's answer -- never this gateway's own
     # refusals, which are the one voice the model must not disregard.

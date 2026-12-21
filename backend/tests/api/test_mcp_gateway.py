@@ -609,6 +609,59 @@ async def test_an_allowed_call_is_forwarded(
     assert _FakeMcp.calls[0][0] == "search_records"
 
 
+async def test_a_forwarded_call_meters_its_phases_on_the_gateway_path(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.agent.harness.call_phases import PHASES
+
+    recorded: list[tuple[dict[str, int], str]] = []
+
+    def record(phases: Any, *, path: str) -> None:
+        recorded.append((dict(phases), path))
+
+    monkeypatch.setattr("oc8.api.mcp_gateway.record_tool_phases", record)
+    _FakeMcp.calls = []
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _t = await _seed(db, tenant)
+
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "search_records", "arguments": {"model": "crm.lead"}},
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is False
+    ((phases, path),) = recorded
+    assert path == "gateway"
+    assert set(phases) == set(PHASES)
+    assert all(isinstance(ms, int) and ms >= 0 for ms in phases.values())
+
+
+async def test_a_refused_gateway_call_meters_no_phases(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[Any] = []
+    monkeypatch.setattr(
+        "oc8.api.mcp_gateway.record_tool_phases", lambda *a, **kw: recorded.append(a)
+    )
+    _FakeMcp.calls = []
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _t = await _seed(db, tenant)
+
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "no_such_tool_anywhere", "arguments": {}},
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is True
+    assert recorded == []
+
+
 async def test_a_run_listed_before_gate_specs_lists_again_before_a_call(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
