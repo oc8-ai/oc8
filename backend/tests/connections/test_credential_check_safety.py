@@ -92,7 +92,6 @@ async def _check(c: httpx.AsyncClient, h: dict[str, str], values: dict[str, Any]
         "http://169.254.169.254/latest/meta-data",
         "http://[::1]:8069",
         "http://[fd00::1]",
-        "file:///etc/passwd",
     ],
 )
 async def test_internal_addresses_are_never_checked(
@@ -104,6 +103,20 @@ async def test_internal_addresses_are_never_checked(
         await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
         r = await _check(c, anna, {**ODOO, "url": url})
     assert r.json() == {"ok": False, "reason": "unreachable", "detail": None, "label": None}
+    assert spy.seen == []
+
+
+async def test_a_non_http_address_is_refused_before_any_check(
+    app_session: AppSessionFactory, spy: Spy
+) -> None:
+    """As saving refuses it: no http(s) scheme, no connection attempt."""
+    tenant = uuid.uuid4()
+    anna = headers(tenant, "anna@acme.test")
+    async with api() as c:
+        await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
+        r = await _check(c, anna, {**ODOO, "url": "file:///etc/passwd"})
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"code": "credential_url_scheme", "fields": ["url"]}
     assert spy.seen == []
 
 

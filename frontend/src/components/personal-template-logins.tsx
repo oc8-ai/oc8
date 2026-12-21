@@ -228,6 +228,10 @@ export function TemplateLoginFields({
     <LoginSelect
       service={conn}
       departmentId={departmentId}
+      // Always: a template or copy hire binds only organisation logins
+      // enabled for the department, an administrator's too
+      // (`resolve_department_bindings`). A login connected here is enabled
+      // for it on creation (`LoginSelect`).
       personal
       organisationOnly={organisationOnly}
       value={loginFor[conn.integration] ?? ""}

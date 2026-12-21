@@ -23,7 +23,7 @@ from oc8.api.v1.credentials import credential_facts, translate_field
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_principal
-from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, perm
+from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, SECRET, perm
 from oc8.authz.scope import scope_for_principal
 from oc8.connections.checks import classify_check_error
 from oc8.connections.integrations import InstalledIntegration, Integration, installed_integrations
@@ -35,6 +35,7 @@ from oc8.credentials.service import (
     CredentialFieldNotSet,
     CredentialInUse,
     CredentialNotFound,
+    StoredSecretNeedsSameAccount,
     check_credential_values,
     create_credential,
     delete_credential,
@@ -461,21 +462,65 @@ def _check_result(exc: Exception | None, label: str | None = None) -> Credential
     return CredentialCheckDTO(ok=False, reason="invalid", detail=None)
 
 
+async def _editable_credential(
+    db: DbSession,
+    request: Request,
+    principal: CurrentPrincipal,
+    credential_id: uuid.UUID,
+    credential_type: str,
+) -> m.Credential:
+    """The login the caller may EDIT, as the update routes decide it: a
+    personal login by its owner alone (`PATCH /connections/credentials/{id}`),
+    an organisation login with secret:manage (`PATCH /credentials/{id}`).
+    Anything else, or a login of another type, is 404. Only an editor may
+    have a check use the login's stored secret."""
+    me = await caller_member(db, principal)
+    try:
+        cred = await get_credential(db, tenant_id=principal.tenant_id, credential_id=credential_id)
+    except CredentialNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "credential not found") from exc
+    if cred.credential_type != credential_type:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "credential not found")
+    if cred.owner_member_id is not None:
+        allowed = cred.owner_member_id == me.id
+    else:
+        authority = await authority_for_principal(request, db, principal)
+        allowed = perm(SECRET, MANAGE) in authority.tenant_wide
+    if not allowed:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "credential not found")
+    return cred
+
+
 @router.post("/connections/credentials/check", response_model=CredentialCheckDTO, dependencies=_OWN)
 async def check_credential(
-    body: CheckConnectionCredentialRequest, db: DbSession, principal: CurrentPrincipal
+    body: CheckConnectionCredentialRequest,
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
 ) -> CredentialCheckDTO:
     integration = await _credential_integration(db, body.integration)
     assert integration.credential_type is not None
+    if body.credential_id is not None:
+        # The edit form's check may use the stored secret: only for who may
+        # edit the login.
+        await _editable_credential(
+            db, request, principal, body.credential_id, integration.credential_type
+        )
     try:
         label = await check_credential_values(
             db,
             tenant_id=principal.tenant_id,
             credential_type=integration.credential_type,
             field_values=body.field_values,
+            credential_id=body.credential_id,
         )
     except CredentialCheckFailed as exc:
         return _check_result(exc)
+    except StoredSecretNeedsSameAccount as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            {"code": "credential_secret_required", "fields": exc.fields},
+        ) from exc
     return _check_result(None, label)
 
 

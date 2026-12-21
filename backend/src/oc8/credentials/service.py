@@ -651,15 +651,84 @@ async def check_credential_values(
     tenant_id: uuid.UUID,
     credential_type: str,
     field_values: dict[str, Any],
+    credential_id: uuid.UUID | None = None,
 ) -> str | None:
     """Validate values that are not stored ("Verbindung prüfen"). Raises
     CredentialCheckFailed; stores nothing. Returns the validator's label for
-    the login, when it gave one."""
+    the login, when it gave one.
+
+    `credential_id`: the values are an edit of that stored login (the caller
+    has checked the person may use it). As saving the edit would, a field
+    the form does not send keeps its stored value and a blank secret keeps
+    the stored secret -- the edit form never holds it. An address without
+    https:// is refused here as saving refuses it (`UrlWithoutScheme`)."""
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=credential_type)
+    refuse_urls_without_scheme(cred_type, field_values)
+    if credential_id is not None:
+        field_values = await _edited_values(
+            db,
+            tenant_id=tenant_id,
+            credential_id=credential_id,
+            cred_type=cred_type,
+            field_values=field_values,
+        )
     values = collect_required_values(cred_type, field_values)
     return await _run_validate(
         db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type, values=values
     )
+
+
+class StoredSecretNeedsSameAccount(ValueError):
+    """A check of an edited login left a secret blank (use the stored one)
+    while it changed a non-secret value -- an address, a database, a user.
+    The stored secret is only ever sent where the login already sends it:
+    otherwise a person could point the check at a server of their own and
+    read the secret off it. `fields` names the secret keys to type again."""
+
+    def __init__(self, fields: list[str]) -> None:
+        self.fields = fields
+        super().__init__(f"enter again to check changed values: {', '.join(fields)}")
+
+
+def _text(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+async def _edited_values(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    credential_id: uuid.UUID,
+    cred_type: Any,
+    field_values: dict[str, Any],
+) -> dict[str, Any]:
+    """`field_values` over the stored login, by `update_credential`'s rules:
+    a field not sent keeps its stored value, a blank secret the stored one --
+    the latter only while every non-secret value is the stored one
+    (`StoredSecretNeedsSameAccount` otherwise)."""
+    cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id)
+    secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
+    sent = keep_origins(cred_type, _plain(field_values, secret_keys))
+    stored = dict(cred.field_values or {})
+    changed = [
+        key
+        for key, value in sent.items()
+        if key not in secret_keys and _text(value) != _text(stored.get(key))
+    ]
+    merged: dict[str, Any] = {**stored, **sent}
+    kept = sorted(
+        key for key in secret_keys if not _text(field_values.get(key)) and key in cred.secret_refs
+    )
+    if kept and changed:
+        raise StoredSecretNeedsSameAccount(kept)
+    for key in secret_keys:
+        if _text(field_values.get(key)):
+            merged[key] = field_values[key]
+        elif key in kept:
+            merged[key] = await resolve_credential_field(
+                db, tenant_id=tenant_id, credential_id=credential_id, field_key=key
+            )
+    return merged
 
 
 def collect_required_values(cred_type: Any, field_values: dict[str, Any]) -> dict[str, str]:

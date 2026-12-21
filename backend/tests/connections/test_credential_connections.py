@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from typing import Any
 
@@ -282,3 +283,184 @@ async def test_a_person_cannot_read_someone_elses_login(
         ):
             r = await c.get(f"/api/v1/connections/credentials/{cred}", headers=who)
             assert r.status_code == 404
+
+
+async def test_check_with_credential_id_uses_stored_secret(
+    app_session: AppSessionFactory, odoo_validator: list[dict[str, str]]
+) -> None:
+    """The edit form never holds the stored password ("leave empty to keep
+    it"): its check names the login, and a blank secret takes the stored
+    one, as saving the edit would."""
+    tenant = uuid.uuid4()
+    anna = headers(tenant, "anna@acme.test")
+    async with api() as c:
+        await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
+        saved = await c.post(
+            "/api/v1/connections/credentials",
+            json={"integration": "odoo_mcp", "fieldValues": ODOO},
+            headers=anna,
+        )
+        assert saved.status_code == 201, saved.text
+        cred = saved.json()["id"]
+        odoo_validator.clear()
+        shown = {k: v for k, v in ODOO.items() if k != "password"}
+        r = await c.post(
+            "/api/v1/connections/credentials/check",
+            json={
+                "integration": "odoo_mcp",
+                "credentialId": cred,
+                "fieldValues": {**shown, "password": ""},
+            },
+            headers=anna,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] is True
+        assert "s3cret" not in r.text
+        assert odoo_validator[-1]["password"] == "s3cret"
+        # A new password typed in the edit form is the one checked.
+        wrong = await c.post(
+            "/api/v1/connections/credentials/check",
+            json={
+                "integration": "odoo_mcp",
+                "credentialId": cred,
+                "fieldValues": {**shown, "password": "nope"},
+            },
+            headers=anna,
+        )
+        assert wrong.json()["reason"] == "auth"
+        # A changed address with a typed password: checked as typed.
+        moved = await c.post(
+            "/api/v1/connections/credentials/check",
+            json={
+                "integration": "odoo_mcp",
+                "credentialId": cred,
+                "fieldValues": {**shown, "url": "https://new.acme.test", "password": "s3cret"},
+            },
+            headers=anna,
+        )
+        assert moved.json()["ok"] is True
+        assert odoo_validator[-1]["url"] == "https://new.acme.test"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"url": "https://attacker.example"},
+        {"database": "other"},
+        {"username": "mallory"},
+    ],
+)
+async def test_check_never_sends_the_stored_secret_to_changed_values(
+    app_session: AppSessionFactory, odoo_validator: list[dict[str, str]], change: dict[str, str]
+) -> None:
+    """A blank secret with another address (or account) would hand the
+    stored password to whatever server the form names: refused, nothing is
+    checked, and the person is asked to type the password again."""
+    tenant = uuid.uuid4()
+    anna = headers(tenant, "anna@acme.test")
+    async with api() as c:
+        await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
+        saved = await c.post(
+            "/api/v1/connections/credentials",
+            json={"integration": "odoo_mcp", "fieldValues": ODOO},
+            headers=anna,
+        )
+        cred = saved.json()["id"]
+        odoo_validator.clear()
+        shown = {k: v for k, v in ODOO.items() if k != "password"}
+        r = await c.post(
+            "/api/v1/connections/credentials/check",
+            json={
+                "integration": "odoo_mcp",
+                "credentialId": cred,
+                "fieldValues": {**shown, **change, "password": ""},
+            },
+            headers=anna,
+        )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "credential_secret_required", "fields": ["password"]}
+    assert odoo_validator == []
+
+
+async def test_check_with_an_organisation_login_needs_the_right_to_edit_it(
+    app_session: AppSessionFactory,
+    odoo_validator: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Who may only test an organisation login (integration:manage) may not
+    have the check use its stored secret: that is editing's right
+    (secret:manage, `PATCH /credentials/{id}`)."""
+    from oc8.api.v1 import connections as routes
+
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        await install(c, admin, "odoo_mcp")
+        saved = await c.post(
+            "/api/v1/connections/credentials",
+            json={"integration": "odoo_mcp", "owner": "organisation", "fieldValues": ODOO},
+            headers=admin,
+        )
+        cred = saved.json()["id"]
+        odoo_validator.clear()
+        shown = {k: v for k, v in ODOO.items() if k != "password"}
+        body = {"integration": "odoo_mcp", "credentialId": cred, "fieldValues": shown}
+        ok = await c.post("/api/v1/connections/credentials/check", json=body, headers=admin)
+        assert ok.json()["ok"] is True
+        # The same administrator without secret:manage: may still test it...
+        real = routes.authority_for_principal
+
+        async def without_secret_manage(*args: Any, **kwargs: Any) -> Any:
+            authority = await real(*args, **kwargs)
+            return dataclasses.replace(
+                authority, tenant_wide=authority.tenant_wide - {"secret:manage"}
+            )
+
+        monkeypatch.setattr(routes, "authority_for_principal", without_secret_manage)
+        tested = await c.post(f"/api/v1/connections/credentials/{cred}/test", headers=admin)
+        assert tested.json()["ok"] is True
+        odoo_validator.clear()
+        # ...but not check edited values with its stored secret.
+        r = await c.post("/api/v1/connections/credentials/check", json=body, headers=admin)
+    assert r.status_code == 404
+    assert odoo_validator == []
+
+
+async def test_check_with_someone_elses_credential_id_is_not_found(
+    app_session: AppSessionFactory, odoo_validator: list[dict[str, str]]
+) -> None:
+    tenant = uuid.uuid4()
+    anna = await member(app_session, tenant, "anna@acme.test")
+    await member(app_session, tenant, "ben@acme.test")
+    annas = await credential_row(app_session, tenant, owner=anna)
+    async with api() as c:
+        await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
+        r = await c.post(
+            "/api/v1/connections/credentials/check",
+            json={
+                "integration": "odoo_mcp",
+                "credentialId": str(annas),
+                "fieldValues": {"url": "https://odoo.acme.test"},
+            },
+            headers=headers(tenant, "ben@acme.test"),
+        )
+    assert r.status_code == 404
+    assert odoo_validator == []
+
+
+async def test_check_refuses_an_address_without_scheme_as_saving_does(
+    app_session: AppSessionFactory, odoo_validator: list[dict[str, str]]
+) -> None:
+    """`firma.odoo.com` failed the check as "unreachable" while saving
+    refused it with "add https://": both now answer the same."""
+    tenant = uuid.uuid4()
+    async with api() as c:
+        await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
+        r = await c.post(
+            "/api/v1/connections/credentials/check",
+            json={"integration": "odoo_mcp", "fieldValues": {**ODOO, "url": "firma.odoo.com"}},
+            headers=headers(tenant, "anna@acme.test"),
+        )
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"code": "credential_url_scheme", "fields": ["url"]}
+    assert odoo_validator == []

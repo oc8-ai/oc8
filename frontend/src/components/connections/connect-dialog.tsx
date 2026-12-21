@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { type Owner, useIntegrations } from "@/lib/connections";
+import { type Connection, type Owner, useIntegrations } from "@/lib/connections";
 import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import { CredentialAssistant } from "./credential-assistant";
@@ -27,6 +27,8 @@ export interface ConnectDialogProps {
   editCredentialId?: string;
   /** Where the browser goes for the provider's sign-in (tests inject it). */
   redirect?: (url: string) => void;
+  /** A login was created here (a credential; an OAuth sign-in leaves the page). */
+  onConnected?: (created: Connection) => void;
 }
 
 export function ConnectDialog({
@@ -36,6 +38,7 @@ export function ConnectDialog({
   defaultOwner = "me",
   editCredentialId,
   redirect,
+  onConnected,
 }: ConnectDialogProps) {
   const t = useT();
   const may = useMay();
@@ -118,7 +121,10 @@ export function ConnectDialog({
                 integration={integration}
                 owner={owner}
                 editCredentialId={editCredentialId}
-                onDone={() => onOpenChange(false)}
+                onDone={(created) => {
+                  if (created) onConnected?.(created);
+                  onOpenChange(false);
+                }}
               />
             )}
           </div>
