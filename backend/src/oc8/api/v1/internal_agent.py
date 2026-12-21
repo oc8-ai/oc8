@@ -3658,15 +3658,22 @@ async def _precompute_leading_reads(
     """
     prefetch_started = time.monotonic()
     ctx = run.context if isinstance(run.context, dict) else {}
-    if conn is None and len(calls) >= 2 and isinstance(ctx.get("tool_routes"), dict):
+    routed_systems: list[m.McpConnection] = []
+    if len(calls) >= 2 and isinstance(ctx.get("tool_routes"), dict):
+        # Every call is resolved below exactly as its dispatch resolves it.
+        routed_systems = await batch.connections(db, run, dept)
+    #: The batch's system came from the routes: a call they do not resolve
+    #: has no system at dispatch, so it is never prefetched on this one.
+    via_routes = False
+    if conn is None and routed_systems:
         # A consolidated tenant: the run has no primary connection, every
         # system is a shared row reached through `tool_routes`. The batch's
-        # system is the first call's, resolved as its dispatch resolves it;
-        # the loop below stops at the first call routed anywhere else.
-        routed = _routed_connection(await batch.connections(db, run, dept), ctx, calls[0].name)
+        # system is the first call's, resolved as its dispatch resolves it.
+        routed = _routed_connection(routed_systems, ctx, calls[0].name)
         if routed is None or not await batch.still_reachable(db, routed[0]):
             return {}
         conn = routed[0]
+        via_routes = True
     if conn is None or len(calls) < 2:
         return {}
     if is_rehearsal(run):
@@ -3688,7 +3695,8 @@ async def _precompute_leading_reads(
     active_skills = [s for s in assigned_skills if str(s.skill_version_id) in active_ids]
     schemas = ctx.get("tool_schemas", [])
     guardrails = await batch.guardrails(db, agent, dept)
-    leading: list[tuple[ToolBody, dict[str, Any]]] = []
+    #: (call, the name its dispatch sends it under, its stripped arguments).
+    leading: list[tuple[ToolBody, str, dict[str, Any]]] = []
     for call in calls:
         if call.local_result is not None:
             break
@@ -3698,23 +3706,38 @@ async def _precompute_leading_reads(
             or registered_edition_tool(call.name) is not None
         ):
             break
-        # A read that belongs to another system must not be prefetched on this
-        # connection. Sequential dispatch routes it.
+        # Prefetched only where its dispatch would send it: on this very
+        # row, under the name it would send. Dispatch resolves a call by its
+        # route (`_routed_connection`) and, when none resolves, falls back to
+        # the run's primary connection -- which a routed batch does not have.
+        real = call.name
         routes = ctx.get("tool_routes")
         if isinstance(routes, dict):
             pair = routes.get(call.name)
             if isinstance(pair, list) and len(pair) == 2 and str(pair[0]) != conn.name:
+                # Another system's call: sequential dispatch routes it.
                 break
-            # Renamed by the route: it would be decided and sent under the
-            # advertised name here, but runs under its real one. Sequential.
-            if isinstance(pair, list) and len(pair) == 2 and str(pair[1]) != call.name:
+            resolved = _routed_connection(routed_systems, ctx, call.name)
+            if resolved is None:
+                if via_routes:
+                    # No system at dispatch (no route, or a malformed one).
+                    break
+            elif resolved[0].id != conn.id:
+                # Another row of that name: sequential dispatch routes it.
                 break
-        tc = ToolCall(id=call.id, name=call.name, arguments=dict(call.arguments))
+            else:
+                # Decided and sent under the name dispatch sends it under
+                # (a qualified `odoo__search_records` runs as `search_records`).
+                real = resolved[1]
+        renamed = real != call.name
+        if renamed and real in CONTROL_TOOL_NAMES:
+            break
+        tc = ToolCall(id=call.id, name=real, arguments=dict(call.arguments))
         stripped, _justification = strip_justification(tc.arguments)
         pre_tier = _call_tier(
-            ToolCall(id=call.id, name=call.name, arguments=stripped),
+            ToolCall(id=call.id, name=real, arguments=stripped),
             advertised=call.name,
-            renamed=False,
+            renamed=renamed,
             conn=conn,
             schemas=schemas,
         )
@@ -3748,34 +3771,32 @@ async def _precompute_leading_reads(
             # Prefetched from the tool server before /tools decides: a call the
             # mode withholds (/ask) must break the batch, never be fetched.
             chat_mode=mode_from_context(ctx),
+            routed=renamed,
         )
         if pre_decision.effect is not Effect.ALLOW:
             break
         if pre_tier != "read":
             break
         skip = cfg.get("outward_skip_spec") if isinstance(cfg, dict) else None
-        if (
-            outward_target(call.name, stripped, focus_spec, outward_tools, skip_spec=skip)
-            is not None
-        ):
+        if outward_target(real, stripped, focus_spec, outward_tools, skip_spec=skip) is not None:
             break
         if guardrail_runtime.usage_limits(
             guardrails,
             connection=conn.name,
-            tool=call.name,
+            tool=real,
             tier=pre_tier,
-            right=required_right(call.name, scopes),
+            right=required_right(real, scopes),
         ):
             # Counted at dispatch, one call at a time: a prefetched call would
             # run before its count.
             break
-        leading.append((call, stripped))
+        leading.append((call, real, stripped))
     if len(leading) < 2:
         return {}
 
     access_started = time.perf_counter()
     try:
-        tools = ",".join(sorted({call.name for call, _ in leading}))
+        tools = ",".join(sorted({real for _call, real, _args in leading}))
         # The live context: a call to action this clears stays cleared.
         launch = await _mcp_env(conn, db, run, tool=tools, ctx=ctx)
     except ConnectionRequired:
@@ -3785,7 +3806,9 @@ async def _precompute_leading_reads(
     pool = pool_launch(conn, launch)
     sem = asyncio.Semaphore(_read_parallel_limit())
 
-    async def _one(call: ToolBody, arguments: dict[str, Any]) -> tuple[str, _PrefetchedRead | None]:
+    async def _one(
+        call: ToolBody, real: str, arguments: dict[str, Any]
+    ) -> tuple[str, _PrefetchedRead | None]:
         async with sem:
             started = dt.datetime.now(dt.UTC)
             timing = CallTiming()
@@ -3795,7 +3818,7 @@ async def _precompute_leading_reads(
                 with collect_kept_files() as kept:
                     text = await mcp_pool.call(
                         conn.id,
-                        tool=call.name,
+                        tool=real,
                         arguments=arguments,
                         files=RunFiles.of(run),
                         timing=timing,
@@ -3827,7 +3850,7 @@ async def _precompute_leading_reads(
                 wall_ms=int((time.monotonic() - prefetch_started) * 1000),
             )
 
-    rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in leading))
+    rows = await asyncio.gather(*(_one(call, real, args) for call, real, args in leading))
     return {call_id: read for call_id, read in rows if read is not None}
 
 

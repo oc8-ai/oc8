@@ -855,7 +855,13 @@ async def test_reads_overlap_on_a_model_that_declares_no_parallel_calls(
 # ------------------------------- leading reads on a consolidated tenant's routes
 
 
-async def _seed_consolidated_run(db: Any, tenant: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+async def _seed_consolidated_run(
+    db: Any,
+    tenant: uuid.UUID,
+    *,
+    extra_routes: dict[str, Any] | None = None,
+    routes: dict[str, Any] | None = None,
+) -> tuple[uuid.UUID, uuid.UUID]:
     """The consolidated shape: odoo and crm are shared rows (no department),
     the run names no `mcp_connection_id` -- so it has no primary connection
     -- and reaches both through its pinned `mcp_connection_ids` and its
@@ -887,7 +893,7 @@ async def _seed_consolidated_run(db: Any, tenant: uuid.UUID) -> tuple[uuid.UUID,
         server_url="stdio://odoo",
         connected=True,
         config={"command": "x", "args": []},
-        scopes={"read": ["search_records"], "write": ["create_record"]},
+        scopes={"read": ["search_records", "get_record", "lookup"], "write": ["create_record"]},
     )
     crm = m.McpConnection(
         tenant_id=tenant,
@@ -916,9 +922,12 @@ async def _seed_consolidated_run(db: Any, tenant: uuid.UUID) -> tuple[uuid.UUID,
         context={
             "task": "x",
             "mcp_connection_ids": [str(odoo.id), str(crm.id)],
-            "tool_routes": {
+            "tool_routes": routes
+            if routes is not None
+            else {
                 "search_records": ["odoo", "search_records"],
                 "find_contacts": ["crm", "find_contacts"],
+                **(extra_routes or {}),
             },
             "tool_file_arguments": {},
             "tool_file_connections": ["odoo", "crm"],
@@ -1033,3 +1042,119 @@ async def test_nothing_is_prefetched_on_a_routed_connection_gone_since_listing(
     assert code == 200, body
     assert reached == []
     assert [r["status"] for r in body["results"]] == ["denied", "denied"], body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("advertised", "routes"),
+    [
+        ("get_record", {}),
+        ("get_record", {"get_record": ["odoo"]}),
+        ("get_record", {"get_record": "odoo"}),
+        ("lookup", {"lookup": ["odoo", "search_records"]}),
+    ],
+    ids=["no-route", "malformed-short", "malformed-type", "renamed"],
+)
+async def test_a_routed_prefetch_sends_only_what_dispatch_would_send(
+    advertised: str,
+    routes: dict[str, Any],
+    app_session: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a routed first read, a call whose own route is missing,
+    malformed or renames the tool resolves differently at dispatch. It is
+    never prefetched on the first call's system: what reaches a server is
+    only ever what its dispatch would send, under the name it would send."""
+    sent: list[tuple[str, str]] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        sent.append((tool, kwargs.get("arguments", {}).get("model", "")))
+        return f"ok:{tool}"
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id = await _seed_consolidated_run(db, tenant, extra_routes=routes)
+
+    code, body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [
+            {"id": "c1", "name": "search_records", "arguments": {"model": "crm.lead"}},
+            {"id": "c2", "name": "search_records", "arguments": {"model": "res.partner"}},
+            {"id": "c3", "name": advertised, "arguments": {"model": "sale.order"}},
+        ],
+    )
+    third = [tool for tool, model in sent if model == "sale.order"]
+    if advertised == "lookup":
+        # Dispatch routes it: it runs once, under its real name.
+        assert code == 200, body
+        assert third == ["search_records"], sent
+    else:
+        # Dispatch finds no system for it (the batch answers 409): it never
+        # reaches one, not even ahead of its turn.
+        assert third == [], sent
+    assert sorted(model for _tool, model in sent if model != "sale.order") == [
+        "crm.lead",
+        "res.partner",
+    ]
+
+
+#: `tool_routing.build_routes` qualifies a name two systems share: the
+#: advertised `odoo__search_records` runs as odoo's `search_records`, and a
+#: bare `search_records` has no route at all.
+_QUALIFIED = {
+    "odoo__search_records": ["odoo", "search_records"],
+    "crm__search_records": ["crm", "search_records"],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_bare_name_after_a_qualified_read_is_never_prefetched(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bare `search_records` is a read by odoo's scopes, but no route
+    names it: dispatch answers it with a 409, so odoo must never see it."""
+    sent: list[tuple[str, str]] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        sent.append((tool, kwargs.get("arguments", {}).get("model", "")))
+        return f"ok:{tool}"
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id = await _seed_consolidated_run(db, tenant, routes=_QUALIFIED)
+
+    await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [
+            {"id": "c1", "name": "odoo__search_records", "arguments": {"model": "crm.lead"}},
+            {"id": "c2", "name": "search_records", "arguments": {"model": "res.partner"}},
+        ],
+    )
+    assert sent == [("search_records", "crm.lead")], "the bridge saw exactly one call"
+
+
+@pytest.mark.asyncio
+async def test_qualified_reads_are_prefetched_under_the_name_dispatch_sends(
+    app_session: object, slow_pool: Any
+) -> None:
+    """Three `odoo__search_records` reads run at once, each sent to odoo as
+    `search_records` -- the name its dispatch would send."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id = await _seed_consolidated_run(db, tenant, routes=_QUALIFIED)
+
+    calls = [
+        {"id": f"c{i}", "name": "odoo__search_records", "arguments": {"model": m, "delay": 0.2}}
+        for i, m in enumerate(("crm.lead", "res.partner", "sale.order"), start=1)
+    ]
+    code, body = await _post_tools(tenant, agent_id, run_id, calls)
+    assert code == 200, body
+    assert [r["status"] for r in body["results"]] == ["ok"] * 3, body
+    assert all("ok:search_records" in r["output"] for r in body["results"]), body
+    assert _SlowBridge.max_inflight == 3, "all three ran at once"
