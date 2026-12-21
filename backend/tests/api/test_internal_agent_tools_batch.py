@@ -1158,3 +1158,93 @@ async def test_qualified_reads_are_prefetched_under_the_name_dispatch_sends(
     assert [r["status"] for r in body["results"]] == ["ok"] * 3, body
     assert all("ok:search_records" in r["output"] for r in body["results"]), body
     assert _SlowBridge.max_inflight == 3, "all three ran at once"
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_routed_read_on_a_row_gone_since_listing_is_not_prefetched(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's primary connection is also reached through a qualified
+    route. The row is disconnected after the batch listed it: dispatch
+    refuses the routed call, so the prefetch must not send it either."""
+    from oc8 import models as m
+    from oc8.api.v1 import internal_agent
+
+    sent: list[str] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        sent.append(tool)
+        return f"ok:{tool}"
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant)
+        run = await db.get(m.AgentRun, run_id)
+        run.context = {
+            **run.context,
+            "tool_routes": {"odoo__search_records": ["odoo", "search_records"]},
+        }
+
+    real_reachable = internal_agent._ToolsBatch.still_reachable
+
+    async def gone_after_listing(self: Any, db: Any, conn: Any) -> bool:
+        row = await db.get(m.McpConnection, conn.id)
+        if row is not None:
+            row.connected = False
+            await db.flush()
+        return await real_reachable(self, db, conn)
+
+    monkeypatch.setattr(internal_agent._ToolsBatch, "still_reachable", gone_after_listing)
+
+    calls = [
+        {"id": f"c{i}", "name": "odoo__search_records", "arguments": {"model": m_}}
+        for i, m_ in enumerate(("crm.lead", "res.partner"), start=1)
+    ]
+    code, body = await _post_tools(tenant, agent_id, run_id, calls)
+    assert code == 200, body
+    assert sent == []
+    assert [r["status"] for r in body["results"]] == ["denied", "denied"], body
+
+
+@pytest.mark.asyncio
+async def test_the_prefetch_decides_with_the_runs_pinned_narrowing(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The prefetch hands the access decision exactly what dispatch hands
+    it: the narrowing and team-lead flag of the version the run is pinned
+    to, never the live agent row's -- an operator's draft must not decide
+    a read that reaches the far system ahead of its turn."""
+    from oc8.api.v1 import internal_agent
+
+    pinned_narrowing = {"tools": {"odoo": {"enabled": True, "read": True, "modify": True}}}
+    seen: list[tuple[str, Any, Any]] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        return f"ok:{tool}"
+
+    real_resolve = internal_agent.resolve_version
+    real_authorize = internal_agent._authorize
+
+    async def pinned(db: Any, run: Any, agent: Any) -> dict[str, Any]:
+        payload = dict(await real_resolve(db, run, agent))
+        payload["narrowing"] = pinned_narrowing
+        payload["is_team_lead"] = True
+        return payload
+
+    def spy(agent: Any, tc: Any, **kwargs: Any) -> Any:
+        seen.append((tc.name, kwargs.get("narrowing"), kwargs.get("is_team_lead")))
+        return real_authorize(agent, tc, **kwargs)
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
+    monkeypatch.setattr(internal_agent, "resolve_version", pinned)
+    monkeypatch.setattr(internal_agent, "_authorize", spy)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id = await _seed_consolidated_run(db, tenant)
+
+    code, body = await _post_tools(tenant, agent_id, run_id, _reads("crm.lead", "res.partner"))
+    assert code == 200, body
+    # Two decided in the prefetch, two again at dispatch: all alike.
+    assert len(seen) == 4, seen
+    assert all(n == pinned_narrowing and lead is True for _t, n, lead in seen), seen

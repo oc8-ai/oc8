@@ -3725,6 +3725,9 @@ async def _precompute_leading_reads(
             elif resolved[0].id != conn.id:
                 # Another row of that name: sequential dispatch routes it.
                 break
+            elif not await batch.still_reachable(db, resolved[0]):
+                # Gone since the batch listed it: dispatch refuses it.
+                break
             else:
                 # Decided and sent under the name dispatch sends it under
                 # (a qualified `odoo__search_records` runs as `search_records`).
@@ -3772,6 +3775,10 @@ async def _precompute_leading_reads(
             # mode withholds (/ask) must break the batch, never be fetched.
             chat_mode=mode_from_context(ctx),
             routed=renamed,
+            # The run's pinned values, as dispatch passes them: never the
+            # live agent row's draft.
+            narrowing=batch.pinned["narrowing"] or {},
+            is_team_lead=bool(batch.pinned["is_team_lead"]),
         )
         if pre_decision.effect is not Effect.ALLOW:
             break
