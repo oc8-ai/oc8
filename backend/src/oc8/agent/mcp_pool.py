@@ -1734,7 +1734,13 @@ def worth_warming(key: PoolKey) -> bool:
     * a Retry-After holds its family -- the warm-up would only queue, and
       its handshake is load on the far system too;
     * its tenant or the process is at its session cap -- a warm-up never
-      makes room by closing another's idle session."""
+      makes room by closing another's idle session;
+    * another environment is current for its connection and identity
+      (`_stale`) -- the warm-up cannot tell which is newer, and an older one
+      must never evict a newer session nor revive a pre-rotation one; the
+      next call opens what it needs itself."""
+    if _stale(key):
+        return False
     lane = _LANES.get(key)
     if lane is not None and lane.loop is _running_loop():
         if lane.sessions or lane.opening or lane.in_use or lane.waiting:

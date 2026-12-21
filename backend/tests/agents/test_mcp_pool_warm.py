@@ -118,6 +118,20 @@ async def test_warm_skips_a_key_with_a_session_opening(pool: Any) -> None:
     assert _Bridge.opened == 1
 
 
+async def test_warm_never_evicts_a_newer_environment(pool: Any) -> None:
+    """A warm-up resolved before a secret rotated may arrive after a call
+    opened the rotated session: it opens nothing, so the older environment
+    neither evicts the newer session nor comes back to life."""
+    conn = uuid.uuid4()
+    assert await _call(conn, **_launch({"KEY": "new"})) == "ok:t"
+
+    assert await pool.warm(conn, **_launch({"KEY": "old"})) is False
+    assert _Bridge.opened == 1
+    assert pool.live_count(conn) == 1
+    [key] = list(pool._LANES)
+    assert key.fingerprint == pool._CURRENT[(conn, _ANNA)]
+
+
 async def test_warm_skips_a_launch_that_may_not_be_kept(pool: Any) -> None:
     assert await pool.warm(uuid.uuid4(), reusable=False, **_launch()) is False
     assert _Bridge.opened == 0
