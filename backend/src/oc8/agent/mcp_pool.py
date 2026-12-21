@@ -1042,12 +1042,21 @@ async def _claim_opening(lane: _Lane) -> _Live | None:
 
 
 async def _check_out(
-    key: PoolKey, lane: _Lane, launch: dict[str, Any], stamp: dt.datetime
+    key: PoolKey,
+    lane: _Lane,
+    launch: dict[str, Any],
+    stamp: dt.datetime,
+    *,
+    warm: bool = False,
 ) -> tuple[_Live, bool]:
     """A session for a call holding one of `key`'s slots: a free slot of a
     live session (the least recently used), else of one still opening, else
     a new session. True when it was opened. Closing what it finds stale runs
-    in the background, off the call's critical path."""
+    in the background, off the call's critical path.
+
+    `warm`: a warm-up opens the session and lets go of it as soon as it is
+    open. It claims none of its slots while it opens, so a call that comes
+    meanwhile waits for this session instead of opening another."""
     while True:
         found = _free_session(key, lane, stamp)
         if found is None:
@@ -1077,7 +1086,9 @@ async def _check_out(
 
     _CURRENT[(key.connection_id, key.identity)] = key.fingerprint
     _close_soon(_evict_siblings(key), "a newer environment")
-    opening = _Opening(ready=lane.loop.create_future(), slots=lane.per_session)
+    opening = _Opening(
+        ready=lane.loop.create_future(), slots=lane.per_session, claimed=0 if warm else 1
+    )
     lane.opening.append(opening)
     try:
         live = await _start(key.connection_id, stamp=stamp, **launch)
@@ -1112,11 +1123,14 @@ async def _lease(
     timing: CallTiming | None,
     concurrent_calls: int = 1,
     hold_until: float | None = None,
+    warm: bool = False,
 ) -> AsyncIterator[tuple[_Live, bool]]:
     """A session of `key` for one use, and whether the family's window was
     full when the use started. Handed back afterwards, unless the use
     raised below the tool level or was cancelled -- that may have left the
     pipe unusable -- or the session was retired meanwhile.
+
+    `warm`: the use is a warm-up (`_check_out`).
 
     `hold_until` (on `_monotonic`): the latest a Retry-After may hold the
     use; one holding longer raises `_HeldTooLong` instead."""
@@ -1137,11 +1151,13 @@ async def _lease(
         raise
     limit_at_start = _limit_of(key).value
     window_full = lane.in_use >= limit_at_start
-    record_mcp_limit(limit_at_start)
+    if not warm:
+        # A warm-up is no call: it says nothing about the limit.
+        record_mcp_limit(limit_at_start)
     # Stamped once the call holds a slot, not when it started waiting.
     stamp = now or dt.datetime.now(tz=dt.UTC)
     try:
-        live, opened = await _check_out(key, lane, launch, stamp)
+        live, opened = await _check_out(key, lane, launch, stamp, warm=warm)
     except BaseException:
         _give_slot(key, lane)
         raise
@@ -1213,9 +1229,11 @@ async def _use[T](
     adaptive: bool = False,
     tenant_id: uuid.UUID | None = None,
     hold_until: float | None = None,
+    warm: bool = False,
 ) -> T:
     """Run `use` on a session of the key. `adaptive`: the use is a tool
-    call, whose outcome and latency feed the family's adaptive limit."""
+    call, whose outcome and latency feed the family's adaptive limit.
+    `warm`: the use is a warm-up (`_check_out`)."""
     key = pool_key(connection_id, identity, tenant_id=tenant_id, **launch)
     if not reusable:
         started = time.perf_counter()
@@ -1232,6 +1250,7 @@ async def _use[T](
         timing=timing,
         concurrent_calls=concurrent_calls,
         hold_until=hold_until,
+        warm=warm,
     ) as (live, window_full):
         if not adaptive:
             return await _timed(use(live.session), timing)
@@ -1689,6 +1708,92 @@ def live_count(connection_id: uuid.UUID | None = None) -> int:
         for key, lane in _lanes_here()
         if connection_id is None or key.connection_id == connection_id
     )
+
+
+def worth_warming(key: PoolKey) -> bool:
+    """Whether a warm-up of `key` would open a session nobody has yet, at
+    nobody's cost. Not when:
+
+    * a session of `key` is live or opening, or a call holds or waits for
+      one of its slots -- that call opens or reuses the session itself;
+    * a Retry-After holds its family -- the warm-up would only queue, and
+      its handshake is load on the far system too;
+    * its tenant or the process is at its session cap -- a warm-up never
+      makes room by closing another's idle session."""
+    lane = _LANES.get(key)
+    if lane is not None and lane.loop is _running_loop():
+        if lane.sessions or lane.opening or lane.in_use or lane.waiting:
+            return False
+    family = _FAMILIES.get(_family(key))
+    if family is not None and family.blocked_for() > 0:
+        return False
+    limits = _limits()
+    held = [(other, len(here.sessions) + len(here.opening)) for other, here in _lanes_here()]
+    if sum(count for _other, count in held) >= limits.cap:
+        return False
+    if limits.per_tenant is not None and key.tenant_id is not None:
+        if sum(count for other, count in held if other.tenant_id == key.tenant_id) >= (
+            limits.per_tenant
+        ):
+            return False
+    return True
+
+
+async def warm(
+    connection_id: uuid.UUID,
+    *,
+    command: str,
+    args: list[str],
+    env: dict[str, str],
+    transport: str = "stdio",
+    server_url: str = "",
+    headers: dict[str, str] | None = None,
+    http_tools: list[dict[str, Any]] | None = None,
+    login: HttpLogin | None = None,
+    reusable: bool = True,
+    identity: SessionIdentity,
+    concurrent_calls: int = 1,
+    tenant_id: uuid.UUID | None = None,
+) -> bool:
+    """Open a session of this launch ahead of its first call, under the key
+    the call will use, and keep it. True when one was opened. Takes what
+    `runtime_env.pool_launch` builds, as every entry point does.
+
+    Nothing when the launch may not be kept, or when it would not pay
+    (`worth_warming`). A warm-up is no call: it feeds nothing into the
+    family's adaptive limit, a failure to open included, and it holds its
+    slot only while the session opens. Raises what opening raised."""
+    if not reusable:
+        return False
+    launch = _launch(
+        command,
+        args,
+        env,
+        transport=transport,
+        server_url=server_url,
+        headers=headers,
+        http_tools=http_tools,
+        login=login,
+    )
+    _drop_foreign_lanes()
+    if not worth_warming(pool_key(connection_id, identity, tenant_id=tenant_id, **launch)):
+        return False
+
+    async def nothing(session: McpSession | HttpToolSession) -> None:
+        return None
+
+    await _use(
+        connection_id,
+        identity,
+        launch,
+        nothing,
+        now=None,
+        reusable=True,
+        concurrent_calls=concurrent_calls,
+        tenant_id=tenant_id,
+        warm=True,
+    )
+    return True
 
 
 def has_live(key: PoolKey) -> bool:
