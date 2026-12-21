@@ -77,6 +77,7 @@ from oc8.capas.service import (
 )
 from oc8.connections.connect import (
     PreparedSystem,
+    check_connect_allowed,
     create_system_login,
     hire_connects,
     prepare_system,
@@ -1713,7 +1714,7 @@ async def instantiate(
     trigger_settings = trigger_settings_by_position(body.trigger_settings)
     refuse_duplicate_systems(body.connect)
     async with hire_connects(principal.tenant_id) as prepared:
-        body, fresh, granted = await _hire_connects(request, db, principal, body, prepared)
+        body, fresh, granted = await _hire_connects(request, db, principal, version, body, prepared)
         bindings = await _department_hire_bindings(db, principal, version, body, fresh=fresh)
         report = HireReport()
         # Who hires: named on the login bindings and their audit events.
@@ -1771,6 +1772,7 @@ async def instantiate(
         out = InstantiateResponse(agent_id=str(agent.id), triggers_off=triggers_off_dtos(report))
         if prepared:
             # Inside the guard: a failed commit must forget the enables too.
+            # Nothing may query after it: the tenant binding was transaction-local.
             await db.commit()
     return out
 
@@ -1779,15 +1781,20 @@ async def _hire_connects(
     request: Request,
     db: AsyncSession,
     principal: Principal,
+    version: m.CapaVersion,
     body: InstantiateRequest,
     prepared: list[PreparedSystem],
 ) -> tuple[InstantiateRequest, frozenset[uuid.UUID], list[m.Credential]]:
-    """Connect the systems a template hire names in `connect`: make each
-    available (installed, enabled and set up on its first connect), create
-    and test its login, and share it at its scope -- a login for the agent
-    alone is shared with nobody yet. Each login is then named for its capa
-    as the hire's `connection` (the entry for it without a login, or a new
-    one) and bound like any chosen login. Returns the request with the logins
+    """Connect the systems a template hire names in `connect`. First, before
+    anything is written, each must be one the template offers (422
+    `connection_not_offered`) and one the caller may connect at its scope
+    (`check_connect_allowed`). Then each is made available (installed,
+    enabled and set up on its first connect), its login created, tested and
+    shared at its scope -- a login for the agent alone is shared with nobody
+    yet. Each login is named for its capa: in the hire's entry for it without
+    a login, else in a new entry -- `connection` for one of the template's
+    `connections_any` when none is named, otherwise an optional one -- and
+    bound like any chosen login. Returns the request with the logins
     named, the ids of the agent-scope logins (which count as enabled for the
     department, `resolve_department_bindings`) and those logins, to grant to
     the agent once it exists."""
@@ -1806,6 +1813,23 @@ async def _hire_connects(
     # As the hire itself answers for a department this route may not hire into.
     if dept is None or dept.kind == DEPARTMENT_KIND_PERSONAL:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "department not found")
+    try:
+        spec: TemplateAgent | None = TemplateAgent.model_validate(
+            (version.manifest or {}).get("agent_template") or {}
+        )
+    except ValidationError:
+        spec = None
+    connections_any = set(spec.connections_any) if spec is not None else set()
+    offered = connections_any | (set(spec.connections_optional) if spec is not None else set())
+    for item in body.connect:
+        if item.capa not in offered:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                {"code": "connection_not_offered", "capa": item.capa},
+            )
+        await check_connect_allowed(
+            request, db, actor, capa=item.capa, scope=item.scope, department=dept
+        )
     connection = body.connection
     optional = list(body.optional_connections)
     fresh: set[uuid.UUID] = set()
@@ -1841,7 +1865,7 @@ async def _hire_connects(
                 break
         else:
             entry = HireConnection(integration=item.capa, credential_id=cred_id)
-            if connection is None:
+            if connection is None and item.capa in connections_any:
                 connection = entry
             else:
                 optional.append(entry)

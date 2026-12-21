@@ -18,6 +18,8 @@ from sqlalchemy import select
 from oc8 import config
 from oc8 import models as m
 from oc8.authz.permissions import SEAT_VIEWER
+from oc8.capas.lifecycle import enable_plugin
+from oc8.capas.service import install_plugin
 from oc8.credentials.errors import CredentialCheckFailed
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers, member
@@ -342,3 +344,157 @@ async def test_template_hire_refuses_duplicate_systems(
     assert r.status_code == 422, r.text
     assert r.json()["detail"] == {"code": "duplicate_system"}
     assert await _rows(app_session, tenant, m.Agent) == []
+
+
+async def test_a_refused_second_system_writes_nothing(
+    app_session: AppSessionFactory,
+    system_validator: list[dict[str, str]],
+    forgot: list[uuid.UUID],
+) -> None:
+    """Every system's scope is checked before anything is written: the first
+    one is neither installed nor enabled when the second is refused."""
+    tenant = uuid.uuid4()
+    dept, manager = await _manager(app_session, tenant)
+    slack_org = {"capa": "slack", "fieldValues": SLACK, "scope": "org"}
+    async with api() as c:
+        r = await _hire(c, manager, dept, connect=[_odoo("agent"), slack_org])
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "scope_not_allowed"
+    for model in (m.Agent, m.Capa, m.CapaInstallation, m.Credential, m.AgentToolAccess):
+        assert await _rows(app_session, tenant, model) == [], model
+    assert forgot == []
+    assert system_validator == []
+
+
+async def test_a_second_system_failing_its_test_leaves_nothing(
+    app_session: AppSessionFactory,
+    system_validator: list[dict[str, str]],
+    forgot: list[uuid.UUID],
+) -> None:
+    tenant = uuid.uuid4()
+    dept, manager = await _manager(app_session, tenant)
+    slack_bad = {"capa": "slack", "fieldValues": {"token": "nope"}, "scope": "agent"}
+    async with api() as c:
+        r = await _hire(c, manager, dept, connect=[_odoo("agent"), slack_bad])
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "connection_test_failed" and detail["capa"] == "slack"
+    for model in (
+        m.Agent,
+        m.Capa,
+        m.CapaInstallation,
+        m.Credential,
+        m.CredentialAgent,
+        m.AgentToolAccess,
+    ):
+        assert await _rows(app_session, tenant, model) == [], model
+    # Both systems were enabled by this hire, and both are forgotten.
+    assert len(forgot) == 2 and len(set(forgot)) == 2
+
+
+async def test_a_refused_second_system_on_a_template_hire_writes_nothing(
+    app_session: AppSessionFactory,
+    system_validator: list[dict[str, str]],
+    forgot: list[uuid.UUID],
+) -> None:
+    async with api() as c:
+        tenant, dept, admin, template = await _template_world(app_session, c)
+        async with app_session(tenant) as db:
+            # The department already has a Slack login: a second one is refused.
+            cred = m.Credential(
+                tenant_id=tenant,
+                name="Slack",
+                credential_type="slack_bot",
+                field_values={},
+                secret_refs={},
+            )
+            db.add(cred)
+            await db.flush()
+            db.add(
+                m.CredentialDepartment(tenant_id=tenant, credential_id=cred.id, department_id=dept)
+            )
+        r = await c.post(
+            f"/api/v1/capas/{template}/instantiate",
+            headers=admin,
+            json={
+                "departmentId": str(dept),
+                "connect": [
+                    {"capa": "discord", "fieldValues": {"token": "t"}, "scope": "agent"},
+                    {"capa": "slack", "fieldValues": SLACK, "scope": "department"},
+                ],
+            },
+        )
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == {"code": "scope_not_allowed", "reason": "department_has_login"}
+    assert await _rows(app_session, tenant, m.Agent) == []
+    assert [c.name for c in await _rows(app_session, tenant, m.Capa)] == ["community_bot"]
+    assert forgot == [] and system_validator == []
+
+
+async def _optional_template(app_session: AppSessionFactory, tenant: uuid.UUID) -> str:
+    """A department template that offers Slack only as an optional connection."""
+    manifest: dict[str, Any] = {
+        "name": "slack_helper",
+        "version": "1.0.0",
+        "type": "agent_template",
+        "trust": "first_party",
+        "summary": "Helps on Slack",
+        "agent_template": {
+            "name": "Mia",
+            "mission": "Help the team.",
+            "scope": "department",
+            "connections_optional": ["slack"],
+        },
+    }
+    async with app_session(tenant) as db:
+        version = await install_plugin(db, tenant_id=tenant, manifest_data=manifest)
+        await enable_plugin(db, tenant_id=tenant, capa_id=version.capa_id, granted_permissions=[])
+        return str(version.capa_id)
+
+
+async def test_an_optional_only_system_is_bound_as_an_optional_connection(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    async with api() as c:
+        tenant, dept, admin, _community = await _template_world(app_session, c)
+        template = await _optional_template(app_session, tenant)
+        r = await c.post(
+            f"/api/v1/capas/{template}/instantiate",
+            headers=admin,
+            json={
+                "departmentId": str(dept),
+                "connect": [{"capa": "slack", "fieldValues": SLACK, "scope": "agent"}],
+            },
+        )
+    assert r.status_code == 201, r.text
+    agent_id = uuid.UUID(r.json()["agentId"])
+    (cred,) = await _rows(app_session, tenant, m.Credential)
+    (grant,) = await _rows(app_session, tenant, m.CredentialAgent)
+    assert (grant.credential_id, grant.agent_id) == (cred.id, agent_id)
+    access = {
+        row.tool_key: (row.mode, row.credential_id)
+        for row in await _rows(app_session, tenant, m.AgentToolAccess)
+        if row.agent_id == agent_id
+    }
+    assert access == {"slack": ("fixed", cred.id)}
+
+
+async def test_a_system_the_template_does_not_offer_is_refused_up_front(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    async with api() as c:
+        tenant, dept, admin, _community = await _template_world(app_session, c)
+        template = await _optional_template(app_session, tenant)
+        r = await c.post(
+            f"/api/v1/capas/{template}/instantiate",
+            headers=admin,
+            json={
+                "departmentId": str(dept),
+                "connect": [{"capa": "odoo_mcp", "fieldValues": ODOO, "scope": "agent"}],
+            },
+        )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "connection_not_offered", "capa": "odoo_mcp"}
+    assert await _rows(app_session, tenant, m.Agent) == []
+    assert "odoo_mcp" not in {c.name for c in await _rows(app_session, tenant, m.Capa)}
+    assert system_validator == []

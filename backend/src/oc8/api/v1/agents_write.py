@@ -65,6 +65,7 @@ from oc8.authz.scope import HumanActor
 from oc8.connections.confirmation import record_created_skills
 from oc8.connections.connect import (
     bind_system_login,
+    check_connect_allowed,
     create_system_login,
     hire_connects,
     prepare_system,
@@ -477,6 +478,12 @@ async def create_agent(
 
     await _ensure_personal_capacity(db, dept)
     refuse_duplicate_systems(body.connect)
+    # Every system's scope before anything is written (`prepare_system` checks
+    # again, under the capa lock).
+    for item in body.connect:
+        await check_connect_allowed(
+            request, db, actor, capa=item.capa, scope=item.scope, department=dept
+        )
     narrowing: dict[str, Any] = {}
     if body.narrowing:
         reject_malformed_policies(body.narrowing)
@@ -611,6 +618,7 @@ async def create_agent(
         out = await _agent_detail_dto(db, agent, reader_scope=None)
         if prepared:
             # Inside the guard: a failed commit must forget the enables too.
+            # Nothing may query after it: the tenant binding was transaction-local.
             await db.commit()
     return out
 

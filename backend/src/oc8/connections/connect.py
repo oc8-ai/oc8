@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.scope import HumanActor
+from oc8.capas.discovery import DiscoveredPlugin
 from oc8.capas.lifecycle import consent_required, enable_plugin, forget_plugin_runtime
 from oc8.capas.manifest import parse_manifest
 from oc8.capas.service import (
@@ -92,6 +93,57 @@ def personal_scope(scope: SystemScope, department: m.Department | None) -> bool:
     )
 
 
+async def _refuse_unless_allowed(
+    request: Request,
+    db: AsyncSession,
+    actor: HumanActor,
+    *,
+    credential_type: str,
+    scope: SystemScope,
+    department: m.Department | None,
+) -> None:
+    """403 `scope_not_allowed` with the refusal when the caller may not connect
+    a system of `credential_type` at `scope` in `department`."""
+    authority = await authority_for_principal(request, db, actor.principal)
+    refusal = (
+        await allowed_scopes(
+            db,
+            authority=authority,
+            scope=actor.scope,
+            department=department,
+            credential_type=credential_type,
+        )
+    )[scope]
+    if refusal is not None:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, {"code": "scope_not_allowed", "reason": refusal}
+        )
+
+
+async def check_connect_allowed(
+    request: Request,
+    db: AsyncSession,
+    actor: HumanActor,
+    *,
+    capa: str,
+    scope: SystemScope,
+    department: m.Department | None,
+) -> tuple[DiscoveredPlugin | None, Integration]:
+    """The system `capa` stands for, once the caller may connect it at `scope`
+    in `department`: 404 for a system the window does not connect, 403
+    `scope_not_allowed` with the refusal otherwise. Reads only -- a hire runs
+    it for every system before it writes anything; `prepare_system` runs it
+    again (and once more under the capa lock)."""
+    found = await connectable_system(db, capa)
+    credential_type = found[1].credential_type if found is not None else None
+    if found is None or credential_type is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
+    await _refuse_unless_allowed(
+        request, db, actor, credential_type=credential_type, scope=scope, department=department
+    )
+    return found
+
+
 async def prepare_system(
     request: Request,
     db: AsyncSession,
@@ -116,29 +168,9 @@ async def prepare_system(
     `connect_in_progress`; nothing is written and a retry connects."""
     from oc8.api.v1.capas import _lock_capa
 
-    found = await connectable_system(db, capa)
-    credential_type = found[1].credential_type if found is not None else None
-    if found is None or credential_type is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
-    plugin, integration = found
-    authority = await authority_for_principal(request, db, actor.principal)
-
-    async def refuse_unless_allowed() -> None:
-        refusal = (
-            await allowed_scopes(
-                db,
-                authority=authority,
-                scope=actor.scope,
-                department=department,
-                credential_type=credential_type,
-            )
-        )[scope]
-        if refusal is not None:
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN, {"code": "scope_not_allowed", "reason": refusal}
-            )
-
-    await refuse_unless_allowed()
+    plugin, integration = await check_connect_allowed(
+        request, db, actor, capa=capa, scope=scope, department=department
+    )
 
     tenant_id = actor.principal.tenant_id
     row = await db.scalar(select(m.Capa).where(m.Capa.name == integration.name))
@@ -166,7 +198,15 @@ async def prepare_system(
     if row is None or row.current_version_id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
     # Held now: a connect of this system that ran meanwhile has committed.
-    await refuse_unless_allowed()
+    assert integration.credential_type is not None
+    await _refuse_unless_allowed(
+        request,
+        db,
+        actor,
+        credential_type=integration.credential_type,
+        scope=scope,
+        department=department,
+    )
     version = await db.get(m.CapaVersion, row.current_version_id)
     assert version is not None
     installation = await db.scalar(
@@ -360,6 +400,8 @@ async def hire_connects(tenant_id: uuid.UUID) -> AsyncIterator[list[PreparedSyst
             },
         ) from exc
     except BaseException:
+        # BaseException on purpose: a cancelled request rolls back too, and
+        # its enables must not stay registered.
         for ready in prepared:
             await forget_if_enabled_now(tenant_id, ready)
         raise
