@@ -182,6 +182,9 @@ msgstr ""
 msgid "{skills} skills not carried over — no access"
 msgstr ""
 
+msgid "{system} is connected."
+msgstr ""
+
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
 msgstr ""
 
@@ -396,6 +399,9 @@ msgid "A newer shipped version is available. Your changes stay until you reset t
 msgstr ""
 
 msgid "A newer version was published after the test."
+msgstr ""
+
+msgid "A personal department cannot share a login. Connect it for this agent only."
 msgstr ""
 
 msgid "A published flow keeps its id. To use another, save it as a new flow."
@@ -1856,6 +1862,9 @@ msgstr ""
 msgid "Checking the budget"
 msgstr ""
 
+msgid "Checking the connection to {host} …"
+msgstr ""
+
 msgid "Checking the department"
 msgstr ""
 
@@ -1881,6 +1890,9 @@ msgid "Choose a company, or create a safely isolated one for local testing."
 msgstr ""
 
 msgid "Choose a department"
+msgstr ""
+
+msgid "Choose a department to connect it for."
 msgstr ""
 
 msgid "Choose a department."
@@ -2003,6 +2015,9 @@ msgstr ""
 msgid "Commands"
 msgstr ""
 
+msgid "Communication"
+msgstr ""
+
 msgid "Company"
 msgstr ""
 
@@ -2123,6 +2138,9 @@ msgstr ""
 msgid "Connect {app} for this agent to use this trigger"
 msgstr ""
 
+msgid "Connect {system}"
+msgstr ""
+
 msgid "Connect a new one"
 msgstr ""
 
@@ -2160,6 +2178,9 @@ msgid "Connect your own MCP server or a REST API."
 msgstr ""
 
 msgid "Connected"
+msgstr ""
+
+msgid "Connected as {name}"
 msgstr ""
 
 msgid "Connected LLMs"
@@ -2915,6 +2936,9 @@ msgstr ""
 msgid "Credentials restored:"
 msgstr ""
 
+msgid "CRM"
+msgstr ""
+
 msgid "Cross-department handoffs — contracts, gates, provenance."
 msgstr ""
 
@@ -3273,6 +3297,9 @@ msgid "Detail"
 msgstr ""
 
 msgid "Details"
+msgstr ""
+
+msgid "Development"
 msgstr ""
 
 msgid "Development only. A person's authority comes from their seats and any tenant role assigned to them, never from this screen."
@@ -3687,6 +3714,9 @@ msgid "Entering…"
 msgstr ""
 
 msgid "Entries are missing from this log."
+msgstr ""
+
+msgid "ERP"
 msgstr ""
 
 msgid "error"
@@ -6272,6 +6302,12 @@ msgstr ""
 msgid "Only these surfaces (optional)"
 msgstr ""
 
+msgid "Only this agent"
+msgstr ""
+
+msgid "Only this agent needs an agent. Open the window from the agent."
+msgstr ""
+
 msgid "Only this host, only for you, for this agent."
 msgstr ""
 
@@ -6441,6 +6477,9 @@ msgid "Oscar settings updated"
 msgstr ""
 
 msgid "other"
+msgstr ""
+
+msgid "Other"
 msgstr ""
 
 msgid "Other answer"
@@ -8291,6 +8330,9 @@ msgstr ""
 msgid "Someone else has decided already."
 msgstr ""
 
+msgid "Someone is connecting this system right now. Please try again in a moment."
+msgstr ""
+
 msgid "Someone published a newer version of this flow since. Check the draft in the editor before you publish it."
 msgstr ""
 
@@ -9014,6 +9056,12 @@ msgstr ""
 msgid "The decision was not saved. Try again."
 msgstr ""
 
+msgid "The department"
+msgstr ""
+
+msgid "The department already has a login for this system. Its agents use it."
+msgstr ""
+
 msgid "The edit was not sent. Try again."
 msgstr ""
 
@@ -9159,6 +9207,9 @@ msgid "The office floor is for administrators. What is waiting on you — decisi
 msgstr ""
 
 msgid "The org_admin role is not set up for this tenant."
+msgstr ""
+
+msgid "The organisation already has a login for this system. Every department uses it."
 msgstr ""
 
 msgid "The Oscar draft could not be opened."
@@ -9374,6 +9425,9 @@ msgstr ""
 msgid "The value for “{path}” is the wrong kind, for example text instead of a number"
 msgstr ""
 
+msgid "The whole organisation"
+msgstr ""
+
 msgid "their own login"
 msgstr ""
 
@@ -9381,6 +9435,9 @@ msgid "then"
 msgstr ""
 
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
+msgstr ""
+
+msgid "There is no department here to connect it for."
 msgstr ""
 
 msgid "There is no preview for this type of file."
@@ -9447,6 +9504,9 @@ msgid "This agent also starts by webhook. Keep the webhook or switch it off?"
 msgstr ""
 
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
+msgstr ""
+
+msgid "This agent cannot use this system."
 msgstr ""
 
 msgid "This agent changed while you were looking at it. Please review it again."
@@ -9816,6 +9876,12 @@ msgid "This suggestion has no limit to change."
 msgstr ""
 
 msgid "This suggestion is no longer current."
+msgstr ""
+
+msgid "This system is listed twice. Connect it only once."
+msgstr ""
+
+msgid "This system is not available here. Ask an administrator."
 msgstr ""
 
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
@@ -10328,6 +10394,9 @@ msgstr ""
 msgid "Use this model for Oscar"
 msgstr ""
 
+msgid "Use when hiring"
+msgstr ""
+
 msgid "Use your authenticator app, or a backup code."
 msgstr ""
 
@@ -10784,6 +10853,9 @@ msgstr ""
 msgid "Who may do what — and why you were refused."
 msgstr ""
 
+msgid "Who may use it?"
+msgstr ""
+
 msgid "Who must confirm their sign-in with a second factor, and how."
 msgstr ""
 
@@ -10989,6 +11061,12 @@ msgid "You hold no seat in any department."
 msgstr ""
 
 msgid "You may not change this agent's rules."
+msgstr ""
+
+msgid "You may not connect this system for them. Ask an administrator."
+msgstr ""
+
+msgid "You may not connect this system here. Ask an administrator."
 msgstr ""
 
 msgid "You may not decide this."
