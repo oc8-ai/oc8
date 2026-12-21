@@ -50,3 +50,8 @@ def test_concurrent_calls_is_bounded_in_the_manifest() -> None:
         ToolPackConnection(key="k", name="n", server_url="stdio://n", concurrent_calls=17)
     with pytest.raises(ValueError):
         ToolPackConnection(key="k", name="n", server_url="stdio://n", concurrent_calls=0)
+
+
+def test_the_tenant_reaches_the_pool_for_its_session_cap() -> None:
+    conn = _conn({"command": "x"})
+    assert pool_launch(conn, McpLaunchEnv({}, reusable=True))["tenant_id"] == conn.tenant_id

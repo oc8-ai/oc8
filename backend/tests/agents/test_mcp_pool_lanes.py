@@ -973,3 +973,52 @@ async def test_what_counts_as_a_read() -> None:
         account_right="modify", call_right="modify", annotations={"readOnlyHint": "yes"}
     )
     assert not mcp_pool.counts_as_read(account_right=None, call_right="modify", annotations={})
+
+
+# ------------------------------------------------------- the tenant cap
+
+
+async def test_tenant_cap_closes_only_that_tenants_idle_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(cap=10, per_tenant=2))
+    conn_1, conn_2 = uuid.uuid4(), uuid.uuid4()
+    tenant_1, tenant_2 = uuid.uuid4(), uuid.uuid4()
+    ones = [mcp_pool.SessionIdentity(on_behalf_of=uuid.uuid4()) for _ in range(3)]
+    twos = [mcp_pool.SessionIdentity(on_behalf_of=uuid.uuid4()) for _ in range(2)]
+    stamp = 0
+    for ident in twos:
+        await _call(
+            conn_2, identity=ident, tenant_id=tenant_2, now=T0 + dt.timedelta(seconds=stamp)
+        )
+        stamp += 1
+    for ident in ones:
+        await _call(
+            conn_1, identity=ident, tenant_id=tenant_1, now=T0 + dt.timedelta(seconds=stamp)
+        )
+        stamp += 1
+    await mcp_pool.drain_closes()
+    assert _FakeSession.closed == 1, "one over tenant 1's cap"
+    keys_1 = [mcp_pool.pool_key(conn_1, i, **SAME_LAUNCH) for i in ones]
+    keys_2 = [mcp_pool.pool_key(conn_2, i, **SAME_LAUNCH) for i in twos]
+    assert not mcp_pool.has_live(keys_1[0]), "tenant 1's least recently used one"
+    assert all(mcp_pool.has_live(k) for k in keys_1[1:])
+    assert all(mcp_pool.has_live(k) for k in keys_2), "tenant 2, at its cap, untouched"
+    assert mcp_pool.live_count() == 4
+
+
+async def test_without_a_tenant_cap_only_the_global_cap_applies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(cap=10))
+    conn, tenant = uuid.uuid4(), uuid.uuid4()
+    for i in range(5):
+        await _call(
+            conn,
+            identity=mcp_pool.SessionIdentity(on_behalf_of=uuid.uuid4()),
+            tenant_id=tenant,
+            now=T0 + dt.timedelta(seconds=i),
+        )
+    await mcp_pool.drain_closes()
+    assert _FakeSession.closed == 0
+    assert mcp_pool.live_count(conn) == 5

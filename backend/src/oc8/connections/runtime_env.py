@@ -159,6 +159,8 @@ def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
         "reusable": launch.reusable,
         "identity": launch.identity,
         "concurrent_calls": _concurrent_calls(cfg),
+        # For the per-tenant session cap.
+        "tenant_id": conn.tenant_id,
     }
 
 

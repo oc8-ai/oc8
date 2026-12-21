@@ -133,6 +133,9 @@ class PoolKey:
     connection_id: uuid.UUID
     identity: SessionIdentity
     fingerprint: str = field(repr=False)
+    #: The tenant the connection belongs to, for the per-tenant cap. Implied
+    #: by the connection, so it takes no part in equality.
+    tenant_id: uuid.UUID | None = field(default=None, compare=False)
 
     def sibling_of(self, other: PoolKey) -> bool:
         """Same connection and identity, another environment: `other` is stale
@@ -156,6 +159,7 @@ def pool_key(
     headers: dict[str, str] | None,
     http_tools: list[dict[str, Any]] | None,
     login: HttpLogin | None,
+    tenant_id: uuid.UUID | None = None,
 ) -> PoolKey:
     """The key a session launched with these arguments is pooled under. Every
     argument goes into the fingerprint, the login's secret too (its `repr`
@@ -170,7 +174,9 @@ def pool_key(
         http_tools=http_tools,
         login=dataclasses.asdict(login) if login is not None else None,
     )
-    return PoolKey(connection_id=connection_id, identity=identity, fingerprint=digest)
+    return PoolKey(
+        connection_id=connection_id, identity=identity, fingerprint=digest, tenant_id=tenant_id
+    )
 
 
 @dataclass
@@ -841,9 +847,21 @@ def _evict_siblings(key: PoolKey) -> list[tuple[PoolKey, _Live]]:
 
 
 def _over_cap() -> list[tuple[PoolKey, _Live]]:
-    """The least recently used idle sessions above the cap, taken out."""
-    cap = _limits().cap
-    lanes = _lanes_here()
+    """The least recently used idle sessions above the cap -- each tenant's
+    own first, then the process's -- taken out."""
+    limits = _limits()
+    gone: list[tuple[PoolKey, _Live]] = []
+    if limits.per_tenant is not None:
+        tenants = {key.tenant_id for key, _lane in _lanes_here() if key.tenant_id is not None}
+        for tenant in tenants:
+            gone += _trim(limits.per_tenant, lambda key, t=tenant: key.tenant_id == t)
+    return gone + _trim(limits.cap, lambda key: True)
+
+
+def _trim(cap: int, counts: Callable[[PoolKey], bool]) -> list[tuple[PoolKey, _Live]]:
+    """Take the least recently used idle sessions of the keys `counts`
+    selects out, until they hold no more than `cap`. A busy one never."""
+    lanes = [(key, lane) for key, lane in _lanes_here() if counts(key)]
     total = sum(len(lane.sessions) for _key, lane in lanes)
     if total <= cap:
         return []
@@ -1136,10 +1154,11 @@ async def _use[T](
     timing: CallTiming | None = None,
     concurrent_calls: int = 1,
     adaptive: bool = False,
+    tenant_id: uuid.UUID | None = None,
 ) -> T:
     """Run `use` on a session of the key. `adaptive`: the use is a tool
     call, whose outcome and latency feed the family's adaptive limit."""
-    key = pool_key(connection_id, identity, **launch)
+    key = pool_key(connection_id, identity, tenant_id=tenant_id, **launch)
     if not reusable:
         started = time.perf_counter()
         stamp = now or dt.datetime.now(tz=dt.UTC)
@@ -1270,6 +1289,7 @@ async def call(
     concurrent_calls: int = 1,
     read: bool = False,
     system: str = "",
+    tenant_id: uuid.UUID | None = None,
 ) -> str:
     """Run one tool call on a session of this connection, identity and
     environment, reusing one where possible.
@@ -1321,6 +1341,7 @@ async def call(
                     timing=timing,
                     concurrent_calls=concurrent_calls,
                     adaptive=True,
+                    tenant_id=tenant_id,
                 )
         except Exception as exc:
             signal = throttle_signal(exc)
@@ -1360,6 +1381,7 @@ async def tools(
     reusable: bool = True,
     identity: SessionIdentity,
     concurrent_calls: int = 1,
+    tenant_id: uuid.UUID | None = None,
 ) -> list[Any]:
     """The tools this connection offers, from a session of the same key a
     call would use. `reusable=False` as in `call`."""
@@ -1385,6 +1407,7 @@ async def tools(
         now=now,
         reusable=reusable,
         concurrent_calls=concurrent_calls,
+        tenant_id=tenant_id,
     )
 
 
@@ -1468,6 +1491,7 @@ async def resources(
     reusable: bool = True,
     identity: SessionIdentity,
     concurrent_calls: int = 1,
+    tenant_id: uuid.UUID | None = None,
 ) -> list[dict[str, str]]:
     """Resource names already collected when the session listed its tools."""
     launch = _launch(
@@ -1506,6 +1530,7 @@ async def prompt_names(
     reusable: bool = True,
     identity: SessionIdentity,
     concurrent_calls: int = 1,
+    tenant_id: uuid.UUID | None = None,
 ) -> list[str]:
     launch = _launch(
         command,
@@ -1544,6 +1569,7 @@ async def read_resource(
     reusable: bool = True,
     identity: SessionIdentity,
     concurrent_calls: int = 1,
+    tenant_id: uuid.UUID | None = None,
 ) -> str:
     """The body of one resource, on the session a tool call of the same
     launch uses: every launch argument goes into the key, so a read that left
@@ -1570,6 +1596,7 @@ async def read_resource(
         now=now,
         reusable=reusable,
         concurrent_calls=concurrent_calls,
+        tenant_id=tenant_id,
     )
 
 
