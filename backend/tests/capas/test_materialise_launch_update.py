@@ -1,7 +1,8 @@
 """An update of a tool pack that changes how its bridge is launched reaches
 the connections already installed -- but only those still launched the way
 an earlier version of the same capa shipped. A launch an operator set by
-hand is theirs, and an update never touches it.
+hand is theirs, and an update never touches it; nor a connection of another
+capa, or one an operator made, that merely shares the name.
 
 Odoo is the case that needed it: 1.12.0 launched the unpinned
 `uv tool run mcp-server-odoo`, which resolved the package on every spawn.
@@ -21,6 +22,8 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.capas.discovery import invalidate_discovery_cache
+from oc8.capas.manifest import ToolPackConnection
+from oc8.capas.materialise import _refresh_declared_seams
 from tests.capas.deferred_capa import reset, use_capas_path
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers
@@ -95,8 +98,21 @@ async def _rows(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[m.Mcp
         )
 
 
+def _row(tenant: uuid.UUID, config: dict[str, object]) -> m.McpConnection:
+    return m.McpConnection(
+        tenant_id=tenant,
+        name="demo",
+        server_url="",
+        transport="stdio",
+        scopes=[],
+        config=config,
+        connected=False,
+        health={},
+    )
+
+
 @pytest.mark.asyncio
-async def test_an_update_moves_a_shipped_launch_and_keeps_an_operators(
+async def test_an_update_moves_only_its_own_rows_still_on_a_shipped_launch(
     app_session: AppSessionFactory, capas_root: Path
 ) -> None:
     tenant = uuid.uuid4()
@@ -106,31 +122,74 @@ async def test_an_update_moves_a_shipped_launch_and_keeps_an_operators(
         await _install(c, admin)
         (shipped,) = await _rows(app_session, tenant)
         assert shipped.config["args"] == OLD
-        # A second row whose launch an operator chose by hand.
         async with app_session(tenant) as db:
-            config = {**shipped.config, "command": "/opt/own/demo-mcp", "args": ["--fast"]}
-            db.add(
-                m.McpConnection(
-                    tenant_id=tenant,
-                    name="demo",
-                    server_url="",
-                    transport="stdio",
-                    scopes=[],
-                    config=config,
-                    connected=False,
-                    health={},
-                )
+            db.add_all(
+                [
+                    # Its own row, whose launch an operator chose by hand.
+                    _row(
+                        tenant,
+                        {**shipped.config, "command": "/opt/own/demo-mcp", "args": ["--fast"]},
+                    ),
+                    # Another capa's connection of the same name, still on
+                    # the very launch this capa shipped.
+                    _row(
+                        tenant,
+                        {
+                            "command": "uv",
+                            "args": OLD,
+                            "_plugin_name": "other_capa",
+                            "_connection_key": "primary",
+                        },
+                    ),
+                    # A connection an operator made by hand: no markers.
+                    _row(tenant, {"command": "uv", "args": OLD, "marker": "by hand"}),
+                ]
             )
 
         _write(capas_root, version="1.1.0", args=NEW)
         await _install(c, admin)
 
-    shipped_after, own_after = await _rows(app_session, tenant)
-    assert (shipped_after.config["command"], shipped_after.config["args"]) == ("uv", NEW)
-    assert (own_after.config["command"], own_after.config["args"]) == (
-        "/opt/own/demo-mcp",
-        ["--fast"],
+    rows = await _rows(app_session, tenant)
+    assert len(rows) == 4
+    own = [r for r in rows if r.config.get("_plugin_name") == NAME]
+    launches = sorted((r.config["command"], r.config["args"]) for r in own)
+    assert launches == [("/opt/own/demo-mcp", ["--fast"]), ("uv", NEW)]
+    (other,) = [r for r in rows if r.config.get("_plugin_name") == "other_capa"]
+    assert other.config == {
+        "command": "uv",
+        "args": OLD,
+        "_plugin_name": "other_capa",
+        "_connection_key": "primary",
+    }
+    (by_hand,) = [r for r in rows if r.config.get("marker") == "by hand"]
+    assert by_hand.config == {"command": "uv", "args": OLD, "marker": "by hand"}
+
+
+def test_a_shipped_launch_on_a_row_of_another_capa_is_never_rewritten() -> None:
+    declared = ToolPackConnection(
+        name="demo",
+        key="primary",
+        server_url="",
+        config={"command": "uv", "args": NEW, "tool_notes": {"t": "note"}},
     )
+    foreign = _row(
+        uuid.uuid4(),
+        {"command": "uv", "args": OLD, "_plugin_name": "other_capa", "_connection_key": "primary"},
+    )
+    _refresh_declared_seams(foreign, declared, {("uv", tuple(OLD))}, plugin=NAME)
+    assert foreign.config["args"] == OLD
+    wrong_key = _row(
+        uuid.uuid4(),
+        {"command": "uv", "args": OLD, "_plugin_name": NAME, "_connection_key": "secondary"},
+    )
+    _refresh_declared_seams(wrong_key, declared, {("uv", tuple(OLD))}, plugin=NAME)
+    assert wrong_key.config["args"] == OLD
+    own = _row(
+        uuid.uuid4(),
+        {"command": "uv", "args": OLD, "_plugin_name": NAME, "_connection_key": "primary"},
+    )
+    _refresh_declared_seams(own, declared, {("uv", tuple(OLD))}, plugin=NAME)
+    assert own.config["args"] == NEW
 
 
 def test_odoo_launches_the_pinned_bridge_alike_in_its_tool_pack_and_setup() -> None:

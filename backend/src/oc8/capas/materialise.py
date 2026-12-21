@@ -283,10 +283,21 @@ async def _earlier_launches(db: AsyncSession, version: m.CapaVersion) -> dict[st
     return found
 
 
+def _owned_by(row: m.McpConnection, *, plugin: str, key: str) -> bool:
+    """Whether `row` is this plugin's connection `key`, by the markers
+    `unbound_connection` and the setup form stamp on it. A connection of
+    another capa, or one an operator made, may share its name; an update
+    must never write onto it."""
+    config = row.config if isinstance(row.config, dict) else {}
+    return config.get("_plugin_name") == plugin and config.get("_connection_key") == key
+
+
 def _refresh_declared_seams(
     existing: m.McpConnection,
     conn: ToolPackConnection,
     shipped_launches: frozenset[Launch] | set[Launch] = frozenset(),
+    *,
+    plugin: str = "",
 ) -> None:
     """Carry a manifest's own declarations onto a connection already installed.
 
@@ -297,8 +308,9 @@ def _refresh_declared_seams(
 
     The launch (`command`, `args`) is the operator's, with one exception: a
     row still started exactly as an earlier version of this capa shipped it
-    (`shipped_launches`) was never chosen by anyone, and takes the new one.
-    A pinned bridge version reaches installed connections that way.
+    (`shipped_launches`) was never chosen by anyone, and takes the new one
+    -- and only when the row is `plugin`'s own (`_owned_by`). A pinned
+    bridge version reaches installed connections that way.
     """
     config = dict(existing.config or {})
     declared = dict(conn.config)
@@ -310,7 +322,9 @@ def _refresh_declared_seams(
     new_launch = _launch_of(declared)
     old_launch = _launch_of(config)
     if (
-        new_launch is not None
+        plugin
+        and _owned_by(existing, plugin=plugin, key=conn.key)
+        and new_launch is not None
         and old_launch is not None
         and old_launch != new_launch
         and old_launch in shipped_launches
@@ -350,7 +364,10 @@ async def _materialise_tool_pack(
         )
         if existing:
             for row in existing:
-                _refresh_declared_seams(row, conn, shipped.get(conn.key, set()))
+                if _owned_by(row, plugin=manifest.name, key=conn.key):
+                    _refresh_declared_seams(
+                        row, conn, shipped.get(conn.key, set()), plugin=manifest.name
+                    )
             continue
         db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
     await db.flush()
