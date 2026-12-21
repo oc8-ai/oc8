@@ -1157,6 +1157,24 @@ async def close_all() -> None:
         await drain_closes()
 
 
+async def close_identity(on_behalf_of: uuid.UUID, connection_id: uuid.UUID | None = None) -> None:
+    """Close every session acting for this person (of one connection, or of
+    all): their login or credential was deleted or revoked, and its secret
+    must not linger in an idle bridge until the idle timeout. A session in a
+    call is retired and closed when the call returns. Any next call of theirs
+    is decided afresh and opens a new session if it is still allowed."""
+    gone: list[tuple[PoolKey, _Live]] = []
+    for key, lane in _lanes_here():
+        if key.identity.on_behalf_of != on_behalf_of:
+            continue
+        if connection_id is not None and key.connection_id != connection_id:
+            continue
+        _LANES.pop(key, None)
+        _CURRENT.pop((key.connection_id, key.identity), None)
+        gone += _detach_idle(key, lane)
+    await _close_now(gone, "login revoked")
+
+
 async def close(connection_id: uuid.UUID) -> None:
     """Close every session of one connection, of every identity: its config
     changed. A session in a call is closed when the call returns. No-op when

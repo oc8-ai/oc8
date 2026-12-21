@@ -382,6 +382,35 @@ async def test_close_of_a_connection_closes_a_busy_session_when_its_call_returns
     assert _FakeSession.closed == 1
 
 
+async def test_close_identity_closes_only_that_persons_sessions() -> None:
+    conn, other = uuid.uuid4(), uuid.uuid4()
+    a, b = _people()
+    await _call(conn, identity=a)
+    await _call(other, identity=a)
+    await _call(conn, identity=b)
+    assert a.on_behalf_of is not None
+    await mcp_pool.close_identity(a.on_behalf_of, conn)
+    assert {k.identity for k in mcp_pool._LANES if k.connection_id == conn} == {b}
+    assert mcp_pool.live_count(other) == 1, "another connection is kept"
+    await mcp_pool.close_identity(a.on_behalf_of)
+    assert mcp_pool.live_count(other) == 0
+    assert mcp_pool.live_count(conn) == 1, "the other person's session is kept"
+    assert _FakeSession.closed == 2
+
+
+async def test_close_identity_closes_a_busy_session_when_its_call_returns() -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    assert a.on_behalf_of is not None
+    slow = asyncio.create_task(_call(conn, identity=a, delay=0.1))
+    await asyncio.sleep(0.01)
+    await mcp_pool.close_identity(a.on_behalf_of)
+    assert _FakeSession.closed == 0, "not under its call"
+    assert await slow == "ok:t"
+    assert mcp_pool.live_count(conn) == 0
+    assert _FakeSession.closed == 1
+
+
 async def test_warm_tools_reads_any_live_session_of_the_connection() -> None:
     conn = uuid.uuid4()
     a, _b = _people()

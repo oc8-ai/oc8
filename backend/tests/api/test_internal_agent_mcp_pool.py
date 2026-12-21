@@ -869,6 +869,58 @@ async def test_an_ended_seat_is_refused_on_the_next_call_although_its_session_is
 
 
 @pytest.mark.asyncio
+async def test_deleting_a_persons_login_closes_their_sessions(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    """Her login's secret does not linger in an idle bridge until the idle
+    timeout: the delete closes every session acting for her."""
+    from oc8.credentials.service import delete_credential
+
+    tenant, agent, conn, anna, own, run_id = await _per_member_world(app_session)
+    await _search(tenant, agent.id, run_id)
+    assert real_pool.live_count(conn.id) == 1
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await delete_credential(db, tenant_id=tenant, credential_id=own.id, force=True)
+
+    assert real_pool.live_count(conn.id) == 0
+    assert _PooledSession.closed == 1
+    assert not any(k.identity.on_behalf_of == anna for k in real_pool._LANES)
+
+
+@pytest.mark.asyncio
+async def test_revoking_a_persons_oauth_sign_in_closes_their_sessions(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    from oc8 import models as m
+    from oc8.connections.revoke import revoke_oauth_connection
+    from tests.connections.helpers import oauth_row
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        anna = await _person(db, tenant, "anna@acme.test")
+        ben = await _person(db, tenant, "ben@acme.test")
+    mine = await oauth_row(app_session, tenant, owner=anna)  # type: ignore[arg-type]
+    conn_id = uuid.uuid4()
+    for person in (anna, ben):
+        await real_pool.call(
+            conn_id,
+            command="x",
+            args=[],
+            env={"GRAPH_ACCESS_TOKEN": f"token-of-{person}"},
+            tool="mail_get",
+            arguments={},
+            identity=real_pool.SessionIdentity(person, uuid.uuid4(), "modify"),
+        )
+    assert real_pool.live_count(conn_id) == 2
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await revoke_oauth_connection(db, await db.get(m.OAuthConnection, mine))
+
+    assert {k.identity.on_behalf_of for k in real_pool._LANES} == {ben}
+
+
+@pytest.mark.asyncio
 async def test_a_rotated_secret_starts_a_new_session_and_closes_the_old(
     app_session: object, real_pool: Any, odoo_plugin: None
 ) -> None:

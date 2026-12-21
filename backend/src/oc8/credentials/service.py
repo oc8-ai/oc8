@@ -411,9 +411,14 @@ async def delete_credential(
 
     await disable_triggers_on_login(db, tenant_id, LoginTarget("credential", credential_id))
     refs = [ref for ref in dict(cred.secret_refs or {}).values() if owns_ref(cred.id, ref)]
+    owner = cred.owner_member_id
     await db.delete(cred)
     await db.flush()
     await delete_unshared_secrets(db, tenant_id=tenant_id, refs=refs)
+    from oc8.connections.revoke import close_sessions_of
+
+    # A person's login: their pooled bridge sessions hold its secret.
+    await close_sessions_of(owner)
 
 
 async def delete_unshared_secrets(db: AsyncSession, *, tenant_id: uuid.UUID, refs: Any) -> None:
