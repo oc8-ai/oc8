@@ -86,6 +86,27 @@ async def choose_for_department(
     await enable_for_department(db, cred, department_id)
 
 
+async def grant_to_agent(db: AsyncSession, cred: m.Credential, agent: m.Agent) -> None:
+    """Grant an organisation login to one agent alone (`credential_agent`).
+    The foreign keys do not hold the two to one tenant, so this does: raises
+    `ValueError("tenant")` for an agent of another tenant and
+    `ValueError("personal")` for a personal login. Granting twice is a no-op."""
+    if cred.tenant_id != agent.tenant_id:
+        raise ValueError("tenant")
+    if cred.owner_member_id is not None:
+        raise ValueError("personal")
+    exists = await db.scalar(
+        select(m.CredentialAgent.id).where(
+            m.CredentialAgent.credential_id == cred.id, m.CredentialAgent.agent_id == agent.id
+        )
+    )
+    if exists is None:
+        db.add(
+            m.CredentialAgent(tenant_id=cred.tenant_id, credential_id=cred.id, agent_id=agent.id)
+        )
+        await db.flush()
+
+
 async def department_ids_by_credential(
     db: AsyncSession, credential_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, list[uuid.UUID]]:

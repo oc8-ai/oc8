@@ -241,6 +241,9 @@ class DiscoveredPluginDTO(CamelModel):
     #: Update click, unlike a deliberate operator disable or a quarantine --
     #: the UI reads this to NOT treat that one reason as archived.
     disabled_reason: str | None = None
+    #: Who installed or enabled it while connecting a system ("Installiert von
+    #: {name} beim Verbinden"), by display name -- null for a usual install.
+    installed_on_connect_by: str | None = None
     permissions: list[str] = []
     #: The subset of `permissions` enabling does not grant: each waits for its
     #: own consent (`POST /capas/{id}/grant`), so an Enable must leave it out.
@@ -529,6 +532,17 @@ async def list_available(
     `{items, totalCount}`.
     """
     installed = {p.name: p for p in (await db.execute(select(m.Capa))).scalars().all()}
+    # Who installed a capa while connecting a system, by display name.
+    connected_by = {
+        capa_id: name
+        for capa_id, name in (
+            await db.execute(
+                select(m.CapaInstallation.capa_id, m.OrgMember.display_name).join(
+                    m.OrgMember, m.OrgMember.id == m.CapaInstallation.installed_on_connect_by
+                )
+            )
+        ).all()
+    }
     discovered = list(discover_plugins())
     out: list[DiscoveredPluginDTO] = []
     for d in discovered:
@@ -563,6 +577,7 @@ async def list_available(
                 database_id=str(row.id) if row is not None else None,
                 installation_status=installation.status if installation is not None else None,
                 disabled_reason=installation.disabled_reason if installation is not None else None,
+                installed_on_connect_by=connected_by.get(row.id) if row is not None else None,
                 permissions=list((d.manifest or {}).get("permissions", [])),
                 deferred_permissions=sorted(
                     set((d.manifest or {}).get("deferred_permissions") or [])
@@ -614,6 +629,7 @@ async def list_available(
                 disabled_reason=(
                     installation.disabled_reason if installation is not None else None
                 ),
+                installed_on_connect_by=connected_by.get(row.id),
                 permissions=list(pv.permissions),
                 deferred_permissions=sorted(deferred_permissions(pv)),
                 capabilities=list(pv.capabilities),
@@ -673,7 +689,7 @@ async def configure_plugin(
     if installation is not None and installation.status != "installed":
         if installation.status != "enabled":
             raise HTTPException(status.HTTP_409_CONFLICT, "plugin must be enabled before setup")
-        return await _apply_plugin_setup(plugin, version, installation, body, db, principal)
+        return await apply_plugin_setup(plugin, version, installation, body, db, principal)
     # Installed before "installing makes it available" and never enabled:
     # setting it up (plugin:manage, like enable) makes it available now. Any
     # failure below rolls the transaction back -- the enable included -- so
@@ -685,7 +701,7 @@ async def configure_plugin(
         granted_permissions=consent_required(version),
     )
     try:
-        return await _apply_plugin_setup(plugin, version, installation, body, db, principal)
+        return await apply_plugin_setup(plugin, version, installation, body, db, principal)
     except BaseException:
         await forget_plugin_runtime(principal.tenant_id, plugin.id)
         raise
@@ -705,19 +721,27 @@ async def _lock_capa(db: AsyncSession, tenant_id: uuid.UUID, capa_id: uuid.UUID)
     ).scalar_one_or_none()
 
 
-async def _apply_plugin_setup(
+async def apply_plugin_setup(
     plugin: m.Capa,
     version: m.CapaVersion,
     installation: m.CapaInstallation,
     body: PluginSetupRequest,
     db: AsyncSession,
     principal: Principal,
+    *,
+    commit: bool = True,
+    share_login: bool = True,
 ) -> PluginSetupResult:
     """Validate and apply the setup form of an enabled plugin (configure_plugin).
 
     Runs with the capa row locked (`configure_plugin` takes the lock before it
     reads the version), so the manifest a new department's row is seeded from
     cannot be replaced by a concurrent tools edit halfway through.
+
+    `commit=False`: only flush, the caller owns the transaction (a connect
+    that may still roll back). `share_login=False`: the chosen login is not
+    enabled for the form's department (or for all); the caller shares it at
+    the scope it chose (`POST /systems/connect`).
     """
     manifest = parse_manifest(version.manifest)
     setup = manifest.setup
@@ -885,6 +909,7 @@ async def _apply_plugin_setup(
             fields=fields,
             values=values,
             credential_plain_keys=frozenset(credential_plain_keys),
+            commit=commit,
         )
 
     connections = (
@@ -1055,7 +1080,7 @@ async def _apply_plugin_setup(
         conn.config = cfg
         conn.connected = False
         conn.health = {}
-    if chosen is not None:
+    if chosen is not None and share_login:
         if target_department_id is not None:
             # The setup names THE department's login: it replaces any other
             # of the type there (never two, which would be ambiguous).
@@ -1064,7 +1089,10 @@ async def _apply_plugin_setup(
             await enable_for_department(db, chosen.credential, None)
     # Built before the commit, which unbinds the tenant the row was read under.
     app_login_dto = oauth_connection_to_dto(app_login) if app_login is not None else None
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return PluginSetupResult(
         connection_id=str(conn.id),
         credential_id=str(chosen.credential.id) if chosen is not None else None,
@@ -1400,6 +1428,7 @@ async def _configure_without_connection(
     fields: dict[str, SetupFieldSpec],
     values: dict[str, str],
     credential_plain_keys: frozenset[str] = frozenset(),
+    commit: bool = True,
 ) -> PluginSetupResult:
     """The other half of configure_plugin: a plugin with `setup` but no `mcp`
     block. There is no connection to adopt, so this only has two jobs -- keep
@@ -1439,7 +1468,10 @@ async def _configure_without_connection(
         except Exception as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return PluginSetupResult(connection_id=None)
 
 

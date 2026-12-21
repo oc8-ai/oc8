@@ -2670,6 +2670,19 @@ class CredentialCheckDTO(CamelModel):
     label: str | None = None
 
 
+class SystemConnectResultDTO(CamelModel):
+    """What `POST /systems/connect` made: the tool, its connection row, the
+    new login, the server's own test of it and whether the system was
+    installed by this connect."""
+
+    tool_key: str
+    connection_id: str | None
+    credential: ConnectionDTO
+    check: CredentialCheckDTO
+    installed_now: bool
+    scope: str
+
+
 class AgentToolAccessDTO(CamelModel):
     """The account one agent uses for one connectable tool."""
 

@@ -873,6 +873,27 @@ class SystemCheckRequest(CamelModel):
     field_values: dict[str, Any]
 
 
+class SystemConnectItem(CamelModel):
+    """One system to connect: its values (tested on the server once more) and
+    who may use the login. The connect window's form, also part of a hire."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    capa: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    field_values: dict[str, Any]
+    scope: Literal["agent", "department", "org"]
+    #: The login's name; the system's label when left out.
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+
+
+class SystemConnectRequest(SystemConnectItem):
+    """`POST /systems/connect`: the agent to bind (needed for scope `agent`),
+    or the department (scope `department` without an agent)."""
+
+    agent_id: uuid.UUID | None = None
+    department_id: uuid.UUID | None = None
+
+
 class DevicePollRequest(CamelModel):
     """Body for `POST /models/chatgpt-subscription/device/poll`.
 

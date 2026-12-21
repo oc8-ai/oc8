@@ -22,22 +22,28 @@ from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1.agent_tool_access import authorized_agent
 from oc8.api.v1.capas import _ICON_CONTENT_TYPES, _read_plugin_icon
-from oc8.api.v1.connections import check_result
+from oc8.api.v1.connections import check_result, credential_dtos
 from oc8.api.v1.credentials import translate_field
+from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import CONNECTION_OWN
 from oc8.authz.scope import HumanActor, scope_for_principal
-from oc8.capas.discovery import DiscoveredPlugin, discover_plugins
+from oc8.capas.discovery import discover_plugins
 from oc8.capas.i18n import translations_for
 from oc8.capas.manifest import CredentialTypeSpec, Manifest, ManifestError, parse_manifest
-from oc8.connections.integrations import (
-    Integration,
-    installed_integrations,
-    integration_from_manifest,
+from oc8.connections.connect import (
+    PreparedSystem,
+    SystemTestFailed,
+    bind_system_login,
+    create_system_login,
+    forget_if_enabled_now,
+    prepare_system,
 )
+from oc8.connections.integrations import Integration, integration_from_manifest
 from oc8.connections.systems import (
     allowed_scopes,
+    connectable_system,
     connected_scope,
     shipped_plugin,
     window_connects,
@@ -46,8 +52,8 @@ from oc8.credentials.errors import CredentialCheckFailed
 from oc8.credentials.registry import CredentialTypeI18n, CredentialTypeNotFound
 from oc8.credentials.service import check_system_values
 from oc8.departments.personal import owned_personal_department
-from oc8.schemas.dto import CredentialCheckDTO, SystemDTO
-from oc8.schemas.requests import SystemCheckRequest
+from oc8.schemas.dto import CredentialCheckDTO, SystemConnectResultDTO, SystemDTO
+from oc8.schemas.requests import SystemCheckRequest, SystemConnectRequest
 
 router = APIRouter()
 
@@ -197,38 +203,6 @@ async def list_systems(
     return await system_entries(request, db, actor, agent=agent, department=department)
 
 
-async def _connectable(
-    db: AsyncSession, name: str
-) -> tuple[DiscoveredPlugin | None, Integration] | None:
-    """The system a name stands for, when the window connects it: a login form,
-    and not disabled or quarantined in this tenant. A shipped system comes with
-    its plugin on disk (it need not be installed); an enabled one an
-    administrator installed that oc8 does not ship comes with `None`, and is
-    checked through the tenant's own registry."""
-    plugin = shipped_plugin(name)
-    if plugin is not None and plugin.manifest is not None:
-        try:
-            integration = integration_from_manifest(parse_manifest(plugin.manifest))
-        except ManifestError:
-            return None
-        if integration is None:
-            return None
-        installation_status = await db.scalar(
-            select(m.CapaInstallation.status)
-            .join(m.Capa, m.Capa.id == m.CapaInstallation.capa_id)
-            .where(m.Capa.name == name)
-            .limit(1)
-        )
-        if not window_connects(integration, shipped=True, installation_status=installation_status):
-            return None
-        return plugin, integration
-    for item in await installed_integrations(db):
-        if item.integration.name == name and item.available:
-            if window_connects(item.integration, shipped=False, installation_status="enabled"):
-                return None, item.integration
-    return None
-
-
 @router.get("/systems/{name}/icon", dependencies=_OWN)
 async def system_icon(name: str) -> Response:
     """The system's manifest-declared icon, read from its folder on disk. 404
@@ -260,7 +234,7 @@ async def check_system(
 ) -> CredentialCheckDTO:
     """Test the values of a system the window can connect, installed or not.
     Stores and installs nothing; takes no stored login."""
-    found = await _connectable(db, body.capa)
+    found = await connectable_system(db, body.capa)
     if found is None or found[1].credential_type is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
     plugin, credential_type = found[0], found[1].credential_type
@@ -277,3 +251,110 @@ async def check_system(
     except CredentialTypeNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available") from exc
     return check_result(None, label)
+
+
+@router.post(
+    "/systems/connect",
+    response_model=SystemConnectResultDTO,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=_OWN,
+)
+async def connect_system(
+    body: SystemConnectRequest, request: Request, db: DbSession, principal: CurrentPrincipal
+) -> SystemConnectResultDTO:
+    """Connect a system in one transaction: install and enable it when oc8
+    ships it and it is missing, set it up on its first connect, create the
+    login at the chosen scope, test it on the server, share it, bind the
+    agent and audit. A refusal or a failed test (422 `connection_test_failed`
+    with the check) leaves nothing behind. Who may do it is decided by the
+    scope alone (`allowed_scopes`), never by `plugin:manage`."""
+    actor = await system_actor(db, principal)
+    agent = await authorized_agent(request, db, actor, body.agent_id) if body.agent_id else None
+    department: m.Department | None = None
+    if agent is not None and agent.department_id is not None:
+        department = await db.get(m.Department, agent.department_id)
+    elif agent is None and body.department_id is not None:
+        department = await _viewable_department(db, actor, body.department_id)
+    unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
+    if body.scope == "department" and department is None:
+        raise HTTPException(unprocessable, {"code": "department_required"})
+    if body.scope == "agent" and agent is None:
+        raise HTTPException(unprocessable, {"code": "agent_required"})
+
+    prepared: PreparedSystem | None = None
+    try:
+        prepared = await prepare_system(
+            request, db, actor, capa=body.capa, scope=body.scope, department=department
+        )
+        login = await create_system_login(db, actor, prepared, item=body, department=department)
+        if agent is not None:
+            await bind_system_login(
+                request, db, actor, prepared, login, agent=agent, scope=body.scope
+            )
+        cred = login.credential
+        await append_event(
+            db,
+            tenant_id=principal.tenant_id,
+            actor_type="operator",
+            actor_id=actor.member.id,
+            category="connection",
+            action="system.connected",
+            resource={
+                "kind": "capa",
+                "capa": prepared.capa.name,
+                "credential_id": str(cred.id),
+                "scope": body.scope,
+                "agent_id": str(agent.id) if agent is not None else None,
+                "department_id": str(department.id) if department is not None else None,
+                "installed_now": prepared.installed_now,
+                "setup_ran": login.setup_ran,
+            },
+            principal=principal,
+        )
+        if prepared.installed_now:
+            await append_event(
+                db,
+                tenant_id=principal.tenant_id,
+                actor_type="operator",
+                actor_id=actor.member.id,
+                category="admin",
+                action="capa.installed_on_connect",
+                resource={
+                    "kind": "capa",
+                    "id": str(prepared.capa.id),
+                    "name": prepared.capa.name,
+                    "version": prepared.version.semver,
+                    "granted_permissions": list(prepared.installation.granted_permissions),
+                },
+                principal=principal,
+            )
+        # Before the commit: the tenant binding is transaction-local.
+        integration = prepared.integration
+        assert integration.credential_type is not None
+        (credential,) = await credential_dtos(
+            db,
+            principal.tenant_id,
+            [cred],
+            actor.member.id,
+            {actor.member.id: actor.member.display_name},
+            {integration.credential_type: integration.name},
+        )
+        out = SystemConnectResultDTO(
+            tool_key=integration.tool_key,
+            connection_id=str(login.connection_id) if login.connection_id else None,
+            credential=credential,
+            check=check_result(None, login.label),
+            installed_now=prepared.installed_now,
+            scope=body.scope,
+        )
+        await db.commit()
+    except SystemTestFailed as exc:
+        await forget_if_enabled_now(principal.tenant_id, prepared)
+        raise HTTPException(
+            unprocessable,
+            {"code": "connection_test_failed", "check": exc.check.model_dump(by_alias=True)},
+        ) from exc
+    except BaseException:
+        await forget_if_enabled_now(principal.tenant_id, prepared)
+        raise
+    return out

@@ -1,0 +1,302 @@
+"""Connect a system in one transaction ("System verbinden", connect-system
+design): make it available, create and test the login, share it at the
+chosen scope and bind the agent.
+
+Used by `POST /systems/connect` and by a hire that connects systems. Every
+step flushes and never commits: the caller commits once, and any refusal or a
+failed final test rolls everything back -- the install included. Only an
+enable's in-process registration outlives a rollback, so a caller that fails
+after `prepare_system` calls `forget_if_enabled_now`.
+
+What it reuses from the routers (`api/v1/capas.py`'s setup, the tool-access
+writer, the login naming) is imported where it is used: the routers import
+this module, and importing it first must not import them.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+
+from fastapi import HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.authz.authority import authority_for_principal
+from oc8.authz.scope import HumanActor
+from oc8.capas.lifecycle import consent_required, enable_plugin, forget_plugin_runtime
+from oc8.capas.manifest import parse_manifest
+from oc8.capas.service import MissingDependencyError, PluginError, install_with_dependencies
+from oc8.connections.integrations import Integration
+from oc8.connections.systems import SystemScope, allowed_scopes, connectable_system
+from oc8.connections.tool_connection import tool_connection
+from oc8.credentials.enablement import choose_for_department, enable_for_department, grant_to_agent
+from oc8.credentials.errors import CredentialCheckFailed
+from oc8.credentials.service import CredentialFieldNotSet, create_credential, test_credential
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.schemas.dto import CredentialCheckDTO
+from oc8.schemas.requests import SetAgentToolAccessRequest, SystemConnectItem
+
+
+@dataclass(frozen=True)
+class PreparedSystem:
+    """A system made available for a connect: installed and enabled."""
+
+    integration: Integration
+    capa: m.Capa
+    version: m.CapaVersion
+    installation: m.CapaInstallation
+    #: Installed or enabled by this request: its setup runs now, and a
+    #: rollback must drop the enable's in-process registration.
+    first_connect: bool
+    installed_now: bool
+
+
+@dataclass(frozen=True)
+class CreatedLogin:
+    """The login a connect created and tested."""
+
+    credential: m.Credential
+    connection_id: uuid.UUID | None
+    #: The validator's label from the final test ("signed in as ...").
+    label: str | None
+    #: The caller's own login (an agent in their personal department).
+    personal: bool
+    #: Whether the capa's setup ran (the first connect of an organisation login).
+    setup_ran: bool = False
+
+
+class SystemTestFailed(Exception):
+    """The server's final test of the new login failed: nothing may stay."""
+
+    def __init__(self, check: CredentialCheckDTO) -> None:
+        super().__init__(check.reason or "connection test failed")
+        self.check = check
+
+
+def personal_scope(scope: SystemScope, department: m.Department | None) -> bool:
+    """`agent` in a personal department: the caller's own login, not a grant."""
+    return (
+        scope == "agent" and department is not None and department.kind == DEPARTMENT_KIND_PERSONAL
+    )
+
+
+async def prepare_system(
+    request: Request,
+    db: AsyncSession,
+    actor: HumanActor,
+    *,
+    capa: str,
+    scope: SystemScope,
+    department: m.Department | None,
+) -> PreparedSystem:
+    """The system `capa`, installed and enabled, once the caller may connect it
+    at `scope` in `department` (403 `scope_not_allowed` with the refusal
+    otherwise, before anything is written; 404 for a system the window does
+    not connect). A capa oc8 ships is installed from disk when missing and
+    enabled when installed only; one it does not ship must already be
+    enabled. An installed capa is never updated."""
+    from oc8.api.v1.capas import _lock_capa
+
+    found = await connectable_system(db, capa)
+    if found is None or found[1].credential_type is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
+    plugin, integration = found
+    assert integration.credential_type is not None
+    authority = await authority_for_principal(request, db, actor.principal)
+    refusal = (
+        await allowed_scopes(
+            db,
+            authority=authority,
+            scope=actor.scope,
+            department=department,
+            credential_type=integration.credential_type,
+        )
+    )[scope]
+    if refusal is not None:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, {"code": "scope_not_allowed", "reason": refusal}
+        )
+
+    tenant_id = actor.principal.tenant_id
+    row = await db.scalar(select(m.Capa).where(m.Capa.name == integration.name))
+    installed_now = False
+    if row is not None:
+        row = await _lock_capa(db, tenant_id, row.id)
+    elif plugin is not None:
+        try:
+            installed = await install_with_dependencies(
+                db, tenant_id=tenant_id, found=plugin, origin="local"
+            )
+        except MissingDependencyError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        except PluginError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        assert installed is not None  # the requested plugin is never in `_seen` on entry
+        row = await db.get(m.Capa, installed.capa_id)
+        installed_now = True
+    if row is None or row.current_version_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
+    version = await db.get(m.CapaVersion, row.current_version_id)
+    assert version is not None
+    installation = await db.scalar(
+        select(m.CapaInstallation).where(m.CapaInstallation.capa_id == row.id)
+    )
+    first_connect = installed_now
+    if installation is None or installation.status == "installed":
+        # Enabled with what its manifest asks for, as installing from disk
+        # does; a deferred permission still waits for its own consent.
+        installation = await enable_plugin(
+            db,
+            tenant_id=tenant_id,
+            capa_id=row.id,
+            granted_permissions=consent_required(version),
+        )
+        first_connect = True
+    if first_connect:
+        installation.installed_on_connect_by = actor.member.id
+        await db.flush()
+    return PreparedSystem(
+        integration=integration,
+        capa=row,
+        version=version,
+        installation=installation,
+        first_connect=first_connect,
+        installed_now=installed_now,
+    )
+
+
+async def create_system_login(
+    db: AsyncSession,
+    actor: HumanActor,
+    prepared: PreparedSystem,
+    *,
+    item: SystemConnectItem,
+    department: m.Department | None,
+    share: bool = True,
+) -> CreatedLogin:
+    """Create the login, test it on the server (`SystemTestFailed` when the
+    test fails), run the capa's setup on its first connect, and -- with
+    `share` -- share the login at the item's scope: for the department, for
+    every department, or (scope `agent`) for nobody yet: `bind_system_login`
+    grants it to the agent."""
+    from oc8.api.v1.capas import PluginSetupRequest, _login_connection, apply_plugin_setup
+    from oc8.api.v1.connections import check_result, free_credential_name
+
+    integration = prepared.integration
+    assert integration.credential_type is not None
+    tenant_id = actor.principal.tenant_id
+    personal = personal_scope(item.scope, department)
+    owner = actor.member.id if personal else None
+    base = item.name or integration.label
+    cred: m.Credential | None = None
+    for _attempt in range(5):
+        name = await free_credential_name(db, tenant_id, owner, base)
+        try:
+            # A savepoint: a name taken by a concurrent request since the
+            # lookup retries with the next suffix.
+            async with db.begin_nested():
+                cred = await create_credential(
+                    db,
+                    tenant_id=tenant_id,
+                    name=name,
+                    credential_type=integration.credential_type,
+                    field_values=item.field_values,
+                    owner_member_id=owner,
+                )
+        except IntegrityError:
+            continue
+        break
+    if cred is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "name already in use")
+    try:
+        label = await test_credential(db, tenant_id=tenant_id, credential_id=cred.id)
+    except (CredentialCheckFailed, CredentialFieldNotSet) as exc:
+        raise SystemTestFailed(check_result(exc)) from exc
+
+    connection_id: uuid.UUID | None = None
+    setup_ran = False
+    if prepared.first_connect and not personal:
+        manifest = parse_manifest(prepared.version.manifest)
+        found = _login_connection(manifest, manifest.setup) if manifest.setup else None
+        if found is not None and manifest.setup is not None and manifest.setup.mcp is not None:
+            values = {found[0].key: str(cred.id)}
+            if manifest.setup.mcp.department_field:
+                values[manifest.setup.mcp.department_field] = ""
+            result = await apply_plugin_setup(
+                prepared.capa,
+                prepared.version,
+                prepared.installation,
+                PluginSetupRequest(values=values),
+                db,
+                actor.principal,
+                commit=False,
+                share_login=False,
+            )
+            setup_ran = True
+            if result.connection_id is not None:
+                connection_id = uuid.UUID(result.connection_id)
+
+    if share:
+        if item.scope == "department":
+            assert department is not None
+            await choose_for_department(db, cred, department.id)
+        elif item.scope == "org":
+            await enable_for_department(db, cred, None)
+
+    if connection_id is None:
+        conn = await tool_connection(
+            db, name=integration.tool_key, department_id=None, connected_only=False
+        )
+        connection_id = conn.id if conn is not None else None
+    return CreatedLogin(
+        credential=cred,
+        connection_id=connection_id,
+        label=label,
+        personal=personal,
+        setup_ran=setup_ran,
+    )
+
+
+async def bind_system_login(
+    request: Request,
+    db: AsyncSession,
+    actor: HumanActor,
+    prepared: PreparedSystem,
+    login: CreatedLogin,
+    *,
+    agent: m.Agent,
+    scope: SystemScope,
+) -> None:
+    """Bind `agent` to the new login: an organisation login for scope `agent`
+    is granted to it alone first, then the agent's access is fixed to the
+    login (`PUT /agents/{id}/tool-access/{key}` semantics -- the run's default
+    resolver does not read the grant). The caller authorized the agent."""
+    from oc8.api.v1.agent_tool_access import save_tool_access
+
+    cred = login.credential
+    if scope == "agent" and not login.personal:
+        try:
+            await grant_to_agent(db, cred, agent)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found") from exc
+    await save_tool_access(
+        request,
+        db,
+        actor,
+        agent,
+        prepared.integration,
+        SetAgentToolAccessRequest(
+            mode="fixed", credential_id=cred.id, confirm_share=login.personal
+        ),
+    )
+
+
+async def forget_if_enabled_now(tenant_id: uuid.UUID, prepared: PreparedSystem | None) -> None:
+    """Undo the in-process registration of an enable this request made, for a
+    connect whose transaction rolls back. Nothing for a system that was
+    enabled before."""
+    if prepared is not None and prepared.first_connect:
+        await forget_plugin_runtime(tenant_id, prepared.capa.id)

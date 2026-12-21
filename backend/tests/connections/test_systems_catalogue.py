@@ -14,7 +14,6 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.authz.permissions import SEAT_VIEWER
 from oc8.capas.manifest import ManifestError, parse_manifest
-from oc8.credentials.errors import CredentialCheckFailed
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, credential_row, headers, install, member
 
@@ -26,30 +25,6 @@ ODOO = {
     "username": "anna",
     "password": "s3cret",
 }
-
-
-@pytest.fixture
-def system_validator(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
-    """Replace the live login check of a type, whoever owns it: a wrong password
-    is an auth error."""
-    seen: list[dict[str, str]] = []
-
-    async def validate(values: dict[str, str]) -> str:
-        seen.append(values)
-        if values.get("password") != "s3cret":
-            raise CredentialCheckFailed("Access Denied: wrong login/password")
-        return "Anna"
-
-    async def load(db: Any, *, tenant_id: Any, credential_type: str, cred_type: Any) -> Any:
-        return validate
-
-    async def load_owner(owner: Any, cred_type: Any) -> Any:
-        return validate
-
-    monkeypatch.setattr("oc8.credentials.service._load_validator", load)
-    monkeypatch.setattr("oc8.credentials.service._load_owner_validator", load_owner)
-    monkeypatch.setattr("oc8.net.outbound.resolve_ips", lambda host: ["93.184.216.34"])
-    return seen
 
 
 async def _department(
@@ -368,7 +343,7 @@ async def test_check_follows_an_enabled_system_oc8_does_not_ship(
     admin = headers(tenant, "admin@acme.test", "org_admin")
     async with api() as c:
         await install(c, admin, "odoo_mcp")
-        monkeypatch.setattr("oc8.api.v1.systems.shipped_plugin", lambda name: None)
+        monkeypatch.setattr("oc8.connections.systems.shipped_plugin", lambda name: None)
         ok = await c.post(
             "/api/v1/systems/check", json={"capa": "odoo_mcp", "fieldValues": ODOO}, headers=admin
         )

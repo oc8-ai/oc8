@@ -21,8 +21,13 @@ from oc8.authz.permissions import DEPARTMENT, INTEGRATION, MANAGE, SECRET, perm
 from oc8.authz.scope import DepartmentScope
 from oc8.capas.discovery import DiscoveredPlugin, find_plugin
 from oc8.capas.loader import TRUSTED
+from oc8.capas.manifest import ManifestError, parse_manifest
 from oc8.connections.access import department_targets
-from oc8.connections.integrations import Integration
+from oc8.connections.integrations import (
+    Integration,
+    installed_integrations,
+    integration_from_manifest,
+)
 from oc8.credentials.enablement import enabled_credentials
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
@@ -69,6 +74,38 @@ def window_connects(
     if installation_status == "enabled":
         return True
     return shipped and installation_status in (None, "installed")
+
+
+async def connectable_system(
+    db: AsyncSession, name: str
+) -> tuple[DiscoveredPlugin | None, Integration] | None:
+    """The system a name stands for, when the window connects it: a login form,
+    and not disabled or quarantined in this tenant. A shipped system comes with
+    its plugin on disk (it need not be installed); an enabled one an
+    administrator installed that oc8 does not ship comes with `None`, and is
+    checked through the tenant's own registry."""
+    plugin = shipped_plugin(name)
+    if plugin is not None and plugin.manifest is not None:
+        try:
+            integration = integration_from_manifest(parse_manifest(plugin.manifest))
+        except ManifestError:
+            return None
+        if integration is None:
+            return None
+        installation_status = await db.scalar(
+            select(m.CapaInstallation.status)
+            .join(m.Capa, m.Capa.id == m.CapaInstallation.capa_id)
+            .where(m.Capa.name == name)
+            .limit(1)
+        )
+        if not window_connects(integration, shipped=True, installation_status=installation_status):
+            return None
+        return plugin, integration
+    for item in await installed_integrations(db):
+        if item.integration.name == name and item.available:
+            if window_connects(item.integration, shipped=False, installation_status="enabled"):
+                return None, item.integration
+    return None
 
 
 async def allowed_scopes(
