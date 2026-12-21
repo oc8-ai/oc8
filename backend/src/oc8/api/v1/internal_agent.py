@@ -521,13 +521,86 @@ def _skill_assignments_mark() -> Any:
     )
 
 
+def _owner_confirmations_mark() -> Any:
+    """A fingerprint of what an owner's confirmation of the agent of the row
+    it is selected with is read from (`confirmation.owner_confirmations`):
+    its fixed tool bindings (who set them, the login or connection and that
+    target's owner, the stored split) and its triggers (who created them,
+    the stored split). Which skills an agent of a department with an owner
+    runs (`held_skill_entries`) follows from these, the owner and
+    `agent.confirmed_skills`; any of them changing changes the mark."""
+    ata, trigger = m.AgentToolAccess, m.Trigger
+    credential_owner = (
+        select(m.Credential.owner_member_id)
+        .where(m.Credential.id == ata.credential_id)
+        .correlate(ata)
+        .scalar_subquery()
+    )
+    oauth_owner = (
+        select(m.OAuthConnection.owner_member_id)
+        .where(m.OAuthConnection.id == ata.oauth_connection_id)
+        .correlate(ata)
+        .scalar_subquery()
+    )
+    binding = func.concat_ws(
+        "|",
+        ata.id,
+        ata.mode,
+        ata.set_by_member_id,
+        ata.credential_id,
+        ata.oauth_connection_id,
+        credential_owner,
+        oauth_owner,
+        cast(ata.binding_split, Text),
+    )
+    bindings = (
+        select(
+            func.coalesce(
+                func.string_agg(binding, aggregate_order_by(literal_column("','"), ata.id)), ""
+            )
+        )
+        .where(ata.tenant_id == m.Agent.tenant_id, ata.agent_id == m.Agent.id)
+        .correlate(m.Agent)
+        .scalar_subquery()
+    )
+    entry = func.concat_ws(
+        "|", trigger.id, trigger.created_by_member_id, cast(trigger.access_split, Text)
+    )
+    triggers = (
+        select(
+            func.coalesce(
+                func.string_agg(entry, aggregate_order_by(literal_column("','"), trigger.id)), ""
+            )
+        )
+        .where(trigger.tenant_id == m.Agent.tenant_id, trigger.agent_id == m.Agent.id)
+        .correlate(m.Agent)
+        .scalar_subquery()
+    )
+    return func.md5(func.concat_ws("#", bindings, triggers))
+
+
+def _skills_mark(
+    agent: m.Agent, dept: m.Department | None, assignments: str, confirmations: str
+) -> str:
+    """Everything the agent's skills are loaded from (`load_assigned_skills`)
+    that a gate depends on: the assignments reaching it, the department's
+    owner, the owner's confirmations and the set the owner last confirmed.
+    A batch reloads its skills when this changes (`_ToolsBatch.skills`)."""
+    confirmed = json.dumps(agent.confirmed_skills, sort_keys=True, default=str)
+    owner = dept.owner_member_id if dept is not None else None
+    return "|".join(
+        [assignments, confirmations, str(owner), hashlib.md5(confirmed.encode()).hexdigest()]
+    )
+
+
 async def _live_state(
     db: DbSession, run: m.AgentRun
 ) -> tuple[m.Agent, m.Department | None, m.McpConnection | None, str]:
     """What the gates judge one /tool(s) call by, read afresh for every call:
     the agent, its department (and so the frame, the tenant's ceiling), the
-    bound connection, and the mark of the agent's skill assignments
-    (`_skill_assignments_mark`) its batch's skills are checked against.
+    bound connection, and the mark of everything the agent's skills are
+    loaded from (`_skills_mark`: its assignments, its department's owner and
+    the owner's confirmations) its batch's skills are checked against.
 
     Read past the session's identity map (`populate_existing`), so a
     ceiling tightened, an agent moved or a connection changed by another
@@ -537,7 +610,7 @@ async def _live_state(
     (`_load`), so the batch resolves it once (`_tools_batch`)."""
     row = (
         await db.execute(
-            select(m.Agent, m.Department, _skill_assignments_mark())
+            select(m.Agent, m.Department, _skill_assignments_mark(), _owner_confirmations_mark())
             .outerjoin(m.Department, m.Department.id == m.Agent.department_id)
             .where(m.Agent.id == run.agent_id)
             .execution_options(populate_existing=True)
@@ -545,7 +618,7 @@ async def _live_state(
     ).first()
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
-    agent, dept, skills_mark = row
+    agent, dept, assignments, confirmations = row
     from oc8.connections.tool_connection import (
         connection_for_context,
         unconsolidated_connection,
@@ -558,7 +631,7 @@ async def _live_state(
     elif dept is not None:
         # The executor's own fallback, as in `_load`.
         conn = await unconsolidated_connection(db, department_id=dept.id, fresh=True)
-    return agent, dept, conn, str(skills_mark)
+    return agent, dept, conn, _skills_mark(agent, dept, str(assignments), str(confirmations))
 
 
 def _mcp_params(conn: m.McpConnection) -> dict[str, Any]:
@@ -3363,8 +3436,9 @@ class _ToolsBatch:
     pinned: Mapping[str, Any]
     assigned_skills: list[LoadedSkill]
     #: What the skills were loaded for: the agent's department (assignments
-    #: reach an agent through it) and the mark of its assignments
-    #: (`_skill_assignments_mark`), read live with every call.
+    #: reach an agent through it) and the mark of its assignments, its
+    #: department's owner and that owner's confirmations (`_skills_mark`),
+    #: read live with every call.
     skills_key: tuple[uuid.UUID | None, str]
     _editions: dict[tuple[Any, ...], EditionOffer] = field(default_factory=dict)
     _guardrails: dict[tuple[Any, ...], GuardrailContext] = field(default_factory=dict)
@@ -3377,9 +3451,10 @@ class _ToolsBatch:
 
     async def skills(self, db: DbSession, agent: m.Agent, mark: str) -> list[LoadedSkill]:
         """The agent's assigned skills, loaded again when the agent moved to
-        another department or an assignment reaching it changed during the
-        batch (`mark`, from `_live_state`): a skill unassigned mid-batch is
-        not callable on the next call."""
+        another department, or an assignment reaching it or an owner's
+        confirmation holding them changed during the batch (`mark`, from
+        `_live_state`): a skill unassigned or no longer confirmed mid-batch
+        is not callable on the next call."""
         key = (agent.department_id, mark)
         if key != self.skills_key:
             self.assigned_skills = await load_assigned_skills(

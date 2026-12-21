@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x03\x00\x00\x00\x02\x08\x02\x00\x00\x00"
 
@@ -779,6 +779,69 @@ async def test_a_skill_unassigned_mid_batch_is_not_callable_on_the_next_call(
     if unassigned:
         # No skill any more: not activated, and handled like any other name
         # the run's system may know, as a new request would handle it.
+        assert active == []
+        assert called == ["search_records", skill_tool]
+    else:
+        assert body["results"][1]["status"] == "ok", body
+        assert len(active) == 1
+        assert called == ["search_records"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("withdrawn", [False, True], ids=["kept", "withdrawn"])
+async def test_a_skill_confirmation_withdrawn_mid_batch_is_not_callable_on_the_next_call(
+    withdrawn: bool, app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent of a department with an owner runs only the skills the owner
+    confirmed (`held_skill_entries`). The confirmation withdrawn while the
+    batch runs leaves the assignment in place, so the assignments' mark
+    stays the same: the next call must still not reach the skill."""
+    from oc8 import models as m
+    from oc8.api.v1 import internal_agent
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id, dept_id = await _seed(db, tenant)
+        dept = await db.get(m.Department, dept_id)
+        dept.kind = "personal"
+        dept.owner_member_id = uuid.uuid4()
+        dept.frame = {**dept.frame, "closed": True}
+        skill_tool = await _assign_skill(db, tenant, agent_id)
+        [assignment] = (
+            await db.execute(
+                select(m.SkillAssignment).where(m.SkillAssignment.agent_id == agent_id)
+            )
+        ).scalars()
+        agent = await db.get(m.Agent, agent_id)
+        agent.confirmed_skills = {
+            str(assignment.id): [str(assignment.skill_version_id), None, "Quote check", ""]
+        }
+
+    called: list[str] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        called.append(tool)
+        if withdrawn and len(called) == 1:
+            async with app_session(tenant) as other:  # type: ignore[operator]
+                await other.execute(text("SET LOCAL lock_timeout = '5s'"))
+                await other.execute(
+                    update(m.Agent).where(m.Agent.id == agent_id).values(confirmed_skills={})
+                )
+        return f"ok:{tool}"
+
+    monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
+
+    body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [_read("c1", "crm.lead"), {"id": "c2", "name": skill_tool, "arguments": {}}],
+    )
+    assert body["results"][0]["status"] == "ok", body
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        run = await db.get(m.AgentRun, run_id)
+        active = run.context.get("active_skill_ids", [])
+    if withdrawn:
         assert active == []
         assert called == ["search_records", skill_tool]
     else:
