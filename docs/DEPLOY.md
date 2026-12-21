@@ -1150,6 +1150,27 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.83.0:** a pinned, preinstalled Odoo bridge.
+  **No migration**, no new environment variables. What changes:
+  - The backend image now preinstalls `mcp-server-odoo` 0.9.0 under
+    `/opt/uv-tools` (`UV_TOOL_DIR`, which is now forwarded to MCP
+    subprocesses). The `odoo_mcp` capa (1.12.2) launches
+    `uv tool run mcp-server-odoo==0.9.0`. In the image, that starts the
+    preinstalled bridge without asking PyPI. Before, each spawn resolved the
+    unpinned package (0.4 s with a warm cache, 2 to 4 s after a container
+    recreate). Outside the image, the first spawn fetches 0.9.0 once.
+    Its dependencies are frozen at build time to what PyPI had on
+    2026-12-21 (`ODOO_MCP_DEPS_AS_OF` in Dockerfile.backend), and the `uv`
+    image is pinned to 0.5.31.
+  - `/opt/uv-tools` belongs to root. If the backend and worker run as
+    another user (a `securityContext.runAsUser`, a rootless runtime with a
+    remapped uid), that user needs read and execute access to
+    `/opt/uv-tools`. Without it the Odoo bridge cannot start.
+  - **Refresh the capas tree** and click **Update** on Odoo under Capas.
+    The update moves every Odoo connection that is still on the launch an
+    earlier version shipped to the pinned one. A launch you set by hand is
+    kept. Without the update, existing connections keep the unpinned launch.
+  The Helm chart goes to 0.32.0 (values unchanged), `appVersion` 0.83.0.
 - **Upgrading to 0.82.0:** faster MCP tool calls. **No migration**. Six
   optional settings, see *MCP sessions*: `OC8_MCP_SESSIONS_PER_LOGIN` (5),
   `OC8_MCP_SESSION_IDLE_S` (300), `OC8_MCP_SESSIONS_MAX` (64),
