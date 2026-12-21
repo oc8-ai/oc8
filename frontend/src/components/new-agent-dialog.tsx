@@ -56,7 +56,6 @@ import {
   useAgentTemplates,
   useCreateAgent,
   useCreateAgentTrigger,
-  useCreateMcpLogin,
   useDepartments,
   useDepartmentTools,
   useHirePersonalTemplate,
@@ -478,7 +477,10 @@ export function NewAgentDialog({
   // the same "select or create new" control the Capa setup form uses, not
   // a stacked modal, and no free-text scopes field (live user feedback:
   // asking for raw tool-call names "das bekommt doch kein mitarbeiter hin").
-  const createLogin = useCreateMcpLogin();
+  // That form saves an organisation login (`POST /credentials`, secret:manage)
+  // which serves no department yet, so binding it needs integration:manage:
+  // offered to who holds both. Anyone else connects in the connect dialog.
+  const mayCreateOrgLogin = may("secret:manage") && may("integration:manage");
 
   // The rules step: before the agent exists, the department is the context
   // of every catalog, check and interpret call. Each check result is paired
@@ -666,29 +668,37 @@ export function NewAgentDialog({
       if (!tools.includes(toolKey)) continue;
       const credentialType = connections.find((c) => c.name === toolKey)?.credentialType;
       if (!credentialType) continue;
+      const own = credentialOwner[toolKey] === "me";
       try {
-        if (credentialOwner[toolKey] === "me") {
-          await api.put(
-            `/agents/${encodeURIComponent(agentId)}/tool-access/${encodeURIComponent(toolKey)}`,
-            { mode: "fixed", credentialId: picked, confirmShare: true },
-          );
-          continue;
-        }
-        await createLogin.mutateAsync({
-          name: toolKey,
-          credentialType,
-          credentialId: picked,
-          scopes: [],
-          agentId,
-        });
+        // The agent's own access route for either owner: it asks for the
+        // right to change this agent (what hiring it needs), and for an
+        // organisation login that the department offers it or that an
+        // administrator binds it. `POST /mcp/logins` writes the same row
+        // but wants integration:manage from every hirer.
+        await api.put(
+          `/agents/${encodeURIComponent(agentId)}/tool-access/${encodeURIComponent(toolKey)}`,
+          own
+            ? { mode: "fixed", credentialId: picked, confirmShare: true }
+            : { mode: "fixed", credentialId: picked },
+        );
       } catch (err) {
+        const refused = err instanceof ApiError && err.status === 403;
         toast.error(
           t(
             "Agent hired, but its login could not be set",
             "Agent eingestellt, aber sein Zugang konnte nicht gesetzt werden",
           ),
           {
-            description: `${toolKey}: ${err instanceof Error ? err.message : String(err)}`,
+            description: `${toolKey}: ${
+              refused && !own
+                ? t(
+                    "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login.",
+                    "Dieser Organisationszugang ist für diese Abteilung nicht freigegeben. Eine Administratorin oder ein Administrator kann ihn unter Verbindungen freigeben; bis dahin nutzt der Agent den Zugang der Abteilung.",
+                  )
+                : err instanceof Error
+                  ? err.message
+                  : String(err)
+            }`,
           },
         );
       }
@@ -1651,7 +1661,9 @@ export function NewAgentDialog({
                             ) : (
                               <LoginSelect
                                 onConnectNew={
-                                  isPersonalDept ? undefined : () => setCreatingLoginFor(i.id)
+                                  isPersonalDept || !mayCreateOrgLogin
+                                    ? undefined
+                                    : () => setCreatingLoginFor(i.id)
                                 }
                                 service={{
                                   integration: conn?.pluginName ?? null,

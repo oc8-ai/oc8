@@ -68,6 +68,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false }),
   useCreateAgentTrigger: () => ({ mutateAsync: createTriggerMock }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
+  useKnownAssistant: () => ({ data: undefined }),
 }));
 
 const setNarrowingMock = vi.fn().mockResolvedValue({});
@@ -83,7 +84,8 @@ vi.mock("@/lib/agent-versions", async (importOriginal) => {
 });
 
 // An administrator: sees every organisation login in the login dropdown.
-vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
+const { denied } = vi.hoisted(() => ({ denied: new Set<string>() }));
+vi.mock("@/lib/governance-hooks", () => ({ useMay: () => (p: string) => !denied.has(p) }));
 const { myConnectionsMock, apiPutMock } = vi.hoisted(() => ({
   myConnectionsMock: vi.fn().mockReturnValue({ data: [] }),
   apiPutMock: vi.fn().mockResolvedValue({}),
@@ -245,7 +247,11 @@ describe("NewAgentDialog: inline credential picker", () => {
       },
     });
     // The login is fixed first, so the grant finds it.
-    expect(createLoginMock.mock.invocationCallOrder[0]).toBeLessThan(
+    const bind = apiPutMock.mock.calls.findIndex((c) =>
+      String(c[0]).startsWith("/agents/new-agent-id/tool-access/"),
+    );
+    expect(bind).toBeGreaterThanOrEqual(0);
+    expect(apiPutMock.mock.invocationCallOrder[bind]).toBeLessThan(
       setNarrowingMock.mock.invocationCallOrder[0],
     );
     // Both are part of the hire, so published with it: a new agent starts
@@ -329,20 +335,79 @@ describe("NewAgentDialog: inline credential picker", () => {
       modify: true,
       connection_id: null,
     });
+    // Bound through the agent's own access route (the right to change the
+    // agent), not `POST /mcp/logins`, which wants integration:manage too.
     await waitFor(() =>
-      expect(createLoginMock).toHaveBeenCalledWith({
-        name: "Odoo",
-        credentialType: "odoo_login",
+      expect(apiPutMock).toHaveBeenCalledWith("/agents/new-agent-id/tool-access/Odoo", {
+        mode: "fixed",
         credentialId: "cred-1",
-        scopes: [],
-        agentId: "new-agent-id",
       }),
     );
+    expect(createLoginMock).not.toHaveBeenCalled();
     // The pinned login is part of the hire too: published after it (E2E N9).
     await waitFor(() => expect(publishHireMock).toHaveBeenCalled());
-    expect(createLoginMock.mock.invocationCallOrder[0]).toBeLessThan(
+    const bindCall = apiPutMock.mock.calls.findIndex(
+      (c) => c[0] === "/agents/new-agent-id/tool-access/Odoo",
+    );
+    expect(apiPutMock.mock.invocationCallOrder[bindCall]).toBeLessThan(
       publishHireMock.mock.invocationCallOrder[0],
     );
+  });
+
+  it("a member without secret:manage is not offered inline organisation login creation", async () => {
+    denied.add("secret:manage");
+    try {
+      connectionsMock.mockReturnValue({
+        data: [{ ...connections[0], credentialType: "odoo_login" }],
+      });
+      credentialsMock.mockReturnValue({ data: [] });
+      renderDialog();
+      await screen.findByText("Hire a new agent");
+      fillIdentityAndGoToTools();
+      fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      const trigger = screen.getByRole("combobox", { name: /Login for/i });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      // The inline form saves through POST /credentials (secret:manage).
+      expect(screen.queryByRole("option", { name: /Connect a new one/ })).toBeNull();
+    } finally {
+      denied.clear();
+    }
+  });
+
+  it("says why a picked organisation login could not be bound", async () => {
+    connectionsMock.mockReturnValue({
+      data: [{ ...connections[0], credentialType: "odoo_login" }],
+    });
+    credentialsMock.mockReturnValue({
+      data: [{ id: "cred-1", name: "oc8-local", credentialType: "odoo_login" }],
+    });
+    const { ApiError } = await import("@/lib/api");
+    apiPutMock.mockImplementation(async (path: string) => {
+      if (path.includes("/tool-access/")) throw new ApiError("forbidden", 403, {});
+      return {};
+    });
+    const { toast } = await import("sonner");
+    try {
+      renderDialog();
+      await screen.findByText("Hire a new agent");
+      fillIdentityAndGoToTools();
+      fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      pickLogin(/oc8-local/);
+      fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      const [, opts] = (toast.error as ReturnType<typeof vi.fn>).mock.calls.at(-1)!;
+      expect((opts as { description: string }).description).toMatch(
+        /not enabled for this department/,
+      );
+    } finally {
+      apiPutMock.mockReset();
+      apiPutMock.mockResolvedValue({});
+    }
   });
 
   it("publishes nothing on a hire that awaits its approval (review of round 6)", async () => {
@@ -368,7 +433,12 @@ describe("NewAgentDialog: inline credential picker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
-    await waitFor(() => expect(createLoginMock).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(apiPutMock).toHaveBeenCalledWith(
+        "/agents/new-agent-id/tool-access/Odoo",
+        expect.anything(),
+      ),
+    );
     await new Promise((resolve) => setTimeout(resolve, 50)); // the rest of finish()
     expect(publishHireMock).not.toHaveBeenCalled();
   });
@@ -432,12 +502,9 @@ describe("NewAgentDialog: inline credential picker", () => {
     const body = createAgentMock.mock.calls[0][0];
     expect(body.narrowing.tools.Odoo.connection_id).toBeNull();
     await waitFor(() =>
-      expect(createLoginMock).toHaveBeenCalledWith({
-        name: "Odoo",
-        credentialType: "odoo_login",
+      expect(apiPutMock).toHaveBeenCalledWith("/agents/new-agent-id/tool-access/Odoo", {
+        mode: "fixed",
         credentialId: "new-cred-1",
-        scopes: [],
-        agentId: "new-agent-id",
       }),
     );
   });

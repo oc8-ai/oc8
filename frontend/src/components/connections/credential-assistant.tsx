@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
+  type Connection,
   type CredentialCheck,
   type Integration,
   type Owner,
@@ -37,7 +38,8 @@ type AssistantProps = {
   integration: Integration;
   owner: Owner;
   editCredentialId?: string;
-  onDone: () => void;
+  /** Saved; a new login is handed over, so the caller can choose it. */
+  onDone: (created?: Connection) => void;
 };
 
 /** Editing waits for the login's stored values, so the form never starts
@@ -149,16 +151,17 @@ function CredentialForm({
     if (emptyRequired.length > 0 || noScheme.length > 0) return;
     setRefused([]);
     try {
+      let created: Connection | undefined;
       if (editCredentialId) await update.mutateAsync({ id: editCredentialId, fieldValues: values });
       else
-        await create.mutateAsync({
+        created = await create.mutateAsync({
           integration: integration.name,
           owner,
           fieldValues: values,
           ...(name.trim() ? { name: name.trim() } : {}),
         });
       toast.success(t(`${integration.label} saved.`, `${integration.label} gespeichert.`));
-      onDone();
+      onDone(created);
     } catch (err) {
       const missing = incompleteFields(err);
       if (missing) {

@@ -1,6 +1,8 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { ConnectDialog } from "@/components/connections/connect-dialog";
+import { type Connection, useSetCredentialDepartments } from "@/lib/connections";
+import { useMay } from "@/lib/governance-hooks";
 import {
   Select,
   SelectContent,
@@ -66,12 +68,45 @@ export function LoginSelect({
 }) {
   const t = useT();
   const options = useLoginOptions(service, { departmentId, personal, organisationOnly });
+  const may = useMay();
   const [connecting, setConnecting] = useState(false);
+  // The login just connected here: chosen at once, even before the lists
+  // know it -- or when they leave it out because its first test failed.
+  const [created, setCreated] = useState<Connection | null>(null);
+  const setDepartments = useSetCredentialDepartments();
   const own = options.filter((o) => o.owner === "me");
   const shared = options.filter((o) => o.owner === "organisation");
+  const createdOwner: LoginOwner | undefined =
+    created?.owner === "me" ? "me" : created ? "organisation" : undefined;
   const chosen =
     options.find((o) => o.id === value) ??
+    (created && created.id === value
+      ? { id: value, label: created.accountLabel, owner: createdOwner }
+      : undefined) ??
     (value && fallback ? { id: value, label: fallback.label, owner: fallback.owner } : undefined);
+  const createdFailed = !!created && created.id === value && created.status === "failed";
+  // A new organisation login needs integration:manage (the connect dialog
+  // makes a personal one otherwise, which an organisation-only hire cannot use).
+  const mayConnect = !!onConnectNew || !organisationOnly || may("integration:manage");
+
+  const connected = async (c: Connection) => {
+    setCreated(c);
+    const owner: LoginOwner = c.owner === "me" ? "me" : "organisation";
+    if (owner === "organisation" && departmentId) {
+      // A new organisation login serves no department yet: enable it for the
+      // one this hire goes to, so the agent may use it there.
+      try {
+        await setDepartments.mutateAsync({
+          id: c.id,
+          departmentIds: [departmentId],
+          allDepartments: false,
+        });
+      } catch {
+        // Still chosen: an administrator's binding does not need it.
+      }
+    }
+    onChange(c.id, owner);
+  };
 
   return (
     <>
@@ -150,7 +185,7 @@ export function LoginSelect({
               </SelectItem>
             </>
           )}
-          {(service.integration || onConnectNew) && (
+          {(service.integration || onConnectNew) && mayConnect && (
             <>
               {options.length > 0 && <SelectSeparator />}
               <SelectItem value={NEW}>
@@ -162,9 +197,27 @@ export function LoginSelect({
           )}
         </SelectContent>
       </Select>
-      {options.length === 0 && (
+      {createdFailed && (
+        <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+          {t(
+            "The first test of this login failed. You can still choose it; check its values under Connections.",
+            "Der erste Test dieses Zugangs ist fehlgeschlagen. Du kannst ihn trotzdem wählen; prüf seine Werte unter Verbindungen.",
+          )}
+        </p>
+      )}
+      {options.length === 0 &&
+        !chosen &&
+        (mayConnect ? (
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            {t("No login yet — connect one.", "Noch kein Zugang — verbinde einen.")}
+          </p>
+        ) : null)}
+      {!mayConnect && (
         <p className="mt-1 text-[11px] text-muted-foreground">
-          {t("No login yet — connect one.", "Noch kein Zugang — verbinde einen.")}
+          {t(
+            "Only an administrator can connect a new organisation login. Ask one to connect it and enable it for this department.",
+            "Nur eine Administratorin oder ein Administrator kann einen neuen Organisationszugang verbinden. Bitte sie, ihn zu verbinden und für diese Abteilung freizugeben.",
+          )}
         </p>
       )}
       {service.integration && !onConnectNew && (
@@ -173,6 +226,7 @@ export function LoginSelect({
           open={connecting}
           onOpenChange={setConnecting}
           defaultOwner={organisationOnly ? "organisation" : "me"}
+          onConnected={(c) => void connected(c)}
         />
       )}
     </>
