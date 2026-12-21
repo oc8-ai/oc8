@@ -850,3 +850,186 @@ async def test_reads_overlap_on_a_model_that_declares_no_parallel_calls(
     assert _SlowBridge.first_start is not None and _SlowBridge.last_end is not None
     span = _SlowBridge.last_end - _SlowBridge.first_start
     assert span < 0.45, f"three 0.2 s reads took {span:.2f}s, not 0.6 s one after another"
+
+
+# ------------------------------- leading reads on a consolidated tenant's routes
+
+
+async def _seed_consolidated_run(db: Any, tenant: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+    """The consolidated shape: odoo and crm are shared rows (no department),
+    the run names no `mcp_connection_id` -- so it has no primary connection
+    -- and reaches both through its pinned `mcp_connection_ids` and its
+    `tool_routes` only. Returns (agent, run) ids."""
+    from oc8 import models as m
+
+    on = {"enabled": True, "read": True, "modify": True}
+    dept = m.Department(
+        tenant_id=tenant, name="Sales", frame={"tools": {"odoo": on, "crm": dict(on)}}
+    )
+    db.add(dept)
+    await db.flush()
+    agent = m.Agent(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Nora",
+        status="running",
+        narrowing={},
+        definition={},
+        presentation={},
+    )
+    db.add(agent)
+    await db.flush()
+    odoo = m.McpConnection(
+        tenant_id=tenant,
+        department_id=None,
+        name="odoo",
+        transport="stdio",
+        server_url="stdio://odoo",
+        connected=True,
+        config={"command": "x", "args": []},
+        scopes={"read": ["search_records"], "write": ["create_record"]},
+    )
+    crm = m.McpConnection(
+        tenant_id=tenant,
+        department_id=None,
+        name="crm",
+        transport="stdio",
+        server_url="stdio://crm",
+        connected=True,
+        config={"command": "y", "args": []},
+        scopes={"read": ["find_contacts"], "write": []},
+    )
+    task = m.Task(
+        tenant_id=tenant,
+        department_id=dept.id,
+        assigned_agent_id=agent.id,
+        title="Quote",
+        state="in_progress",
+    )
+    db.add_all([odoo, crm, task])
+    await db.flush()
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=task.id,
+        state="running",
+        context={
+            "task": "x",
+            "mcp_connection_ids": [str(odoo.id), str(crm.id)],
+            "tool_routes": {
+                "search_records": ["odoo", "search_records"],
+                "find_contacts": ["crm", "find_contacts"],
+            },
+            "tool_file_arguments": {},
+            "tool_file_connections": ["odoo", "crm"],
+        },
+    )
+    db.add(run)
+    await db.flush()
+    return agent.id, run.id
+
+
+@pytest.mark.asyncio
+async def test_three_reads_on_a_routed_connection_overlap_in_the_pool(
+    app_session: object, slow_pool: Any
+) -> None:
+    """A consolidated tenant's run has no primary connection; its reads are
+    routed. They are prefetched on the routed system like any other."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id = await _seed_consolidated_run(db, tenant)
+
+    code, body = await _post_tools(
+        tenant, agent_id, run_id, _reads("crm.lead", "res.partner", "sale.order")
+    )
+    assert code == 200, body
+    assert [r["status"] for r in body["results"]] == ["ok"] * 3, body
+    assert _SlowBridge.max_inflight == 3, "all three ran at once"
+    assert _SlowBridge.opened == 3, "each on a session of its own"
+    assert _SlowBridge.first_start is not None and _SlowBridge.last_end is not None
+    span = _SlowBridge.last_end - _SlowBridge.first_start
+    assert span < 0.45, f"three 0.2 s reads took {span:.2f}s, not 0.6 s one after another"
+
+
+@pytest.mark.asyncio
+async def test_a_routed_prefetch_stops_where_the_calls_change_system(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """odoo, crm, odoo: only the first read is on the batch's system before
+    another system's call, so nothing is prefetched -- every call runs at
+    its turn, on its own system."""
+    started: list[str] = []
+    running = 0
+    most = 0
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        nonlocal running, most
+        started.append(tool)
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        return f"ok:{tool}"
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id = await _seed_consolidated_run(db, tenant)
+
+    code, body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [
+            {"id": "c1", "name": "search_records", "arguments": {"model": "crm.lead"}},
+            {"id": "c2", "name": "search_records", "arguments": {"model": "res.partner"}},
+            {"id": "c3", "name": "find_contacts", "arguments": {}},
+            {"id": "c4", "name": "search_records", "arguments": {"model": "sale.order"}},
+        ],
+    )
+    assert code == 200, body
+    assert [r["status"] for r in body["results"]] == ["ok"] * 4, body
+    # c1 and c2 ran together; the crm call and the read after it at their turns.
+    assert started == ["search_records", "search_records", "find_contacts", "search_records"]
+    assert most == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["disconnected", "deleted"])
+async def test_nothing_is_prefetched_on_a_routed_connection_gone_since_listing(
+    how: str, app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The routed system was disconnected or deleted after the batch listed
+    it: no read is sent to it ahead of its turn, and each is refused there."""
+    from oc8 import models as m
+    from oc8.api.v1 import internal_agent
+
+    reached: list[str] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        reached.append(tool)
+        return f"ok:{tool}"
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id = await _seed_consolidated_run(db, tenant)
+
+    real_reachable = internal_agent._ToolsBatch.still_reachable
+
+    async def gone_after_listing(self: Any, db: Any, conn: Any) -> bool:
+        row = await db.get(m.McpConnection, conn.id)
+        if row is not None and row.name == "odoo":
+            if how == "deleted":
+                await db.delete(row)
+            else:
+                row.connected = False
+            await db.flush()
+        return await real_reachable(self, db, conn)
+
+    monkeypatch.setattr(internal_agent._ToolsBatch, "still_reachable", gone_after_listing)
+
+    code, body = await _post_tools(tenant, agent_id, run_id, _reads("crm.lead", "res.partner"))
+    assert code == 200, body
+    assert reached == []
+    assert [r["status"] for r in body["results"]] == ["denied", "denied"], body

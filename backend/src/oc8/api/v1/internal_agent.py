@@ -3657,6 +3657,16 @@ async def _precompute_leading_reads(
     is pooled under the token it was started with.
     """
     prefetch_started = time.monotonic()
+    ctx = run.context if isinstance(run.context, dict) else {}
+    if conn is None and len(calls) >= 2 and isinstance(ctx.get("tool_routes"), dict):
+        # A consolidated tenant: the run has no primary connection, every
+        # system is a shared row reached through `tool_routes`. The batch's
+        # system is the first call's, resolved as its dispatch resolves it;
+        # the loop below stops at the first call routed anywhere else.
+        routed = _routed_connection(await batch.connections(db, run, dept), ctx, calls[0].name)
+        if routed is None or not await batch.still_reachable(db, routed[0]):
+            return {}
+        conn = routed[0]
     if conn is None or len(calls) < 2:
         return {}
     if is_rehearsal(run):
@@ -3674,7 +3684,6 @@ async def _precompute_leading_reads(
     # Loaded by `_tools_batch` from the same live read as `agent`.
     assigned_skills = batch.assigned_skills
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
-    ctx = run.context if isinstance(run.context, dict) else {}
     active_ids = {str(s) for s in ctx.get("active_skill_ids", [])}
     active_skills = [s for s in assigned_skills if str(s.skill_version_id) in active_ids]
     schemas = ctx.get("tool_schemas", [])
