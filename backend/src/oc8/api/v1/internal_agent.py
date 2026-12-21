@@ -25,19 +25,20 @@ import logging
 import posixpath
 import time
 import uuid
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from python_multipart.multipart import MultipartParser, parse_options_header
-from sqlalchemy import select, text
+from sqlalchemy import Text, and_, cast, func, literal_column, or_, select, text
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm.attributes import flag_modified
 
 from oc8 import models as m
-from oc8.agent import cache_flow, mcp_pool
+from oc8.agent import cache_flow, mcp_pool, mcp_warmup
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     FIND_TOOLS,
@@ -57,6 +58,7 @@ from oc8.agent.control_tools import (
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.engine import _max_steps, is_assistant_chat_turn
 from oc8.agent.harness import Harness, resolve_caps
+from oc8.agent.harness.call_phases import PhaseClock
 from oc8.agent.harness.calls import call_sig as _call_sig
 from oc8.agent.harness.calls import unique_call_ids
 from oc8.agent.harness.pipeline import GateVerdict
@@ -128,12 +130,8 @@ from oc8.agent.harness.wrap_up import (
     wrap_up_messages,
     wrap_up_reply,
 )
-from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_client import resolve_auth_header
-from oc8.agent.mcp_env import has_oauth_ref
-from oc8.agent.mcp_pool import never_reached_the_tool
-from oc8.agent.mcp_requirements import wrap_with_requirements
+from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
 from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
@@ -178,6 +176,7 @@ from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
     Decision,
     Effect,
+    classifies,
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
@@ -186,11 +185,11 @@ from oc8.chat.modes import ChatMode, mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
-from oc8.connections.runtime_env import McpLaunchEnv, run_mcp_env
+from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
-from oc8.edition.tools import edition_offer, registered_edition_tool
+from oc8.edition.tools import EditionOffer, edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
 from oc8.guardrails.card_rule import card_guardrail
@@ -219,6 +218,7 @@ from oc8.modelrouter.sampling import (
 from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
+from oc8.observability import record_tool_phases
 from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
     keep_off_the_feed,
@@ -481,6 +481,158 @@ async def _load(
 
         conn = await unconsolidated_connection(db, department_id=dept.id)
     return agent, dept, conn, cfg
+
+
+def _skill_assignments_mark() -> Any:
+    """A fingerprint of every skill assignment that reaches the agent of the
+    row it is selected with (its own, its department's, the tenant's;
+    `skills.runtime.reaches_agent`): any assignment added, removed, enabled,
+    disabled or pointed at another version changes it. Read with the agent,
+    so a batch knows its memoised skills are still the agent's."""
+    sa = m.SkillAssignment
+    entry = func.concat_ws(
+        "|",
+        sa.id,
+        sa.agent_id,
+        sa.department_id,
+        sa.skill_version_id,
+        sa.enabled,
+        sa.deleted_at,
+        sa.updated_at,
+        cast(sa.overrides, Text),
+    )
+    return (
+        select(
+            func.md5(
+                func.coalesce(
+                    func.string_agg(entry, aggregate_order_by(literal_column("','"), sa.id)), ""
+                )
+            )
+        )
+        .where(
+            sa.tenant_id == m.Agent.tenant_id,
+            or_(
+                sa.agent_id == m.Agent.id,
+                sa.department_id == m.Agent.department_id,
+                and_(sa.agent_id.is_(None), sa.department_id.is_(None)),
+            ),
+        )
+        .correlate(m.Agent)
+        .scalar_subquery()
+    )
+
+
+def _owner_confirmations_mark() -> Any:
+    """A fingerprint of what an owner's confirmation of the agent of the row
+    it is selected with is read from (`confirmation.owner_confirmations`):
+    its fixed tool bindings (who set them, the login or connection and that
+    target's owner, the stored split) and its triggers (who created them,
+    the stored split). Which skills an agent of a department with an owner
+    runs (`held_skill_entries`) follows from these, the owner and
+    `agent.confirmed_skills`; any of them changing changes the mark."""
+    ata, trigger = m.AgentToolAccess, m.Trigger
+    credential_owner = (
+        select(m.Credential.owner_member_id)
+        .where(m.Credential.id == ata.credential_id)
+        .correlate(ata)
+        .scalar_subquery()
+    )
+    oauth_owner = (
+        select(m.OAuthConnection.owner_member_id)
+        .where(m.OAuthConnection.id == ata.oauth_connection_id)
+        .correlate(ata)
+        .scalar_subquery()
+    )
+    binding = func.concat_ws(
+        "|",
+        ata.id,
+        ata.mode,
+        ata.set_by_member_id,
+        ata.credential_id,
+        ata.oauth_connection_id,
+        credential_owner,
+        oauth_owner,
+        cast(ata.binding_split, Text),
+    )
+    bindings = (
+        select(
+            func.coalesce(
+                func.string_agg(binding, aggregate_order_by(literal_column("','"), ata.id)), ""
+            )
+        )
+        .where(ata.tenant_id == m.Agent.tenant_id, ata.agent_id == m.Agent.id)
+        .correlate(m.Agent)
+        .scalar_subquery()
+    )
+    entry = func.concat_ws(
+        "|", trigger.id, trigger.created_by_member_id, cast(trigger.access_split, Text)
+    )
+    triggers = (
+        select(
+            func.coalesce(
+                func.string_agg(entry, aggregate_order_by(literal_column("','"), trigger.id)), ""
+            )
+        )
+        .where(trigger.tenant_id == m.Agent.tenant_id, trigger.agent_id == m.Agent.id)
+        .correlate(m.Agent)
+        .scalar_subquery()
+    )
+    return func.md5(func.concat_ws("#", bindings, triggers))
+
+
+def _skills_mark(
+    agent: m.Agent, dept: m.Department | None, assignments: str, confirmations: str
+) -> str:
+    """Everything the agent's skills are loaded from (`load_assigned_skills`)
+    that a gate depends on: the assignments reaching it, the department's
+    owner, the owner's confirmations and the set the owner last confirmed.
+    A batch reloads its skills when this changes (`_ToolsBatch.skills`)."""
+    confirmed = json.dumps(agent.confirmed_skills, sort_keys=True, default=str)
+    owner = dept.owner_member_id if dept is not None else None
+    return "|".join(
+        [assignments, confirmations, str(owner), hashlib.md5(confirmed.encode()).hexdigest()]
+    )
+
+
+async def _live_state(
+    db: DbSession, run: m.AgentRun
+) -> tuple[m.Agent, m.Department | None, m.McpConnection | None, str]:
+    """What the gates judge one /tool(s) call by, read afresh for every call:
+    the agent, its department (and so the frame, the tenant's ceiling), the
+    bound connection, and the mark of everything the agent's skills are
+    loaded from (`_skills_mark`: its assignments, its department's owner and
+    the owner's confirmations) its batch's skills are checked against.
+
+    Read past the session's identity map (`populate_existing`), so a
+    ceiling tightened, an agent moved or a connection changed by another
+    request between two calls of one batch bites on the next call. Without
+    it the batch read the rows as its first call had loaded them. The pinned
+    configuration is not re-resolved here: what it resolves to is immutable
+    (`_load`), so the batch resolves it once (`_tools_batch`)."""
+    row = (
+        await db.execute(
+            select(m.Agent, m.Department, _skill_assignments_mark(), _owner_confirmations_mark())
+            .outerjoin(m.Department, m.Department.id == m.Agent.department_id)
+            .where(m.Agent.id == run.agent_id)
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    agent, dept, assignments, confirmations = row
+    from oc8.connections.tool_connection import (
+        connection_for_context,
+        unconsolidated_connection,
+    )
+
+    conn = None
+    mcp_id = run.context.get("mcp_connection_id")
+    if mcp_id:
+        conn = await connection_for_context(db, mcp_id, fresh=True)
+    elif dept is not None:
+        # The executor's own fallback, as in `_load`.
+        conn = await unconsolidated_connection(db, department_id=dept.id, fresh=True)
+    return agent, dept, conn, _skills_mark(agent, dept, str(assignments), str(confirmations))
 
 
 def _mcp_params(conn: m.McpConnection) -> dict[str, Any]:
@@ -830,10 +982,9 @@ class _ConnectionLaunch:
     name: str
     connection_id: uuid.UUID
     transport: str
-    server_url: str
     cfg: dict[str, Any]
-    env: dict[str, str]
-    reusable: bool
+    #: What every `mcp_pool` entry point takes for this launch (`pool_launch`).
+    pool: dict[str, Any]
     scopes: dict[str, Any] | None
 
 
@@ -892,6 +1043,7 @@ async def _prepare_connection_tools(
         cfg = _mcp_params(conn)
         try:
             launch = await _mcp_env(conn, db, run, listing=True)
+            pool = pool_launch(conn, launch)
         except ConnectionRequired as exc:
             if not exc.is_notice:
                 # No login at all: the tool is simply not there for this
@@ -921,10 +1073,8 @@ async def _prepare_connection_tools(
                     name=conn.name,
                     connection_id=conn.id,
                     transport=conn.transport,
-                    server_url=conn.server_url or "",
                     cfg=cfg,
-                    env=launch.env,
-                    reusable=launch.reusable,
+                    pool=pool,
                     scopes=_manifest_scopes(conn),
                 ),
                 None,
@@ -962,39 +1112,13 @@ async def _list_connection_tools(
         if launch is None:
             return name, [], refused, [], []
         cfg = launch.cfg
-        env = launch.env
         try:
-            headers = resolve_auth_header(cfg, env)
-            command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
-            listed = await mcp_pool.tools(
-                launch.connection_id,
-                command=command,
-                args=args,
-                env=env,
-                transport=launch.transport,
-                server_url=launch.server_url,
-                headers=headers,
-                http_tools=list(cfg.get("http_tools", [])),
-                login=resolve_http_login(cfg, env),
-                reusable=launch.reusable,
-            )
+            listed = await mcp_pool.tools(launch.connection_id, **launch.pool)
             if launch.transport == "manual_http":
                 listed_resources, listed_prompts = [], []
             else:
-                listed_resources = await mcp_pool.resources(
-                    launch.connection_id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    reusable=launch.reusable,
-                )
-                listed_prompts = await mcp_pool.prompt_names(
-                    launch.connection_id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    reusable=launch.reusable,
-                )
+                listed_resources = await mcp_pool.resources(launch.connection_id, **launch.pool)
+                listed_prompts = await mcp_pool.prompt_names(launch.connection_id, **launch.pool)
         except Exception as exc:
             logger.warning(
                 "connection %s (%s) offers no tools right now; the rest stay available",
@@ -1703,28 +1827,23 @@ async def _finish_elicitation(
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
                 launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx)
-                env = launch.env
-                cfg = _mcp_params(conn)
-                headers = resolve_auth_header(cfg, env)
-                command, args = wrap_with_requirements(
-                    cfg.get("command", ""), cfg.get("args", []), cfg
-                )
+                pool = pool_launch(conn, launch)
                 held_reached = True
                 with collect_kept_files() as held_kept:
                     output = await mcp_pool.call(
                         conn.id,
-                        command=command,
-                        args=args,
-                        env=env,
                         tool=tool,
                         arguments=arguments,
-                        transport=conn.transport,
-                        server_url=conn.server_url or "",
-                        headers=headers,
-                        http_tools=list(cfg.get("http_tools", [])),
-                        login=resolve_http_login(cfg, env),
-                        reusable=launch.reusable,
                         files=RunFiles.of(run),
+                        # Only a read is sent again when throttled.
+                        read=mcp_pool.counts_as_read(
+                            account_right=launch.right,
+                            call_right=required_right(tool, _manifest_scopes(conn)),
+                            annotations=notes if isinstance(notes, dict) else None,
+                            classified=classifies(tool, _manifest_scopes(conn)),
+                        ),
+                        system=conn.name,
+                        **pool,
                     )
                 await record_for(
                     db,
@@ -1936,6 +2055,11 @@ async def step(
     if run.phase in START_PHASES:
         # The shell is up and asking: the workspace has started.
         await clear_start_phase(run.tenant_id, run.id)
+        if run.context.get("tool_schemas"):
+            # The leg's first step, of a run whose tools are known: open its
+            # sessions while the model thinks, not on its first call. A step
+            # that lists tools opens them on its own path (mcp_warmup).
+            mcp_warmup.start_warm_up(run.tenant_id, run.id)
     placed: list[WorkspaceFile] = []
     try:
         result = await _step(
@@ -3288,7 +3412,217 @@ class ToolsResult(BaseModel):
     results: list[ToolResult]
 
 
-_READ_PARALLEL_LIMIT = 5
+def _department_key(agent: m.Agent, dept: m.Department | None) -> tuple[Any, ...]:
+    """What a batch memo built under a department depends on: the department,
+    its frame as it is now, and the agent's own threshold. A tightened frame
+    or a moved agent is a new key, so the memo is built again."""
+    return (
+        dept.id if dept is not None else None,
+        json.dumps(dept.frame if dept is not None else {}, sort_keys=True, default=str),
+        guardrail_runtime.threshold_of(agent.presentation),
+    )
+
+
+@dataclass
+class _ToolsBatch:
+    """What one /tools request (or /tool) builds once and its calls share:
+    the run's pinned configuration and the memos of what cannot change a
+    gate verdict while their key stays the same.
+
+    Never memoised: the agent, its department and frame, the bound
+    connection (`_live_state`), the access decision (`run_mcp_env`), the
+    usage limit, approvals and every check a call runs itself. Each memo is
+    keyed on the live inputs it depends on, so a change between two calls
+    of the batch rebuilds it."""
+
+    pinned: Mapping[str, Any]
+    assigned_skills: list[LoadedSkill]
+    #: What the skills were loaded for: the agent's department (assignments
+    #: reach an agent through it) and the mark of its assignments, its
+    #: department's owner and that owner's confirmations (`_skills_mark`),
+    #: read live with every call.
+    skills_key: tuple[uuid.UUID | None, str]
+    _editions: dict[tuple[Any, ...], EditionOffer] = field(default_factory=dict)
+    _guardrails: dict[tuple[Any, ...], GuardrailContext] = field(default_factory=dict)
+    _connections: dict[tuple[Any, ...], list[m.McpConnection]] = field(default_factory=dict)
+    #: The rows of those lists that were connected when listed.
+    _connected_when_listed: set[uuid.UUID] = field(default_factory=set)
+    #: The run's tools listed again, once a batch (`_relist_file_arguments`):
+    #: their file arguments and the systems the listing covered.
+    _relisted: tuple[dict[str, Any], list[str]] | None = None
+
+    async def skills(self, db: DbSession, agent: m.Agent, mark: str) -> list[LoadedSkill]:
+        """The agent's assigned skills, loaded again when the agent moved to
+        another department, or an assignment reaching it or an owner's
+        confirmation holding them changed during the batch (`mark`, from
+        `_live_state`): a skill unassigned or no longer confirmed mid-batch
+        is not callable on the next call."""
+        key = (agent.department_id, mark)
+        if key != self.skills_key:
+            self.assigned_skills = await load_assigned_skills(
+                db, agent=agent, tenant_id=agent.tenant_id, pinned=self.pinned
+            )
+            self.skills_key = key
+        return self.assigned_skills
+
+    async def edition(self, run: m.AgentRun, skills: Sequence[LoadedSkill]) -> EditionOffer:
+        """`edition_offer` for the run as it is now: its door, the names its
+        own tools hold and its chat mode are the key."""
+        door = chat_door(run.source, run.context)
+        taken = frozenset(_taken_tool_names(dict(run.context), skills))
+        mode = mode_from_context(run.context)
+        key = (door, taken, mode.key if mode is not None else None)
+        found = self._editions.get(key)
+        if found is None:
+            found = await edition_offer(run.tenant_id, door=door, taken=taken, chat_mode=mode)
+            self._editions[key] = found
+        return found
+
+    async def guardrails(
+        self, db: DbSession, agent: m.Agent, dept: m.Department | None
+    ) -> GuardrailContext:
+        """The agent's guardrail context under the frame as it is now."""
+        key = _department_key(agent, dept)
+        found = self._guardrails.get(key)
+        if found is None:
+            found = await _guardrails(db, agent=agent, pinned=self.pinned, dept=dept)
+            self._guardrails[key] = found
+        return found
+
+    async def connections(
+        self, db: DbSession, run: m.AgentRun, dept: m.Department | None
+    ) -> list[m.McpConnection]:
+        """Every system the run may reach (`mcp_gateway._connections`), by the
+        department, its frame and the connections the run's context pins: the
+        list a call is routed by. A routed row is read again for every call
+        (`still_reachable`)."""
+        from oc8.api.mcp_gateway import _connections
+
+        key = (
+            dept.id if dept is not None else None,
+            json.dumps(dept.frame if dept is not None else {}, sort_keys=True, default=str),
+            json.dumps(run.context.get("mcp_connection_ids"), default=str),
+            str(run.context.get("mcp_connection_id")),
+        )
+        found = self._connections.get(key)
+        if found is None:
+            found = await _connections(db, run, dept)
+            self._connections[key] = found
+            self._connected_when_listed |= {c.id for c in found if c.connected}
+        return found
+
+    async def still_reachable(self, db: DbSession, conn: m.McpConnection) -> bool:
+        """Whether the routed row `conn` of the memoised list may still take a
+        call, read as it is stored now: not when it was deleted, nor when it
+        was listed connected and has been disconnected since, nor when
+        consolidation retired it (`RETIRED_KEY`; listing skips such a row,
+        `not_retired`). Listing it again would have left it out
+        (`department_connections` lists connected rows only); a row listed
+        unconnected (an integration's materialised row) keeps the listing's
+        verdict."""
+        from oc8.connections.tool_connection import RETIRED_KEY
+
+        fresh = await db.get(m.McpConnection, conn.id, populate_existing=True)
+        if fresh is None:
+            return False
+        if isinstance(fresh.config, dict) and RETIRED_KEY in fresh.config:
+            return False
+        return fresh.connected or conn.id not in self._connected_when_listed
+
+    async def relisted(
+        self,
+        db: DbSession,
+        *,
+        run: m.AgentRun,
+        dept: m.Department | None,
+        conn: m.McpConnection,
+    ) -> tuple[dict[str, Any], list[str]] | None:
+        """Where the run's tools take a file, listed again at most once a
+        batch; None when `conn` was not covered by that listing."""
+        if self._relisted is None:
+            self._relisted = await _relist_file_arguments(
+                db, run=run, dept=dept, pinned=self.pinned
+            )
+        return _covering(self._relisted, conn)
+
+
+async def _tools_batch(
+    db: DbSession, run: m.AgentRun, agent: m.Agent, skills_mark: str
+) -> _ToolsBatch:
+    """The batch context of one /tools (or /tool) request, built once after
+    the token, run and tenant checks. `skills_mark`: `_live_state`'s."""
+    pinned = await resolve_version(db, run, agent)
+    skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
+    return _ToolsBatch(
+        pinned=pinned,
+        assigned_skills=skills,
+        skills_key=(agent.department_id, skills_mark),
+    )
+
+
+#: The run-context keys a dispatch edits in place, below the top level of its
+#: shallow copy (`ctx = dict(run.context)`): only these need a deep copy in
+#: the snapshot the write-back compares against.
+#:
+#: - "stepTimings": the open step record is the stored one
+#:   (`ctx.setdefault`); `note_tools` and `finish_step` edit it.
+#: - "transcript": the list is copied, but its messages are not; the call's
+#:   own entry in the model's message gets its pinned, stripped arguments.
+#:
+#: Every other key a dispatch changes is assigned a new value at the top
+#: level (`harness` by `HarnessState.store`, which writes a fresh dict from
+#: a state that copied every container it kept).
+_EDITED_IN_PLACE: frozenset[str] = frozenset({"stepTimings", "transcript"})
+
+
+def _context_snapshot(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """What a dispatch started from, for its write-back: a shallow copy, deep
+    only for the keys a dispatch edits in place (`_EDITED_IN_PLACE`).
+    Equivalent to a deep copy of the whole context for the write-back's
+    comparison, without copying a long transcript's siblings."""
+    snapshot = dict(ctx)
+    for key in _EDITED_IN_PLACE:
+        if key in snapshot:
+            snapshot[key] = copy.deepcopy(snapshot[key])
+    return snapshot
+
+
+def _read_parallel_limit() -> int:
+    """The hard ceiling on the leading reads one step starts at once:
+    `mcp_limit_max`. The pool's adaptive limit per identity is what binds
+    below it -- the far system decides how many really run together."""
+    return get_settings().mcp_limit_max
+
+
+@dataclass
+class _PrefetchedRead:
+    """One leading read, run before its turn in the sequential dispatch."""
+
+    text: str
+    error: ToolError | None
+    duration_ms: int
+    kept: list[KeptFile]
+    #: Where the call's time went in the pool (session, call, limit,
+    #: throttling and retries).
+    timing: CallTiming
+    #: The batch's one access decision and launch environment, in ms: shared
+    #: by every read of the batch.
+    access_ms: int
+    #: How many reads the batch prefetched.
+    reads: int = 1
+    #: From the prefetch's start to this read's end, in ms: what its access
+    #: share, session and call leave of it (the pre-pass guards, its wait for
+    #: a free slot) is its `prepare` (`PhaseClock.add_prefetched`).
+    wall_ms: int = 0
+    #: Set when its dispatch used its result: the files it kept are the
+    #: result's. Otherwise (denied at its turn, never dispatched) they are
+    #: forgotten (`_forget_unused`).
+    handed_on: bool = False
+
+    @property
+    def access_share_ms(self) -> int:
+        """This read's equal share of the batch's `access_ms`."""
+        return self.access_ms // max(1, self.reads)
 
 
 async def _precompute_leading_reads(
@@ -3297,32 +3631,56 @@ async def _precompute_leading_reads(
     agent: m.Agent,
     dept: m.Department | None,
     conn: m.McpConnection | None,
-    pinned: Mapping[str, Any],
+    batch: _ToolsBatch,
     db: DbSession,
     calls: list[ToolBody],
-) -> dict[str, tuple[str, ToolError | None, int, list[KeptFile]]]:
+) -> dict[str, _PrefetchedRead]:
     """MCP results for a leading run of read-tier calls, keyed by call id.
 
-    Same eligibility as the in-process engine: caps allow it, B0 ALLOW, tier
-    read, not a control tool, not outward. Writes and anything after the first
-    break stay on the sequential path. One stdio session still serves one
-    call at a time inside the pool; starting the reads here still pulls their
-    waits ahead of the per-call ledger commits.
+    Eligible: B0 ALLOW, tier read, not a control tool, not outward. Writes
+    and anything after the first break stay on the sequential path, in order.
+
+    Not gated on the model's `parallel_tool_calls` cap, unlike the
+    in-process engine. That cap says whether a model is ASKED to batch its
+    calls (the prompt) and how /step annotates them; once a turn holds
+    several reads, running them at once changes nothing the model sees --
+    results come back in call order -- and the pool bounds what reaches the
+    far system. The engine keeps the gate: it runs a turn's calls on one
+    unpooled session. No shipped model config declares the cap, so gating
+    here kept every batch of reads serial on one session.
+
+    The reads really overlap: each runs on a session of the run's identity,
+    as many at once as the pool's adaptive limit for that identity allows
+    (up to `_read_parallel_limit`), several on one session when the capa
+    declares `concurrent_calls`. An OAuth connection takes part like any
+    other: its token is resolved before the pool key is built, so a session
+    is pooled under the token it was started with.
     """
+    prefetch_started = time.monotonic()
+    ctx = run.context if isinstance(run.context, dict) else {}
+    routed_systems: list[m.McpConnection] = []
+    if len(calls) >= 2 and isinstance(ctx.get("tool_routes"), dict):
+        # Every call is resolved below exactly as its dispatch resolves it.
+        routed_systems = await batch.connections(db, run, dept)
+    #: The batch's system came from the routes: a call they do not resolve
+    #: has no system at dispatch, so it is never prefetched on this one.
+    via_routes = False
+    if conn is None and routed_systems:
+        # A consolidated tenant: the run has no primary connection, every
+        # system is a shared row reached through `tool_routes`. The batch's
+        # system is the first call's, resolved as its dispatch resolves it.
+        routed = _routed_connection(routed_systems, ctx, calls[0].name)
+        if routed is None or not await batch.still_reachable(db, routed[0]):
+            return {}
+        conn = routed[0]
+        via_routes = True
     if conn is None or len(calls) < 2:
         return {}
     if is_rehearsal(run):
         # A rehearsal runs a call only once the rehearsal module allowed it,
         # which happens per call in `_dispatch_one_tool`.
         return {}
-    pinned_model_id = pinned_model_config_id(pinned)
-    model_config = await db.get(m.ModelConfig, pinned_model_id) if pinned_model_id else None
-    caps = resolve_caps(model_config.params if model_config is not None else None)
-    if not caps.parallel_tool_calls:
-        return {}
     cfg = _mcp_params(conn)
-    if has_oauth_ref(cfg):
-        return {}
 
     frame = dept.frame if dept is not None else {}
     scopes = _manifest_scopes(conn)
@@ -3330,16 +3688,15 @@ async def _precompute_leading_reads(
     guardrail_attribute_specs = _manifest_guardrail_attributes(conn)
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
-    assigned_skills = await load_assigned_skills(
-        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
-    )
+    # Loaded by `_tools_batch` from the same live read as `agent`.
+    assigned_skills = batch.assigned_skills
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
-    ctx = run.context if isinstance(run.context, dict) else {}
     active_ids = {str(s) for s in ctx.get("active_skill_ids", [])}
     active_skills = [s for s in assigned_skills if str(s.skill_version_id) in active_ids]
     schemas = ctx.get("tool_schemas", [])
-    guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
-    batch: list[tuple[ToolBody, dict[str, Any]]] = []
+    guardrails = await batch.guardrails(db, agent, dept)
+    #: (call, the name its dispatch sends it under, its stripped arguments).
+    leading: list[tuple[ToolBody, str, dict[str, Any]]] = []
     for call in calls:
         if call.local_result is not None:
             break
@@ -3349,23 +3706,41 @@ async def _precompute_leading_reads(
             or registered_edition_tool(call.name) is not None
         ):
             break
-        # A read that belongs to another system must not be prefetched on this
-        # connection. Sequential dispatch routes it.
+        # Prefetched only where its dispatch would send it: on this very
+        # row, under the name it would send. Dispatch resolves a call by its
+        # route (`_routed_connection`) and, when none resolves, falls back to
+        # the run's primary connection -- which a routed batch does not have.
+        real = call.name
         routes = ctx.get("tool_routes")
         if isinstance(routes, dict):
             pair = routes.get(call.name)
             if isinstance(pair, list) and len(pair) == 2 and str(pair[0]) != conn.name:
+                # Another system's call: sequential dispatch routes it.
                 break
-            # Renamed by the route: it would be decided and sent under the
-            # advertised name here, but runs under its real one. Sequential.
-            if isinstance(pair, list) and len(pair) == 2 and str(pair[1]) != call.name:
+            resolved = _routed_connection(routed_systems, ctx, call.name)
+            if resolved is None:
+                if via_routes:
+                    # No system at dispatch (no route, or a malformed one).
+                    break
+            elif resolved[0].id != conn.id:
+                # Another row of that name: sequential dispatch routes it.
                 break
-        tc = ToolCall(id=call.id, name=call.name, arguments=dict(call.arguments))
+            elif not await batch.still_reachable(db, resolved[0]):
+                # Gone since the batch listed it: dispatch refuses it.
+                break
+            else:
+                # Decided and sent under the name dispatch sends it under
+                # (a qualified `odoo__search_records` runs as `search_records`).
+                real = resolved[1]
+        renamed = real != call.name
+        if renamed and real in CONTROL_TOOL_NAMES:
+            break
+        tc = ToolCall(id=call.id, name=real, arguments=dict(call.arguments))
         stripped, _justification = strip_justification(tc.arguments)
         pre_tier = _call_tier(
-            ToolCall(id=call.id, name=call.name, arguments=stripped),
+            ToolCall(id=call.id, name=real, arguments=stripped),
             advertised=call.name,
-            renamed=False,
+            renamed=renamed,
             conn=conn,
             schemas=schemas,
         )
@@ -3399,70 +3774,71 @@ async def _precompute_leading_reads(
             # Prefetched from the tool server before /tools decides: a call the
             # mode withholds (/ask) must break the batch, never be fetched.
             chat_mode=mode_from_context(ctx),
+            routed=renamed,
+            # The run's pinned values, as dispatch passes them: never the
+            # live agent row's draft.
+            narrowing=batch.pinned["narrowing"] or {},
+            is_team_lead=bool(batch.pinned["is_team_lead"]),
         )
         if pre_decision.effect is not Effect.ALLOW:
             break
         if pre_tier != "read":
             break
         skip = cfg.get("outward_skip_spec") if isinstance(cfg, dict) else None
-        if (
-            outward_target(call.name, stripped, focus_spec, outward_tools, skip_spec=skip)
-            is not None
-        ):
+        if outward_target(real, stripped, focus_spec, outward_tools, skip_spec=skip) is not None:
             break
         if guardrail_runtime.usage_limits(
             guardrails,
             connection=conn.name,
-            tool=call.name,
+            tool=real,
             tier=pre_tier,
-            right=required_right(call.name, scopes),
+            right=required_right(real, scopes),
         ):
             # Counted at dispatch, one call at a time: a prefetched call would
             # run before its count.
             break
-        batch.append((call, stripped))
-    if len(batch) < 2:
+        leading.append((call, real, stripped))
+    if len(leading) < 2:
         return {}
 
+    access_started = time.perf_counter()
     try:
-        tools = ",".join(sorted({call.name for call, _ in batch}))
+        tools = ",".join(sorted({real for _call, real, _args in leading}))
         # The live context: a call to action this clears stays cleared.
         launch = await _mcp_env(conn, db, run, tool=tools, ctx=ctx)
     except ConnectionRequired:
         # A missing account: per-call dispatch fails each call with the reason.
         return {}
-    env = launch.env
-    headers = resolve_auth_header(cfg, env)
-    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
-    sem = asyncio.Semaphore(_READ_PARALLEL_LIMIT)
+    access_ms = int((time.perf_counter() - access_started) * 1000)
+    pool = pool_launch(conn, launch)
+    sem = asyncio.Semaphore(_read_parallel_limit())
 
     async def _one(
-        call: ToolBody, arguments: dict[str, Any]
-    ) -> tuple[str, str, ToolError | None, int, list[KeptFile]]:
+        call: ToolBody, real: str, arguments: dict[str, Any]
+    ) -> tuple[str, _PrefetchedRead | None]:
         async with sem:
             started = dt.datetime.now(dt.UTC)
+            timing = CallTiming()
             # Each call its own collector: the calls run as concurrent tasks.
             kept: list[KeptFile] = []
             try:
                 with collect_kept_files() as kept:
                     text = await mcp_pool.call(
                         conn.id,
-                        command=command,
-                        args=args,
-                        env=env,
-                        tool=call.name,
+                        tool=real,
                         arguments=arguments,
-                        transport=conn.transport,
-                        server_url=conn.server_url or "",
-                        headers=headers,
-                        http_tools=list(cfg.get("http_tools", [])),
-                        login=resolve_http_login(cfg, env),
-                        reusable=launch.reusable,
                         files=RunFiles.of(run),
+                        timing=timing,
+                        # Leading reads only: retried when throttled.
+                        read=True,
+                        system=conn.name,
+                        **pool,
                     )
                 error = None
             except ElicitationNeeded:
-                raise
+                # Not prefetched: it asks its question at its own turn. The
+                # reads that finished are kept, never sent again.
+                return call.id, None
             except Exception as exc:
                 error = classify_exception(
                     exc,
@@ -3470,13 +3846,31 @@ async def _precompute_leading_reads(
                 )
                 text = f"ERROR: {exc}"
             duration_ms = int((dt.datetime.now(dt.UTC) - started).total_seconds() * 1000)
-            return call.id, text, error, duration_ms, kept
+            return call.id, _PrefetchedRead(
+                text,
+                error,
+                duration_ms,
+                kept,
+                timing,
+                access_ms,
+                reads=len(leading),
+                wall_ms=int((time.monotonic() - prefetch_started) * 1000),
+            )
 
-    rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in batch))
-    return {
-        call_id: (text, error, duration_ms, kept)
-        for call_id, text, error, duration_ms, kept in rows
-    }
+    rows = await asyncio.gather(*(_one(call, real, args) for call, real, args in leading))
+    return {call_id: read for call_id, read in rows if read is not None}
+
+
+async def _forget_unused(files: RunFiles, reads: Iterable[_PrefetchedRead | None]) -> None:
+    """Delete the files of prefetched reads whose results nobody used."""
+    ids = [
+        kept.file_id
+        for read in reads
+        if read is not None and not read.handed_on
+        for kept in read.kept
+    ]
+    if ids:
+        await files.forget(ids)
 
 
 @router.post(
@@ -3493,16 +3887,21 @@ async def tool(
     run = await _isolated_run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
-    agent, dept, conn, pinned = await _load(db, run)
+    # The call's span starts here: its live state and the batch are its
+    # `prepare` phase.
+    started = time.monotonic()
+    agent, dept, conn, skills_mark = await _live_state(db, run)
     return await _dispatch_one_tool(
         run=run,
         agent=agent,
         dept=dept,
         conn=conn,
-        pinned=pinned,
+        skills_mark=skills_mark,
+        batch=await _tools_batch(db, run, agent, skills_mark),
         body=body,
         db=db,
         principal=principal,
+        started=started,
     )
 
 
@@ -3522,48 +3921,74 @@ async def tools(
         return ToolsResult(results=[])
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
-    agent, dept, conn, pinned = await _load(db, run)
+    agent, dept, conn, skills_mark = await _live_state(db, run)
+    # The first call's span starts here: building the batch and pinning its
+    # files are that call's `prepare` phase.
+    batch_started = time.monotonic()
+    # Built once: what cannot change a gate verdict while its key holds.
+    batch = await _tools_batch(db, run, agent, skills_mark)
     # Files named by name pinned before the leading reads run; a call whose
     # name names no file is left as it is and refused by its own dispatch.
     for call in body.calls:
         call.arguments, _ = await _pin_call_files(run, run.context, call.name, call.arguments)
+    prefetch_started = time.monotonic()
     try:
         prepared = await _precompute_leading_reads(
-            run=run, agent=agent, dept=dept, conn=conn, pinned=pinned, db=db, calls=body.calls
+            run=run, agent=agent, dept=dept, conn=conn, batch=batch, db=db, calls=body.calls
         )
     except ElicitationNeeded:
         prepared = {}
+    # The prefetched reads' own time is added to each read's phases: left
+    # out of the first call's span, so it is not counted twice.
+    first_started = batch_started + (time.monotonic() - prefetch_started if prepared else 0.0)
     # The names /workspace/input holds, and those this batch hands out (a
     # fetched file never takes the name of one already there), and the bytes
     # the whole batch may hand out.
     placement = _Placement.of(body.workspace_input)
     results: list[ToolResult] = []
-    for call in body.calls:
-        # Reload run/context after each dispatch so ledger/transcript commits
-        # from the previous tool are visible (matches N sequential /tool POSTs).
-        # _dispatch_one_tool commits, which drops the SET LOCAL tenant GUC — rebind
-        # before refresh or RLS casts the empty setting and aborts on uuid "".
-        await db.execute(
-            text("SELECT set_config('app.tenant_id', :tid, true)"),
-            {"tid": str(run.tenant_id)},
-        )
-        await db.refresh(run)
-        agent, dept, conn, pinned = await _load(db, run)
-        result = await _dispatch_one_tool(
-            run=run,
-            agent=agent,
-            dept=dept,
-            conn=conn,
-            pinned=pinned,
-            body=call,
-            db=db,
-            principal=principal,
-            precomputed=prepared.pop(call.id, None),
-            placement=placement,
-        )
-        results.append(result)
-        if result.status in ("waiting_for_approval", "waiting_for_input"):
-            break
+    # Taken now: a failed dispatch may leave `run` unreadable.
+    run_files = RunFiles.of(run)
+    try:
+        for index, call in enumerate(body.calls):
+            call_started = first_started if index == 0 else time.monotonic()
+            # Reload run/context after each dispatch so ledger/transcript commits
+            # from the previous tool are visible (matches N sequential /tool POSTs).
+            # _dispatch_one_tool commits, which drops the SET LOCAL tenant GUC — rebind
+            # before refresh or RLS casts the empty setting and aborts on uuid "".
+            await db.execute(
+                text("SELECT set_config('app.tenant_id', :tid, true)"),
+                {"tid": str(run.tenant_id)},
+            )
+            await db.refresh(run)
+            # Live for every call: the frame, the agent's department and the
+            # bound connection a call before may have seen change.
+            agent, dept, conn, skills_mark = await _live_state(db, run)
+            precomputed = prepared.pop(call.id, None)
+            try:
+                result = await _dispatch_one_tool(
+                    run=run,
+                    agent=agent,
+                    dept=dept,
+                    conn=conn,
+                    skills_mark=skills_mark,
+                    batch=batch,
+                    body=call,
+                    db=db,
+                    principal=principal,
+                    precomputed=precomputed,
+                    placement=placement,
+                    started=call_started,
+                )
+            finally:
+                # A prefetched read denied at its turn: the files it kept go
+                # before the next call could pin one by its name.
+                await _forget_unused(run_files, [precomputed])
+            results.append(result)
+            if result.status in ("waiting_for_approval", "waiting_for_input"):
+                break
+    finally:
+        # The reads the batch never dispatched (it stopped at a question).
+        await _forget_unused(run_files, prepared.values())
     return ToolsResult(results=results)
 
 
@@ -3820,16 +4245,32 @@ async def _know_file_arguments(
     conn: m.McpConnection,
     ctx: dict[str, Any],
     advertised: str,
+    batch: _ToolsBatch | None = None,
 ) -> None:
     """For a run listed before file references, list where its tools take a
     file again into `ctx` (kept by the caller's write-back), so a file named by
     its name is pinned and checked like any other run's. Left unknown when
-    `conn` cannot be listed: a strict pin then refuses the call."""
+    `conn` cannot be listed: a strict pin then refuses the call.
+
+    `batch`: a /tools batch lists at most once for all its calls."""
     if _call_file_paths(ctx, advertised, conn.name) is not None:
         return
-    relisted = await _relist_file_arguments(db, run=run, dept=dept, pinned=pinned, conn=conn)
+    if batch is not None:
+        relisted = await batch.relisted(db, run=run, dept=dept, conn=conn)
+    else:
+        relisted = _covering(
+            await _relist_file_arguments(db, run=run, dept=dept, pinned=pinned), conn
+        )
     if relisted is not None:
         ctx["tool_file_arguments"], ctx["tool_file_connections"] = relisted
+
+
+def _covering(
+    listed: tuple[dict[str, Any], list[str]], conn: m.McpConnection
+) -> tuple[dict[str, Any], list[str]] | None:
+    """`listed` when it covers `conn`, the called tool's own system; None
+    when `conn` could not be listed this time either."""
+    return listed if conn.name in listed[1] else None
 
 
 async def _relist_file_arguments(
@@ -3838,20 +4279,15 @@ async def _relist_file_arguments(
     run: m.AgentRun,
     dept: m.Department | None,
     pinned: Mapping[str, Any],
-    conn: m.McpConnection,
-) -> tuple[dict[str, Any], list[str]] | None:
+) -> tuple[dict[str, Any], list[str]]:
     """Where the run's tools take a file, and the systems that covers, listed
-    again for a run whose record does not cover `conn`; None when `conn`, the
-    called tool's own system, could not be listed this time either."""
+    again for a run whose record does not cover the called tool's system."""
     from oc8.api.mcp_gateway import _connections, listed_connections
 
     conns = await _connections(db, run, dept)
     prepared = await _prepare_connection_tools(db, run=run, dept=dept, conns=conns, pinned=pinned)
     schemas, routes, _unavailable, _resources, _prompts = await _list_connection_tools(prepared)
-    covered = listed_connections(routes)
-    if conn.name not in covered:
-        return None
-    return _file_arguments_of(schemas), covered
+    return _file_arguments_of(schemas), listed_connections(routes)
 
 
 async def _pin_call_files(
@@ -3892,46 +4328,55 @@ async def _dispatch_one_tool(
     agent: m.Agent,
     dept: m.Department | None,
     conn: m.McpConnection | None,
-    pinned: Mapping[str, Any],
+    skills_mark: str,
+    batch: _ToolsBatch,
     body: ToolBody,
     db: DbSession,
     principal: CurrentPrincipal,
-    precomputed: tuple[str, ToolError | None, int, list[KeptFile]] | None = None,
+    precomputed: _PrefetchedRead | None = None,
     placement: _Placement | None = None,
+    started: float | None = None,
 ) -> ToolResult:
     """Run one tool call of a /tool or /tools request.
+
+    `started` (on `time.monotonic`): when the call's span began, before its
+    live state or the batch it opens was read; the live log's phases and
+    `durationMs` cover it from there (`call_phases`).
+
+    `agent`, `dept` and `conn` are read afresh for this call
+    (`_live_state`); what `batch` holds is built once for the request.
 
     Its clarification call is billed to a person resolved here, per dispatch
     and only when that call runs: most dispatches bill nothing, so a lookup
     for the whole batch up front would cost every batch for the rare one."""
+    clock = PhaseClock(started=started)
     tc = ToolCall(id=body.id, name=body.name, arguments=body.arguments)
-    from oc8.api.mcp_gateway import _connections
-
-    routed = _routed_connection(await _connections(db, run, dept), dict(run.context), tc.name)
+    pinned = batch.pinned
+    routed = _routed_connection(await batch.connections(db, run, dept), dict(run.context), tc.name)
     #: The model named a connection's tool by a name the route rewrote
     #: (`<connection>.ask_user` -> `ask_user`). It is that connection's tool even when
     #: the real name matches a core one: it is decided by the frame, never by
     #: the core tool's allowance, and it goes to the connection's server, never
     #: to the core implementation of the same name.
     renamed = False
+    #: Set when the routed connection was deleted or disconnected since the
+    #: batch listed it: the call is refused as having no tool server, never
+    #: sent to it.
+    unreachable: str | None = None
     if routed is not None:
         conn, real_tool = routed
         if real_tool != tc.name:
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
+        if not await batch.still_reachable(db, conn):
+            unreachable = "no tool server available"
 
-    assigned_skills = await load_assigned_skills(
-        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
-    )
+    assigned_skills = await batch.skills(db, agent, skills_mark)
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
-    # Recomputed per call from the run, exactly as the /step that offered the
-    # tools computed it: a call is checked against what this leg offered.
-    edition = await edition_offer(
-        run.tenant_id,
-        door=chat_door(run.source, run.context),
-        taken=_taken_tool_names(dict(run.context), assigned_skills),
-        chat_mode=mode_from_context(run.context),
-    )
+    # Keyed per call on the run as it is now, exactly as the /step that
+    # offered the tools computed it: a call is checked against what this leg
+    # offered.
+    edition = await batch.edition(run, assigned_skills)
     # Never an edition call through a connection's route, and never the core
     # tool (or a skill) of the same name when the route renamed the call.
     is_edition_call = routed is None and edition.claims(tc.name)
@@ -3964,10 +4409,11 @@ async def _dispatch_one_tool(
 
     scopes = _manifest_scopes(conn)
     ctx = dict(run.context)
-    # What this request started from, deep: ctx's lists are edited in place.
-    # The write-back below sends only what the request itself changed, so a
-    # key a tool merges meanwhile (suggestions, parts, ...) survives it.
-    ctx_before = copy.deepcopy(ctx)
+    # What this request started from, deep where ctx is edited in place
+    # (`_EDITED_IN_PLACE`). The write-back below sends only what the request
+    # itself changed, so a key a tool merges meanwhile (suggestions, parts,
+    # ...) survives it.
+    ctx_before = _context_snapshot(ctx)
     harness = Harness.from_run_context(ctx)
     harness.state.step_no = int(ctx.get("steps", 0))
 
@@ -3980,7 +4426,14 @@ async def _dispatch_one_tool(
     # transcript name one file, never "whatever carries this name later".
     if not is_control_call and conn is not None:
         await _know_file_arguments(
-            db, run=run, dept=dept, pinned=pinned, conn=conn, ctx=ctx, advertised=body.name
+            db,
+            run=run,
+            dept=dept,
+            pinned=pinned,
+            conn=conn,
+            ctx=ctx,
+            advertised=body.name,
+            batch=batch,
         )
     pinned_arguments, file_refusal = await _pin_call_files(
         run,
@@ -3991,8 +4444,9 @@ async def _dispatch_one_tool(
         connection=conn.name if conn is not None and not is_control_call else None,
     )
     tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
+    clock.mark("prepare")
 
-    guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
+    guardrails = await batch.guardrails(db, agent, dept)
     # Tiered as the B gate tiers it, so the rules judge the tier a held
     # call's card stores.
     call_tier = _call_tier(
@@ -4013,7 +4467,7 @@ async def _dispatch_one_tool(
             value_spec=call_value_spec,
             guardrails=guardrails,
         )
-        if not is_control_call and file_refusal is None
+        if not is_control_call and file_refusal is None and unreachable is None
         else NO_RECORD_VALUES
     )
     decision = _authorize(
@@ -4047,6 +4501,9 @@ async def _dispatch_one_tool(
         # Refused before it is held: an approval of a call that cannot run
         # would only ask a person for nothing.
         decision = Decision(Effect.DENY, file_refusal)
+    if unreachable is not None and decision.effect is not Effect.DENY:
+        # Neither run nor held: the system it routes to is gone.
+        decision = Decision(Effect.DENY, unreachable)
     #: Set when where this tool takes a file is still unknown: then it is
     #: never held, and never run on an approval (here, and at the gate below).
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)
@@ -4574,6 +5031,7 @@ async def _dispatch_one_tool(
     record_label = describe_focus(tc.name, tc.arguments, focus_spec) or (
         f"{access_identity[0]} {access_identity[1]}" if access_identity is not None else ""
     )
+    clock.mark("guards")
     control = (
         None
         if simulated is not None
@@ -4609,6 +5067,8 @@ async def _dispatch_one_tool(
     )
 
     if control is not None:
+        # A core tool runs here, in the control plane: its `call` phase.
+        clock.mark("call")
         output = control.output
         source = "oc8"
         if control.images:
@@ -4825,6 +5285,8 @@ async def _dispatch_one_tool(
         )
         dispatched = False
     else:
+        # The blast radius, the claim, the outward check and the usage hold.
+        clock.mark("guards")
         focus = describe_focus(tc.name, tc.arguments, focus_spec)
         if focus is not None:
             await note_focus(
@@ -4849,8 +5311,21 @@ async def _dispatch_one_tool(
             # environment or session could not be set up) gives its count back.
             reached_tool = precomputed is not None
             if precomputed is not None:
-                output, tool_error, precomputed_duration_ms, kept_files = precomputed
+                output = precomputed.text
+                tool_error = precomputed.error
+                precomputed_duration_ms = precomputed.duration_ms
+                kept_files = precomputed.kept
+                precomputed.handed_on = True
+                # Measured while it ran ahead of its turn.
+                clock.add_prefetched(
+                    access_ms=precomputed.access_share_ms,
+                    timing=precomputed.timing,
+                    wall_ms=precomputed.wall_ms,
+                )
             else:
+                timing = CallTiming()
+                #: Set once the access is decided: the time after it is the pool's.
+                in_pool = False
                 try:
                     # Resolved here, inside the guard and after the replay check:
                     # an OAuth-backed connection MINTS a token in this call, so it
@@ -4858,27 +5333,27 @@ async def _dispatch_one_tool(
                     # as a tool error, exactly like an unreachable bridge. A
                     # replayed write needs no bridge and now mints nothing.
                     launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx)
-                    env = launch.env
-                    headers = resolve_auth_header(cfg, env)
-                    command, args = wrap_with_requirements(
-                        cfg.get("command", ""), cfg.get("args", []), cfg
-                    )
+                    clock.mark("access")
+                    in_pool = True
+                    pool = pool_launch(conn, launch)
                     reached_tool = True
                     with collect_kept_files() as kept_files:
                         output = await mcp_pool.call(
                             conn.id,
-                            command=command,
-                            args=args,
-                            env=env,
                             tool=tc.name,
                             arguments=tc.arguments,
-                            transport=conn.transport,
-                            server_url=conn.server_url or "",
-                            headers=headers,
-                            http_tools=list(cfg.get("http_tools", [])),
-                            login=resolve_http_login(cfg, env),
-                            reusable=launch.reusable,
                             files=RunFiles.of(run),
+                            timing=timing,
+                            # Only a read is sent again when throttled; a
+                            # write never is, not even after a timeout.
+                            read=mcp_pool.counts_as_read(
+                                account_right=launch.right,
+                                call_right=required_right(tc.name, scopes),
+                                annotations=typed_annotations,
+                                classified=classifies(tc.name, scopes),
+                            ),
+                            system=conn.name,
+                            **pool,
                         )
                 except ElicitationNeeded as exc:
                     if rehearsal:
@@ -4914,6 +5389,11 @@ async def _dispatch_one_tool(
                         )
                         output = f"ERROR: {exc}"
                         reached_tool = reached_tool and not never_reached_the_tool(exc)
+                if in_pool:
+                    clock.split_pool(timing)
+                else:
+                    # The access was refused or failed: all of it was access.
+                    clock.mark("access")
             # A call that reached the tool counts, even if it failed: the far
             # system may have acted first. One waiting for an answer has not
             # happened yet and counts when it runs.
@@ -5161,9 +5641,21 @@ async def _dispatch_one_tool(
             originating_operator=run.context.get("originating_operator"),
             detail=control.result_detail if control is not None else None,
         )
+    if dispatched:
+        # The row cannot hold the commit that stores it: its `after` ends
+        # here, and `durationMs` is the sum of its phases. (`note_tools` and
+        # the audit above keep the call's own time.)
+        clock.mark("after")
+        live_call["phases"] = clock.phases()
+        live_call.update(clock.pool_facts())
+        live_call["durationMs"] = clock.total_ms()
     await append_tool_call(db, run, live_call)
     await record_outbound_call(db, run, live_call)
     await db.commit()
+    if dispatched:
+        # The metric's `after` runs on through the commit.
+        clock.mark("after")
+        record_tool_phases(clock.phases(), path="isolated")
     await publish_run_tool_call(
         run.tenant_id, run_id=run.id, agent_id=run.agent_id, db=db, call=live_call
     )
@@ -5290,8 +5782,9 @@ async def finish(
     # The executor (which is driving the container) applies the state transition
     # from the RunResult it builds; here we only record the shell's verdict.
     run.context = {**run.context, "isolated_result": {"status": body.status, "output": body.output}}
-    _agent, _dept, conn, _pinned = await _load(db, run)
-    if conn is not None:
-        await mcp_pool.close(conn.id)
+    # The bound connection's sessions are left to the pool's idle timeout
+    # (`OC8_MCP_SESSION_IDLE_S`): closing them here ended reuse across runs
+    # and could cut another run's call on the same session in half. A
+    # connection edit still closes them all (`mcp_pool.close`).
     await db.commit()
     return {"status": "recorded"}

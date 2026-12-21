@@ -13,11 +13,11 @@ Three changes, each small:
   same time: the run waits for the slowest handshake, not for their sum.
 * **Early.** The handshakes start before the preamble (knowledge, memory) is
   built and finish while it is, so that time overlaps too.
-* **Warm.** A session whose environment is a shared service account
-  (`McpLaunchEnv.reusable`, the same rule the isolated runtime's pool follows)
-  is handed back after the run instead of closed, and the next run of that
-  connection borrows it. A person's account is never kept: those sessions are
-  closed when the run ends, as before.
+* **Warm.** A reusable session (`McpLaunchEnv.reusable`, the same rule the
+  isolated runtime's pool follows) is handed back after the run instead of
+  closed, and the next run of that connection borrows it. The engine puts the
+  identity (person, department, right) into the fingerprint, so a person's
+  warm session is only ever lent to a later run acting as the same identity.
 
 A borrowed session belongs to ONE run until it is given back -- no two runs
 ever share a pipe, so nothing changes about concurrency between runs. An idle
@@ -132,7 +132,7 @@ def fingerprint(**parts: Any) -> str:
 
 
 #: Idle warm sessions, per connection and per fingerprint. Per process, like
-#: `mcp_pool._LIVE`: a session belongs to the process holding its pipe. No
+#: `mcp_pool._LANES`: a session belongs to the process holding its pipe. No
 #: lock: nothing below awaits while it reads or changes this.
 _IDLE: dict[tuple[uuid.UUID, str], list[Held]] = {}
 
@@ -172,15 +172,21 @@ async def _take_idle(connection_id: uuid.UUID, fp: str) -> Held | None:
     return found
 
 
-async def _alive(held: Held) -> bool:
-    ping = getattr(held.session, "ping", None)
+async def answers_ping(session: Any, owner: asyncio.Task[None]) -> bool:
+    """Whether an idle session still answers, within `PING_TIMEOUT`. A
+    session without `ping` counts as alive while its owner task runs."""
+    ping = getattr(session, "ping", None)
     if ping is None:
-        return not held.owner.done()
+        return not owner.done()
     try:
         await asyncio.wait_for(ping(), timeout=PING_TIMEOUT)
     except Exception:
         return False
-    return not held.owner.done()
+    return not owner.done()
+
+
+async def _alive(held: Held) -> bool:
+    return await answers_ping(held.session, held.owner)
 
 
 async def borrow(connection_id: uuid.UUID, fp: str, factory: Factory) -> Held:

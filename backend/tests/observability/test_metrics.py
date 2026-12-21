@@ -161,3 +161,96 @@ def _metric_points(data: Any) -> dict[str, float]:
                     total += getattr(pt, "value", 0)
                 out[metric.name] = total
     return out
+
+
+def _points(data: Any, name: str) -> list[Any]:
+    """Every data point of the metric `name`, attributes and all."""
+    out: list[Any] = []
+    for rm in data.resource_metrics:
+        for sm in rm.scope_metrics:
+            for metric in sm.metrics:
+                if metric.name == name:
+                    out.extend(metric.data.data_points)
+    return out
+
+
+def test_tool_phases_record_one_point_per_phase(_in_memory_metrics: Any) -> None:
+    from oc8.agent.harness.call_phases import PHASES
+    from oc8.observability import record_tool_phases
+
+    record_tool_phases({p: 1 for p in PHASES}, path="isolated")
+    points = _points(_in_memory_metrics.get_metrics_data(), "oc8.tool.call.duration")
+    assert sorted(pt.attributes["phase"] for pt in points) == sorted(PHASES)
+    assert {pt.attributes["path"] for pt in points} == {"isolated"}
+    # Only the phase and the path: no tool, connection, identity or run.
+    assert all(set(pt.attributes) == {"phase", "path"} for pt in points)
+    assert all(pt.count == 1 and pt.sum == 1 for pt in points)
+
+
+def test_tool_phases_keep_the_two_paths_apart(_in_memory_metrics: Any) -> None:
+    from oc8.observability import record_tool_phases
+
+    record_tool_phases({"call": 30}, path="gateway")
+    record_tool_phases({"call": 10}, path="isolated")
+    points = _points(_in_memory_metrics.get_metrics_data(), "oc8.tool.call.duration")
+    by_path = {pt.attributes["path"]: pt.sum for pt in points}
+    assert by_path == {"gateway": 30, "isolated": 10}
+
+
+async def test_session_open_and_reuse_are_recorded(
+    _in_memory_metrics: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.agent import mcp_pool
+    from tests.agents.test_mcp_pool import _FakeSession
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeSession)
+    await mcp_pool.close_all()
+    conn = uuid.uuid4()
+    try:
+        for _ in range(3):
+            await mcp_pool.call(
+                conn,
+                command="x",
+                args=[],
+                env={"SECRET_TOKEN": "s3cr3t"},
+                tool="t",
+                arguments={},
+                identity=mcp_pool.NOBODY,
+            )
+    finally:
+        await mcp_pool.close_all()
+    data = _in_memory_metrics.get_metrics_data()
+    (opened,) = _points(data, "oc8.mcp.session.open")
+    assert opened.count == 1
+    assert dict(opened.attributes) == {"transport": "stdio"}
+    reused = _points(data, "oc8.mcp.session.reuse")
+    assert sum(pt.value for pt in reused) == 2
+    assert all(dict(pt.attributes) == {"transport": "stdio"} for pt in reused)
+
+
+async def test_a_single_use_session_records_its_open_and_no_reuse(
+    _in_memory_metrics: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.agent import mcp_pool
+    from tests.agents.test_mcp_pool import _FakeSession
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeSession)
+    await mcp_pool.close_all()
+    conn = uuid.uuid4()
+    try:
+        for _ in range(2):
+            await mcp_pool.call(
+                conn,
+                command="x",
+                args=[],
+                env={},
+                tool="t",
+                arguments={},
+                identity=mcp_pool.NOBODY,
+                reusable=False,
+            )
+    finally:
+        await mcp_pool.close_all()
+    data = _in_memory_metrics.get_metrics_data()
+    assert sum(pt.count for pt in _points(data, "oc8.mcp.session.open")) == 2
+    assert _points(data, "oc8.mcp.session.reuse") == []

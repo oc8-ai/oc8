@@ -13,6 +13,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
+from oc8.agent.mcp_pool import SessionIdentity
 from oc8.guardrails import setup_read as sr
 from oc8.guardrails.legacy import guardrails_json
 from oc8.guardrails.model import parse_guardrails
@@ -158,7 +159,10 @@ async def test_setup_read_uses_the_departments_connection(
     assert kwargs["env"] == {"WHO": "department"}
     assert kwargs["tool"] == "get_record"
     assert kwargs["arguments"] == ARGS
-    assert kwargs["reusable"] is False
+    # Pooled under the identity a run acting for nobody uses: the agent's
+    # department, no person.
+    assert kwargs["reusable"] is True
+    assert kwargs["identity"] == SessionIdentity(None, agent.department_id, "modify")
     assert kwargs["files"] is None
 
 
@@ -264,7 +268,8 @@ async def test_setup_read_resource_reads_through_the_same_connection(
     assert connection_id == login.id
     assert kwargs["uri"] == "odoo://account.move/fields"
     assert kwargs["env"] == {"WHO": "login"}
-    assert kwargs["reusable"] is False
+    assert kwargs["reusable"] is True
+    assert kwargs["identity"] == SessionIdentity(None, agent.department_id, "modify")
 
 
 async def test_setup_read_resource_needs_the_connection_assigned(
@@ -428,3 +433,95 @@ async def test_setup_read_refuses_an_agent_that_acts_with_each_persons_login(
         await _read(app_session, tenant, agent_id)
     assert caught.value.reason == "personal_login"
     assert pool.calls == []
+
+
+class _HintedBridge:
+    """A bridge whose listing annotates the read tool as its environment's
+    `HINT` says: "destructive", "readonly" or nothing."""
+
+    def __init__(self, command: str, args: list[str], env: dict[str, str] | None, **kw: Any):
+        from oc8.modelrouter.types import NeutralTool
+
+        hint = (env or {}).get("HINT", "")
+        annotations = {
+            "destructive": {"destructiveHint": True},
+            "readonly": {"readOnlyHint": True, "destructiveHint": False},
+        }.get(hint)
+        self.tools = [
+            NeutralTool(
+                name="get_record",
+                description=f"read ({hint})",
+                parameters={"type": "object"},
+                annotations=annotations,
+            )
+        ]
+
+    async def __aenter__(self) -> _HintedBridge:
+        return self
+
+    async def __aexit__(self, *a: Any) -> None:
+        return None
+
+
+async def _warm_listing(conn: m.McpConnection, identity: SessionIdentity, hint: str) -> None:
+    """A live session of `conn` under `identity`, as a run's listing leaves it."""
+    await mcp_pool.tools(
+        conn.id, command="odoo-mcp", args=[], env={"HINT": hint}, identity=identity
+    )
+
+
+@pytest.fixture
+async def hinted(monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _HintedBridge)
+    await mcp_pool.close_all()
+    yield
+    await mcp_pool.close_all()
+
+
+async def test_another_identitys_destructive_hint_refuses_a_setup_read(
+    app_session: AppSessionFactory, pool: _Pool, hinted: None
+) -> None:
+    """Annotations may only ever refuse more: the read's own identity rarely
+    has a warm listing (sessions are kept per person), so a destructive hint
+    reported by any account's listing still refuses the read."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, shared, _login = await _agent(db, tenant)
+        anna = SessionIdentity(uuid.uuid4(), agent.department_id, "modify")
+        await _warm_listing(shared, anna, "destructive")
+        with pytest.raises(SetupReadRefused):
+            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+    assert pool.calls == []
+
+
+async def test_another_identitys_listing_never_allows_a_setup_read_or_is_returned(
+    app_session: AppSessionFactory, pool: _Pool, hinted: None
+) -> None:
+    """The read's own listing marks the tool destructive; another identity's
+    marks it read-only. The read stays refused, and the read's own identity
+    is never handed the other's listing."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, shared, _login = await _agent(db, tenant)
+        own = SessionIdentity(None, agent.department_id, "modify")
+        other = SessionIdentity(None, uuid.uuid4(), "modify")
+        await _warm_listing(shared, other, "readonly")
+        # Only another identity's listing is warm: none is the read's own.
+        assert sr._annotations(shared, "get_record", own) is None
+        assert mcp_pool.warm_tools(shared.id, identity=own) is None
+        await _warm_listing(shared, own, "destructive")
+        with pytest.raises(SetupReadRefused):
+            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+        assert sr._annotations(shared, "get_record", own) == {"destructiveHint": True}
+    assert pool.calls == []
+
+
+async def test_a_setup_read_runs_when_no_listing_hints_it_unsafe(
+    app_session: AppSessionFactory, pool: _Pool, hinted: None
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, shared, _login = await _agent(db, tenant)
+        await _warm_listing(shared, SessionIdentity(uuid.uuid4(), uuid.uuid4(), "read"), "")
+        out = await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+    assert out == '{"record": {"id": 7}}'

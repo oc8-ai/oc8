@@ -11,6 +11,10 @@ key = "primary"
 name = "whatsapp"
 transport = "stdio"
 server_url = ""
+# Calls one bridge session runs at once. Checked safe: async handlers, one
+# httpx.AsyncClient per process (safe for concurrent requests on one event loop); every
+# other state is per call.
+concurrent_calls = 4
 credential_type = "whatsapp_cloud"
 
 # env var name -> whatsapp_cloud field (mcp_bridge/client.py's *_ENV names say

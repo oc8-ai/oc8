@@ -10,6 +10,10 @@ key = "primary"
 name = "slack"
 transport = "stdio"
 server_url = ""
+# Calls one bridge session runs at once. Checked safe: async handlers, one
+# httpx.AsyncClient per process (safe for concurrent requests on one event loop); every
+# other state is per call.
+concurrent_calls = 4
 credential_type = "slack_bot"
 
 # env var name -> slack_bot field (mcp_bridge/api.py's TOKEN_ENV says the

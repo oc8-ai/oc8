@@ -3908,13 +3908,13 @@ async def test_ask_prefetches_no_read_from_the_tool_server(
         if chat_mode is not None:
             run.context = {**run.context, "chat_mode": chat_mode}
             await db.flush()
-        agent, dept, conn, pinned = await ia._load(db, run)
+        agent, dept, conn, skills_mark = await ia._live_state(db, run)
         result = await ia._precompute_leading_reads(
             run=run,
             agent=agent,
             dept=dept,
             conn=conn,
-            pinned=pinned,
+            batch=await ia._tools_batch(db, run, agent, skills_mark),
             db=db,
             calls=[
                 ia.ToolBody(id="r1", name="search_records", arguments={"model": "a"}),
@@ -3947,13 +3947,13 @@ async def test_prefetched_reads_carry_their_runs_files(
         _agent_id, run_id = await _mcp_backed_run(db, tenant, parallel_tool_calls=True)
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        agent, dept, conn, pinned = await ia._load(db, run)
+        agent, dept, conn, skills_mark = await ia._live_state(db, run)
         await ia._precompute_leading_reads(
             run=run,
             agent=agent,
             dept=dept,
             conn=conn,
-            pinned=pinned,
+            batch=await ia._tools_batch(db, run, agent, skills_mark),
             db=db,
             calls=[
                 ia.ToolBody(id="r1", name="search_records", arguments={"model": "a"}),
@@ -4145,12 +4145,12 @@ async def test_local_allowed_uses_the_gate_the_call_will_meet(
 
 
 @pytest.mark.asyncio
-async def test_a_renamed_call_is_never_prefetched_under_its_advertised_name(
+async def test_a_renamed_call_is_prefetched_under_the_name_dispatch_sends(
     app_session: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The prefetch decides and calls by the name it was handed. A routed name
-    is rewritten before it runs, so a prefetch under the advertised name would
-    decide one call and send another: such a call breaks the batch."""
+    """A routed name is rewritten before it runs. The prefetch decides and
+    sends it under the rewritten name, as its dispatch would -- never one
+    call decided and another sent under the advertised name."""
     from oc8 import models as m
     from oc8.api.v1 import internal_agent as ia
 
@@ -4171,7 +4171,7 @@ async def test_a_renamed_call_is_never_prefetched_under_its_advertised_name(
             "tool_routes": {"odoo.search_records": ["odoo", "search_records"]},
         }
         await db.flush()
-        agent, dept, conn, pinned = await ia._load(db, run)
+        agent, dept, conn, skills_mark = await ia._live_state(db, run)
         assert conn is not None
         conn.scopes = {"read": ["odoo.search_records", "search_records"], "write": []}
         result = await ia._precompute_leading_reads(
@@ -4179,7 +4179,7 @@ async def test_a_renamed_call_is_never_prefetched_under_its_advertised_name(
             agent=agent,
             dept=dept,
             conn=conn,
-            pinned=pinned,
+            batch=await ia._tools_batch(db, run, agent, skills_mark),
             db=db,
             calls=[
                 ia.ToolBody(id="r1", name="odoo.search_records", arguments={"model": "a"}),
@@ -4187,8 +4187,8 @@ async def test_a_renamed_call_is_never_prefetched_under_its_advertised_name(
             ],
         )
 
-    assert reached == []
-    assert result == {}
+    assert reached == ["search_records", "search_records"]
+    assert sorted(result) == ["r1", "r2"]
 
 
 # ------------------------------------------- held elicitation: decided as it runs

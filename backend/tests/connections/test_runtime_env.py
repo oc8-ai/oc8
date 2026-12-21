@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent.mcp_pool import SessionIdentity
 from oc8.api.mcp_gateway import _connections
 from oc8.api.v1.run import run_to_dto
 from oc8.authz.pdp import effective_tool_policies
@@ -96,6 +97,7 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
         conn = await db.get(m.McpConnection, conn_id)
         assert run is not None and conn is not None
         launch = await run_mcp_env(db, run=run, conn=conn, tool="mail_send")
+        department = (await db.get(m.Agent, run.agent_id)).department_id  # type: ignore[union-attr]
         await flush_audit(db)  # staged audit events reach the chain at commit
         events = (
             (await db.execute(select(m.AuditEvent).where(m.AuditEvent.action == "connection.used")))
@@ -112,7 +114,12 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
     assert launch.env["OC8_OAUTH_OWNER"] == "person"
     # The run acts for Anna, whose sign-in it is.
     assert launch.env["OC8_OAUTH_ACTING_IS_OWNER"] == "1"
-    assert launch.reusable is False  # never a pooled bridge shared between two people
+    # Pooled under her own identity: the key names her and the department, so
+    # no other person's call is ever given this session.
+    assert launch.reusable is True
+    assert launch.identity == SessionIdentity(
+        on_behalf_of=anna, department_id=department, right="modify"
+    )
     assert [
         (e.resource["on_behalf_of"], e.resource["connection_id"], e.resource["access"])
         for e in events
@@ -178,12 +185,16 @@ async def test_a_persons_login_is_injected(app_session: AppSessionFactory) -> No
         conn = await db.get(m.McpConnection, conn_id)
         assert conn is not None
         launch = await run_mcp_env(db, run=run, conn=conn, tool="search_records")
+        department = (await db.get(m.Agent, run.agent_id)).department_id  # type: ignore[union-attr]
     assert (launch.env["ODOO_URL"], launch.env["ODOO_USER"], launch.env["ODOO_PASSWORD"]) == (
         "https://odoo.acme.test",
         "anna",
         "pw",
     )
-    assert launch.reusable is False
+    assert launch.reusable is True
+    assert launch.identity == SessionIdentity(
+        on_behalf_of=anna, department_id=department, right="modify"
+    )
 
 
 async def test_a_departments_own_setup_stays_pooled(app_session: AppSessionFactory) -> None:
@@ -207,6 +218,9 @@ async def test_a_departments_own_setup_stays_pooled(app_session: AppSessionFacto
         assert run is not None and conn is not None
         launch = await run_mcp_env(db, run=run, conn=conn)
     assert (launch.env["ODOO_URL"], launch.reusable) == ("https://erp", True)
+    # The department's own login, in a run Anna started: the key still names
+    # her, so the session is never given to a run acting for someone else.
+    assert launch.identity.on_behalf_of == _anna
 
 
 async def test_an_unbound_oauth_integration_joins_the_run(app_session: AppSessionFactory) -> None:
@@ -338,7 +352,7 @@ async def test_another_integrations_success_keeps_the_call_to_action(
 async def test_the_in_process_engine_audits_each_session_it_opens(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from oc8.agent import engine
+    from oc8.agent import engine, mcp_warm
 
     async def fake_open(**kw: Any) -> dict[str, Any]:
         return kw
@@ -351,7 +365,10 @@ async def test_the_in_process_engine_audits_each_session_it_opens(
         run = await db.get(m.AgentRun, run_id)
         conn = await db.get(m.McpConnection, conn_id)
         assert run is not None and conn is not None
-        opened = await engine._open_mcp_session(db, tenant_id=tenant, mcp_conn=conn, run=run)
+        lease = await engine._open_mcp_session(db, tenant_id=tenant, mcp_conn=conn, run=run)
+        # Kept warm under her identity (mcp_warm): the lease opens on first use.
+        assert isinstance(lease, mcp_warm.WarmLease)
+        opened = await lease._factory()
         await flush_audit(db)  # staged audit events reach the chain at commit
         events = (
             (await db.execute(select(m.AuditEvent).where(m.AuditEvent.action == "connection.used")))

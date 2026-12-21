@@ -794,6 +794,18 @@ def required_right(tool_name: str, scopes: Mapping[str, Any] | None) -> str:
     return "modify"
 
 
+def classifies(tool_name: str, scopes: Mapping[str, Any] | None) -> bool:
+    """Whether the connection's classification lists `tool_name` under any
+    right -- `required_right` then follows the declaration, not the
+    fail-closed default for an unlisted tool."""
+    if not isinstance(scopes, Mapping):
+        return False
+    return any(
+        isinstance(names, (list, tuple)) and tool_name in names
+        for names in (scopes.get(right) for right in RIGHTS)
+    )
+
+
 def frame_denial(
     policies: Mapping[str, ToolPolicy],
     *,

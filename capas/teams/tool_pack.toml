@@ -10,6 +10,11 @@ key = "primary"
 name = "teams"
 transport = "stdio"
 server_url = ""
+# Calls one bridge session runs at once. Checked safe: async handlers, one
+# httpx.AsyncClient per process (safe for concurrent requests on one event loop); its
+# token cache and the set of posted messages are each updated in one step, with no
+# await in between.
+concurrent_calls = 4
 credential_type = "teams_agent_bot"
 
 # env var name -> teams_agent_bot field (mcp_bridge/api.py's *_ENV names say

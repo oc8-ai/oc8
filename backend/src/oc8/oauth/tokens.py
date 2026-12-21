@@ -567,12 +567,14 @@ _JWT_LIFETIME_SECONDS = 3600
 #: separate from `access_secret_ref`/`expires_at`, which cache exactly one
 #: identity per connection (the self-identity case `_mint_service_account`
 #: already uses).
-#: A connection with N delegated mailboxes gets a brand-new, un-pooled bridge
-#: PER TOOL CALL (`mcp_pool.py`'s `reusable=False` for any oauth-* ref -- see
-#: Task 3), so without this cache every tool call -- including ones that touch
-#: none of the delegated mailboxes -- would pay one JWT-sign-plus-HTTP-round-trip
-#: per configured mailbox. `EXPIRY_SKEW_SECONDS` (already defined above) is the
-#: same freshness margin `get_access_token`'s own cache uses.
+#: A connection with N delegated mailboxes re-resolves its environment PER TOOL
+#: CALL (the run's access decision, `runtime_env.run_mcp_env`; the pool reuses
+#: a session only while every minted token is unchanged), so without this cache
+#: every tool call -- including ones that touch none of the delegated mailboxes
+#: -- would pay one JWT-sign-plus-HTTP-round-trip per configured mailbox. A
+#: cached token is also what keeps the pooled session's key stable.
+#: `EXPIRY_SKEW_SECONDS` (already defined above) is the same freshness margin
+#: `get_access_token`'s own cache uses.
 #:
 #: `tenant_id` is part of the key even though `connection_id` is already a UUID:
 #: this dict is process-wide and shared by every tenant, and a cache that can be

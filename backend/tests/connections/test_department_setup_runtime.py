@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent.mcp_pool import SessionIdentity
 from oc8.api.mcp_gateway import _connections
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import _without_identity, run_mcp_env
@@ -127,7 +128,12 @@ async def test_another_department_acts_in_the_users_context(
     launch = await _launch(app_session, tenant, run_id)
     assert (launch.env["ODOO_USER"], launch.env["ODOO_PASSWORD"]) == ("anna", "anna-pw")
     assert not {"sales-bot", "org-pw"} & set(launch.env.values())  # no mixed identities
-    assert launch.reusable is False  # a person's login is never pooled
+    # Pooled under her own identity in Marketing: no other person or
+    # department is ever given this session.
+    assert launch.reusable is True
+    assert launch.identity == SessionIdentity(
+        on_behalf_of=anna, department_id=marketing, right="modify"
+    )
 
 
 async def test_another_department_uses_an_organisation_login_bound_by_an_admin(

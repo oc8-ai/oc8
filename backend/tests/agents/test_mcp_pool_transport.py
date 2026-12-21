@@ -95,5 +95,6 @@ async def test_pool_opens_and_calls_a_real_http_connection(echo_http_server: str
         transport="http",
         server_url=echo_http_server,
         reusable=False,
+        identity=mcp_pool.NOBODY,
     )
     assert result == "pooled"

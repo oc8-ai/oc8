@@ -1013,6 +1013,98 @@ database work is not counted.
   keyword rules decide, so no provider call goes unrecorded; a write that
   still finds the backlog full is done before the turn goes on.
 
+## MCP sessions
+
+An agent reaches a connected system (Odoo, Slack, Microsoft 365, …) through
+an MCP server: a bridge process oc8 starts (stdio) or a remote server it
+calls over HTTP. Opening a session -- starting the bridge and its handshake --
+can take seconds; the call itself often takes tens of milliseconds. oc8
+therefore keeps sessions open between calls, per backend process.
+
+**One session, one identity.** A session belongs to one connection and one
+identity: the person it acts for, the agent's department and the access
+right (read or change), plus the environment it was started with (login,
+secret, token). It never serves another identity, even when the login bytes
+are the same. Every login kind is kept this way: a saved organisation login,
+a person's own login, an OAuth connection (app or personal) and the older
+connection logins. Only a bridge started without any account, just to list
+its tools, is closed after use. The access decision is still made for every
+call: a revoked access, seat or login is refused on the next call although
+its session is warm. A rotated secret or a refreshed OAuth token starts a
+new session on the first call that receives it, and the old one closes then,
+or as soon as its call in flight returns. Deleting or revoking a login
+(a person's or the organisation's) closes, once the delete is committed,
+every session started with it, whoever it acted for, and its owner's
+sessions; removing a member closes the sessions acting for them. Editing
+or deleting a connection closes all of its sessions once the change is
+committed.
+
+**How long a session lives.** A session nobody used for
+`OC8_MCP_SESSION_IDLE_S` is closed, by the next call of its key or by the
+pool's sweep, which runs at least once a minute. Above `OC8_MCP_SESSIONS_MAX` the least
+recently used idle sessions are closed; a session in a call never is, so a
+burst may overshoot until its calls return. A session idle for 30 s is
+pinged before it is used again; a dead one is replaced.
+
+**Parallel calls.** One step's reads run side by side. How many calls one
+connection and identity may have in flight is an adaptive limit: it starts
+at `OC8_MCP_LIMIT_INITIAL` (2), grows by one per round of successful calls up
+to `OC8_MCP_LIMIT_MAX` (16), and halves when the far system throttles (HTTP
+429 or 503, a `Retry-After`, a rate-limit message, a timeout or a latency
+spike). A `Retry-After` is honoured for at most 60 s. A throttled read is
+retried up to 2 times; a write is never retried, nor is a call that timed
+out. The limit lowered by a timeout is forgotten once the last session of
+that connection and identity is closed. The calls in flight are spread over
+up to `OC8_MCP_SESSIONS_PER_LOGIN` sessions per key, and each session takes
+as many calls at once as its capa declares in `concurrent_calls` in
+`tool_pack.toml` (default 1, at most 16; declare more only for a server that
+shares no unsafe client or state between calls). Of the bundled capas,
+`discord`, `google_workspace`, `microsoft365`, `moodle`, `slack`, `teams`,
+`whatsapp` and `wordpress` set 4; `email` and the external bridges (such as
+the Odoo MCP server) keep 1.
+
+**Warm-up.** When a run resumes (after an approval, a question or a pause),
+its first step opens the sessions its connections need in the background,
+so the first tool call finds them open. A fresh run's first step does not
+warm up: it lists the tools, which opens and keeps the same sessions on the
+way. Thanks to reuse across runs, that listing is usually warm too.
+
+**Memory.** Every stdio bridge session is one process, so size
+`OC8_MCP_SESSIONS_MAX` to the container's memory: measure one bridge of
+each capa you use and multiply. `OC8_MCP_SESSIONS_PER_TENANT` caps the sessions of one
+organisation in the same way, so one busy tenant cannot push out everybody
+else's; it is off (equal to the global cap) unless set, and the SaaS edition
+sets it per plan. Sessions of evaluation runs count toward the caps too: a
+burst of evaluations can fill them for `OC8_MCP_SESSION_IDLE_S`.
+
+| Variable | Meaning |
+| --- | --- |
+| `OC8_MCP_SESSIONS_PER_LOGIN` | Sessions one key (connection, person, department, right) may hold at once. Default `5` (1–32). |
+| `OC8_MCP_SESSION_IDLE_S` | Seconds an unused session stays open. Default `300` (up to 3600). |
+| `OC8_MCP_SESSIONS_MAX` | Sessions the pool keeps open in one process. Default `64` (1–1024). |
+| `OC8_MCP_SESSIONS_PER_TENANT` | Sessions one organisation may hold in one process. Default unset: the same as `OC8_MCP_SESSIONS_MAX`, so off (1–1024). |
+| `OC8_MCP_LIMIT_INITIAL` | Calls in flight one connection and identity start with. Default `2` (1–64). |
+| `OC8_MCP_LIMIT_MAX` | The most calls in flight one connection and identity may reach; also the most reads one agent step starts at once. Default `16` (1–64). |
+
+Helm: `oc8.mcp.sessionsPerLogin`, `oc8.mcp.sessionIdleSeconds`,
+`oc8.mcp.sessionsMax`, `oc8.mcp.sessionsPerTenant`, `oc8.mcp.limitInitial`
+and `oc8.mcp.limitMax` (unset keeps the defaults).
+
+**Where a call's time went.** Each tool call in a run's Live log shows its
+time in six phases: `prepare`, `access` (the access decision and launch
+environment), `guards` (record reads, guardrails, approvals, usage hold),
+`session` (reused, opened or waited for), `call` (the MCP request) and
+`after`. OpenTelemetry metrics:
+
+- `oc8.tool.call.duration{phase,path}` (ms), `path` is `isolated` or
+  `gateway`. `access` and `session` are 0 for tools that are not MCP calls.
+  The gateway meters only calls the server answered, and its `prepare`
+  includes resolving the tool's version and connection.
+- `oc8.mcp.session.open{transport}` (handshake time, ms) and
+  `oc8.mcp.session.reuse{transport}` (calls on an already open session).
+- `oc8.mcp.limit` (the adaptive limit at a call's start),
+  `oc8.mcp.throttled{kind}` and `oc8.mcp.retries`.
+
 ## Letting people connect their Microsoft or Google account
 
 On the Connections page each person can connect their own Microsoft or Google
@@ -1058,6 +1150,53 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.82.0:** faster MCP tool calls. **No migration**. Six
+  optional settings, see *MCP sessions*: `OC8_MCP_SESSIONS_PER_LOGIN` (5),
+  `OC8_MCP_SESSION_IDLE_S` (300), `OC8_MCP_SESSIONS_MAX` (64),
+  `OC8_MCP_SESSIONS_PER_TENANT` (off), `OC8_MCP_LIMIT_INITIAL` (2) and
+  `OC8_MCP_LIMIT_MAX` (16); Helm `oc8.mcp.*`. What changes for operators:
+  - Every login kind's MCP session is now kept open and reused per person,
+    department and access right, not only the older connection logins.
+    Each stdio bridge session is a process: check `OC8_MCP_SESSIONS_MAX`
+    against the container's memory.
+  - `/finish` no longer closes a run's sessions; the idle timeout does.
+    Sessions of evaluation runs therefore stay open for up to
+    `OC8_MCP_SESSION_IDLE_S` and count toward the cap. Deleting a login
+    closes every session started with it and its owner's sessions.
+    Editing a connection (its command, environment, secrets, endpoints or
+    the login a setup chooses for it) or deleting it closes all of its
+    sessions, of every person, once the change is committed.
+  - Calls run side by side under an adaptive limit (start 2, at most 16,
+    halved on throttling); `Retry-After` is honoured up to 60 s. Throttled
+    reads are retried up to 2 times; writes and timed-out calls never are.
+    A limit lowered by a timeout is forgotten once that connection's last
+    session for the identity closes. A capa may declare `concurrent_calls`
+    (default 1, at most 16); eight bundled capas set 4, `email` stays at 1.
+  - A turn's leading reads are now prefetched side by side for every model,
+    whatever the model config's `parallel_tool_calls` says (that flag still
+    controls whether the model is asked to batch), and also on consolidated
+    tenants, whose runs reach each system through `tool_routes`. A call is
+    prefetched only on the connection and under the tool name its own
+    dispatch would use; the batch stops at the first call that resolves
+    elsewhere or not at all. Expect more sessions per login, bounded by the
+    adaptive limit. A read already queued on the pool can still reach the
+    far system if a revocation lands mid-batch; its result is decided again
+    at its turn and denied, and any file it fetched is deleted. Reads
+    behind a write are never prefetched.
+  - Warm-up runs only on the first step of a resumed run, not on a fresh
+    run's first step, which lists the tools and opens the sessions on the
+    way (a deviation from the design, which warmed every run's start).
+  - The Live log's `durationMs` and the `avgToolCallDurationMs` KPI now
+    cover the whole call on the isolated path (access, guardrails, session
+    and bookkeeping included), so they read higher than before for the same
+    call. Runs on the in-process engine keep the old meaning (the MCP
+    request alone), so the KPI mixes both while both runtimes are in use.
+    Each call's details show its six phases.
+  - New metrics: `oc8.tool.call.duration{phase,path}`,
+    `oc8.mcp.session.open{transport}`, `oc8.mcp.session.reuse{transport}`,
+    `oc8.mcp.limit`, `oc8.mcp.throttled` and `oc8.mcp.retries`.
+  The Helm chart goes to 0.31.0 (new `oc8.mcp.*` values), `appVersion`
+  0.82.0.
 - **Upgrading to 0.79.1:** fixes only. **No migration**, no new environment
   variables. A flow trigger can now be edited in full (listening agent, login,
   event settings, the filters and condition of a finished-event trigger) through

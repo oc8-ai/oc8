@@ -7,6 +7,9 @@ key = "primary"
 name = "moodle"
 transport = "stdio"
 server_url = ""
+# Calls one bridge session runs at once. Checked safe: async handlers, a new
+# httpx.AsyncClient per request and no shared state.
+concurrent_calls = 4
 credential_type = "moodle_token"
 
 # Right classification: exactly the tools mcp_bridge serves (a test asserts it).

@@ -118,6 +118,7 @@ oc8:
 | `oc8.agentRuntime.*` | Isolated runtime image, `memLimit`, `cpuLimit`, `pidsLimit`, `features` (empty = backend defaults) |
 | `oc8.extraEnv` | Extra `OC8_*` environment variables for every backend process |
 | `oc8.decision.*` | Decision models: `localEndpoints` (self-hosted servers approved as local, empty = none), `maxConcurrency`, `pollBudgetSeconds`, `pushBudgetSeconds` (unset = backend defaults 4, 30, 5) |
+| `oc8.mcp.*` | MCP sessions kept open between tool calls, per backend process: `sessionsPerLogin`, `sessionIdleSeconds`, `sessionsMax`, `sessionsPerTenant`, `limitInitial`, `limitMax` (unset = backend defaults 5, 300, 64, = `sessionsMax`, 2, 16). Each stdio bridge session is one process: size `sessionsMax` to the container's memory |
 
 See `values.yaml` for the full list.
 

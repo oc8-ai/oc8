@@ -54,6 +54,7 @@ from oc8.agent.control_tools import (
 )
 from oc8.agent.elicitation import ElicitationNeeded
 from oc8.agent.engine import _authorize, _call_sig
+from oc8.agent.harness.call_phases import PhaseClock
 from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call, mode_withholds
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
@@ -62,11 +63,8 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_full,
     usage_limit_reason,
 )
-from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_client import resolve_auth_header
-from oc8.agent.mcp_pool import never_reached_the_tool
-from oc8.agent.mcp_requirements import wrap_with_requirements
+from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
 from oc8.agent.outward import (
     already_delivered,
     is_unparsable,
@@ -106,6 +104,7 @@ from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
     Decision,
     Effect,
+    classifies,
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
@@ -118,6 +117,7 @@ from oc8.connections.runtime_env import (
     McpLaunchEnv,
     integration_connections,
     listing_notice,
+    pool_launch,
     run_mcp_env,
 )
 from oc8.connections.tool_connection import connection_for_context
@@ -132,6 +132,7 @@ from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.runtime import GuardrailContext
 from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
+from oc8.observability import record_tool_phases
 from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import keep_off_the_feed, note_focus, publish_run_content, record_activity
 from oc8.records.approvals import note_approved_result
@@ -604,28 +605,13 @@ async def _list_tools(
             # that failure would take the whole list down -- which is exactly the
             # incident the except below was written for.
             launch = await _env(conn, db, run, listing=True)
-            env = launch.env
-            headers = resolve_auth_header(cfg, env)
-            # Wrapped HERE, not in mcp_pool: the pool has no cfg, and this is
-            # the launch path every packaged/containerized runtime uses. Without
-            # it a connection's `requirements` overlay reaches the in-process
-            # engine and the Test-connection button but not the actual run --
-            # green test, ModuleNotFoundError agent. The pool keys its live-session
-            # cache on connection_id alone (not command/args), so wrapping here
-            # changes only what gets launched, never the cache key.
-            command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
-            discovered = await mcp_pool.tools(
-                conn.id,
-                command=command,
-                args=args,
-                env=env,
-                transport=conn.transport,
-                server_url=conn.server_url,
-                headers=headers,
-                http_tools=list(cfg.get("http_tools", [])),
-                login=resolve_http_login(cfg, env),
-                reusable=launch.reusable,
-            )
+            # Built by `pool_launch`, as every call is: the pool keys a session
+            # on the whole launch, so a listing must name the session a call
+            # of the same launch uses. It also wraps the command in the
+            # connection's `requirements` overlay -- without that the overlay
+            # reached the in-process engine and the Test-connection button but
+            # not the actual run: green test, ModuleNotFoundError agent.
+            discovered = await mcp_pool.tools(conn.id, **pool_launch(conn, launch))
         except Exception:
             # One unreachable system must not take the whole list with it. It did:
             # the exception escaped tools/list, the bridge registered with ZERO
@@ -945,23 +931,16 @@ async def pool_record_values(
         launch = launches.get(read_tool)
         if launch is None:
             raise RuntimeError("no launch environment for the lookup")
-        env = launch.env
-        command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
         return await mcp_pool.call(
             conn.id,
-            command=command,
-            args=args,
-            env=env,
             tool=read_tool,
             arguments=read_arguments,
-            transport=conn.transport,
-            server_url=conn.server_url or "",
-            headers=resolve_auth_header(cfg, env),
-            http_tools=list(cfg.get("http_tools", [])),
-            login=resolve_http_login(cfg, env),
-            reusable=launch.reusable,
             # No run files: binary content of a read is never kept.
             files=None,
+            # A lookup only reads: retried when throttled.
+            read=True,
+            system=conn.name,
+            **pool_launch(conn, launch),
         )
 
     values, results = await guardrail_lookup.resolve_record_facts(
@@ -1065,6 +1044,9 @@ async def _call_tool(
     name: str,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
+    #: Where a forwarded call's time went, for `oc8.tool.call.duration`
+    #: (the gateway writes no live-log row).
+    clock = PhaseClock()
     frame = dept.frame if dept is not None else {}
     #: The name the model called the tool by: what `tools/list` recorded
     #: its file arguments under.
@@ -1471,6 +1453,7 @@ async def _call_tool(
         except FileReferenceError as exc:
             file_refusal = str(exc)
     tc = ToolCall(id=str(uuid.uuid4()), name=name, arguments=arguments)
+    clock.mark("prepare")
     # The tool as the listing showed it: tiered by its annotations, its rule
     # conditions resolved against its schema -- as the other runtimes do.
     gate_spec = _gate_spec(run.context, advertised)
@@ -1858,6 +1841,7 @@ async def _call_tool(
 
     focus = describe_focus(tc.name, tc.arguments, focus_spec)
     names_record = describes_a_record(tc.name, tc.arguments, focus_spec)
+    clock.mark("guards")
     started = time.monotonic()
     try:
         # Resolved inside the guard: minting an OAuth-backed token is now part
@@ -1866,6 +1850,7 @@ async def _call_tool(
         # line so that line can carry the record's own address.
         launch = await _env(conn, db, run, tool=tc.name)
         env = launch.env
+        clock.mark("access")
     except ConnectionRequired as exc:
         # Already recorded on the run for the "connect" call to action; the
         # model gets the reason verbatim (it starts `connection_required:`).
@@ -1914,28 +1899,30 @@ async def _call_tool(
             specific=names_record,
             record_url=record_url,
         )
+    # The approval's claim and the focus note.
+    clock.mark("guards")
+    timing = CallTiming()
     try:
-        headers = resolve_auth_header(cfg, env)
         # Reused across calls: the handshake behind this costs ~3s and the call
-        # itself ~50ms, so paying it per call was the whole of the latency. Not
-        # reused when the environment carries a minted token that expires.
-        # Same wrapping as the tools/list path above, for the same reason.
-        command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+        # itself ~50ms, so paying it per call was the whole of the latency.
+        # Same launch arguments as the tools/list path above (`pool_launch`).
+        pool = pool_launch(conn, launch)
         with collect_kept_files() as kept:
             output = await mcp_pool.call(
                 conn.id,
-                command=command,
-                args=args,
-                env=env,
                 tool=tc.name,
                 arguments=tc.arguments,
-                transport=conn.transport,
-                server_url=conn.server_url,
-                headers=headers,
-                http_tools=list(cfg.get("http_tools", [])),
-                login=resolve_http_login(cfg, env),
-                reusable=launch.reusable,
                 files=RunFiles.of(run),
+                timing=timing,
+                # Only a read is sent again when throttled; a write never is.
+                read=mcp_pool.counts_as_read(
+                    account_right=launch.right,
+                    call_right=required_right(tc.name, scopes),
+                    annotations=gate_spec.get("annotations"),
+                    classified=classifies(tc.name, scopes),
+                ),
+                system=conn.name,
+                **pool,
             )
     except Exception as exc:  # surface to the model, not as a broken server
         await _audit_result(
@@ -1950,6 +1937,7 @@ async def _call_tool(
         # opened gives the count back.
         await usage_hold.settle(succeeded=not never_reached_the_tool(exc))
         return _tool_result(f"ERROR: {exc}", is_error=True)
+    clock.split_pool(timing)
     # Reached the tool: counts, even if the tool reported an error.
     await usage_hold.settle(succeeded=True)
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -2010,6 +1998,8 @@ async def _call_tool(
         db, run=run, agent=agent, conn=conn, tool=tc.name, ok=answered_ok, duration_ms=duration_ms
     )
     await db.commit()
+    clock.mark("after")
+    record_tool_phases(clock.phases(), path="gateway")
     # Fenced, so what a stranger wrote cannot pass itself off as an instruction
     # from oc8. Only the connection's answer -- never this gateway's own
     # refusals, which are the one voice the model must not disregard.

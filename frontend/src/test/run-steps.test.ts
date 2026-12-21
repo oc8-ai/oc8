@@ -4,6 +4,7 @@ import {
   GROUPING_THRESHOLD,
   MAX_RENDERED_ROWS,
   RESULT_CAP,
+  toolPhases,
   type RunStepsInput,
 } from "@/lib/run-steps";
 
@@ -222,5 +223,78 @@ describe("liveness", () => {
     for (const state of ["done", "failed", "interrupted"]) {
       expect(build({ state }).live).toBe(false);
     }
+  });
+});
+
+describe("phases", () => {
+  it("reads a call's phases", () => {
+    expect(
+      toolPhases({
+        phases: { prepare: 1, access: 2, guards: 3, session: 4, call: 5, after: 6 },
+        sessionUse: "reused",
+      }),
+    ).toEqual({
+      prepare: 1,
+      access: 2,
+      guards: 3,
+      session: 4,
+      call: 5,
+      after: 6,
+      sessionUse: "reused",
+    });
+  });
+
+  it("has no phases for an older call", () => {
+    expect(toolPhases({ durationMs: 40 })).toBeNull();
+  });
+
+  it("has no phases when one of them is missing or not a number", () => {
+    expect(
+      toolPhases({ phases: { prepare: 1, access: 2, guards: 3, session: 4, call: 5 } }),
+    ).toBeNull();
+    expect(
+      toolPhases({
+        phases: { prepare: 1, access: 2, guards: 3, session: 4, call: "5", after: 6 },
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps an unknown session use out and reads retries, throttling and the limit", () => {
+    expect(
+      toolPhases({
+        phases: { prepare: 1, access: 2, guards: 3, session: 4, call: 5, after: 6 },
+        sessionUse: "borrowed",
+        limit: 4,
+        retries: 2,
+        throttled: true,
+      }),
+    ).toEqual({
+      prepare: 1,
+      access: 2,
+      guards: 3,
+      session: 4,
+      call: 5,
+      after: 6,
+      sessionUse: null,
+      limit: 4,
+      retries: 2,
+      throttled: true,
+    });
+  });
+
+  it("puts a call's phases on its row, and none on an older one", () => {
+    const steps = build({
+      steps: 2,
+      toolCalls: [
+        call({
+          phases: { prepare: 1, access: 2, guards: 3, session: 4, call: 5, after: 6 },
+          sessionUse: "opened",
+        }),
+        call({ step: 2 }),
+      ],
+    });
+    expect(steps.rows[0].phases?.sessionUse).toBe("opened");
+    expect(steps.rows[0].phases?.call).toBe(5);
+    expect(steps.rows[1].phases).toBeNull();
   });
 });

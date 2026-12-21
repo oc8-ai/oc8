@@ -24,10 +24,16 @@ pytestmark = pytest.mark.asyncio
 
 
 class _FakeSession:
-    """Stands in for a bridge. Counts handshakes, which is the thing that costs."""
+    """Stands in for a bridge. Counts handshakes, which is the thing that costs.
+
+    A call sleeps for `arguments["delay"]` when given (else 10 ms), and the
+    class keeps the most calls one session ever served at once. Opening takes
+    `env["OPEN_DELAY"]` seconds; `ping_delay` and `close_delay` slow a ping
+    and a close down."""
 
     opened = 0
     closed = 0
+    max_inflight = 0
 
     def __init__(
         self,
@@ -42,19 +48,41 @@ class _FakeSession:
         self.tools = ["a", "b"]
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail_next = False
+        self.pings = 0
+        self.ping_fails = False
+        self.inflight = 0
+        self.open_delay = float((env or {}).get("OPEN_DELAY", 0))
+        self.ping_delay = 0.0
+        self.close_delay = 0.0
 
     async def __aenter__(self) -> _FakeSession:
+        if self.open_delay:
+            await asyncio.sleep(self.open_delay)
         type(self).opened += 1
         return self
 
     async def __aexit__(self, *a: Any) -> None:
+        if self.close_delay:
+            await asyncio.sleep(self.close_delay)
         type(self).closed += 1
+
+    async def ping(self) -> None:
+        self.pings += 1
+        if self.ping_delay:
+            await asyncio.sleep(self.ping_delay)
+        if self.ping_fails:
+            raise RuntimeError("no pong")
 
     async def call(self, tool: str, arguments: dict[str, Any]) -> str:
         if self.fail_next:
             raise RuntimeError("bridge went away")
         self.calls.append((tool, arguments))
-        await asyncio.sleep(0.01)
+        self.inflight += 1
+        type(self).max_inflight = max(type(self).max_inflight, self.inflight)
+        try:
+            await asyncio.sleep(float(arguments.get("delay", 0.01)))
+        finally:
+            self.inflight -= 1
         return f"ok:{tool}"
 
 
@@ -63,13 +91,28 @@ async def _clean(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeSession)
     _FakeSession.opened = 0
     _FakeSession.closed = 0
+    _FakeSession.max_inflight = 0
     await mcp_pool.close_all()
     yield
     await mcp_pool.close_all()
 
 
 async def _call(conn: uuid.UUID, tool: str = "t", **kw: Any) -> str:
+    kw.setdefault("identity", mcp_pool.NOBODY)
     return await mcp_pool.call(conn, command="x", args=[], env={}, tool=tool, arguments={}, **kw)
+
+
+def _only_session(conn: uuid.UUID) -> _FakeSession:
+    """The one session the pool holds for `conn`; fails when there is not exactly one."""
+    assert mcp_pool.live_count(conn) == 1
+    (session,) = [
+        live.session
+        for key, lane in mcp_pool._LANES.items()
+        if key.connection_id == conn
+        for live in lane.sessions
+    ]
+    assert isinstance(session, _FakeSession)
+    return session
 
 
 async def test_the_handshake_is_paid_once_not_once_per_call() -> None:
@@ -92,13 +135,11 @@ async def test_a_broken_session_is_dropped_rather_than_kept() -> None:
     after it, for ever -- worse than having no cache at all."""
     conn = uuid.uuid4()
     await _call(conn)
-    live = mcp_pool._LIVE[conn]
-    assert isinstance(live.session, _FakeSession)
-    live.session.fail_next = True
+    _only_session(conn).fail_next = True
 
     with pytest.raises(RuntimeError):
         await _call(conn)
-    assert conn not in mcp_pool._LIVE, "the poisoned session is gone"
+    assert mcp_pool.live_count(conn) == 0, "the poisoned session is gone"
     assert _FakeSession.closed == 1
 
     assert await _call(conn) == "ok:t", "and the next call simply rebuilds"
@@ -115,15 +156,21 @@ async def test_a_session_is_rebuilt_once_it_is_old_enough() -> None:
     assert _FakeSession.opened == 1
     await _call(conn, now=t0 + mcp_pool.MAX_AGE + dt.timedelta(seconds=1))
     assert _FakeSession.opened == 2
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 1
 
 
-async def test_calls_on_one_connection_do_not_overlap() -> None:
-    """One stdio pipe cannot serve two calls halfway through each other."""
+async def test_calls_on_one_connection_do_not_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One stdio pipe cannot serve two calls halfway through each other. With
+    one session per key, six calls queue on it and never overlap."""
+    monkeypatch.setattr(
+        mcp_pool,
+        "_limits",
+        lambda: mcp_pool.PoolLimits(per_key=1, idle=dt.timedelta(minutes=5), cap=4),
+    )
     conn = uuid.uuid4()
     await _call(conn)
-    session = mcp_pool._LIVE[conn].session
-    assert isinstance(session, _FakeSession)
+    session = _only_session(conn)
 
     overlaps = 0
     inflight = 0
@@ -147,7 +194,8 @@ async def test_calls_on_one_connection_do_not_overlap() -> None:
 
 async def test_listing_tools_uses_the_same_session() -> None:
     conn = uuid.uuid4()
-    assert await mcp_pool.tools(conn, command="x", args=[], env={}) == ["a", "b"]
+    listed = await mcp_pool.tools(conn, command="x", args=[], env={}, identity=mcp_pool.NOBODY)
+    assert listed == ["a", "b"]
     await _call(conn)
     assert _FakeSession.opened == 1
 
@@ -169,25 +217,28 @@ async def test_an_expiring_environment_is_never_reused() -> None:
         assert await _call(conn, reusable=False) == "ok:t"
     assert _FakeSession.opened == 3, "one handshake per call, on purpose"
     assert _FakeSession.closed == 3, "and nothing left running"
-    assert conn not in mcp_pool._LIVE
+    assert mcp_pool.live_count(conn) == 0
 
 
-async def test_a_pooled_session_is_dropped_once_its_environment_expires() -> None:
+async def test_single_use_drops_the_pooled_session_of_its_own_key() -> None:
     """The same connection can change its mind -- setting the plugin up against
     an OAuth app is what does it -- and the session started under the old
-    arrangement must not survive that."""
+    arrangement for the same key must not survive that."""
     conn = uuid.uuid4()
     await _call(conn)
-    assert conn in mcp_pool._LIVE
+    assert mcp_pool.live_count(conn) == 1
     await _call(conn, reusable=False)
-    assert conn not in mcp_pool._LIVE
+    assert mcp_pool.live_count(conn) == 0
     assert _FakeSession.closed == 2, "the cached one and the single-use one"
 
 
 async def test_listing_tools_with_an_expiring_environment_is_not_pooled() -> None:
     conn = uuid.uuid4()
-    assert await mcp_pool.tools(conn, command="x", args=[], env={}, reusable=False) == ["a", "b"]
-    assert conn not in mcp_pool._LIVE
+    listed = await mcp_pool.tools(
+        conn, command="x", args=[], env={}, reusable=False, identity=mcp_pool.NOBODY
+    )
+    assert listed == ["a", "b"]
+    assert mcp_pool.live_count(conn) == 0
     assert _FakeSession.closed == 1
 
 

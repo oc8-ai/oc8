@@ -3,8 +3,22 @@
 Every launch path (MCP gateway, isolated-runtime step endpoint, in-process
 engine) calls this instead of resolving the connection's stored config
 directly: the run decides whose account the call uses (connections/access.py).
-A person's account is never put in a pooled bridge (`reusable=False`), so two
-people never share a bridge process.
+
+The launch says who the bridge acts as (`McpLaunchEnv.identity`): the person
+the run acts for, the agent's department and the access right. Two people
+never share a bridge process, because the person and the department are part
+of the pool key (`mcp_pool.PoolKey`): a session started for one identity is
+never given to another, even when both environments are byte-identical.
+Every launch is pooled under it (`reusable=True`) -- a shared login, a
+person's login and an OAuth token alike. A minted token is part of the key's
+fingerprint, so a refreshed one is a new key on the first call that gets it.
+Only the two listing fallbacks that start a bridge without any account stay
+single use: a listing-only session is never what a call needs, and kept
+beside the real one under the same identity its other fingerprint would
+evict the real session each time listing and calls alternate.
+
+Reuse never skips the access decision: it is made here, for every call,
+before the pool is asked for a session.
 """
 
 from __future__ import annotations
@@ -18,11 +32,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.http_tools import resolve_http_login
+from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import (
     OAUTH_DELEGATED_REF_PREFIX,
-    has_oauth_ref,
     resolve_mcp_env,
 )
+from oc8.agent.mcp_pool import NOBODY, SessionIdentity
+from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.audit import append_event
 from oc8.authz.pdp import ToolPolicy
 from oc8.capas.discovery import resolve_tool_pack_connection
@@ -98,14 +115,60 @@ def acting_is_owner(access: ToolAccess) -> Literal["1", "0"]:
 @dataclass(frozen=True)
 class McpLaunchEnv:
     env: dict[str, str]
+    #: Whether the session may be kept for later calls of the same identity
+    #: and environment. False only for a listing without any account.
     reusable: bool
     #: The right the bridge's account was resolved for (`ToolAccess.right`):
     #: a "read" bridge must refuse every call that needs more.
     right: Literal["read", "modify"] = "modify"
+    #: Who the session acts as: part of its pool key, so it is never given
+    #: to a call of another person, department or right.
+    identity: SessionIdentity = NOBODY
 
 
 def _cfg(conn: m.McpConnection) -> dict[str, Any]:
     return conn.config if isinstance(conn.config, dict) else {}
+
+
+def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
+    """The launch keyword arguments every `mcp_pool` entry point takes for
+    `conn` started with `launch`: the command (wrapped in its requirements),
+    the environment, the transport and everything an HTTP connection sends,
+    and whether the session may be kept.
+
+    The one place they are built. The pool keys a session on all of them, so
+    a call, a listing, a resource read and a warm-up of one launch must build
+    them alike -- one that left out the server's address or headers landed on
+    another key and evicted the session the calls were using.
+
+    `concurrent_calls`: how many calls one session may run at once, as the
+    capa declares it for this connection (1 when it declares nothing, or the
+    connection is not a capa's)."""
+    cfg = _cfg(conn)
+    env = launch.env
+    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+    return {
+        "command": command,
+        "args": args,
+        "env": env,
+        "transport": conn.transport,
+        "server_url": conn.server_url or "",
+        "headers": resolve_auth_header(cfg, env),
+        "http_tools": list(cfg.get("http_tools", [])),
+        "login": resolve_http_login(cfg, env),
+        "reusable": launch.reusable,
+        "identity": launch.identity,
+        "concurrent_calls": _concurrent_calls(cfg),
+        # For the per-tenant session cap.
+        "tenant_id": conn.tenant_id,
+    }
+
+
+def _concurrent_calls(cfg: dict[str, Any]) -> int:
+    declared = resolve_tool_pack_connection(
+        str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
+    )
+    return declared.concurrent_calls if declared is not None else 1
 
 
 def _without_identity(conn: m.McpConnection) -> dict[str, Any]:
@@ -285,6 +348,7 @@ async def run_mcp_env(
     ctx: dict[str, Any] | None = None,
     right: Literal["read", "modify"] | None = None,
     record: bool = True,
+    clear: bool = True,
 ) -> McpLaunchEnv:
     """`tool`: the call this launch serves (audited). `listing`: only listing
     tools -- without a sign-in account the bridge starts without it, so the
@@ -299,7 +363,11 @@ async def run_mcp_env(
     (the isolated-runtime step endpoint); the CTA is merged into it too.
     `record=False`: raise a missing account without putting its call to
     action on the run -- for a session opened before any tool is chosen, so a
-    connection the run never uses asks for nothing (E2E N3)."""
+    connection the run never uses asks for nothing (E2E N3). `clear=False`:
+    leave a stale connect prompt and tool notice on the run -- for that same
+    session opened before any tool is chosen: it resolves the read right
+    only, so it cannot know a write's prompt is stale, and it must not take
+    the run row's lock while it goes on to resolve other connections."""
     cfg = _cfg(conn)
     try:
         await require_enabled(db, conn)
@@ -318,7 +386,8 @@ async def run_mcp_env(
             cfg=_without_core_oauth_env(cfg),
             connection_name=conn.name,
         )
-        return McpLaunchEnv(env, reusable=not has_oauth_ref(cfg))
+        # No agent, no department, nobody acting: the connection's own account.
+        return McpLaunchEnv(env, reusable=True)
     try:
         access = await resolve_tool_access(
             db, run=run, agent=agent, conn=conn, tool=tool, right=right
@@ -344,7 +413,13 @@ async def run_mcp_env(
                 cfg=_without_identity(conn),
                 connection_name=conn.name,
             )
-            return McpLaunchEnv(env, reusable=False, right="read")
+            # Single use: see the module docstring.
+            return McpLaunchEnv(
+                env,
+                reusable=False,
+                right="read",
+                identity=SessionIdentity(None, agent.department_id, "read"),
+            )
         if record:
             patch = {"connection_required": exc.as_context()}
             await merge_context(db, run, patch)
@@ -376,16 +451,22 @@ async def run_mcp_env(
                 cfg=_without_identity(conn),
                 connection_name=conn.name,
             )
-            return McpLaunchEnv(env, reusable=False, right="read")
+            # Single use: see the module docstring.
+            return McpLaunchEnv(
+                env,
+                reusable=False,
+                right="read",
+                identity=SessionIdentity(access.on_behalf_of, agent.department_id, "read"),
+            )
         if record:
             patch = {"connection_required": required.as_context()}
             await merge_context(db, run, patch)
             if ctx is not None:
                 ctx.update(patch)
         raise required from None
-    if not listing and access.integration is not None:
+    if clear and not listing and access.integration is not None:
         await _clear_connection_required(db, run, access.integration.name, ctx)
-    if access.integration is not None:
+    if clear and access.integration is not None:
         await _clear_tool_notice(db, run, conn.name, ctx)
     if tool is not None:
         await append_event(
@@ -406,9 +487,25 @@ async def run_mcp_env(
         )
     return McpLaunchEnv(
         env,
-        reusable=access.kind == "legacy" and not has_oauth_ref(effective),
+        reusable=True,
         right=access.right,
+        identity=SessionIdentity(
+            on_behalf_of=access.on_behalf_of,
+            department_id=agent.department_id,
+            right=access.right,
+            login=_login_id(access, cfg),
+        ),
     )
+
+
+def _login_id(access: ToolAccess, cfg: dict[str, Any]) -> uuid.UUID | None:
+    """The saved login or OAuth connection the launch was resolved from
+    (`_connection_id`), so deleting it closes the sessions it started."""
+    raw = _connection_id(access, cfg)
+    try:
+        return uuid.UUID(raw) if raw else None
+    except ValueError:
+        return None
 
 
 async def listing_notice(

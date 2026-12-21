@@ -483,15 +483,14 @@ def _graph(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-async def test_an_oauth_backed_connection_is_not_left_pooled(
+async def test_an_oauth_backed_connection_is_pooled_under_its_token(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, _graph: None
 ) -> None:
-    """The session must not outlive the token it was launched with.
-
-    A pooled bridge keeps the environment it started with for up to MAX_AGE,
-    and a Graph token can arrive with a minute of life left -- so every later
-    call would answer 401, and silently: an error RESULT is not an exception,
-    so nothing in the pool would evict it.
+    """The session never outlives the token it was launched with: the token
+    is part of the session's key (its fingerprint), and `get_access_token`
+    hands out tokens with time left, so a refreshed token is a new key on
+    the first call that receives it -- and that call closes the old session.
+    Until then the session is reused like any other.
     """
     from oc8.agent import mcp_pool
 
@@ -517,7 +516,16 @@ async def test_an_oauth_backed_connection_is_not_left_pooled(
     assert code == 200, body
     assert body["result"]["isError"] is False
     assert _FakeMcp.calls[0][0] == "search_records"
-    assert not mcp_pool._LIVE, "a session launched with a minted token must not be kept"
+    assert mcp_pool.live_count() == 1, "kept, under the token it was launched with"
+    [key] = list(mcp_pool._LANES)
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "search_records", "arguments": {"model": "crm.lead"}},
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is False
+    assert list(mcp_pool._LANES) == [key], "the same token reuses the same session"
 
 
 async def test_a_connection_whose_token_cannot_be_minted_does_not_blank_tools_list(
@@ -599,6 +607,59 @@ async def test_an_allowed_call_is_forwarded(
     assert body["result"]["isError"] is False
     assert "ok:search_records" in body["result"]["content"][0]["text"]
     assert _FakeMcp.calls[0][0] == "search_records"
+
+
+async def test_a_forwarded_call_meters_its_phases_on_the_gateway_path(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.agent.harness.call_phases import PHASES
+
+    recorded: list[tuple[dict[str, int], str]] = []
+
+    def record(phases: Any, *, path: str) -> None:
+        recorded.append((dict(phases), path))
+
+    monkeypatch.setattr("oc8.api.mcp_gateway.record_tool_phases", record)
+    _FakeMcp.calls = []
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _t = await _seed(db, tenant)
+
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "search_records", "arguments": {"model": "crm.lead"}},
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is False
+    ((phases, path),) = recorded
+    assert path == "gateway"
+    assert set(phases) == set(PHASES)
+    assert all(isinstance(ms, int) and ms >= 0 for ms in phases.values())
+
+
+async def test_a_refused_gateway_call_meters_no_phases(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[Any] = []
+    monkeypatch.setattr(
+        "oc8.api.mcp_gateway.record_tool_phases", lambda *a, **kw: recorded.append(a)
+    )
+    _FakeMcp.calls = []
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _t = await _seed(db, tenant)
+
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "no_such_tool_anywhere", "arguments": {}},
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is True
+    assert recorded == []
 
 
 async def test_a_run_listed_before_gate_specs_lists_again_before_a_call(

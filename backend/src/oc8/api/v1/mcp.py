@@ -448,6 +448,10 @@ async def update_connection(
     if body.model_fields_set - {"department_id"}:
         conn.connected = False
         conn.health = {}
+        # Every pooled session of the connection, of every identity, was
+        # started from the old configuration: closed once the edit commits
+        # (one reopened before it would be built from the old rows again).
+        _close_sessions_after_commit(db, conn.id)
     conn.config = cfg
     # Flush, don't commit: the RLS GUC is transaction-local, so committing here
     # leaves the session unbound and the reload that followed ran with
@@ -480,6 +484,17 @@ async def delete_connection(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
     await db.delete(conn)
     await db.commit()
+    # Its pooled sessions hold its secrets: closed now, not at their idle
+    # timeout. After the commit, so a call in between cannot reopen one.
+    await mcp_pool.close(conn_id)
+
+
+def _close_sessions_after_commit(db: DbSession, conn_id: uuid.UUID) -> None:
+    """Close every pooled session of the connection once `db` commits;
+    nothing on a rollback (`mcp_pool.close`)."""
+    from oc8.realtime.emit import publish_after_commit
+
+    publish_after_commit(db, lambda: mcp_pool.close(conn_id))
 
 
 @router.post(

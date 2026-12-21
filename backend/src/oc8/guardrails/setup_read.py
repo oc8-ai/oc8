@@ -27,10 +27,15 @@ Safety properties, the same as the lookup before a call
   is never called. `setup_read_resource` reads an MCP resource (read-only
   by protocol) of a connection assigned to the agent with the right to
   read.
-- **Strict limit.** `SETUP_TIMEOUT_S` per read (10 s: a setup read opens a
-  fresh, single-use bridge session, so it pays the handshake a pooled
-  lookup does not); on the deadline the read is cancelled and not awaited
-  (`lookup.within_deadline`).
+- **Strict limit.** `SETUP_TIMEOUT_S` per read (10 s: a setup read may
+  have to open the bridge session and pay its handshake); on the deadline
+  the read is cancelled and not awaited (`lookup.within_deadline`).
+- **Its own identity's session.** The read is pooled like a run's call,
+  under the identity a run acting for nobody has (the agent's department,
+  no person), and gated with that identity's tool listing. Another
+  identity's listing can only refuse: a read is refused when any warm
+  listing of the connection hints the tool is destructive or not read-only,
+  and nothing else of it is used or returned.
 - **One failure.** Anything that goes wrong is `SetupReadFailed` (try again
   later); a read the gate refuses is `SetupReadRefused`. Neither carries
   the far system's words, and a failure logs only the exception's type,
@@ -45,19 +50,19 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Mapping
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
-from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import mcp_auth
-from oc8.agent.mcp_client import resolve_auth_header
-from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.guardrails.lookup import DeadlinePassed, lookup_permitted, within_deadline
 from oc8.guardrails.runtime import GuardrailContext, load_guardrail_context, threshold_of
+
+if TYPE_CHECKING:
+    from oc8.connections.runtime_env import McpLaunchEnv
 
 logger = logging.getLogger(__name__)
 
@@ -147,17 +152,40 @@ async def _contexts(db: AsyncSession, agent: m.Agent) -> list[GuardrailContext]:
     ]
 
 
-def _annotations(conn: m.McpConnection, tool: str) -> Mapping[str, Any] | None:
-    """The tool's MCP annotations from this process's warm listing, if any."""
-    for listed in mcp_pool.warm_tools(conn.id) or ():
+def _annotations(
+    conn: m.McpConnection, tool: str, identity: mcp_pool.SessionIdentity
+) -> Mapping[str, Any] | None:
+    """The tool's MCP annotations from this process's warm listing of the
+    identity the read acts as, if any -- never another identity's: another
+    person's or department's account may list the tool otherwise."""
+    for listed in mcp_pool.warm_tools(conn.id, identity=identity) or ():
         if getattr(listed, "name", None) == tool:
             found = getattr(listed, "annotations", None)
             return found if isinstance(found, Mapping) else None
     return None
 
 
-async def _env(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[str, str]:
-    """The connection's launch environment, as a run of `agent` that acts
+def _hinted_unsafe_anywhere(conn: m.McpConnection, tool: str) -> bool:
+    """Whether ANY identity's warm listing of the connection hints that the
+    tool changes or destroys something -- the hints `lookup_permitted`
+    refuses on (`readOnlyHint` false, `destructiveHint`). Annotations may
+    only ever refuse more: the read's own identity rarely has a warm listing
+    (sessions are kept per person), and a hint another account reports must
+    still bite. Nothing from another identity's listing is used otherwise."""
+    for listing in mcp_pool.warm_listings(conn.id):
+        for listed in listing:
+            if getattr(listed, "name", None) != tool:
+                continue
+            found = getattr(listed, "annotations", None)
+            if isinstance(found, Mapping) and (
+                found.get("readOnlyHint") is False or found.get("destructiveHint")
+            ):
+                return True
+    return False
+
+
+async def _launch(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> McpLaunchEnv:
+    """The connection's launch, as a run of `agent` that acts
     for nobody resolves it (module docstring): the run path's own
     `run_mcp_env`, with a run that is never stored and records nothing.
     Refuses (`PERSONAL_LOGIN`) an agent acting with each person's login."""
@@ -189,7 +217,15 @@ async def _env(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[
             # A sign-in integration without an app's setup: each person's own.
             raise SetupReadRefused(conn.name, reason=PERSONAL_LOGIN) from None
         raise
-    return launch.env
+    return launch
+
+
+async def _pool_launch(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[str, Any]:
+    """What `mcp_pool` takes for the read, built like every call's
+    (`runtime_env.pool_launch`)."""
+    from oc8.connections.runtime_env import pool_launch
+
+    return pool_launch(conn, await _launch(db, agent, conn))
 
 
 async def _bounded[T](aw: Awaitable[T], *, what: str, conn: m.McpConnection) -> T:
@@ -218,25 +254,31 @@ async def setup_read(
     `SetupReadRefused` or `SetupReadFailed`."""
     if agent.is_tenant_assistant:
         raise SetupReadRefused(tool)
-    try:
-        contexts = await _contexts(db, agent)
-        conn = await _connection(db, agent, connection, contexts)
+
+    def _permitted(annotations: Mapping[str, Any] | None) -> bool:
         auth = mcp_auth(conn)
         cfg = conn.config if isinstance(conn.config, dict) else {}
-        permitted = all(
+        return all(
             lookup_permitted(
                 ctx,
                 connection=conn.name,
                 read_tool=tool,
                 scopes=auth.tool_scopes,
                 config=cfg,
-                annotations=_annotations(conn, tool),
+                annotations=annotations,
                 arguments=arguments,
                 value_spec=auth.value_spec,
                 attribute_specs=auth.guardrail_attribute_specs,
             )
             for ctx in contexts
         )
+
+    try:
+        contexts = await _contexts(db, agent)
+        conn = await _connection(db, agent, connection, contexts)
+        # Without a listing first: a read the gate refuses anyway resolves
+        # no account (annotations only ever refuse more).
+        permitted = _permitted(None)
     except SetupReadError:
         raise
     except Exception as exc:
@@ -250,7 +292,7 @@ async def setup_read(
     if not permitted:
         raise SetupReadRefused(tool)
     try:
-        env = await _env(db, agent, conn)
+        pool = await _pool_launch(db, agent, conn)
     except SetupReadError:
         raise
     except Exception as exc:
@@ -260,23 +302,33 @@ async def setup_read(
             conn.name,
         )
         raise SetupReadFailed("environment") from None
-    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+    try:
+        # Then with the listing of the identity the read acts as, and refused
+        # outright when any account's listing hints the tool is unsafe.
+        permitted = _permitted(
+            _annotations(conn, tool, pool["identity"])
+        ) and not _hinted_unsafe_anywhere(conn, tool)
+    except Exception as exc:
+        logger.warning(
+            "guardrail setup read failed: %s before reading %s on %s",
+            type(exc).__name__,
+            tool,
+            connection,
+        )
+        raise SetupReadFailed("error") from None
+    if not permitted:
+        raise SetupReadRefused(tool)
     output = await _bounded(
         mcp_pool.call(
             conn.id,
-            command=command,
-            args=args,
-            env=env,
             tool=tool,
             arguments=dict(arguments),
-            transport=conn.transport,
-            server_url=conn.server_url or "",
-            headers=resolve_auth_header(cfg, env),
-            http_tools=list(cfg.get("http_tools", [])),
-            login=resolve_http_login(cfg, env),
-            reusable=False,
             # No run files: binary content of a setup read is never kept.
             files=None,
+            # Only reads run here: retried when throttled.
+            read=True,
+            system=conn.name,
+            **pool,
         ),
         what=tool,
         conn=conn,
@@ -311,7 +363,7 @@ async def setup_read_resource(
         if policy is None or not policy.enabled or not policy.read:
             raise SetupReadRefused(uri)
     try:
-        env = await _env(db, agent, conn)
+        pool = await _pool_launch(db, agent, conn)
     except SetupReadError:
         raise
     except Exception as exc:
@@ -321,12 +373,8 @@ async def setup_read_resource(
             conn.name,
         )
         raise SetupReadFailed("environment") from None
-    cfg = conn.config if isinstance(conn.config, dict) else {}
-    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
     output = await _bounded(
-        mcp_pool.read_resource(
-            conn.id, command=command, args=args, env=env, uri=uri, reusable=False
-        ),
+        mcp_pool.read_resource(conn.id, uri=uri, **pool),
         what="a resource",
         conn=conn,
     )

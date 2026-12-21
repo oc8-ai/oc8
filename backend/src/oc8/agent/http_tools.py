@@ -270,12 +270,21 @@ class HttpToolError(RuntimeError):
     the model keeps doing so."""
 
     def __init__(
-        self, kind: ErrorClass, message: str, *, status: int | None = None, excerpt: str = ""
+        self,
+        kind: ErrorClass,
+        message: str,
+        *,
+        status: int | None = None,
+        excerpt: str = "",
+        retry_after: str | None = None,
     ) -> None:
         super().__init__(message)
         self.kind: ErrorClass = kind
         self.status = status
         self.excerpt = excerpt
+        #: The answer's `Retry-After` header, as sent: the pool waits for it
+        #: before it sends the API another call (`mcp_pool`).
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -284,6 +293,8 @@ class HttpResponse:
     text: str
     truncated: bool
     duration_ms: int
+    #: The `Retry-After` header, when the API sent one.
+    retry_after: str | None = None
 
 
 #: How much of an answer a person sees in a test call.
@@ -509,6 +520,7 @@ async def _send_hops(
                         text=text,
                         truncated=truncated,
                         duration_ms=int((time.monotonic() - started) * 1000),
+                        retry_after=response.headers.get("retry-after"),
                     )
                 finally:
                     await response.aclose()
@@ -950,7 +962,11 @@ class HttpToolSession:
             excerpt = redact(response.text, secrets)[:ERROR_EXCERPT_CHARS]
             kind: ErrorClass = "auth" if response.status in (401, 403) else "http"
             raise HttpToolError(
-                kind, f"{response.status}: {excerpt}", status=response.status, excerpt=excerpt
+                kind,
+                f"{response.status}: {excerpt}",
+                status=response.status,
+                excerpt=excerpt,
+                retry_after=response.retry_after,
             )
         # An API that echoes its credential (a debug or whoami endpoint) must
         # not hand it to the model either.

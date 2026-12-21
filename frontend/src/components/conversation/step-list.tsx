@@ -11,6 +11,7 @@ import { buildRunSteps, skippedLocalKnowledge, type RunStepRow } from "@/lib/run
 import { resolveToolLabel, useToolLabels } from "@/lib/tool-labels";
 import { cn } from "@/lib/utils";
 
+import { ToolPhaseLine } from "./tool-phase-line";
 import { TOOL_PREVIEWS, toolKind } from "./tool-previews";
 
 export interface StepListRun {
@@ -93,6 +94,7 @@ function Step({
               ? ` · ${t(`${tokens.tokensIn} → ${tokens.tokensOut} tokens`, `${tokens.tokensIn} → ${tokens.tokensOut} Tokens`)}`
               : ""}
           </p>
+          <ToolPhaseLine phases={row.phases} />
         </div>
       )}
     </li>

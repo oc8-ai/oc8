@@ -55,11 +55,13 @@ OAUTH_DELEGATED_REF_PREFIX = "oauth-delegated:"
 def has_oauth_ref(cfg: dict[str, Any]) -> bool:
     """Does this connection's environment expire?
 
-    Asked by anything that would otherwise HOLD a launched bridge open: the
-    environment is captured once, at launch, and a minted token may have as
-    little as `EXPIRY_SKEW_SECONDS` of life left when it is handed over. The
-    one place that knows what an `oauth:` ref means is this module, so callers
-    ask here rather than re-testing the prefix themselves.
+    The environment is captured once, at launch, and a minted token may have
+    as little as `EXPIRY_SKEW_SECONDS` of life left when it is handed over. A
+    pooled session is still safe -- the token is part of its key, so a new
+    token is a new session -- but a caller that holds a launch across several
+    calls asks here. The one place that knows what an `oauth:` ref means is
+    this module, so callers ask here rather than re-testing the prefix
+    themselves.
     """
     return any(
         str(ref).startswith(OAUTH_REF_PREFIX) or str(ref).startswith(OAUTH_DELEGATED_REF_PREFIX)
@@ -78,9 +80,11 @@ async def resolve_mcp_env(
     """Plain `env` plus every `secret_env` entry resolved to a real value.
 
     ONE delegated identity failing to mint degrades ONE identity, never the
-    launch. A `reusable=False` connection (any oauth-* ref -- see
-    `has_oauth_ref`) re-runs this per tool call and mints for EVERY configured
-    delegated identity, including on a call that touches none of them. Letting
+    launch. The run's access decision re-runs this per tool call
+    (`connections.runtime_env.run_mcp_env`), minting for EVERY configured
+    delegated identity, including on a call that touches none of them; the
+    pool then reuses a session only while every minted token is unchanged
+    (tokens are part of its key). Letting
     a single failed mint propagate meant the day one mailbox in the list was
     offboarded, deleted or misspelled, the bridge stopped launching and the
     whole pack went dark -- including every tool that never touches a mailbox
@@ -95,6 +99,10 @@ async def resolve_mcp_env(
     has no working tools to degrade to and should fail loudly here instead.
     """
     env = {str(name): str(value) for name, value in dict(cfg.get("env", {})).items()}
+    #: A plain ref decrypted once in this resolution: Odoo's bridge reads one
+    #: password under two names. Never kept past this call, so a rotated
+    #: secret is read on the next resolution.
+    decrypted: dict[str, str] = {}
     for env_name, secret_ref in dict(cfg.get("secret_env", {})).items():
         ref = str(secret_ref)
         if ref.startswith(OAUTH_DELEGATED_REF_PREFIX):
@@ -137,7 +145,9 @@ async def resolve_mcp_env(
                 allow_personal=allow_personal,
             )
         else:
-            env[str(env_name)] = await resolve_secret(db, tenant_id=tenant_id, ref=ref)
+            if ref not in decrypted:
+                decrypted[ref] = await resolve_secret(db, tenant_id=tenant_id, ref=ref)
+            env[str(env_name)] = decrypted[ref]
     return env
 
 

@@ -248,6 +248,9 @@ msgstr ""
 msgid "1 record"
 msgstr ""
 
+msgid "1 retry"
+msgstr ""
+
 msgid "1 rule"
 msgstr ""
 
@@ -5498,6 +5501,9 @@ msgstr ""
 msgid "Newer version published"
 msgstr ""
 
+msgid "newly opened"
+msgstr ""
+
 msgid "Next"
 msgstr ""
 
@@ -7488,6 +7494,9 @@ msgid "Retry failed rows"
 msgstr ""
 
 msgid "Reusable capabilities agents can be composed from."
+msgstr ""
+
+msgid "reused"
 msgstr ""
 
 msgid "Review"
@@ -9971,6 +9980,9 @@ msgstr ""
 msgid "Throttle — slow requests"
 msgstr ""
 
+msgid "throttled"
+msgstr ""
+
 msgid "Thumbprint (SHA-1)"
 msgstr ""
 
@@ -10587,6 +10599,9 @@ msgid "Wait for"
 msgstr ""
 
 msgid "Wait until the answer is finished."
+msgstr ""
+
+msgid "waited"
 msgstr ""
 
 msgid "waiting"
