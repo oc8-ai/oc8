@@ -1062,3 +1062,142 @@ async def test_a_record_read_reuses_the_calls_session(
     assert _PooledSession.opened == 1
     [session] = _PooledSession.sessions
     assert [c[0] for c in session.calls] == ["get_record", "update_record"]
+
+
+# ------------------------------------------------- warm-up on a leg's first step
+
+
+def _no_model_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The step's model turn answers at once, without a tool call."""
+    from oc8.modelrouter import chunk_from_result
+    from oc8.modelrouter.types import CompletionResult, Usage
+
+    async def _stream(*args: object, **kw: object) -> Any:
+        yield chunk_from_result(
+            CompletionResult(
+                text="fertig",
+                tool_calls=[],
+                usage=Usage(tokens_in=1, tokens_out=1),
+                stop_reason="stop",
+                provider="fake",
+                model="fake",
+            )
+        )
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.stream_completion_with_fallback", _stream)
+
+
+async def _starting_run(app_session: Any, tenant: uuid.UUID, *, listed: bool) -> tuple[Any, Any]:
+    """A run whose leg is starting (its first /step of the leg is next).
+    `listed`: its tools were listed by an earlier leg."""
+    from oc8 import models as m
+    from oc8.runtime.start_phase import STARTING
+
+    async with app_session(tenant) as db:
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant)
+        run = await db.get(m.AgentRun, run_id)
+        run.phase = STARTING
+        if listed:
+            run.context = {
+                **run.context,
+                "tool_schemas": [
+                    {
+                        "name": "search_records",
+                        "description": "search",
+                        "parameters": {"type": "object", "properties": {}},
+                    }
+                ],
+                "tool_routes": {"search_records": {"connection": "odoo", "tool": "search_records"}},
+            }
+    return agent_id, run_id
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_legs_first_step_warms_without_waiting(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its tools are known already, so nothing on the step opens a session:
+    the warm-up is started, and the step does not wait for it."""
+    import asyncio
+
+    started: list[tuple[uuid.UUID, uuid.UUID]] = []
+    pending: list[asyncio.Task[int]] = []
+
+    def fake_start(tenant_id: uuid.UUID, run_id: uuid.UUID) -> asyncio.Task[int]:
+        started.append((tenant_id, run_id))
+
+        async def never() -> int:
+            await asyncio.Event().wait()
+            return 0
+
+        task = asyncio.get_running_loop().create_task(never())
+        pending.append(task)
+        return task
+
+    monkeypatch.setattr("oc8.agent.mcp_warmup.start_warm_up", fake_start)
+    _no_model_turn(monkeypatch)
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _starting_run(app_session, tenant, listed=True)
+
+    code, body = await _post_step(tenant, agent_id, run_id)
+
+    assert code == 200, body
+    assert started == [(tenant, run_id)]
+    assert not pending[0].done(), "the step waited for the warm-up"
+    pending[0].cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_lists_tools_starts_no_warm_up(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listing opens the same sessions on the step's own path: a warm-up
+    beside it would only race it."""
+    started: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def fake_tools(connection_id: uuid.UUID, **kwargs: Any) -> list[NeutralTool]:
+        return [
+            NeutralTool(
+                name="search_records",
+                description="search",
+                parameters={"type": "object", "properties": {}},
+            )
+        ]
+
+    monkeypatch.setattr(
+        "oc8.agent.mcp_warmup.start_warm_up",
+        lambda tenant_id, run_id: started.append((tenant_id, run_id)),
+    )
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.tools", fake_tools)
+    _no_model_turn(monkeypatch)
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _starting_run(app_session, tenant, listed=False)
+
+    code, body = await _post_step(tenant, agent_id, run_id)
+
+    assert code == 200, body
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_later_step_of_the_leg_starts_no_warm_up(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the leg's first step warms: by the next one its calls have run."""
+    from oc8 import models as m
+
+    started: list[tuple[uuid.UUID, uuid.UUID]] = []
+    monkeypatch.setattr(
+        "oc8.agent.mcp_warmup.start_warm_up",
+        lambda tenant_id, run_id: started.append((tenant_id, run_id)),
+    )
+    _no_model_turn(monkeypatch)
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _starting_run(app_session, tenant, listed=True)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        (await db.get(m.AgentRun, run_id)).phase = None
+
+    code, body = await _post_step(tenant, agent_id, run_id)
+
+    assert code == 200, body
+    assert started == []

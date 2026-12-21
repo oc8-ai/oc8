@@ -37,7 +37,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
 
 from oc8 import models as m
-from oc8.agent import cache_flow, mcp_pool
+from oc8.agent import cache_flow, mcp_pool, mcp_warmup
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     FIND_TOOLS,
@@ -1898,6 +1898,11 @@ async def step(
     if run.phase in START_PHASES:
         # The shell is up and asking: the workspace has started.
         await clear_start_phase(run.tenant_id, run.id)
+        if run.context.get("tool_schemas"):
+            # The leg's first step, of a run whose tools are known: open its
+            # sessions while the model thinks, not on its first call. A step
+            # that lists tools opens them on its own path (mcp_warmup).
+            mcp_warmup.start_warm_up(run.tenant_id, run.id)
     placed: list[WorkspaceFile] = []
     try:
         result = await _step(
