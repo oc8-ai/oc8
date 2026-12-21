@@ -9,7 +9,8 @@ Setup failure is swallowed: telemetry must never take the app down.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Literal
 
 from oc8.config import Settings
 
@@ -107,6 +108,31 @@ def record_mcp_throttled(kind: str) -> None:
 def record_mcp_retry() -> None:
     """A throttled MCP read was sent again."""
     _counter("oc8.mcp.retries", desc="automatic retries of throttled MCP reads").add(1)
+
+
+def record_tool_phases(phases: Mapping[str, int], *, path: Literal["isolated", "gateway"]) -> None:
+    """Where one tool call's time went (`oc8.agent.harness.call_phases`):
+    one point per phase, in ms. Labelled by the phase and the path only --
+    a tool, a connection, an identity or a run would be unbounded
+    cardinality, and none of them belongs in a metric."""
+    hist = _histogram("oc8.tool.call.duration", "ms", desc="tool call time by phase")
+    for phase, ms in phases.items():
+        hist.record(ms, {"phase": phase, "path": path})
+
+
+def record_mcp_session_open(*, ms: float, transport: str) -> None:
+    """A pooled MCP session was opened: the handshake's time. Labelled by
+    the transport only."""
+    _histogram("oc8.mcp.session.open", "ms", desc="MCP session handshake time").record(
+        ms, {"transport": transport}
+    )
+
+
+def record_mcp_session_reuse(*, transport: str) -> None:
+    """A call ran on an MCP session that was already open."""
+    _counter("oc8.mcp.session.reuse", desc="MCP calls on an already open session").add(
+        1, {"transport": transport}
+    )
 
 
 def record_ingestion_job(status: str) -> None:

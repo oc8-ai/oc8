@@ -102,7 +102,13 @@ from oc8.agent.mcp_client import (
     open_tool_session,
 )
 from oc8.agent.run_files import RunFiles, bind_run_files
-from oc8.observability import record_mcp_limit, record_mcp_retry, record_mcp_throttled
+from oc8.observability import (
+    record_mcp_limit,
+    record_mcp_retry,
+    record_mcp_session_open,
+    record_mcp_session_reuse,
+    record_mcp_throttled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -649,12 +655,19 @@ async def _start(
     connection_id: uuid.UUID,
     **kwargs: Any,
 ) -> _Live:
-    """`_open`, with any failure marked as one that never reached a tool."""
+    """`_open`, with any failure marked as one that never reached a tool,
+    and the handshake's time metered (by transport only)."""
+    started = time.perf_counter()
     try:
-        return await _open(connection_id, **kwargs)
+        live = await _open(connection_id, **kwargs)
     except Exception as exc:
         mark_not_reached(exc)
         raise
+    record_mcp_session_open(
+        ms=(time.perf_counter() - started) * 1000,
+        transport=str(kwargs.get("transport") or "stdio"),
+    )
+    return live
 
 
 async def _open(
@@ -1161,6 +1174,8 @@ async def _lease(
     except BaseException:
         _give_slot(key, lane)
         raise
+    if not opened and not warm:
+        record_mcp_session_reuse(transport=str(launch.get("transport") or "stdio"))
     if timing is not None:
         timing.session = "waited" if waited else "opened" if opened else "reused"
         # Summed over a call's attempts; the limit is the first attempt's.
