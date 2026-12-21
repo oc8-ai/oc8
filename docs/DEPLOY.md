@@ -1150,7 +1150,7 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.82.0:** a pinned Odoo bridge and parallel reads.
+- **Upgrading to 0.82.0:** a pinned, preinstalled Odoo bridge.
   **No migration**, no new environment variables. What changes:
   - The backend image now preinstalls `mcp-server-odoo` 0.9.0 under
     `/opt/uv-tools` (`UV_TOOL_DIR`, which is now forwarded to MCP
@@ -1170,24 +1170,6 @@ connections themselves.
     The update moves every Odoo connection that is still on the launch an
     earlier version shipped to the pinned one. A launch you set by hand is
     kept. Without the update, existing connections keep the unpinned launch.
-  - When a model returns several reads in one turn, `/tools` now runs them
-    together on the pool, whatever the model config's `parallel_tool_calls`
-    says. That flag still controls whether the model is asked to batch.
-    No shipped or UI-created model config set it, so until now every
-    batch of reads ran one after another on a single session. The same
-    happened on every consolidated tenant: its runs have no primary
-    connection and reach each system through `tool_routes`, and the
-    prefetch never looked there. It now resolves the batch's system from
-    the first call's route, stops at the first call routed to another
-    system, and prefetches nothing when the routed connection is gone. Expect more
-    sessions per login (up to `OC8_MCP_SESSIONS_PER_LOGIN`) and more calls in
-    flight, both bounded by the adaptive limit (start 2).
-    A prefetched read starts when the batch starts. If a revocation lands
-    while the batch runs (a frame tightened, the agent moved, a connection
-    disabled), a read that is already queued on the pool can still reach
-    the far system. Its result is still decided again at its turn and
-    denied, and any file it fetched is deleted. Reads behind a write are
-    never prefetched.
   The Helm chart goes to 0.31.0 (values unchanged), `appVersion` 0.82.0.
 - **Upgrading to 0.81.0:** faster MCP tool calls. **No migration**. Six
   optional settings, see *MCP sessions*: `OC8_MCP_SESSIONS_PER_LOGIN` (5),
