@@ -136,6 +136,11 @@ class SessionIdentity:
     #: A member may hold a read account and a modify account on one
     #: connection. Both are current, so they must not evict each other.
     right: Literal["read", "modify"] | None = None
+    #: The saved login or OAuth connection the environment was resolved
+    #: from, if any. No part of equality (the fingerprint covers its secret):
+    #: kept so deleting the login closes every session started with it
+    #: (`close_login`), whoever they act for and whoever owns it.
+    login: uuid.UUID | None = field(default=None, compare=False)
 
 
 #: No person, no department: a shared account.
@@ -1858,6 +1863,24 @@ async def close_identity(on_behalf_of: uuid.UUID, connection_id: uuid.UUID | Non
         if key.identity.on_behalf_of != on_behalf_of:
             continue
         if connection_id is not None and key.connection_id != connection_id:
+            continue
+        _LANES.pop(key, None)
+        _CURRENT.pop((key.connection_id, key.identity), None)
+        _FAMILIES.pop((key.connection_id, key.identity), None)
+        gone += _detach_idle(key, lane)
+    await _close_now(gone, "login revoked")
+
+
+async def close_login(login: uuid.UUID) -> None:
+    """Close every session started with this saved login or OAuth
+    connection (`SessionIdentity.login`), of every connection and person:
+    the login was deleted or revoked, and its secret must not linger in an
+    idle bridge until the idle timeout -- an organisation login's too, and
+    a person's login lent to another person's run. A session in a call is
+    retired and closed when the call returns."""
+    gone: list[tuple[PoolKey, _Live]] = []
+    for key, lane in _lanes_here():
+        if key.identity.login != login:
             continue
         _LANES.pop(key, None)
         _CURRENT.pop((key.connection_id, key.identity), None)

@@ -882,6 +882,7 @@ async def test_deleting_a_persons_login_closes_their_sessions(
 
     async with app_session(tenant) as db:  # type: ignore[operator]
         await delete_credential(db, tenant_id=tenant, credential_id=own.id, force=True)
+    await _after_commit()
 
     assert real_pool.live_count(conn.id) == 0
     assert _PooledSession.closed == 1
@@ -916,8 +917,122 @@ async def test_revoking_a_persons_oauth_sign_in_closes_their_sessions(
 
     async with app_session(tenant) as db:  # type: ignore[operator]
         await revoke_oauth_connection(db, await db.get(m.OAuthConnection, mine))
+    await _after_commit()
 
     assert {k.identity.on_behalf_of for k in real_pool._LANES} == {ben}
+
+
+async def _after_commit() -> None:
+    """The closes a delete queued for after its commit, done."""
+    import asyncio
+
+    from oc8.realtime import emit
+
+    await asyncio.gather(*list(emit._after_commit_tasks))
+
+
+async def _shared_login_world(
+    app_session: Any,
+) -> tuple[uuid.UUID, Any, Any, Any, uuid.UUID, uuid.UUID, uuid.UUID]:
+    """One organisation Odoo login (no owner) serving three runs of one
+    agent: for Anna, for Ben, and for nobody. Returns (tenant, agent, conn,
+    the login, anna, ben, and the three run ids' first: Anna's)."""
+    tenant = uuid.uuid4()
+    await _enable_odoo(app_session, tenant)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        dept = await _department(db, tenant)
+        agent = await _agent(db, tenant, dept)
+        conn = await _odoo(db, tenant)
+        shared = await _login(db, tenant)
+        anna = await _person(db, tenant, "anna@acme.test")
+        ben = await _person(db, tenant, "ben@acme.test")
+        runs = [
+            await _run(db, tenant, agent, conn, acting=anna),
+            await _run(db, tenant, agent, conn, acting=ben),
+            await _run(db, tenant, agent, conn),
+        ]
+    for run_id in runs:
+        await _search(tenant, agent.id, run_id)
+    return tenant, agent, conn, shared, anna, ben, runs[0]
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_organisation_login_closes_every_session_started_with_it(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    """No owner to close by: the sessions started with the login, whoever
+    they act for (nobody included), go once the delete commits."""
+    from oc8.credentials.service import delete_credential
+
+    tenant, _agent, conn, shared, _anna, _ben, _run_id = await _shared_login_world(app_session)
+    assert real_pool.live_count(conn.id) == 3
+    assert {k.identity.login for k in real_pool._LANES} == {shared.id}
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await delete_credential(db, tenant_id=tenant, credential_id=shared.id, force=True)
+    await _after_commit()
+
+    assert real_pool.live_count(conn.id) == 0
+    assert _PooledSession.closed == 3
+    assert not real_pool._LANES
+
+
+@pytest.mark.asyncio
+async def test_a_login_delete_closes_nothing_before_its_commit_nor_after_a_rollback(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    from oc8 import models as m
+    from oc8.connections.revoke import delete_credential_with_secrets
+
+    tenant, agent, conn, _anna, own, run_id = await _per_member_world(app_session)
+    await _search(tenant, agent.id, run_id)
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await delete_credential_with_secrets(db, await db.get(m.Credential, own.id))
+        await _after_commit()
+        assert real_pool.live_count(conn.id) == 1, "closed before the delete committed"
+        await db.rollback()
+    await _after_commit()
+
+    assert real_pool.live_count(conn.id) == 1
+    assert _PooledSession.closed == 0
+
+
+@pytest.mark.asyncio
+async def test_delete_credential_with_secrets_closes_the_sessions_of_the_login(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    from oc8 import models as m
+    from oc8.connections.revoke import delete_credential_with_secrets
+
+    tenant, agent, conn, anna, own, run_id = await _per_member_world(app_session)
+    await _search(tenant, agent.id, run_id)
+    assert real_pool.live_count(conn.id) == 1
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await delete_credential_with_secrets(db, await db.get(m.Credential, own.id))
+    await _after_commit()
+
+    assert real_pool.live_count(conn.id) == 0
+    assert not any(k.identity.on_behalf_of == anna for k in real_pool._LANES)
+
+
+@pytest.mark.asyncio
+async def test_purging_a_member_closes_their_sessions_on_a_shared_login_too(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    """Anna leaves: she owns no login, but her sessions on the organisation's
+    login act for her and go; Ben's and the run acting for nobody stay."""
+    from oc8.connections.revoke import purge_member_connections
+
+    tenant, _agent, conn, _shared, anna, ben, _run_id = await _shared_login_world(app_session)
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await purge_member_connections(db, tenant_id=tenant, member_id=anna)
+    await _after_commit()
+
+    assert real_pool.live_count(conn.id) == 2
+    assert {k.identity.on_behalf_of for k in real_pool._LANES} == {ben, None}
 
 
 @pytest.mark.asyncio

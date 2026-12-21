@@ -25,17 +25,29 @@ from oc8.secrets.service import resolve_secret
 logger = logging.getLogger(__name__)
 
 
-async def close_sessions_of(member_id: uuid.UUID | None) -> None:
-    """Close the pooled bridge sessions acting for `member_id` (no-op for an
-    organisation login): a deleted or revoked personal login's secret must
-    not linger in an idle bridge until the pool's idle timeout. Per process,
-    like the pool; another process's idle sessions still go at their idle
-    timeout, and every call is refused anyway once the login is gone."""
-    if member_id is None:
+def close_sessions_after_commit(
+    db: AsyncSession, *, login_id: uuid.UUID | None = None, member_id: uuid.UUID | None = None
+) -> None:
+    """Once `db`'s transaction commits, close the pooled bridge sessions
+    started with the login `login_id` (whoever they act for, an organisation
+    login's too) and those acting for `member_id`: a deleted or revoked
+    login's secret must not linger in an idle bridge until the pool's idle
+    timeout. After the commit only: a rolled-back delete closes nothing.
+    Per process, like the pool; another process's idle sessions still go at
+    their idle timeout, and every call is refused anyway once the login is
+    gone."""
+    if login_id is None and member_id is None:
         return
     from oc8.agent import mcp_pool
+    from oc8.realtime.emit import publish_after_commit
 
-    await mcp_pool.close_identity(member_id)
+    async def _close() -> None:
+        if login_id is not None:
+            await mcp_pool.close_login(login_id)
+        if member_id is not None:
+            await mcp_pool.close_identity(member_id)
+
+    publish_after_commit(db, _close)
 
 
 async def revoke_oauth_connection(db: AsyncSession, conn: m.OAuthConnection) -> None:
@@ -62,20 +74,18 @@ async def revoke_oauth_connection(db: AsyncSession, conn: m.OAuthConnection) -> 
     # A trigger polling this login stops; its target goes with the row (ON
     # DELETE SET NULL) and nothing would poll it again.
     await disable_triggers_on_login(db, conn.tenant_id, LoginTarget("oauth", conn.id))
-    owner = conn.owner_member_id
+    close_sessions_after_commit(db, login_id=conn.id, member_id=conn.owner_member_id)
     await db.delete(conn)
     await db.flush()
-    await close_sessions_of(owner)
 
 
 async def delete_credential_with_secrets(db: AsyncSession, cred: m.Credential) -> None:
     """Delete the row and the secrets no other credential still refers to."""
     refs = [ref for ref in dict(cred.secret_refs or {}).values() if owns_ref(cred.id, ref)]
-    owner = cred.owner_member_id
+    close_sessions_after_commit(db, login_id=cred.id, member_id=cred.owner_member_id)
     await db.delete(cred)
     await db.flush()
     await delete_unshared_secrets(db, tenant_id=cred.tenant_id, refs=refs)
-    await close_sessions_of(owner)
 
 
 async def purge_member_connections(
@@ -111,5 +121,5 @@ async def purge_member_connections(
     for cred in creds:
         await delete_credential_with_secrets(db, cred)
     # Sessions of theirs on a shared login too: they act for nobody now.
-    await close_sessions_of(member_id)
+    close_sessions_after_commit(db, member_id=member_id)
     return len(conns) + len(creds)

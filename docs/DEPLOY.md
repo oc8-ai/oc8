@@ -1032,8 +1032,10 @@ its tools, is closed after use. The access decision is still made for every
 call: a revoked access, seat or login is refused on the next call although
 its session is warm. A rotated secret or a refreshed OAuth token starts a
 new session on the first call that receives it, and the old one closes then,
-or as soon as its call in flight returns. Deleting a login closes that
-person's sessions.
+or as soon as its call in flight returns. Deleting or revoking a login
+(a person's or the organisation's) closes, once the delete is committed,
+every session started with it, whoever it acted for, and its owner's
+sessions; removing a member closes the sessions acting for them.
 
 **How long a session lives.** A session nobody used for
 `OC8_MCP_SESSION_IDLE_S` is closed, by the next call of its key or by the
@@ -1158,8 +1160,8 @@ connections themselves.
   - `/finish` no longer closes a run's sessions; the idle timeout does.
     Sessions of evaluation runs therefore stay open for up to
     `OC8_MCP_SESSION_IDLE_S` and count toward the cap. Deleting a login
-    closes that person's sessions; editing a connection still closes all
-    of its sessions.
+    closes every session started with it and its owner's sessions;
+    editing a connection still closes all of its sessions.
   - Calls run side by side under an adaptive limit (start 2, at most 16,
     halved on throttling); `Retry-After` is honoured up to 60 s. Throttled
     reads are retried up to 2 times; writes and timed-out calls never are.

@@ -493,8 +493,19 @@ async def run_mcp_env(
             on_behalf_of=access.on_behalf_of,
             department_id=agent.department_id,
             right=access.right,
+            login=_login_id(access, cfg),
         ),
     )
+
+
+def _login_id(access: ToolAccess, cfg: dict[str, Any]) -> uuid.UUID | None:
+    """The saved login or OAuth connection the launch was resolved from
+    (`_connection_id`), so deleting it closes the sessions it started."""
+    raw = _connection_id(access, cfg)
+    try:
+        return uuid.UUID(raw) if raw else None
+    except ValueError:
+        return None
 
 
 async def listing_notice(
