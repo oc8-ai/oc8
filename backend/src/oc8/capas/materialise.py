@@ -232,17 +232,73 @@ async def _materialise_flow(db: AsyncSession, *, tenant_id: uuid.UUID, manifest:
 #: chosen by an operator: the neutral seams -- how a call's value and its record
 #: are read, and which of its tools reach a person. Everything else -- the
 #: command, the URL, the database, the credentials -- is the operator's, and a
-#: plugin upgrade must not touch it.
+#: plugin upgrade must not touch it. One exception: a launch still exactly as
+#: an earlier version shipped it (`_refresh_declared_seams`).
 DECLARED_SEAMS = ("focus_spec", "value_spec", "outward_tools", "outward_skip_spec", "tool_notes")
 
+#: How a stdio bridge is started: its command and arguments.
+Launch = tuple[str, tuple[str, ...]]
 
-def _refresh_declared_seams(existing: m.McpConnection, conn: ToolPackConnection) -> None:
+
+def _launch_of(config: Any) -> Launch | None:
+    if not isinstance(config, dict) or not isinstance(config.get("command"), str):
+        return None
+    args = config.get("args")
+    if not isinstance(args, list):
+        return None
+    return (config["command"], tuple(str(a) for a in args))
+
+
+def _launches_shipped(manifest: Any) -> dict[str, set[Launch]]:
+    """The launches a stored manifest declared, per connection key: its tool
+    pack's own, and its setup form's, which writes its launch onto the row."""
+    found: dict[str, set[Launch]] = {}
+    if not isinstance(manifest, dict):
+        return found
+    pack = manifest.get("tool_pack")
+    for conn in pack.get("connections", []) if isinstance(pack, dict) else []:
+        if isinstance(conn, dict) and (launch := _launch_of(conn.get("config"))) is not None:
+            found.setdefault(str(conn.get("key", "default")), set()).add(launch)
+    setup = manifest.get("setup")
+    mcp = setup.get("mcp") if isinstance(setup, dict) else None
+    if isinstance(mcp, dict) and (launch := _launch_of(mcp)) is not None:
+        found.setdefault(str(mcp.get("connection_key", "default")), set()).add(launch)
+    return found
+
+
+async def _earlier_launches(db: AsyncSession, version: m.CapaVersion) -> dict[str, set[Launch]]:
+    """Every launch an earlier version of `version`'s capa shipped, per
+    connection key, as this tenant installed them."""
+    manifests = (
+        await db.execute(
+            select(m.CapaVersion.manifest).where(
+                m.CapaVersion.capa_id == version.capa_id, m.CapaVersion.id != version.id
+            )
+        )
+    ).scalars()
+    found: dict[str, set[Launch]] = {}
+    for manifest in manifests:
+        for key, launches in _launches_shipped(manifest).items():
+            found.setdefault(key, set()).update(launches)
+    return found
+
+
+def _refresh_declared_seams(
+    existing: m.McpConnection,
+    conn: ToolPackConnection,
+    shipped_launches: frozenset[Launch] | set[Launch] = frozenset(),
+) -> None:
     """Carry a manifest's own declarations onto a connection already installed.
 
     Without this a connection is frozen at the version that created it: adding
     an entity to `focus_spec` fixes nothing for the tenant that already has the
     plugin, and the fix appears to do nothing at all. That is not a hypothetical
     -- a missing label is exactly why a live log stayed blank for a whole run.
+
+    The launch (`command`, `args`) is the operator's, with one exception: a
+    row still started exactly as an earlier version of this capa shipped it
+    (`shipped_launches`) was never chosen by anyone, and takes the new one.
+    A pinned bridge version reaches installed connections that way.
     """
     config = dict(existing.config or {})
     declared = dict(conn.config)
@@ -251,6 +307,16 @@ def _refresh_declared_seams(existing: m.McpConnection, conn: ToolPackConnection)
         if key in declared and config.get(key) != declared[key]:
             config[key] = declared[key]
             changed = True
+    new_launch = _launch_of(declared)
+    old_launch = _launch_of(config)
+    if (
+        new_launch is not None
+        and old_launch is not None
+        and old_launch != new_launch
+        and old_launch in shipped_launches
+    ):
+        config["command"], config["args"] = new_launch[0], list(new_launch[1])
+        changed = True
     if changed:
         existing.config = config
     scopes = conn.scopes if isinstance(conn.scopes, dict) else list(conn.scopes)
@@ -259,11 +325,12 @@ def _refresh_declared_seams(existing: m.McpConnection, conn: ToolPackConnection)
 
 
 async def _materialise_tool_pack(
-    db: AsyncSession, *, tenant_id: uuid.UUID, manifest: Manifest
+    db: AsyncSession, *, tenant_id: uuid.UUID, manifest: Manifest, version: m.CapaVersion
 ) -> None:
     spec = manifest.tool_pack
     if spec is None:
         return
+    shipped = await _earlier_launches(db, version)
     for conn in spec.connections:
         # MANY, not one: the setup form creates a connection per department, so
         # the same plugin legitimately has several rows under one name. Reading
@@ -283,7 +350,7 @@ async def _materialise_tool_pack(
         )
         if existing:
             for row in existing:
-                _refresh_declared_seams(row, conn)
+                _refresh_declared_seams(row, conn, shipped.get(conn.key, set()))
             continue
         db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
     await db.flush()
@@ -324,4 +391,4 @@ async def materialise_plugin_data(
         return
     await _materialise_skill(db, tenant_id=tenant_id, manifest=manifest)
     await _materialise_flow(db, tenant_id=tenant_id, manifest=manifest)
-    await _materialise_tool_pack(db, tenant_id=tenant_id, manifest=manifest)
+    await _materialise_tool_pack(db, tenant_id=tenant_id, manifest=manifest, version=version)

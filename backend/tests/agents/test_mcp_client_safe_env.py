@@ -62,3 +62,13 @@ def test_an_empty_trust_store_setting_is_not_passed_on(monkeypatch: pytest.Monke
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     env = _safe_env(None)
     assert "SSL_CERT_FILE" not in env and "SSL_CERT_DIR" not in env
+
+
+def test_where_the_image_keeps_its_preinstalled_tools_reaches_the_tool_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A path, not a secret: without it `uv tool run` in the bridge's process
+    # looks for tools under $HOME and resolves a preinstalled bridge (Odoo's)
+    # from the network again.
+    monkeypatch.setenv("UV_TOOL_DIR", "/opt/uv-tools")
+    assert _safe_env(None)["UV_TOOL_DIR"] == "/opt/uv-tools"

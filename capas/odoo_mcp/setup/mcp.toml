@@ -3,7 +3,7 @@
 connection_key = "primary"
 name = "odoo"
 command = "uv"
-args = ["tool", "run", "mcp-server-odoo"]
+args = ["tool", "run", "mcp-server-odoo==0.9.0"]
 department_field = "department"
 
 [env_fields]
