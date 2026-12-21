@@ -379,10 +379,23 @@ export function incompleteFields(err: unknown): string[] | null {
   return detail.missing.filter((k): k is string => typeof k === "string");
 }
 
+/** A check of an edited login refused a 422 `credential_secret_required`:
+ *  its values changed where the stored secret would go, so the secret must
+ *  be typed again. */
+export function secretRequired(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 422) return false;
+  const detail = (err.body as { detail?: { code?: unknown } } | undefined)?.detail;
+  return detail?.code === "credential_secret_required";
+}
+
 export function useCheckCredential() {
   return useMutation({
-    mutationFn: (body: { integration: string; fieldValues: Record<string, string> }) =>
-      api.post<CredentialCheck>("/connections/credentials/check", body),
+    mutationFn: (body: {
+      integration: string;
+      fieldValues: Record<string, string>;
+      /** The stored login being edited: a blank secret is checked with the stored one. */
+      credentialId?: string;
+    }) => api.post<CredentialCheck>("/connections/credentials/check", body),
   });
 }
 

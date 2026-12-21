@@ -5,6 +5,7 @@ import { LanguageProvider } from "@/lib/i18n";
 
 const get = vi.fn();
 const patch = vi.fn();
+const post = vi.fn();
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -15,6 +16,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
       ...actual.api,
       get: (p: string) => get(p),
       patch: (p: string, b: unknown) => patch(p, b),
+      post: (p: string, b: unknown) => post(p, b),
     },
   };
 });
@@ -78,6 +80,8 @@ beforeEach(() => {
   get.mockReset();
   patch.mockReset();
   patch.mockResolvedValue({});
+  post.mockReset();
+  post.mockResolvedValue({ ok: true });
   get.mockImplementation(async (path: string) =>
     path.startsWith("/credentials") ? [{ ...STORED, id: "other" }, STORED] : STORED,
   );
@@ -131,5 +135,42 @@ describe("editing a login", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     expect(patch.mock.calls[0][0]).toBe("/connections/credentials/cred-1");
+  });
+
+  it("edit modal check reuses the stored secret", async () => {
+    renderEdit("me");
+    await expectStoredValues();
+    // The password stays empty ("leave empty to keep"): the check names the
+    // login, so the server checks with the stored one.
+    fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    expect(post).toHaveBeenCalledWith("/connections/credentials/check", {
+      integration: "odoo_mcp",
+      credentialId: "cred-1",
+      fieldValues: expect.objectContaining({ url: "https://odoo.acme.test" }),
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("Connection works.");
+  });
+
+  it("asks for the password again before checking a changed address", async () => {
+    renderEdit("me");
+    await expectStoredValues();
+    fireEvent.change(screen.getByLabelText(/Odoo URL/), {
+      target: { value: "https://elsewhere.acme.test" },
+    });
+    const checkButton = screen.getByRole("button", { name: "Check connection" });
+    // The stored password is only ever sent where the login already goes.
+    expect(checkButton).toBeDisabled();
+    expect(
+      screen.getByText("Enter the password again to check the changed values."),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Odoo password/), { target: { value: "n3w" } });
+    expect(checkButton).toBeEnabled();
+    fireEvent.click(checkButton);
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    expect(post.mock.calls[0][1]).toMatchObject({
+      credentialId: "cred-1",
+      fieldValues: { url: "https://elsewhere.acme.test", password: "n3w" },
+    });
   });
 });

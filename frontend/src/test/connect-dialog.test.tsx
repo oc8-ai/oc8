@@ -14,6 +14,7 @@ const may = vi.fn();
 const capaIcon = vi.fn();
 const toastError = vi.fn();
 const mine = vi.fn();
+const checkState = { pending: false };
 
 vi.mock("sonner", () => ({ toast: { error: (m: string) => toastError(m), success: vi.fn() } }));
 vi.mock("@/lib/hooks", async (importOriginal) => {
@@ -28,7 +29,7 @@ vi.mock("@/lib/connections", async (importOriginal) => {
     useIntegrations: () => integrations(),
     useMyConnections: () => mine(),
     useStartOAuth: () => ({ mutateAsync: start, isPending: false }),
-    useCheckCredential: () => ({ mutateAsync: check, isPending: false }),
+    useCheckCredential: () => ({ mutateAsync: check, isPending: checkState.pending }),
     useCreateCredentialConnection: () => ({ mutateAsync: create, isPending: false }),
     useUpdateOrganisationCredential: () => ({ mutateAsync: vi.fn(), isPending: false }),
   };
@@ -327,6 +328,37 @@ describe("credential assistant required fields", () => {
     );
   });
 
+  it("check is disabled while a url has no scheme", async () => {
+    check.mockResolvedValue({ ok: true });
+    renderDialog("odoo_mcp");
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "secret" } });
+    const checkButton = screen.getByRole("button", { name: "Check connection" });
+    // A required address still empty: nothing to check yet, as Save.
+    expect(checkButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Odoo URL"), { target: { value: "firma.odoo.com" } });
+    expect(checkButton).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Odoo URL"), {
+      target: { value: "https://firma.odoo.com" },
+    });
+    expect(checkButton).toBeEnabled();
+    fireEvent.click(checkButton);
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    expect(check.mock.calls[0][0]).not.toHaveProperty("credentialId");
+  });
+
+  it("shows that the check is running", () => {
+    checkState.pending = true;
+    try {
+      renderDialog("odoo_mcp");
+      const running = screen.getByRole("button", { name: "Checking…" });
+      expect(running).toBeDisabled();
+      expect(running).toHaveAttribute("aria-busy", "true");
+    } finally {
+      checkState.pending = false;
+    }
+  });
+
   it("marks the fields a refused save names", async () => {
     const { ApiError } = await import("@/lib/api");
     create.mockRejectedValue(
@@ -387,6 +419,14 @@ describe("ConnectDialog fix round 1", () => {
     start.mockReset();
     create.mockReset();
     check.mockReset();
+  });
+
+  it("announces the check's outcome as a toast as well", async () => {
+    check.mockResolvedValue({ ok: false, reason: "auth", detail: null });
+    renderDialog("odoo_mcp");
+    fireEvent.click(await screen.findByRole("button", { name: "Check connection" }));
+    await screen.findByRole("status");
+    expect(toastError).toHaveBeenCalledWith("The username or API key is not correct.");
   });
 
   it("never prints the raw check detail", async () => {
