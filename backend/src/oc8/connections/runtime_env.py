@@ -348,6 +348,7 @@ async def run_mcp_env(
     ctx: dict[str, Any] | None = None,
     right: Literal["read", "modify"] | None = None,
     record: bool = True,
+    clear: bool = True,
 ) -> McpLaunchEnv:
     """`tool`: the call this launch serves (audited). `listing`: only listing
     tools -- without a sign-in account the bridge starts without it, so the
@@ -362,7 +363,11 @@ async def run_mcp_env(
     (the isolated-runtime step endpoint); the CTA is merged into it too.
     `record=False`: raise a missing account without putting its call to
     action on the run -- for a session opened before any tool is chosen, so a
-    connection the run never uses asks for nothing (E2E N3)."""
+    connection the run never uses asks for nothing (E2E N3). `clear=False`:
+    leave a stale connect prompt and tool notice on the run -- for that same
+    session opened before any tool is chosen: it resolves the read right
+    only, so it cannot know a write's prompt is stale, and it must not take
+    the run row's lock while it goes on to resolve other connections."""
     cfg = _cfg(conn)
     try:
         await require_enabled(db, conn)
@@ -459,9 +464,9 @@ async def run_mcp_env(
             if ctx is not None:
                 ctx.update(patch)
         raise required from None
-    if not listing and access.integration is not None:
+    if clear and not listing and access.integration is not None:
         await _clear_connection_required(db, run, access.integration.name, ctx)
-    if access.integration is not None:
+    if clear and access.integration is not None:
         await _clear_tool_notice(db, run, conn.name, ctx)
     if tool is not None:
         await append_event(

@@ -21,8 +21,10 @@ connection the run may reach (`mcp_gateway._connections`) that the agent's
 policy enables, resolved by `run_mcp_env` -- the same access decision a call
 makes, so a revoked access, seat or login opens nothing -- and launched
 through `pool_launch`, so the session lands on the key the call uses. It
-passes no tool, so nothing is audited, and `record=False`, so a missing
-account asks for nothing on the run. A launch that may not be kept (a
+passes no tool, so nothing is audited, `record=False`, so a missing
+account asks for nothing on the run, and `clear=False`, so a stale prompt
+or notice stays: the warm-up writes nothing to the run and never holds its
+row lock. A launch that may not be kept (a
 listing without any account) is not warmed. The pool decides the rest
 (`mcp_pool.warm`): no session for a key that has one live or opening, none
 over a cap, and nothing taught to the adaptive limit.
@@ -107,7 +109,7 @@ async def _launches(
             if policy is None or not policy.enabled:
                 continue
             try:
-                launch = await run_mcp_env(db, run=run, conn=conn, record=False)
+                launch = await run_mcp_env(db, run=run, conn=conn, record=False, clear=False)
             except Exception as exc:
                 # No usable account (revoked, never connected): nothing to warm.
                 _log_skip(conn.name, exc)

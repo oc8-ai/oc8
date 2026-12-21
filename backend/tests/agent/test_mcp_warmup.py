@@ -300,3 +300,30 @@ async def test_start_warm_up_holds_its_task_until_done(app_session: object, pool
 async def test_a_warm_up_of_a_missing_run_opens_nothing(app_session: object, pool: Any) -> None:
     assert await mcp_warmup.warm_run(uuid.uuid4(), uuid.uuid4()) == 0
     assert _Bridge.opened == 0
+
+
+@pytest.mark.usefixtures("odoo_plugin")
+async def test_warm_up_leaves_a_stale_prompt_and_notice_on_the_run(
+    app_session: object, pool: Any
+) -> None:
+    """The warm-up resolves with no tool (the read right). A connect prompt
+    raised because a write needs more, and the connection's tool notice,
+    stay as they are: the warm-up writes nothing to the run, so it never
+    hides a prompt nor holds the run row's lock while it resolves."""
+    from oc8 import models as m
+
+    tenant, _agent, conn, _anna, _own, run_id = await _per_member_world(app_session)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        run = await db.get(m.AgentRun, run_id)
+        run.context = {
+            **run.context,
+            "connection_required": {"integration": "odoo_mcp", "reason": "needs_reauth"},
+            "tool_notices": [{"tool": conn.name, "reason": "incomplete"}],
+        }
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        before = dict((await db.get(m.AgentRun, run_id)).context)
+
+    assert await mcp_warmup.warm_run(tenant, run_id) == 1
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        assert (await db.get(m.AgentRun, run_id)).context == before
