@@ -32,8 +32,10 @@ Safety properties, the same as the lookup before a call
   the read is cancelled and not awaited (`lookup.within_deadline`).
 - **Its own identity's session.** The read is pooled like a run's call,
   under the identity a run acting for nobody has (the agent's department,
-  no person), and gated with that identity's tool listing only -- never
-  another person's or department's.
+  no person), and gated with that identity's tool listing. Another
+  identity's listing can only refuse: a read is refused when any warm
+  listing of the connection hints the tool is destructive or not read-only,
+  and nothing else of it is used or returned.
 - **One failure.** Anything that goes wrong is `SetupReadFailed` (try again
   later); a read the gate refuses is `SetupReadRefused`. Neither carries
   the far system's words, and a failure logs only the exception's type,
@@ -163,6 +165,25 @@ def _annotations(
     return None
 
 
+def _hinted_unsafe_anywhere(conn: m.McpConnection, tool: str) -> bool:
+    """Whether ANY identity's warm listing of the connection hints that the
+    tool changes or destroys something -- the hints `lookup_permitted`
+    refuses on (`readOnlyHint` false, `destructiveHint`). Annotations may
+    only ever refuse more: the read's own identity rarely has a warm listing
+    (sessions are kept per person), and a hint another account reports must
+    still bite. Nothing from another identity's listing is used otherwise."""
+    for listing in mcp_pool.warm_listings(conn.id):
+        for listed in listing:
+            if getattr(listed, "name", None) != tool:
+                continue
+            found = getattr(listed, "annotations", None)
+            if isinstance(found, Mapping) and (
+                found.get("readOnlyHint") is False or found.get("destructiveHint")
+            ):
+                return True
+    return False
+
+
 async def _launch(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> McpLaunchEnv:
     """The connection's launch, as a run of `agent` that acts
     for nobody resolves it (module docstring): the run path's own
@@ -282,8 +303,11 @@ async def setup_read(
         )
         raise SetupReadFailed("environment") from None
     try:
-        # Then with the listing of the identity the read acts as.
-        permitted = _permitted(_annotations(conn, tool, pool["identity"]))
+        # Then with the listing of the identity the read acts as, and refused
+        # outright when any account's listing hints the tool is unsafe.
+        permitted = _permitted(
+            _annotations(conn, tool, pool["identity"])
+        ) and not _hinted_unsafe_anywhere(conn, tool)
     except Exception as exc:
         logger.warning(
             "guardrail setup read failed: %s before reading %s on %s",

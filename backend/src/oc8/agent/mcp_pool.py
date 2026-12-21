@@ -975,20 +975,38 @@ def warm_tools(
     that only shows the listing must not start a server for it.
 
     `identity`: only a session of that identity counts -- a reader acting as
-    one identity must never be handed another's listing. None: any identity,
-    for the admin's guardrail action catalog only, which shows what the
-    connection offers and acts as nobody."""
+    one identity must never be handed another's listing. None: any identity.
+    Without an identity it is used only by `guardrails/catalog.py`, in four
+    functions (`action_catalog`, `tool_tiers`, `deletes_or_irreversible`,
+    `tool_harm`), all of which can only make things stricter with it."""
+    live = _warm_entries(connection_id, identity=identity, now=now)
+    if not live:
+        return None
+    return list(max(live, key=lambda entry: entry.last_used).session.tools)
+
+
+def warm_listings(connection_id: uuid.UUID, *, now: dt.datetime | None = None) -> list[list[Any]]:
+    """The tool listing of every live session of a connection, of every
+    identity. Never opens one. For a reader that may only REFUSE more with
+    what it finds (a destructive hint any account reports): nothing in
+    another identity's listing may allow anything or be handed out."""
+    return [list(entry.session.tools) for entry in _warm_entries(connection_id, now=now)]
+
+
+def _warm_entries(
+    connection_id: uuid.UUID,
+    *,
+    identity: SessionIdentity | None = None,
+    now: dt.datetime | None = None,
+) -> list[_Live]:
     stamp = now or dt.datetime.now(tz=dt.UTC)
-    live = [
+    return [
         entry
         for key, lane in _lanes_here()
         if key.connection_id == connection_id and (identity is None or key.identity == identity)
         for entry in lane.sessions
         if not entry.retired and not entry.owner.done() and stamp - entry.opened_at <= MAX_AGE
     ]
-    if not live:
-        return None
-    return list(max(live, key=lambda entry: entry.last_used).session.tools)
 
 
 async def resources(
