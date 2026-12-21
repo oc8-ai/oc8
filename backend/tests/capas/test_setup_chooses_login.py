@@ -633,3 +633,37 @@ async def test_choosing_another_login_for_a_department_replaces_the_old_one(
     assert enabled[first] == [marketing]
     assert enabled[second] == [sales]
     assert enabled[everyone] == []
+
+
+async def test_choosing_a_login_closes_the_tools_pooled_sessions_after_the_commit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A department's login changes what its bridge starts with: every
+    pooled session of the tool's row goes, once the setup is committed."""
+    from oc8.agent import mcp_pool
+    from oc8.credentials.enablement import department_ids_by_credential as enabled_for
+
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    (sales,) = await _departments(app_session, tenant, "Sales")
+    first = await _login(app_session, tenant, name="First")
+    second = await _login(app_session, tenant, name="Second", url="https://other.test")
+    seen: list[tuple[uuid.UUID, list[uuid.UUID]]] = []
+
+    async def close(connection_id: uuid.UUID) -> None:
+        async with app_session(tenant) as db:
+            seen.append((connection_id, (await enabled_for(db, [second])).get(second, [])))
+
+    monkeypatch.setattr(mcp_pool, "close", close)
+    async with api() as c:
+        capa_id = await install(c, admin, PLUGIN)
+        for login in (first, second):
+            r = await c.post(
+                f"/api/v1/capas/{capa_id}/setup",
+                json={"values": {"department": str(sales), "system": str(login)}},
+                headers=admin,
+            )
+            assert r.status_code == 200, r.text
+    [row] = await _tool_rows(app_session, tenant)
+    assert [conn_id for conn_id, _ in seen] == [row.id, row.id]
+    assert seen[-1][1] == [sales], "closed after the new login was committed"

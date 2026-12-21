@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent import mcp_pool
 from oc8.agents.hire import unusable_model_reason
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, require_scope, unguarded
 from oc8.api.v1._serializers import department_to_dto, oauth_connection_to_dto
@@ -1048,6 +1049,10 @@ async def _apply_plugin_setup(
     # not manage" rule as the env/secret_env merge above.
     if setup.mcp.scopes:
         conn.scopes = list(setup.mcp.scopes)
+    # The bridge's configuration or the login a department runs it with
+    # changes: its pooled sessions, of every identity, were started from the
+    # old one (closed after the commit below).
+    relaunch = chosen is not None or cfg != (conn.config or {})
     if chosen is None or cfg != (conn.config or {}):
         # The bridge itself changed: it is tested again. Choosing a login for
         # a department leaves the bridge -- shared by every department -- as
@@ -1064,7 +1069,12 @@ async def _apply_plugin_setup(
             await enable_for_department(db, chosen.credential, None)
     # Built before the commit, which unbinds the tenant the row was read under.
     app_login_dto = oauth_connection_to_dto(app_login) if app_login is not None else None
+    conn_id = conn.id
     await db.commit()
+    if relaunch:
+        # After the commit: a session reopened before it would be built from
+        # the old configuration again.
+        await mcp_pool.close(conn_id)
     return PluginSetupResult(
         connection_id=str(conn.id),
         credential_id=str(chosen.credential.id) if chosen is not None else None,

@@ -1035,7 +1035,9 @@ new session on the first call that receives it, and the old one closes then,
 or as soon as its call in flight returns. Deleting or revoking a login
 (a person's or the organisation's) closes, once the delete is committed,
 every session started with it, whoever it acted for, and its owner's
-sessions; removing a member closes the sessions acting for them.
+sessions; removing a member closes the sessions acting for them. Editing
+or deleting a connection closes all of its sessions once the change is
+committed.
 
 **How long a session lives.** A session nobody used for
 `OC8_MCP_SESSION_IDLE_S` is closed, by the next call of its key or by the
@@ -1160,8 +1162,10 @@ connections themselves.
   - `/finish` no longer closes a run's sessions; the idle timeout does.
     Sessions of evaluation runs therefore stay open for up to
     `OC8_MCP_SESSION_IDLE_S` and count toward the cap. Deleting a login
-    closes every session started with it and its owner's sessions;
-    editing a connection still closes all of its sessions.
+    closes every session started with it and its owner's sessions.
+    Editing a connection (its command, environment, secrets, endpoints or
+    the login a setup chooses for it) or deleting it closes all of its
+    sessions, of every person, once the change is committed.
   - Calls run side by side under an adaptive limit (start 2, at most 16,
     halved on throttling); `Retry-After` is honoured up to 60 s. Throttled
     reads are retried up to 2 times; writes and timed-out calls never are.

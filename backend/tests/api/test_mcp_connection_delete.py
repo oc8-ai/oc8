@@ -57,9 +57,7 @@ async def test_delete_unknown_id_returns_404(app_session: AppSessionFactory) -> 
     app = create_app()
     async with LifespanManager(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
-            r = await c.delete(
-                f"/api/v1/mcp/connections/{uuid.uuid4()}", headers=_headers(tenant)
-            )
+            r = await c.delete(f"/api/v1/mcp/connections/{uuid.uuid4()}", headers=_headers(tenant))
             assert r.status_code == 404, r.text
 
 
@@ -101,3 +99,100 @@ async def test_delete_requires_integration_manage_permission(
                 f"/api/v1/mcp/connections/{conn_id}", headers=_headers(tenant, role="member")
             )
             assert r.status_code == 403, r.text
+
+
+async def _spy_closes(
+    monkeypatch: pytest.MonkeyPatch, app_session: AppSessionFactory, tenant: uuid.UUID
+) -> list[tuple[uuid.UUID, dict | None]]:
+    """Record each `mcp_pool.close` and the row's config as committed at that
+    moment (None: the row is gone)."""
+    from oc8.agent import mcp_pool
+
+    seen: list[tuple[uuid.UUID, dict | None]] = []
+
+    async def close(connection_id: uuid.UUID) -> None:
+        async with app_session(tenant) as db:
+            row = await db.get(m.McpConnection, connection_id)
+            seen.append((connection_id, dict(row.config) if row is not None else None))
+
+    monkeypatch.setattr(mcp_pool, "close", close)
+    return seen
+
+
+async def _after_commit() -> None:
+    import asyncio
+
+    from oc8.realtime import emit
+
+    await asyncio.gather(*list(emit._after_commit_tasks))
+
+
+async def test_delete_closes_the_connections_sessions_after_the_commit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its pooled sessions, of every identity, hold its secrets: they go
+    with it, not at their idle timeout."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        conn_id = await _make_conn(db, tenant)
+        await db.commit()
+    seen = await _spy_closes(monkeypatch, app_session, tenant)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.delete(f"/api/v1/mcp/connections/{conn_id}", headers=_headers(tenant))
+            assert r.status_code == 204, r.text
+    await _after_commit()
+
+    assert seen == [(conn_id, None)], "closed once, after the row was gone"
+
+
+async def test_editing_the_launch_closes_every_session_after_the_commit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        conn_id = await _make_conn(db, tenant)
+        await db.commit()
+    seen = await _spy_closes(monkeypatch, app_session, tenant)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.patch(
+                f"/api/v1/mcp/connections/{conn_id}",
+                json={"env": {"API_KEY": "rotated"}},
+                headers=_headers(tenant),
+            )
+            assert r.status_code == 200, r.text
+    await _after_commit()
+
+    [(closed_id, config)] = seen
+    assert closed_id == conn_id
+    assert config is not None and config["env"] == {"API_KEY": "rotated"}, "after the commit"
+
+
+async def test_moving_a_connection_to_a_department_closes_nothing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same server runs either way: its sessions stay."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        conn_id = await _make_conn(db, tenant)
+        dept = m.Department(tenant_id=tenant, name="Sales", frame={})
+        db.add(dept)
+        await db.flush()
+        dept_id = dept.id
+        await db.commit()
+    seen = await _spy_closes(monkeypatch, app_session, tenant)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.patch(
+                f"/api/v1/mcp/connections/{conn_id}",
+                json={"departmentId": str(dept_id)},
+                headers=_headers(tenant),
+            )
+            assert r.status_code == 200, r.text
+    await _after_commit()
+
+    assert seen == []
