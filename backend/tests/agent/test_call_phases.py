@@ -124,3 +124,55 @@ def test_pool_facts_leave_out_what_did_not_happen(fake_monotonic: Callable[[floa
     # A single-use session has no adaptive limit (0); nothing was throttled.
     clock.note_pool(CallTiming(session_ms=2, call_ms=8, session="opened"))
     assert clock.pool_facts() == {"sessionUse": "opened"}
+
+
+def test_a_prefetched_reads_untimed_wait_goes_to_prepare(
+    fake_monotonic: Callable[[float], None],
+) -> None:
+    """A prefetched read spent 200 ms from the prefetch's start to its end
+    (`wall_ms`): its access share, session and call account for 120 ms; the
+    pre-pass guards and its wait for a free slot are the rest. That rest is
+    `prepare`, so the call's duration is its wall time, not less."""
+    clock = PhaseClock(started=0.0)
+    fake_monotonic(0.004)
+    clock.mark("prepare")
+    clock.add_prefetched(
+        access_ms=40, timing=CallTiming(session_ms=10, call_ms=70, session="reused"), wall_ms=200
+    )
+    fake_monotonic(0.006)
+    clock.mark("after")
+    assert clock.phases() == {
+        "prepare": 4 + 80,
+        "access": 40,
+        "guards": 0,
+        "session": 10,
+        "call": 70,
+        "after": 6,
+    }
+    assert clock.total_ms() == 4 + 200 + 6
+    assert clock.pool_facts() == {"sessionUse": "reused"}
+
+
+def test_a_prefetched_read_never_takes_back_measured_time(
+    fake_monotonic: Callable[[float], None],
+) -> None:
+    """The pool's clocks may round a hair over the wall: no negative rest."""
+    clock = PhaseClock(started=0.0)
+    clock.add_prefetched(
+        access_ms=40, timing=CallTiming(session_ms=10, call_ms=70, session="reused"), wall_ms=115
+    )
+    assert clock.phases()["prepare"] == 0
+    assert clock.total_ms() == 120
+
+
+def test_no_session_use_when_the_pool_failed_before_a_session_existed(
+    fake_monotonic: Callable[[float], None],
+) -> None:
+    """A call whose session never opened (the bridge failed to start) did
+    not "open" one: its timing says nothing about how it got a session."""
+    assert CallTiming().session is None
+    clock = PhaseClock(started=0.0)
+    fake_monotonic(0.010)
+    clock.split_pool(CallTiming(session_ms=10))
+    assert clock.session_use is None
+    assert clock.pool_facts() == {"sessionUse": None}

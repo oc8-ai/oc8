@@ -238,6 +238,70 @@ async def test_a_prefetched_read_records_its_phases_too(
         assert call["limit"] >= 1
 
 
+async def test_a_prefetched_reads_wait_for_a_slot_is_in_its_duration(
+    app_session: AppSessionFactory, phase_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One read at a time: the second waits for the first. That wait is part
+    of its duration (as `prepare`), so `durationMs` is close to its wall."""
+    monkeypatch.setattr("oc8.api.v1.internal_agent._read_parallel_limit", lambda: 1)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant, parallel_tool_calls=True)
+        await db.commit()
+
+    code, body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [
+            {
+                "id": f"c{i}",
+                "name": "search_records",
+                "arguments": {"model": model, "delay": 0.1},
+            }
+            for i, model in enumerate(("crm.lead", "res.partner"), start=1)
+        ],
+    )
+    assert code == 200, body
+    assert _PhaseBridge.max_inflight == 1
+
+    _first, second = await _live_calls(app_session, tenant, run_id)
+    _assert_phases_tile(second)
+    assert second["phases"]["call"] >= 90, second["phases"]
+    assert second["phases"]["prepare"] >= 90, "its wait for the first read"
+    assert second["durationMs"] >= 190, second["phases"]
+
+
+async def test_a_call_whose_session_never_opened_says_no_session_use(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bridge fails to start: the call got no session, so the live log
+    does not claim it "opened" one."""
+
+    class _Broken(_PhaseBridge):
+        async def __aenter__(self) -> _PhaseBridge:
+            raise RuntimeError("bridge failed to start")
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Broken)
+    await mcp_pool.close_all()
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id = await _mcp_backed_run(db, tenant)
+        await db.commit()
+
+    try:
+        code, body = await _post_tool(
+            tenant, agent_id, run_id, "create_record", {"model": "sale.order", "values": {}}
+        )
+    finally:
+        await mcp_pool.close_all()
+    assert code == 200, body
+    assert "ERROR" in str(body.get("output", "")), body
+
+    call = (await _live_calls(app_session, tenant, run_id))[-1]
+    assert call["sessionUse"] is None, call
+
+
 async def test_a_refused_call_records_no_phases(
     app_session: AppSessionFactory, phase_pool: Any
 ) -> None:

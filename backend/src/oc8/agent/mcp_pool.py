@@ -204,13 +204,14 @@ def pool_key(
 @dataclass
 class CallTiming:
     """Where one call's time went: getting a session, and the call on it.
-    `session` says how the session was got. `limit_at_start`: the family's
+    `session` says how the session was got, None until the call has one (a
+    session that failed to open was never "opened"). `limit_at_start`: the family's
     adaptive limit when the call took its slot; `throttled`: the far system
     throttled it (an attempt of it); `retries`: how often it was sent again."""
 
     session_ms: int = 0
     call_ms: int = 0
-    session: Literal["reused", "opened", "waited"] = "opened"
+    session: Literal["reused", "opened", "waited"] | None = None
     limit_at_start: int = 0
     throttled: bool = False
     retries: int = 0

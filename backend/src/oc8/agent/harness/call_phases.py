@@ -47,7 +47,7 @@ class PhaseClock:
     @property
     def session_use(self) -> str | None:
         """How the call got its session: reused, opened or waited. None when
-        no MCP call ran."""
+        no MCP call ran, or the pool failed before the call had a session."""
         return self._timing.session if self._timing is not None else None
 
     def mark(self, phase: str) -> None:
@@ -78,6 +78,19 @@ class PhaseClock:
         _check(phase)
         self._ms[phase] += max(0, ms)
 
+    def add_prefetched(self, *, access_ms: int, timing: CallTiming, wall_ms: int) -> None:
+        """A read prefetched for the batch, measured there: its share of the
+        batch's access decision, its session and its call, and `wall_ms`,
+        the time from the prefetch's start to the read's end. What those do
+        not account for -- the pre-pass guards and its wait for a free slot
+        -- is `prepare`, so the read's duration is its wall time."""
+        measured = max(0, access_ms) + max(0, timing.session_ms) + max(0, timing.call_ms)
+        self.add("access", access_ms)
+        self.add("session", timing.session_ms)
+        self.add("call", timing.call_ms)
+        self.add("prepare", wall_ms - measured)
+        self.note_pool(timing)
+
     def phases(self) -> dict[str, int]:
         return {phase: round(self._ms[phase]) for phase in PHASES}
 
@@ -86,8 +99,9 @@ class PhaseClock:
         return sum(self.phases().values())
 
     def pool_facts(self) -> dict[str, Any]:
-        """For the live log, when an MCP call ran: `sessionUse`, the adaptive
-        `limit` it started under, and `retries`/`throttled` only when they
+        """For the live log, when an MCP call ran: `sessionUse` (None when
+        the pool failed before the call had a session), the adaptive `limit`
+        it started under, and `retries`/`throttled` only when they
         happened."""
         timing = self._timing
         if timing is None:

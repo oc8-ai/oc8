@@ -3608,6 +3608,10 @@ class _PrefetchedRead:
     access_ms: int
     #: How many reads the batch prefetched.
     reads: int = 1
+    #: From the prefetch's start to this read's end, in ms: what its access
+    #: share, session and call leave of it (the pre-pass guards, its wait for
+    #: a free slot) is its `prepare` (`PhaseClock.add_prefetched`).
+    wall_ms: int = 0
 
     @property
     def access_share_ms(self) -> int:
@@ -3638,6 +3642,7 @@ async def _precompute_leading_reads(
     other: its token is resolved before the pool key is built, so a session
     is pooled under the token it was started with.
     """
+    prefetch_started = time.monotonic()
     if conn is None or len(calls) < 2:
         return {}
     if is_rehearsal(run):
@@ -3793,7 +3798,14 @@ async def _precompute_leading_reads(
                 text = f"ERROR: {exc}"
             duration_ms = int((dt.datetime.now(dt.UTC) - started).total_seconds() * 1000)
             return call.id, _PrefetchedRead(
-                text, error, duration_ms, kept, timing, access_ms, reads=len(leading)
+                text,
+                error,
+                duration_ms,
+                kept,
+                timing,
+                access_ms,
+                reads=len(leading),
+                wall_ms=int((time.monotonic() - prefetch_started) * 1000),
             )
 
     rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in leading))
@@ -5231,10 +5243,11 @@ async def _dispatch_one_tool(
                 precomputed_duration_ms = precomputed.duration_ms
                 kept_files = precomputed.kept
                 # Measured while it ran ahead of its turn.
-                clock.add("access", precomputed.access_share_ms)
-                clock.add("session", precomputed.timing.session_ms)
-                clock.add("call", precomputed.timing.call_ms)
-                clock.note_pool(precomputed.timing)
+                clock.add_prefetched(
+                    access_ms=precomputed.access_share_ms,
+                    timing=precomputed.timing,
+                    wall_ms=precomputed.wall_ms,
+                )
             else:
                 timing = CallTiming()
                 #: Set once the access is decided: the time after it is the pool's.
