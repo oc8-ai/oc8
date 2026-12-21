@@ -129,8 +129,7 @@ from oc8.agent.harness.wrap_up import (
     wrap_up_reply,
 )
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_env import has_oauth_ref
-from oc8.agent.mcp_pool import never_reached_the_tool
+from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
 from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
@@ -3251,7 +3250,27 @@ class ToolsResult(BaseModel):
     results: list[ToolResult]
 
 
-_READ_PARALLEL_LIMIT = 5
+def _read_parallel_limit() -> int:
+    """The hard ceiling on the leading reads one step starts at once:
+    `mcp_limit_max`. The pool's adaptive limit per identity is what binds
+    below it -- the far system decides how many really run together."""
+    return get_settings().mcp_limit_max
+
+
+@dataclass(frozen=True)
+class _PrefetchedRead:
+    """One leading read, run before its turn in the sequential dispatch."""
+
+    text: str
+    error: ToolError | None
+    duration_ms: int
+    kept: list[KeptFile]
+    #: Where the call's time went in the pool (session, call, limit,
+    #: throttling and retries).
+    timing: CallTiming
+    #: The batch's one access decision and launch environment, in ms: shared
+    #: by every read of the batch.
+    access_ms: int
 
 
 async def _precompute_leading_reads(
@@ -3263,14 +3282,19 @@ async def _precompute_leading_reads(
     pinned: Mapping[str, Any],
     db: DbSession,
     calls: list[ToolBody],
-) -> dict[str, tuple[str, ToolError | None, int, list[KeptFile]]]:
+) -> dict[str, _PrefetchedRead]:
     """MCP results for a leading run of read-tier calls, keyed by call id.
 
     Same eligibility as the in-process engine: caps allow it, B0 ALLOW, tier
     read, not a control tool, not outward. Writes and anything after the first
-    break stay on the sequential path. One stdio session still serves one
-    call at a time inside the pool; starting the reads here still pulls their
-    waits ahead of the per-call ledger commits.
+    break stay on the sequential path, in order.
+
+    The reads really overlap: each runs on a session of the run's identity,
+    as many at once as the pool's adaptive limit for that identity allows
+    (up to `_read_parallel_limit`), several on one session when the capa
+    declares `concurrent_calls`. An OAuth connection takes part like any
+    other: its token is resolved before the pool key is built, so a session
+    is pooled under the token it was started with.
     """
     if conn is None or len(calls) < 2:
         return {}
@@ -3284,8 +3308,6 @@ async def _precompute_leading_reads(
     if not caps.parallel_tool_calls:
         return {}
     cfg = _mcp_params(conn)
-    if has_oauth_ref(cfg):
-        return {}
 
     frame = dept.frame if dept is not None else {}
     scopes = _manifest_scopes(conn)
@@ -3387,6 +3409,7 @@ async def _precompute_leading_reads(
     if len(batch) < 2:
         return {}
 
+    access_started = time.perf_counter()
     try:
         tools = ",".join(sorted({call.name for call, _ in batch}))
         # The live context: a call to action this clears stays cleared.
@@ -3394,14 +3417,14 @@ async def _precompute_leading_reads(
     except ConnectionRequired:
         # A missing account: per-call dispatch fails each call with the reason.
         return {}
+    access_ms = int((time.perf_counter() - access_started) * 1000)
     pool = pool_launch(conn, launch)
-    sem = asyncio.Semaphore(_READ_PARALLEL_LIMIT)
+    sem = asyncio.Semaphore(_read_parallel_limit())
 
-    async def _one(
-        call: ToolBody, arguments: dict[str, Any]
-    ) -> tuple[str, str, ToolError | None, int, list[KeptFile]]:
+    async def _one(call: ToolBody, arguments: dict[str, Any]) -> tuple[str, _PrefetchedRead]:
         async with sem:
             started = dt.datetime.now(dt.UTC)
+            timing = CallTiming()
             # Each call its own collector: the calls run as concurrent tasks.
             kept: list[KeptFile] = []
             try:
@@ -3411,6 +3434,10 @@ async def _precompute_leading_reads(
                         tool=call.name,
                         arguments=arguments,
                         files=RunFiles.of(run),
+                        timing=timing,
+                        # Leading reads only: retried when throttled.
+                        read=True,
+                        system=conn.name,
                         **pool,
                     )
                 error = None
@@ -3423,13 +3450,10 @@ async def _precompute_leading_reads(
                 )
                 text = f"ERROR: {exc}"
             duration_ms = int((dt.datetime.now(dt.UTC) - started).total_seconds() * 1000)
-            return call.id, text, error, duration_ms, kept
+            return call.id, _PrefetchedRead(text, error, duration_ms, kept, timing, access_ms)
 
     rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in batch))
-    return {
-        call_id: (text, error, duration_ms, kept)
-        for call_id, text, error, duration_ms, kept in rows
-    }
+    return dict(rows)
 
 
 @router.post(
@@ -3849,7 +3873,7 @@ async def _dispatch_one_tool(
     body: ToolBody,
     db: DbSession,
     principal: CurrentPrincipal,
-    precomputed: tuple[str, ToolError | None, int, list[KeptFile]] | None = None,
+    precomputed: _PrefetchedRead | None = None,
     placement: _Placement | None = None,
 ) -> ToolResult:
     """Run one tool call of a /tool or /tools request.
@@ -4802,7 +4826,10 @@ async def _dispatch_one_tool(
             # environment or session could not be set up) gives its count back.
             reached_tool = precomputed is not None
             if precomputed is not None:
-                output, tool_error, precomputed_duration_ms, kept_files = precomputed
+                output = precomputed.text
+                tool_error = precomputed.error
+                precomputed_duration_ms = precomputed.duration_ms
+                kept_files = precomputed.kept
             else:
                 try:
                     # Resolved here, inside the guard and after the replay check:

@@ -28,8 +28,10 @@ async def _seed_mcp_run(
     parallel_tool_calls: bool = False,
     limits: list[dict[str, Any]] | None = None,
     approval_actions: list[str] | None = None,
+    oauth: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
-    """Agent + run bound to an odoo MCP connection. Returns (agent_id, run_id, conn_id)."""
+    """Agent + run bound to an odoo MCP connection. Returns (agent_id, run_id, conn_id).
+    `oauth`: the connection's token comes from an OAuth sign-in."""
     from oc8 import models as m
 
     policy: dict[str, Any] = {"enabled": True, "read": True, "modify": True}
@@ -70,7 +72,14 @@ async def _seed_mcp_run(
         transport="stdio",
         server_url="stdio://odoo",
         connected=True,
-        config={"command": "x", "args": []},
+        config={"command": "x", "args": []}
+        if not oauth
+        else {
+            "command": "x",
+            "args": [],
+            "secret_env": {"GRAPH_ACCESS_TOKEN": "oauth:graph_access_token"},
+            "oauth_connection_id": str(uuid.uuid4()),
+        },
         scopes={"read": ["search_records"], "write": ["create_record"]},
     )
     task = m.Task(
@@ -550,3 +559,264 @@ async def test_only_a_read_may_be_retried_when_throttled(
         "search_records": (True, "odoo"),
         "create_record": (False, "odoo"),
     }
+
+
+# ------------------------------------------- leading reads on the real pool
+
+
+class _SlowBridge:
+    """A bridge behind the real pool. A call takes `arguments["delay"]`
+    seconds (else 10 ms); the class counts handshakes and the most calls in
+    flight at once across all its sessions."""
+
+    opened = 0
+    inflight = 0
+    max_inflight = 0
+    #: When the first call started and the last one ended (monotonic).
+    first_start: float | None = None
+    last_end: float | None = None
+
+    def __init__(self, *a: Any, **kw: Any) -> None:
+        self.tools: list[Any] = []
+
+    async def __aenter__(self) -> _SlowBridge:
+        _SlowBridge.opened += 1  # one count for every kind of bridge below
+        return self
+
+    async def __aexit__(self, *a: Any) -> None:
+        return None
+
+    async def ping(self) -> None:
+        return None
+
+    async def call(self, tool: str, arguments: dict[str, Any]) -> str:
+        import time
+
+        cls = _SlowBridge
+        cls.inflight += 1
+        cls.max_inflight = max(cls.max_inflight, cls.inflight)
+        if cls.first_start is None:
+            cls.first_start = time.monotonic()
+        try:
+            await asyncio.sleep(float(arguments.get("delay", 0.01)))
+        finally:
+            cls.inflight -= 1
+            cls.last_end = time.monotonic()
+        return f"ok:{tool}"
+
+
+@pytest.fixture
+async def slow_pool(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The real pool over `_SlowBridge`: five sessions per key, the
+    adaptive limit starting at three."""
+    import datetime as dt
+
+    from oc8.agent import mcp_pool
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _SlowBridge)
+    monkeypatch.setattr(
+        mcp_pool,
+        "_limits",
+        lambda: mcp_pool.PoolLimits(
+            per_key=5, idle=dt.timedelta(minutes=5), cap=64, limit_initial=3
+        ),
+    )
+    _SlowBridge.opened = _SlowBridge.inflight = _SlowBridge.max_inflight = 0
+    _SlowBridge.first_start = _SlowBridge.last_end = None
+    await mcp_pool.close_all()
+    yield mcp_pool
+    await mcp_pool.close_all()
+
+
+def _reads(*models: str, delay: float = 0.2) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": f"c{i}",
+            "name": "search_records",
+            "arguments": {"model": model, "delay": delay},
+        }
+        for i, model in enumerate(models, start=1)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_three_parallel_reads_overlap_in_the_pool(
+    app_session: object, slow_pool: Any
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant, parallel_tool_calls=True)
+
+    code, body = await _post_tools(
+        tenant, agent_id, run_id, _reads("crm.lead", "res.partner", "sale.order")
+    )
+    assert code == 200, body
+    assert [r["status"] for r in body["results"]] == ["ok"] * 3
+    assert _SlowBridge.max_inflight == 3, "all three ran at once"
+    assert _SlowBridge.opened == 3, "each on a session of its own (one call per session)"
+    assert _SlowBridge.first_start is not None and _SlowBridge.last_end is not None
+    span = _SlowBridge.last_end - _SlowBridge.first_start
+    assert span < 0.45, f"three 0.2 s calls took {span:.2f}s, not 0.6 s one after another"
+
+
+@pytest.mark.asyncio
+async def test_the_adaptive_limit_governs_how_many_reads_run_at_once(
+    app_session: object, slow_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datetime as dt
+
+    monkeypatch.setattr(
+        slow_pool,
+        "_limits",
+        lambda: slow_pool.PoolLimits(per_key=5, idle=dt.timedelta(minutes=5), cap=64),
+    )
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant, parallel_tool_calls=True)
+
+    code, body = await _post_tools(
+        tenant, agent_id, run_id, _reads("crm.lead", "res.partner", "sale.order", delay=0.1)
+    )
+    assert code == 200, body
+    assert [r["status"] for r in body["results"]] == ["ok"] * 3
+    assert _SlowBridge.max_inflight == 2, "the limit starts at two: the third waited"
+
+
+@pytest.mark.asyncio
+async def test_a_second_turn_reuses_the_three_sessions(app_session: object, slow_pool: Any) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant, parallel_tool_calls=True)
+
+    for _turn in range(2):
+        code, body = await _post_tools(
+            tenant, agent_id, run_id, _reads("crm.lead", "res.partner", "sale.order")
+        )
+        assert code == 200, body
+        assert [r["status"] for r in body["results"]] == ["ok"] * 3
+    assert _SlowBridge.opened == 3
+
+
+@pytest.mark.asyncio
+async def test_reads_of_an_oauth_connection_are_prefetched_too(
+    app_session: object, slow_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_token(*a: Any, **kw: Any) -> str:
+        return "tok-1"
+
+    monkeypatch.setattr("oc8.agent.mcp_env.get_access_token", fake_token)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id = await _seed_mcp_run(
+            db, tenant, parallel_tool_calls=True, oauth=True
+        )
+
+    code, body = await _post_tools(tenant, agent_id, run_id, _reads("crm.lead", "res.partner"))
+    assert code == 200, body
+    assert [r["status"] for r in body["results"]] == ["ok", "ok"]
+    assert _SlowBridge.max_inflight == 2, "both reads ran at once"
+
+
+class _FileBridge(_SlowBridge):
+    """Each call returns one image, named by its arguments, through core's
+    own rendering -- so the run the call belongs to keeps it."""
+
+    async def call(self, tool: str, arguments: dict[str, Any]) -> str:
+        import base64
+
+        import mcp.types as types
+
+        from oc8.agent.run_files import render_content
+
+        await super().call(tool, arguments)
+        blob = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64).decode()
+        return await render_content(
+            [
+                types.EmbeddedResource(
+                    type="resource",
+                    resource=types.BlobResourceContents(
+                        uri=f"attachment:///{arguments['file']}",
+                        mime_type="image/png",
+                        blob=blob,
+                    ),
+                )
+            ]
+        )
+
+
+async def _second_run(db: Any, tenant: uuid.UUID, run_id: uuid.UUID) -> uuid.UUID:
+    """Another run of the same agent, task and connection."""
+    from oc8 import models as m
+
+    first = await db.get(m.AgentRun, run_id)
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=first.agent_id,
+        task_id=first.task_id,
+        state="running",
+        context=dict(first.context),
+    )
+    db.add(run)
+    await db.flush()
+    return run.id
+
+
+async def _files_of(app_session: Any, tenant: uuid.UUID, run_id: uuid.UUID) -> set[str]:
+    from sqlalchemy import select
+
+    from oc8 import models as m
+
+    async with app_session(tenant) as db:
+        rows = (
+            (
+                await db.execute(
+                    select(m.FileAttachment).where(
+                        m.FileAttachment.owner_type == "agent_run",
+                        m.FileAttachment.owner_id == run_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return {row.filename for row in rows}
+
+
+@pytest.mark.asyncio
+async def test_two_runs_on_one_lane_keep_their_own_files(
+    app_session: Any, minio_url: str, slow_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8.main import create_app
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FileBridge)
+    # One session serves both runs' calls at once.
+    monkeypatch.setattr("oc8.connections.runtime_env._concurrent_calls", lambda cfg: 2)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_a, _conn_id = await _seed_mcp_run(db, tenant)
+        run_b = await _second_run(db, tenant, run_a)
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+
+            async def post(run_id: uuid.UUID, name: str) -> Any:
+                return await c.post(
+                    f"/api/v1/internal/agent/{run_id}/tool",
+                    json={
+                        "id": "c1",
+                        "name": "search_records",
+                        "arguments": {"model": "crm.lead", "file": name, "delay": 0.2},
+                    },
+                    headers={"Authorization": f"Bearer {_agent_token(tenant, agent_id, run_id)}"},
+                )
+
+            first, second = await asyncio.gather(post(run_a, "a.png"), post(run_b, "b.png"))
+    assert first.status_code == 200 and first.json()["status"] == "ok", first.text
+    assert second.status_code == 200 and second.json()["status"] == "ok", second.text
+    assert _SlowBridge.opened == 1 and _SlowBridge.max_inflight == 2, "on one session at once"
+    assert await _files_of(app_session, tenant, run_a) == {"a.png"}
+    assert await _files_of(app_session, tenant, run_b) == {"b.png"}

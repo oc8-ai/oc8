@@ -1022,3 +1022,67 @@ async def test_without_a_tenant_cap_only_the_global_cap_applies(
     await mcp_pool.drain_closes()
     assert _FakeSession.closed == 0
     assert mcp_pool.live_count(conn) == 5
+
+
+# ------------------------------------------------------- run isolation
+
+
+async def test_a_pooled_call_runs_in_the_callers_task() -> None:
+    from oc8.agent.run_files import RunFiles, current_run_files
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)  # the session is open and idle
+    seen: dict[str, Any] = {}
+
+    async def record(tool: str, arguments: dict[str, Any]) -> str:
+        seen["task"] = asyncio.current_task()
+        seen["files"] = current_run_files()
+        return "ok:t"
+
+    _only_session(conn).call = record  # type: ignore[method-assign]
+    files = RunFiles(tenant_id=uuid.uuid4(), run_id=uuid.uuid4(), agent_id=uuid.uuid4())
+    caller = asyncio.current_task()
+    await _call(conn, identity=a, files=files)
+    assert seen["task"] is caller
+    assert seen["files"] is files
+    assert seen["task"] is not _only_live(conn).owner
+    assert current_run_files() is None, "and the caller's binding ends with the call"
+
+
+async def test_concurrent_calls_on_one_session_each_see_their_own_runs_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.agent.run_files import RunFiles, current_run_files
+
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(limit_initial=4))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a, concurrent_calls=2)
+    seen: dict[str, Any] = {}
+
+    async def record(tool: str, arguments: dict[str, Any]) -> str:
+        await asyncio.sleep(0.05)  # both calls are in flight here
+        seen[arguments["who"]] = current_run_files()
+        return "ok:t"
+
+    _only_session(conn).call = record  # type: ignore[method-assign]
+    run_a = RunFiles(tenant_id=uuid.uuid4(), run_id=uuid.uuid4(), agent_id=uuid.uuid4())
+    run_b = RunFiles(tenant_id=uuid.uuid4(), run_id=uuid.uuid4(), agent_id=uuid.uuid4())
+
+    async def one(who: str, files: RunFiles) -> str:
+        return await mcp_pool.call(
+            conn,
+            command="x",
+            args=[],
+            env={},
+            tool="t",
+            arguments={"who": who},
+            identity=a,
+            files=files,
+            concurrent_calls=2,
+        )
+
+    await asyncio.gather(one("a", run_a), one("b", run_b))
+    assert _FakeSession.opened == 1
+    assert seen == {"a": run_a, "b": run_b}
