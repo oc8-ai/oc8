@@ -25,7 +25,7 @@ import logging
 import posixpath
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
@@ -3594,7 +3594,7 @@ def _read_parallel_limit() -> int:
     return get_settings().mcp_limit_max
 
 
-@dataclass(frozen=True)
+@dataclass
 class _PrefetchedRead:
     """One leading read, run before its turn in the sequential dispatch."""
 
@@ -3614,6 +3614,10 @@ class _PrefetchedRead:
     #: share, session and call leave of it (the pre-pass guards, its wait for
     #: a free slot) is its `prepare` (`PhaseClock.add_prefetched`).
     wall_ms: int = 0
+    #: Set when its dispatch used its result: the files it kept are the
+    #: result's. Otherwise (denied at its turn, never dispatched) they are
+    #: forgotten (`_forget_unused`).
+    handed_on: bool = False
 
     @property
     def access_share_ms(self) -> int:
@@ -3772,7 +3776,7 @@ async def _precompute_leading_reads(
     pool = pool_launch(conn, launch)
     sem = asyncio.Semaphore(_read_parallel_limit())
 
-    async def _one(call: ToolBody, arguments: dict[str, Any]) -> tuple[str, _PrefetchedRead]:
+    async def _one(call: ToolBody, arguments: dict[str, Any]) -> tuple[str, _PrefetchedRead | None]:
         async with sem:
             started = dt.datetime.now(dt.UTC)
             timing = CallTiming()
@@ -3793,7 +3797,9 @@ async def _precompute_leading_reads(
                     )
                 error = None
             except ElicitationNeeded:
-                raise
+                # Not prefetched: it asks its question at its own turn. The
+                # reads that finished are kept, never sent again.
+                return call.id, None
             except Exception as exc:
                 error = classify_exception(
                     exc,
@@ -3813,7 +3819,19 @@ async def _precompute_leading_reads(
             )
 
     rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in leading))
-    return dict(rows)
+    return {call_id: read for call_id, read in rows if read is not None}
+
+
+async def _forget_unused(files: RunFiles, reads: Iterable[_PrefetchedRead | None]) -> None:
+    """Delete the files of prefetched reads whose results nobody used."""
+    ids = [
+        kept.file_id
+        for read in reads
+        if read is not None and not read.handed_on
+        for kept in read.kept
+    ]
+    if ids:
+        await files.forget(ids)
 
 
 @router.post(
@@ -3889,37 +3907,49 @@ async def tools(
     # the whole batch may hand out.
     placement = _Placement.of(body.workspace_input)
     results: list[ToolResult] = []
-    for index, call in enumerate(body.calls):
-        call_started = first_started if index == 0 else time.monotonic()
-        # Reload run/context after each dispatch so ledger/transcript commits
-        # from the previous tool are visible (matches N sequential /tool POSTs).
-        # _dispatch_one_tool commits, which drops the SET LOCAL tenant GUC — rebind
-        # before refresh or RLS casts the empty setting and aborts on uuid "".
-        await db.execute(
-            text("SELECT set_config('app.tenant_id', :tid, true)"),
-            {"tid": str(run.tenant_id)},
-        )
-        await db.refresh(run)
-        # Live for every call: the frame, the agent's department and the
-        # bound connection a call before may have seen change.
-        agent, dept, conn, skills_mark = await _live_state(db, run)
-        result = await _dispatch_one_tool(
-            run=run,
-            agent=agent,
-            dept=dept,
-            conn=conn,
-            skills_mark=skills_mark,
-            batch=batch,
-            body=call,
-            db=db,
-            principal=principal,
-            precomputed=prepared.pop(call.id, None),
-            placement=placement,
-            started=call_started,
-        )
-        results.append(result)
-        if result.status in ("waiting_for_approval", "waiting_for_input"):
-            break
+    # Taken now: a failed dispatch may leave `run` unreadable.
+    run_files = RunFiles.of(run)
+    try:
+        for index, call in enumerate(body.calls):
+            call_started = first_started if index == 0 else time.monotonic()
+            # Reload run/context after each dispatch so ledger/transcript commits
+            # from the previous tool are visible (matches N sequential /tool POSTs).
+            # _dispatch_one_tool commits, which drops the SET LOCAL tenant GUC — rebind
+            # before refresh or RLS casts the empty setting and aborts on uuid "".
+            await db.execute(
+                text("SELECT set_config('app.tenant_id', :tid, true)"),
+                {"tid": str(run.tenant_id)},
+            )
+            await db.refresh(run)
+            # Live for every call: the frame, the agent's department and the
+            # bound connection a call before may have seen change.
+            agent, dept, conn, skills_mark = await _live_state(db, run)
+            precomputed = prepared.pop(call.id, None)
+            try:
+                result = await _dispatch_one_tool(
+                    run=run,
+                    agent=agent,
+                    dept=dept,
+                    conn=conn,
+                    skills_mark=skills_mark,
+                    batch=batch,
+                    body=call,
+                    db=db,
+                    principal=principal,
+                    precomputed=precomputed,
+                    placement=placement,
+                    started=call_started,
+                )
+            finally:
+                # A prefetched read denied at its turn: the files it kept go
+                # before the next call could pin one by its name.
+                await _forget_unused(run_files, [precomputed])
+            results.append(result)
+            if result.status in ("waiting_for_approval", "waiting_for_input"):
+                break
+    finally:
+        # The reads the batch never dispatched (it stopped at a question).
+        await _forget_unused(run_files, prepared.values())
     return ToolsResult(results=results)
 
 
@@ -5246,6 +5276,7 @@ async def _dispatch_one_tool(
                 tool_error = precomputed.error
                 precomputed_duration_ms = precomputed.duration_ms
                 kept_files = precomputed.kept
+                precomputed.handed_on = True
                 # Measured while it ran ahead of its turn.
                 clock.add_prefetched(
                     access_ms=precomputed.access_share_ms,

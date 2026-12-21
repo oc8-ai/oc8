@@ -66,6 +66,7 @@ from oc8.storage import s3
 from oc8.storage.attachments import (
     MAX_ATTACHMENT_BYTES,
     AttachmentRejected,
+    delete_attachment_blobs,
     store_attachment_bytes,
 )
 
@@ -157,6 +158,36 @@ class RunFiles:
             f'[File kept for this run: "{name}" ({content_type}, {_size(len(raw))}), '
             f"file id {file_id}. Pass this id where a tool takes a file.]"
         ), file_id
+
+    async def forget(self, file_ids: list[uuid.UUID]) -> None:
+        """Delete files this run kept for a result nobody will see (a
+        prefetched read denied at its turn, or never dispatched), so no later
+        call can pin them by name. Only this run's own files; best effort on
+        the stored bytes, never on the rows."""
+        if not file_ids:
+            return
+        async with self.open_session(self.tenant_id) as db:
+            rows = (
+                (
+                    await db.execute(
+                        select(m.FileAttachment).where(
+                            m.FileAttachment.id.in_(file_ids),
+                            m.FileAttachment.owner_type == "agent_run",
+                            m.FileAttachment.owner_id == self.run_id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for row in rows:
+                try:
+                    await delete_attachment_blobs(row)
+                except Exception:
+                    logger.warning(
+                        "run %s: could not delete the bytes of file %s", self.run_id, row.id
+                    )
+                await db.delete(row)
 
     async def resolve_many(self, refs: list[str]) -> list[dict[str, Any]]:
         """The files `refs` name, in order, as a tool receives them. Each

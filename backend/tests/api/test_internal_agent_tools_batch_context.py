@@ -418,6 +418,122 @@ async def test_moving_the_agent_to_another_department_bites_mid_batch(
     assert called == ["create_record"]
 
 
+async def _keep(kwargs: dict[str, Any], name: str) -> str:
+    """What a bridge returning one image named `name` renders to, through
+    core's own rendering: the run the call belongs to keeps the file."""
+    import mcp.types as types
+
+    from oc8.agent.run_files import bind_run_files, render_content
+
+    blob = base64.b64encode(PNG + b"\x00" * 64).decode()
+    with bind_run_files(kwargs.get("files")):
+        return await render_content(
+            [
+                types.EmbeddedResource(
+                    type="resource",
+                    resource=types.BlobResourceContents(
+                        uri=f"attachment:///{name}", mime_type="image/png", blob=blob
+                    ),
+                )
+            ]
+        )
+
+
+async def _run_file_names(app_session: Any, tenant: uuid.UUID, run_id: uuid.UUID) -> list[str]:
+    from oc8 import models as m
+
+    async with app_session(tenant) as db:
+        rows = (
+            (
+                await db.execute(
+                    select(m.FileAttachment.filename).where(
+                        m.FileAttachment.owner_type == "agent_run",
+                        m.FileAttachment.owner_id == run_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return sorted(rows)
+
+
+@pytest.mark.asyncio
+async def test_a_prefetched_reads_file_goes_when_its_result_is_denied(
+    app_session: object, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both reads are prefetched together; the first fetches a file, and
+    while they run the tenant switches the system off. Each is decided again
+    at its turn and denied -- and the file the first one kept goes with its
+    result: no later call can pin it by its name."""
+    from oc8 import models as m
+    from oc8.agent.run_files import RunFiles
+    from oc8.api.v1 import internal_agent
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id, dept_id = await _seed(db, tenant)
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        if kwargs.get("arguments", {}).get("model") == "crm.lead":
+            output = await _keep(kwargs, "leak.png")
+            async with app_session(tenant) as other:  # type: ignore[operator]
+                await other.execute(text("SET LOCAL lock_timeout = '5s'"))
+                dept = await other.get(m.Department, dept_id)
+                dept.frame = {"tools": {"odoo": {"enabled": False}}}
+            return output
+        return f"ok:{tool}"
+
+    monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
+
+    body = await _post_tools(
+        tenant, agent_id, run_id, [_read("c1", "crm.lead"), _read("c2", "res.partner")]
+    )
+    assert [r["status"] for r in body["results"]] == ["denied", "denied"], body
+    assert "leak.png" not in body["results"][0]["output"]
+    assert await _run_file_names(app_session, tenant, run_id) == []
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        run = await db.get(m.AgentRun, run_id)
+        assert await RunFiles.of(run).find(db, "leak.png") is None
+
+
+@pytest.mark.asyncio
+async def test_an_elicitation_in_a_prefetch_keeps_the_reads_that_finished(
+    app_session: object, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three reads prefetched; the second needs a person's answer. The first
+    finished and is used as it is -- never sent a second time, its file kept
+    once. The third is never dispatched (the batch stops at the question),
+    so the file it fetched goes."""
+    from oc8.agent.elicitation import ElicitationNeeded
+    from oc8.api.v1 import internal_agent
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id, _dept_id = await _seed(db, tenant)
+
+    sent: list[str] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        model = kwargs.get("arguments", {}).get("model", "")
+        sent.append(model)
+        if model == "res.partner":
+            raise ElicitationNeeded("Which company?")
+        return await _keep(kwargs, f"{model}.png")
+
+    monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
+
+    body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [_read("c1", "crm.lead"), _read("c2", "res.partner"), _read("c3", "sale.order")],
+    )
+    assert [r["status"] for r in body["results"]] == ["ok", "waiting_for_input"], body
+    assert sent.count("crm.lead") == 1, sent
+    assert await _run_file_names(app_session, tenant, run_id) == ["crm.lead.png"]
+
+
 def _edition_composition() -> Any:
     from oc8.agent.control_tools import ControlOutcome
     from oc8.edition.runtime import RuntimeComposition
