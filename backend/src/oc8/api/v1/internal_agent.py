@@ -58,6 +58,7 @@ from oc8.agent.control_tools import (
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.engine import _max_steps, is_assistant_chat_turn
 from oc8.agent.harness import Harness, resolve_caps
+from oc8.agent.harness.call_phases import PhaseClock
 from oc8.agent.harness.calls import call_sig as _call_sig
 from oc8.agent.harness.calls import unique_call_ids
 from oc8.agent.harness.pipeline import GateVerdict
@@ -216,6 +217,7 @@ from oc8.modelrouter.sampling import (
 from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
+from oc8.observability import record_tool_phases
 from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
     keep_off_the_feed,
@@ -3523,6 +3525,13 @@ class _PrefetchedRead:
     #: The batch's one access decision and launch environment, in ms: shared
     #: by every read of the batch.
     access_ms: int
+    #: How many reads the batch prefetched.
+    reads: int = 1
+
+    @property
+    def access_share_ms(self) -> int:
+        """This read's equal share of the batch's `access_ms`."""
+        return self.access_ms // max(1, self.reads)
 
 
 async def _precompute_leading_reads(
@@ -3702,7 +3711,9 @@ async def _precompute_leading_reads(
                 )
                 text = f"ERROR: {exc}"
             duration_ms = int((dt.datetime.now(dt.UTC) - started).total_seconds() * 1000)
-            return call.id, _PrefetchedRead(text, error, duration_ms, kept, timing, access_ms)
+            return call.id, _PrefetchedRead(
+                text, error, duration_ms, kept, timing, access_ms, reads=len(leading)
+            )
 
     rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in leading))
     return dict(rows)
@@ -3722,6 +3733,9 @@ async def tool(
     run = await _isolated_run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
+    # The call's span starts here: its live state and the batch are its
+    # `prepare` phase.
+    started = time.monotonic()
     agent, dept, conn, skills_mark = await _live_state(db, run)
     return await _dispatch_one_tool(
         run=run,
@@ -3733,6 +3747,7 @@ async def tool(
         body=body,
         db=db,
         principal=principal,
+        started=started,
     )
 
 
@@ -3753,24 +3768,32 @@ async def tools(
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
     agent, dept, conn, skills_mark = await _live_state(db, run)
+    # The first call's span starts here: building the batch and pinning its
+    # files are that call's `prepare` phase.
+    batch_started = time.monotonic()
     # Built once: what cannot change a gate verdict while its key holds.
     batch = await _tools_batch(db, run, agent, skills_mark)
     # Files named by name pinned before the leading reads run; a call whose
     # name names no file is left as it is and refused by its own dispatch.
     for call in body.calls:
         call.arguments, _ = await _pin_call_files(run, run.context, call.name, call.arguments)
+    prefetch_started = time.monotonic()
     try:
         prepared = await _precompute_leading_reads(
             run=run, agent=agent, dept=dept, conn=conn, batch=batch, db=db, calls=body.calls
         )
     except ElicitationNeeded:
         prepared = {}
+    # The prefetched reads' own time is added to each read's phases: left
+    # out of the first call's span, so it is not counted twice.
+    first_started = batch_started + (time.monotonic() - prefetch_started if prepared else 0.0)
     # The names /workspace/input holds, and those this batch hands out (a
     # fetched file never takes the name of one already there), and the bytes
     # the whole batch may hand out.
     placement = _Placement.of(body.workspace_input)
     results: list[ToolResult] = []
-    for call in body.calls:
+    for index, call in enumerate(body.calls):
+        call_started = first_started if index == 0 else time.monotonic()
         # Reload run/context after each dispatch so ledger/transcript commits
         # from the previous tool are visible (matches N sequential /tool POSTs).
         # _dispatch_one_tool commits, which drops the SET LOCAL tenant GUC — rebind
@@ -3795,6 +3818,7 @@ async def tools(
             principal=principal,
             precomputed=prepared.pop(call.id, None),
             placement=placement,
+            started=call_started,
         )
         results.append(result)
         if result.status in ("waiting_for_approval", "waiting_for_input"):
@@ -4145,8 +4169,13 @@ async def _dispatch_one_tool(
     principal: CurrentPrincipal,
     precomputed: _PrefetchedRead | None = None,
     placement: _Placement | None = None,
+    started: float | None = None,
 ) -> ToolResult:
     """Run one tool call of a /tool or /tools request.
+
+    `started` (on `time.monotonic`): when the call's span began, before its
+    live state or the batch it opens was read; the live log's phases and
+    `durationMs` cover it from there (`call_phases`).
 
     `agent`, `dept` and `conn` are read afresh for this call
     (`_live_state`); what `batch` holds is built once for the request.
@@ -4154,6 +4183,7 @@ async def _dispatch_one_tool(
     Its clarification call is billed to a person resolved here, per dispatch
     and only when that call runs: most dispatches bill nothing, so a lookup
     for the whole batch up front would cost every batch for the rare one."""
+    clock = PhaseClock(started=started)
     tc = ToolCall(id=body.id, name=body.name, arguments=body.arguments)
     pinned = batch.pinned
     routed = _routed_connection(await batch.connections(db, run, dept), dict(run.context), tc.name)
@@ -4248,6 +4278,7 @@ async def _dispatch_one_tool(
         connection=conn.name if conn is not None and not is_control_call else None,
     )
     tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
+    clock.mark("prepare")
 
     guardrails = await batch.guardrails(db, agent, dept)
     # Tiered as the B gate tiers it, so the rules judge the tier a held
@@ -4834,6 +4865,7 @@ async def _dispatch_one_tool(
     record_label = describe_focus(tc.name, tc.arguments, focus_spec) or (
         f"{access_identity[0]} {access_identity[1]}" if access_identity is not None else ""
     )
+    clock.mark("guards")
     control = (
         None
         if simulated is not None
@@ -4869,6 +4901,8 @@ async def _dispatch_one_tool(
     )
 
     if control is not None:
+        # A core tool runs here, in the control plane: its `call` phase.
+        clock.mark("call")
         output = control.output
         source = "oc8"
         if control.images:
@@ -5085,6 +5119,8 @@ async def _dispatch_one_tool(
         )
         dispatched = False
     else:
+        # The blast radius, the claim, the outward check and the usage hold.
+        clock.mark("guards")
         focus = describe_focus(tc.name, tc.arguments, focus_spec)
         if focus is not None:
             await note_focus(
@@ -5113,7 +5149,15 @@ async def _dispatch_one_tool(
                 tool_error = precomputed.error
                 precomputed_duration_ms = precomputed.duration_ms
                 kept_files = precomputed.kept
+                # Measured while it ran ahead of its turn.
+                clock.add("access", precomputed.access_share_ms)
+                clock.add("session", precomputed.timing.session_ms)
+                clock.add("call", precomputed.timing.call_ms)
+                clock.note_pool(precomputed.timing)
             else:
+                timing = CallTiming()
+                #: Set once the access is decided: the time after it is the pool's.
+                in_pool = False
                 try:
                     # Resolved here, inside the guard and after the replay check:
                     # an OAuth-backed connection MINTS a token in this call, so it
@@ -5121,6 +5165,8 @@ async def _dispatch_one_tool(
                     # as a tool error, exactly like an unreachable bridge. A
                     # replayed write needs no bridge and now mints nothing.
                     launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx)
+                    clock.mark("access")
+                    in_pool = True
                     pool = pool_launch(conn, launch)
                     reached_tool = True
                     with collect_kept_files() as kept_files:
@@ -5129,6 +5175,7 @@ async def _dispatch_one_tool(
                             tool=tc.name,
                             arguments=tc.arguments,
                             files=RunFiles.of(run),
+                            timing=timing,
                             # Only a read is sent again when throttled; a
                             # write never is, not even after a timeout.
                             read=mcp_pool.counts_as_read(
@@ -5173,6 +5220,11 @@ async def _dispatch_one_tool(
                         )
                         output = f"ERROR: {exc}"
                         reached_tool = reached_tool and not never_reached_the_tool(exc)
+                if in_pool:
+                    clock.split_pool(timing)
+                else:
+                    # The access was refused or failed: all of it was access.
+                    clock.mark("access")
             # A call that reached the tool counts, even if it failed: the far
             # system may have acted first. One waiting for an answer has not
             # happened yet and counts when it runs.
@@ -5420,9 +5472,21 @@ async def _dispatch_one_tool(
             originating_operator=run.context.get("originating_operator"),
             detail=control.result_detail if control is not None else None,
         )
+    if dispatched:
+        # The row cannot hold the commit that stores it: its `after` ends
+        # here, and `durationMs` is the sum of its phases. (`note_tools` and
+        # the audit above keep the call's own time.)
+        clock.mark("after")
+        live_call["phases"] = clock.phases()
+        live_call.update(clock.pool_facts())
+        live_call["durationMs"] = clock.total_ms()
     await append_tool_call(db, run, live_call)
     await record_outbound_call(db, run, live_call)
     await db.commit()
+    if dispatched:
+        # The metric's `after` runs on through the commit.
+        clock.mark("after")
+        record_tool_phases(clock.phases(), path="isolated")
     await publish_run_tool_call(
         run.tenant_id, run_id=run.id, agent_id=run.agent_id, db=db, call=live_call
     )
