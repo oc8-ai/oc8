@@ -48,7 +48,7 @@ vi.mock("@/lib/hooks", () => ({
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   useAgents: (params: unknown) => useAgentsMock(params),
   useDepartments: () => ({ data: { items: [], totalCount: 0 } }),
   useRestoreAgent: () => ({ mutate: vi.fn(), isPending: false }),
@@ -64,7 +64,7 @@ vi.mock("@/lib/hooks", () => ({
   useCredentials: () => ({ data: [] }),
   useCreateMcpLogin: () => ({ mutateAsync: vi.fn() }),
   useDepartmentTools: () => ({ data: { tools: {} } }),
-  useCreateAgent: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: vi.fn() }),
   useAuth: () => ({ data: undefined }),
 }));

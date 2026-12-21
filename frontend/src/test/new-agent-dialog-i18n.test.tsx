@@ -52,7 +52,7 @@ vi.mock("@/lib/hooks", () => ({
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => connectionsMock(),
@@ -63,7 +63,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateMcpLogin: () => ({ mutateAsync: createLoginMock }),
   useDepartmentTools: () => departmentToolsMock(),
   useDepartments: () => ({ data: { items: departments, totalCount: departments.length } }),
-  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: createTriggerMock }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
 }));

@@ -117,7 +117,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateMcpLogin: () => ({ mutateAsync: vi.fn() }),
   useDepartmentTools: () => ({ data: { tools: {} } }),
   useDepartments: () => ({ data: { items: m.departments, totalCount: m.departments.length } }),
-  useCreateAgent: () => ({ mutateAsync: m.createAgent, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: m.createAgent, isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: vi.fn() }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
   useMyPersonalDepartment: () => ({ data: { enabled: true, department: m.personalDept } }),
@@ -135,7 +135,11 @@ vi.mock("@/lib/hooks", () => ({
     ],
   }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: m.instantiate, isPending: false }),
+  useInstantiateAgentTemplate: () => ({
+    mutateAsync: m.instantiate,
+    isPending: false,
+    reset: () => {},
+  }),
 }));
 
 // German where a test checks the exact German copy, English elsewhere.

@@ -22,27 +22,31 @@ const { g } = vi.hoisted(() => ({
     checkSystem: vi.fn(),
     apiPut: vi.fn(),
     setNarrowing: vi.fn(),
+    resetCreate: vi.fn(),
+    mine: undefined as unknown,
+    myConnections: [] as unknown[],
+    credentials: [] as unknown[],
   },
 }));
 
 vi.mock("@/lib/hooks", () => ({
-  useMyPersonalDepartment: () => ({ data: undefined }),
+  useMyPersonalDepartment: () => ({ data: g.mine }),
   useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => ({ data: g.connections }),
   useTriggerEvents: () => ({ data: [] }),
   useCredentialTypes: () => ({ data: [] }),
-  useCredentials: () => ({ data: [] }),
+  useCredentials: () => ({ data: g.credentials }),
   useCreateCredential: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCreateMcpLogin: () => ({ mutateAsync: vi.fn() }),
   useDepartmentTools: () => ({ data: { tools: {} } }),
   useDepartments: () => ({ data: { items: departments, totalCount: departments.length } }),
-  useCreateAgent: () => ({ mutateAsync: g.createAgent, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: g.createAgent, isPending: false, reset: g.resetCreate }),
   useCreateAgentTrigger: () => ({ mutateAsync: vi.fn() }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
   useKnownAssistant: () => ({ data: undefined }),
@@ -58,7 +62,7 @@ vi.mock("@/lib/agent-versions", async (importOriginal) => {
 vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
 vi.mock("@/lib/connections", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/connections")>();
-  return { ...actual, useMyConnections: () => ({ data: [] }) };
+  return { ...actual, useMyConnections: () => ({ data: g.myConnections }) };
 });
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -131,11 +135,12 @@ const odooConnection = {
 
 function renderAtTools() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const at = (open: boolean) => (
     <QueryClientProvider client={qc}>
-      <NewAgentDialog open onOpenChange={() => {}} />
-    </QueryClientProvider>,
+      <NewAgentDialog open={open} onOpenChange={() => {}} />
+    </QueryClientProvider>
   );
+  const view = render(at(true));
   fireEvent.click(screen.getByRole("button", { name: /Next/i })); // start -> identity
   fireEvent.change(screen.getByPlaceholderText(/Nova, Atlas, Miro/i), {
     target: { value: "Nora" },
@@ -145,6 +150,7 @@ function renderAtTools() {
   });
   fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> LLM
   fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Tools
+  return { setOpen: (open: boolean) => view.rerender(at(open)) };
 }
 
 const odooTile = () => screen.findByRole("button", { name: /Odoo/ });
@@ -181,6 +187,10 @@ beforeEach(() => {
   g.apiPut.mockResolvedValue({});
   g.setNarrowing.mockReset();
   g.setNarrowing.mockResolvedValue({});
+  g.resetCreate.mockReset();
+  g.mine = undefined;
+  g.myConnections = [];
+  g.credentials = [];
   vi.mocked(toast.error).mockClear();
 });
 
@@ -274,5 +284,82 @@ describe("NewAgentDialog: systems in the hire", () => {
     expect(vi.mocked(toast.error).mock.calls[0][0]).toContain("Odoo");
     expect(await screen.findByText(/What should it work with\?/)).toBeInTheDocument();
     expect(await odooTile()).toHaveTextContent("Connecting on hire");
+  });
+
+  it("opens the window for an installed system without a login to reuse", async () => {
+    g.systems = [odoo({ installed: true, enabled: true, capaId: "capa-odoo" })];
+    g.connections = [odooConnection];
+    renderAtTools();
+    const tile = await odooTile();
+    expect(tile).toHaveTextContent("Connect new");
+    fireEvent.click(tile);
+    expect(await screen.findByRole("heading", { name: "Connect Odoo" })).toBeInTheDocument();
+  });
+
+  it("reuses an existing personal login in a personal department without the window", async () => {
+    g.mine = {
+      enabled: true,
+      department: { id: "dept-p", name: "Meine Abteilung", kind: "personal", deletedAt: null },
+    };
+    g.systems = [odoo({ installed: true, enabled: true, capaId: "capa-odoo" })];
+    g.connections = [odooConnection];
+    g.myConnections = [
+      {
+        id: "own-1",
+        owner: "me",
+        kind: "credential",
+        credentialType: "odoo_login",
+        status: "active",
+        accountLabel: "anna@acme.test",
+      },
+    ];
+    renderAtTools();
+    const tile = await odooTile();
+    expect(tile).toHaveTextContent("Connected");
+    fireEvent.click(tile);
+    expect(screen.queryByRole("heading", { name: "Connect Odoo" })).toBeNull();
+    // The card offers the person's own login, as before.
+    const trigger = await screen.findByRole("combobox", { name: /Login for/i });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: /anna@acme.test/ }));
+
+    hire();
+    await waitFor(() => expect(g.createAgent).toHaveBeenCalledTimes(1));
+    const body = g.createAgent.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.departmentId).toBe("dept-p");
+    expect(body).not.toHaveProperty("connect");
+    await waitFor(() =>
+      expect(g.apiPut).toHaveBeenCalledWith("/agents/new-agent-id/tool-access/odoo", {
+        mode: "fixed",
+        credentialId: "own-1",
+        confirmShare: true,
+      }),
+    );
+  });
+
+  it("drops a pending system when the hire is cancelled and sends nothing", async () => {
+    const { setOpen } = renderAtTools();
+    await connectOdooOnHire();
+    expect(await odooTile()).toHaveTextContent("Connecting on hire");
+    g.resetCreate.mockClear();
+
+    setOpen(false);
+    // The closed wizard lets go of any hire request it made.
+    expect(g.resetCreate).toHaveBeenCalled();
+    setOpen(true);
+
+    expect(await odooTile()).toHaveTextContent("Connect new");
+    expect(await odooTile()).toHaveAttribute("aria-pressed", "false");
+    expect(g.createAgent).not.toHaveBeenCalled();
+    expect(g.apiPut).not.toHaveBeenCalled();
+  });
+
+  it("lets go of the hire request once the hire settles", async () => {
+    renderAtTools();
+    await connectOdooOnHire();
+    hire();
+    await waitFor(() => expect(g.createAgent).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(g.resetCreate).toHaveBeenCalled());
   });
 });

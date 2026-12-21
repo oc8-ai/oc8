@@ -36,7 +36,7 @@ import { chatModels } from "@/lib/model-capability";
 import { CronBuilder } from "@/components/cron-builder";
 import { LoginSelect } from "@/components/login-select";
 import { CredentialPicker } from "@/components/credential-picker";
-import type { LoginOwner } from "@/lib/login-options";
+import { type LoginOwner, useHasLogin } from "@/lib/login-options";
 import { AgentTemplateGallery, type GalleryView } from "@/components/agent-template-gallery";
 import {
   CapaTriggerChoices,
@@ -484,6 +484,13 @@ export function NewAgentDialog({
   // Every system oc8 offers, as the department hired into sees it: what is
   // connected for it already and who may connect the rest.
   const systemsQuery = useSystems({ departmentId: targetId || undefined }, open && !template);
+  // Whether the hire has a login to reuse for a system: the same ones the
+  // card's login dropdown offers (the person's own, the organisation's).
+  const hasLogin = useHasLogin({
+    departmentId: identity.departmentId,
+    personal: isPersonalDept,
+    enabled: open && !template,
+  });
   const [credentialId, setCredentialId] = useState<Record<string, string>>({});
   // Whose login was picked per tool: the person's own is bound with their
   // consent to share it, an organisation one through the login endpoint.
@@ -618,6 +625,9 @@ export function NewAgentDialog({
   useEffect(() => {
     if (open) return;
     setConnecting(null);
+    // A finished or abandoned hire's request (passwords included) is let go.
+    createAgent.reset();
+    instantiate.reset();
     const keys = Object.keys(pendingConnects);
     if (keys.length === 0) return;
     setTools((prev) => prev.filter((key) => !keys.includes(key)));
@@ -785,6 +795,23 @@ export function NewAgentDialog({
     return entry.connectVia === "oauth" && connectionNames.has(entry.toolKey);
   }
 
+  /** Installed, and the hire has a login for it to reuse: picked like a
+   *  connected one, its login chosen on its card. */
+  function reusable(entry: SystemEntry): boolean {
+    return (
+      entry.connectVia === "window" &&
+      connectionNames.has(entry.toolKey) &&
+      hasLogin(entry.credentialType)
+    );
+  }
+
+  /** The catalogue system behind a tool key, when "System verbinden"
+   *  connects it. */
+  function windowSystem(key: string): SystemEntry | undefined {
+    const entry = catalogue.find((e) => e.toolKey === key);
+    return entry?.connectVia === "window" ? entry : undefined;
+  }
+
   /** Why a catalogue system can't be picked here, or undefined. */
   function systemMuted(entry: SystemEntry): string | undefined {
     if (!mayPick(entry.toolKey)) return notOffered;
@@ -810,7 +837,7 @@ export function NewAgentDialog({
         inUse: tools.includes(entry.toolKey) && !pending,
         pending,
         muted: systemMuted(entry),
-        ...(signedInAlready(entry) ? { connected: true } : {}),
+        ...(signedInAlready(entry) || reusable(entry) ? { connected: true } : {}),
       };
     }),
     ...mcpTools
@@ -849,7 +876,7 @@ export function NewAgentDialog({
       removeTool(key);
       return;
     }
-    if (!entry || entry.connectedScope !== null || signedInAlready(entry)) {
+    if (!entry || entry.connectedScope !== null || signedInAlready(entry) || reusable(entry)) {
       toggleTool(key);
       if (entry?.connectedCredentialId) pickCredential(key, entry.connectedCredentialId);
       return;
@@ -1070,10 +1097,12 @@ export function NewAgentDialog({
           ...(picked.connections ? logins.body() : {}),
           ...changed,
         });
+        instantiate.reset();
         agentId = hired.agentId;
         triggersOff = hired.triggersOff ?? [];
       }
     } catch (err) {
+      instantiate.reset();
       toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
         description: picked.copy
           ? copyErrorText(err)
@@ -1320,6 +1349,8 @@ export function NewAgentDialog({
           avatar_color: AVATAR_COLORS[identity.avatarIdx],
         },
       });
+      // The request may carry a system's password: the mutation lets go of it.
+      createAgent.reset();
       if (connect.length > 0) {
         // The hire installed, connected and bound them: every list showing
         // systems, logins or capas is stale.
@@ -1512,8 +1543,10 @@ export function NewAgentDialog({
       if (onHired) onHired({ id: agent.id, name: hiredName });
       else if (webhookCreated) navigate({ to: "/agents/$id", params: { id: agent.id } });
     } catch (err) {
-      // A system's own test failed on the server: nobody was hired. The
-      // person fixes its values on the tools step, where it still waits.
+      createAgent.reset();
+      // A system's own test failed on the server: nobody was hired. Its
+      // tile still waits on the tools step: the person removes it and
+      // connects it again with the right values.
       if (connectTestFailure(err)) {
         const capa = ((err as ApiError).body as { detail?: { capa?: unknown } } | undefined)?.detail
           ?.capa;
@@ -1835,9 +1868,14 @@ export function NewAgentDialog({
                           ) : (
                             <LoginSelect
                               onConnectNew={
-                                isPersonalDept || !mayCreateOrgLogin
-                                  ? undefined
-                                  : () => setCreatingLoginFor(i.id)
+                                // A catalogue system: a new login is
+                                // checked in "System verbinden", and the
+                                // hire connects it.
+                                windowSystem(i.id)
+                                  ? () => setConnecting(windowSystem(i.id) ?? null)
+                                  : isPersonalDept || !mayCreateOrgLogin
+                                    ? undefined
+                                    : () => setCreatingLoginFor(i.id)
                               }
                               service={{
                                 integration: conn?.pluginName ?? null,
@@ -1885,6 +1923,8 @@ export function NewAgentDialog({
                   pending
                   onPending={(item) => {
                     setPendingConnects((prev) => ({ ...prev, [item.toolKey]: item }));
+                    // The hire connects a new login: none is chosen for it.
+                    pickCredential(item.toolKey, "");
                     setTools((prev) =>
                       prev.includes(item.toolKey) ? prev : [...prev, item.toolKey],
                     );

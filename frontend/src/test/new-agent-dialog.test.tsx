@@ -54,7 +54,7 @@ vi.mock("@/lib/hooks", () => ({
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => connectionsMock(),
@@ -65,7 +65,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateMcpLogin: () => ({ mutateAsync: createLoginMock }),
   useDepartmentTools: () => departmentToolsMock(),
   useDepartments: () => ({ data: { items: departments, totalCount: departments.length } }),
-  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: createTriggerMock }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
   useKnownAssistant: () => ({ data: undefined }),
@@ -99,11 +99,37 @@ vi.mock("@/lib/api", async (importOriginal) => {
   return { ...actual, api: { ...actual.api, put: apiPutMock } };
 });
 
-// No catalogue system: the gallery shows the MCP connections as custom servers.
+// The catalogue: every connection that takes a login is the catalogue
+// system behind it (installed, nothing enabled for the department yet);
+// one without is a custom server. A test may set its own list.
+const { systemsMock } = vi.hoisted(() => ({ systemsMock: vi.fn() }));
 vi.mock("@/lib/systems", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/systems")>();
-  return { ...actual, useSystems: () => ({ data: [] }) };
+  return { ...actual, useSystems: () => systemsMock() };
 });
+
+function catalogueFor(conns: { name: string; credentialType: string | null }[]) {
+  return conns
+    .filter((c) => c.credentialType)
+    .map((c) => ({
+      name: "odoo_mcp",
+      label: c.name,
+      summary: "ERP",
+      summaryTranslations: {},
+      category: "erp",
+      kind: "credential",
+      toolKey: c.name,
+      credentialType: c.credentialType,
+      credentialFields: [],
+      installed: true,
+      enabled: true,
+      capaId: "capa-odoo",
+      connectVia: "window",
+      scopes: { agent: null, department: null, org: null },
+      connectedScope: null,
+      connectedCredentialId: null,
+    }));
+}
 
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
@@ -158,6 +184,8 @@ beforeEach(() => {
   myConnectionsMock.mockReset();
   myConnectionsMock.mockReturnValue({ data: [] });
   apiPutMock.mockClear();
+  systemsMock.mockReset();
+  systemsMock.mockImplementation(() => ({ data: catalogueFor(connectionsMock().data) }));
   departmentToolsMock.mockReset();
   departmentToolsMock.mockReturnValue({
     data: { tools: { Odoo: { enabled: true, read: true, modify: true } } },
@@ -199,10 +227,14 @@ describe("NewAgentDialog: inline credential picker", () => {
     connectionsMock.mockReturnValue({
       data: [{ ...connections[0], credentialType: "odoo_login" }],
     });
+    // A login the hire may reuse: picking Odoo selects it, no window.
+    credentialsMock.mockReturnValue({
+      data: [{ id: "cred-1", name: "oc8-local", credentialType: "odoo_login" }],
+    });
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.getByRole("combobox", { name: /Login for Odoo/i })).toBeInTheDocument();
     expect(screen.getByText(/choose a login/i)).toBeInTheDocument();
@@ -213,7 +245,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog(); // default fixture: connections[0].credentialType is null
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.queryByRole("combobox", { name: /Login for/i })).not.toBeInTheDocument();
   });
@@ -233,7 +265,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.getByText(/only for this agent/i)).toBeInTheDocument();
     expect(screen.queryByText(/not yet enabled for this department/i)).not.toBeInTheDocument();
@@ -277,13 +309,16 @@ describe("NewAgentDialog: inline credential picker", () => {
     connectionsMock.mockReturnValue({
       data: [{ ...connections[0], credentialType: "odoo_login" }],
     });
+    credentialsMock.mockReturnValue({
+      data: [{ id: "cred-1", name: "oc8-local", credentialType: "odoo_login" }],
+    });
     departmentToolsMock.mockReturnValue({
       data: { tools: { Odoo: { enabled: false, read: true, modify: true } } },
     });
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.getByText(/turned off for this department/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
@@ -298,10 +333,13 @@ describe("NewAgentDialog: inline credential picker", () => {
     connectionsMock.mockReturnValue({
       data: [{ ...connections[0], credentialType: "odoo_login" }],
     });
+    credentialsMock.mockReturnValue({
+      data: [{ id: "cred-1", name: "oc8-local", credentialType: "odoo_login" }],
+    });
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
@@ -322,7 +360,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
 
     pickLogin(/oc8-local/);
@@ -362,6 +400,8 @@ describe("NewAgentDialog: inline credential picker", () => {
 
   it("a member without secret:manage is not offered inline organisation login creation", async () => {
     denied.add("secret:manage");
+    // A custom server (no catalogue system): its card creates a login inline.
+    systemsMock.mockImplementation(() => ({ data: [] }));
     try {
       connectionsMock.mockReturnValue({
         data: [{ ...connections[0], credentialType: "odoo_login" }],
@@ -370,7 +410,7 @@ describe("NewAgentDialog: inline credential picker", () => {
       renderDialog();
       await screen.findByText("Hire a new agent");
       fillIdentityAndGoToTools();
-      // The custom server\'s tile in the systems gallery.
+      // The Odoo tile in the systems gallery.
       fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
       const trigger = screen.getByRole("combobox", { name: /Login for/i });
       trigger.focus();
@@ -399,7 +439,7 @@ describe("NewAgentDialog: inline credential picker", () => {
       renderDialog();
       await screen.findByText("Hire a new agent");
       fillIdentityAndGoToTools();
-      // The custom server\'s tile in the systems gallery.
+      // The Odoo tile in the systems gallery.
       fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
       pickLogin(/oc8-local/);
       fireEvent.click(screen.getByRole("button", { name: /Next/i }));
@@ -433,7 +473,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     pickLogin(/oc8-local/);
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
@@ -450,6 +490,8 @@ describe("NewAgentDialog: inline credential picker", () => {
   });
 
   it("creates a new credential inline and fixes it for the agent on hire -- no separate modal, no free-text tool scopes", async () => {
+    // A custom server (no catalogue system): its card creates a login inline.
+    systemsMock.mockImplementation(() => ({ data: [] }));
     // Live user feedback: a stacked modal asking for raw tool-call names
     // "das bekommt doch kein mitarbeiter hin" -- creating a credential now
     // happens inline, the same "select or create new" control the Capa
@@ -483,7 +525,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
 
     pickLogin(/connect a new one/i);
@@ -588,7 +630,7 @@ describe("NewAgentDialog: the department's threshold on an inherited tool", () =
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
@@ -637,7 +679,7 @@ describe("NewAgentDialog: an agent-only grant whose capa recommends a preset", (
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    // The custom server\'s tile in the systems gallery.
+    // The Odoo tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));

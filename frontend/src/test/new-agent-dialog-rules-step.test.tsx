@@ -60,7 +60,7 @@ vi.mock("@/lib/hooks", () => ({
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => connectionsMock(),
@@ -71,7 +71,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateMcpLogin: () => ({ mutateAsync: createLoginMock }),
   useDepartmentTools: () => departmentToolsMock(),
   useDepartments: () => ({ data: { items: departments, totalCount: departments.length } }),
-  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: createTriggerMock }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
 }));
@@ -120,7 +120,8 @@ vi.mock("@/lib/guardrails-api", async (importOriginal) => {
   };
 });
 
-// No catalogue system: the gallery shows the MCP connections as custom servers.
+// Odoo here takes no login (no credential type): no catalogue system offers
+// it, so the gallery shows it as a custom server (R14).
 vi.mock("@/lib/systems", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/systems")>();
   return { ...actual, useSystems: () => ({ data: [] }) };
@@ -212,7 +213,7 @@ const ODOO_ACTIONS: ConnectionActions = {
 
 function goToRules() {
   fillIdentityAndGoToTools();
-  // The custom server\'s tile in the systems gallery.
+  // The custom server's tile in the systems gallery.
   fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
   fireEvent.click(screen.getByRole("button", { name: /Next/i }));
 }
@@ -249,7 +250,7 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
     expect(screen.getByText(/Step 4 of 6/)).toBeInTheDocument();
-    // The custom server\'s tile in the systems gallery.
+    // The custom server's tile in the systems gallery.
     fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     expect(screen.getByText(/Step 5 of 6/)).toBeInTheDocument();
