@@ -92,6 +92,21 @@ def _odoo(body: list[dict[str, Any]]) -> dict[str, Any]:
     return next(s for s in body if s["name"] == "odoo_mcp")
 
 
+async def test_odoo_fields_are_german(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    admin = headers(uuid.uuid4(), "admin@acme.test", "org_admin")
+    async with api() as c:
+        odoo = _odoo(await _systems(c, admin))
+    fields = {f["key"]: f for f in odoo["credentialFields"]}
+    assert fields["url"]["label_translations"]["de"] == "Odoo-Adresse"
+    assert fields["database"]["label_translations"]["de"] == "Datenbank"
+    assert fields["username"]["label_translations"]["de"] == "Benutzer (E-Mail)"
+    assert fields["password"]["label_translations"]["de"] == "Passwort oder API-Schlüssel"
+    assert not fields["database"].get("default")
+    assert not fields["username"].get("default")
+
+
 async def test_catalogue_lists_shipped_systems_before_install(
     app_session: AppSessionFactory, system_validator: list[dict[str, str]]
 ) -> None:

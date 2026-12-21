@@ -4,7 +4,7 @@ validate_entry_point = "credential:validate_odoo_login"
 
 [[fields]]
 key = "url"
-label = "Odoo URL, as reachable from the oc8 backend container"
+label = "Odoo address"
 kind = "url"
 # Odoo answers its JSON-RPC and XML-RPC at the root: an address copied from
 # the browser ("/odoo/crm", "/odoo/discuss?...") is cut to scheme and host.
@@ -13,17 +13,17 @@ placeholder = "https://your-company.odoo.com"
 
 [[fields]]
 key = "database"
-label = "Odoo database"
+label = "Database"
 kind = "text"
-default = "oc8"
+placeholder = "your-company"
 
 [[fields]]
 key = "username"
-label = "Odoo user (login)"
+label = "User (email)"
 kind = "text"
-default = "admin"
+placeholder = "name@your-company.com"
 
 [[fields]]
 key = "password"
-label = "Odoo password or API key"
+label = "Password or API key"
 kind = "password"
