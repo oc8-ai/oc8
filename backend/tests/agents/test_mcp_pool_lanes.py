@@ -23,6 +23,8 @@ from tests.agents.test_mcp_pool import _FakeSession
 pytestmark = pytest.mark.asyncio
 
 NOBODY = mcp_pool.NOBODY
+#: The pool's own reading of the settings, before any test patches it.
+_REAL_LIMITS = mcp_pool._limits
 T0 = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
 
 
@@ -1086,3 +1088,287 @@ async def test_concurrent_calls_on_one_session_each_see_their_own_runs_files(
     await asyncio.gather(one("a", run_a), one("b", run_b))
     assert _FakeSession.opened == 1
     assert seen == {"a": run_a, "b": run_b}
+
+
+# ------------------------------------------------------- fix round 1
+
+
+async def test_retry_after_also_holds_a_call_already_queued(
+    waits: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.agent.http_tools import HttpToolError
+
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(per_key=1, limit_initial=1))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    release = asyncio.Event()
+    sent_at: list[float] = []
+
+    async def first_then_ok(tool: str, arguments: dict[str, Any]) -> str:
+        if arguments.get("who") == "a":
+            await release.wait()
+            raise HttpToolError("http", "429: busy", status=429, retry_after="30")
+        sent_at.append(mcp_pool._monotonic())
+        return "ok:b"
+
+    _only_session(conn).call = first_then_ok  # type: ignore[method-assign]
+    started = mcp_pool._monotonic()
+
+    async def one(who: str) -> str:
+        return await mcp_pool.call(
+            conn, command="x", args=[], env={}, tool="t", arguments={"who": who}, identity=a
+        )
+
+    first = asyncio.create_task(one("a"))
+    await asyncio.sleep(0.01)
+    second = asyncio.create_task(one("b"))
+    await asyncio.sleep(0.01)
+    key = mcp_pool.pool_key(conn, a, **SAME_LAUNCH)
+    assert mcp_pool._LANES[key].waiting == 1, "b is queued behind a"
+    release.set()
+    with pytest.raises(mcp_pool.McpThrottled):
+        await first
+    assert await second == "ok:b"
+    assert sent_at and sent_at[0] >= started + 30, "b was not sent before the deadline"
+    assert waits == [30.0]
+
+
+async def test_one_calls_holds_are_bounded_and_a_held_call_never_reached_the_tool(
+    waits: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.agent.http_tools import HttpToolError
+
+    monkeypatch.setattr(mcp_pool, "MAX_HOLD_S", 50.0)
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    attempts = _Attempts(HttpToolError("http", "429: busy", status=429, retry_after="60"))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    with pytest.raises(mcp_pool.McpThrottled, match="retry after 60s"):
+        await _call(conn, identity=a, read=True, system="Odoo")
+    assert attempts.count == 1, "a retry 60 s out would pass the 50 s bound"
+    assert waits == []
+
+    # A new call while the family is held past its bound: refused unsent.
+    attempts = _Attempts()
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    with pytest.raises(mcp_pool.McpThrottled) as caught:
+        await _call(conn, identity=a, read=True, system="Odoo")
+    assert attempts.count == 0
+    assert mcp_pool.never_reached_the_tool(caught.value)
+
+
+async def test_a_throttled_call_that_never_reached_the_tool_stays_marked(
+    waits: list[float],
+) -> None:
+    from oc8.agent.mcp_client import McpToolError
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+
+    async def refused_before_sending(tool: str, arguments: dict[str, Any]) -> str:
+        raise mcp_pool.mark_not_reached(McpToolError("429 Too Many Requests"))
+
+    _only_session(conn).call = refused_before_sending  # type: ignore[method-assign]
+    with pytest.raises(mcp_pool.McpThrottled) as caught:
+        await _call(conn, identity=a)
+    assert mcp_pool.never_reached_the_tool(caught.value)
+
+
+async def test_a_call_does_not_join_a_session_whose_ping_is_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(limit_initial=4))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a, now=T0, concurrent_calls=2)
+    _only_session(conn).ping_delay = 0.2
+    later = T0 + dt.timedelta(seconds=31)
+    pinged = asyncio.create_task(_call(conn, identity=a, now=later, concurrent_calls=2))
+    await asyncio.sleep(0.05)  # the first call is pinging the idle session
+    joiner = asyncio.create_task(_call(conn, identity=a, now=later, concurrent_calls=2))
+    await asyncio.sleep(0.05)
+    assert _FakeSession.opened == 2, "the joiner opened its own session instead"
+    assert await asyncio.gather(pinged, joiner) == ["ok:t", "ok:t"]
+
+
+async def test_the_limit_grows_only_while_calls_fill_it() -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    for _ in range(10):
+        await _call(conn, identity=a)
+    key = mcp_pool.pool_key(conn, a, **SAME_LAUNCH)
+    assert mcp_pool._limit_of(key).value == 2, "one call at a time never fills two"
+    limit = mcp_pool.AdaptiveLimit(initial=2, maximum=16)
+    for _ in range(4):
+        limit.succeeded(window_full=False)
+    assert limit.value == 2
+
+
+async def test_latency_reports_congestion_only_when_the_limit_was_lowered() -> None:
+    clock = _Clock()
+    limit = mcp_pool.AdaptiveLimit(initial=1, maximum=16, clock=clock)
+    limit.throttled()  # a decrease just now: the window is closed
+    for _ in range(6):
+        limit.succeeded(latency_s=0.1, window_full=False)
+    assert limit.succeeded(latency_s=5.0) is False, "a spike inside the window lowers nothing"
+
+
+async def test_a_retried_calls_timing_adds_up_its_attempts(waits: list[float]) -> None:
+    from oc8.agent.mcp_client import McpToolError
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    calls = 0
+
+    async def slow_then_ok(tool: str, arguments: dict[str, Any]) -> str:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        if calls == 1:
+            raise McpToolError("rate limit")
+        return "ok:again"
+
+    _only_session(conn).call = slow_then_ok  # type: ignore[method-assign]
+    key = mcp_pool.pool_key(conn, a, **SAME_LAUNCH)
+    first_limit = mcp_pool._limit_of(key).value
+    timing = mcp_pool.CallTiming()
+    assert await _call(conn, identity=a, read=True, timing=timing) == "ok:again"
+    assert timing.retries == 1
+    assert timing.call_ms >= 90, "both attempts' call time, not the last one's"
+    assert timing.limit_at_start == first_limit
+
+
+async def test_queued_calls_keep_their_order_when_the_limit_drops_below_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(per_key=3, limit_initial=3))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    started: list[str] = []
+    original = _FakeSession.call
+
+    async def record(self: _FakeSession, tool: str, arguments: dict[str, Any]) -> str:
+        started.append(str(arguments.get("tag")))
+        return await original(self, tool, arguments)
+
+    monkeypatch.setattr(_FakeSession, "call", record)
+
+    async def one(tag: str, delay: float) -> str:
+        return await mcp_pool.call(
+            conn,
+            command="x",
+            args=[],
+            env={},
+            tool="t",
+            arguments={"tag": tag, "delay": delay},
+            identity=a,
+        )
+
+    busy = [asyncio.create_task(one(f"busy{i}", 0.1)) for i in range(3)]
+    await asyncio.sleep(0.02)
+    queued = []
+    for tag in ("w1", "w2", "w3"):
+        queued.append(asyncio.create_task(one(tag, 0.01)))
+        await asyncio.sleep(0.005)
+    key = mcp_pool.pool_key(conn, a, **SAME_LAUNCH)
+    mcp_pool._limit_of(key).throttled()  # 3 -> 1, below the three in flight
+    assert mcp_pool._limit_of(key).value == 1
+    await asyncio.gather(*busy, *queued)
+    assert [t for t in started if t.startswith("w")] == ["w1", "w2", "w3"]
+
+
+async def test_a_tool_error_on_a_shared_session_keeps_it_for_its_siblings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.agent.mcp_client import McpToolError
+
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(limit_initial=4))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a, concurrent_calls=2)
+
+    async def maybe_fail(tool: str, arguments: dict[str, Any]) -> str:
+        await asyncio.sleep(float(arguments.get("delay", 0.01)))
+        if arguments.get("bad"):
+            raise McpToolError("Record 7 does not exist")
+        return "ok:t"
+
+    _only_session(conn).call = maybe_fail  # type: ignore[method-assign]
+
+    async def one(**arguments: Any) -> str:
+        return await mcp_pool.call(
+            conn,
+            command="x",
+            args=[],
+            env={},
+            tool="t",
+            arguments=arguments,
+            identity=a,
+            concurrent_calls=2,
+        )
+
+    sibling = asyncio.create_task(one(delay=0.2))
+    await asyncio.sleep(0.02)
+    with pytest.raises(McpToolError):
+        await one(bad=True, delay=0.01)
+    assert await sibling == "ok:t"
+    await mcp_pool.drain_closes()
+    assert _FakeSession.closed == 0
+    assert not _only_live(conn).retired
+    assert await one() == "ok:t"
+    assert _FakeSession.opened == 1
+
+
+async def test_the_settings_reach_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setenv("OC8_MCP_SESSIONS_PER_LOGIN", "3")
+    monkeypatch.setenv("OC8_MCP_SESSION_IDLE_S", "120")
+    monkeypatch.setenv("OC8_MCP_SESSIONS_MAX", "40")
+    monkeypatch.setenv("OC8_MCP_SESSIONS_PER_TENANT", "7")
+    monkeypatch.setenv("OC8_MCP_LIMIT_INITIAL", "3")
+    monkeypatch.setenv("OC8_MCP_LIMIT_MAX", "9")
+    get_settings.cache_clear()
+    try:
+        limits = _REAL_LIMITS()
+    finally:
+        get_settings.cache_clear()
+    assert limits == mcp_pool.PoolLimits(
+        per_key=3,
+        idle=dt.timedelta(seconds=120),
+        cap=40,
+        limit_initial=3,
+        limit_max=9,
+        per_tenant=7,
+    )
+
+
+async def test_the_tenant_cap_from_the_settings_bites(monkeypatch: pytest.MonkeyPatch) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setenv("OC8_MCP_SESSIONS_PER_TENANT", "2")
+    get_settings.cache_clear()
+    monkeypatch.setattr(mcp_pool, "_limits", _REAL_LIMITS)
+    try:
+        conn_1, conn_2 = uuid.uuid4(), uuid.uuid4()
+        tenant_1, tenant_2 = uuid.uuid4(), uuid.uuid4()
+        ones = [mcp_pool.SessionIdentity(on_behalf_of=uuid.uuid4()) for _ in range(3)]
+        twos = [mcp_pool.SessionIdentity(on_behalf_of=uuid.uuid4()) for _ in range(2)]
+        stamp = 0
+        for conn, tenant, idents in ((conn_2, tenant_2, twos), (conn_1, tenant_1, ones)):
+            for ident in idents:
+                now = T0 + dt.timedelta(seconds=stamp)
+                await _call(conn, identity=ident, tenant_id=tenant, now=now)
+                stamp += 1
+        await mcp_pool.drain_closes()
+        assert _FakeSession.closed == 1, "one over tenant 1's cap of two"
+        keys_1 = [mcp_pool.pool_key(conn_1, i, **SAME_LAUNCH) for i in ones]
+        assert not mcp_pool.has_live(keys_1[0])
+        assert mcp_pool.live_count(conn_2) == 2
+    finally:
+        await mcp_pool.close_all()
+        get_settings.cache_clear()

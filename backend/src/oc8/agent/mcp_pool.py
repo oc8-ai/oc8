@@ -45,13 +45,18 @@ connections, so:
   `mcp_limit_max`, and halves -- at most once a second, never below one --
   when the far system throttles: a 429 or 503, a `Retry-After` (which also
   holds new calls of the family until it passes), a rate-limit message, a
-  timeout, or a call far slower than the family's average. The sweep
-  forgets it once the family has no session left;
+  timeout, or a call far slower than the family's average. It grows only
+  while calls fill it. The sweep forgets it once the family has no session
+  left -- so a limit a timeout lowered is forgotten too, once the family's
+  last session is gone;
 * **retries of rate-limited reads** -- a read the far system rate-limited
   is sent again at most twice, after its `Retry-After` or a short backoff. A
   write never is (the far system may have acted): the model is told it was
   throttled (`McpThrottled`). A timeout lowers the limit but is never
-  retried, read or write: it already took the whole deadline;
+  retried, read or write: it already took the whole deadline. All the
+  waiting one call does for Retry-After and backoff is bounded by
+  `MAX_HOLD_S`; past it the call fails as throttled, so a read is never
+  sent long after its access was decided;
 * **an idle timeout** -- a session nobody used for `mcp_session_idle_s` is
   closed, by the next call of its key or by the sweep;
 * **a cap** -- above `mcp_sessions_max`, the least recently used idle
@@ -89,7 +94,13 @@ from typing import Any, Literal
 
 from oc8.agent import mcp_warm
 from oc8.agent.http_tools import HttpLogin
-from oc8.agent.mcp_client import HttpToolSession, McpSession, McpToolError, open_tool_session
+from oc8.agent.mcp_client import (
+    MCP_REQUEST_TIMEOUT_SECONDS,
+    HttpToolSession,
+    McpSession,
+    McpToolError,
+    open_tool_session,
+)
 from oc8.agent.run_files import RunFiles, bind_run_files
 from oc8.observability import record_mcp_limit, record_mcp_retry, record_mcp_throttled
 
@@ -282,6 +293,19 @@ def throttle_signal(exc: BaseException) -> Throttle | None:
     return None
 
 
+#: The most one call waits, in all, for Retry-After holds and backoff: as
+#: long as one request may take.
+MAX_HOLD_S = MCP_REQUEST_TIMEOUT_SECONDS
+
+
+class _HeldTooLong(Exception):
+    """A call would wait past `MAX_HOLD_S` for its family's Retry-After."""
+
+    def __init__(self, retry_after_s: float) -> None:
+        super().__init__("held too long")
+        self.retry_after_s = retry_after_s
+
+
 #: How long a throttled read waits before each retry when the far system
 #: sent no `Retry-After` (with jitter): two retries at most.
 RETRY_BACKOFF_S = (0.5, 1.5)
@@ -351,11 +375,15 @@ class AdaptiveLimit:
         self._since_spike = 0
         self._blocked_until = 0.0
 
-    def succeeded(self, latency_s: float | None = None) -> bool:
-        """A call returned. True when its latency counted as congestion."""
+    def succeeded(self, latency_s: float | None = None, *, window_full: bool = True) -> bool:
+        """A call returned. True when its latency counted as congestion and
+        lowered the limit. `window_full`: the family had as many calls in
+        flight as the limit when this one started -- a limit never reached
+        says nothing about a bigger one, so only then does it grow."""
         if latency_s is not None and self._spike(latency_s):
-            self.decrease()
-            return True
+            return self.decrease()
+        if not window_full:
+            return False
         self._successes += 1
         if self._successes >= self.value:
             self._successes = 0
@@ -503,6 +531,8 @@ class _Live:
     #: went stale, its connection was closed, or a call on it failed below
     #: the tool level, while other calls were still running on it.
     retired: bool = False
+    #: Being pinged: no other call joins it until it answered.
+    pinging: bool = False
 
     @property
     def busy(self) -> bool:
@@ -971,7 +1001,7 @@ def _free_session(key: PoolKey, lane: _Lane, stamp: dt.datetime) -> _Live | None
     stale: list[tuple[PoolKey, _Live]] = []
     found: _Live | None = None
     for live in sorted(lane.sessions, key=lambda entry: entry.last_used):
-        if live.retired or live.in_flight >= lane.per_session:
+        if live.retired or live.pinging or live.in_flight >= lane.per_session:
             continue
         if _spent(live, stamp, limits) or _stale(key):
             if live.busy:
@@ -1031,11 +1061,14 @@ async def _check_out(
         found.in_flight += 1
         if found.in_flight == 1 and (stamp - found.last_used).total_seconds() > PING_AFTER_IDLE_S:
             # Idle a while: is it still there? One in use is known to be.
+            found.pinging = True
             try:
                 alive = await mcp_warm.answers_ping(found.session, found.owner)
             except BaseException:
+                found.pinging = False
                 _close_soon(_release(key, lane, found, keep=False, at=stamp), "cancelled in a ping")
                 raise
+            found.pinging = False
             if not alive:
                 _close_soon(_release(key, lane, found, keep=False, at=stamp), "no answer to a ping")
                 continue
@@ -1078,19 +1111,32 @@ async def _lease(
     now: dt.datetime | None,
     timing: CallTiming | None,
     concurrent_calls: int = 1,
-) -> AsyncIterator[_Live]:
-    """A session of `key` for one use. Handed back afterwards, unless the use
+    hold_until: float | None = None,
+) -> AsyncIterator[tuple[_Live, bool]]:
+    """A session of `key` for one use, and whether the family's window was
+    full when the use started. Handed back afterwards, unless the use
     raised below the tool level or was cancelled -- that may have left the
-    pipe unusable -- or the session was retired meanwhile."""
+    pipe unusable -- or the session was retired meanwhile.
+
+    `hold_until` (on `_monotonic`): the latest a Retry-After may hold the
+    use; one holding longer raises `_HeldTooLong` instead."""
     started = time.perf_counter()
     _drop_foreign_lanes()
     # A `Retry-After` holds every new call of the family back until it passes.
-    while (blocked_s := _limit_of(key).blocked_for()) > 0:
-        await _sleep(blocked_s)
+    await _hold(key, hold_until)
     lane = _lane_for(key)
     lane.per_session = max(1, concurrent_calls)
     waited = await _take_slot(key, lane)
+    try:
+        # And a call that was queued when it came: woken by the throttled
+        # call's check-in, it must still wait -- holding its slot, so the
+        # queue keeps its order.
+        await _hold(key, hold_until)
+    except BaseException:
+        _give_slot(key, lane)
+        raise
     limit_at_start = _limit_of(key).value
+    window_full = lane.in_use >= limit_at_start
     record_mcp_limit(limit_at_start)
     # Stamped once the call holds a slot, not when it started waiting.
     stamp = now or dt.datetime.now(tz=dt.UTC)
@@ -1101,11 +1147,13 @@ async def _lease(
         raise
     if timing is not None:
         timing.session = "waited" if waited else "opened" if opened else "reused"
-        timing.session_ms = int((time.perf_counter() - started) * 1000)
-        timing.limit_at_start = limit_at_start
+        # Summed over a call's attempts; the limit is the first attempt's.
+        timing.session_ms += int((time.perf_counter() - started) * 1000)
+        if not timing.limit_at_start:
+            timing.limit_at_start = limit_at_start
     keep = True
     try:
-        yield live
+        yield live, window_full
     except Exception as exc:
         # A failure the far system reported for this one call leaves the
         # session fine, and so does a rate limit: the pipe answered. Anything
@@ -1122,6 +1170,15 @@ async def _lease(
         own = _check_in(key, lane, live, keep=keep, at=at)
         _close_soon(_over_cap(), "over the cap")
         await _close_now(own, "returned")
+
+
+async def _hold(key: PoolKey, hold_until: float | None) -> None:
+    """Wait while a Retry-After holds `key`'s family; raise `_HeldTooLong`
+    rather than wait past `hold_until`."""
+    while (blocked_s := _limit_of(key).blocked_for()) > 0:
+        if hold_until is not None and _monotonic() + blocked_s > hold_until:
+            raise _HeldTooLong(blocked_s)
+        await _sleep(blocked_s)
 
 
 @asynccontextmanager
@@ -1155,6 +1212,7 @@ async def _use[T](
     concurrent_calls: int = 1,
     adaptive: bool = False,
     tenant_id: uuid.UUID | None = None,
+    hold_until: float | None = None,
 ) -> T:
     """Run `use` on a session of the key. `adaptive`: the use is a tool
     call, whose outcome and latency feed the family's adaptive limit."""
@@ -1165,11 +1223,16 @@ async def _use[T](
         async with _single_use(key, launch, stamp=stamp) as session:
             if timing is not None:
                 timing.session = "opened"
-                timing.session_ms = int((time.perf_counter() - started) * 1000)
+                timing.session_ms += int((time.perf_counter() - started) * 1000)
             return await _timed(use(session), timing)
     async with _lease(
-        key, launch, now=now, timing=timing, concurrent_calls=concurrent_calls
-    ) as live:
+        key,
+        launch,
+        now=now,
+        timing=timing,
+        concurrent_calls=concurrent_calls,
+        hold_until=hold_until,
+    ) as (live, window_full):
         if not adaptive:
             return await _timed(use(live.session), timing)
         started = time.perf_counter()
@@ -1185,7 +1248,7 @@ async def _use[T](
                 if timing is not None:
                     timing.throttled = True
             raise
-        if _limit_of(key).succeeded(time.perf_counter() - started):
+        if _limit_of(key).succeeded(time.perf_counter() - started, window_full=window_full):
             record_mcp_throttled("latency")
         return result
 
@@ -1196,7 +1259,7 @@ async def _timed[T](work: Awaitable[T], timing: CallTiming | None) -> T:
         return await work
     finally:
         if timing is not None:
-            timing.call_ms = int((time.perf_counter() - started) * 1000)
+            timing.call_ms += int((time.perf_counter() - started) * 1000)
 
 
 def _launch(
@@ -1327,6 +1390,8 @@ async def call(
     async def run(session: McpSession | HttpToolSession) -> str:
         return await session.call(tool, arguments)
 
+    # All the waiting this call does for Retry-After and backoff ends here.
+    hold_until = _monotonic() + MAX_HOLD_S
     attempt = 0
     while True:
         try:
@@ -1342,7 +1407,13 @@ async def call(
                     concurrent_calls=concurrent_calls,
                     adaptive=True,
                     tenant_id=tenant_id,
+                    hold_until=hold_until,
                 )
+        except _HeldTooLong as held:
+            if timing is not None:
+                timing.throttled = True
+            # Held before it was sent: it never reached the tool.
+            raise mark_not_reached(McpThrottled(system, held.retry_after_s)) from None
         except Exception as exc:
             signal = throttle_signal(exc)
             if signal is None:
@@ -1354,15 +1425,25 @@ async def call(
                 # the far system may have acted, and a read that took the
                 # whole deadline would only take it twice more.
                 raise
-            if not read or attempt >= len(RETRY_BACKOFF_S):
+            wait_s = signal.retry_after_s
+            if wait_s is None and attempt < len(RETRY_BACKOFF_S):
+                wait_s = _backoff_s(attempt)
+            if (
+                not read
+                or attempt >= len(RETRY_BACKOFF_S)
+                or _monotonic() + (wait_s or 0.0) > hold_until
+            ):
                 # Its own words go to the model, never to a log.
-                raise McpThrottled(system, signal.retry_after_s, str(exc)) from None
+                throttled = McpThrottled(system, signal.retry_after_s, str(exc))
+                if never_reached_the_tool(exc):
+                    mark_not_reached(throttled)
+                raise throttled from None
             attempt += 1
             if timing is not None:
-                timing.retries = attempt
+                timing.retries += 1
             record_mcp_retry()
-            if signal.retry_after_s is None:
-                await _sleep(_backoff_s(attempt - 1))
+            if signal.retry_after_s is None and wait_s:
+                await _sleep(wait_s)
             # Else the family is held until its Retry-After passed (`_lease`).
 
 
