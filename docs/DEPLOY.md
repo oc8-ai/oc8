@@ -1172,6 +1172,17 @@ connections themselves.
     A limit lowered by a timeout is forgotten once that connection's last
     session for the identity closes. A capa may declare `concurrent_calls`
     (default 1, at most 16); eight bundled capas set 4, `email` stays at 1.
+  - A turn's leading reads are now prefetched side by side for every model,
+    whatever the model config's `parallel_tool_calls` says (that flag still
+    controls whether the model is asked to batch), and also on consolidated
+    tenants, whose runs reach each system through `tool_routes`. A call is
+    prefetched only on the connection and under the tool name its own
+    dispatch would use; the batch stops at the first call that resolves
+    elsewhere or not at all. Expect more sessions per login, bounded by the
+    adaptive limit. A read already queued on the pool can still reach the
+    far system if a revocation lands mid-batch; its result is decided again
+    at its turn and denied, and any file it fetched is deleted. Reads
+    behind a write are never prefetched.
   - Warm-up runs only on the first step of a resumed run, not on a fresh
     run's first step, which lists the tools and opens the sessions on the
     way (a deviation from the design, which warmed every run's start).
