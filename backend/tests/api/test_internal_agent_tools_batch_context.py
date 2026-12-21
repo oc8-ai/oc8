@@ -657,14 +657,16 @@ async def _two_systems(db: Any, tenant: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["disconnected", "deleted"])
+@pytest.mark.parametrize("how", ["disconnected", "deleted", "retired"])
 async def test_a_system_gone_mid_batch_is_not_reached_by_the_next_call(
     how: str, app_session: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The batch lists the run's systems once; a call routed to one that was
-    disconnected or deleted since is refused, never sent to it."""
+    disconnected, deleted or retired by consolidation since is refused,
+    never sent to it."""
     from oc8 import models as m
     from oc8.api.v1 import internal_agent
+    from oc8.connections.tool_connection import RETIRED_KEY
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
@@ -680,6 +682,8 @@ async def test_a_system_gone_mid_batch_is_not_reached_by_the_next_call(
                 crm = await other.get(m.McpConnection, crm_id)
                 if how == "deleted":
                     await other.delete(crm)
+                elif how == "retired":
+                    crm.config = {**crm.config, RETIRED_KEY: str(uuid.uuid4())}
                 else:
                     crm.connected = False
         return f"ok:{tool}"

@@ -3512,12 +3512,18 @@ class _ToolsBatch:
     async def still_reachable(self, db: DbSession, conn: m.McpConnection) -> bool:
         """Whether the routed row `conn` of the memoised list may still take a
         call, read as it is stored now: not when it was deleted, nor when it
-        was listed connected and has been disconnected since. Listing it again
-        would have left it out (`department_connections` lists connected rows
-        only); a row listed unconnected (an integration's materialised row)
-        keeps the listing's verdict."""
+        was listed connected and has been disconnected since, nor when
+        consolidation retired it (`RETIRED_KEY`; listing skips such a row,
+        `not_retired`). Listing it again would have left it out
+        (`department_connections` lists connected rows only); a row listed
+        unconnected (an integration's materialised row) keeps the listing's
+        verdict."""
+        from oc8.connections.tool_connection import RETIRED_KEY
+
         fresh = await db.get(m.McpConnection, conn.id, populate_existing=True)
         if fresh is None:
+            return False
+        if isinstance(fresh.config, dict) and RETIRED_KEY in fresh.config:
             return False
         return fresh.connected or conn.id not in self._connected_when_listed
 
