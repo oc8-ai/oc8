@@ -150,11 +150,12 @@ async def _has_login(
     return (await db.execute(stmt.limit(1))).first() is not None
 
 
-def _scope_of(cred: m.Credential) -> SystemScope:
-    """Who uses a login: a personal one is its owner's agent's, an organisation
-    one enabled for every department is the organisation's, else a
-    department's."""
-    if cred.owner_member_id is not None:
+def _scope_of(cred: m.Credential, granted: frozenset[uuid.UUID] = frozenset()) -> SystemScope:
+    """Who uses a login: a personal one is its owner's agent's, an
+    organisation one granted to the agent alone (`granted`, its
+    `credential_agent` links) is that agent's, one enabled for every
+    department is the organisation's, else a department's."""
+    if cred.owner_member_id is not None or cred.id in granted:
         return "agent"
     return "org" if cred.all_departments else "department"
 
@@ -168,15 +169,27 @@ async def connected_scope(
 ) -> tuple[SystemScope | None, uuid.UUID | None]:
     """The login this context would use for the system, and its scope.
 
-    With an agent: its own fixed access first, then the logins its department
-    set up. With a department only: the logins enabled for it. With neither:
-    the logins enabled for every department. `(None, None)` when there is none
+    With an agent: its own fixed access first, then the logins granted to it
+    alone, then those its department set up. With a department only: the
+    logins enabled for it. With neither: the logins enabled for every
+    department. `(None, None)` when there is none
     (and for a system that signs in by OAuth, which has no login form)."""
     credential_type = integration.credential_type
     if credential_type is None:
         return None, None
 
     if agent is not None:
+        granted = frozenset(
+            (
+                await db.execute(
+                    select(m.CredentialAgent.credential_id).where(
+                        m.CredentialAgent.agent_id == agent.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         fixed = await db.scalar(
             select(m.Credential)
             .join(m.AgentToolAccess, m.AgentToolAccess.credential_id == m.Credential.id)
@@ -188,7 +201,7 @@ async def connected_scope(
             )
         )
         if fixed is not None:
-            return _scope_of(fixed), fixed.id
+            return _scope_of(fixed, granted), fixed.id
         targets = await department_targets(db, agent, integration.tool_key)
         if targets:
             rows = {
@@ -206,7 +219,7 @@ async def connected_scope(
             }
             for target in targets:
                 if target in rows:
-                    return _scope_of(rows[target]), target
+                    return _scope_of(rows[target], granted), target
         return None, None
 
     if department is not None:
