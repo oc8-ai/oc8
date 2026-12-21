@@ -120,6 +120,12 @@ vi.mock("@/lib/guardrails-api", async (importOriginal) => {
   };
 });
 
+// No catalogue system: the gallery shows the MCP connections as custom servers.
+vi.mock("@/lib/systems", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/systems")>();
+  return { ...actual, useSystems: () => ({ data: [] }) };
+});
+
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
@@ -206,8 +212,8 @@ const ODOO_ACTIONS: ConnectionActions = {
 
 function goToRules() {
   fillIdentityAndGoToTools();
-  fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  // The custom server\'s tile in the systems gallery.
+  fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
   fireEvent.click(screen.getByRole("button", { name: /Next/i }));
 }
 
@@ -243,8 +249,8 @@ describe("NewAgentDialog: the 'Was darf er?' step", () => {
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
     expect(screen.getByText(/Step 4 of 6/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     expect(screen.getByText(/Step 5 of 6/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "What may it do?" })).toBeInTheDocument();

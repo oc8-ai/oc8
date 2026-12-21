@@ -46,7 +46,9 @@ export function ChoiceTile({
           </span>
         )}
       </div>
-      <div className="mt-2 text-sm font-medium">{title}</div>
+      <div data-tile-title className="mt-2 text-sm font-medium">
+        {title}
+      </div>
       <div className="mt-1 line-clamp-3 text-[11px] text-muted-foreground">{description}</div>
     </button>
   );
@@ -80,21 +82,34 @@ export interface GalleryItem {
   tile: ReactNode;
 }
 
+/** A filter chip above the grid. */
+export interface GalleryFilter {
+  key: string;
+  label: string;
+}
+
 /** Tiles side by side: `leading` tiles first on every page (e.g. "From
  *  scratch"), then `items`, searchable by name or description and paged so
- *  the grid stays two rows of four. */
+ *  the grid stays two rows of four. With `filters`, chips above the grid
+ *  pick one (`filter`); the caller narrows `items` to it. */
 export function TileGallery({
   items,
   leading = [],
   heading,
   searchLabel,
   emptyText,
+  filters,
+  filter,
+  onFilterChange,
 }: {
   items: GalleryItem[];
   leading?: ReactNode[];
   heading?: string;
   searchLabel: string;
   emptyText: string;
+  filters?: GalleryFilter[];
+  filter?: string;
+  onFilterChange?: (key: string) => void;
 }) {
   const t = useT();
   const [query, setQuery] = useState("");
@@ -107,7 +122,8 @@ export function TileGallery({
         )
       : items;
   }, [items, query]);
-  useEffect(() => setPage(0), [query]);
+  useEffect(() => setPage(0), [query, filter]);
+  const hasFilters = !!filters && filters.length > 0;
   const pageSize = Math.max(1, 8 - leading.length);
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   const current = Math.min(page, pages - 1);
@@ -115,7 +131,7 @@ export function TileGallery({
 
   return (
     <div className="space-y-3">
-      {items.length > 0 && (
+      {(items.length > 0 || hasFilters) && (
         <div className="flex items-center justify-between gap-3">
           <div className="text-[10px] font-medium uppercase tracking-widest text-muted-foreground">
             {heading}
@@ -134,6 +150,27 @@ export function TileGallery({
         </div>
       )}
 
+      {hasFilters && (
+        <div role="group" aria-label={t("Filter", "Filter")} className="flex flex-wrap gap-1.5">
+          {filters.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              aria-pressed={f.key === filter}
+              onClick={() => onFilterChange?.(f.key)}
+              className={cn(
+                "rounded-full border px-2.5 py-1 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                f.key === filter
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-border text-muted-foreground hover:border-primary/40 hover:text-foreground",
+              )}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-4">
         {leading}
         {shown.map((i) => (
@@ -141,7 +178,7 @@ export function TileGallery({
         ))}
       </div>
 
-      {items.length > 0 && shown.length === 0 && (
+      {(items.length > 0 || hasFilters) && shown.length === 0 && (
         <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
           {emptyText}
         </p>

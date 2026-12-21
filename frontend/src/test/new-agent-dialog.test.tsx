@@ -99,6 +99,12 @@ vi.mock("@/lib/api", async (importOriginal) => {
   return { ...actual, api: { ...actual.api, put: apiPutMock } };
 });
 
+// No catalogue system: the gallery shows the MCP connections as custom servers.
+vi.mock("@/lib/systems", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/systems")>();
+  return { ...actual, useSystems: () => ({ data: [] }) };
+});
+
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
@@ -196,8 +202,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.getByRole("combobox", { name: /Login for Odoo/i })).toBeInTheDocument();
     expect(screen.getByText(/choose a login/i)).toBeInTheDocument();
     expect(screen.queryByLabelText(/approval/i)).not.toBeInTheDocument();
@@ -207,8 +213,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog(); // default fixture: connections[0].credentialType is null
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.queryByRole("combobox", { name: /Login for/i })).not.toBeInTheDocument();
   });
 
@@ -227,8 +233,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.getByText(/only for this agent/i)).toBeInTheDocument();
     expect(screen.queryByText(/not yet enabled for this department/i)).not.toBeInTheDocument();
     pickLogin(/oc8-local/);
@@ -277,8 +283,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     expect(screen.getByText(/turned off for this department/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
@@ -295,8 +301,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
@@ -316,8 +322,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
 
     pickLogin(/oc8-local/);
     expect(screen.getByRole("combobox", { name: /Login for/i })).toHaveTextContent("oc8-local");
@@ -364,8 +370,8 @@ describe("NewAgentDialog: inline credential picker", () => {
       renderDialog();
       await screen.findByText("Hire a new agent");
       fillIdentityAndGoToTools();
-      fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      // The custom server\'s tile in the systems gallery.
+      fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
       const trigger = screen.getByRole("combobox", { name: /Login for/i });
       trigger.focus();
       fireEvent.keyDown(trigger, { key: "ArrowDown" });
@@ -393,8 +399,8 @@ describe("NewAgentDialog: inline credential picker", () => {
       renderDialog();
       await screen.findByText("Hire a new agent");
       fillIdentityAndGoToTools();
-      fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      // The custom server\'s tile in the systems gallery.
+      fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
       pickLogin(/oc8-local/);
       fireEvent.click(screen.getByRole("button", { name: /Next/i }));
       fireEvent.click(screen.getByRole("button", { name: /Next/i }));
@@ -427,8 +433,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     pickLogin(/oc8-local/);
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
@@ -477,8 +483,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
 
     pickLogin(/connect a new one/i);
     expect(screen.queryByLabelText(/tool/i)).not.toBeInTheDocument();
@@ -582,8 +588,8 @@ describe("NewAgentDialog: the department's threshold on an inherited tool", () =
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Trigger & review
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
@@ -631,8 +637,8 @@ describe("NewAgentDialog: an agent-only grant whose capa recommends a preset", (
     renderDialog();
     await screen.findByText("Hire a new agent");
     fillIdentityAndGoToTools();
-    fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The custom server\'s tile in the systems gallery.
+    fireEvent.click(screen.getByRole("button", { name: /Odoo/ }));
     fireEvent.click(screen.getByRole("button", { name: /Next/i })); // -> Was darf er?
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));

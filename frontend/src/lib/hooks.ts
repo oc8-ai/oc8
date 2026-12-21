@@ -1832,6 +1832,8 @@ export function useCreateAgent() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: Record<string, unknown>) => api.post<AgentDetail>("/agents", body),
+    // A hire may carry a system's login (`connect`): never keep it cached.
+    gcTime: 0,
     // `keys.agents` alone leaves a newly hired agent invisible on the
     // department detail page's team list until a manual reload: that view
     // reads `useDepartmentAgents` under `["departments", id, "agents"]`, a

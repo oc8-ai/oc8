@@ -401,6 +401,9 @@ msgstr ""
 msgid "A newer version was published after the test."
 msgstr ""
 
+msgid "A person signs in to connect it, under Connections."
+msgstr ""
+
 msgid "A personal department cannot share a login. Connect it for this agent only."
 msgstr ""
 
@@ -2165,6 +2168,9 @@ msgstr ""
 msgid "Connect model"
 msgstr ""
 
+msgid "Connect new"
+msgstr ""
+
 msgid "Connect now →"
 msgstr ""
 
@@ -2196,6 +2202,9 @@ msgid "Connecting could not start. Please try again."
 msgstr ""
 
 msgid "Connecting did not work. Please try again."
+msgstr ""
+
+msgid "Connecting on hire"
 msgstr ""
 
 msgid "Connecting…"
@@ -2358,6 +2367,9 @@ msgid "Could not change your email."
 msgstr ""
 
 msgid "Could not change your password."
+msgstr ""
+
+msgid "Could not connect {system}"
 msgstr ""
 
 msgid "Could not connect model"
@@ -3980,6 +3992,9 @@ msgstr ""
 msgid "Fill in the other required fields first."
 msgstr ""
 
+msgid "Filter"
+msgstr ""
+
 msgid "Filter by status"
 msgstr ""
 
@@ -4467,6 +4482,12 @@ msgid "In Progress"
 msgstr ""
 
 msgid "In the user's context"
+msgstr ""
+
+msgid "In use"
+msgstr ""
+
+msgid "In use · {scope}"
 msgstr ""
 
 msgid "In use: local transcription (Whisper)"
@@ -5723,9 +5744,6 @@ msgstr ""
 msgid "No MCP connections yet."
 msgstr ""
 
-msgid "No MCP connections yet. Add one under Capas to offer it here."
-msgstr ""
-
 msgid "No member has connected an account yet."
 msgstr ""
 
@@ -5846,6 +5864,9 @@ msgstr ""
 msgid "No speech was recognized."
 msgstr ""
 
+msgid "No system matches."
+msgstr ""
+
 msgid "No tasks yet — start one below."
 msgstr ""
 
@@ -5865,9 +5886,6 @@ msgid "No tools enabled yet."
 msgstr ""
 
 msgid "No tools match your search."
-msgstr ""
-
-msgid "No tools selected yet — click \"Add tool\" to pick one."
 msgstr ""
 
 msgid "No tools selected yet."
@@ -7832,6 +7850,9 @@ msgstr ""
 msgid "Search sources …"
 msgstr ""
 
+msgid "Search systems"
+msgstr ""
+
 msgid "Search templates"
 msgstr ""
 
@@ -8628,6 +8649,9 @@ msgid "Syncing…"
 msgstr ""
 
 msgid "System"
+msgstr ""
+
+msgid "Systems"
 msgstr ""
 
 msgid "Table"
@@ -11199,6 +11223,9 @@ msgid "Your own answer replaces the ticked options."
 msgstr ""
 
 msgid "Your password"
+msgstr ""
+
+msgid "Your personal department does not offer this system."
 msgstr ""
 
 msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."

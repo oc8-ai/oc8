@@ -131,6 +131,8 @@ export function useCheckSystem(): UseMutationResult<
   return useMutation({
     mutationFn: (body: { capa: string; fieldValues: Record<string, string> }) =>
       api.post<CredentialCheck>("/systems/check", body),
+    // The values hold a secret: never keep them in the cache.
+    gcTime: 0,
   });
 }
 
@@ -141,6 +143,8 @@ export function useConnectSystem(): UseMutationResult<
 > {
   const qc = useQueryClient();
   return useMutation({
+    // The values hold a secret: never keep them in the cache.
+    gcTime: 0,
     mutationFn: ({ agentId, departmentId, ...item }: SystemConnectItem & SystemContext) =>
       api.post<SystemConnectResult>("/systems/connect", {
         ...item,
