@@ -551,9 +551,9 @@ async def test_resolving_the_same_delegated_ref_twice_does_not_re_mint(
 async def test_one_unmintable_delegated_identity_does_not_take_the_whole_launch_down(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whole-branch review C1. A connection carrying any oauth-* ref is
-    `reusable=False`, so a FRESH bridge is launched per tool call and this
-    function re-mints for EVERY configured delegated identity on every call --
+    """Whole-branch review C1. A connection carrying any oauth-* ref has its
+    environment re-resolved per tool call (the run's access decision), and
+    this function re-mints for EVERY configured delegated identity on every call --
     including a `drive_list` that touches no mailbox at all. Letting one failed
     mint propagate meant the day a single mailbox was offboarded, suspended or
     misspelled (Google rejects that `sub` claim at mint time), the bridge never

@@ -180,21 +180,15 @@ async def test_an_aged_session_is_replaced(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 async def _two_runs(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, *, reusable: bool
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    people: tuple[str | None, str | None] = (None, None),
 ) -> None:
     """Two runs of one agent on one connection, the bridge faked at the class
-    every caller constructs (`open_tool_session`)."""
+    every caller constructs (`open_tool_session`). `people`: whom each run
+    acts for (a member's subject), None for nobody."""
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", lambda *a, **k: _Fake())
-    if not reusable:
-        from oc8.connections import runtime_env
-
-        real = runtime_env.run_mcp_env
-
-        async def personal(*a: Any, **k: Any) -> Any:
-            launch = await real(*a, **k)
-            return runtime_env.McpLaunchEnv(launch.env, reusable=False)
-
-        monkeypatch.setattr("oc8.agent.engine.run_mcp_env", personal)
     monkeypatch.setattr(
         "oc8.agent.engine.stream_completion_with_fallback",
         _ScriptedStream(
@@ -209,13 +203,28 @@ async def _two_runs(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, conn = await _fixture(db, tenant, tool_scopes={"read": ["read_a"]})
-        for _ in range(2):
+        members: dict[str, uuid.UUID] = {}
+        for subject in {p for p in people if p is not None}:
+            row = m.OrgMember(
+                tenant_id=tenant,
+                subject=subject,
+                subject_uuid=uuid.uuid4(),
+                display_name=subject,
+                email=subject,
+            )
+            db.add(row)
+            await db.flush()
+            members[subject] = row.id
+        for person in people:
+            context: dict[str, Any] = {"task": "go"}
+            if person is not None:
+                context["on_behalf_of"] = str(members[person])
             run = m.AgentRun(
                 tenant_id=tenant,
                 agent_id=agent.id,
                 state="running",
                 source="manual",
-                context={"task": "go"},
+                context=context,
             )
             db.add(run)
             await db.flush()
@@ -229,14 +238,23 @@ async def _two_runs(
 async def test_the_engine_reuses_a_shared_accounts_session_across_runs(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await _two_runs(app_session, monkeypatch, reusable=True)
+    await _two_runs(app_session, monkeypatch)
     assert len(_Fake.opened) == 1, "the second run borrowed the warm session"
     assert _Fake.opened[0].closed == 0
 
 
-async def test_the_engine_never_keeps_a_persons_session(
+async def test_the_engine_never_lends_a_persons_session_to_another_person(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await _two_runs(app_session, monkeypatch, reusable=False)
-    assert len(_Fake.opened) == 2, "each run opened its own"
-    assert all(s.closed == 1 for s in _Fake.opened), "and closed it when it ended"
+    """The person is part of the warm session's key: a run for Ben never
+    borrows the session a run for Anna left warm."""
+    await _two_runs(app_session, monkeypatch, people=("anna@acme.test", "ben@acme.test"))
+    assert len(_Fake.opened) == 2, "each person's run opened its own"
+
+
+async def test_the_engine_lends_a_persons_session_to_their_next_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _two_runs(app_session, monkeypatch, people=("anna@acme.test", "anna@acme.test"))
+    assert len(_Fake.opened) == 1, "her second run borrowed her warm session"
+    assert _Fake.opened[0].closed == 0

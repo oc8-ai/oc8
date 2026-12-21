@@ -13,6 +13,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
+from oc8.agent.mcp_pool import SessionIdentity
 from oc8.guardrails import setup_read as sr
 from oc8.guardrails.legacy import guardrails_json
 from oc8.guardrails.model import parse_guardrails
@@ -158,7 +159,10 @@ async def test_setup_read_uses_the_departments_connection(
     assert kwargs["env"] == {"WHO": "department"}
     assert kwargs["tool"] == "get_record"
     assert kwargs["arguments"] == ARGS
-    assert kwargs["reusable"] is False
+    # Pooled under the identity a run acting for nobody uses: the agent's
+    # department, no person.
+    assert kwargs["reusable"] is True
+    assert kwargs["identity"] == SessionIdentity(None, agent.department_id, "modify")
     assert kwargs["files"] is None
 
 
@@ -264,7 +268,8 @@ async def test_setup_read_resource_reads_through_the_same_connection(
     assert connection_id == login.id
     assert kwargs["uri"] == "odoo://account.move/fields"
     assert kwargs["env"] == {"WHO": "login"}
-    assert kwargs["reusable"] is False
+    assert kwargs["reusable"] is True
+    assert kwargs["identity"] == SessionIdentity(None, agent.department_id, "modify")
 
 
 async def test_setup_read_resource_needs_the_connection_assigned(

@@ -870,7 +870,7 @@ async def call(
     now: dt.datetime | None = None,
     reusable: bool = True,
     files: RunFiles | None = None,
-    identity: SessionIdentity = NOBODY,
+    identity: SessionIdentity,
     timing: CallTiming | None = None,
 ) -> str:
     """Run one tool call on a session of this connection, identity and
@@ -923,7 +923,7 @@ async def tools(
     login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
-    identity: SessionIdentity = NOBODY,
+    identity: SessionIdentity,
 ) -> list[Any]:
     """The tools this connection offers, from a session of the same key a
     call would use. `reusable=False` as in `call`."""
@@ -995,7 +995,7 @@ async def resources(
     login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
-    identity: SessionIdentity = NOBODY,
+    identity: SessionIdentity,
 ) -> list[dict[str, str]]:
     """Resource names already collected when the session listed its tools."""
     launch = _launch(
@@ -1032,7 +1032,7 @@ async def prompt_names(
     login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
-    identity: SessionIdentity = NOBODY,
+    identity: SessionIdentity,
 ) -> list[str]:
     launch = _launch(
         command,
@@ -1069,7 +1069,7 @@ async def read_resource(
     login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
-    identity: SessionIdentity = NOBODY,
+    identity: SessionIdentity,
 ) -> str:
     """The body of one resource, on the session a tool call of the same
     launch uses: every launch argument goes into the key, so a read that left

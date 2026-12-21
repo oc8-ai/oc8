@@ -136,10 +136,10 @@ _DELEGATED_SCOPE = (
 async def test_mint_delegated_token_adds_a_sub_claim_and_caches_per_connection_and_subject(
     app_session: AppSessionFactory,
 ) -> None:
-    """A connection with N delegated mailboxes gets a brand-new, un-pooled MCP
-    bridge PER TOOL CALL (mcp_pool.py's reusable=False for any oauth-* ref, see
-    Task 3) -- so an uncached mint would pay one HTTP round trip per configured
-    mailbox on every single tool call, including ones that touch none of them.
+    """A connection with N delegated mailboxes re-resolves its environment PER
+    TOOL CALL (the run's access decision, `runtime_env.run_mcp_env`) -- so an
+    uncached mint would pay one HTTP round trip per configured mailbox on
+    every single tool call, including ones that touch none of them.
     `mint_delegated_token` caches per (connection_id, subject) instead."""
     calls: list[dict[str, object]] = []
 

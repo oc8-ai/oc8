@@ -576,9 +576,10 @@ async def _open_mcp_session(
         # departments grant no modify): the session refuses every other call.
         return ReadOnlyBridge(await _open_tool_session_for(mcp_conn, cfg, env), mcp_conn)
     if launch is not None and launch.reusable and mcp_conn.transport in ("stdio", "http"):
-        # A shared service account: borrow a session kept warm from an
-        # earlier run instead of paying the handshake again (mcp_warm). A
-        # person's account is never reusable and always gets its own.
+        # Borrow a session kept warm from an earlier run instead of paying the
+        # handshake again (mcp_warm). The identity is part of the fingerprint:
+        # a person's warm session is never lent to another person, department
+        # or right, even with a byte-identical environment.
         command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
         fp = mcp_warm.fingerprint(
             transport=mcp_conn.transport,
@@ -587,6 +588,9 @@ async def _open_mcp_session(
             server_url=mcp_conn.server_url,
             headers=resolve_auth_header(cfg, env),
             env=env,
+            on_behalf_of=str(launch.identity.on_behalf_of),
+            department_id=str(launch.identity.department_id),
+            right=str(launch.identity.right),
         )
 
         async def _factory() -> Any:

@@ -55,11 +55,13 @@ OAUTH_DELEGATED_REF_PREFIX = "oauth-delegated:"
 def has_oauth_ref(cfg: dict[str, Any]) -> bool:
     """Does this connection's environment expire?
 
-    Asked by anything that would otherwise HOLD a launched bridge open: the
-    environment is captured once, at launch, and a minted token may have as
-    little as `EXPIRY_SKEW_SECONDS` of life left when it is handed over. The
-    one place that knows what an `oauth:` ref means is this module, so callers
-    ask here rather than re-testing the prefix themselves.
+    The environment is captured once, at launch, and a minted token may have
+    as little as `EXPIRY_SKEW_SECONDS` of life left when it is handed over. A
+    pooled session is still safe -- the token is part of its key, so a new
+    token is a new session -- but a caller that holds a launch across several
+    calls asks here. The one place that knows what an `oauth:` ref means is
+    this module, so callers ask here rather than re-testing the prefix
+    themselves.
     """
     return any(
         str(ref).startswith(OAUTH_REF_PREFIX) or str(ref).startswith(OAUTH_DELEGATED_REF_PREFIX)
@@ -78,9 +80,11 @@ async def resolve_mcp_env(
     """Plain `env` plus every `secret_env` entry resolved to a real value.
 
     ONE delegated identity failing to mint degrades ONE identity, never the
-    launch. A `reusable=False` connection (any oauth-* ref -- see
-    `has_oauth_ref`) re-runs this per tool call and mints for EVERY configured
-    delegated identity, including on a call that touches none of them. Letting
+    launch. The run's access decision re-runs this per tool call
+    (`connections.runtime_env.run_mcp_env`), minting for EVERY configured
+    delegated identity, including on a call that touches none of them; the
+    pool then reuses a session only while every minted token is unchanged
+    (tokens are part of its key). Letting
     a single failed mint propagate meant the day one mailbox in the list was
     offboarded, deleted or misspelled, the bridge stopped launching and the
     whole pack went dark -- including every tool that never touches a mailbox

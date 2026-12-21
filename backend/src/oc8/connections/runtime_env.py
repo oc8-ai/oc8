@@ -3,8 +3,22 @@
 Every launch path (MCP gateway, isolated-runtime step endpoint, in-process
 engine) calls this instead of resolving the connection's stored config
 directly: the run decides whose account the call uses (connections/access.py).
-A person's account is never put in a pooled bridge (`reusable=False`), so two
-people never share a bridge process.
+
+The launch says who the bridge acts as (`McpLaunchEnv.identity`): the person
+the run acts for, the agent's department and the access right. Two people
+never share a bridge process, because the person and the department are part
+of the pool key (`mcp_pool.PoolKey`): a session started for one identity is
+never given to another, even when both environments are byte-identical.
+Every launch is pooled under it (`reusable=True`) -- a shared login, a
+person's login and an OAuth token alike. A minted token is part of the key's
+fingerprint, so a refreshed one is a new key on the first call that gets it.
+Only the two listing fallbacks that start a bridge without any account stay
+single use: a listing-only session is never what a call needs, and kept
+beside the real one under the same identity its other fingerprint would
+evict the real session each time listing and calls alternate.
+
+Reuse never skips the access decision: it is made here, for every call,
+before the pool is asked for a session.
 """
 
 from __future__ import annotations
@@ -22,9 +36,9 @@ from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import (
     OAUTH_DELEGATED_REF_PREFIX,
-    has_oauth_ref,
     resolve_mcp_env,
 )
+from oc8.agent.mcp_pool import NOBODY, SessionIdentity
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.audit import append_event
 from oc8.authz.pdp import ToolPolicy
@@ -101,10 +115,15 @@ def acting_is_owner(access: ToolAccess) -> Literal["1", "0"]:
 @dataclass(frozen=True)
 class McpLaunchEnv:
     env: dict[str, str]
+    #: Whether the session may be kept for later calls of the same identity
+    #: and environment. False only for a listing without any account.
     reusable: bool
     #: The right the bridge's account was resolved for (`ToolAccess.right`):
     #: a "read" bridge must refuse every call that needs more.
     right: Literal["read", "modify"] = "modify"
+    #: Who the session acts as: part of its pool key, so it is never given
+    #: to a call of another person, department or right.
+    identity: SessionIdentity = NOBODY
 
 
 def _cfg(conn: m.McpConnection) -> dict[str, Any]:
@@ -134,6 +153,7 @@ def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
         "http_tools": list(cfg.get("http_tools", [])),
         "login": resolve_http_login(cfg, env),
         "reusable": launch.reusable,
+        "identity": launch.identity,
     }
 
 
@@ -347,7 +367,8 @@ async def run_mcp_env(
             cfg=_without_core_oauth_env(cfg),
             connection_name=conn.name,
         )
-        return McpLaunchEnv(env, reusable=not has_oauth_ref(cfg))
+        # No agent, no department, nobody acting: the connection's own account.
+        return McpLaunchEnv(env, reusable=True)
     try:
         access = await resolve_tool_access(
             db, run=run, agent=agent, conn=conn, tool=tool, right=right
@@ -373,7 +394,13 @@ async def run_mcp_env(
                 cfg=_without_identity(conn),
                 connection_name=conn.name,
             )
-            return McpLaunchEnv(env, reusable=False, right="read")
+            # Single use: see the module docstring.
+            return McpLaunchEnv(
+                env,
+                reusable=False,
+                right="read",
+                identity=SessionIdentity(None, agent.department_id, "read"),
+            )
         if record:
             patch = {"connection_required": exc.as_context()}
             await merge_context(db, run, patch)
@@ -405,7 +432,13 @@ async def run_mcp_env(
                 cfg=_without_identity(conn),
                 connection_name=conn.name,
             )
-            return McpLaunchEnv(env, reusable=False, right="read")
+            # Single use: see the module docstring.
+            return McpLaunchEnv(
+                env,
+                reusable=False,
+                right="read",
+                identity=SessionIdentity(access.on_behalf_of, agent.department_id, "read"),
+            )
         if record:
             patch = {"connection_required": required.as_context()}
             await merge_context(db, run, patch)
@@ -435,8 +468,13 @@ async def run_mcp_env(
         )
     return McpLaunchEnv(
         env,
-        reusable=access.kind == "legacy" and not has_oauth_ref(effective),
+        reusable=True,
         right=access.right,
+        identity=SessionIdentity(
+            on_behalf_of=access.on_behalf_of,
+            department_id=agent.department_id,
+            right=access.right,
+        ),
     )
 
 

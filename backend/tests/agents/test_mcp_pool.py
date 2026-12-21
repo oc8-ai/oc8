@@ -98,6 +98,7 @@ async def _clean(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 async def _call(conn: uuid.UUID, tool: str = "t", **kw: Any) -> str:
+    kw.setdefault("identity", mcp_pool.NOBODY)
     return await mcp_pool.call(conn, command="x", args=[], env={}, tool=tool, arguments={}, **kw)
 
 
@@ -193,7 +194,8 @@ async def test_calls_on_one_connection_do_not_overlap(monkeypatch: pytest.Monkey
 
 async def test_listing_tools_uses_the_same_session() -> None:
     conn = uuid.uuid4()
-    assert await mcp_pool.tools(conn, command="x", args=[], env={}) == ["a", "b"]
+    listed = await mcp_pool.tools(conn, command="x", args=[], env={}, identity=mcp_pool.NOBODY)
+    assert listed == ["a", "b"]
     await _call(conn)
     assert _FakeSession.opened == 1
 
@@ -232,7 +234,10 @@ async def test_single_use_drops_the_pooled_session_of_its_own_key() -> None:
 
 async def test_listing_tools_with_an_expiring_environment_is_not_pooled() -> None:
     conn = uuid.uuid4()
-    assert await mcp_pool.tools(conn, command="x", args=[], env={}, reusable=False) == ["a", "b"]
+    listed = await mcp_pool.tools(
+        conn, command="x", args=[], env={}, reusable=False, identity=mcp_pool.NOBODY
+    )
+    assert listed == ["a", "b"]
     assert mcp_pool.live_count(conn) == 0
     assert _FakeSession.closed == 1
 

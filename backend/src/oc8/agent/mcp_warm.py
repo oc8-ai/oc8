@@ -13,11 +13,11 @@ Three changes, each small:
   same time: the run waits for the slowest handshake, not for their sum.
 * **Early.** The handshakes start before the preamble (knowledge, memory) is
   built and finish while it is, so that time overlaps too.
-* **Warm.** A session whose environment is a shared service account
-  (`McpLaunchEnv.reusable`, the same rule the isolated runtime's pool follows)
-  is handed back after the run instead of closed, and the next run of that
-  connection borrows it. A person's account is never kept: those sessions are
-  closed when the run ends, as before.
+* **Warm.** A reusable session (`McpLaunchEnv.reusable`, the same rule the
+  isolated runtime's pool follows) is handed back after the run instead of
+  closed, and the next run of that connection borrows it. The engine puts the
+  identity (person, department, right) into the fingerprint, so a person's
+  warm session is only ever lent to a later run acting as the same identity.
 
 A borrowed session belongs to ONE run until it is given back -- no two runs
 ever share a pipe, so nothing changes about concurrency between runs. An idle

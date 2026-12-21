@@ -27,10 +27,12 @@ Safety properties, the same as the lookup before a call
   is never called. `setup_read_resource` reads an MCP resource (read-only
   by protocol) of a connection assigned to the agent with the right to
   read.
-- **Strict limit.** `SETUP_TIMEOUT_S` per read (10 s: a setup read opens a
-  fresh, single-use bridge session, so it pays the handshake a pooled
-  lookup does not); on the deadline the read is cancelled and not awaited
-  (`lookup.within_deadline`).
+- **Strict limit.** `SETUP_TIMEOUT_S` per read (10 s: a setup read may
+  have to open the bridge session and pay its handshake); on the deadline
+  the read is cancelled and not awaited (`lookup.within_deadline`).
+- **Its own identity's session.** The read is pooled like a run's call,
+  under the identity a run acting for nobody has (the agent's department,
+  no person).
 - **One failure.** Anything that goes wrong is `SetupReadFailed` (try again
   later); a read the gate refuses is `SetupReadRefused`. Neither carries
   the far system's words, and a failure logs only the exception's type,
@@ -275,7 +277,7 @@ async def setup_read(
             arguments=dict(arguments),
             # No run files: binary content of a setup read is never kept.
             files=None,
-            **{**pool, "reusable": False},
+            **pool,
         ),
         what=tool,
         conn=conn,
@@ -321,7 +323,7 @@ async def setup_read_resource(
         )
         raise SetupReadFailed("environment") from None
     output = await _bounded(
-        mcp_pool.read_resource(conn.id, uri=uri, **{**pool, "reusable": False}),
+        mcp_pool.read_resource(conn.id, uri=uri, **pool),
         what="a resource",
         conn=conn,
     )

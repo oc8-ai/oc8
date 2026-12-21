@@ -3825,7 +3825,7 @@ async def _execute_read_resource(
     (`narrowing`: the run's pinned version; None reads the live row) reach
     the tool -- the row's department does not decide that."""
     from oc8.agent import mcp_pool
-    from oc8.agent.mcp_env import has_oauth_ref, resolve_mcp_env
+    from oc8.agent.mcp_env import resolve_mcp_env
     from oc8.connections.access import ConnectionRequired
     from oc8.connections.runtime_env import (
         McpLaunchEnv,
@@ -3880,7 +3880,8 @@ async def _execute_read_resource(
         except ConnectionRequired as exc:
             return ControlOutcome(output=str(exc))
         env = await resolve_mcp_env(db, tenant_id=tenant_id, cfg=cfg, connection_name=row.name)
-        launch = McpLaunchEnv(env, reusable=not has_oauth_ref(cfg))
+        # No run: the connection's own account, nobody acting (`NOBODY`).
+        launch = McpLaunchEnv(env, reusable=True)
     try:
         # The whole launch, as a tool call builds it (`pool_launch`): the
         # read lands on the call's session instead of evicting it.

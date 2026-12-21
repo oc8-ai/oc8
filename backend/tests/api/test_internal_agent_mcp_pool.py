@@ -190,13 +190,17 @@ async def test_two_tool_calls_share_one_pool_call_setup(
 
 
 @pytest.mark.asyncio
-async def test_oauth_tool_call_passes_reusable_false(
+async def test_oauth_tool_call_is_pooled_under_its_token(
     app_session: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A minted token is part of the key (its fingerprint), so the session
+    is kept: a refreshed token is a new key on the first call that gets it."""
     seen: list[bool] = []
+    identities: list[Any] = []
 
     async def fake_call(connection_id: uuid.UUID, *, reusable: bool = True, **kwargs: Any) -> str:
         seen.append(reusable)
+        identities.append(kwargs["identity"])
         return "ok"
 
     async def fake_env(*a: Any, **kw: Any) -> dict[str, str]:
@@ -211,13 +215,22 @@ async def test_oauth_tool_call_passes_reusable_false(
     async with app_session(tenant) as db:  # type: ignore[operator]
         agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant, oauth=True)
 
-    code, body = await _post_tool(tenant, agent_id, run_id, "search_records", {"model": "crm.lead"})
-    assert code == 200, body
-    assert seen == [False]
+    for _ in range(2):
+        code, body = await _post_tool(
+            tenant, agent_id, run_id, "search_records", {"model": "crm.lead"}
+        )
+        assert code == 200, body
+    assert seen == [True, True]
+    assert identities[0] == identities[1]
 
 
 @pytest.mark.asyncio
-async def test_finish_closes_the_pool(app_session: object, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_finish_leaves_the_pool_to_its_idle_timeout(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/finish no longer closes the connection's sessions: that ended reuse
+    across runs and could cut another run's call in half. The idle timeout
+    reaps them."""
     closed: list[uuid.UUID] = []
 
     async def fake_close(connection_id: uuid.UUID) -> None:
@@ -227,11 +240,11 @@ async def test_finish_closes_the_pool(app_session: object, monkeypatch: pytest.M
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
-        agent_id, run_id, conn_id = await _seed_mcp_run(db, tenant)
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant)
 
     code, body = await _post_finish(tenant, agent_id, run_id)
     assert code == 200, body
-    assert closed == [conn_id]
+    assert closed == []
 
 
 @pytest.mark.asyncio
@@ -503,3 +516,421 @@ async def test_a_resource_read_reuses_an_http_calls_session(
     [session] = _PooledSession.sessions
     assert session.reads == ["odoo://res.partner/fields"]
     assert real_pool.live_count(conn_id) == 1
+
+
+# ------------------------------------------------- reuse under the identity
+#
+# The real pool behind /tool, the bridge faked at the class every caller
+# constructs. The identity decides which session a call may be given.
+
+_ODOO_CFG: dict[str, Any] = {
+    "_plugin_name": "odoo_mcp",
+    "_connection_key": "primary",
+    "command": "uv",
+    "args": ["tool", "run", "mcp-server-odoo"],
+    "env": {},
+    "secret_env": {},
+}
+_RW = {"enabled": True, "read": True, "modify": True}
+
+
+async def _department(db: Any, tenant: uuid.UUID, name: str = "Vertrieb") -> Any:
+    from oc8 import models as m
+
+    dept = m.Department(tenant_id=tenant, name=name, frame={"tools": {"odoo": dict(_RW)}})
+    db.add(dept)
+    await db.flush()
+    return dept
+
+
+async def _agent(db: Any, tenant: uuid.UUID, dept: Any, **extra: Any) -> Any:
+    from oc8 import models as m
+
+    agent = m.Agent(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Nora",
+        status="running",
+        narrowing={},
+        definition={},
+        presentation={},
+        **extra,
+    )
+    db.add(agent)
+    await db.flush()
+    return agent
+
+
+async def _person(db: Any, tenant: uuid.UUID, subject: str) -> uuid.UUID:
+    from oc8 import models as m
+
+    row = m.OrgMember(
+        tenant_id=tenant,
+        subject=subject,
+        subject_uuid=uuid.uuid4(),
+        display_name=subject,
+        email=subject,
+    )
+    db.add(row)
+    await db.flush()
+    return row.id
+
+
+async def _run(
+    db: Any, tenant: uuid.UUID, agent: Any, conn: Any, *, acting: uuid.UUID | None = None
+) -> uuid.UUID:
+    from oc8 import models as m
+
+    task = m.Task(
+        tenant_id=tenant,
+        department_id=agent.department_id,
+        assigned_agent_id=agent.id,
+        title="Angebot",
+        state="in_progress",
+    )
+    db.add(task)
+    await db.flush()
+    context: dict[str, Any] = {
+        "task": "x",
+        "mcp_connection_id": str(conn.id),
+        "tool_file_arguments": {},
+        "tool_file_connections": ["odoo"],
+    }
+    if acting is not None:
+        context["on_behalf_of"] = str(acting)
+    run = m.AgentRun(
+        tenant_id=tenant, agent_id=agent.id, task_id=task.id, state="running", context=context
+    )
+    db.add(run)
+    await db.flush()
+    return run.id
+
+
+async def _odoo(db: Any, tenant: uuid.UUID, dept: Any | None = None) -> Any:
+    """The Odoo integration's one row (no login on it)."""
+    from oc8 import models as m
+
+    conn = m.McpConnection(
+        tenant_id=tenant,
+        department_id=dept.id if dept is not None else None,
+        name="odoo",
+        transport="stdio",
+        server_url="",
+        connected=True,
+        config=dict(_ODOO_CFG),
+    )
+    db.add(conn)
+    await db.flush()
+    return conn
+
+
+async def _login(
+    db: Any, tenant: uuid.UUID, *, owner: uuid.UUID | None = None, password: str = "pw-1"
+) -> Any:
+    """A saved Odoo login, through the credentials service."""
+    from oc8.credentials.service import create_credential
+
+    return await create_credential(
+        db,
+        tenant_id=tenant,
+        name=f"odoo {owner or 'organisation'}",
+        credential_type="odoo_login",
+        field_values={
+            "url": "https://odoo.acme.test",
+            "database": "acme",
+            "username": "bot" if owner is None else str(owner)[:8],
+            "password": password,
+        },
+        owner_member_id=owner,
+    )
+
+
+@pytest.fixture
+def odoo_plugin(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The real plugins on disk (the Odoo login type) and a key for secrets."""
+    import base64
+    from pathlib import Path
+
+    from oc8 import config
+
+    monkeypatch.setenv("OC8_CAPAS_PATH", str(Path(__file__).resolve().parents[3] / "capas"))
+    config.get_settings.cache_clear()
+    settings = config.get_settings()
+    monkeypatch.setattr(
+        settings, "secret_kek", base64.b64encode(bytes(range(32))).decode(), raising=False
+    )
+    yield
+    config.get_settings.cache_clear()
+
+
+async def _enable_odoo(app_session: Any, tenant: uuid.UUID) -> None:
+    from tests.connections.helpers import enable_plugin_row
+
+    await enable_plugin_row(app_session, tenant, "odoo_mcp")
+
+
+async def _search(tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID) -> dict[str, Any]:
+    code, body = await _post_tool(tenant, agent_id, run_id, "search_records", {"model": "x"})
+    assert code == 200, body
+    return body
+
+
+@pytest.mark.asyncio
+async def test_a_saved_login_reuses_one_session_across_calls_and_runs(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    tenant = uuid.uuid4()
+    await _enable_odoo(app_session, tenant)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        dept = await _department(db, tenant)
+        agent = await _agent(db, tenant, dept)
+        conn = await _odoo(db, tenant)
+        await _login(db, tenant)
+        first = await _run(db, tenant, agent, conn)
+        second = await _run(db, tenant, agent, conn)
+
+    await _search(tenant, agent.id, first)
+    await _search(tenant, agent.id, first)
+    await _search(tenant, agent.id, second)
+
+    assert _PooledSession.opened == 1
+    assert [c[0] for c in _PooledSession.sessions[0].calls] == ["search_records"] * 3
+
+
+@pytest.mark.asyncio
+async def test_two_members_on_one_saved_login_never_share_a_session(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    """The same organisation login, so byte-identical environments: only the
+    person the run acts for tells the sessions apart."""
+    tenant = uuid.uuid4()
+    await _enable_odoo(app_session, tenant)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        dept = await _department(db, tenant)
+        agent = await _agent(db, tenant, dept)
+        conn = await _odoo(db, tenant)
+        await _login(db, tenant)
+        anna = await _person(db, tenant, "anna@acme.test")
+        ben = await _person(db, tenant, "ben@acme.test")
+        for_anna = await _run(db, tenant, agent, conn, acting=anna)
+        for_ben = await _run(db, tenant, agent, conn, acting=ben)
+
+    await _search(tenant, agent.id, for_anna)
+    await _search(tenant, agent.id, for_ben)
+    await _search(tenant, agent.id, for_anna)
+
+    assert _PooledSession.opened == 2
+    assert {k.identity.on_behalf_of for k in real_pool._LANES} == {anna, ben}
+    anna_session, ben_session = _PooledSession.sessions
+    assert anna_session.env == ben_session.env  # nothing but the identity differs
+    assert len(anna_session.calls) == 2 and len(ben_session.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_departments_never_share_a_session(app_session: object, real_pool: Any) -> None:
+    """One legacy connection, the same config and environment, reached by
+    agents of two departments."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        _agent_id, sales_run, conn_id = await _seed_mcp_run(db, tenant)
+        from oc8 import models as m
+
+        conn = await db.get(m.McpConnection, conn_id)
+        marketing = await _department(db, tenant, "Marketing")
+        other = await _agent(db, tenant, marketing)
+        marketing_run = await _run(db, tenant, other, conn)
+        sales_agent = (await db.get(m.AgentRun, sales_run)).agent_id
+
+    await _search(tenant, sales_agent, sales_run)
+    await _search(tenant, other.id, marketing_run)
+
+    assert _PooledSession.opened == 2
+    assert {k.identity.department_id for k in real_pool._LANES} == {
+        marketing.id,
+        (await _department_of(app_session, tenant, sales_agent)),
+    }
+
+
+async def _department_of(app_session: Any, tenant: uuid.UUID, agent_id: uuid.UUID) -> uuid.UUID:
+    from oc8 import models as m
+
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        return agent.department_id
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_login_is_refused_on_the_next_call_although_its_session_is_warm(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    """The access decision is made for every call: a warm session of a login
+    that is gone serves no further call."""
+    from oc8 import models as m
+
+    tenant = uuid.uuid4()
+    await _enable_odoo(app_session, tenant)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        dept = await _department(db, tenant)
+        agent = await _agent(db, tenant, dept)
+        conn = await _odoo(db, tenant)
+        anna = await _person(db, tenant, "anna@acme.test")
+        own = await _login(db, tenant, owner=anna)
+        db.add(m.AgentToolAccess(tenant_id=tenant, agent_id=agent.id, tool_key="odoo", mode="user"))
+        run_id = await _run(db, tenant, agent, conn, acting=anna)
+
+    first = await _search(tenant, agent.id, run_id)
+    assert "ERROR" not in str(first), first
+    assert real_pool.live_count(conn.id) == 1
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await db.delete(await db.get(m.Credential, own.id))
+
+    second = await _search(tenant, agent.id, run_id)
+    output = str(second.get("output", ""))
+    assert "ERROR" in output and "connection_required" in output, second
+    [session] = _PooledSession.sessions
+    assert [c[0] for c in session.calls] == ["search_records"], "only the first reached it"
+
+
+@pytest.mark.asyncio
+async def test_a_rotated_secret_starts_a_new_session_and_closes_the_old(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    from oc8.credentials.service import update_credential
+
+    tenant = uuid.uuid4()
+    await _enable_odoo(app_session, tenant)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        dept = await _department(db, tenant)
+        agent = await _agent(db, tenant, dept)
+        conn = await _odoo(db, tenant)
+        login = await _login(db, tenant, password="pw-1")
+        run_id = await _run(db, tenant, agent, conn)
+
+    await _search(tenant, agent.id, run_id)
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await update_credential(
+            db, tenant_id=tenant, credential_id=login.id, field_values={"password": "pw-2"}
+        )
+    await _search(tenant, agent.id, run_id)
+    await real_pool.drain_closes()
+
+    assert _PooledSession.opened == 2 and _PooledSession.closed == 1
+    assert real_pool.live_count(conn.id) == 1
+    old, new = _PooledSession.sessions
+    assert old.env["ODOO_PASSWORD"] == "pw-1" and new.env["ODOO_PASSWORD"] == "pw-2"
+
+
+@pytest.mark.asyncio
+async def test_a_refreshed_oauth_token_starts_a_new_session(
+    app_session: object, real_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8 import models as m
+
+    tokens = iter(["tok-1", "tok-2"])
+
+    async def fake_token(*a: Any, **kw: Any) -> str:
+        return next(tokens)
+
+    monkeypatch.setattr("oc8.agent.mcp_env.get_access_token", fake_token)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, conn_id = await _seed_mcp_run(db, tenant, oauth=True)
+        conn = await db.get(m.McpConnection, conn_id)
+        conn.config = {**conn.config, "oauth_connection_id": str(uuid.uuid4())}
+
+    await _search(tenant, agent_id, run_id)
+    await _search(tenant, agent_id, run_id)
+    await real_pool.drain_closes()
+
+    assert _PooledSession.opened == 2 and _PooledSession.closed == 1
+    assert [s.env["GRAPH_ACCESS_TOKEN"] for s in _PooledSession.sessions] == ["tok-1", "tok-2"]
+    assert real_pool.live_count(conn_id) == 1
+
+
+#: How the rule below reads a record before a call on it.
+_CHECK_PATH: dict[str, Any] = {
+    "read_tool": "get_record",
+    "from_call": {"record_id": "record_id"},
+    "id_arg": "record_id",
+    "response_id": "id",
+    "field": "amount",
+}
+
+
+@pytest.mark.asyncio
+async def test_a_record_read_reuses_the_calls_session(
+    app_session: object, real_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rule that reads the record before a write reads it on the session
+    the write itself then uses."""
+    import json
+
+    from oc8 import models as m
+    from oc8.guardrails.model import GuardrailRule, rule_hash
+
+    async def answer(self: _PooledSession, tool: str, arguments: dict[str, Any]) -> str:
+        self.calls.append((tool, arguments))
+        if tool == "get_record":
+            return json.dumps({"id": 1, "amount": 120})
+        return f"ok:{tool}"
+
+    monkeypatch.setattr(_PooledSession, "call", answer)
+    rule = {
+        "id": "rv1",
+        "scope": {"connection": "odoo", "tool": "update_record"},
+        "state": "auto",
+        "accepted": True,
+        "conditions": [
+            {
+                "field": {"source": "record", "check_path": _CHECK_PATH},
+                "type": "number",
+                "op": "gt",
+                "value": 2000,
+                "then": "approval",
+            }
+        ],
+    }
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        dept = await _department(db, tenant)
+        agent = await _agent(
+            db,
+            tenant,
+            dept,
+            guardrails={"schema_version": 1, "basic": "ausgewogen", "rules": [rule]},
+        )
+        agent.definition = {"clarify_before_irreversible": False}
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent.id,
+                rule_id="rv1",
+                rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
+                check="checkable",
+                detail={},
+            )
+        )
+        conn = m.McpConnection(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="odoo",
+            transport="stdio",
+            server_url="stdio://odoo",
+            connected=True,
+            config={"command": "x", "args": [], "read_before_write": False},
+            scopes={"read": ["get_record"], "modify": ["update_record"]},
+        )
+        db.add(conn)
+        await db.flush()
+        run_id = await _run(db, tenant, agent, conn)
+
+    code, body = await _post_tool(
+        tenant, agent.id, run_id, "update_record", {"record_id": 1, "values": {}}
+    )
+    assert code == 200, body
+    assert "ERROR" not in str(body), body
+
+    assert _PooledSession.opened == 1
+    [session] = _PooledSession.sessions
+    assert [c[0] for c in session.calls] == ["get_record", "update_record"]

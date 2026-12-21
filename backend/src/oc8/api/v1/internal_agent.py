@@ -5224,8 +5224,9 @@ async def finish(
     # The executor (which is driving the container) applies the state transition
     # from the RunResult it builds; here we only record the shell's verdict.
     run.context = {**run.context, "isolated_result": {"status": body.status, "output": body.output}}
-    _agent, _dept, conn, _pinned = await _load(db, run)
-    if conn is not None:
-        await mcp_pool.close(conn.id)
+    # The bound connection's sessions are left to the pool's idle timeout
+    # (`OC8_MCP_SESSION_IDLE_S`): closing them here ended reuse across runs
+    # and could cut another run's call on the same session in half. A
+    # connection edit still closes them all (`mcp_pool.close`).
     await db.commit()
     return {"status": "recorded"}

@@ -45,6 +45,7 @@ async def _call(monkeypatch: pytest.MonkeyPatch, session: type, reusable: bool) 
             tool="t",
             arguments={},
             reusable=reusable,
+            identity=mcp_pool.NOBODY,
         )
     await mcp_pool.close_all()
     return caught.value
