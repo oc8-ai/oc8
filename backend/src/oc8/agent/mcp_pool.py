@@ -349,13 +349,19 @@ def counts_as_read(
     account_right: str | None,
     call_right: str | None,
     annotations: Mapping[str, Any] | None,
+    classified: bool = False,
 ) -> bool:
     """Whether a call may be retried when throttled: the account it runs
     under can only read, the connection classifies the tool as a read, or
-    the tool itself declares `readOnlyHint: true`. Everything else is a
-    write, which is never sent twice by oc8."""
+    -- only for a tool the connection does not classify (`classified`
+    False, `authz.pdp.classifies`) -- the tool itself declares
+    `readOnlyHint: true`. The far server's hint never overrules the
+    connection's own classification. Everything else is a write, which is
+    never sent twice by oc8."""
     if account_right == "read" or call_right == "read":
         return True
+    if classified:
+        return False
     return isinstance(annotations, Mapping) and annotations.get("readOnlyHint") is True
 
 

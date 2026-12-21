@@ -104,6 +104,7 @@ from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
     Decision,
     Effect,
+    classifies,
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
@@ -1918,6 +1919,7 @@ async def _call_tool(
                     account_right=launch.right,
                     call_right=required_right(tc.name, scopes),
                     annotations=gate_spec.get("annotations"),
+                    classified=classifies(tc.name, scopes),
                 ),
                 system=conn.name,
                 **pool,

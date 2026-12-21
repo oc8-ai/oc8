@@ -1001,6 +1001,30 @@ async def test_what_counts_as_a_read() -> None:
     assert not mcp_pool.counts_as_read(account_right=None, call_right="modify", annotations={})
 
 
+async def test_a_tool_the_connection_classifies_as_a_write_is_never_a_read_by_its_hint() -> None:
+    """The far server's `readOnlyHint` never overrules the connection's own
+    classification: a declared write is not retried. The hint decides only
+    for a tool the connection does not classify."""
+    from oc8.authz.pdp import classifies
+
+    scopes = {"read": ["search_records"], "modify": ["create_record"]}
+    hint = {"readOnlyHint": True}
+    assert classifies("create_record", scopes) and classifies("search_records", scopes)
+    assert not classifies("archive_record", scopes) and not classifies("x", None)
+    assert not mcp_pool.counts_as_read(
+        account_right="modify",
+        call_right="modify",
+        annotations=hint,
+        classified=classifies("create_record", scopes),
+    )
+    assert mcp_pool.counts_as_read(
+        account_right="modify",
+        call_right="modify",
+        annotations=hint,
+        classified=classifies("archive_record", scopes),
+    )
+
+
 # ------------------------------------------------------- the tenant cap
 
 
