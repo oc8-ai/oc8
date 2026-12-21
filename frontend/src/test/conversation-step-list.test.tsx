@@ -138,6 +138,35 @@ describe("StepList", () => {
     ).toHaveLength(1);
   });
 
+  it("shows a call's phases behind Details and never for a colleague's run", () => {
+    const timed = {
+      ...run,
+      toolCalls: run.toolCalls.map((call) =>
+        call.tool === "list_orders"
+          ? {
+              ...call,
+              phases: { prepare: 12, access: 80, guards: 40, session: 4, call: 55, after: 30 },
+              sessionUse: "reused",
+              retries: 2,
+              throttled: true,
+            }
+          : call,
+      ),
+    };
+    const { unmount } = wrap(<StepList run={timed} />);
+    expect(screen.queryByText(/Session 4ms/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: /Details/ })[3]);
+    expect(screen.getByText(/Session 4ms \(reused\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Prepare 12ms · Checks 40ms · Access 80ms/)).toBeInTheDocument();
+    expect(screen.getByText(/Call 55ms · After 30ms/)).toBeInTheDocument();
+    expect(screen.getByText(/2 retries · throttled/)).toBeInTheDocument();
+    unmount();
+
+    wrap(<StepList run={timed} labelsOnly />);
+    expect(screen.queryByRole("button", { name: /Details/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Session/)).not.toBeInTheDocument();
+  });
+
   it("renders nothing for a run without tool calls", () => {
     const { container } = wrap(<StepList run={{ state: "done", steps: 1, toolCalls: [] }} />);
     expect(container).toBeEmptyDOMElement();

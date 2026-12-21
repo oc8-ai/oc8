@@ -31,6 +31,23 @@ export type StepState =
   // A held call a person approved that the resumed run did not carry out.
   | "approved";
 
+/** Where one tool call's time went (the backend's `call_phases`), in ms.
+ *  The six phases add up to the call's `durationMs`. `sessionUse`: how the
+ *  call got its pool session; `limit`, `retries` and `throttled` only when
+ *  the call recorded them. */
+export interface ToolPhases {
+  prepare: number;
+  access: number;
+  guards: number;
+  session: number;
+  call: number;
+  after: number;
+  sessionUse: "reused" | "opened" | "waited" | null;
+  limit?: number;
+  retries?: number;
+  throttled?: boolean;
+}
+
 export interface RunStepRow {
   /** Stable enough for a React key: position plus step plus tool. */
   key: string;
@@ -46,6 +63,8 @@ export interface RunStepRow {
   result: string | null;
   resultShortened: boolean;
   reason: string | null;
+  /** null for a call that recorded none (refused, or older than phases). */
+  phases: ToolPhases | null;
 }
 
 export interface RunStepGroup {
@@ -86,6 +105,47 @@ function str(value: unknown): string | null {
 
 function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+const SESSION_USES = ["reused", "opened", "waited"] as const;
+
+/** A call's phases, or null unless all six are finite numbers. */
+export function toolPhases(call: Record<string, unknown>): ToolPhases | null {
+  const raw = call.phases;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const phases = raw as Record<string, unknown>;
+  const prepare = num(phases.prepare);
+  const access = num(phases.access);
+  const guards = num(phases.guards);
+  const session = num(phases.session);
+  const callMs = num(phases.call);
+  const after = num(phases.after);
+  if (
+    prepare === null ||
+    access === null ||
+    guards === null ||
+    session === null ||
+    callMs === null ||
+    after === null
+  ) {
+    return null;
+  }
+  const use = SESSION_USES.find((u) => u === call.sessionUse) ?? null;
+  const out: ToolPhases = {
+    prepare,
+    access,
+    guards,
+    session,
+    call: callMs,
+    after,
+    sessionUse: use,
+  };
+  const limit = num(call.limit);
+  if (limit !== null) out.limit = limit;
+  const retries = num(call.retries);
+  if (retries !== null && retries > 0) out.retries = retries;
+  if (call.throttled === true) out.throttled = true;
+  return out;
 }
 
 function rowState(call: Record<string, unknown>): StepState {
@@ -139,6 +199,7 @@ function toRow(
     result,
     resultShortened: (result?.length ?? 0) >= RESULT_CAP,
     reason: str(call.reason),
+    phases: toolPhases(call),
   };
 }
 

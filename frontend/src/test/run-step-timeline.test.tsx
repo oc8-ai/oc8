@@ -170,6 +170,28 @@ describe("RunStepTimeline", () => {
     expect(screen.getByText("values")).toBeInTheDocument();
   });
 
+  it("shows a call's phases when its row is expanded", async () => {
+    vi.mocked(api.get).mockResolvedValue(catalogue);
+    const base = run();
+    const timed = run({
+      toolCalls: [
+        {
+          ...base.toolCalls[0],
+          phases: { prepare: 12, access: 80, guards: 40, session: 900, call: 55, after: 30 },
+          sessionUse: "opened",
+        },
+        base.toolCalls[1],
+      ],
+    });
+    render(<RunStepTimeline run={timed} defaultOpen />, { wrapper });
+    const label = await screen.findByText("Looked up deals");
+    expect(screen.queryByText(/Session 900ms/)).not.toBeInTheDocument();
+    fireEvent.click(label);
+    expect(screen.getByText(/Session 900ms \(newly opened\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Prepare 12ms/)).toBeInTheDocument();
+    expect(screen.queryByText(/retries/)).not.toBeInTheDocument();
+  });
+
   it("says so explicitly when a run has steps but no detail", async () => {
     vi.mocked(api.get).mockResolvedValue(catalogue);
     render(<RunStepTimeline run={run({ toolCalls: [], steps: 15 })} defaultOpen />, { wrapper });

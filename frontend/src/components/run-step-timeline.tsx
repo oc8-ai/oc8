@@ -18,6 +18,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
+import { ToolPhaseLine } from "@/components/conversation/tool-phase-line";
 import { RunModelSteps, RunPreparation } from "@/components/run-reasoning";
 import { modelSteps, runPreparation } from "@/lib/run-model-steps";
 import {
@@ -82,7 +83,7 @@ function Row({
   const t = useT();
   const [open, setOpen] = useState(false);
   const args = Object.entries(row.args);
-  const hasDetail = args.length > 0 || !!row.result || !!row.reason;
+  const hasDetail = args.length > 0 || !!row.result || !!row.reason || !!row.phases;
   const cards = variant === "cards";
   const duration =
     row.state !== "running" && row.durationMs !== null ? formatMs(row.durationMs) : null;
@@ -175,6 +176,12 @@ function Row({
                   )}
                 </p>
               )}
+            </div>
+          )}
+
+          {row.phases && (
+            <div className="text-[11px]">
+              <ToolPhaseLine phases={row.phases} />
             </div>
           )}
         </div>
