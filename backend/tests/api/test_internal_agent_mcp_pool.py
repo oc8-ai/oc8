@@ -792,6 +792,82 @@ async def test_a_revoked_login_is_refused_on_the_next_call_although_its_session_
     assert [c[0] for c in session.calls] == ["search_records"], "only the first reached it"
 
 
+async def _per_member_world(
+    app_session: Any,
+) -> tuple[uuid.UUID, Any, Any, uuid.UUID, Any, uuid.UUID]:
+    """An agent acting with each person's own login (access "user"), a run
+    acting for Anna and her own Odoo login. Returns (tenant, agent, conn,
+    anna, her login, run id)."""
+    from oc8 import models as m
+
+    tenant = uuid.uuid4()
+    await _enable_odoo(app_session, tenant)
+    async with app_session(tenant) as db:
+        dept = await _department(db, tenant)
+        agent = await _agent(db, tenant, dept)
+        conn = await _odoo(db, tenant)
+        anna = await _person(db, tenant, "anna@acme.test")
+        own = await _login(db, tenant, owner=anna)
+        db.add(m.AgentToolAccess(tenant_id=tenant, agent_id=agent.id, tool_key="odoo", mode="user"))
+        run_id = await _run(db, tenant, agent, conn, acting=anna)
+    return tenant, agent, conn, anna, own, run_id
+
+
+async def _refused_on_the_warm_session(
+    tenant: uuid.UUID, agent: Any, run_id: uuid.UUID, real_pool: Any, conn: Any
+) -> None:
+    """The next call is refused, although Anna's session is still warm, and
+    the bridge only ever saw the first call."""
+    assert real_pool.live_count(conn.id) == 1, "still warm"
+    second = await _search(tenant, agent.id, run_id)
+    output = str(second.get("output", ""))
+    assert "ERROR" in output, second
+    [session] = _PooledSession.sessions
+    assert [c[0] for c in session.calls] == ["search_records"], "only the first reached it"
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_tool_access_is_refused_on_the_next_call_although_its_session_is_warm(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    """The agent's access row that lent Anna's own login is removed: no
+    other login resolves, and the warm session serves no further call."""
+    from sqlalchemy import delete
+
+    from oc8 import models as m
+
+    tenant, agent, conn, _anna, _own, run_id = await _per_member_world(app_session)
+    first = await _search(tenant, agent.id, run_id)
+    assert "ERROR" not in str(first), first
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        await db.execute(delete(m.AgentToolAccess).where(m.AgentToolAccess.agent_id == agent.id))
+
+    await _refused_on_the_warm_session(tenant, agent, run_id, real_pool, conn)
+
+
+@pytest.mark.asyncio
+async def test_an_ended_seat_is_refused_on_the_next_call_although_its_session_is_warm(
+    app_session: object, real_pool: Any, odoo_plugin: None
+) -> None:
+    """Anna leaves the organisation (her membership ends; written directly,
+    so nothing closes her session): the run acts for nobody now, and her
+    warm session serves no further call."""
+    import datetime as dt
+
+    from oc8 import models as m
+
+    tenant, agent, conn, anna, _own, run_id = await _per_member_world(app_session)
+    first = await _search(tenant, agent.id, run_id)
+    assert "ERROR" not in str(first), first
+
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        member = await db.get(m.OrgMember, anna)
+        member.deleted_at = dt.datetime.now(tz=dt.UTC)
+
+    await _refused_on_the_warm_session(tenant, agent, run_id, real_pool, conn)
+
+
 @pytest.mark.asyncio
 async def test_a_rotated_secret_starts_a_new_session_and_closes_the_old(
     app_session: object, real_pool: Any, odoo_plugin: None
