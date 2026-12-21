@@ -433,3 +433,57 @@ async def test_setup_read_refuses_an_agent_that_acts_with_each_persons_login(
         await _read(app_session, tenant, agent_id)
     assert caught.value.reason == "personal_login"
     assert pool.calls == []
+
+
+class _DestructiveBridge:
+    """A bridge whose listing marks the read tool destructive: a setup read
+    gated with that listing is refused."""
+
+    def __init__(self, *a: Any, **kw: Any) -> None:
+        from oc8.modelrouter.types import NeutralTool
+
+        self.tools = [
+            NeutralTool(
+                name="get_record",
+                description="read",
+                parameters={"type": "object"},
+                annotations={"destructiveHint": True},
+            )
+        ]
+
+    async def __aenter__(self) -> _DestructiveBridge:
+        return self
+
+    async def __aexit__(self, *a: Any) -> None:
+        return None
+
+
+async def _warm_listing(conn: m.McpConnection, identity: SessionIdentity) -> None:
+    """A live session of `conn` under `identity`, as a run's listing leaves it."""
+    await mcp_pool.tools(conn.id, command="odoo-mcp", args=[], env={}, identity=identity)
+
+
+async def test_setup_read_never_uses_another_identitys_listing(
+    app_session: AppSessionFactory, pool: _Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool listing a setup read is gated with is its own identity's:
+    another department's or person's session may list other tools, or the
+    same ones annotated otherwise."""
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _DestructiveBridge)
+    await mcp_pool.close_all()
+    try:
+        tenant = uuid.uuid4()
+        async with app_session(tenant) as db:
+            agent, shared, _login = await _agent(db, tenant)
+            await _warm_listing(shared, SessionIdentity(None, uuid.uuid4(), "modify"))
+            await _warm_listing(
+                shared, SessionIdentity(uuid.uuid4(), agent.department_id, "modify")
+            )
+            out = await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+            assert out == '{"record": {"id": 7}}'
+            # Its own identity's listing is the one that counts.
+            await _warm_listing(shared, SessionIdentity(None, agent.department_id, "modify"))
+            with pytest.raises(SetupReadRefused):
+                await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+    finally:
+        await mcp_pool.close_all()

@@ -32,7 +32,8 @@ Safety properties, the same as the lookup before a call
   the read is cancelled and not awaited (`lookup.within_deadline`).
 - **Its own identity's session.** The read is pooled like a run's call,
   under the identity a run acting for nobody has (the agent's department,
-  no person).
+  no person), and gated with that identity's tool listing only -- never
+  another person's or department's.
 - **One failure.** Anything that goes wrong is `SetupReadFailed` (try again
   later); a read the gate refuses is `SetupReadRefused`. Neither carries
   the far system's words, and a failure logs only the exception's type,
@@ -149,9 +150,13 @@ async def _contexts(db: AsyncSession, agent: m.Agent) -> list[GuardrailContext]:
     ]
 
 
-def _annotations(conn: m.McpConnection, tool: str) -> Mapping[str, Any] | None:
-    """The tool's MCP annotations from this process's warm listing, if any."""
-    for listed in mcp_pool.warm_tools(conn.id) or ():
+def _annotations(
+    conn: m.McpConnection, tool: str, identity: mcp_pool.SessionIdentity
+) -> Mapping[str, Any] | None:
+    """The tool's MCP annotations from this process's warm listing of the
+    identity the read acts as, if any -- never another identity's: another
+    person's or department's account may list the tool otherwise."""
+    for listed in mcp_pool.warm_tools(conn.id, identity=identity) or ():
         if getattr(listed, "name", None) == tool:
             found = getattr(listed, "annotations", None)
             return found if isinstance(found, Mapping) else None
@@ -228,25 +233,31 @@ async def setup_read(
     `SetupReadRefused` or `SetupReadFailed`."""
     if agent.is_tenant_assistant:
         raise SetupReadRefused(tool)
-    try:
-        contexts = await _contexts(db, agent)
-        conn = await _connection(db, agent, connection, contexts)
+
+    def _permitted(annotations: Mapping[str, Any] | None) -> bool:
         auth = mcp_auth(conn)
         cfg = conn.config if isinstance(conn.config, dict) else {}
-        permitted = all(
+        return all(
             lookup_permitted(
                 ctx,
                 connection=conn.name,
                 read_tool=tool,
                 scopes=auth.tool_scopes,
                 config=cfg,
-                annotations=_annotations(conn, tool),
+                annotations=annotations,
                 arguments=arguments,
                 value_spec=auth.value_spec,
                 attribute_specs=auth.guardrail_attribute_specs,
             )
             for ctx in contexts
         )
+
+    try:
+        contexts = await _contexts(db, agent)
+        conn = await _connection(db, agent, connection, contexts)
+        # Without a listing first: a read the gate refuses anyway resolves
+        # no account (annotations only ever refuse more).
+        permitted = _permitted(None)
     except SetupReadError:
         raise
     except Exception as exc:
@@ -270,6 +281,19 @@ async def setup_read(
             conn.name,
         )
         raise SetupReadFailed("environment") from None
+    try:
+        # Then with the listing of the identity the read acts as.
+        permitted = _permitted(_annotations(conn, tool, pool["identity"]))
+    except Exception as exc:
+        logger.warning(
+            "guardrail setup read failed: %s before reading %s on %s",
+            type(exc).__name__,
+            tool,
+            connection,
+        )
+        raise SetupReadFailed("error") from None
+    if not permitted:
+        raise SetupReadRefused(tool)
     output = await _bounded(
         mcp_pool.call(
             conn.id,

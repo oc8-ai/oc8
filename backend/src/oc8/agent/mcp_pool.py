@@ -964,16 +964,25 @@ def _listed_session(key: PoolKey) -> McpSession | HttpToolSession | None:
     return max(candidates, key=lambda live: live.last_used).session
 
 
-def warm_tools(connection_id: uuid.UUID, *, now: dt.datetime | None = None) -> list[Any] | None:
+def warm_tools(
+    connection_id: uuid.UUID,
+    *,
+    identity: SessionIdentity | None = None,
+    now: dt.datetime | None = None,
+) -> list[Any] | None:
     """The tools a connection listed, when this process holds a live session
-    to it, of any identity, that has not aged out; None otherwise. Never
-    opens one: a reader that only shows the listing (the guardrail action
-    catalog) must not start a server for it."""
+    to it that has not aged out; None otherwise. Never opens one: a reader
+    that only shows the listing must not start a server for it.
+
+    `identity`: only a session of that identity counts -- a reader acting as
+    one identity must never be handed another's listing. None: any identity,
+    for the admin's guardrail action catalog only, which shows what the
+    connection offers and acts as nobody."""
     stamp = now or dt.datetime.now(tz=dt.UTC)
     live = [
         entry
         for key, lane in _lanes_here()
-        if key.connection_id == connection_id
+        if key.connection_id == connection_id and (identity is None or key.identity == identity)
         for entry in lane.sessions
         if not entry.retired and not entry.owner.done() and stamp - entry.opened_at <= MAX_AGE
     ]
