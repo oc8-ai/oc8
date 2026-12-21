@@ -128,6 +128,45 @@ async def test_a_plain_ref_still_goes_through_the_secret_store(
     assert env == {"ODOO_URL": "https://odoo", "ODOO_PASSWORD": "hunter2"}
 
 
+async def test_one_secret_named_twice_is_decrypted_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Odoo's bridge reads the same password as ODOO_PASSWORD and ODOO_API_KEY:
+    one resolution decrypts it once and hands both names the same value."""
+    from oc8.agent import mcp_env
+
+    resolve_calls: list[str] = []
+    real_resolve = mcp_env.resolve_secret
+
+    async def counting_resolve(db: Any, *, tenant_id: uuid.UUID, ref: str) -> str:
+        resolve_calls.append(ref)
+        return await real_resolve(db, tenant_id=tenant_id, ref=ref)
+
+    monkeypatch.setattr(mcp_env, "resolve_secret", counting_resolve)
+    tenant = uuid.uuid4()
+    ref = "odoo/password"
+    async with app_session(tenant) as db:
+        await store_secret(
+            db, tenant_id=tenant, name=ref, value="hunter2", kind="plugin_credential"
+        )
+        env = await resolve_mcp_env(
+            db,
+            tenant_id=tenant,
+            cfg={"secret_env": {"ODOO_PASSWORD": ref, "ODOO_API_KEY": ref}},
+            connection_name="odoo",
+        )
+        # A second resolution decrypts again: the memo never outlives one call.
+        again = await resolve_mcp_env(
+            db,
+            tenant_id=tenant,
+            cfg={"secret_env": {"ODOO_PASSWORD": ref}},
+            connection_name="odoo",
+        )
+    assert env["ODOO_PASSWORD"] == env["ODOO_API_KEY"] == "hunter2"
+    assert again == {"ODOO_PASSWORD": "hunter2"}
+    assert resolve_calls == [ref, ref]
+
+
 async def test_an_oauth_ref_is_minted_fresh_from_the_named_connection(
     app_session: AppSessionFactory,
 ) -> None:

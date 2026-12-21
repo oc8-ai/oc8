@@ -99,6 +99,10 @@ async def resolve_mcp_env(
     has no working tools to degrade to and should fail loudly here instead.
     """
     env = {str(name): str(value) for name, value in dict(cfg.get("env", {})).items()}
+    #: A plain ref decrypted once in this resolution: Odoo's bridge reads one
+    #: password under two names. Never kept past this call, so a rotated
+    #: secret is read on the next resolution.
+    decrypted: dict[str, str] = {}
     for env_name, secret_ref in dict(cfg.get("secret_env", {})).items():
         ref = str(secret_ref)
         if ref.startswith(OAUTH_DELEGATED_REF_PREFIX):
@@ -141,7 +145,9 @@ async def resolve_mcp_env(
                 allow_personal=allow_personal,
             )
         else:
-            env[str(env_name)] = await resolve_secret(db, tenant_id=tenant_id, ref=ref)
+            if ref not in decrypted:
+                decrypted[ref] = await resolve_secret(db, tenant_id=tenant_id, ref=ref)
+            env[str(env_name)] = decrypted[ref]
     return env
 
 
