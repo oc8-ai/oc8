@@ -37,6 +37,7 @@ import {
   type SystemScope,
   connectTestFailure,
   firstAllowedScope,
+  offeredEntry,
   useCheckSystem,
   useConnectSystem,
   useSystemIcon,
@@ -195,7 +196,9 @@ function SystemPicker({
     inUse: inUse?.(entry) ?? false,
     pending: false,
     muted:
-      !handedBack(entry) && firstAllowedScope(entry, "agent") === null ? noScopeText(t) : undefined,
+      !handedBack(entry) && firstAllowedScope(offeredEntry(entry, context), "agent") === null
+        ? noScopeText(t)
+        : undefined,
   }));
 
   return (
@@ -302,8 +305,9 @@ function ConnectForm({
   const [tested, setTested] = useState<{ key: string; check: CredentialCheck } | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const offered = offeredEntry(system, context, pending);
   const [scope, setScope] = useState<SystemScope | null>(() =>
-    firstAllowedScope(system, defaultScope),
+    firstAllowedScope(offered, defaultScope),
   );
   // Connections has no department in its context: the window asks.
   const [departmentId, setDepartmentId] = useState("");
@@ -313,7 +317,7 @@ function ConnectForm({
   const current = valuesKey(values);
   const result = tested?.key === current ? tested.check : null;
   const passed = result?.ok === true;
-  const allowed = SYSTEM_SCOPES.filter((s) => system.scopes[s] === null);
+  const allowed = SYSTEM_SCOPES.filter((s) => offered.scopes[s] === null);
   const notes = SYSTEM_SCOPES.map((s) => system.scopes[s]).filter(
     (r): r is "department_has_login" | "org_has_login" =>
       r === "department_has_login" || r === "org_has_login",

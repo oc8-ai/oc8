@@ -2,10 +2,28 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getSystems, post } = vi.hoisted(() => ({
+const { getSystems, post, put } = vi.hoisted(() => ({
   getSystems: vi.fn(),
   post: vi.fn(),
+  put: vi.fn(),
 }));
+
+/** The agent the welcome step connects for: it already uses email. */
+const POLICY = {
+  enabled: true,
+  read: true,
+  modify: true,
+  approvalEur: null,
+  approvalActions: [],
+  only: null,
+};
+const AGENT = {
+  id: "agent-1",
+  departmentId: "dept-1",
+  departmentFrameTools: { email: POLICY },
+  effectiveTools: { email: POLICY },
+  narrowingTools: {},
+};
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -13,8 +31,14 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     fetchSystemIcon: () => Promise.resolve(null),
     api: {
-      get: (path: string) => (path.startsWith("/systems") ? getSystems(path) : Promise.resolve([])),
+      get: (path: string) =>
+        path.startsWith("/systems")
+          ? getSystems(path)
+          : path === "/agents/agent-1"
+            ? Promise.resolve(AGENT)
+            : Promise.resolve([]),
       post: (path: string, body?: unknown) => post(path, body),
+      put: (path: string, body?: unknown) => put(path, body),
     },
   };
 });
@@ -65,28 +89,43 @@ function renderStep(props: Partial<React.ComponentProps<typeof ToolConnectStep>>
   return { onDone, onSkip };
 }
 
+function serveConnect(path: string, body?: unknown) {
+  if (path === "/systems/check")
+    return Promise.resolve({ ok: true, reason: null, detail: null, label: "anna" });
+  if (path === "/systems/connect")
+    return Promise.resolve({
+      toolKey: "odoo",
+      connectionId: "conn-1",
+      credential: {},
+      check: { ok: true, reason: null, detail: null, label: "anna" },
+      installedNow: true,
+      scope: (body as { scope: string }).scope,
+    });
+  return Promise.resolve({});
+}
+
+async function pickAndTest() {
+  fireEvent.click(await screen.findByRole("button", { name: /Odoo/ }));
+  expect(await screen.findByRole("heading", { name: "Connect Odoo" })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Server URL", { exact: false }), {
+    target: { value: "https://odoo.acme.test" },
+  });
+  fireEvent.change(screen.getByLabelText("API key", { exact: false }), {
+    target: { value: "s3cret" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  await screen.findByText("Connected as anna");
+}
+
 describe("ToolConnectStep", () => {
   beforeEach(() => {
     getSystems.mockReset();
-    post.mockReset();
+    post.mockReset().mockImplementation(serveConnect);
+    put.mockReset().mockResolvedValue({});
   });
 
   it("connects through the system dialog and hands on the connection id", async () => {
     getSystems.mockResolvedValue([entry()]);
-    post.mockImplementation((path: string) => {
-      if (path === "/systems/check")
-        return Promise.resolve({ ok: true, reason: null, detail: null, label: "anna" });
-      if (path === "/systems/connect")
-        return Promise.resolve({
-          toolKey: "odoo",
-          connectionId: "conn-1",
-          credential: {},
-          check: { ok: true, reason: null, detail: null, label: "anna" },
-          installedNow: true,
-          scope: "agent",
-        });
-      return Promise.resolve({});
-    });
     const { onDone, onSkip } = renderStep();
 
     await waitFor(() =>
@@ -134,5 +173,43 @@ describe("ToolConnectStep", () => {
     getSystems.mockResolvedValue([]);
     const { onSkip } = renderStep();
     await waitFor(() => expect(onSkip).toHaveBeenCalled());
+  });
+
+  it("turns the connected system on for the welcome agent", async () => {
+    getSystems.mockResolvedValue([entry()]);
+    const { onDone } = renderStep();
+    await pickAndTest();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("conn-1"));
+    // Its other tools stay as they are; the new one is switched on.
+    expect(put).toHaveBeenCalledWith("/agents/agent-1/narrowing", {
+      narrowing: {
+        tools: {
+          email: { enabled: true, connection_id: null },
+          odoo: { enabled: true, connection_id: null },
+        },
+      },
+    });
+    expect(put.mock.invocationCallOrder[0]).toBeLessThan(onDone.mock.invocationCallOrder[0]);
+  });
+
+  it("offers no agent scope without an agent and connects for the department", async () => {
+    getSystems.mockResolvedValue([entry()]);
+    const { onDone } = renderStep({ agentId: undefined });
+    await waitFor(() => expect(getSystems).toHaveBeenCalledWith("/systems?departmentId=dept-1"));
+    await pickAndTest();
+    expect(screen.queryByRole("radio", { name: "Only this agent" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "The department" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("conn-1"));
+    expect(post).toHaveBeenCalledWith("/systems/connect", {
+      capa: "odoo_mcp",
+      fieldValues: { url: "https://odoo.acme.test", password: "s3cret" },
+      scope: "department",
+      departmentId: "dept-1",
+    });
+    expect(put).not.toHaveBeenCalled();
   });
 });

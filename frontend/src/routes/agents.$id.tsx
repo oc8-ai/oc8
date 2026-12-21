@@ -114,6 +114,7 @@ import {
 } from "@/components/raw-params-editor";
 import { downloadFileAttachment } from "@/lib/api";
 import {
+  toolNarrowing,
   useAgent,
   useUpdateNarrowing,
   type AgentDetail as AgentDetailData,
@@ -1873,7 +1874,6 @@ export function AgentConnectionsPanel({
   const { data: myPersonal } = useMyPersonalDepartment(mayTools("department:own"));
   const inMyPersonal = !!myPersonal?.department && myPersonal.department.id === agent.departmentId;
   const frame = agent.departmentFrameTools;
-  const narrowing = agent.narrowingTools;
   const effective = agent.effectiveTools;
   const frameKeys = Object.keys(frame).filter((k) => frame[k]?.enabled);
   const agentOnlyKeys = Object.keys(effective).filter((k) => !(k in frame));
@@ -1893,17 +1893,8 @@ export function AgentConnectionsPanel({
   const isOn = (key: string) => !!effective[key]?.enabled;
 
   function persist(key: string, enabled: boolean) {
-    const keys = new Set([...allKeys, key]);
-    const tools: Record<string, unknown> = {};
-    for (const k of keys) {
-      const src = narrowing[k] ?? effective[k];
-      tools[k] = {
-        enabled: k === key ? enabled : isOn(k),
-        connection_id: src?.connectionId ?? null,
-      };
-    }
     update.mutate(
-      { narrowing: { tools } },
+      { narrowing: { tools: toolNarrowing(agent, key, enabled) } },
       {
         onSuccess: () =>
           toast.success(t("Connections saved", "Verbindungen gespeichert"), {

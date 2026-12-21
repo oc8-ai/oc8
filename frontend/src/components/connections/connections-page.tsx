@@ -345,7 +345,7 @@ export function ConnectionsPage({
         />
       </label>
       <ConnectSystemButton />
-      <Button size="sm" onClick={() => setPickerOpen(true)}>
+      <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)}>
         <Plus />
         {t("New connection", "Neue Verbindung")}
       </Button>

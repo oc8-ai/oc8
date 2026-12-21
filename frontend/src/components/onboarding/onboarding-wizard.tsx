@@ -80,6 +80,10 @@ export function OnboardingWizard({
   }, [step]);
 
   const department = departments[0];
+  // The agent the connect step connects for: the one just created, else (a
+  // revisit or reload) one that exists already, preferably in this department.
+  const connectAgent =
+    createdAgent ?? agents.find((a) => a.departmentId === department?.id) ?? agents[0] ?? null;
 
   return (
     <div className="space-y-6">
@@ -125,8 +129,8 @@ export function OnboardingWizard({
 
       {step === "tool-connect" && (
         <ToolConnectStep
-          agentId={createdAgent?.id}
-          departmentId={createdAgent?.departmentId ?? department?.id}
+          agentId={connectAgent?.id}
+          departmentId={connectAgent?.departmentId ?? department?.id}
           onDone={(newConnectionId) => {
             setConnectionId(newConnectionId);
             // A non-MCP setup plugin has no connection for Guardrails to

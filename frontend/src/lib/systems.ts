@@ -210,3 +210,11 @@ export function firstAllowedScope(entry: SystemEntry, preferred: SystemScope): S
   if (entry.scopes[preferred] === null) return preferred;
   return SYSTEM_SCOPES.find((scope) => entry.scopes[scope] === null) ?? null;
 }
+
+/** The entry as this window may offer it: a connect outside a hire needs an
+ *  agent for "only this agent" (else 422 `agent_required`), so without one
+ *  that scope is not offered. A hire supplies its agent itself. */
+export function offeredEntry(entry: SystemEntry, ctx: SystemContext, pending = false): SystemEntry {
+  if (pending || ctx.agentId || entry.scopes.agent !== null) return entry;
+  return { ...entry, scopes: { ...entry.scopes, agent: "no_department" } };
+}
