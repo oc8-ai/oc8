@@ -7,6 +7,9 @@ key = "primary"
 name = "google_workspace"
 transport = "stdio"
 server_url = ""
+# Calls one bridge session runs at once. Checked safe: async handlers, a new
+# httpx.AsyncClient per request and no shared state.
+concurrent_calls = 4
 
 [connections.scopes]
 read = [

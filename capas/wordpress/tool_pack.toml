@@ -7,6 +7,10 @@ key = "primary"
 name = "wordpress"
 transport = "stdio"
 server_url = ""
+# Calls one bridge session runs at once. Checked safe: async handlers, a new
+# httpx.AsyncClient per request; the only shared state is the site's REST root and type
+# lists, cached whole and the same for every call.
+concurrent_calls = 4
 credential_type = "wordpress_site"
 
 # Right classification: exactly the tools mcp_bridge serves (a test asserts it).
