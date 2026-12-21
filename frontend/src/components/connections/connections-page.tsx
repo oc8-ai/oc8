@@ -4,6 +4,7 @@ import { Plug, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { CustomMcpWizard } from "@/components/custom-mcp-wizard";
+import { ConnectSystemButton } from "@/components/systems/connect-system-button";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -343,6 +344,7 @@ export function ConnectionsPage({
           className="h-9 w-full rounded-md border border-border bg-background/40 pl-8 pr-3 text-sm outline-none focus:border-primary/50"
         />
       </label>
+      <ConnectSystemButton />
       <Button size="sm" onClick={() => setPickerOpen(true)}>
         <Plus />
         {t("New connection", "Neue Verbindung")}

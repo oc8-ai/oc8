@@ -2,8 +2,9 @@
 // its login fields, a test of the typed values with a visible result, who
 // may use the login, then one call that does the rest. During a hire nothing
 // is saved: the tested values go back to the hire, which connects them.
+// Opened without a system, it first shows the gallery to pick one.
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { LoginFieldInput } from "@/components/connections/login-field-input";
 import {
@@ -25,6 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { CredentialCheck } from "@/lib/connections";
+import { useDepartments } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import {
   type PendingSystemConnect,
@@ -38,7 +40,10 @@ import {
   useCheckSystem,
   useConnectSystem,
   useSystemIcon,
+  useSystems,
+  useSystemsByDepartment,
 } from "@/lib/systems";
+import { type GallerySystem, SystemGallery } from "./system-gallery";
 import { connectErrorText, refusalText, scopeLabel } from "./system-texts";
 
 const FOCUS =
@@ -50,8 +55,11 @@ const PRIMARY = `inline-flex min-h-11 items-center gap-2 rounded-md bg-primary p
 export interface SystemConnectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  system: SystemEntry;
-  /** Whose view the window is opened from: the agent, or a department. */
+  /** The system to connect. Without one the window starts with the gallery
+   *  of systems it can connect in this context. */
+  system?: SystemEntry;
+  /** Whose view the window is opened from: the agent, a department, or
+   *  neither (Connections: a department is asked for when needed). */
   context: SystemContext;
   /** The scope chosen at first, when this caller may use it. */
   defaultScope: SystemScope;
@@ -59,13 +67,62 @@ export interface SystemConnectDialogProps {
   pending?: boolean;
   onConnected?: (result: SystemConnectResult) => void;
   onPending?: (item: PendingSystemConnect) => void;
+  /** Gallery only: a system this context already uses or has a login for is
+   *  handed here (and the window closes) instead of being connected again. */
+  onPickConnected?: (entry: SystemEntry) => void;
+  /** Gallery only: the systems already in use here, marked as such. */
+  inUse?: (entry: SystemEntry) => boolean;
 }
+
+const noScopeText = (t: (en: string, de: string) => string) =>
+  t(
+    "You may not connect this system here. Ask an administrator.",
+    "Du darfst dieses System hier nicht verbinden. Frag eine Administratorin oder einen Administrator.",
+  );
 
 export function SystemConnectDialog(props: SystemConnectDialogProps) {
   const t = useT();
   const { lang } = useLang();
-  const { system } = props;
-  const icon = useSystemIcon(props.open ? system.name : null);
+  const [picked, setPicked] = useState<SystemEntry | null>(null);
+  // A closed window starts over with the gallery.
+  useEffect(() => {
+    if (!props.open) setPicked(null);
+  }, [props.open]);
+  const system = props.system ?? picked;
+  const icon = useSystemIcon(props.open && system ? system.name : null);
+
+  if (!system) {
+    return (
+      <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+        <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("Connect a system", "System verbinden")}</DialogTitle>
+            <DialogDescription>
+              {t(
+                "Pick the system to connect. You enter its login next.",
+                "Wähle das System, das du verbinden willst. Danach gibst du seinen Zugang ein.",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {props.open && (
+            <SystemPicker
+              context={props.context}
+              inUse={props.inUse}
+              onPickConnected={
+                props.onPickConnected &&
+                ((entry) => {
+                  props.onPickConnected?.(entry);
+                  props.onOpenChange(false);
+                })
+              }
+              onPick={setPicked}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
@@ -81,9 +138,139 @@ export function SystemConnectDialog(props: SystemConnectDialogProps) {
           )}
         </DialogHeader>
         {/* Keyed: another system starts with an empty form. */}
-        <ConnectForm key={system.name} {...props} />
+        <ConnectForm
+          key={system.name}
+          {...props}
+          system={system}
+          onBack={props.system ? undefined : () => setPicked(null)}
+        />
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The gallery of systems the window can connect in this context. */
+function SystemPicker({
+  context,
+  inUse,
+  onPickConnected,
+  onPick,
+}: {
+  context: SystemContext;
+  inUse?: (entry: SystemEntry) => boolean;
+  onPickConnected?: (entry: SystemEntry) => void;
+  onPick: (entry: SystemEntry) => void;
+}) {
+  const t = useT();
+  const { lang } = useLang();
+  const catalogue = useSystems(context);
+  const entries = Array.isArray(catalogue.data)
+    ? catalogue.data.filter((entry) => entry.connectVia === "window")
+    : [];
+  // Already here: handed back, not connected a second time.
+  const handedBack = (entry: SystemEntry) =>
+    !!onPickConnected && ((inUse?.(entry) ?? false) || entry.connectedScope !== null);
+
+  if (catalogue.isLoading) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {t("Loading systems …", "Systeme werden geladen …")}
+      </p>
+    );
+  }
+  if (entries.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {t("There is no system to connect here.", "Hier gibt es kein System zum Verbinden.")}
+      </p>
+    );
+  }
+
+  const systems: GallerySystem[] = entries.map((entry) => ({
+    entry,
+    key: entry.toolKey,
+    label: entry.label,
+    summary: resolveTranslation(entry.summary, entry.summaryTranslations, lang),
+    category: entry.category,
+    inUse: inUse?.(entry) ?? false,
+    pending: false,
+    muted:
+      !handedBack(entry) && firstAllowedScope(entry, "agent") === null ? noScopeText(t) : undefined,
+  }));
+
+  return (
+    <SystemGallery
+      systems={systems}
+      onPick={(system) => {
+        const entry = system.entry;
+        if (!entry) return;
+        if (handedBack(entry)) onPickConnected?.(entry);
+        else onPick(entry);
+      }}
+    />
+  );
+}
+
+/** Which department gets the login, when the window has none in its
+ *  context: only those where this caller may connect it for the department. */
+function DepartmentPicker({
+  system,
+  value,
+  onChange,
+}: {
+  system: SystemEntry;
+  value: string;
+  onChange: (departmentId: string) => void;
+}) {
+  const t = useT();
+  const { data: page, isLoading } = useDepartments({ pageSize: 200 });
+  const candidates = (page?.items ?? []).filter(
+    (department) => department.kind !== "personal" && !department.deletedAt,
+  );
+  const perDepartment = useSystemsByDepartment(candidates.map((department) => department.id));
+  const allowed = candidates.filter(
+    (department) =>
+      perDepartment.data[department.id]?.find((entry) => entry.name === system.name)?.scopes
+        .department === null,
+  );
+  const loading = isLoading || perDepartment.isLoading;
+  // A department that may no longer get the login is not kept chosen.
+  const stale = !loading && value !== "" && !allowed.some((d) => d.id === value);
+  useEffect(() => {
+    if (stale) onChange("");
+  }, [stale, onChange]);
+
+  const id = `system-${system.name}-department`;
+  if (!loading && allowed.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {t(
+          "No department can get a login for this system.",
+          "Keine Abteilung kann einen Zugang zu diesem System bekommen.",
+        )}
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-1 pl-6">
+      <label htmlFor={id} className="block text-sm font-medium">
+        {t("Which department?", "Welche Abteilung?")}
+      </label>
+      <select
+        id={id}
+        value={value}
+        disabled={loading}
+        onChange={(event) => onChange(event.target.value)}
+        className={INPUT}
+      >
+        <option value="">{t("Choose a department", "Abteilung wählen")}</option>
+        {allowed.map((department) => (
+          <option key={department.id} value={department.id}>
+            {department.name}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 
@@ -104,7 +291,8 @@ function ConnectForm({
   pending = false,
   onConnected,
   onPending,
-}: SystemConnectDialogProps) {
+  onBack,
+}: SystemConnectDialogProps & { system: SystemEntry; onBack?: () => void }) {
   const t = useT();
   const { lang } = useLang();
   const fields = system.credentialFields;
@@ -117,6 +305,8 @@ function ConnectForm({
   const [scope, setScope] = useState<SystemScope | null>(() =>
     firstAllowedScope(system, defaultScope),
   );
+  // Connections has no department in its context: the window asks.
+  const [departmentId, setDepartmentId] = useState("");
   const check = useCheckSystem();
   const connect = useConnectSystem();
 
@@ -132,7 +322,14 @@ function ConnectForm({
   const noScheme = urlFieldsWithoutScheme(fields, values);
   const testable = emptyRequired.length === 0 && noScheme.length === 0;
   const busy = check.isPending || connect.isPending;
-  const canConnect = passed && scope !== null && allowed.includes(scope) && !busy;
+  const askDepartment =
+    !pending && scope === "department" && !context.departmentId && !context.agentId;
+  const canConnect =
+    passed &&
+    scope !== null &&
+    allowed.includes(scope) &&
+    (!askDepartment || departmentId !== "") &&
+    !busy;
 
   const host = (() => {
     const url = shownFields(fields, values).find((f) => f.kind === "url");
@@ -183,6 +380,7 @@ function ConnectForm({
         fieldValues: values,
         scope,
         ...context,
+        ...(askDepartment ? { departmentId } : {}),
       });
       toast.success(
         t("{system} is connected.", "{system} ist verbunden.").replace(
@@ -330,6 +528,16 @@ function ConnectForm({
             );
           })
         )}
+        {askDepartment && (
+          <DepartmentPicker
+            system={system}
+            value={departmentId}
+            onChange={(next) => {
+              setDepartmentId(next);
+              setSubmitError(null);
+            }}
+          />
+        )}
         {notes.map((reason) => (
           <p key={reason} className="text-xs text-muted-foreground">
             {refusalText(reason, t)}
@@ -348,6 +556,11 @@ function ConnectForm({
           <span className="mr-auto text-xs text-muted-foreground">
             {t("Fields marked * are required.", "Mit * markierte Felder sind Pflicht.")}
           </span>
+        )}
+        {onBack && (
+          <button type="button" onClick={onBack} disabled={connect.isPending} className={SECONDARY}>
+            {t("Back", "Zurück")}
+          </button>
         )}
         <button
           type="button"

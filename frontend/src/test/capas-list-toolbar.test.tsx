@@ -401,4 +401,38 @@ describe("Capas list page", () => {
     renderPage();
     expect(screen.getByText(/available tab/i)).toBeInTheDocument();
   });
+  it("names who set a capa up while connecting a system", () => {
+    useAvailablePluginsMock.mockReturnValue({
+      data: {
+        items: [
+          capa({
+            pluginId: "odoo_mcp",
+            name: "odoo_mcp",
+            label: "Odoo",
+            installed: true,
+            installedVersion: "1.0.0",
+            databaseId: "db-odoo",
+            installationStatus: "enabled",
+            installedOnConnectBy: "Ada Admin",
+          }),
+          capa({
+            pluginId: "jira",
+            name: "jira",
+            label: "Jira",
+            installed: true,
+            installedVersion: "1.0.0",
+            databaseId: "db-jira",
+            installationStatus: "enabled",
+            installedOnConnectBy: null,
+          }),
+        ],
+        totalCount: 2,
+      },
+      isLoading: false,
+      error: null,
+    });
+    renderPage();
+    expect(screen.getByText("Set up by Ada Admin while connecting")).toBeInTheDocument();
+    expect(screen.getAllByText(/while connecting/)).toHaveLength(1);
+  });
 });

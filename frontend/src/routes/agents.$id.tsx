@@ -18,6 +18,7 @@ import {
   Lock,
   MessageSquare,
   Play,
+  Plug,
   Repeat,
   Save,
   Search,
@@ -92,6 +93,8 @@ import {
 import { AgentBoardsSection } from "@/components/boards/agent-boards-section";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { CredentialPicker } from "@/components/credential-picker";
+import { SystemConnectDialog } from "@/components/systems/system-connect-dialog";
+import { Button } from "@/components/ui/button";
 import { LoginSelect } from "@/components/login-select";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
 import { describeGuardrailSaveError } from "@/components/tool-guardrail-table";
@@ -1855,6 +1858,7 @@ export function AgentConnectionsPanel({
   const logins = useMcpLogins();
   const { data: connections = [] } = useMcpConnections();
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   // The login an agent uses for a tool is its fixed access (the same row
   // the access setting writes), never a pinned connection.
   const access = useAgentToolAccess(agent.id);
@@ -1926,14 +1930,24 @@ export function AgentConnectionsPanel({
           )}
         </p>
         {allKeys.length === 0 && (
-          <p className="mt-3 rounded-md border border-dashed border-border/70 bg-background/30 p-3 text-center text-xs text-muted-foreground">
-            {t(
-              "No connections yet — add one directly for this agent, or grant it to the whole department first.",
-              "Noch keine Verbindungen — direkt für diesen Agenten hinzufügen oder zuerst der ganzen Abteilung gewähren.",
+          <div className="mt-3 flex flex-col items-center gap-3 rounded-md border border-dashed border-border/70 bg-background/30 p-5 text-center">
+            <p className="text-sm font-medium">
+              {t("This agent doesn't use a system yet", "Dieser Agent nutzt noch kein System")}
+            </p>
+            {mayManage && (
+              <Button size="sm" onClick={() => setConnectOpen(true)}>
+                <Plug />
+                {t("Connect a system", "System verbinden")}
+              </Button>
             )}
-          </p>
+          </div>
         )}
-        <div className="mt-3 divide-y divide-border/60 rounded-md border border-border">
+        <div
+          className={cn(
+            "mt-3 divide-y divide-border/60 rounded-md border border-border",
+            allKeys.length === 0 && "hidden",
+          )}
+        >
           {allKeys.map((key) => {
             const integration = integrationByKey.get(key);
             const connection = connectionByName.get(key);
@@ -2038,14 +2052,37 @@ export function AgentConnectionsPanel({
           })}
         </div>
         {mayManage && (
-          <button
-            type="button"
-            onClick={() => setPickerOpen(true)}
-            disabled={addableNames.length === 0}
-            className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-background/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-background/70 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" /> {t("Add tool", "Tool hinzufügen")}
-          </button>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {allKeys.length > 0 && (
+              <Button size="sm" onClick={() => setConnectOpen(true)}>
+                <Plug />
+                {t("Connect a system", "System verbinden")}
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              disabled={addableNames.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-background/70 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" /> {t("Add tool", "Tool hinzufügen")}
+            </button>
+          </div>
+        )}
+        {mayManage && (
+          <SystemConnectDialog
+            open={connectOpen}
+            onOpenChange={setConnectOpen}
+            context={{ agentId: agent.id, departmentId: agent.departmentId ?? undefined }}
+            defaultScope="agent"
+            inUse={(entry) => isOn(entry.toolKey)}
+            // Turning the tool on for this agent is its own step (R16): if
+            // it fails, the login and binding stay and a second pick retries.
+            onConnected={(result) => persist(result.toolKey, true)}
+            onPickConnected={(entry) => {
+              if (!isOn(entry.toolKey)) persist(entry.toolKey, true);
+            }}
+          />
         )}
         {pickerOpen && (
           <AddToolPicker

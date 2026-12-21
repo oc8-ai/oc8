@@ -3757,6 +3757,9 @@ export interface DiscoveredCapa {
   installedVersion?: string | null;
   databaseId?: string | null;
   installationStatus?: string | null;
+  // Who installed or enabled it as a side effect of "System verbinden"
+  // (display name), or null when an administrator did it here.
+  installedOnConnectBy?: string | null;
   // Why installationStatus === "disabled", or null otherwise. "plugin update
   // pending consent" (a Capa's own two-step Update flow) is a normal,
   // temporary state right after clicking Update -- see isArchivedInstall.

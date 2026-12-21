@@ -2150,6 +2150,9 @@ msgstr ""
 msgid "Connect a provider"
 msgstr ""
 
+msgid "Connect a system"
+msgstr ""
+
 msgid "Connect admin key for cost validation (optional)"
 msgstr ""
 
@@ -2373,9 +2376,6 @@ msgid "Could not connect {system}"
 msgstr ""
 
 msgid "Could not connect model"
-msgstr ""
-
-msgid "Could not connect tool"
 msgstr ""
 
 msgid "Could not copy."
@@ -4931,6 +4931,9 @@ msgstr ""
 msgid "Loading runs…"
 msgstr ""
 
+msgid "Loading systems …"
+msgstr ""
+
 msgid "Loading the diagram…"
 msgstr ""
 
@@ -5615,9 +5618,6 @@ msgstr ""
 msgid "No connection was created to test."
 msgstr ""
 
-msgid "No connections yet — add one directly for this agent, or grant it to the whole department first."
-msgstr ""
-
 msgid "No connections yet."
 msgstr ""
 
@@ -5649,6 +5649,9 @@ msgid "No department"
 msgstr ""
 
 msgid "No department (strict default)"
+msgstr ""
+
+msgid "No department can get a login for this system."
 msgstr ""
 
 msgid "No department matches."
@@ -6780,6 +6783,9 @@ msgid "pick the department and the handoff type."
 msgstr ""
 
 msgid "pick the department and write a title."
+msgstr ""
+
+msgid "Pick the system to connect. You enter its login next."
 msgstr ""
 
 msgid "Pick what to connect for the organisation."
@@ -8016,6 +8022,9 @@ msgid "Set password"
 msgstr ""
 
 msgid "Set up a new agent together, step by step. Changes nothing until you confirm."
+msgstr ""
+
+msgid "Set up by {name} while connecting"
 msgstr ""
 
 msgid "Set up now →"
@@ -9467,6 +9476,9 @@ msgstr ""
 msgid "There is no preview for this type of file."
 msgstr ""
 
+msgid "There is no system to connect here."
+msgstr ""
+
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
 msgstr ""
 
@@ -9534,6 +9546,9 @@ msgid "This agent cannot use this system."
 msgstr ""
 
 msgid "This agent changed while you were looking at it. Please review it again."
+msgstr ""
+
+msgid "This agent doesn't use a system yet"
 msgstr ""
 
 msgid "This agent has no published versions yet."
@@ -10857,6 +10872,9 @@ msgid "Which accounts should it use?"
 msgstr ""
 
 msgid "Which action?"
+msgstr ""
+
+msgid "Which department?"
 msgstr ""
 
 msgid "Which model should think?"

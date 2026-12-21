@@ -899,6 +899,14 @@ function CapaCard({
           ? resolveTranslation(plugin.summary, plugin.summaryTranslations, lang)
           : t("No description.", "Keine Beschreibung.")}
       </p>
+      {plugin.installedOnConnectBy && (
+        <p className="text-xs text-muted-foreground">
+          {t("Set up by {name} while connecting", "Eingerichtet von {name} beim Verbinden").replace(
+            "{name}",
+            () => plugin.installedOnConnectBy ?? "",
+          )}
+        </p>
+      )}
 
       <div className="mt-auto flex items-center justify-between gap-2 pt-1">
         <ConnectionDot connections={connections} />

@@ -125,6 +125,8 @@ export function OnboardingWizard({
 
       {step === "tool-connect" && (
         <ToolConnectStep
+          agentId={createdAgent?.id}
+          departmentId={createdAgent?.departmentId ?? department?.id}
           onDone={(newConnectionId) => {
             setConnectionId(newConnectionId);
             // A non-MCP setup plugin has no connection for Guardrails to

@@ -1,240 +1,138 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getAvailable, postSetup, testConnection } = vi.hoisted(() => ({
-  getAvailable: vi.fn(),
-  postSetup: vi.fn(),
-  testConnection: vi.fn(),
+const { getSystems, post } = vi.hoisted(() => ({
+  getSystems: vi.fn(),
+  post: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
-  api: {
-    // `getAvailable` still resolves the bare plugin array each test builds;
-    // wrapped here into the `Page[T]` envelope `/capas/available` now returns
-    // (Design System Consistency plan) so every test body stays unchanged.
-    get: (path: string) =>
-      path.startsWith("/capas/available")
-        ? getAvailable().then((items: unknown[]) => ({ items, totalCount: items.length }))
-        : Promise.resolve([]),
-    post: (path: string, body?: unknown) => {
-      if (path.endsWith("/setup")) return postSetup(path, body);
-      if (path.endsWith("/test")) return testConnection(path, body);
-      return Promise.resolve({});
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    fetchSystemIcon: () => Promise.resolve(null),
+    api: {
+      get: (path: string) => (path.startsWith("/systems") ? getSystems(path) : Promise.resolve([])),
+      post: (path: string, body?: unknown) => post(path, body),
     },
-  },
-}));
+  };
+});
 
-// Real `@/lib/hooks` implementations are used as-is (they call the mocked
-// `api` above) -- no need to stub them individually.
 import { ToolConnectStep } from "@/components/onboarding/tool-connect-step";
+import type { SystemEntry } from "@/lib/systems";
 
-function renderWithClient(ui: React.ReactElement) {
-  const qc = new QueryClient();
-  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+function entry(over: Partial<SystemEntry> = {}): SystemEntry {
+  return {
+    name: "odoo_mcp",
+    label: "Odoo",
+    summary: "ERP",
+    summaryTranslations: {},
+    category: "erp",
+    kind: "credential",
+    toolKey: "odoo",
+    credentialType: "odoo_login",
+    credentialFields: [
+      { key: "url", label: "Server URL", kind: "url", required: true },
+      { key: "password", label: "API key", kind: "password", required: true },
+    ],
+    installed: false,
+    enabled: false,
+    capaId: null,
+    connectVia: "window",
+    scopes: { agent: null, department: null, org: null },
+    connectedScope: null,
+    connectedCredentialId: null,
+    ...over,
+  };
+}
+
+function renderStep(props: Partial<React.ComponentProps<typeof ToolConnectStep>> = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const onDone = vi.fn();
+  const onSkip = vi.fn();
+  render(
+    <QueryClientProvider client={qc}>
+      <ToolConnectStep
+        onDone={onDone}
+        onSkip={onSkip}
+        agentId="agent-1"
+        departmentId="dept-1"
+        {...props}
+      />
+    </QueryClientProvider>,
+  );
+  return { onDone, onSkip };
 }
 
 describe("ToolConnectStep", () => {
   beforeEach(() => {
-    getAvailable.mockReset();
-    postSetup.mockReset();
-    testConnection.mockReset();
+    getSystems.mockReset();
+    post.mockReset();
   });
 
-  it("calls onSkip when there is nothing to connect", async () => {
-    getAvailable.mockResolvedValue([]);
-    const onDone = vi.fn();
-    const onSkip = vi.fn();
+  it("connects through the system dialog and hands on the connection id", async () => {
+    getSystems.mockResolvedValue([entry()]);
+    post.mockImplementation((path: string) => {
+      if (path === "/systems/check")
+        return Promise.resolve({ ok: true, reason: null, detail: null, label: "anna" });
+      if (path === "/systems/connect")
+        return Promise.resolve({
+          toolKey: "odoo",
+          connectionId: "conn-1",
+          credential: {},
+          check: { ok: true, reason: null, detail: null, label: "anna" },
+          installedNow: true,
+          scope: "agent",
+        });
+      return Promise.resolve({});
+    });
+    const { onDone, onSkip } = renderStep();
 
-    renderWithClient(<ToolConnectStep onDone={onDone} onSkip={onSkip} />);
+    await waitFor(() =>
+      expect(getSystems).toHaveBeenCalledWith("/systems?agentId=agent-1&departmentId=dept-1"),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Odoo/ }));
+    expect(await screen.findByRole("heading", { name: "Connect Odoo" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Server URL", { exact: false }), {
+      target: { value: "https://odoo.acme.test" },
+    });
+    fireEvent.change(screen.getByLabelText("API key", { exact: false }), {
+      target: { value: "s3cret" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await screen.findByText("Connected as anna");
+    expect(screen.getByRole("radio", { name: "Only this agent" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("conn-1"));
+    expect(post).toHaveBeenCalledWith("/systems/connect", {
+      capa: "odoo_mcp",
+      fieldValues: { url: "https://odoo.acme.test", password: "s3cret" },
+      scope: "agent",
+      agentId: "agent-1",
+      departmentId: "dept-1",
+    });
+    const paths = post.mock.calls.map(([p]) => p as string);
+    expect(paths.some((p) => p.startsWith("/capas"))).toBe(false);
+    expect(paths.some((p) => p.endsWith("/test"))).toBe(false);
+    expect(onSkip).not.toHaveBeenCalled();
+  });
+
+  it("calls onSkip when no system can be connected here", async () => {
+    getSystems.mockResolvedValue([
+      entry({ name: "google_workspace", label: "Google", connectVia: "oauth" }),
+      entry({ name: "shopware", label: "Shopware", connectVia: "admin" }),
+    ]);
+    const { onDone, onSkip } = renderStep();
 
     await waitFor(() => expect(onSkip).toHaveBeenCalled());
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it("connects an already-enabled plugin and surfaces the resulting connectionId via onDone", async () => {
-    getAvailable.mockResolvedValue([
-      {
-        pluginId: "odoo-crm",
-        name: "Odoo CRM",
-        version: "1.0.0",
-        type: "connector",
-        trust: "verified",
-        summary: "",
-        valid: true,
-        installed: true,
-        installedVersion: "1.0.0",
-        databaseId: "db-1",
-        installationStatus: "enabled",
-        permissions: [],
-        capabilities: [],
-        surfaces: [],
-        setup: {
-          title: "Connect Odoo",
-          description: "",
-          submit_label: "Connect",
-          fields: [
-            {
-              key: "url",
-              label: "Server URL",
-              kind: "url",
-              required: true,
-              default: "",
-              placeholder: "",
-            },
-          ],
-          mcp: { transport: "stdio" },
-        },
-      },
-    ]);
-    postSetup.mockResolvedValue({ connectionId: "conn-1" });
-    testConnection.mockResolvedValue({ connected: true, health: {} });
-
-    const onDone = vi.fn();
-    const onSkip = vi.fn();
-
-    renderWithClient(<ToolConnectStep onDone={onDone} onSkip={onSkip} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /odoo crm/i }));
-
-    await screen.findByText("Connect Odoo");
-    fireEvent.change(screen.getByLabelText("Server URL"), {
-      target: { value: "https://example.com" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    await waitFor(() =>
-      expect(postSetup).toHaveBeenCalledWith("/capas/db-1/setup", {
-        values: { url: "https://example.com" },
-      }),
-    );
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith("conn-1"));
-    expect(onSkip).not.toHaveBeenCalled();
-  });
-
-  const singlePlugin = (overrides: Partial<Record<string, unknown>> = {}) => [
-    {
-      pluginId: "odoo-crm",
-      name: "Odoo CRM",
-      version: "1.0.0",
-      type: "connector",
-      trust: "verified",
-      summary: "",
-      valid: true,
-      installed: true,
-      installedVersion: "1.0.0",
-      databaseId: "db-1",
-      installationStatus: "enabled",
-      permissions: [],
-      capabilities: [],
-      surfaces: [],
-      setup: {
-        title: "Connect Odoo",
-        description: "",
-        submit_label: "Connect",
-        fields: [
-          {
-            key: "url",
-            label: "Server URL",
-            kind: "url",
-            required: true,
-            default: "",
-            placeholder: "",
-          },
-        ],
-        mcp: { transport: "stdio" },
-      },
-      ...overrides,
-    },
-  ];
-
-  it("blocks submission and skips the network call when a required field is empty", async () => {
-    getAvailable.mockResolvedValue(singlePlugin());
-
-    const onDone = vi.fn();
-    const onSkip = vi.fn();
-
-    renderWithClient(<ToolConnectStep onDone={onDone} onSkip={onSkip} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /odoo crm/i }));
-    await screen.findByText("Connect Odoo");
-
-    // Leave "Server URL" empty and submit directly.
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    // Give any accidental async work a tick to run, then assert it didn't.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(postSetup).not.toHaveBeenCalled();
-    expect(onDone).not.toHaveBeenCalled();
-  });
-
-  it("disables the submit button while the setup request is pending", async () => {
-    getAvailable.mockResolvedValue(singlePlugin());
-    let resolvePost: (value: { connectionId: string | null }) => void = () => {};
-    postSetup.mockReturnValue(
-      new Promise((resolve) => {
-        resolvePost = resolve;
-      }),
-    );
-    testConnection.mockResolvedValue({ connected: true, health: {} });
-
-    const onDone = vi.fn();
-    const onSkip = vi.fn();
-
-    renderWithClient(<ToolConnectStep onDone={onDone} onSkip={onSkip} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /odoo crm/i }));
-    await screen.findByText("Connect Odoo");
-    fireEvent.change(screen.getByLabelText("Server URL"), {
-      target: { value: "https://example.com" },
-    });
-
-    const submitButton = screen.getByRole("button", { name: "Connect" });
-    fireEvent.click(submitButton);
-
-    await waitFor(() => expect(submitButton).toBeDisabled());
-
-    resolvePost({ connectionId: "conn-2" });
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith("conn-2"));
-  });
-
-  it("calls onDone with null for a non-MCP setup plugin instead of dead-ending", async () => {
-    getAvailable.mockResolvedValue(
-      singlePlugin({
-        setup: {
-          title: "Connect Odoo",
-          description: "",
-          submit_label: "Connect",
-          fields: [
-            {
-              key: "url",
-              label: "Server URL",
-              kind: "url",
-              required: true,
-              default: "",
-              placeholder: "",
-            },
-          ],
-          // No `mcp` field: this plugin's setup produces no MCP connection.
-        },
-      }),
-    );
-    postSetup.mockResolvedValue({ connectionId: null });
-
-    const onDone = vi.fn();
-    const onSkip = vi.fn();
-
-    renderWithClient(<ToolConnectStep onDone={onDone} onSkip={onSkip} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /odoo crm/i }));
-    await screen.findByText("Connect Odoo");
-    fireEvent.change(screen.getByLabelText("Server URL"), {
-      target: { value: "https://example.com" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    await waitFor(() => expect(postSetup).toHaveBeenCalled());
-    expect(testConnection).not.toHaveBeenCalled();
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith(null));
+  it("calls onSkip when the catalogue is empty", async () => {
+    getSystems.mockResolvedValue([]);
+    const { onSkip } = renderStep();
+    await waitFor(() => expect(onSkip).toHaveBeenCalled());
   });
 });

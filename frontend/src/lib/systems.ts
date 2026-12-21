@@ -7,6 +7,7 @@ import {
   type UseMutationResult,
   type UseQueryResult,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -106,6 +107,30 @@ export function useSystems(ctx: SystemContext, enabled = true): UseQueryResult<S
     queryKey: systemKeys.list(ctx),
     queryFn: () => api.get<SystemEntry[]>(`/systems${contextQuery(ctx)}`),
     enabled,
+  });
+}
+
+/** The catalogue as each of `departmentIds` sees it: which department may
+ *  get a login where (its `department` scope's refusal is per department). */
+export function useSystemsByDepartment(
+  departmentIds: readonly string[],
+  enabled = true,
+): { data: Record<string, SystemEntry[]>; isLoading: boolean } {
+  return useQueries({
+    queries: departmentIds.map((departmentId) => ({
+      queryKey: systemKeys.list({ departmentId }),
+      queryFn: () => api.get<SystemEntry[]>(`/systems${contextQuery({ departmentId })}`),
+      enabled,
+    })),
+    combine: (results) => ({
+      data: Object.fromEntries(
+        departmentIds.flatMap((id, i) => {
+          const data = results[i]?.data;
+          return Array.isArray(data) ? [[id, data] as const] : [];
+        }),
+      ),
+      isLoading: results.some((r) => r.isLoading),
+    }),
   });
 }
 
