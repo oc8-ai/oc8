@@ -63,7 +63,7 @@
 name = "email"
 category = "communication"
 label = "Email"
-version = "1.5.2"
+version = "1.5.3"
 type = "tool_pack"
 trust = "first_party"
 summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP, or JMAP: read, search, send, reply and react to new mail, and use a calendar and contacts over JMAP or CalDAV/CardDAV"

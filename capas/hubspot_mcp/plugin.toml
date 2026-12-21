@@ -23,7 +23,7 @@
 name = "hubspot_mcp"
 category = "crm"
 label = "HubSpot"
-version = "1.2.0"
+version = "1.2.1"
 type = "tool_pack"
 # first_party: the manifest, the seams and the right classification are
 # ours. The bridge itself is HubSpot's own official, actively maintained npm

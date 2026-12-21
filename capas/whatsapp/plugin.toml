@@ -31,7 +31,7 @@
 name = "whatsapp"
 category = "communication"
 label = "WhatsApp"
-version = "1.0.0"
+version = "1.0.1"
 type = "tool_pack"
 trust = "first_party"
 summary = "Answer your customers on WhatsApp: start on a new message, reply with text and files, send approved templates and fetch what customers send"
