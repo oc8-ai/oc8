@@ -132,7 +132,7 @@ def fingerprint(**parts: Any) -> str:
 
 
 #: Idle warm sessions, per connection and per fingerprint. Per process, like
-#: `mcp_pool._LIVE`: a session belongs to the process holding its pipe. No
+#: `mcp_pool._LANES`: a session belongs to the process holding its pipe. No
 #: lock: nothing below awaits while it reads or changes this.
 _IDLE: dict[tuple[uuid.UUID, str], list[Held]] = {}
 
@@ -172,15 +172,21 @@ async def _take_idle(connection_id: uuid.UUID, fp: str) -> Held | None:
     return found
 
 
-async def _alive(held: Held) -> bool:
-    ping = getattr(held.session, "ping", None)
+async def answers_ping(session: Any, owner: asyncio.Task[None]) -> bool:
+    """Whether an idle session still answers, within `PING_TIMEOUT`. A
+    session without `ping` counts as alive while its owner task runs."""
+    ping = getattr(session, "ping", None)
     if ping is None:
-        return not held.owner.done()
+        return not owner.done()
     try:
         await asyncio.wait_for(ping(), timeout=PING_TIMEOUT)
     except Exception:
         return False
-    return not held.owner.done()
+    return not owner.done()
+
+
+async def _alive(held: Held) -> bool:
+    return await answers_ping(held.session, held.owner)
 
 
 async def borrow(connection_id: uuid.UUID, fp: str, factory: Factory) -> Held:
