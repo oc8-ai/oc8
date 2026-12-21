@@ -2,7 +2,10 @@
 design): make it available, create and test the login, share it at the
 chosen scope and bind the agent.
 
-Used by `POST /systems/connect` and by a hire that connects systems. Every
+Used by `POST /systems/connect` and by a hire that connects systems. The
+steps write their own audit events, so every path records the same ones:
+`capa.installed_on_connect` or `capa.enabled_on_connect` when a connect made
+the system available, and `system.connected` for every login. Every
 step flushes and never commits: the caller commits once, and any refusal or a
 failed final test rolls everything back -- the install included. Only an
 enable's in-process registration outlives a rollback, so a caller that fails
@@ -26,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.audit import append_event
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.scope import HumanActor
 from oc8.capas.discovery import DiscoveredPlugin
@@ -226,6 +230,26 @@ async def prepare_system(
     if first_connect:
         installation.installed_on_connect_by = actor.member.id
         await db.flush()
+        # Installing or enabling grants the manifest's permissions
+        # tenant-wide: an admin sees who did it, whichever path connected.
+        await append_event(
+            db,
+            tenant_id=tenant_id,
+            actor_type="operator",
+            actor_id=actor.member.id,
+            category="admin",
+            action="capa.installed_on_connect" if installed_now else "capa.enabled_on_connect",
+            resource={
+                "kind": "capa",
+                "id": str(row.id),
+                "name": row.name,
+                "version": version.semver,
+                "installed_now": installed_now,
+                "enabled_now": True,
+                "granted_permissions": list(installation.granted_permissions),
+            },
+            principal=actor.principal,
+        )
     return PreparedSystem(
         integration=integration,
         capa=row,
@@ -244,12 +268,14 @@ async def create_system_login(
     item: SystemConnectItem,
     department: m.Department | None,
     share: bool = True,
+    agent: m.Agent | None = None,
 ) -> CreatedLogin:
     """Create the login, test it on the server (`SystemTestFailed` when the
     test fails), run the capa's setup on its first connect, and -- with
     `share` -- share the login at the item's scope: for the department, for
     every department, or (scope `agent`) for nobody yet: `bind_system_login`
-    grants it to the agent."""
+    grants it to the agent. Records `system.connected`, naming `agent` when
+    the login is made for one that exists already."""
     from oc8.api.v1.capas import PluginSetupRequest, _login_connection, apply_plugin_setup
     from oc8.api.v1.connections import check_result, free_credential_name
 
@@ -319,6 +345,25 @@ async def create_system_login(
             db, name=integration.tool_key, department_id=None, connected_only=False
         )
         connection_id = conn.id if conn is not None else None
+    await append_event(
+        db,
+        tenant_id=tenant_id,
+        actor_type="operator",
+        actor_id=actor.member.id,
+        category="connection",
+        action="system.connected",
+        resource={
+            "kind": "capa",
+            "capa": prepared.capa.name,
+            "credential_id": str(cred.id),
+            "scope": item.scope,
+            "agent_id": str(agent.id) if agent is not None else None,
+            "department_id": str(department.id) if department is not None else None,
+            "installed_now": prepared.installed_now,
+            "setup_ran": setup_ran,
+        },
+        principal=actor.principal,
+    )
     return CreatedLogin(
         credential=cred,
         connection_id=connection_id,

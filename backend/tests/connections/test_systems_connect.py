@@ -16,6 +16,8 @@ from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.authz.permissions import SEAT_VIEWER
+from oc8.capas.discovery import find_plugin
+from oc8.capas.service import install_with_dependencies
 from oc8.credentials.enablement import grant_to_agent
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, credential_row, headers, install, member
@@ -130,6 +132,55 @@ async def test_admin_connects_odoo_org_wide_in_one_call(
     assert event is not None and event.category == "connection"
     assert event.resource["credential_id"] == str(cred.id)
     assert event.resource["installed_now"] is True and event.resource["setup_ran"] is True
+
+
+async def test_a_connect_that_only_enables_is_audited_for_admins(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    """A capa installed but not enabled is enabled by the connect, which grants
+    its permissions tenant-wide: the admin log says who did it."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    found = find_plugin("odoo_mcp")
+    assert found is not None
+    async with app_session(tenant) as db:
+        await install_with_dependencies(db, tenant_id=tenant, found=found, origin="local")
+    # Installed, not enabled.
+    assert [i.status for i in await _rows(app_session, tenant, m.CapaInstallation)] in (
+        [],
+        ["installed"],
+    )
+    async with api() as c:
+        r = await _connect(c, admin, scope="org")
+    assert r.status_code == 201, r.text
+    assert r.json()["installedNow"] is False
+    actions = await _actions(app_session, tenant)
+    assert "capa.enabled_on_connect" in actions and "system.connected" in actions
+    assert "capa.installed_on_connect" not in actions
+    (admin_member,) = await _rows(app_session, tenant, m.OrgMember)
+    async with app_session(tenant) as db:
+        event = await db.scalar(
+            select(m.AuditEvent).where(m.AuditEvent.action == "capa.enabled_on_connect")
+        )
+    assert event is not None and event.category == "admin"
+    assert event.actor_id == admin_member.id
+    assert event.resource["name"] == "odoo_mcp"
+    assert event.resource["installed_now"] is False and event.resource["enabled_now"] is True
+    assert "mcp:connect" in event.resource["granted_permissions"]
+
+
+async def test_a_connect_to_an_enabled_system_writes_no_capa_event(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        await install(c, admin, "odoo_mcp")
+        r = await _connect(c, admin, scope="org")
+    assert r.status_code == 201, r.text
+    actions = await _actions(app_session, tenant)
+    assert actions.count("system.connected") == 1
+    assert not [a for a in actions if a.endswith("_on_connect")]
 
 
 async def test_manager_connects_for_one_agent(

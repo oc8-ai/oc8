@@ -24,7 +24,6 @@ from oc8.api.v1.agent_tool_access import authorized_agent
 from oc8.api.v1.capas import _ICON_CONTENT_TYPES, _read_plugin_icon
 from oc8.api.v1.connections import check_result, credential_dtos
 from oc8.api.v1.credentials import translate_field
-from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import CONNECTION_OWN
@@ -265,9 +264,10 @@ async def connect_system(
     """Connect a system in one transaction: install and enable it when oc8
     ships it and it is missing, set it up on its first connect, create the
     login at the chosen scope, test it on the server, share it, bind the
-    agent and audit. A refusal or a failed test (422 `connection_test_failed`
-    with the check) leaves nothing behind. Who may do it is decided by the
-    scope alone (`allowed_scopes`), never by `plugin:manage`."""
+    agent and audit (the steps write the events). A refusal or a failed
+    test (422 `connection_test_failed` with the check) leaves nothing behind.
+    Who may do it is decided by the scope alone (`allowed_scopes`), never by
+    `plugin:manage`."""
     actor = await system_actor(db, principal)
     agent = await authorized_agent(request, db, actor, body.agent_id) if body.agent_id else None
     department: m.Department | None = None
@@ -286,48 +286,14 @@ async def connect_system(
         prepared = await prepare_system(
             request, db, actor, capa=body.capa, scope=body.scope, department=department
         )
-        login = await create_system_login(db, actor, prepared, item=body, department=department)
+        login = await create_system_login(
+            db, actor, prepared, item=body, department=department, agent=agent
+        )
         if agent is not None:
             await bind_system_login(
                 request, db, actor, prepared, login, agent=agent, scope=body.scope
             )
         cred = login.credential
-        await append_event(
-            db,
-            tenant_id=principal.tenant_id,
-            actor_type="operator",
-            actor_id=actor.member.id,
-            category="connection",
-            action="system.connected",
-            resource={
-                "kind": "capa",
-                "capa": prepared.capa.name,
-                "credential_id": str(cred.id),
-                "scope": body.scope,
-                "agent_id": str(agent.id) if agent is not None else None,
-                "department_id": str(department.id) if department is not None else None,
-                "installed_now": prepared.installed_now,
-                "setup_ran": login.setup_ran,
-            },
-            principal=principal,
-        )
-        if prepared.installed_now:
-            await append_event(
-                db,
-                tenant_id=principal.tenant_id,
-                actor_type="operator",
-                actor_id=actor.member.id,
-                category="admin",
-                action="capa.installed_on_connect",
-                resource={
-                    "kind": "capa",
-                    "id": str(prepared.capa.id),
-                    "name": prepared.capa.name,
-                    "version": prepared.version.semver,
-                    "granted_permissions": list(prepared.installation.granted_permissions),
-                },
-                principal=principal,
-            )
         # Before the commit: the tenant binding is transaction-local.
         integration = prepared.integration
         assert integration.credential_type is not None

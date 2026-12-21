@@ -580,7 +580,9 @@ async def create_agent(
                 request, db, actor, capa=item.capa, scope=item.scope, department=dept
             )
             prepared.append(ready)
-            login = await create_system_login(db, actor, ready, item=item, department=dept)
+            login = await create_system_login(
+                db, actor, ready, item=item, department=dept, agent=agent
+            )
             await bind_system_login(request, db, actor, ready, login, agent=agent, scope=item.scope)
 
         # Publish v1 in the same transaction as the create -- after runtime

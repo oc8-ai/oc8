@@ -161,6 +161,36 @@ async def test_scratch_hire_connects_a_new_system(
     assert system_validator, "the login was tested on the server"
 
 
+async def test_a_hire_that_installs_a_system_is_audited(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    """The hire writes the same events as `POST /systems/connect`, once."""
+    tenant = uuid.uuid4()
+    dept, manager = await _manager(app_session, tenant)
+    async with api() as c:
+        r = await _hire(c, manager, dept, connect=[_odoo("agent")])
+    assert r.status_code == 201, r.text
+    agent_id = r.json()["id"]
+    (cred,) = await _rows(app_session, tenant, m.Credential)
+    events = await _rows(app_session, tenant, m.AuditEvent)
+    by_action: dict[str, list[Any]] = {}
+    for event in events:
+        by_action.setdefault(event.action, []).append(event)
+    ben = next(
+        r.id for r in await _rows(app_session, tenant, m.OrgMember) if r.subject.startswith("ben")
+    )
+    (installed,) = by_action["capa.installed_on_connect"]
+    assert installed.category == "admin" and installed.actor_id == ben
+    assert installed.resource["name"] == "odoo_mcp"
+    assert installed.resource["installed_now"] is True
+    (connected,) = by_action["system.connected"]
+    assert connected.category == "connection" and connected.actor_id == ben
+    assert connected.resource["credential_id"] == str(cred.id)
+    assert connected.resource["agent_id"] == agent_id
+    assert connected.resource["scope"] == "agent"
+    assert "s3cret" not in str(connected.resource)
+
+
 async def test_a_failed_test_hires_nobody(
     app_session: AppSessionFactory,
     system_validator: list[dict[str, str]],
@@ -299,6 +329,10 @@ async def test_template_hire_connects_its_system(
     assert effective.json()["credentialId"] == str(cred.id)
     slack = [c for c in await _rows(app_session, tenant, m.Capa) if c.name == "slack"]
     assert len(slack) == 1
+    connected = [
+        e for e in await _rows(app_session, tenant, m.AuditEvent) if e.action == "system.connected"
+    ]
+    assert [e.resource["credential_id"] for e in connected] == [str(cred.id)]
 
 
 async def test_a_failed_template_hire_leaves_nothing(
