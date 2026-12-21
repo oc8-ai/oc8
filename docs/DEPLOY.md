@@ -1159,6 +1159,13 @@ connections themselves.
     preinstalled bridge without asking PyPI. Before, each spawn resolved the
     unpinned package (0.4 s with a warm cache, 2 to 4 s after a container
     recreate). Outside the image, the first spawn fetches 0.9.0 once.
+    Its dependencies are frozen at build time to what PyPI had on
+    2026-12-21 (`ODOO_MCP_DEPS_AS_OF` in Dockerfile.backend), and the `uv`
+    image is pinned to 0.5.31.
+  - `/opt/uv-tools` belongs to root. If the backend and worker run as
+    another user (a `securityContext.runAsUser`, a rootless runtime with a
+    remapped uid), that user needs read and execute access to
+    `/opt/uv-tools`. Without it the Odoo bridge cannot start.
   - **Refresh the capas tree** and click **Update** on Odoo under Capas.
     The update moves every Odoo connection that is still on the launch an
     earlier version shipped to the pinned one. A launch you set by hand is
@@ -1167,9 +1174,20 @@ connections themselves.
     together on the pool, whatever the model config's `parallel_tool_calls`
     says. That flag still controls whether the model is asked to batch.
     No shipped or UI-created model config set it, so until now every
-    batch of reads ran one after another on a single session. Expect more
+    batch of reads ran one after another on a single session. The same
+    happened on every consolidated tenant: its runs have no primary
+    connection and reach each system through `tool_routes`, and the
+    prefetch never looked there. It now resolves the batch's system from
+    the first call's route, stops at the first call routed to another
+    system, and prefetches nothing when the routed connection is gone. Expect more
     sessions per login (up to `OC8_MCP_SESSIONS_PER_LOGIN`) and more calls in
     flight, both bounded by the adaptive limit (start 2).
+    A prefetched read starts when the batch starts. If a revocation lands
+    while the batch runs (a frame tightened, the agent moved, a connection
+    disabled), a read that is already queued on the pool can still reach
+    the far system. Its result is still decided again at its turn and
+    denied, and any file it fetched is deleted. Reads behind a write are
+    never prefetched.
   The Helm chart goes to 0.31.0 (values unchanged), `appVersion` 0.82.0.
 - **Upgrading to 0.81.0:** faster MCP tool calls. **No migration**. Six
   optional settings, see *MCP sessions*: `OC8_MCP_SESSIONS_PER_LOGIN` (5),
