@@ -89,6 +89,7 @@ import {
   useResetAgentToolAccess,
   useSetAgentToolAccess,
   useIntegrations,
+  loginForAnotherAgent,
 } from "@/lib/connections";
 import { AgentBoardsSection } from "@/components/boards/agent-boards-section";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
@@ -1959,6 +1960,7 @@ export function AgentConnectionsPanel({
                   }}
                   departmentId={agent.departmentId ?? ""}
                   personal={inMyPersonal}
+                  agentId={agent.id}
                   value={fixed?.credentialId ?? fixed?.oauthConnectionId ?? pickedCredentialId}
                   fallback={
                     fixed?.targetLabel
@@ -1992,7 +1994,16 @@ export function AgentConnectionsPanel({
                           "Could not link this credential",
                           "Anmeldedaten konnten nicht verknüpft werden",
                         ),
-                        { description: err instanceof Error ? err.message : String(err) },
+                        {
+                          description: loginForAnotherAgent(err)
+                            ? t(
+                                "This login belongs to another agent alone. Connect a new one for this agent.",
+                                "Dieser Zugang gehört allein einem anderen Agenten. Verbinde einen neuen für diesen Agenten.",
+                              )
+                            : err instanceof Error
+                              ? err.message
+                              : String(err),
+                        },
                       );
                     }
                   }}

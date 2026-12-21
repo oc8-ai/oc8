@@ -4218,6 +4218,8 @@ export interface CredentialDTO {
   /** The departments this login is enabled for, or all of them. */
   departmentIds?: string[];
   allDepartments?: boolean;
+  /** The agents it is granted to alone ("only this agent"). */
+  agentIds?: string[];
   /** Required field keys without a value. */
   incomplete?: string[];
   /** Departments enabled for (or wired to) it and agents that chose it. */

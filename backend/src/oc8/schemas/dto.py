@@ -2489,6 +2489,9 @@ class CredentialDTO(CamelModel):
     #: The departments this login is enabled for, or all of them.
     department_ids: list[str] = []
     all_departments: bool = False
+    #: The agents it is granted to alone ("only this agent"): offered to
+    #: no other agent while it is enabled for no department.
+    agent_ids: list[str] = []
     #: Required field keys without a value.
     incomplete: list[str] = []
     used_by: ConnectionUsedByDTO = ConnectionUsedByDTO()

@@ -296,6 +296,30 @@ describe("NewAgentDialog: systems in the hire", () => {
     expect(await screen.findByRole("heading", { name: "Connect Odoo" })).toBeInTheDocument();
   });
 
+  it("does not reuse another agent's own login on a second hire", async () => {
+    // Agent 1 was hired with Odoo "only for this agent": its login is the
+    // organisation's, granted to agent 1 alone and enabled for no department.
+    g.systems = [odoo({ installed: true, enabled: true, capaId: "capa-odoo" })];
+    g.connections = [odooConnection];
+    g.credentials = [
+      {
+        id: "agent-1-odoo",
+        name: "Odoo",
+        credentialType: "odoo_login",
+        departmentIds: [],
+        allDepartments: false,
+        agentIds: ["agent-1"],
+      },
+    ];
+    renderAtTools();
+    const tile = await odooTile();
+    expect(tile).toHaveTextContent("Connect new");
+    fireEvent.click(tile);
+    // The window connects a new login instead; agent 1's is offered nowhere.
+    expect(await screen.findByRole("heading", { name: "Connect Odoo" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /Login for/i })).toBeNull();
+  });
+
   it("reuses an existing personal login in a personal department without the window", async () => {
     g.mine = {
       enabled: true,

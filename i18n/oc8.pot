@@ -9800,6 +9800,9 @@ msgstr ""
 msgid "This log's tamper-proof seal is missing or does not match."
 msgstr ""
 
+msgid "This login belongs to another agent alone. Connect a new one for this agent."
+msgstr ""
+
 msgid "This member"
 msgstr ""
 

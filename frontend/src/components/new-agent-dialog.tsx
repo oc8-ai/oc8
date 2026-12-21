@@ -90,7 +90,7 @@ import {
 import { useSetAgentNarrowing } from "@/lib/hooks-agent-detail";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
-import { connectionKeys } from "@/lib/connections";
+import { connectionKeys, loginForAnotherAgent } from "@/lib/connections";
 import {
   type PendingSystemConnect,
   type SystemEntry,
@@ -748,14 +748,19 @@ export function NewAgentDialog({
           ),
           {
             description: `${toolKey}: ${
-              refused && !own
+              loginForAnotherAgent(err)
                 ? t(
-                    "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login.",
-                    "Dieser Organisationszugang ist für diese Abteilung nicht freigegeben. Eine Administratorin oder ein Administrator kann ihn unter Verbindungen freigeben; bis dahin nutzt der Agent den Zugang der Abteilung.",
+                    "This login belongs to another agent alone. Connect a new one for this agent.",
+                    "Dieser Zugang gehört allein einem anderen Agenten. Verbinde einen neuen für diesen Agenten.",
                   )
-                : err instanceof Error
-                  ? err.message
-                  : String(err)
+                : refused && !own
+                  ? t(
+                      "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login.",
+                      "Dieser Organisationszugang ist für diese Abteilung nicht freigegeben. Eine Administratorin oder ein Administrator kann ihn unter Verbindungen freigeben; bis dahin nutzt der Agent den Zugang der Abteilung.",
+                    )
+                  : err instanceof Error
+                    ? err.message
+                    : String(err)
             }`,
           },
         );

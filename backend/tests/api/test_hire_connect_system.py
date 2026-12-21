@@ -532,3 +532,38 @@ async def test_a_system_the_template_does_not_offer_is_refused_up_front(
     assert await _rows(app_session, tenant, m.Agent) == []
     assert "odoo_mcp" not in {c.name for c in await _rows(app_session, tenant, m.Capa)}
     assert system_validator == []
+
+
+async def test_another_agents_own_login_is_bound_to_nobody_else(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    """A login connected "only for this agent" is listed with its agent and is
+    bound to no other agent -- by an administrator neither."""
+    tenant = uuid.uuid4()
+    dept, manager = await _manager(app_session, tenant)
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        first = await _hire(c, manager, dept, connect=[_odoo("agent")])
+        assert first.status_code == 201, first.text
+        second = await _hire(c, manager, dept)
+        assert second.status_code == 201, second.text
+        listed = await c.get("/api/v1/credentials", headers=admin)
+        (cred,) = await _rows(app_session, tenant, m.Credential)
+        refused = await c.put(
+            f"/api/v1/agents/{second.json()['id']}/tool-access/odoo",
+            headers=admin,
+            json={"mode": "fixed", "credentialId": str(cred.id)},
+        )
+        own = await c.put(
+            f"/api/v1/agents/{first.json()['id']}/tool-access/odoo",
+            headers=admin,
+            json={"mode": "fixed", "credentialId": str(cred.id)},
+        )
+    assert listed.status_code == 200, listed.text
+    (row,) = listed.json()
+    assert row["agentIds"] == [first.json()["id"]] and row["departmentIds"] == []
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == {"code": "login_for_another_agent"}
+    assert own.status_code == 200, own.text
+    bound = {r.agent_id for r in await _rows(app_session, tenant, m.AgentToolAccess)}
+    assert bound == {uuid.UUID(first.json()["id"])}

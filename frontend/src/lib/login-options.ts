@@ -44,11 +44,23 @@ export function enabledFor(cred: CredentialDTO, departmentId: string): boolean {
   return !!cred.allDepartments || (cred.departmentIds ?? []).includes(departmentId);
 }
 
+/** Whether an organisation login is another agent's alone: granted to
+ *  agents ("only this agent"), not to `agentId`, and enabled for no
+ *  department. Nobody binds it to a different agent, an administrator neither. */
+export function forAnotherAgent(cred: CredentialDTO, agentId?: string): boolean {
+  const agents = cred.agentIds ?? [];
+  if (agents.length === 0 || cred.allDepartments) return false;
+  if (agentId && agents.includes(agentId)) return false;
+  return (cred.departmentIds ?? []).length === 0;
+}
+
 /** The logins a hire into `departmentId` may use for `service`, from the
  *  person's own logins (`mine`) and the organisation's (`org`, null when the
  *  person may not see them): the person's own first. An organisation login
  *  must be enabled for the department -- in a personal department always,
- *  elsewhere unless an administrator (who may bind any) is hiring. */
+ *  elsewhere unless an administrator (who may bind any) is hiring -- or be
+ *  granted to `agentId`, the agent being edited (none in a hire). Another
+ *  agent's own login is never offered. */
 export function loginOptionsFrom(
   service: LoginService,
   {
@@ -58,6 +70,7 @@ export function loginOptionsFrom(
     personal,
     organisationOnly = false,
     isAdmin,
+    agentId,
   }: {
     mine: Connection[] | undefined;
     org: CredentialDTO[] | null | undefined;
@@ -65,6 +78,7 @@ export function loginOptionsFrom(
     personal: boolean;
     organisationOnly?: boolean;
     isAdmin: boolean;
+    agentId?: string;
   },
 ): LoginOption[] {
   const own = (!organisationOnly && Array.isArray(mine) ? mine : [])
@@ -73,7 +87,13 @@ export function loginOptionsFrom(
   const orgWanted = service.kind !== "oauth" && !!service.credentialType;
   const shared = (orgWanted && Array.isArray(org) ? org : [])
     .filter((c) => c.credentialType === undefined || c.credentialType === service.credentialType)
-    .filter((c) => (personal || !isAdmin ? enabledFor(c, departmentId) : true))
+    .filter((c) => !forAnotherAgent(c, agentId))
+    .filter(
+      (c) =>
+        (isAdmin && !personal) ||
+        enabledFor(c, departmentId) ||
+        (!!agentId && (c.agentIds ?? []).includes(agentId)),
+    )
     .map((c) => ({ id: c.id, label: c.name, owner: "organisation" as const }));
   return [...own, ...shared];
 }
@@ -86,12 +106,16 @@ export function useLoginOptions(
     departmentId,
     personal,
     organisationOnly = false,
+    agentId,
   }: {
     departmentId: string;
     personal: boolean;
     /** Leave the person's own logins out: a hire that binds only what the
      *  organisation set up for the department. */
     organisationOnly?: boolean;
+    /** The agent whose login is chosen, once it exists: its own logins
+     *  ("only this agent") are offered too. */
+    agentId?: string;
   },
 ): LoginOption[] {
   const may = useMay();
@@ -108,8 +132,9 @@ export function useLoginOptions(
         personal,
         organisationOnly,
         isAdmin,
+        agentId,
       }),
-    [mine, org, orgWanted, service, personal, organisationOnly, isAdmin, departmentId],
+    [mine, org, orgWanted, service, personal, organisationOnly, isAdmin, departmentId, agentId],
   );
 }
 
