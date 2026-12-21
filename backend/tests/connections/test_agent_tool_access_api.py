@@ -580,3 +580,44 @@ async def test_the_default_shown_is_the_departments_app_only_setup_when_it_has_o
         "default",
         "organisation",
     )
+
+
+async def test_a_hire_binds_a_department_login_without_the_integration_right(
+    app_session: AppSessionFactory,
+) -> None:
+    """The hire wizard binds a picked organisation login through this route:
+    whoever may change the agent may bind a login its department offers.
+    `POST /mcp/logins` (what the wizard used) wants integration:manage on
+    top, so a department manager's hire lost its login."""
+    from oc8.credentials.enablement import set_departments
+
+    agent = await _make_agent(app_session)
+    tenant = agent.tenant_id
+    await member(app_session, tenant, "ben@acme.test", name="Ben")
+    offered = await credential_row(app_session, tenant, owner=None, name="Odoo sales")
+    async with app_session(tenant) as db:
+        cred = await db.get(m.Credential, offered)
+        assert cred is not None and agent.department_id is not None
+        await set_departments(db, cred, department_ids={agent.department_id}, all_departments=False)
+    ben = headers(tenant, "ben@acme.test", MANAGER)
+    async with api() as c:
+        await install(c, headers(tenant, "root@acme.test", ADMIN), "odoo_mcp")
+        old_way = await c.post(
+            "/api/v1/mcp/logins",
+            json={
+                "name": "odoo",
+                "credentialType": "odoo_login",
+                "credentialId": str(offered),
+                "scopes": [],
+                "agentId": str(agent.id),
+            },
+            headers=ben,
+        )
+        assert old_way.status_code == 403
+        bound = await c.put(
+            f"/api/v1/agents/{agent.id}/tool-access/odoo",
+            json={"mode": "fixed", "credentialId": str(offered)},
+            headers=ben,
+        )
+    assert bound.status_code == 200, bound.text
+    assert (bound.json()["mode"], bound.json()["credentialId"]) == ("fixed", str(offered))

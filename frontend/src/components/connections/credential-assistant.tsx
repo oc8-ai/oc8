@@ -1,11 +1,14 @@
 import { LoginFieldInput } from "@/components/connections/login-field-input";
+import { Loader2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
+  type Connection,
   type CredentialCheck,
   type Integration,
   type Owner,
   incompleteFields,
+  secretRequired,
   useCheckCredential,
   useCreateCredentialConnection,
   useStoredLoginValues,
@@ -35,7 +38,8 @@ type AssistantProps = {
   integration: Integration;
   owner: Owner;
   editCredentialId?: string;
-  onDone: () => void;
+  /** Saved; a new login is handed over, so the caller can choose it. */
+  onDone: (created?: Connection) => void;
 };
 
 /** Editing waits for the login's stored values, so the form never starts
@@ -108,11 +112,38 @@ function CredentialForm({
     setResult(null);
   };
 
+  // Editing with a secret left empty checks with the stored one -- which the
+  // server only sends where the login already goes: a changed value needs
+  // the secret typed again.
+  const secretAgain =
+    !!stored &&
+    fields.some((f) => f.kind === "password" && !(values[f.key] ?? "").trim()) &&
+    fields.some(
+      (f) => f.kind !== "password" && (values[f.key] ?? "").trim() !== (stored[f.key] ?? "").trim(),
+    );
+  // Checked only what could be saved: an address without https:// fails the
+  // check as "unreachable" while saving refuses it outright.
+  const checkable = emptyRequired.length === 0 && noScheme.length === 0 && !secretAgain;
+  const secretAgainText = t(
+    "Enter the password again to check the changed values.",
+    "Gib das Passwort erneut ein, um die geänderten Werte zu prüfen.",
+  );
+
   const runCheck = async () => {
+    if (!checkable) return;
     try {
-      setResult(await check.mutateAsync({ integration: integration.name, fieldValues: values }));
+      const outcome = await check.mutateAsync({
+        integration: integration.name,
+        fieldValues: values,
+        // Editing: a secret left empty is checked with the stored one.
+        ...(editCredentialId ? { credentialId: editCredentialId } : {}),
+      });
+      setResult(outcome);
+      // Seen even below a long form, as the list's "Test" shows it.
+      if (outcome.ok) toast.success(checkOkText(outcome, t));
+      else toast.error(checkErrorText(outcome, t));
     } catch (err) {
-      toast.error(saveErrorText(err, t, "check"));
+      toast.error(secretRequired(err) ? secretAgainText : saveErrorText(err, t, "check"));
     }
   };
 
@@ -120,16 +151,17 @@ function CredentialForm({
     if (emptyRequired.length > 0 || noScheme.length > 0) return;
     setRefused([]);
     try {
+      let created: Connection | undefined;
       if (editCredentialId) await update.mutateAsync({ id: editCredentialId, fieldValues: values });
       else
-        await create.mutateAsync({
+        created = await create.mutateAsync({
           integration: integration.name,
           owner,
           fieldValues: values,
           ...(name.trim() ? { name: name.trim() } : {}),
         });
       toast.success(t(`${integration.label} saved.`, `${integration.label} gespeichert.`));
-      onDone();
+      onDone(created);
     } catch (err) {
       const missing = incompleteFields(err);
       if (missing) {
@@ -221,6 +253,7 @@ function CredentialForm({
           {noSchemeText(t, loginFieldLabel(field, lang))}
         </p>
       ))}
+      {secretAgain && <p className="text-sm text-muted-foreground">{secretAgainText}</p>}
       {refused.length > 0 && (
         <p role="alert" className="text-sm text-amber-600 dark:text-amber-400">
           {incompleteText(t, integration.label, refused.map(labelOf))}
@@ -237,8 +270,15 @@ function CredentialForm({
             {t("Fields marked * are required.", "Mit * markierte Felder sind Pflicht.")}
           </span>
         )}
-        <button type="button" onClick={runCheck} disabled={busy} className={SECONDARY}>
-          {t("Check connection", "Verbindung prüfen")}
+        <button
+          type="button"
+          onClick={runCheck}
+          disabled={busy || !checkable}
+          aria-busy={check.isPending || undefined}
+          className={`${SECONDARY} gap-2`}
+        >
+          {check.isPending && <Loader2 className="size-4 animate-spin" aria-hidden />}
+          {check.isPending ? t("Checking…", "Prüfe …") : t("Check connection", "Verbindung prüfen")}
         </button>
         <button
           type="submit"

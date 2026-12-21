@@ -1871,6 +1871,9 @@ msgstr ""
 msgid "Checking your approvals …"
 msgstr ""
 
+msgid "Checking…"
+msgstr ""
+
 msgid "choice"
 msgstr ""
 
@@ -3657,6 +3660,9 @@ msgid "Enter room"
 msgstr ""
 
 msgid "Enter the 6-digit code"
+msgstr ""
+
+msgid "Enter the password again to check the changed values."
 msgstr ""
 
 msgid "Enter the path below the base URL, starting with /."
@@ -6204,6 +6210,9 @@ msgid "Only .csv and .xlsx files are supported."
 msgstr ""
 
 msgid "only a for-each stage's instruction can read the current item ({{item}})."
+msgstr ""
+
+msgid "Only an administrator can connect a new organisation login. Ask one to connect it and enable it for this department."
 msgstr ""
 
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
@@ -9077,6 +9086,9 @@ msgstr ""
 msgid "The finished run's result arrives as {{event.…}}."
 msgstr ""
 
+msgid "The first test of this login failed. You can still choose it; check its values under Connections."
+msgstr ""
+
 msgid "The flow"
 msgstr ""
 
@@ -9714,6 +9726,9 @@ msgid "this month"
 msgstr ""
 
 msgid "This month"
+msgstr ""
+
+msgid "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login."
 msgstr ""
 
 msgid "This Oscar draft is for another flow, so it was not opened."

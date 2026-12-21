@@ -858,6 +858,9 @@ class SetCredentialDepartmentsRequest(CamelModel):
 class CheckConnectionCredentialRequest(CamelModel):
     integration: str
     field_values: dict[str, Any]
+    #: The stored login these values edit: a field left out, or a secret
+    #: left blank, is checked with its stored value.
+    credential_id: uuid.UUID | None = None
 
 
 class DevicePollRequest(CamelModel):

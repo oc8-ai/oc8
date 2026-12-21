@@ -46,6 +46,7 @@ const departmentToolsMock = vi.fn().mockReturnValue({
 });
 
 vi.mock("@/lib/hooks", () => ({
+  useKnownAssistant: () => ({ data: undefined }),
   useMyPersonalDepartment: () => ({ data: undefined }),
   useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),

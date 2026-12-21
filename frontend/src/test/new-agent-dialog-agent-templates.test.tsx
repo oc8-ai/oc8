@@ -96,6 +96,7 @@ const IVY_PREVIEW = {
 };
 
 vi.mock("@/lib/hooks", () => ({
+  useKnownAssistant: () => ({ data: undefined }),
   useModels: () => ({
     data: [
       { id: "m1", name: "GPT", provider: "OpenAI" },
