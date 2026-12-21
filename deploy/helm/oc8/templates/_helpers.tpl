@@ -128,6 +128,31 @@ app.kubernetes.io/component: {{ .component }}
 - name: OC8_DECISION_PUSH_BUDGET_S
   value: {{ $decision.pushBudgetSeconds | quote }}
 {{- end }}
+{{- $mcp := .Values.oc8.mcp | default dict }}
+{{- if $mcp.sessionsPerLogin }}
+- name: OC8_MCP_SESSIONS_PER_LOGIN
+  value: {{ $mcp.sessionsPerLogin | quote }}
+{{- end }}
+{{- if $mcp.sessionIdleSeconds }}
+- name: OC8_MCP_SESSION_IDLE_S
+  value: {{ $mcp.sessionIdleSeconds | quote }}
+{{- end }}
+{{- if $mcp.sessionsMax }}
+- name: OC8_MCP_SESSIONS_MAX
+  value: {{ $mcp.sessionsMax | quote }}
+{{- end }}
+{{- if $mcp.sessionsPerTenant }}
+- name: OC8_MCP_SESSIONS_PER_TENANT
+  value: {{ $mcp.sessionsPerTenant | quote }}
+{{- end }}
+{{- if $mcp.limitInitial }}
+- name: OC8_MCP_LIMIT_INITIAL
+  value: {{ $mcp.limitInitial | quote }}
+{{- end }}
+{{- if $mcp.limitMax }}
+- name: OC8_MCP_LIMIT_MAX
+  value: {{ $mcp.limitMax | quote }}
+{{- end }}
 - name: OC8_DATABASE_URL
   value: {{ printf "postgresql+asyncpg://oc8_app:oc8@%s:5432/oc8" (include "oc8.postgresHost" .) | quote }}
 - name: OC8_MIGRATION_URL

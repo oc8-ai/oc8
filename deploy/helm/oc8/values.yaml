@@ -68,6 +68,22 @@ oc8:
     maxConcurrency: ~
     pollBudgetSeconds: ~
     pushBudgetSeconds: ~
+  # MCP sessions kept open between tool calls, per backend process
+  # (docs/DEPLOY.md, "MCP sessions"). Sessions per (connection, person,
+  # department, right) (OC8_MCP_SESSIONS_PER_LOGIN), seconds an unused one
+  # stays open (OC8_MCP_SESSION_IDLE_S), sessions in all
+  # (OC8_MCP_SESSIONS_MAX) and per organisation (OC8_MCP_SESSIONS_PER_TENANT),
+  # and the adaptive calls-in-flight limit per key family: its start and its
+  # ceiling (OC8_MCP_LIMIT_INITIAL, OC8_MCP_LIMIT_MAX). Every stdio bridge
+  # session is one process: size sessionsMax to the container's memory.
+  # Unset (~) keeps the backend defaults: 5, 300, 64, = sessionsMax, 2, 16.
+  mcp:
+    sessionsPerLogin: ~
+    sessionIdleSeconds: ~
+    sessionsMax: ~
+    sessionsPerTenant: ~
+    limitInitial: ~
+    limitMax: ~
   pythonPath: /app/capas/cli_harness
 
   # Model provider keys (optional — can also configure in the UI).
