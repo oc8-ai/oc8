@@ -150,12 +150,14 @@ async def tool_names(db: AsyncSession, *, department_id: uuid.UUID | None) -> li
 
 
 async def unconsolidated_connection(
-    db: AsyncSession, *, department_id: uuid.UUID | None
+    db: AsyncSession, *, department_id: uuid.UUID | None, fresh: bool = False
 ) -> m.McpConnection | None:
     """The oldest connected row a department still owns (no login pin): the
     run's primary connection for a department set up before consolidation,
     or a custom server bound to it. None once its tools are shared rows --
-    those reach a run through the policy (`runtime_env.integration_connections`)."""
+    those reach a run through the policy (`runtime_env.integration_connections`).
+
+    `fresh`: the row as stored now, even when the session loaded it before."""
     if department_id is None:
         return None
     row: m.McpConnection | None = await db.scalar(
@@ -167,6 +169,7 @@ async def unconsolidated_connection(
         )
         .order_by(m.McpConnection.created_at, m.McpConnection.id)
         .limit(1)
+        .execution_options(populate_existing=fresh)
     )
     return row
 
@@ -192,25 +195,32 @@ def _is_tool_row(row: m.McpConnection, *, tenant_id: uuid.UUID, name: str | None
     )
 
 
-async def connection_for_context(db: AsyncSession, raw_id: object) -> m.McpConnection | None:
+async def connection_for_context(
+    db: AsyncSession, raw_id: object, *, fresh: bool = False
+) -> m.McpConnection | None:
     """The row a run's `context` names (`mcp_connection_id`, an entry of
     `mcp_connection_ids`), following consolidation: a retired row leads to the
     tool row that replaced it (same tenant, same tool name), and a row already
     removed to the tool row it was folded into -- only when that is the tool's
     one row (the oldest shared row of its name), so a marker on any other row
-    redirects nothing. None when the id names nothing (or is unreadable)."""
+    redirects nothing. None when the id names nothing (or is unreadable).
+
+    `fresh`: the rows as stored now, even when the session loaded them
+    before (`db.get` otherwise answers from the identity map)."""
     try:
         conn_id = raw_id if isinstance(raw_id, uuid.UUID) else uuid.UUID(str(raw_id))
     except ValueError:
         return None
-    row = await db.get(m.McpConnection, conn_id)
+    row = await db.get(m.McpConnection, conn_id, populate_existing=fresh)
     if row is not None:
         cfg = row.config if isinstance(row.config, dict) else {}
         successor_id = cfg.get(RETIRED_KEY)
         if not successor_id:
             return row
         try:
-            successor = await db.get(m.McpConnection, uuid.UUID(str(successor_id)))
+            successor = await db.get(
+                m.McpConnection, uuid.UUID(str(successor_id)), populate_existing=fresh
+            )
         except ValueError:
             return None
         if successor is None or not _is_tool_row(successor, tenant_id=row.tenant_id, name=row.name):
@@ -222,6 +232,7 @@ async def connection_for_context(db: AsyncSession, raw_id: object) -> m.McpConne
                 select(m.McpConnection)
                 .where(m.McpConnection.config.contains({FOLDED_KEY: [str(conn_id)]}))
                 .limit(2)
+                .execution_options(populate_existing=fresh)
             )
         ).scalars()
     )

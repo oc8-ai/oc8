@@ -26,7 +26,7 @@ import posixpath
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -186,7 +186,7 @@ from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
-from oc8.edition.tools import edition_offer, registered_edition_tool
+from oc8.edition.tools import EditionOffer, edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
 from oc8.guardrails.card_rule import card_guardrail
@@ -477,6 +477,45 @@ async def _load(
 
         conn = await unconsolidated_connection(db, department_id=dept.id)
     return agent, dept, conn, cfg
+
+
+async def _live_state(
+    db: DbSession, run: m.AgentRun
+) -> tuple[m.Agent, m.Department | None, m.McpConnection | None]:
+    """What the gates judge one /tool(s) call by, read afresh for every call:
+    the agent, its department (and so the frame, the tenant's ceiling) and
+    the bound connection.
+
+    Read past the session's identity map (`populate_existing`), so a
+    ceiling tightened, an agent moved or a connection changed by another
+    request between two calls of one batch bites on the next call. Without
+    it the batch read the rows as its first call had loaded them. The pinned
+    configuration is not re-resolved here: what it resolves to is immutable
+    (`_load`), so the batch resolves it once (`_tools_batch`)."""
+    row = (
+        await db.execute(
+            select(m.Agent, m.Department)
+            .outerjoin(m.Department, m.Department.id == m.Agent.department_id)
+            .where(m.Agent.id == run.agent_id)
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    agent, dept = row
+    from oc8.connections.tool_connection import (
+        connection_for_context,
+        unconsolidated_connection,
+    )
+
+    conn = None
+    mcp_id = run.context.get("mcp_connection_id")
+    if mcp_id:
+        conn = await connection_for_context(db, mcp_id, fresh=True)
+    elif dept is not None:
+        # The executor's own fallback, as in `_load`.
+        conn = await unconsolidated_connection(db, department_id=dept.id, fresh=True)
+    return agent, dept, conn
 
 
 def _mcp_params(conn: m.McpConnection) -> dict[str, Any]:
@@ -3255,6 +3294,145 @@ class ToolsResult(BaseModel):
     results: list[ToolResult]
 
 
+def _department_key(agent: m.Agent, dept: m.Department | None) -> tuple[Any, ...]:
+    """What a batch memo built under a department depends on: the department,
+    its frame as it is now, and the agent's own threshold. A tightened frame
+    or a moved agent is a new key, so the memo is built again."""
+    return (
+        dept.id if dept is not None else None,
+        json.dumps(dept.frame if dept is not None else {}, sort_keys=True, default=str),
+        guardrail_runtime.threshold_of(agent.presentation),
+    )
+
+
+@dataclass
+class _ToolsBatch:
+    """What one /tools request (or /tool) builds once and its calls share:
+    the run's pinned configuration and the memos of what cannot change a
+    gate verdict while their key stays the same.
+
+    Never memoised: the agent, its department and frame, the bound
+    connection (`_live_state`), the access decision (`run_mcp_env`), the
+    usage limit, approvals and every check a call runs itself. Each memo is
+    keyed on the live inputs it depends on, so a change between two calls
+    of the batch rebuilds it."""
+
+    pinned: Mapping[str, Any]
+    assigned_skills: list[LoadedSkill]
+    #: The department the skills were loaded for: assignments reach an agent
+    #: through its department too.
+    skills_department: uuid.UUID | None
+    _editions: dict[tuple[Any, ...], EditionOffer] = field(default_factory=dict)
+    _guardrails: dict[tuple[Any, ...], GuardrailContext] = field(default_factory=dict)
+    _connections: dict[tuple[Any, ...], list[m.McpConnection]] = field(default_factory=dict)
+    #: The run's tools listed again, once a batch (`_relist_file_arguments`):
+    #: their file arguments and the systems the listing covered.
+    _relisted: tuple[dict[str, Any], list[str]] | None = None
+
+    async def skills(self, db: DbSession, agent: m.Agent) -> list[LoadedSkill]:
+        """The agent's assigned skills, loaded again only when the agent moved
+        to another department during the batch."""
+        if agent.department_id != self.skills_department:
+            self.assigned_skills = await load_assigned_skills(
+                db, agent=agent, tenant_id=agent.tenant_id, pinned=self.pinned
+            )
+            self.skills_department = agent.department_id
+        return self.assigned_skills
+
+    async def edition(self, run: m.AgentRun, skills: Sequence[LoadedSkill]) -> EditionOffer:
+        """`edition_offer` for the run as it is now: its door, the names its
+        own tools hold and its chat mode are the key."""
+        door = chat_door(run.source, run.context)
+        taken = frozenset(_taken_tool_names(dict(run.context), skills))
+        mode = mode_from_context(run.context)
+        key = (door, taken, mode.key if mode is not None else None)
+        found = self._editions.get(key)
+        if found is None:
+            found = await edition_offer(run.tenant_id, door=door, taken=taken, chat_mode=mode)
+            self._editions[key] = found
+        return found
+
+    async def guardrails(
+        self, db: DbSession, agent: m.Agent, dept: m.Department | None
+    ) -> GuardrailContext:
+        """The agent's guardrail context under the frame as it is now."""
+        key = _department_key(agent, dept)
+        found = self._guardrails.get(key)
+        if found is None:
+            found = await _guardrails(db, agent=agent, pinned=self.pinned, dept=dept)
+            self._guardrails[key] = found
+        return found
+
+    async def connections(
+        self, db: DbSession, run: m.AgentRun, dept: m.Department | None
+    ) -> list[m.McpConnection]:
+        """Every system the run may reach (`mcp_gateway._connections`), by the
+        department and the connections the run's context pins."""
+        from oc8.api.mcp_gateway import _connections
+
+        key = (
+            dept.id if dept is not None else None,
+            json.dumps(run.context.get("mcp_connection_ids"), default=str),
+            str(run.context.get("mcp_connection_id")),
+        )
+        found = self._connections.get(key)
+        if found is None:
+            found = await _connections(db, run, dept)
+            self._connections[key] = found
+        return found
+
+    async def relisted(
+        self,
+        db: DbSession,
+        *,
+        run: m.AgentRun,
+        dept: m.Department | None,
+        conn: m.McpConnection,
+    ) -> tuple[dict[str, Any], list[str]] | None:
+        """Where the run's tools take a file, listed again at most once a
+        batch; None when `conn` was not covered by that listing."""
+        if self._relisted is None:
+            self._relisted = await _relist_file_arguments(
+                db, run=run, dept=dept, pinned=self.pinned
+            )
+        return _covering(self._relisted, conn)
+
+
+async def _tools_batch(db: DbSession, run: m.AgentRun, agent: m.Agent) -> _ToolsBatch:
+    """The batch context of one /tools (or /tool) request, built once after
+    the token, run and tenant checks."""
+    pinned = await resolve_version(db, run, agent)
+    skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
+    return _ToolsBatch(pinned=pinned, assigned_skills=skills, skills_department=agent.department_id)
+
+
+#: The run-context keys a dispatch edits in place, below the top level of its
+#: shallow copy (`ctx = dict(run.context)`): only these need a deep copy in
+#: the snapshot the write-back compares against.
+#:
+#: - "stepTimings": the open step record is the stored one
+#:   (`ctx.setdefault`); `note_tools` and `finish_step` edit it.
+#: - "transcript": the list is copied, but its messages are not; the call's
+#:   own entry in the model's message gets its pinned, stripped arguments.
+#:
+#: Every other key a dispatch changes is assigned a new value at the top
+#: level (`harness` by `HarnessState.store`, which writes a fresh dict from
+#: a state that copied every container it kept).
+_EDITED_IN_PLACE: frozenset[str] = frozenset({"stepTimings", "transcript"})
+
+
+def _context_snapshot(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """What a dispatch started from, for its write-back: a shallow copy, deep
+    only for the keys a dispatch edits in place (`_EDITED_IN_PLACE`).
+    Equivalent to a deep copy of the whole context for the write-back's
+    comparison, without copying a long transcript's siblings."""
+    snapshot = dict(ctx)
+    for key in _EDITED_IN_PLACE:
+        if key in snapshot:
+            snapshot[key] = copy.deepcopy(snapshot[key])
+    return snapshot
+
+
 def _read_parallel_limit() -> int:
     """The hard ceiling on the leading reads one step starts at once:
     `mcp_limit_max`. The pool's adaptive limit per identity is what binds
@@ -3284,7 +3462,7 @@ async def _precompute_leading_reads(
     agent: m.Agent,
     dept: m.Department | None,
     conn: m.McpConnection | None,
-    pinned: Mapping[str, Any],
+    batch: _ToolsBatch,
     db: DbSession,
     calls: list[ToolBody],
 ) -> dict[str, _PrefetchedRead]:
@@ -3307,6 +3485,7 @@ async def _precompute_leading_reads(
         # A rehearsal runs a call only once the rehearsal module allowed it,
         # which happens per call in `_dispatch_one_tool`.
         return {}
+    pinned = batch.pinned
     pinned_model_id = pinned_model_config_id(pinned)
     model_config = await db.get(m.ModelConfig, pinned_model_id) if pinned_model_id else None
     caps = resolve_caps(model_config.params if model_config is not None else None)
@@ -3320,16 +3499,14 @@ async def _precompute_leading_reads(
     guardrail_attribute_specs = _manifest_guardrail_attributes(conn)
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
-    assigned_skills = await load_assigned_skills(
-        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
-    )
+    assigned_skills = await batch.skills(db, agent)
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     ctx = run.context if isinstance(run.context, dict) else {}
     active_ids = {str(s) for s in ctx.get("active_skill_ids", [])}
     active_skills = [s for s in assigned_skills if str(s.skill_version_id) in active_ids]
     schemas = ctx.get("tool_schemas", [])
-    guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
-    batch: list[tuple[ToolBody, dict[str, Any]]] = []
+    guardrails = await batch.guardrails(db, agent, dept)
+    leading: list[tuple[ToolBody, dict[str, Any]]] = []
     for call in calls:
         if call.local_result is not None:
             break
@@ -3410,13 +3587,13 @@ async def _precompute_leading_reads(
             # Counted at dispatch, one call at a time: a prefetched call would
             # run before its count.
             break
-        batch.append((call, stripped))
-    if len(batch) < 2:
+        leading.append((call, stripped))
+    if len(leading) < 2:
         return {}
 
     access_started = time.perf_counter()
     try:
-        tools = ",".join(sorted({call.name for call, _ in batch}))
+        tools = ",".join(sorted({call.name for call, _ in leading}))
         # The live context: a call to action this clears stays cleared.
         launch = await _mcp_env(conn, db, run, tool=tools, ctx=ctx)
     except ConnectionRequired:
@@ -3457,7 +3634,7 @@ async def _precompute_leading_reads(
             duration_ms = int((dt.datetime.now(dt.UTC) - started).total_seconds() * 1000)
             return call.id, _PrefetchedRead(text, error, duration_ms, kept, timing, access_ms)
 
-    rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in batch))
+    rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in leading))
     return dict(rows)
 
 
@@ -3475,13 +3652,13 @@ async def tool(
     run = await _isolated_run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
-    agent, dept, conn, pinned = await _load(db, run)
+    agent, dept, conn = await _live_state(db, run)
     return await _dispatch_one_tool(
         run=run,
         agent=agent,
         dept=dept,
         conn=conn,
-        pinned=pinned,
+        batch=await _tools_batch(db, run, agent),
         body=body,
         db=db,
         principal=principal,
@@ -3504,14 +3681,16 @@ async def tools(
         return ToolsResult(results=[])
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
-    agent, dept, conn, pinned = await _load(db, run)
+    agent, dept, conn = await _live_state(db, run)
+    # Built once: what cannot change a gate verdict while its key holds.
+    batch = await _tools_batch(db, run, agent)
     # Files named by name pinned before the leading reads run; a call whose
     # name names no file is left as it is and refused by its own dispatch.
     for call in body.calls:
         call.arguments, _ = await _pin_call_files(run, run.context, call.name, call.arguments)
     try:
         prepared = await _precompute_leading_reads(
-            run=run, agent=agent, dept=dept, conn=conn, pinned=pinned, db=db, calls=body.calls
+            run=run, agent=agent, dept=dept, conn=conn, batch=batch, db=db, calls=body.calls
         )
     except ElicitationNeeded:
         prepared = {}
@@ -3530,13 +3709,15 @@ async def tools(
             {"tid": str(run.tenant_id)},
         )
         await db.refresh(run)
-        agent, dept, conn, pinned = await _load(db, run)
+        # Live for every call: the frame, the agent's department and the
+        # bound connection a call before may have seen change.
+        agent, dept, conn = await _live_state(db, run)
         result = await _dispatch_one_tool(
             run=run,
             agent=agent,
             dept=dept,
             conn=conn,
-            pinned=pinned,
+            batch=batch,
             body=call,
             db=db,
             principal=principal,
@@ -3802,16 +3983,32 @@ async def _know_file_arguments(
     conn: m.McpConnection,
     ctx: dict[str, Any],
     advertised: str,
+    batch: _ToolsBatch | None = None,
 ) -> None:
     """For a run listed before file references, list where its tools take a
     file again into `ctx` (kept by the caller's write-back), so a file named by
     its name is pinned and checked like any other run's. Left unknown when
-    `conn` cannot be listed: a strict pin then refuses the call."""
+    `conn` cannot be listed: a strict pin then refuses the call.
+
+    `batch`: a /tools batch lists at most once for all its calls."""
     if _call_file_paths(ctx, advertised, conn.name) is not None:
         return
-    relisted = await _relist_file_arguments(db, run=run, dept=dept, pinned=pinned, conn=conn)
+    if batch is not None:
+        relisted = await batch.relisted(db, run=run, dept=dept, conn=conn)
+    else:
+        relisted = _covering(
+            await _relist_file_arguments(db, run=run, dept=dept, pinned=pinned), conn
+        )
     if relisted is not None:
         ctx["tool_file_arguments"], ctx["tool_file_connections"] = relisted
+
+
+def _covering(
+    listed: tuple[dict[str, Any], list[str]], conn: m.McpConnection
+) -> tuple[dict[str, Any], list[str]] | None:
+    """`listed` when it covers `conn`, the called tool's own system; None
+    when `conn` could not be listed this time either."""
+    return listed if conn.name in listed[1] else None
 
 
 async def _relist_file_arguments(
@@ -3820,20 +4017,15 @@ async def _relist_file_arguments(
     run: m.AgentRun,
     dept: m.Department | None,
     pinned: Mapping[str, Any],
-    conn: m.McpConnection,
-) -> tuple[dict[str, Any], list[str]] | None:
+) -> tuple[dict[str, Any], list[str]]:
     """Where the run's tools take a file, and the systems that covers, listed
-    again for a run whose record does not cover `conn`; None when `conn`, the
-    called tool's own system, could not be listed this time either."""
+    again for a run whose record does not cover the called tool's system."""
     from oc8.api.mcp_gateway import _connections, listed_connections
 
     conns = await _connections(db, run, dept)
     prepared = await _prepare_connection_tools(db, run=run, dept=dept, conns=conns, pinned=pinned)
     schemas, routes, _unavailable, _resources, _prompts = await _list_connection_tools(prepared)
-    covered = listed_connections(routes)
-    if conn.name not in covered:
-        return None
-    return _file_arguments_of(schemas), covered
+    return _file_arguments_of(schemas), listed_connections(routes)
 
 
 async def _pin_call_files(
@@ -3874,7 +4066,7 @@ async def _dispatch_one_tool(
     agent: m.Agent,
     dept: m.Department | None,
     conn: m.McpConnection | None,
-    pinned: Mapping[str, Any],
+    batch: _ToolsBatch,
     body: ToolBody,
     db: DbSession,
     principal: CurrentPrincipal,
@@ -3883,13 +4075,15 @@ async def _dispatch_one_tool(
 ) -> ToolResult:
     """Run one tool call of a /tool or /tools request.
 
+    `agent`, `dept` and `conn` are read afresh for this call
+    (`_live_state`); what `batch` holds is built once for the request.
+
     Its clarification call is billed to a person resolved here, per dispatch
     and only when that call runs: most dispatches bill nothing, so a lookup
     for the whole batch up front would cost every batch for the rare one."""
     tc = ToolCall(id=body.id, name=body.name, arguments=body.arguments)
-    from oc8.api.mcp_gateway import _connections
-
-    routed = _routed_connection(await _connections(db, run, dept), dict(run.context), tc.name)
+    pinned = batch.pinned
+    routed = _routed_connection(await batch.connections(db, run, dept), dict(run.context), tc.name)
     #: The model named a connection's tool by a name the route rewrote
     #: (`<connection>.ask_user` -> `ask_user`). It is that connection's tool even when
     #: the real name matches a core one: it is decided by the frame, never by
@@ -3902,18 +4096,12 @@ async def _dispatch_one_tool(
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
 
-    assigned_skills = await load_assigned_skills(
-        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
-    )
+    assigned_skills = await batch.skills(db, agent)
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
-    # Recomputed per call from the run, exactly as the /step that offered the
-    # tools computed it: a call is checked against what this leg offered.
-    edition = await edition_offer(
-        run.tenant_id,
-        door=chat_door(run.source, run.context),
-        taken=_taken_tool_names(dict(run.context), assigned_skills),
-        chat_mode=mode_from_context(run.context),
-    )
+    # Keyed per call on the run as it is now, exactly as the /step that
+    # offered the tools computed it: a call is checked against what this leg
+    # offered.
+    edition = await batch.edition(run, assigned_skills)
     # Never an edition call through a connection's route, and never the core
     # tool (or a skill) of the same name when the route renamed the call.
     is_edition_call = routed is None and edition.claims(tc.name)
@@ -3946,10 +4134,11 @@ async def _dispatch_one_tool(
 
     scopes = _manifest_scopes(conn)
     ctx = dict(run.context)
-    # What this request started from, deep: ctx's lists are edited in place.
-    # The write-back below sends only what the request itself changed, so a
-    # key a tool merges meanwhile (suggestions, parts, ...) survives it.
-    ctx_before = copy.deepcopy(ctx)
+    # What this request started from, deep where ctx is edited in place
+    # (`_EDITED_IN_PLACE`). The write-back below sends only what the request
+    # itself changed, so a key a tool merges meanwhile (suggestions, parts,
+    # ...) survives it.
+    ctx_before = _context_snapshot(ctx)
     harness = Harness.from_run_context(ctx)
     harness.state.step_no = int(ctx.get("steps", 0))
 
@@ -3962,7 +4151,14 @@ async def _dispatch_one_tool(
     # transcript name one file, never "whatever carries this name later".
     if not is_control_call and conn is not None:
         await _know_file_arguments(
-            db, run=run, dept=dept, pinned=pinned, conn=conn, ctx=ctx, advertised=body.name
+            db,
+            run=run,
+            dept=dept,
+            pinned=pinned,
+            conn=conn,
+            ctx=ctx,
+            advertised=body.name,
+            batch=batch,
         )
     pinned_arguments, file_refusal = await _pin_call_files(
         run,
@@ -3974,7 +4170,7 @@ async def _dispatch_one_tool(
     )
     tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
 
-    guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
+    guardrails = await batch.guardrails(db, agent, dept)
     # Tiered as the B gate tiers it, so the rules judge the tier a held
     # call's card stores.
     call_tier = _call_tier(
