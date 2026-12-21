@@ -43,6 +43,7 @@ export function LoginSelect({
   departmentId,
   personal,
   organisationOnly = false,
+  agentId,
   value,
   onChange,
   ariaLabel,
@@ -55,6 +56,8 @@ export function LoginSelect({
   personal: boolean;
   /** Offer the organisation's logins alone, and connect a new one as one. */
   organisationOnly?: boolean;
+  /** The agent whose login this is, once it exists (see `useLoginOptions`). */
+  agentId?: string;
   value: string;
   onChange: (id: string, owner: LoginOwner) => void;
   ariaLabel: string;
@@ -67,7 +70,12 @@ export function LoginSelect({
   onClear?: () => void;
 }) {
   const t = useT();
-  const options = useLoginOptions(service, { departmentId, personal, organisationOnly });
+  const options = useLoginOptions(service, {
+    departmentId,
+    personal,
+    organisationOnly,
+    agentId,
+  });
   const may = useMay();
   const [connecting, setConnecting] = useState(false);
   // The login just connected here: chosen at once, even before the lists

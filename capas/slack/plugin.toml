@@ -31,8 +31,9 @@
 
 [plugin]
 name = "slack"
+category = "communication"
 label = "Slack"
-version = "1.0.1"
+version = "1.0.2"
 type = "tool_pack"
 trust = "first_party"
 summary = "Run an agent as a Slack bot: read channels, answer messages in their thread, share files and react to new messages"

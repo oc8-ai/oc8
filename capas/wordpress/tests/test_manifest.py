@@ -166,7 +166,7 @@ def test_the_core_manifest() -> None:
         "tool_pack",
         "first_party",
     )
-    assert manifest.version == "1.0.0"
+    assert manifest.version == "1.0.1"
     assert set(manifest.permissions) == {"mcp:connect", "secrets:use"}
     assert manifest.capabilities == ["integration:cms"]
     assert (PLUGIN_ROOT / "icon.svg").is_file()

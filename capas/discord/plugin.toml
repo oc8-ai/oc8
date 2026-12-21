@@ -30,8 +30,9 @@
 
 [plugin]
 name = "discord"
+category = "communication"
 label = "Discord"
-version = "1.0.1"
+version = "1.0.2"
 type = "tool_pack"
 trust = "first_party"
 summary = "Run an agent as a Discord bot: read channels, answer messages, send files and react to new messages"

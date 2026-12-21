@@ -1150,7 +1150,7 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.81.0:** faster MCP tool calls. **No migration**. Six
+- **Upgrading to 0.82.0:** faster MCP tool calls. **No migration**. Six
   optional settings, see *MCP sessions*: `OC8_MCP_SESSIONS_PER_LOGIN` (5),
   `OC8_MCP_SESSION_IDLE_S` (300), `OC8_MCP_SESSIONS_MAX` (64),
   `OC8_MCP_SESSIONS_PER_TENANT` (off), `OC8_MCP_LIMIT_INITIAL` (2) and
@@ -1195,8 +1195,8 @@ connections themselves.
   - New metrics: `oc8.tool.call.duration{phase,path}`,
     `oc8.mcp.session.open{transport}`, `oc8.mcp.session.reuse{transport}`,
     `oc8.mcp.limit`, `oc8.mcp.throttled` and `oc8.mcp.retries`.
-  The Helm chart goes to 0.30.0 (new `oc8.mcp.*` values), `appVersion`
-  0.81.0.
+  The Helm chart goes to 0.31.0 (new `oc8.mcp.*` values), `appVersion`
+  0.82.0.
 - **Upgrading to 0.79.1:** fixes only. **No migration**, no new environment
   variables. A flow trigger can now be edited in full (listening agent, login,
   event settings, the filters and condition of a finished-event trigger) through

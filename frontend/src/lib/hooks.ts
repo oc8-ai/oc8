@@ -1832,6 +1832,8 @@ export function useCreateAgent() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: Record<string, unknown>) => api.post<AgentDetail>("/agents", body),
+    // A hire may carry a system's login (`connect`): never keep it cached.
+    gcTime: 0,
     // `keys.agents` alone leaves a newly hired agent invisible on the
     // department detail page's team list until a manual reload: that view
     // reads `useDepartmentAgents` under `["departments", id, "agents"]`, a
@@ -3755,6 +3757,9 @@ export interface DiscoveredCapa {
   installedVersion?: string | null;
   databaseId?: string | null;
   installationStatus?: string | null;
+  // Who installed or enabled it as a side effect of "System verbinden"
+  // (display name), or null when an administrator did it here.
+  installedOnConnectBy?: string | null;
   // Why installationStatus === "disabled", or null otherwise. "plugin update
   // pending consent" (a Capa's own two-step Update flow) is a normal,
   // temporary state right after clicking Update -- see isArchivedInstall.
@@ -4213,6 +4218,8 @@ export interface CredentialDTO {
   /** The departments this login is enabled for, or all of them. */
   departmentIds?: string[];
   allDepartments?: boolean;
+  /** The agents it is granted to alone ("only this agent"). */
+  agentIds?: string[];
   /** Required field keys without a value. */
   incomplete?: string[];
   /** Departments enabled for (or wired to) it and agents that chose it. */

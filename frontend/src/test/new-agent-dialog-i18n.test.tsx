@@ -52,7 +52,7 @@ vi.mock("@/lib/hooks", () => ({
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => connectionsMock(),
@@ -63,7 +63,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateMcpLogin: () => ({ mutateAsync: createLoginMock }),
   useDepartmentTools: () => departmentToolsMock(),
   useDepartments: () => ({ data: { items: departments, totalCount: departments.length } }),
-  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: createTriggerMock }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
 }));
@@ -103,7 +103,7 @@ describe("NewAgentDialog in German", () => {
     expect(screen.getByText("Neuen Agenten einstellen")).toBeInTheDocument();
     expect(screen.getByText(/Schritt 1 von 6/)).toBeInTheDocument();
     expect(screen.getByText("Von Grund auf")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Weiter/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Weiter$/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Abbrechen/ })).toBeInTheDocument();
     for (const english of ["Hire a new agent", "Next", "Cancel"]) {
       expect(screen.queryByText(english)).not.toBeInTheDocument();
@@ -119,12 +119,12 @@ describe("NewAgentDialog in German", () => {
         <NewAgentDialog open onOpenChange={() => {}} />
       </QueryClientProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Weiter/ })); // Start -> Name & Rolle
+    fireEvent.click(screen.getByRole("button", { name: /^Weiter$/ })); // Start -> Name & Rolle
     fireEvent.change(screen.getByPlaceholderText(/Nova, Atlas, Miro/i), {
       target: { value: "Nora" },
     });
     fireEvent.change(screen.getAllByRole("textbox")[1], { target: { value: "Vertrieb" } });
-    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: /Weiter/ }));
+    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: /^Weiter$/ }));
     expect(screen.queryByText(/Guardrail-Beschriftung/)).not.toBeInTheDocument();
     expect(screen.queryByDisplayValue("Freigabe ab 5.000 €")).not.toBeInTheDocument();
   });

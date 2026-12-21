@@ -6,7 +6,7 @@ secret field values are write-only, exactly like /secrets already is.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -18,7 +18,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import MANAGE, SECRET, VIEW, perm
 from oc8.capas.i18n import translations_for
 from oc8.capas.manifest import SetupFieldSpec
-from oc8.credentials.enablement import department_ids_by_credential
+from oc8.credentials.enablement import agent_ids_by_credential, department_ids_by_credential
 from oc8.credentials.registry import (
     CredentialTypeI18n,
     CredentialTypeNotFound,
@@ -51,6 +51,8 @@ class CredentialFacts:
     department_ids: list[uuid.UUID]
     incomplete: list[str]
     used_by: ConnectionUsedByDTO
+    #: The agents it is granted to alone (`credential_agent`).
+    agent_ids: list[uuid.UUID] = field(default_factory=list)
 
 
 async def credential_facts(
@@ -61,6 +63,7 @@ async def credential_facts(
         return {}
     ids = [c.id for c in creds]
     enabled = await department_ids_by_credential(db, ids)
+    granted = await agent_ids_by_credential(db, ids)
     types = {t.name: t for t in await list_credential_types(db, tenant_id=tenant_id)}
     agents: dict[uuid.UUID, set[uuid.UUID]] = {i: set() for i in ids}
     for credential_id, agent_id in await db.execute(
@@ -94,6 +97,7 @@ async def credential_facts(
         departments = list(dict.fromkeys([*enabled[cred.id], *sorted(wired[cred.id])]))
         out[cred.id] = CredentialFacts(
             department_ids=enabled[cred.id],
+            agent_ids=granted[cred.id],
             incomplete=incomplete,
             used_by=ConnectionUsedByDTO(
                 departments=[str(d) for d in departments],
@@ -110,6 +114,7 @@ def _to_dto(cred: m.Credential, facts: CredentialFacts | None = None) -> Credent
         if facts is None
         else {
             "department_ids": [str(d) for d in facts.department_ids],
+            "agent_ids": [str(a) for a in facts.agent_ids],
             "incomplete": facts.incomplete,
             "used_by": facts.used_by,
         }

@@ -70,6 +70,7 @@ from oc8.api.v1 import (
     settings,
     skills_write,
     speech_settings,
+    systems,
     tasks,
     tool_allow_rules,
     totp,
@@ -121,6 +122,7 @@ api_router.include_router(notifications.router, tags=["notifications"])
 api_router.include_router(dashboard.router, tags=["dashboard"])
 api_router.include_router(oauth.router, tags=["oauth"])
 api_router.include_router(connections.router, tags=["connections"])
+api_router.include_router(systems.router, tags=["connections"])
 api_router.include_router(capas.router, tags=["capas"])
 api_router.include_router(roles.router, tags=["roles"])
 api_router.include_router(run.router, tags=["run"])

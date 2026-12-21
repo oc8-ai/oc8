@@ -342,44 +342,57 @@ async def _require_schedule_confirmed(
 
 async def department_targets(db: AsyncSession, agent: m.Agent, tool_key: str) -> list[uuid.UUID]:
     """The accounts the agent's own department already set up for this tool:
-    the organisation logins enabled for it, and -- while unconsolidated --
-    the OAuth connection or pinned login of a row it still owns."""
+    the logins granted to this agent alone (`credential_agent`, listed first),
+    the organisation logins enabled for its department, and -- while
+    unconsolidated -- the OAuth connection or pinned login of a row it still
+    owns. An agent without a department has only its own grants."""
     from oc8.connections.integrations import enabled_tool_pack_connection
     from oc8.credentials.enablement import enabled_credentials
 
     out: list[uuid.UUID] = []
-    if agent.department_id is None:
-        return out
-    owned = (
-        await db.execute(
-            select(m.McpConnection).where(
-                m.McpConnection.name == tool_key,
-                m.McpConnection.department_id == agent.department_id,
-            )
-        )
-    ).scalars()
     integration: Integration | None = None
-    for conn in owned:
-        integration = integration or integration_for_connection(conn)
-        cfg = conn.config if isinstance(conn.config, dict) else {}
-        for raw in (cfg.get("oauth_connection_id"), conn.credential_id):
-            if raw is None:
-                continue
-            try:
-                out.append(raw if isinstance(raw, uuid.UUID) else uuid.UUID(str(raw)))
-            except ValueError:
-                continue
-    if integration is None:
+    if agent.department_id is not None:
+        owned = (
+            await db.execute(
+                select(m.McpConnection).where(
+                    m.McpConnection.name == tool_key,
+                    m.McpConnection.department_id == agent.department_id,
+                )
+            )
+        ).scalars()
+        for conn in owned:
+            integration = integration or integration_for_connection(conn)
+            cfg = conn.config if isinstance(conn.config, dict) else {}
+            for raw in (cfg.get("oauth_connection_id"), conn.credential_id):
+                if raw is None:
+                    continue
+                try:
+                    out.append(raw if isinstance(raw, uuid.UUID) else uuid.UUID(str(raw)))
+                except ValueError:
+                    continue
+    grants = (
+        await db.execute(
+            select(m.Credential.id, m.Credential.credential_type)
+            .join(m.CredentialAgent, m.CredentialAgent.credential_id == m.Credential.id)
+            .where(m.CredentialAgent.agent_id == agent.id)
+            .order_by(m.Credential.created_at, m.Credential.name, m.Credential.id)
+        )
+    ).all()
+    if integration is None and (grants or agent.department_id is not None):
         template = await enabled_tool_pack_connection(db, tool_key)
         integration = template[2] if template is not None else None
-    if integration is not None and integration.credential_type:
+    credential_type = integration.credential_type if integration is not None else None
+    if not credential_type:
+        return out
+    granted = [cred_id for cred_id, kind in grants if kind == credential_type]
+    if agent.department_id is not None:
         out.extend(
             cred.id
             for cred in await enabled_credentials(
-                db, credential_type=integration.credential_type, department_id=agent.department_id
+                db, credential_type=credential_type, department_id=agent.department_id
             )
         )
-    return out
+    return granted + [target for target in out if target not in granted]
 
 
 async def binding_fingerprint(

@@ -72,7 +72,7 @@ def test_the_capa_is_a_first_party_tool_pack_at_one_point_oh() -> None:
     found = {p.plugin_id: p for p in discover_plugins([str(CAPAS_ROOT)])}
     assert found["teams"].valid and found["teams"].type == "tool_pack"
     manifest = _manifest()
-    assert (manifest.name, manifest.version, manifest.trust) == ("teams", "1.0.0", "first_party")
+    assert (manifest.name, manifest.version, manifest.trust) == ("teams", "1.0.1", "first_party")
     assert manifest.entry_points == {"event_sources": "events.source:register"}
 
 
