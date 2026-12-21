@@ -31,7 +31,11 @@ from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.capas.discovery import DiscoveredPlugin, discover_plugins
 from oc8.capas.i18n import translations_for
 from oc8.capas.manifest import CredentialTypeSpec, Manifest, ManifestError, parse_manifest
-from oc8.connections.integrations import Integration, integration_from_manifest
+from oc8.connections.integrations import (
+    Integration,
+    installed_integrations,
+    integration_from_manifest,
+)
 from oc8.connections.systems import (
     allowed_scopes,
     connected_scope,
@@ -193,27 +197,36 @@ async def list_systems(
     return await system_entries(request, db, actor, agent=agent, department=department)
 
 
-async def _connectable(db: AsyncSession, name: str) -> tuple[DiscoveredPlugin, Integration] | None:
-    """The shipped system a name stands for, when the window connects it: a
-    login form, and not disabled or quarantined in this tenant."""
+async def _connectable(
+    db: AsyncSession, name: str
+) -> tuple[DiscoveredPlugin | None, Integration] | None:
+    """The system a name stands for, when the window connects it: a login form,
+    and not disabled or quarantined in this tenant. A shipped system comes with
+    its plugin on disk (it need not be installed); an enabled one an
+    administrator installed that oc8 does not ship comes with `None`, and is
+    checked through the tenant's own registry."""
     plugin = shipped_plugin(name)
-    if plugin is None or plugin.manifest is None:
-        return None
-    try:
-        integration = integration_from_manifest(parse_manifest(plugin.manifest))
-    except ManifestError:
-        return None
-    if integration is None:
-        return None
-    installation_status = await db.scalar(
-        select(m.CapaInstallation.status)
-        .join(m.Capa, m.Capa.id == m.CapaInstallation.capa_id)
-        .where(m.Capa.name == name)
-        .limit(1)
-    )
-    if not window_connects(integration, shipped=True, installation_status=installation_status):
-        return None
-    return plugin, integration
+    if plugin is not None and plugin.manifest is not None:
+        try:
+            integration = integration_from_manifest(parse_manifest(plugin.manifest))
+        except ManifestError:
+            return None
+        if integration is None:
+            return None
+        installation_status = await db.scalar(
+            select(m.CapaInstallation.status)
+            .join(m.Capa, m.Capa.id == m.CapaInstallation.capa_id)
+            .where(m.Capa.name == name)
+            .limit(1)
+        )
+        if not window_connects(integration, shipped=True, installation_status=installation_status):
+            return None
+        return plugin, integration
+    for item in await installed_integrations(db):
+        if item.integration.name == name and item.available:
+            if window_connects(item.integration, shipped=False, installation_status="enabled"):
+                return None, item.integration
+    return None
 
 
 @router.get("/systems/{name}/icon", dependencies=_OWN)

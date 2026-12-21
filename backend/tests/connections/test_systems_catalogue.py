@@ -359,6 +359,34 @@ async def test_check_refuses_a_system_the_window_does_not_connect(
     assert system_validator == []
 
 
+async def test_check_follows_an_enabled_system_oc8_does_not_ship(
+    app_session: AppSessionFactory,
+    system_validator: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        await install(c, admin, "odoo_mcp")
+        monkeypatch.setattr("oc8.api.v1.systems.shipped_plugin", lambda name: None)
+        ok = await c.post(
+            "/api/v1/systems/check", json={"capa": "odoo_mcp", "fieldValues": ODOO}, headers=admin
+        )
+        bad = await c.post(
+            "/api/v1/systems/check",
+            json={"capa": "odoo_mcp", "fieldValues": {**ODOO, "password": "nope"}},
+            headers=admin,
+        )
+        # Neither shipped nor enabled in this tenant: nothing to check.
+        other = headers(uuid.uuid4(), "admin@acme.test", "org_admin")
+        gone = await c.post(
+            "/api/v1/systems/check", json={"capa": "odoo_mcp", "fieldValues": ODOO}, headers=other
+        )
+    assert ok.status_code == 200 and ok.json()["ok"] is True
+    assert bad.json()["ok"] is False and bad.json()["reason"] == "auth"
+    assert gone.status_code == 404
+
+
 async def test_the_manifest_takes_a_category_from_a_fixed_list() -> None:
     base: dict[str, Any] = {"name": "x", "version": "1.0.0", "type": "tool_pack"}
     assert parse_manifest({**base, "category": "erp"}).category == "erp"
