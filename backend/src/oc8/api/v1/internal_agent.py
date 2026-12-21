@@ -1680,6 +1680,13 @@ async def _finish_elicitation(
                         tool=tool,
                         arguments=arguments,
                         files=RunFiles.of(run),
+                        # Only a read is sent again when throttled.
+                        read=mcp_pool.counts_as_read(
+                            account_right=launch.right,
+                            call_right=required_right(tool, _manifest_scopes(conn)),
+                            annotations=notes if isinstance(notes, dict) else None,
+                        ),
+                        system=conn.name,
                         **pool,
                     )
                 await record_for(
@@ -4812,6 +4819,14 @@ async def _dispatch_one_tool(
                             tool=tc.name,
                             arguments=tc.arguments,
                             files=RunFiles.of(run),
+                            # Only a read is sent again when throttled; a
+                            # write never is, not even after a timeout.
+                            read=mcp_pool.counts_as_read(
+                                account_right=launch.right,
+                                call_right=required_right(tc.name, scopes),
+                                annotations=typed_annotations,
+                            ),
+                            system=conn.name,
                             **pool,
                         )
                 except ElicitationNeeded as exc:

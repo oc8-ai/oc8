@@ -527,3 +527,26 @@ async def test_a_held_call_whose_limit_is_full_is_refused_not_parked_by_tool(
     async with app_session(tenant) as db:  # type: ignore[operator]
         held = (await db.execute(select(m.ApprovalRequest))).scalars().all()
     assert held == []
+
+
+@pytest.mark.asyncio
+async def test_only_a_read_may_be_retried_when_throttled(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, tuple[bool, str]] = {}
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        seen[tool] = (kwargs["read"], kwargs["system"])
+        return "ok"
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant)
+
+    await _post_tool(tenant, agent_id, run_id, "search_records", {"model": "crm.lead"})
+    await _post_tool(tenant, agent_id, run_id, "create_record", {"name": "A"}, call_id="c2")
+    assert seen == {
+        "search_records": (True, "odoo"),
+        "create_record": (False, "odoo"),
+    }

@@ -45,8 +45,13 @@ connections, so:
   `mcp_limit_max`, and halves -- at most once a second, never below one --
   when the far system throttles: a 429 or 503, a `Retry-After` (which also
   holds new calls of the family until it passes), a rate-limit message, a
-  timeout, or a call far slower than the family's average. It lives as
-  long as the family has a session;
+  timeout, or a call far slower than the family's average. The sweep
+  forgets it once the family has no session left;
+* **retries of rate-limited reads** -- a read the far system rate-limited
+  is sent again at most twice, after its `Retry-After` or a short backoff. A
+  write never is (the far system may have acted): the model is told it was
+  throttled (`McpThrottled`). A timeout lowers the limit but is never
+  retried, read or write: it already took the whole deadline;
 * **an idle timeout** -- a session nobody used for `mcp_session_idle_s` is
   closed, by the next call of its key or by the sweep;
 * **a cap** -- above `mcp_sessions_max`, the least recently used idle
@@ -70,11 +75,13 @@ import contextvars
 import dataclasses
 import datetime as dt
 import logging
+import math
+import random
 import re
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
@@ -82,9 +89,9 @@ from typing import Any, Literal
 
 from oc8.agent import mcp_warm
 from oc8.agent.http_tools import HttpLogin
-from oc8.agent.mcp_client import HttpToolSession, McpSession, open_tool_session
+from oc8.agent.mcp_client import HttpToolSession, McpSession, McpToolError, open_tool_session
 from oc8.agent.run_files import RunFiles, bind_run_files
-from oc8.observability import record_mcp_limit, record_mcp_throttled
+from oc8.observability import record_mcp_limit, record_mcp_retry, record_mcp_throttled
 
 logger = logging.getLogger(__name__)
 
@@ -269,6 +276,46 @@ def throttle_signal(exc: BaseException) -> Throttle | None:
     return None
 
 
+#: How long a throttled read waits before each retry when the far system
+#: sent no `Retry-After` (with jitter): two retries at most.
+RETRY_BACKOFF_S = (0.5, 1.5)
+
+
+class McpThrottled(McpToolError):
+    """The far system throttled a call oc8 will not send again by itself: a
+    write, or a read already retried twice. A tool error: the session is
+    fine, and the model reads what to do."""
+
+    def __init__(self, system: str, retry_after_s: float | None, detail: str = "") -> None:
+        wait_s = max(1, math.ceil(retry_after_s or RETRY_BACKOFF_S[-1]))
+        who = system or "the far system"
+        message = f"Throttled by {who}: try again later (retry after {wait_s}s)."
+        if detail:
+            message += f" It said: {detail[:300]}"
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+def counts_as_read(
+    *,
+    account_right: str | None,
+    call_right: str | None,
+    annotations: Mapping[str, Any] | None,
+) -> bool:
+    """Whether a call may be retried when throttled: the account it runs
+    under can only read, the connection classifies the tool as a read, or
+    the tool itself declares `readOnlyHint: true`. Everything else is a
+    write, which is never sent twice by oc8."""
+    if account_right == "read" or call_right == "read":
+        return True
+    return isinstance(annotations, Mapping) and annotations.get("readOnlyHint") is True
+
+
+def _backoff_s(attempt: int) -> float:
+    base = RETRY_BACKOFF_S[min(attempt, len(RETRY_BACKOFF_S) - 1)]
+    return base * random.uniform(0.85, 1.15)
+
+
 class AdaptiveLimit:
     """How many calls one key family may have in flight (AIMD).
 
@@ -398,7 +445,11 @@ def _limit_of(key: PoolKey) -> AdaptiveLimit:
     limit = _FAMILIES.get(family)
     if limit is None:
         limits = _limits()
-        limit = AdaptiveLimit(initial=limits.limit_initial, maximum=limits.limit_max)
+        limit = AdaptiveLimit(
+            initial=limits.limit_initial,
+            maximum=limits.limit_max,
+            clock=lambda: _monotonic(),
+        )
         _FAMILIES[family] = limit
     return limit
 
@@ -498,8 +549,13 @@ _CURRENT: dict[tuple[uuid.UUID, SessionIdentity], str] = {}
 #: The adaptive limit of each (connection, identity), for as long as it has
 #: a session: learned across runs, forgotten with its last session.
 _FAMILIES: dict[tuple[uuid.UUID, SessionIdentity], AdaptiveLimit] = {}
-#: How the pool waits (a seam for tests).
+#: How the pool waits, and its clock for limits and Retry-After (seams for
+#: tests).
 _sleep = asyncio.sleep
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 async def _own(
@@ -724,11 +780,6 @@ def _prune(key: PoolKey, lane: _Lane) -> None:
     group = (key.connection_id, key.identity)
     if not any((k.connection_id, k.identity) == group for k in _LANES):
         _CURRENT.pop(group, None)
-        limit = _FAMILIES.get(group)
-        if limit is not None and not limit.blocked_for():
-            # Kept while a Retry-After holds: forgetting it would let the
-            # next call straight through.
-            _FAMILIES.pop(group, None)
 
 
 def _stale(key: PoolKey) -> bool:
@@ -866,7 +917,8 @@ async def _take_slot(key: PoolKey, lane: _Lane) -> bool:
 
 
 def _sweep_detach(stamp: dt.datetime) -> list[tuple[PoolKey, _Live]]:
-    """Take every idle, spent session out of its lane."""
+    """Take every idle, spent session out of its lane, and forget the limit
+    of every family left without a session."""
     limits = _limits()
     _drop_foreign_lanes()
     gone: list[tuple[PoolKey, _Live]] = []
@@ -879,7 +931,18 @@ def _sweep_detach(stamp: dt.datetime) -> list[tuple[PoolKey, _Live]]:
                 kept.append(live)
         lane.sessions = kept
         _prune(key, lane)
+    _forget_families()
     return gone
+
+
+def _forget_families() -> None:
+    """Forget the adaptive limit of each family without a lane. Not sooner:
+    a call that failed and dropped the family's only session must not reset
+    what the failure taught it. Kept while a Retry-After holds."""
+    held = {_family(key) for key in _LANES}
+    for family, limit in list(_FAMILIES.items()):
+        if family not in held and not limit.blocked_for():
+            _FAMILIES.pop(family, None)
 
 
 def _free_session(key: PoolKey, lane: _Lane, stamp: dt.datetime) -> _Live | None:
@@ -1205,6 +1268,8 @@ async def call(
     identity: SessionIdentity,
     timing: CallTiming | None = None,
     concurrent_calls: int = 1,
+    read: bool = False,
+    system: str = "",
 ) -> str:
     """Run one tool call on a session of this connection, identity and
     environment, reusing one where possible.
@@ -1222,6 +1287,11 @@ async def call(
     `reusable=False` opens a session for this call alone and closes it after,
     dropping the pooled sessions of the same key first. `timing`, when given,
     is filled in with where the call's time went.
+
+    `read`: the call only reads (`counts_as_read`). A rate-limited read is
+    sent again at most twice; a rate-limited write raises `McpThrottled`
+    naming `system`. A timed-out call raises as it is and is never sent
+    twice, read or write.
     """
     launch = _launch(
         command,
@@ -1237,18 +1307,42 @@ async def call(
     async def run(session: McpSession | HttpToolSession) -> str:
         return await session.call(tool, arguments)
 
-    with bind_run_files(files):
-        return await _use(
-            connection_id,
-            identity,
-            launch,
-            run,
-            now=now,
-            reusable=reusable,
-            timing=timing,
-            concurrent_calls=concurrent_calls,
-            adaptive=True,
-        )
+    attempt = 0
+    while True:
+        try:
+            with bind_run_files(files):
+                return await _use(
+                    connection_id,
+                    identity,
+                    launch,
+                    run,
+                    now=now,
+                    reusable=reusable,
+                    timing=timing,
+                    concurrent_calls=concurrent_calls,
+                    adaptive=True,
+                )
+        except Exception as exc:
+            signal = throttle_signal(exc)
+            if signal is None:
+                raise
+            if timing is not None:
+                timing.throttled = True
+            if signal.kind == "timeout":
+                # It lowered the limit, and is never sent again: for a write
+                # the far system may have acted, and a read that took the
+                # whole deadline would only take it twice more.
+                raise
+            if not read or attempt >= len(RETRY_BACKOFF_S):
+                # Its own words go to the model, never to a log.
+                raise McpThrottled(system, signal.retry_after_s, str(exc)) from None
+            attempt += 1
+            if timing is not None:
+                timing.retries = attempt
+            record_mcp_retry()
+            if signal.retry_after_s is None:
+                await _sleep(_backoff_s(attempt - 1))
+            # Else the family is held until its Retry-After passed (`_lease`).
 
 
 async def tools(

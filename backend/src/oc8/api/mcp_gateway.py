@@ -934,6 +934,9 @@ async def pool_record_values(
             arguments=read_arguments,
             # No run files: binary content of a read is never kept.
             files=None,
+            # A lookup only reads: retried when throttled.
+            read=True,
+            system=conn.name,
             **pool_launch(conn, launch),
         )
 
@@ -1898,6 +1901,13 @@ async def _call_tool(
                 tool=tc.name,
                 arguments=tc.arguments,
                 files=RunFiles.of(run),
+                # Only a read is sent again when throttled; a write never is.
+                read=mcp_pool.counts_as_read(
+                    account_right=launch.right,
+                    call_right=required_right(tc.name, scopes),
+                    annotations=gate_spec.get("annotations"),
+                ),
+                system=conn.name,
                 **pool,
             )
     except Exception as exc:  # surface to the model, not as a broken server

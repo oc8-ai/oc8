@@ -325,6 +325,9 @@ async def setup_read(
             arguments=dict(arguments),
             # No run files: binary content of a setup read is never kept.
             files=None,
+            # Only reads run here: retried when throttled.
+            read=True,
+            system=conn.name,
             **pool,
         ),
         what=tool,

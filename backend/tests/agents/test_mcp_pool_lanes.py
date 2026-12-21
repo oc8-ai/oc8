@@ -832,3 +832,144 @@ async def test_a_call_records_the_limit_it_started_under() -> None:
     timing = mcp_pool.CallTiming()
     await _call(conn, identity=a, timing=timing)
     assert timing.limit_at_start == 2
+
+
+# ------------------------------------------------------------- retries
+
+
+class _Attempts:
+    """Stands in for a session's `call`: fails with `errors` in turn, then
+    answers. Counts every attempt."""
+
+    def __init__(self, *errors: BaseException) -> None:
+        self.errors = list(errors)
+        self.count = 0
+
+    async def __call__(self, tool: str, arguments: dict[str, Any]) -> str:
+        self.count += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return "ok:again"
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Every wait of the pool, recorded instead of slept: it moves the
+    pool's clock on by as much."""
+    seen: list[float] = []
+    clock = _Clock()
+
+    async def no_sleep(seconds: float) -> None:
+        seen.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(mcp_pool, "_sleep", no_sleep)
+    monkeypatch.setattr(mcp_pool, "_monotonic", clock)
+    return seen
+
+
+async def test_a_throttled_read_is_retried_at_most_twice(waits: list[float]) -> None:
+    from oc8.agent.mcp_client import McpToolError
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    attempts = _Attempts(*(McpToolError("Rate limit exceeded") for _ in range(5)))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    timing = mcp_pool.CallTiming()
+    with pytest.raises(mcp_pool.McpThrottled):
+        await _call(conn, identity=a, read=True, system="Odoo", timing=timing)
+    assert attempts.count == 3, "the first try and two retries"
+    assert timing.retries == 2 and timing.throttled is True
+    assert len(waits) == 2
+    assert 0.4 <= waits[0] <= 0.6 and 1.2 <= waits[1] <= 1.8, waits
+
+    # One that recovers on its first retry answers, and says it was retried.
+    attempts = _Attempts(McpToolError("429 Too Many Requests"))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    timing = mcp_pool.CallTiming()
+    assert await _call(conn, identity=a, read=True, timing=timing) == "ok:again"
+    assert attempts.count == 2
+    assert timing.retries == 1
+
+
+async def test_a_throttled_read_waits_for_retry_after_before_its_retry(
+    waits: list[float],
+) -> None:
+    from oc8.agent.http_tools import HttpToolError
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    attempts = _Attempts(HttpToolError("http", "429: busy", status=429, retry_after="4"))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    assert await _call(conn, identity=a, read=True) == "ok:again"
+    assert waits == [4.0], "the retry waited for Retry-After, and only for it"
+
+
+async def test_a_throttled_write_is_never_retried_and_says_so(waits: list[float]) -> None:
+    from oc8.agent.mcp_client import McpToolError
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    attempts = _Attempts(McpToolError("Too many requests, try again later"))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    timing = mcp_pool.CallTiming()
+    with pytest.raises(mcp_pool.McpThrottled) as caught:
+        await _call(conn, identity=a, system="Odoo", timing=timing)
+    assert attempts.count == 1, "a write is sent once"
+    assert str(caught.value).startswith("Throttled by Odoo: try again later (retry after ")
+    assert timing.retries == 0 and timing.throttled is True
+    assert waits == []
+    assert isinstance(caught.value, McpToolError), "a tool error: the session is kept"
+    assert mcp_pool.live_count(conn) == 1
+
+
+async def test_a_timed_out_write_is_never_retried(waits: list[float]) -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    attempts = _Attempts(TimeoutError("no answer"))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        await _call(conn, identity=a)
+    assert attempts.count == 1, "the far system may have acted: never sent again"
+    assert waits == []
+    key = mcp_pool.pool_key(conn, a, **SAME_LAUNCH)
+    assert mcp_pool._limit_of(key).value == 1, "but it lowered the limit"
+
+    # Nor a read: it already took the whole deadline once.
+    await _call(conn, identity=a)
+    attempts = _Attempts(TimeoutError("no answer"))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        await _call(conn, identity=a, read=True)
+    assert attempts.count == 1
+
+
+async def test_a_plain_tool_error_is_neither_retried_nor_a_throttle(waits: list[float]) -> None:
+    from oc8.agent.mcp_client import McpToolError
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    attempts = _Attempts(McpToolError("Record 4290 does not exist"))
+    _only_session(conn).call = attempts  # type: ignore[method-assign]
+    timing = mcp_pool.CallTiming()
+    with pytest.raises(McpToolError, match="Record 4290"):
+        await _call(conn, identity=a, read=True, timing=timing)
+    assert attempts.count == 1
+    assert timing.throttled is False and waits == []
+
+
+async def test_what_counts_as_a_read() -> None:
+    assert mcp_pool.counts_as_read(account_right="read", call_right="modify", annotations=None)
+    assert mcp_pool.counts_as_read(account_right="modify", call_right="read", annotations=None)
+    assert mcp_pool.counts_as_read(
+        account_right="modify", call_right="modify", annotations={"readOnlyHint": True}
+    )
+    assert not mcp_pool.counts_as_read(
+        account_right="modify", call_right="modify", annotations={"readOnlyHint": "yes"}
+    )
+    assert not mcp_pool.counts_as_read(account_right=None, call_right="modify", annotations={})
