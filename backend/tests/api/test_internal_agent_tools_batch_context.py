@@ -226,13 +226,14 @@ async def real_pool(monkeypatch: pytest.MonkeyPatch) -> Any:
 #: one `before_cursor_execute` count from the end of one dispatch to the end
 #: of the next, so it holds the loop's reload of the run and everything the
 #: dispatch itself ran, with cycle collection off. It printed [19, 19],
-#: alone and after tests/api/test_internal_agent.py alike. Run this test
-#: with `-s` to print the counts.
+#: alone and after tests/api/test_internal_agent.py alike. A failure lists
+#: the statements of calls 2 and 3.
 BEFORE = 19
 #: The same, measured once the batch context was in: the exact ceiling. It
 #: printed [17, 17]: the skills' four reads are gone, and the live reload
 #: of the agent with its department and of the bound connection (two
-#: statements that read past the identity map) is in.
+#: statements that read past the identity map) is in. The mark of the
+#: agent's skill assignments rides in the first of them (fix round 1).
 AFTER = 17
 
 
@@ -283,7 +284,6 @@ async def test_a_tools_batch_runs_fewer_statements_per_call(
     assert [r["status"] for r in body["results"]] == ["ok"] * 3, body
     assert len(ends) == 3
     per_call = [ends[1] - ends[0], ends[2] - ends[1]]
-    print(f"statements per call (calls 2 and 3): {per_call}")
     assert max(per_call) <= AFTER < BEFORE, "\n".join(statements[ends[0] :])
 
 
@@ -512,6 +512,281 @@ async def test_a_mode_switched_mid_batch_changes_the_edition_offer(
     assert results["batch"] == results["two_posts"]
 
 
+# ------------------------------------------- memo reuse across a batch's calls
+
+
+@pytest.mark.asyncio
+async def test_a_usage_limit_refuses_the_second_read_of_a_batch(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.api.v1 import internal_agent
+
+    called: list[str] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        called.append(tool)
+        return f"ok:{tool}"
+
+    monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id, _dept_id = await _seed(
+            db,
+            tenant,
+            policy={
+                "enabled": True,
+                "read": True,
+                "modify": True,
+                "limits": [{"tools": ["search_records"], "max": 1}],
+            },
+        )
+
+    body = await _post_tools(
+        tenant, agent_id, run_id, [_read("c1", "crm.lead"), _read("c2", "res.partner")]
+    )
+    assert called == ["search_records"], "the second read never reached the tool"
+    assert "Daily limit of 1 reached for search_records" in body["results"][1]["output"]
+
+
+@pytest.mark.asyncio
+async def test_a_write_after_a_read_in_one_batch_is_still_held(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.api.v1 import internal_agent
+
+    called: list[str] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        called.append(tool)
+        return f"ok:{tool}"
+
+    monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id, _dept_id = await _seed(
+            db,
+            tenant,
+            policy={"enabled": True, "read": True, "modify": True, "approval_actions": ["modify"]},
+        )
+
+    body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [
+            _read("c1", "crm.lead"),
+            {"id": "c2", "name": "create_record", "arguments": {"name": "A"}},
+        ],
+    )
+    assert [r["status"] for r in body["results"]] == ["ok", "waiting_for_approval"], body
+    assert called == ["search_records"]
+
+
+async def _two_systems(db: Any, tenant: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A run on its department's two systems, odoo (older) and crm, routed by
+    the run's `tool_routes` and bound to neither (the department fallback).
+    Returns (agent, run, crm connection) ids."""
+    from oc8 import models as m
+
+    on = {"enabled": True, "read": True, "modify": True}
+    dept = m.Department(
+        tenant_id=tenant, name="Sales", frame={"tools": {"odoo": on, "crm": dict(on)}}
+    )
+    db.add(dept)
+    await db.flush()
+    agent = m.Agent(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Nora",
+        status="running",
+        narrowing={},
+        definition={},
+        presentation={},
+    )
+    db.add(agent)
+    await db.flush()
+    odoo = m.McpConnection(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="odoo",
+        transport="stdio",
+        server_url="stdio://odoo",
+        connected=True,
+        config={"command": "x", "args": []},
+        scopes={"read": ["search_records"], "write": []},
+    )
+    db.add(odoo)
+    await db.flush()
+    crm = m.McpConnection(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="crm",
+        transport="stdio",
+        server_url="stdio://crm",
+        connected=True,
+        config={"command": "y", "args": []},
+        scopes={"read": ["find_contacts"], "write": []},
+    )
+    task = m.Task(
+        tenant_id=tenant,
+        department_id=dept.id,
+        assigned_agent_id=agent.id,
+        title="Quote",
+        state="in_progress",
+    )
+    db.add_all([crm, task])
+    await db.flush()
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=task.id,
+        state="running",
+        context={
+            "task": "x",
+            "tool_routes": {
+                "search_records": ["odoo", "search_records"],
+                "find_contacts": ["crm", "find_contacts"],
+            },
+            "tool_file_arguments": {},
+            "tool_file_connections": ["odoo", "crm"],
+        },
+    )
+    db.add(run)
+    await db.flush()
+    return agent.id, run.id, crm.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["disconnected", "deleted"])
+async def test_a_system_gone_mid_batch_is_not_reached_by_the_next_call(
+    how: str, app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch lists the run's systems once; a call routed to one that was
+    disconnected or deleted since is refused, never sent to it."""
+    from oc8 import models as m
+    from oc8.api.v1 import internal_agent
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, crm_id = await _two_systems(db, tenant)
+
+    reached: list[tuple[uuid.UUID, str]] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        reached.append((connection_id, tool))
+        if len(reached) == 1:
+            async with app_session(tenant) as other:  # type: ignore[operator]
+                await other.execute(text("SET LOCAL lock_timeout = '5s'"))
+                crm = await other.get(m.McpConnection, crm_id)
+                if how == "deleted":
+                    await other.delete(crm)
+                else:
+                    crm.connected = False
+        return f"ok:{tool}"
+
+    monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
+
+    body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [_read("c1", "crm.lead"), {"id": "c2", "name": "find_contacts", "arguments": {}}],
+    )
+    assert body["results"][0]["status"] == "ok", body
+    assert body["results"][1]["status"] == "denied", body
+    assert "no tool server available" in body["results"][1]["output"]
+    assert [tool for _conn, tool in reached] == ["search_records"]
+    assert all(conn != crm_id for conn, _tool in reached)
+
+
+async def _assign_skill(db: Any, tenant: uuid.UUID, agent_id: uuid.UUID) -> str:
+    """Assign the agent a skill; returns its tool name."""
+    from oc8 import models as m
+    from oc8.skills.runtime import load_assigned_skills
+
+    skill = m.Skill(tenant_id=tenant, name="Quote check", description="", author="oc8 core")
+    db.add(skill)
+    await db.flush()
+    version = m.SkillVersion(
+        tenant_id=tenant,
+        skill_id=skill.id,
+        semver="1.0.0",
+        artifact_hash=b"\x00" * 32,
+        definition={
+            "oc8_skill": 1,
+            "id": "sk-quote",
+            "version": "1.0.0",
+            "instruction": "Check the quote.",
+            "requires": {"tools": [], "kbs": []},
+            "guardrails": [],
+        },
+    )
+    db.add(version)
+    await db.flush()
+    skill.current_version_id = version.id
+    db.add(
+        m.SkillAssignment(
+            tenant_id=tenant, agent_id=agent_id, skill_version_id=version.id, enabled=True
+        )
+    )
+    await db.flush()
+    agent = await db.get(m.Agent, agent_id)
+    [loaded] = await load_assigned_skills(db, agent=agent, tenant_id=tenant)
+    return loaded.tool_name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unassigned", [False, True], ids=["kept", "unassigned"])
+async def test_a_skill_unassigned_mid_batch_is_not_callable_on_the_next_call(
+    unassigned: bool, app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skill unassigned while the batch runs is no skill of the next call:
+    calling its name activates nothing."""
+    from sqlalchemy import delete
+
+    from oc8 import models as m
+    from oc8.api.v1 import internal_agent
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id, _dept_id = await _seed(db, tenant)
+        skill_tool = await _assign_skill(db, tenant, agent_id)
+
+    called: list[str] = []
+
+    async def fake_call(connection_id: uuid.UUID, *, tool: str = "", **kwargs: Any) -> str:
+        called.append(tool)
+        if unassigned and len(called) == 1:
+            async with app_session(tenant) as other:  # type: ignore[operator]
+                await other.execute(text("SET LOCAL lock_timeout = '5s'"))
+                await other.execute(
+                    delete(m.SkillAssignment).where(m.SkillAssignment.agent_id == agent_id)
+                )
+        return f"ok:{tool}"
+
+    monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
+
+    body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [_read("c1", "crm.lead"), {"id": "c2", "name": skill_tool, "arguments": {}}],
+    )
+    assert body["results"][0]["status"] == "ok", body
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        run = await db.get(m.AgentRun, run_id)
+        active = run.context.get("active_skill_ids", [])
+    if unassigned:
+        # No skill any more: not activated, and handled like any other name
+        # the run's system may know, as a new request would handle it.
+        assert active == []
+        assert called == ["search_records", skill_tool]
+    else:
+        assert body["results"][1]["status"] == "ok", body
+        assert len(active) == 1
+        assert called == ["search_records"]
+
+
 # ------------------------------------------------- scenarios of one dispatch
 
 
@@ -725,7 +1000,6 @@ async def test_gate_verdicts_are_those_recorded_before_the_batch_context(
     scenario: str, app_session: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     got = await _run_scenario(scenario, app_session, monkeypatch)
-    print(f"{scenario}: {got!r}")
     assert got == VERDICTS[scenario]
 
 

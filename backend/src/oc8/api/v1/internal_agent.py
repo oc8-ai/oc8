@@ -33,7 +33,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from python_multipart.multipart import MultipartParser, parse_options_header
-from sqlalchemy import select, text
+from sqlalchemy import Text, and_, cast, func, literal_column, or_, select, text
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm.attributes import flag_modified
 
 from oc8 import models as m
@@ -479,12 +480,52 @@ async def _load(
     return agent, dept, conn, cfg
 
 
+def _skill_assignments_mark() -> Any:
+    """A fingerprint of every skill assignment that reaches the agent of the
+    row it is selected with (its own, its department's, the tenant's;
+    `skills.runtime.reaches_agent`): any assignment added, removed, enabled,
+    disabled or pointed at another version changes it. Read with the agent,
+    so a batch knows its memoised skills are still the agent's."""
+    sa = m.SkillAssignment
+    entry = func.concat_ws(
+        "|",
+        sa.id,
+        sa.agent_id,
+        sa.department_id,
+        sa.skill_version_id,
+        sa.enabled,
+        sa.deleted_at,
+        sa.updated_at,
+        cast(sa.overrides, Text),
+    )
+    return (
+        select(
+            func.md5(
+                func.coalesce(
+                    func.string_agg(entry, aggregate_order_by(literal_column("','"), sa.id)), ""
+                )
+            )
+        )
+        .where(
+            sa.tenant_id == m.Agent.tenant_id,
+            or_(
+                sa.agent_id == m.Agent.id,
+                sa.department_id == m.Agent.department_id,
+                and_(sa.agent_id.is_(None), sa.department_id.is_(None)),
+            ),
+        )
+        .correlate(m.Agent)
+        .scalar_subquery()
+    )
+
+
 async def _live_state(
     db: DbSession, run: m.AgentRun
-) -> tuple[m.Agent, m.Department | None, m.McpConnection | None]:
+) -> tuple[m.Agent, m.Department | None, m.McpConnection | None, str]:
     """What the gates judge one /tool(s) call by, read afresh for every call:
-    the agent, its department (and so the frame, the tenant's ceiling) and
-    the bound connection.
+    the agent, its department (and so the frame, the tenant's ceiling), the
+    bound connection, and the mark of the agent's skill assignments
+    (`_skill_assignments_mark`) its batch's skills are checked against.
 
     Read past the session's identity map (`populate_existing`), so a
     ceiling tightened, an agent moved or a connection changed by another
@@ -494,7 +535,7 @@ async def _live_state(
     (`_load`), so the batch resolves it once (`_tools_batch`)."""
     row = (
         await db.execute(
-            select(m.Agent, m.Department)
+            select(m.Agent, m.Department, _skill_assignments_mark())
             .outerjoin(m.Department, m.Department.id == m.Agent.department_id)
             .where(m.Agent.id == run.agent_id)
             .execution_options(populate_existing=True)
@@ -502,7 +543,7 @@ async def _live_state(
     ).first()
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
-    agent, dept = row
+    agent, dept, skills_mark = row
     from oc8.connections.tool_connection import (
         connection_for_context,
         unconsolidated_connection,
@@ -515,7 +556,7 @@ async def _live_state(
     elif dept is not None:
         # The executor's own fallback, as in `_load`.
         conn = await unconsolidated_connection(db, department_id=dept.id, fresh=True)
-    return agent, dept, conn
+    return agent, dept, conn, str(skills_mark)
 
 
 def _mcp_params(conn: m.McpConnection) -> dict[str, Any]:
@@ -3319,24 +3360,30 @@ class _ToolsBatch:
 
     pinned: Mapping[str, Any]
     assigned_skills: list[LoadedSkill]
-    #: The department the skills were loaded for: assignments reach an agent
-    #: through its department too.
-    skills_department: uuid.UUID | None
+    #: What the skills were loaded for: the agent's department (assignments
+    #: reach an agent through it) and the mark of its assignments
+    #: (`_skill_assignments_mark`), read live with every call.
+    skills_key: tuple[uuid.UUID | None, str]
     _editions: dict[tuple[Any, ...], EditionOffer] = field(default_factory=dict)
     _guardrails: dict[tuple[Any, ...], GuardrailContext] = field(default_factory=dict)
     _connections: dict[tuple[Any, ...], list[m.McpConnection]] = field(default_factory=dict)
+    #: The rows of those lists that were connected when listed.
+    _connected_when_listed: set[uuid.UUID] = field(default_factory=set)
     #: The run's tools listed again, once a batch (`_relist_file_arguments`):
     #: their file arguments and the systems the listing covered.
     _relisted: tuple[dict[str, Any], list[str]] | None = None
 
-    async def skills(self, db: DbSession, agent: m.Agent) -> list[LoadedSkill]:
-        """The agent's assigned skills, loaded again only when the agent moved
-        to another department during the batch."""
-        if agent.department_id != self.skills_department:
+    async def skills(self, db: DbSession, agent: m.Agent, mark: str) -> list[LoadedSkill]:
+        """The agent's assigned skills, loaded again when the agent moved to
+        another department or an assignment reaching it changed during the
+        batch (`mark`, from `_live_state`): a skill unassigned mid-batch is
+        not callable on the next call."""
+        key = (agent.department_id, mark)
+        if key != self.skills_key:
             self.assigned_skills = await load_assigned_skills(
                 db, agent=agent, tenant_id=agent.tenant_id, pinned=self.pinned
             )
-            self.skills_department = agent.department_id
+            self.skills_key = key
         return self.assigned_skills
 
     async def edition(self, run: m.AgentRun, skills: Sequence[LoadedSkill]) -> EditionOffer:
@@ -3367,11 +3414,14 @@ class _ToolsBatch:
         self, db: DbSession, run: m.AgentRun, dept: m.Department | None
     ) -> list[m.McpConnection]:
         """Every system the run may reach (`mcp_gateway._connections`), by the
-        department and the connections the run's context pins."""
+        department, its frame and the connections the run's context pins: the
+        list a call is routed by. A routed row is read again for every call
+        (`still_reachable`)."""
         from oc8.api.mcp_gateway import _connections
 
         key = (
             dept.id if dept is not None else None,
+            json.dumps(dept.frame if dept is not None else {}, sort_keys=True, default=str),
             json.dumps(run.context.get("mcp_connection_ids"), default=str),
             str(run.context.get("mcp_connection_id")),
         )
@@ -3379,7 +3429,20 @@ class _ToolsBatch:
         if found is None:
             found = await _connections(db, run, dept)
             self._connections[key] = found
+            self._connected_when_listed |= {c.id for c in found if c.connected}
         return found
+
+    async def still_reachable(self, db: DbSession, conn: m.McpConnection) -> bool:
+        """Whether the routed row `conn` of the memoised list may still take a
+        call, read as it is stored now: not when it was deleted, nor when it
+        was listed connected and has been disconnected since. Listing it again
+        would have left it out (`department_connections` lists connected rows
+        only); a row listed unconnected (an integration's materialised row)
+        keeps the listing's verdict."""
+        fresh = await db.get(m.McpConnection, conn.id, populate_existing=True)
+        if fresh is None:
+            return False
+        return fresh.connected or conn.id not in self._connected_when_listed
 
     async def relisted(
         self,
@@ -3398,12 +3461,18 @@ class _ToolsBatch:
         return _covering(self._relisted, conn)
 
 
-async def _tools_batch(db: DbSession, run: m.AgentRun, agent: m.Agent) -> _ToolsBatch:
+async def _tools_batch(
+    db: DbSession, run: m.AgentRun, agent: m.Agent, skills_mark: str
+) -> _ToolsBatch:
     """The batch context of one /tools (or /tool) request, built once after
-    the token, run and tenant checks."""
+    the token, run and tenant checks. `skills_mark`: `_live_state`'s."""
     pinned = await resolve_version(db, run, agent)
     skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
-    return _ToolsBatch(pinned=pinned, assigned_skills=skills, skills_department=agent.department_id)
+    return _ToolsBatch(
+        pinned=pinned,
+        assigned_skills=skills,
+        skills_key=(agent.department_id, skills_mark),
+    )
 
 
 #: The run-context keys a dispatch edits in place, below the top level of its
@@ -3499,7 +3568,8 @@ async def _precompute_leading_reads(
     guardrail_attribute_specs = _manifest_guardrail_attributes(conn)
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
-    assigned_skills = await batch.skills(db, agent)
+    # Loaded by `_tools_batch` from the same live read as `agent`.
+    assigned_skills = batch.assigned_skills
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     ctx = run.context if isinstance(run.context, dict) else {}
     active_ids = {str(s) for s in ctx.get("active_skill_ids", [])}
@@ -3652,13 +3722,14 @@ async def tool(
     run = await _isolated_run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
-    agent, dept, conn = await _live_state(db, run)
+    agent, dept, conn, skills_mark = await _live_state(db, run)
     return await _dispatch_one_tool(
         run=run,
         agent=agent,
         dept=dept,
         conn=conn,
-        batch=await _tools_batch(db, run, agent),
+        skills_mark=skills_mark,
+        batch=await _tools_batch(db, run, agent, skills_mark),
         body=body,
         db=db,
         principal=principal,
@@ -3681,9 +3752,9 @@ async def tools(
         return ToolsResult(results=[])
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
-    agent, dept, conn = await _live_state(db, run)
+    agent, dept, conn, skills_mark = await _live_state(db, run)
     # Built once: what cannot change a gate verdict while its key holds.
-    batch = await _tools_batch(db, run, agent)
+    batch = await _tools_batch(db, run, agent, skills_mark)
     # Files named by name pinned before the leading reads run; a call whose
     # name names no file is left as it is and refused by its own dispatch.
     for call in body.calls:
@@ -3711,12 +3782,13 @@ async def tools(
         await db.refresh(run)
         # Live for every call: the frame, the agent's department and the
         # bound connection a call before may have seen change.
-        agent, dept, conn = await _live_state(db, run)
+        agent, dept, conn, skills_mark = await _live_state(db, run)
         result = await _dispatch_one_tool(
             run=run,
             agent=agent,
             dept=dept,
             conn=conn,
+            skills_mark=skills_mark,
             batch=batch,
             body=call,
             db=db,
@@ -4066,6 +4138,7 @@ async def _dispatch_one_tool(
     agent: m.Agent,
     dept: m.Department | None,
     conn: m.McpConnection | None,
+    skills_mark: str,
     batch: _ToolsBatch,
     body: ToolBody,
     db: DbSession,
@@ -4090,13 +4163,19 @@ async def _dispatch_one_tool(
     #: the core tool's allowance, and it goes to the connection's server, never
     #: to the core implementation of the same name.
     renamed = False
+    #: Set when the routed connection was deleted or disconnected since the
+    #: batch listed it: the call is refused as having no tool server, never
+    #: sent to it.
+    unreachable: str | None = None
     if routed is not None:
         conn, real_tool = routed
         if real_tool != tc.name:
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
+        if not await batch.still_reachable(db, conn):
+            unreachable = "no tool server available"
 
-    assigned_skills = await batch.skills(db, agent)
+    assigned_skills = await batch.skills(db, agent, skills_mark)
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     # Keyed per call on the run as it is now, exactly as the /step that
     # offered the tools computed it: a call is checked against what this leg
@@ -4191,7 +4270,7 @@ async def _dispatch_one_tool(
             value_spec=call_value_spec,
             guardrails=guardrails,
         )
-        if not is_control_call and file_refusal is None
+        if not is_control_call and file_refusal is None and unreachable is None
         else NO_RECORD_VALUES
     )
     decision = _authorize(
@@ -4225,6 +4304,9 @@ async def _dispatch_one_tool(
         # Refused before it is held: an approval of a call that cannot run
         # would only ask a person for nothing.
         decision = Decision(Effect.DENY, file_refusal)
+    if unreachable is not None and decision.effect is not Effect.DENY:
+        # Neither run nor held: the system it routes to is gone.
+        decision = Decision(Effect.DENY, unreachable)
     #: Set when where this tool takes a file is still unknown: then it is
     #: never held, and never run on an approval (here, and at the gate below).
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)

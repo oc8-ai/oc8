@@ -241,6 +241,7 @@ async def connection_for_context(
     candidate = found[0]
     if not _is_tool_row(candidate, tenant_id=candidate.tenant_id, name=None):
         return None
+    # Fresh whatever `fresh` says: `_pick` always reads past the identity map.
     tool_row = await tool_connection(
         db, name=candidate.name, department_id=None, connected_only=False
     )
