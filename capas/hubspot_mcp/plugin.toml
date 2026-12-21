@@ -21,6 +21,7 @@
 
 [plugin]
 name = "hubspot_mcp"
+category = "crm"
 label = "HubSpot"
 version = "1.2.0"
 type = "tool_pack"

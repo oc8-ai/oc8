@@ -34,6 +34,7 @@
 
 [plugin]
 name = "teams"
+category = "communication"
 label = "Microsoft Teams"
 version = "1.0.0"
 type = "tool_pack"

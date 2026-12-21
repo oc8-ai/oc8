@@ -9,6 +9,7 @@
 
 [plugin]
 name = "google_workspace"
+category = "office"
 label = "Google Workspace"
 version = "1.7.1"
 type = "tool_pack"

@@ -17,6 +17,7 @@
 
 [plugin]
 name = "gitea_mcp"
+category = "development"
 version = "1.2.0"
 type = "tool_pack"
 # first_party like odoo_mcp: the manifest, the seams and the right

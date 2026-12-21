@@ -2602,6 +2602,34 @@ class ConnectableIntegrationDTO(CamelModel):
     scope_options: list[dict[str, Any]] = []
 
 
+class SystemDTO(CamelModel):
+    """A system the "System verbinden" window can offer, installed or not
+    (`GET /systems`). `scopes` says per scope whether this caller may connect it
+    there (`None`) or why not (a refusal code), so the window never offers an
+    option that would fail."""
+
+    name: str
+    label: str
+    summary: str
+    summary_translations: dict[str, str] = {}
+    category: str | None = None
+    kind: str  # "oauth" | "credential"
+    tool_key: str
+    credential_type: str | None = None
+    #: The credential type's fields (label/help/placeholder plus translations).
+    credential_fields: list[dict[str, Any]] = []
+    installed: bool
+    enabled: bool
+    capa_id: str | None = None
+    #: "window": the window connects it; "oauth": a person signs in (the existing
+    #: flow); "admin": an administrator must make it available first.
+    connect_via: Literal["window", "oauth", "admin"]
+    scopes: dict[str, str | None]
+    #: The login the asked-for context would use, and at which scope.
+    connected_scope: str | None = None
+    connected_credential_id: str | None = None
+
+
 class ConnectionDTO(CamelModel):
     """One OAuth connection or credential as the Connections page shows it --
     metadata only, never a token, a secret ref or a secret value."""

@@ -10,6 +10,7 @@
 
 [plugin]
 name = "microsoft365"
+category = "office"
 label = "Microsoft 365"
 version = "1.12.1"
 type = "tool_pack"

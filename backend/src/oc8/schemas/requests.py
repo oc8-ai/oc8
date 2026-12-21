@@ -863,6 +863,16 @@ class CheckConnectionCredentialRequest(CamelModel):
     credential_id: uuid.UUID | None = None
 
 
+class SystemCheckRequest(CamelModel):
+    """Test the values of a system that may not be installed yet. Deliberately
+    no credential id: a stored secret must never be part of this check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    capa: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    field_values: dict[str, Any]
+
+
 class DevicePollRequest(CamelModel):
     """Body for `POST /models/chatgpt-subscription/device/poll`.
 

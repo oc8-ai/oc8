@@ -30,6 +30,7 @@
 
 [plugin]
 name = "discord"
+category = "communication"
 label = "Discord"
 version = "1.0.1"
 type = "tool_pack"

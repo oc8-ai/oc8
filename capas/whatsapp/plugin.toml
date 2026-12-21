@@ -29,6 +29,7 @@
 
 [plugin]
 name = "whatsapp"
+category = "communication"
 label = "WhatsApp"
 version = "1.0.0"
 type = "tool_pack"

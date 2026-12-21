@@ -31,6 +31,7 @@
 
 [plugin]
 name = "slack"
+category = "communication"
 label = "Slack"
 version = "1.0.1"
 type = "tool_pack"
